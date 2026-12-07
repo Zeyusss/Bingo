@@ -308,12 +308,18 @@ export function sessionTotalFromSubtotal(
   subtotal: number,
   coupon: { discountAmount?: number } | null,
 ): number {
-  return coupon
-    ? Math.max(
-        0,
-        Math.round((subtotal - Number(coupon.discountAmount ?? 0)) * 100) / 100,
-      )
+  // A piaster amount on both paths, not just the coupon one. The subtotal is a
+  // sum of quantity x sale_price and most prices are not representable in binary
+  // floating point - 9.95 x 3 is 29.849999999999998 - so rounding only when a
+  // coupon existed made the session total money on one path and a float sum on
+  // the other. The order rows are not written from this number: payment.ts rounds
+  // each shop's total itself, from the same raw sums. The session total and the
+  // order rows are two roundings of those sums, not one derived from the other
+  // (row 500).
+  const total = coupon
+    ? Math.max(0, subtotal - Number(coupon.discountAmount ?? 0))
     : subtotal;
+  return Math.round(total * 100) / 100;
 }
 
 /**

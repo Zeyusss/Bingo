@@ -1656,4 +1656,145 @@ describe("createPaymentSession", () => {
       );
     });
   });
+  // Row 500. A price that is not representable in binary floating point, which
+  // most real prices are not: 9.95 x 3 is 29.849999999999998, and the order row
+  // is written from that raw sum. The buyer is charged in piasters, so they pay
+  // 29.85; the order then carries a total no one can pay, and every figure taken
+  // from it - a refund share, a fee, a receipt line - starts from a number that
+  // is not money.
+  it("stores an order total that is the amount the buyer is charged", async () => {
+    const noisyCart = [
+      { id: "product-a", quantity: 3, sale_price: 9.95, shopId: "shop-a", selectedOptions: {} },
+    ];
+    mockedResolveCart.mockResolvedValue({ cart: noisyCart, subtotal: 9.95 * 3 });
+
+    const { res } = await call(noisyCart);
+
+    expect(res.status).toHaveBeenCalledWith(201);
+    const created = db.orders.create.mock.calls[0][0].data;
+    expect(created.total).toBe(29.85);
+    expect(created.discountAmount).toBe(0);
+    // The number the session stores and the confirm step compares the client's
+    // amount against, with a tolerance of 0.01 that the float passed too; the
+    // intent is then minted from it in minor units. With no coupon it used to be
+    // the raw sum, and nothing downstream objected: the confirm check tolerated it
+    // and the intent rounds, so the charge was always whole piasters. What was not
+    // is this stored payload. This is the assertion that pins
+    // sessionTotalFromSubtotal; the order row above is written by payment.ts and
+    // would pass without it.
+    const storedSession = JSON.parse(mockedRedis.setex.mock.calls[0][2]);
+    expect(storedSession.totalAmount).toBe(29.85);
+  });
+
+  // The other half of the same defect: with a coupon the session total is
+  // rounded once, and the order row is not, so the two numbers differ.
+  it("stores a total that matches the session total when a coupon applies", async () => {
+    const noisyCart = [
+      { id: "product-a", quantity: 3, sale_price: 9.95, shopId: "shop-a", selectedOptions: {} },
+    ];
+    mockedResolveCart.mockResolvedValue({ cart: noisyCart, subtotal: 9.95 * 3 });
+    (resolveCouponFromDb as jest.Mock).mockResolvedValue({
+      code: "TEN",
+      discount: 10,
+      discountAmount: 2.98,
+      discountType: "percentage",
+      discountedProductId: "product-a",
+      discountedProductIds: ["product-a"],
+      discountPercent: 10,
+    });
+    (db as any).discount_codes = {
+      findUnique: jest.fn().mockResolvedValue({ id: "code-1", perUserLimit: null, maxUses: 10, usedCount: 3 }),
+    };
+    (db as any).coupon_claims = {
+      count: jest.fn().mockResolvedValue(0),
+      findUnique: jest.fn().mockResolvedValue(null),
+      upsert: jest.fn().mockResolvedValue({ id: "claim-1" }),
+    };
+    (db as any).coupon_redemptions = { count: jest.fn().mockResolvedValue(0) };
+    (db as any).coupon_user_usage = {
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      findUnique: jest.fn().mockResolvedValue(null),
+      create: jest.fn().mockResolvedValue({ id: "usage-1" }),
+    };
+
+    try {
+      const { res } = await call(noisyCart, { coupon: { code: "TEN" } });
+
+      expect(res.status).toHaveBeenCalledWith(201);
+      const created = db.orders.create.mock.calls[0][0].data;
+      expect(created.discountAmount).toBe(2.98);
+      // What the buyer is charged: the subtotal less the discount, rounded once.
+      const sessionTotal = Math.round((9.95 * 3 - 2.98) * 100) / 100;
+      expect(created.total).toBe(sessionTotal);
+      expect(created.total).toBe(26.87);
+    } finally {
+      delete (db as any).discount_codes;
+      delete (db as any).coupon_claims;
+      delete (db as any).coupon_redemptions;
+      delete (db as any).coupon_user_usage;
+    }
+  });
+
+  // Row 500, the property the rounding has to keep: the shops' discounts add up to
+  // what the session subtracted, and the orders add up to what it charges. Both
+  // shops are eligible here, a fixture the real resolver cannot produce (see
+  // "spends the coupon once across the cart"), so the coupon is split. The first
+  // shop takes 29.85, which leaves 30 - 29.85 = 0.14999999999999858 for the
+  // second: a slice that is not a whole number of piasters until it is rounded.
+  it("splits a coupon across shops so the orders add up to the session", async () => {
+    const splitCart = [
+      { id: "product-a", quantity: 3, sale_price: 9.95, shopId: "shop-a", selectedOptions: {} },
+      { id: "product-b", quantity: 3, sale_price: 0.1, shopId: "shop-b", selectedOptions: {} },
+    ];
+    mockedResolveCart.mockResolvedValue({ cart: splitCart, subtotal: 9.95 * 3 + 0.1 * 3 });
+    (resolveCouponFromDb as jest.Mock).mockResolvedValue({
+      code: "SAVE30",
+      discount: 30,
+      discountAmount: 30,
+      discountType: "flat",
+      discountedProductId: "product-a",
+      discountedProductIds: ["product-a", "product-b"],
+      discountPercent: 0,
+    });
+    (db as any).discount_codes = {
+      findUnique: jest.fn().mockResolvedValue({ id: "code-5", perUserLimit: null, maxUses: null, usedCount: 0 }),
+    };
+    (db as any).coupon_claims = {
+      count: jest.fn().mockResolvedValue(0),
+      findUnique: jest.fn().mockResolvedValue(null),
+      upsert: jest.fn().mockResolvedValue({ id: "claim-1" }),
+    };
+    (db as any).coupon_redemptions = { count: jest.fn().mockResolvedValue(0) };
+    (db as any).coupon_user_usage = {
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      findUnique: jest.fn().mockResolvedValue(null),
+      create: jest.fn().mockResolvedValue({ id: "usage-1" }),
+    };
+
+    try {
+      const { res } = await call(splitCart, { coupon: { code: "SAVE30" } });
+
+      expect(res.status).toHaveBeenCalledWith(201);
+      const orders = db.orders.create.mock.calls.map((c: any[]) => c[0].data);
+      expect(orders).toHaveLength(2);
+
+      // Every stored figure is money: a whole number of piasters, not a float.
+      for (const order of orders) {
+        expect(order.total).toBe(Number(order.total.toFixed(2)));
+        expect(order.discountAmount).toBe(Number(order.discountAmount.toFixed(2)));
+      }
+      const piasters = (values: number[]) => values.reduce((sum, v) => sum + Math.round(v * 100), 0);
+      // The session subtracted 30 from a 30.15 subtotal and charges 0.15.
+      expect(piasters(orders.map((o: any) => o.discountAmount))).toBe(3000);
+      expect(piasters(orders.map((o: any) => o.total))).toBe(15);
+      const storedSession = JSON.parse(mockedRedis.setex.mock.calls[0][2]);
+      expect(storedSession.totalAmount).toBe(0.15);
+      expect(piasters(orders.map((o: any) => o.total))).toBe(Math.round(storedSession.totalAmount * 100));
+    } finally {
+      delete (db as any).discount_codes;
+      delete (db as any).coupon_claims;
+      delete (db as any).coupon_redemptions;
+      delete (db as any).coupon_user_usage;
+    }
+  });
 });
