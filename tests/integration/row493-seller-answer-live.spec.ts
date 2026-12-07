@@ -128,7 +128,7 @@ beforeEach(async () => {
   frames.seller = [];
 });
 
-it("tells the buyer, or does not, according to ROW493_EXPECT", async () => {
+it("tells the buyer the seller answered, and counts the line", async () => {
   const buyerToken = jwt.sign({ id: buyerId, role: "user" }, "row493-test-secret", { expiresIn: "1h" });
   const sellerToken = jwt.sign({ id: sellerId, role: "seller" }, "row493-test-secret", { expiresIn: "1h" });
 
@@ -199,19 +199,20 @@ it("tells the buyer, or does not, according to ROW493_EXPECT", async () => {
     answerMessageId: stored[0].id,
   }));
 
-  const expectFixed = process.env.ROW493_EXPECT === "fixed";
-  if (expectFixed) {
-    // With the fix: the reader is told, and the badge counts the line.
-    expect(delivered.length).toBe(1);
-    expect(unseenAfter).toBe(unseenBefore + 1);
-    expect(delivered[0].payload.kind).toBe("system");
-    expect(delivered[0].payload.senderType).toBe("system");
-  } else {
-    // Before the fix: the row exists, the socket that just proved it works
-    // receives nothing, and the badge does not count the line.
-    expect(delivered.length).toBe(0);
-    expect(unseenAfter).toBe(unseenBefore);
-  }
+  // What the live stack must show now: the reader is told, and the badge counts
+  // the line.
+  //
+  // Before row 493 this spec asserted the opposite - delivered.length 0 and
+  // unseenAfter === unseenBefore - because that is what the bug looked like: the
+  // row was stored, the socket that had just proved it works received nothing,
+  // and the badge did not count it. The two expectations were selected by an
+  // environment variable nothing in the repo sets, so the default was the
+  // pre-fix assertion, which cannot pass on a tree that carries the fix. The
+  // history is this comment; the branch is gone.
+  expect(delivered.length).toBe(1);
+  expect(unseenAfter).toBe(unseenBefore + 1);
+  expect(delivered[0].payload.kind).toBe("system");
+  expect(delivered[0].payload.senderType).toBe("system");
   expect(res.statusCode === 200 || res.body !== null).toBe(true);
 
   buyer.close();
