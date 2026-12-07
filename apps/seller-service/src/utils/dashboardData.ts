@@ -1,6 +1,5 @@
 import prisma from "@packages/libs/prisma";
-import { format, startOfDay, endOfDay, subDays } from "date-fns";
-import { businessDayWhere } from "@packages/utils/day-window";
+import { businessDayWhere, businessDaysIn } from "@packages/utils/day-window";
 import { withProductNotDeleted } from "@packages/libs/mongo/unset";
 import {
   NET_MONEY_SELECT,
@@ -125,15 +124,10 @@ export async function fetchShopRevenueData(
   period: "7d" | "30d" | "90d" = "30d",
 ) {
   const days = period === "7d" ? 7 : period === "30d" ? 30 : 90;
-  const now = new Date();
-  const dataPoints = Array.from({ length: days }).map((_, i) => {
-    const date = subDays(now, days - 1 - i);
-    return {
-      label: format(date, "MMM dd"),
-      start: startOfDay(date),
-      end: endOfDay(date),
-    };
-  });
+  // The seller's days, not the server's: the columns used to be UTC days with UTC
+  // dates on them, so a sale at 00:30 in Cairo was plotted on the previous day
+  // (row 418's defect, on the chart).
+  const dataPoints = businessDaysIn(days);
 
   const startDate = dataPoints[0].start;
   const endDate = dataPoints[dataPoints.length - 1].end;
