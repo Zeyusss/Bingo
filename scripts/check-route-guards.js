@@ -1065,9 +1065,24 @@ function balanced(src, open) {
   return null;
 }
 
+// A component file is read as it is, because the comment walker cannot read JSX.
+// It knows strings, so a `//` inside one is safe, but JSX text is neither a
+// string nor a comment: a `//` in it would blank the rest of that line, and an
+// apostrophe in it would open a quote that never closes and leave the rest of
+// the file unstripped. Either way the walker is being handed a file it cannot
+// read. Reading .tsx unstripped costs the other direction - a commented-out
+// registration in a component file can be read as real, which turns a run red -
+// and that is the direction to fail in: a red run is someone reading a line, a
+// dropped registration is a route nobody checks. Nothing registers a route or
+// names a proof file in a .tsx today, so this changes no verdict now; it removes
+// the reader's dependence on that staying true.
+function stripForFile(rel, src) {
+  return /\.tsx$/.test(rel) ? src : stripComments(src);
+}
+
 function readStripped(root, rel) {
   const file = path.join(root, rel);
-  return fs.existsSync(file) ? stripComments(fs.readFileSync(file, "utf8")) : null;
+  return fs.existsSync(file) ? stripForFile(rel, fs.readFileSync(file, "utf8")) : null;
 }
 
 function resolveImport(root, fromRel, spec) {
@@ -1186,7 +1201,7 @@ function checkRouteGuards(
   for (const route of routes) {
     if (route.method !== "GET") continue;
     const found = handlerBody(root, route.file, route.handler);
-    const body = found && found.body ? stripComments(found.body) : "";
+    const body = found && found.body ? stripForFile(found.rel, found.body) : "";
     if (!WRITES_ON_A_READ.test(body)) continue;
     const carries = (route.middleware ?? []).includes("requireBrowserOrigin");
     const covered = allowed.some(
@@ -1482,6 +1497,8 @@ function checkNotFoundHandlers(root = ROOT) {
 }
 
 module.exports = {
+  stripForFile,
+  readStripped,
   entryProblems,
   unscopedWrites,
   deadCsrfExemptions,
