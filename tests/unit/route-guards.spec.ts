@@ -124,6 +124,48 @@ describe("a route whose only guard is the internal token", () => {
   });
 });
 
+// The same defect one level up, and the shape the per-route rule cannot see: a
+// route file that mounts the token at router level, `router.use(checkInternalToken)`,
+// with routes under it that carry nothing. A base mount only contributes guards,
+// so the rule above reads the routes' own middleware and finds no token at all.
+describe("a router-level mount of the internal token", () => {
+  it("fails the unguarded routes under it, and names the rule", () => {
+    expect(fixtureRules("internal-token-router-mount")).toContain("internal-token-only-router-mount");
+  });
+
+  it("passes once the routes under the mount carry a session guard", () => {
+    // Otherwise the rule would be "a router file that mentions the token", which
+    // fails a correct mount and would be turned off within a week.
+    expect(fixtureRules("internal-token-router-mount-guarded")).not.toContain(
+      "internal-token-only-router-mount",
+    );
+  });
+
+  it("cannot be silenced with an ALLOWED entry", () => {
+    // An entry waives the route's own guard requirement, which is exactly the
+    // guard this shape is missing - so an entry covering the route would leave
+    // the router-level token standing alone. The rule never reads the register.
+    const tree = fixture("internal-token-router-mount");
+    const route = checkRouteGuards(tree, [], []).routes[0];
+    const entry = {
+      method: route.method,
+      path: route.path,
+      basis: "public-read",
+      reason: "a public read of published rows",
+    };
+    const rules = checkRouteGuards(tree, [entry] as any, []).violations.map((v) => v.rule);
+    expect(rules).toContain("internal-token-only-router-mount");
+  });
+
+  it("does not fire on the services' app-wide edge gate", () => {
+    // app.use(checkInternalToken) in each service's main.ts is the edge gate and
+    // is correct there. The real tree must produce none of these today, which is
+    // why row 522 stays open: the rule makes the first one that appears fail.
+    const { violations } = checkRouteGuards();
+    expect(violations.filter((v) => v.rule === "internal-token-only-router-mount")).toEqual([]);
+  });
+});
+
 describe("route guards", () => {
   it("gives every handler the guard its path and method imply", () => {
     const { routes, violations } = checkRouteGuards();

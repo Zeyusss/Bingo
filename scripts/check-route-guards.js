@@ -790,7 +790,13 @@ function readFile(file, prefix, root = ROOT) {
         }
         // `router.use(middleware)` with no path: the file's base guard, which
         // applies to the routes registered after it and to nothing above it.
-        rows.push({ base: true, guards: guardsOf(middlewareNames(args)), line: lineOf(src, m.index) });
+        rows.push({
+          base: true,
+          guards: guardsOf(middlewareNames(args)),
+          middleware: middlewareNames(args),
+          file: rel,
+          line: lineOf(src, m.index),
+        });
         continue;
       }
       // A route whose path is a variable is a route nobody can read here.
@@ -879,7 +885,7 @@ function readFile(file, prefix, root = ROOT) {
       return { ...r, guards, viaRouterUse: base.length > 0 && guards.length === base.length };
     });
 
-  return { routes, unsupported };
+  return { routes, unsupported, bases: baseUses };
 }
 
 const relPath = (root, file) => path.relative(root, file).split(path.sep).join("/");
@@ -922,6 +928,7 @@ function serviceMainsOnDisk(root = ROOT) {
 function collectRoutes(root = ROOT) {
   const routes = [];
   const violations = [];
+  const bases = [];
 
   for (const rel of routeFilesOnDisk(root)) {
     const prefix = MOUNT[rel];
@@ -935,6 +942,9 @@ function collectRoutes(root = ROOT) {
     }
     const read = readFile(path.join(root, rel), prefix, root);
     routes.push(...read.routes);
+    // A route file's own `router.use(...)` bases, so the router-level token rule
+    // can see them; the routes they apply to live in the same file.
+    bases.push(...(read.bases ?? []));
     violations.push(...read.unsupported.map((u) => ({ route: { file: u.file, line: u.line, method: "", path: "" }, rule: "unsupported-construct", message: u.message })));
     // A file in MOUNT that yields nothing is the quiet version of a hole: the
     // handler count drops and the check still says ok. Renaming the router
@@ -954,6 +964,7 @@ function collectRoutes(root = ROOT) {
     const entry = declared.get(rel);
     const prefix = entry ? entry.prefix : "";
     const read = readFile(path.join(root, rel), prefix, root);
+    bases.push(...(read.bases ?? []));
     violations.push(...read.unsupported.map((u) => ({ route: { file: u.file, line: u.line, method: "", path: "" }, rule: "unsupported-construct", message: u.message })));
     for (const route of read.routes) {
       const own = route.path.slice(prefix.length) || "/";
@@ -969,7 +980,7 @@ function collectRoutes(root = ROOT) {
       });
     }
   }
-  return { routes, violations };
+  return { routes, violations, bases };
 }
 
 // ---------------------------------------------------------------------------
@@ -1179,7 +1190,7 @@ function checkRouteGuards(
   limiterBaseline = LIMITER_BASELINE,
   edgeMounts = gatewayLimiterMounts(root),
 ) {
-  const { routes, violations } = collectRoutes(root);
+  const { routes, violations, bases } = collectRoutes(root);
   const usedAllow = new Set();
 
   allowed.forEach((entry) => {
@@ -1209,6 +1220,34 @@ function checkRouteGuards(
       route,
       message: `${route.method} ${route.path} is guarded by checkInternalToken alone, which every request through the gateway already satisfies; put a session guard in front of the handler - isAuthenticated, isAdmin, isSeller, isUser or hasUserAccount - because the internal token says where the request came from, not who sent it`,
     });
+  }
+
+  // The same defect one level up: a route file that mounts the token at router
+  // level, `router.use(checkInternalToken)`, with routes under it that carry no
+  // guard of their own. The per-route rule above reads each route's own
+  // middleware, and a base mount only contributes guards - so that shape is
+  // invisible to it. It is also the one shape an ALLOWED entry can silence, which
+  // is why this rule never consults the register: the entry waives the route's
+  // own guard requirement, and the router-level token then stands alone.
+  //
+  // The app-wide `app.use(checkInternalToken)` in each service's main.ts is the
+  // edge gate and is excluded: those files register no routes of their own, and
+  // the gate is what makes every route behind it require the token at all.
+  for (const base of bases) {
+    if (/(^|\/)main\.ts$/.test(base.file)) continue;
+    const middleware = base.middleware ?? [];
+    if (!middleware.includes("checkInternalToken")) continue;
+    if (base.guards.length > 0) continue;
+    const unguarded = routes.filter(
+      (route) => route.file === base.file && route.line > base.line && route.guards.length === 0,
+    );
+    for (const route of unguarded) {
+      violations.push({
+        rule: "internal-token-only-router-mount",
+        route,
+        message: `${route.method} ${route.path} sits under router.use(checkInternalToken) in ${base.file} and carries no guard of its own; the token only says the request came through the gateway, so put a session guard on the route - isAuthenticated, isAdmin, isSeller, isUser or hasUserAccount - and do not rely on an ALLOWED entry to cover it`,
+      });
+    }
   }
 
   // A GET that writes. `originBackstop` passes GET whatever the Origin
