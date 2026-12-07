@@ -1,3 +1,5 @@
+import { createLogger } from "@packages/libs/logs/structured-logger";
+
 // A coupon use that a checkout in progress holds.
 //
 // The per-user limit used to be checked only against coupon_redemptions, which
@@ -28,6 +30,8 @@
 // redemption (shared.ts:765-770) and the use stays spent. Promising the use back
 // on completion would let the buyer run that checkout expecting the code to
 // return.
+const logger = createLogger("order-service");
+
 export const PER_USER_USED_REFUSAL = "You have already used this coupon.";
 export const PER_USER_IN_PROGRESS_REFUSAL =
   "A checkout with this coupon is still in progress. If that checkout is cancelled or expires, the use comes back; if it completes, the coupon is used there.";
@@ -266,18 +270,33 @@ export const giveBackCouponUse = async ({
   prisma,
   couponId,
   userId,
+  claimRef,
 }: {
   prisma: any;
   couponId: string;
   userId: string;
+  // What this use is being handed back for: the session whose claim is being
+  // deleted, or the order whose redemption row is. Only read when the give-back
+  // matches nothing, and then it is the whole point of the record.
+  claimRef?: string | null;
 }) => {
   // Same reason as takeUserUse: without a user id this where clause matches the
   // coupon alone and would hand back a use on every buyer's allowance for it.
   if (!userId) return;
-  await prisma.coupon_user_usage.updateMany({
+  const given = await prisma.coupon_user_usage.updateMany({
     where: { couponId, userId, count: { gt: 0 } },
     data: { count: { decrement: 1 } },
   });
+  // The count used to be dropped here, so a give-back that matched nothing read
+  // exactly like one that matched. It matches nothing when the counter is
+  // already at zero, and that is one of two faults with one symptom: the same use
+  // handed back twice, or a claim that never took a use to begin with. Nothing
+  // in the counter tells them apart - the use this call was for does.
+  if (Number(given?.count ?? 0) === 0) {
+    logger.warning(
+      `Coupon give-back matched no allowance to decrement: coupon ${couponId}, buyer ${userId}, for ${claimRef || "a use with no reference"}. The counter was already at zero, so either this use was handed back twice or its claim never took one.`,
+    );
+  }
 };
 
 /**
@@ -393,7 +412,12 @@ export const claimCouponForCheckout = async ({
             where: { sessionId: replacedSessionId },
           });
           if (Number(gone?.count ?? 0) > 0) {
-            await giveBackCouponUse({ prisma, couponId, userId });
+            await giveBackCouponUse({
+              prisma,
+              couponId,
+              userId,
+              claimRef: replacedSessionId,
+            });
           }
         }
       }
@@ -447,7 +471,12 @@ export const releaseCouponClaim = async ({
   });
   const removed = await prisma.coupon_claims.deleteMany({ where: { sessionId } });
   if (Number(removed?.count ?? 0) > 0 && claim) {
-    await giveBackCouponUse({ prisma, couponId: claim.couponId, userId: claim.userId });
+    await giveBackCouponUse({
+      prisma,
+      couponId: claim.couponId,
+      userId: claim.userId,
+      claimRef: sessionId,
+    });
   }
   return Number(removed?.count ?? 0);
 };
@@ -479,6 +508,7 @@ export const sweepExpiredCouponClaims = async ({
       prisma,
       couponId: claim.couponId,
       userId: claim.userId,
+      claimRef: claim.sessionId,
     });
   }
   return removed;

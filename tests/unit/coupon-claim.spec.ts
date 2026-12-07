@@ -1,6 +1,16 @@
 // A coupon use held by a checkout in progress. The point of the claim is that
 // the per-user limit is checked against uses that are in flight, not only
 // against redemptions, which are written when the money arrives.
+jest.mock("@packages/libs/logs/structured-logger", () => {
+  const logger = { info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() };
+  (globalThis as any).__couponLogger = logger;
+  return { createLogger: () => logger };
+});
+
+// Imported for its side effect: it is what runs the factory above, so the logger
+// the module under test writes to exists whether or not the module writes to it.
+import "@packages/libs/logs/structured-logger";
+
 import {
   CLAIM_TTL_MS,
   claimCouponForCheckout,
@@ -335,6 +345,72 @@ describe("release paths", () => {
     const { prisma } = makePrisma();
 
     await expect(releaseCouponClaim({ prisma, sessionId: "never" })).resolves.toBe(0);
+  });
+
+  it("records a give-back that matched nothing, and names the use it was for", async () => {
+    // The count was dropped, so this read exactly like a give-back that worked.
+    // It matches nothing when the counter is already at zero, and the use this
+    // call was for is the only thing that says which of the two faults it was.
+    const { prisma } = makePrisma(); // no allowance document at all
+    const logger = (globalThis as any).__couponLogger;
+    logger.warning.mockClear();
+
+    await giveBackCouponUse({ prisma, couponId: "c1", userId: "u1", claimRef: "s1" });
+
+    expect(logger.warning).toHaveBeenCalledTimes(1);
+    const message = String(logger.warning.mock.calls[0][0]);
+    expect(message).toContain("coupon c1");
+    expect(message).toContain("buyer u1");
+    expect(message).toContain("for s1");
+    expect(message).toContain("already at zero");
+  });
+
+  it("says nothing when the give-back matched", async () => {
+    const { prisma, store } = makePrisma();
+    store.usages.push({ couponId: "c1", userId: "u1", count: 1 });
+    const logger = (globalThis as any).__couponLogger;
+    logger.warning.mockClear();
+
+    await giveBackCouponUse({ prisma, couponId: "c1", userId: "u1", claimRef: "s1" });
+
+    expect(store.usages[0].count).toBe(0);
+    expect(logger.warning).not.toHaveBeenCalled();
+  });
+
+  it("names the swept session when a swept claim's use was already gone", async () => {
+    // The sweep is the path where the claim and the use can part company: the row
+    // is there, the counter is already back to zero, and only the session says
+    // which claim gave nothing back.
+    const stale = new Date(Date.now() - 1000);
+    const { prisma, store } = makePrisma({
+      claims: [{ id: "old", couponId: "c1", userId: "u1", sessionId: "s-old", expiresAt: stale }],
+    });
+    store.usages.push({ couponId: "c1", userId: "u1", count: 0 });
+    const logger = (globalThis as any).__couponLogger;
+    logger.warning.mockClear();
+
+    await sweepExpiredCouponClaims({ prisma });
+
+    expect(logger.warning).toHaveBeenCalledTimes(1);
+    expect(String(logger.warning.mock.calls[0][0])).toContain("for s-old");
+  });
+
+  it("names the session when a released claim's use was already gone", async () => {
+    // The path every cancelled, failed and expired checkout takes. It holds the
+    // session id already, so a record that says the use had no reference would
+    // be dropping the one thing the reader needs.
+    const fresh = new Date(Date.now() + CLAIM_TTL_MS);
+    const { prisma, store } = makePrisma({
+      claims: [{ id: "live", couponId: "c1", userId: "u1", sessionId: "s1", expiresAt: fresh }],
+    });
+    store.usages.push({ couponId: "c1", userId: "u1", count: 0 });
+    const logger = (globalThis as any).__couponLogger;
+    logger.warning.mockClear();
+
+    expect(await releaseCouponClaim({ prisma, sessionId: "s1" })).toBe(1);
+
+    expect(logger.warning).toHaveBeenCalledTimes(1);
+    expect(String(logger.warning.mock.calls[0][0])).toContain("for s1");
   });
 
   it("sweeps the claims whose session ended without telling anyone", async () => {

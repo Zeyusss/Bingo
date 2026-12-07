@@ -3093,6 +3093,9 @@ export const resolveDeliveryDispute = async (
                   prisma: tx,
                   couponId: row.couponId,
                   userId: order.userId,
+                  // No claim here: this give-back follows a redemption row, so
+                  // the order is what says which use it is handing back.
+                  claimRef: order.id,
                 });
               }
             }
@@ -4506,6 +4509,8 @@ export const cancelOrder = async (
                 prisma: tx,
                 couponId: row.couponId,
                 userId: order.userId,
+                // No claim here either: the row is the use, the order names it.
+                claimRef: order.id,
               });
             }
             releasedRedemptions.push(...rows);
