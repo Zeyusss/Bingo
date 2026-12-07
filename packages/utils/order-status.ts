@@ -24,6 +24,38 @@ export const ORDER_STATUSES = [
 
 export type OrderStatus = (typeof ORDER_STATUSES)[number];
 
+// What a status is called on a screen. The buyer's order page has said these
+// words since it was written; the seller's screens printed the token itself, so
+// the same order read "pending_payment" to the seller and "Waiting for payment"
+// to the buyer. One map, so neither screen can drift from the other again.
+//
+// The words are the buyer's, character for character, because moving them must
+// not reword a screen that was already right. "pending" in lower case is not a
+// status this file lists, but old rows hold it and the buyer page has always
+// shown it as "Pending", so it keeps its capital here rather than falling
+// through to the fallback.
+export const orderStatusLabel = (status?: string): string => {
+  switch (status) {
+    case "Paid":
+      return "Paid";
+    case "pending_payment":
+      return "Waiting for payment";
+    case "Pending":
+    case "pending":
+      return "Pending";
+    case "Ordered":
+      return "Ordered";
+    case "Delivered":
+      return "Delivered";
+    case "Cancelled":
+      return "Cancelled";
+    case "abandoned":
+      return "Closed without payment";
+    default:
+      return status ? status.replace(/_/g, " ") : "";
+  }
+};
+
 export const isOrderStatus = (value: unknown): value is OrderStatus =>
   typeof value === "string" && (ORDER_STATUSES as readonly string[]).includes(value);
 

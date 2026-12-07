@@ -13,7 +13,7 @@ import FilterControls from 'apps/seller-ui/src/shared/components/filters/FilterC
 import { usePaginationAndFilters } from 'apps/seller-ui/src/hooks/usePaginationAndFilters'
 import { formatEgp } from "@packages/utils/currency";
 import { DELIVERY_STATUSES } from "@packages/utils/delivery-status";
-import { ORDER_STATUSES } from "@packages/utils/order-status";
+import { ORDER_STATUSES, orderStatusLabel } from "@packages/utils/order-status";
 
 const fetchOrders = async (queryString: string) => {
   const res = await axiosInstance.get(`/order/api/get-seller-orders?${queryString}`)
@@ -101,7 +101,7 @@ const OrdersTable = () => {
             ? "bg-green-100 text-green-800"
             : "bg-yellow-100 text-yellow-800"
         }`}>
-          {row.original.status}
+          {orderStatusLabel(row.original.status)}
         </span>
       ),
     },
@@ -213,7 +213,7 @@ const OrdersTable = () => {
                 { value: 'all', label: 'All Status' },
                 ...ORDER_STATUSES.filter((status) => status !== 'abandoned').map((status) => ({
                   value: status,
-                  label: status,
+                  label: orderStatusLabel(status),
                 })),
               ],
             },

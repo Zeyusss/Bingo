@@ -7,33 +7,12 @@ import React, { useEffect, useState } from "react";
 import { toast } from "react-hot-toast";
 import { formatEgp } from "@packages/utils/currency";
 import { orderAfterCancel, refundLine, refundStatusOf } from "apps/user-ui/src/shared/refund-status";
+import { orderStatusLabel } from "@packages/utils/order-status";
 import { paymentDeclineOf } from "apps/user-ui/src/shared/payment-decline";
 
-// The order status is a database token, not a sentence, and the buyer is the
-// one reading it. Only Paid is green: an order that has not been paid must not
-// look paid, whatever stage it is at.
-const statusLabel = (status?: string): string => {
-  switch (status) {
-    case "Paid":
-      return "Paid";
-    case "pending_payment":
-      return "Waiting for payment";
-    case "Pending":
-    case "pending":
-      return "Pending";
-    case "Ordered":
-      return "Ordered";
-    case "Delivered":
-      return "Delivered";
-    case "Cancelled":
-      return "Cancelled";
-    case "abandoned":
-      return "Closed without payment";
-    default:
-      return status ? status.replace(/_/g, " ") : "";
-  }
-};
-
+// The status words live in packages/utils/order-status.ts, where the seller's
+// screens read the same map. Only Paid is green: an order that has not been
+// paid must not look paid, whatever stage it is at.
 // Money still owed reads as waiting; a closed order reads as closed. Neither is
 // green.
 const statusTone = (status?: string): string => {
@@ -452,7 +431,7 @@ const page = () => {
         <p>
           <span className="font-semibold">Payment Status</span>{" "}
           <span className={paid ? "text-green-600 font-medium" : statusTone(order.status)}>
-            {statusLabel(order.status)}
+            {orderStatusLabel(order.status)}
           </span>
         </p>
         <p>
