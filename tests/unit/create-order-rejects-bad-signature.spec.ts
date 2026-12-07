@@ -36,7 +36,7 @@ jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
 jest.mock("../../apps/order-service/src/utils/stock-reservation", () => ({ releaseReservation: jest.fn() }));
 jest.mock("@packages/mail", () => ({ sendEmail: jest.fn() }));
 jest.mock("@packages/libs/logs/structured-logger", () => ({
-  createLogger: () => ({ info: jest.fn(), warn: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() }),
+  createLogger: () => ({ info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() }),
 }));
 
 import { createOrder } from "../../apps/order-service/src/controllers/order";

@@ -22,7 +22,7 @@ jest.mock("@packages/libs/redis", () => ({
 }));
 jest.mock("@packages/mail", () => ({ sendEmail: jest.fn() }));
 jest.mock("@packages/libs/logs/structured-logger", () => ({
-  createLogger: () => ({ info: jest.fn(), warn: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() }),
+  createLogger: () => ({ info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() }),
 }));
 jest.mock("@packages/libs/validation/country", () => ({ validateCountry: jest.fn(), isSupportedCountry: jest.fn(() => true) }));
 

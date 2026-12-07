@@ -24,7 +24,7 @@ jest.mock("@packages/libs/prisma", () => {
 });
 
 jest.mock("@packages/libs/logs/structured-logger", () => ({
-  createLogger: () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() }),
+  createLogger: () => ({ info: jest.fn(), error: jest.fn(), debug: jest.fn() }),
 }));
 
 import { createDiscountCodes } from "../../apps/product-service/src/controllers/product/discounts";
