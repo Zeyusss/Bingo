@@ -303,6 +303,7 @@ const incrementStats = async (
   conditions: Record<string, any>[],
   isNewVisitor: boolean,
   create: boolean,
+  countTheVisit: boolean,
 ) => {
   const inc: Record<string, number> = {};
   for (const { path, key } of increments) inc[`${path}.${key}`] = 1;
@@ -317,7 +318,15 @@ const incrementStats = async (
   const createDocument = () => {
     const doc: Record<string, any> = {
       shopId: { $oid: shopId },
-      totalVisitors: isNewVisitor ? 1 : 0,
+      // Row 860: a buyer's product view counts the visit that creates the row.
+      // Whichever event reaches the shop first creates it, and the shop visit's own
+      // visitor row is the only thing that can say this person was counted before -
+      // so a shop visit keeps asking it (row 941's answer, unchanged). A product
+      // view that creates the row is the shop's first known visit and nothing has
+      // counted it, so it seeds 1: seeding 0 is what left a shop showing no
+      // visitors while its buyers browsed, and the create is the one write that had
+      // the chance, because the update path only ever adds to what is there.
+      totalVisitors: countTheVisit ? 1 : 0,
       lastVisitedAt: now,
       createdAt: now,
       updatedAt: now,
@@ -455,7 +464,11 @@ const writeShopStats = async (event: any, isNewVisitor: boolean) => {
     // predicates and MongoDB refuses those in an upsert's query predicate (code
     // 224). The insert either creates the row or loses the race with E11000, and
     // either way no write lands without its cap conditions.
-    if (await incrementStats(event.shopId, increments, conditions, isNewVisitor, row === null)) return;
+    // A shop visit answers with its visitor row; any other shop-traffic event is
+    // the row's first known visit, so it counts itself (row 860).
+    const countTheVisit = isNewVisitor || event.action !== "shop_visit";
+    if (await incrementStats(event.shopId, increments, conditions, isNewVisitor, row === null, countTheVisit))
+      return;
   }
 
   throw new Error(
@@ -464,12 +477,29 @@ const writeShopStats = async (event: any, isNewVisitor: boolean) => {
   );
 };
 
+// Which events are shop traffic (row 860).
+//
+// A shop visit is, and so is a product view that names the shop: the buyer is on
+// the shop's own product page, and the beacon has carried the shopId all along
+// (apps/user-ui/src/shared/modules/product/product-details.page.tsx:80-98). The
+// consumer used to send only shop_visit here, so a shop whose buyers never opened
+// its page counted nothing - not the visitor, and not the country, city or device
+// maps. The other beacon actions are not shop traffic for this counter yet: a cart
+// add or a wishlist add can happen from a list page that names the shop without the
+// buyer having visited it, and counting those is a decision with its own cost.
+export const countsAsShopTraffic = (event: any) =>
+  event?.action === "shop_visit" ||
+  (event?.action === "product_view" && Boolean(event?.shopId));
+
 export const updateShopAnalytics = async (event: any) => {
   if (!event.shopId) return;
 
   let isNewVisitor = false;
 
-  if (event.action === "shop_visit") {
+  // Row 860: a buyer's product view is shop traffic, so it asks the same visitor
+  // question a shop visit does - one row per (shop, buyer), and the row is what
+  // makes twenty product views by one buyer twenty writes and one increment.
+  if (countsAsShopTraffic(event)) {
     if (event.userId) {
       try {
         isNewVisitor = await recordShopVisitor(event.shopId, event.userId);

@@ -62,6 +62,11 @@ const mockUpdateUserAnalytics = jest.fn(async () => {
 
 jest.mock("../../apps/kafka-service/src/services/analytics.service", () => ({
   __esModule: true,
+  // Row 860: main.ts asks which events are shop traffic, so the predicate has to be
+  // the real one here - a stub would let a TypeError decide what the batch records.
+  countsAsShopTraffic: jest.requireActual(
+    "../../apps/kafka-service/src/services/analytics.service",
+  ).countsAsShopTraffic,
   updateUserAnalytics: (...args: any[]) => mockUpdateUserAnalytics(...args),
   updateShopAnalytics: jest.fn(async () => {}),
 }));

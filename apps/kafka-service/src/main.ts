@@ -10,6 +10,7 @@ import { createLogger } from "@packages/libs/logs/structured-logger";
 import {
   updateUserAnalytics,
   updateShopAnalytics,
+  countsAsShopTraffic,
 } from "./services/analytics.service";
 
 const consumer = kafka.consumer({ groupId: "user-events-group" });
@@ -229,6 +230,11 @@ const applyEvent = async (event: any) => {
   }
   if (!event.action || !validActions.includes(event.action)) return;
   await updateUserAnalytics(event);
+  // A product view is shop traffic as well as product traffic (row 860): the
+  // beacon carries the shopId and this branch used to drop it, so a shop whose
+  // buyers never opened the shop's own page counted no visitor at all. The visitor
+  // row decides the count, so the same buyer's twenty views are one increment.
+  if (countsAsShopTraffic(event)) await updateShopAnalytics(event);
 };
 
 const runBatch = async () => {
