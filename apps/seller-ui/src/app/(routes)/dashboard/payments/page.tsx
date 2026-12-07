@@ -182,15 +182,15 @@ const SellerPayments = () => {
             Card payments appear when they succeed. Cash on delivery appears once it is confirmed collected, usually when the buyer confirms receipt or 7 days after delivery.
           </p>
         </div>
-        <div className="flex items-center gap-6">
-          <div className="bg-white px-4 py-2 rounded-full border border-gray-200 shadow-sm">
+        <div className="flex flex-wrap items-center gap-6">
+          <div className="bg-white px-4 py-2 rounded-full shrink-0 whitespace-nowrap border border-gray-200 shadow-sm">
             <span className="text-sm font-medium text-gray-700 font-[Work Sans]">{pagination.total} payments</span>
           </div>
           {/* The three figures are after refunds, and the labels say so: the
               dashboard's "Total Revenue" card is the same net figure, and a badge
               that said only "Total Revenue" over a gross sum was the same words
               for a different number (row 407). */}
-          <div className="bg-orange-50 px-4 py-2 rounded-full border border-orange-200 shadow-sm">
+          <div className="bg-orange-50 px-4 py-2 rounded-full shrink-0 whitespace-nowrap border border-orange-200 shadow-sm">
             <span className="text-sm text-orange-700 font-semibold font-[Work Sans]">
               Total Revenue (after refunds): {formatEgp(summary.totalRevenue)}
             </span>
@@ -200,18 +200,18 @@ const SellerPayments = () => {
               one refund from ten, so the amount given back and the amount taken
               before it are printed here, next to the net (row 407). */}
           {summary.refundsTotal > 0 && (
-            <div className="bg-white px-4 py-2 rounded-full border border-gray-200 shadow-sm">
+            <div className="bg-white px-4 py-2 rounded-full shrink-0 whitespace-nowrap border border-gray-200 shadow-sm">
               <span className="text-sm text-gray-700 font-[Work Sans]">
                 Refunds: {formatEgp(summary.refundsTotal)} (before refunds {formatEgp(summary.grossRevenue)})
               </span>
             </div>
           )}
-          <div className="bg-white px-4 py-2 rounded-full border border-gray-200 shadow-sm">
+          <div className="bg-white px-4 py-2 rounded-full shrink-0 whitespace-nowrap border border-gray-200 shadow-sm">
             <span className="text-sm text-gray-700 font-[Work Sans]">
               Platform fees: {formatEgp(summary.platformFeeTotal)}
             </span>
           </div>
-          <div className="bg-white px-4 py-2 rounded-full border border-gray-200 shadow-sm">
+          <div className="bg-white px-4 py-2 rounded-full shrink-0 whitespace-nowrap border border-gray-200 shadow-sm">
             <span className="text-sm text-gray-700 font-[Work Sans]">
               Your earnings (after refunds): {formatEgp(summary.sellerEarnings)}
             </span>
@@ -221,7 +221,7 @@ const SellerPayments = () => {
               revenue is counted above, their fee and earning are not, because
               nobody recorded them. */}
           {summary.unrecordedFeePayments > 0 && (
-            <div className="bg-amber-50 px-4 py-2 rounded-full border border-amber-200 shadow-sm">
+            <div className="bg-amber-50 px-4 py-2 rounded-full shrink-0 whitespace-nowrap border border-amber-200 shadow-sm">
               <span className="text-sm text-amber-800 font-[Work Sans]">
                 {summary.unrecordedFeePayments} {summary.unrecordedFeePayments === 1 ? "order" : "orders"} left out: no recorded fee
               </span>
