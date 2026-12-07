@@ -12,6 +12,7 @@ import http from "http";
 import { spawn } from "child_process";
 import { startStripeStub } from "./stripe-stub.mjs";
 import { refundReconcileChecks } from "./refund-reconcile.mjs";
+import { couponClaimRaceChecks } from "./coupon-claim-races.mjs";
 
 const GATEWAY = "http://localhost:8080";
 const MAIL = "http://localhost:8025";
@@ -2812,6 +2813,7 @@ await check("backfill-product-counters: a stale snapshot cannot put an edited fi
 // Stripe stub answering. Own file: see tests/e2e/refund-reconcile.mjs.
 if (MODE !== "early") {
   await refundReconcileChecks({ check, expect, prisma, stripeStub, run, state });
+  await couponClaimRaceChecks({ check, expect, run });
 }
 
 // ---------- summary ----------
