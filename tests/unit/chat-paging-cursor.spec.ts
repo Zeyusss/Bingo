@@ -18,7 +18,7 @@
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
-    message: { findMany: jest.fn() },
+    message: { findMany: jest.fn(), aggregateRaw: jest.fn() },
     conversationGroup: { findUnique: jest.fn() },
     participant: { findFirst: jest.fn() },
     sellers: { findUnique: jest.fn() },
@@ -60,6 +60,7 @@ jest.mock("@packages/error-handler", () => ({
 }));
 
 import prisma from "@packages/libs/prisma";
+import { storedContentAnswer } from "../support/message-content-fake";
 import {
   fetchMessages,
   fetchSellerMessages,
@@ -170,6 +171,9 @@ beforeEach(() => {
       take === undefined ? undefined : (skip ?? 0) + take,
     ),
   );
+  // Row 119: the page's bodies come from the raw documents, read with the
+  // pipeline message-read.ts sends, over the same rows the fake above pages.
+  db.message.aggregateRaw.mockImplementation(storedContentAnswer(rows));
   db.conversationGroup.findUnique.mockResolvedValue({
     id: conversationId,
     participantIds: [buyerId, sellerId],

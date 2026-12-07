@@ -16,6 +16,7 @@ import { NextFunction, Response } from "express";
 import { unset } from "@packages/libs/mongo/unset";
 import { findOrCreatePairConversation } from "@packages/utils/pair-conversation";
 import { pathParam } from "@packages/middleware/params";
+import { conversationPreview, readMessages } from "../message-read";
 
 // Paging a thread by offset has no stable order. A message that arrives between
 // the page-one and page-two requests shifts the window by one, and rows written
@@ -102,11 +103,14 @@ export const getUserConversations = async (req: any, res: Response, next: NextFu
 
     const conversationIds = conversations.map((c) => c.id);
 
-    const [allParticipants, lastMessages] = await Promise.all([
+    // Row 119: message rows are read through message-read.ts, the one door this
+    // service reads them through. Prisma cannot deserialize a stored body that
+    // is not text, and one such row used to take this whole list down.
+    const [allParticipants, lastRead] = await Promise.all([
       prisma.participant.findMany({
         where: { conversationId: { in: conversationIds }, sellerId: { not: null } },
       }),
-      prisma.message.findMany({
+      readMessages({
         // A message the sender took back is not the last message of a thread.
         where: { conversationId: { in: conversationIds }, AND: [unset("deletedAt")] },
         // Row 385: id breaks the tie, the same way the pager breaks it
@@ -128,7 +132,7 @@ export const getUserConversations = async (req: any, res: Response, next: NextFu
 
     const participantMap = new Map(allParticipants.map((p) => [p.conversationId, p]));
     const sellerMap = new Map(sellers.map((s) => [s.id, s]));
-    const lastMessageMap = new Map(lastMessages.map((m) => [m.conversationId, m]));
+    const lastMessageMap = new Map(lastRead.rows.map((m) => [m.conversationId, m]));
 
     // Row 387: the check answers boolean | undefined, and undefined means the
     // read failed. Coercing it with !! here is what turned a Redis outage into
@@ -159,7 +163,7 @@ export const getUserConversations = async (req: any, res: Response, next: NextFu
             lastSeenAt: participant?.lastSeenAt ?? null,
             avatar: seller?.shop?.avatar?.url || "https://ik.imagekit.io/w7lwh7wre/profile.webp?updatedAt=1754240423756",
           },
-          lastMessage: lastMessage?.content || "Say something to start a conversation",
+          lastMessage: conversationPreview(lastRead, lastMessage),
           lastMessageAt: lastMessage?.createdAt || group.updatedAt,
           ...(unreadCount === undefined ? {} : { unreadCount }),
         };
@@ -185,11 +189,12 @@ export const getSellerConversations = async (req: any, res: Response, next: Next
 
     const conversationIds = conversations.map((c) => c.id);
 
-    const [allParticipants, lastMessages] = await Promise.all([
+    // Row 119: the same single door as the buyer's list above.
+    const [allParticipants, lastRead] = await Promise.all([
       prisma.participant.findMany({
         where: { conversationId: { in: conversationIds }, userId: { not: null } },
       }),
-      prisma.message.findMany({
+      readMessages({
         // A taken-back message is gone for both sides, so the list shows the
         // newest message that is still there instead of a line the seller
         // cannot open.
@@ -210,7 +215,7 @@ export const getSellerConversations = async (req: any, res: Response, next: Next
 
     const participantMap = new Map(allParticipants.map((p) => [p.conversationId, p]));
     const userMap = new Map(users.map((u) => [u.id, u]));
-    const lastMessageMap = new Map(lastMessages.map((m) => [m.conversationId, m]));
+    const lastMessageMap = new Map(lastRead.rows.map((m) => [m.conversationId, m]));
 
     // Same as the buyer's list above: undefined survives the map, and the
     // payload below leaves the field out rather than publishing "offline".
@@ -236,7 +241,7 @@ export const getSellerConversations = async (req: any, res: Response, next: Next
             lastSeenAt: participant?.lastSeenAt ?? null,
             avatar: user?.avatar?.url || "https://ik.imagekit.io/w7lwh7wre/profile.webp?updatedAt=1754240423756",
           },
-          lastMessage: lastMessage?.content || "Say something to start a conversation",
+          lastMessage: conversationPreview(lastRead, lastMessage),
           lastMessageAt: lastMessage?.createdAt || group.updatedAt,
           ...(unreadCount === undefined ? {} : { unreadCount }),
         };
@@ -324,7 +329,7 @@ export const fetchMessages = async (
         }
       : null;
 
-    const messages = await prisma.message.findMany({
+    const { rows: messages } = await readMessages({
       where: {
         conversationId,
         AND: [unset("deletedAt"), ...(olderThanCursor ? [olderThanCursor] : [])],
@@ -420,7 +425,7 @@ export const fetchSellerMessages = async (
 
       isOnline = await isIdentityOnline("user", userParticipant.userId);
     }
-    const messages = await prisma.message.findMany({
+    const { rows: messages } = await readMessages({
       where: { conversationId, AND: [unset("deletedAt")] },
       // The same orderBy as the buyer read, tiebreaker included. The seller's
       // offset paging is otherwise untouched: making it keyset means its client
@@ -494,7 +499,21 @@ export const deleteMessage = async (
       return next(new AuthError("Unauthorized."));
     }
 
-    const message = await prisma.message.findUnique({ where: { id: messageId } });
+    // Row 119: the fields this handler uses, named. A full-row read deserializes
+    // `content` too, so a message whose stored body is not text could not be
+    // taken back at all - it threw P2023 here and answered 500 to the one action
+    // that removes it. The row is not rendered here, so its body is not read.
+    const message = await prisma.message.findUnique({
+      where: { id: messageId },
+      select: {
+        id: true,
+        conversationId: true,
+        senderId: true,
+        senderType: true,
+        createdAt: true,
+        deletedAt: true,
+      },
+    });
     if (!message) {
       return next(new NotFoundError("Message not found."));
     }
@@ -508,6 +527,9 @@ export const deleteMessage = async (
 
     await prisma.message.update({
       where: { id: messageId },
+      // Same reason: the update answers with the row it wrote, and the caller
+      // uses none of it.
+      select: { id: true },
       // The sender as the row records it. This needs no new source: the guard
       // above now requires the caller and the row's sender to be the same
       // identity, so deletedBy is that identity by construction.
