@@ -1480,3 +1480,54 @@ describe("row 729: a case decided with the money kept completes the order it lea
     });
   });
 });
+
+describe("a decision that carries no refund clears only what it owns", () => {
+  // A double that applies the where, so a guard naming the wrong state cannot pass
+  // by writing into a fake that ignores it.
+  const seedOrderRow = (row: any) => {
+    prisma.orders.findUnique.mockResolvedValue({ ...order, ...row });
+    prisma.__tx.orders.updateMany.mockImplementation(async (args: any) => {
+      const statusMatches =
+        args.where.refundStatus === undefined ||
+        (typeof args.where.refundStatus === "string" && args.where.refundStatus === row.refundStatus);
+      if (args.where.id !== row.id || !statusMatches) return { count: 0 };
+      Object.assign(row, args.data);
+      return { count: 1 };
+    });
+    return row;
+  };
+
+  it("clears this case's own hand-refund reservation", async () => {
+    const row = seedOrderRow({
+      id: "order-1",
+      refundStatus: "manual_pending",
+      refundOwedMinor: 4000,
+      refundNote: "A hand refund was started and has not been finished.",
+    });
+
+    await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "no_refund" });
+
+    expect(row.refundStatus).toBeNull();
+    expect(row.refundOwedMinor).toBeNull();
+    expect(row.refundNote).toBeNull();
+  });
+
+  it("leaves the provider's unsettled refund row alone", async () => {
+    // Seeded the way charge.refunded writes it (orders.ts:1455-1480): the provider
+    // has the refund and has not settled it, and that row is what stops the same
+    // refund being paid out by hand on top of it.
+    const row = seedOrderRow({
+      id: "order-1",
+      refundStatus: "manual",
+      refundOwedMinor: 8000,
+      refundNote:
+        "Stripe has a refund on this payment that has not settled (pending), so the money is not back yet. A person has to confirm it at the payment provider before this order is settled.",
+    });
+
+    await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "no_refund" });
+
+    expect(row.refundStatus).toBe("manual");
+    expect(row.refundOwedMinor).toBe(8000);
+    expect(row.refundNote).toContain("has not settled");
+  });
+});
