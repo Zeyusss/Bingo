@@ -11,6 +11,7 @@ import { kafka, kafkaEnabled } from "@packages/libs/kafka";
 import { netRevenueOf, netSaleOrderWhere, saleOrderWhere } from "@packages/utils/order-status";
 import { businessDayWhere } from "@packages/utils/day-window";
 import { visibleShopIds } from "@packages/libs/mongo/shop-visibility";
+import { notDeletedRequired } from "@packages/libs/mongo/unset";
 
 
 const COUNTRY_COORDS: Record<string, { lat: number; lng: number }> = {
@@ -167,7 +168,11 @@ async function checkKafka(): Promise<{ health: string; lag: number }> {
 
 export async function fetchSystemStats() {
   const [totalUsers, activeShopIds, ordersToday, dbLatency] = await Promise.all([
-    prisma.users.count(),
+    // Row 417: the users list shows non-deleted accounts by default (blocked
+    // ones included, with a flag), so the card counts the same set and the two
+    // agree. It used to be users.count() with no predicate, which added every
+    // deleted account the platform has ever had.
+    prisma.users.count({ where: { ...notDeletedRequired } }),
     // Row 411: "Active Sellers" counts the sellers a buyer can reach - verified,
     // not blocked, not deleted, shop not deleted - by asking the function the
     // storefront asks, so the card and the catalogue cannot disagree about who
