@@ -169,7 +169,10 @@ const writeShopStats = async (event: any, isNewVisitor: boolean) => {
     // by its fields and their order, so a map rebuilt from the same keys in another
     // order does not match (measured: 0 rows) - only the value as read does. A map
     // that is absent cannot be matched by an `equals` filter at all, which is what
-    // `updatedAt` is here for.
+    // `updatedAt` is here for. The maps narrow the match; the arm the specs pin is
+    // `updatedAt` - strip it and analytics-guard-arms' "keeps three cities" fails,
+    // while stripping the map comparisons leaves both analytics specs green (measured,
+    // 8 of 8 still passing).
     const guard: Record<string, any> = {
       shopId: event.shopId,
       updatedAt: existing.updatedAt,
