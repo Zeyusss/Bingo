@@ -143,7 +143,11 @@ describe("a line-derived revenue card against the order's own total", () => {
       join(__dirname, "../../apps/order-service/src/controllers/order/analytics.ts"),
       "utf8",
     );
-    expect(source).toContain("row.revenueEarned += totals.revenue;");
+    // Row 416 takes the refunded share off the same per-product row, so the pin is
+    // the helper's revenue less that deduction - still one product's line sum.
+    expect(source).toContain(
+      "row.revenueEarned += totals.revenue - (refundDeductions.get(productId) ?? 0);",
+    );
 
     // And the map those rows accumulate from is the helper's output: without this
     // the accumulation could be fed from anywhere and the case would still pass.
