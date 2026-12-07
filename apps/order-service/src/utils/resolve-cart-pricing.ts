@@ -3,7 +3,7 @@ import prisma from "@packages/libs/prisma";
 import { resolveCouponFromDb } from "./resolve-coupon";
 import { withProductNotDeleted } from "@packages/libs/mongo/unset";
 import { resolveVariant } from "./variant-key";
-import { sumLineAmounts } from "./money";
+import { sumLineAmounts, toPiastres } from "./money";
 
 export interface CartLineInput {
   id: string;
@@ -320,7 +320,7 @@ export function sessionTotalFromSubtotal(
   const total = coupon
     ? Math.max(0, subtotal - Number(coupon.discountAmount ?? 0))
     : subtotal;
-  return Math.round(total * 100) / 100;
+  return toPiastres(total);
 }
 
 /**
