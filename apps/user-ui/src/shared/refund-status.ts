@@ -1,12 +1,22 @@
-// What a buyer is told about a cancelled order's refund. The server records one
-// of three states in `refundStatus`, and each gets one sentence that is true of
-// that state: "pending" means the payment provider has the refund and it has not
-// settled, never that the money is back, and "manual" says our team has been
-// told, not that someone is working on it this minute.
+// What a buyer is told about a refund. The server records seven states, not the
+// three this module used to list: an order carries "refunded", "pending",
+// "manual", "manual_pending" and "disputed", and a case carries "failed" and
+// "manual_settled" as well. Every one of them has a sentence, and the sentences
+// live in @packages/utils/refund-copy so the page and the list cannot drift from
+// each other. Each sentence is true of its state: "pending" means the payment
+// provider has the refund and it has not settled, never that the money is back;
+// "manual" says our team has been told, not that someone is working on it this
+// minute; and "disputed" never promises a refund, because the bank is taking the
+// money back.
 
 import { isCashOnDelivery } from "@packages/utils/payment-method";
+import {
+  refundLabelFor,
+  refundLineFor,
+  type RefundState,
+} from "@packages/utils/refund-copy";
 
-export type RefundStatus = "refunded" | "pending" | "manual";
+export type RefundStatus = RefundState;
 
 type OrderRefund = {
   status?: string | null;
@@ -39,8 +49,16 @@ type OrderRefund = {
 export const refundStatusOf = (order: OrderRefund): RefundStatus | null => {
   if (isCashOnDelivery(order.paymentMethod)) return null;
   const value = order.refundStatus;
-  const known = value === "refunded" || value === "pending" || value === "manual";
-  if (!known) return null;
+  const known: readonly (string | null | undefined)[] = [
+    "refunded",
+    "pending",
+    "manual",
+    "manual_pending",
+    "manual_settled",
+    "failed",
+    "disputed",
+  ];
+  if (!known.includes(value)) return null;
   // A refund can be recorded on an order that still reads Paid: a refund made
   // in the Stripe dashboard moves the money and only sets refundStatus, and the
   // buyer used to see "Paid" and a total they had already been given back. The
@@ -68,35 +86,20 @@ export const orderAfterCancel = <T extends OrderRefund>(order: T, refund: Cancel
 // at all - so it must never read as money on its way. The reconciliation job
 // retries and marks the refund "manual" after a day, which is why the line can
 // promise the team takes over within a day (apps/order-service/src/jobs/order-lifecycle.job.ts).
-export const refundLine = (status: RefundStatus, method?: "card" | "cash" | null): string => {
-  if (status === "refunded") {
-    // Cash handed over has no payment method and no statement: the card sentence
-    // here would have the buyer watching a statement for money already in hand.
-    if (method === "cash") {
-      return "It was handed back to you in cash, so there is nothing to wait for on a statement.";
-    }
-    return "It has been issued to your payment method. It can take 5 to 10 business days to appear on your statement, depending on your bank.";
-  }
-  if (status === "pending") {
-    return "We are confirming this refund with the payment provider and will tell you as soon as it is confirmed. If we cannot confirm it within a day, our team will take over.";
-  }
-  return "It could not be refunded automatically. Our team has been told and will review it.";
-};
+export const refundLine = (status: RefundStatus, method?: "card" | "cash" | null): string =>
+  refundLineFor(status, method);
 
 /**
  * The line for a refund that failed at the provider while the order still reads
- * Paid, or null when there is no failure to report. Kept beside `refundLine`
- * rather than as a fourth `RefundStatus`: `refundStatusOf` maps an unknown status
- * to null, so a new status would render nothing at all.
+ * Paid, or null when there is no failure to report. The failure reaches the buyer
+ * two ways: the order's `refundStatus` can be "failed", and a case's automatic
+ * refund can fail while the order keeps no refund status at all, which is what
+ * `refundFailed` carries. Both read the same sentence, from one place.
  */
 export const refundFailedLine = (order: OrderRefund): string | null =>
   order.refundFailed === true
-    ? "The automatic refund did not go through. Our team has it and will settle it with you directly; nothing has come back on your payment method yet."
+    ? refundLineFor("failed")
     : null;
 
 /** A short label, for the order list. */
-export const refundLabel = (status: RefundStatus): string => {
-  if (status === "refunded") return "Refund issued";
-  if (status === "pending") return "Refund pending";
-  return "Refund needs review";
-};
+export const refundLabel = (status: RefundStatus): string => refundLabelFor(status);

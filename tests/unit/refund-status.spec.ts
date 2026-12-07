@@ -38,7 +38,19 @@ describe("refundStatusOf", () => {
 
   it("says nothing when the row carries no state it understands", () => {
     expect(refundStatusOf({ ...card, refundStatus: null })).toBe(null);
-    expect(refundStatusOf({ ...card, refundStatus: "disputed" })).toBe(null);
+    // "skipped" is the reconciliation job's own outcome for a row another runner
+    // already took: a buyer is never told about it, so it must stay unknown here.
+    expect(refundStatusOf({ ...card, refundStatus: "skipped" })).toBe(null);
+    expect(refundStatusOf({ ...card, refundStatus: "something-new" })).toBe(null);
+  });
+
+  it("shows every state the server records, not the three this module used to list", () => {
+    // A failed refund, a hand payout and a chargeback in flight each read as a
+    // paid order with no refund line at all while only three states were known.
+    expect(refundStatusOf({ ...card, refundStatus: "manual_pending" })).toBe("manual_pending");
+    expect(refundStatusOf({ ...card, refundStatus: "manual_settled" })).toBe("manual_settled");
+    expect(refundStatusOf({ ...card, refundStatus: "failed" })).toBe("failed");
+    expect(refundStatusOf({ ...card, refundStatus: "disputed" })).toBe("disputed");
   });
 });
 
@@ -129,6 +141,60 @@ describe("the buyer-facing words", () => {
     expect(refundLine("refunded", "card")).toBe(card);
     expect(refundLine("refunded")).toBe(card);
     expect(refundLine("refunded", null)).toBe(card);
+  });
+
+  it("gives each state added for row 538 its own sentence", () => {
+    const lines = (["manual_pending", "manual_settled", "failed", "disputed"] as const).map((s) =>
+      refundLine(s),
+    );
+    for (const line of lines) {
+      expect(/^[A-Z]/.test(line)).toBe(true);
+      expect(line.endsWith(".")).toBe(true);
+    }
+    // Four states, four sentences: falling through to one shared sentence is what
+    // made them indistinguishable from "needs review" in the first place.
+    expect(new Set(lines).size).toBe(4);
+  });
+
+  it("says the money is still owed while a hand refund waits, and does not send the buyer to a statement", () => {
+    const line = refundLine("manual_pending").toLowerCase();
+    expect(line).toContain("still owed");
+    expect(line).toContain("by hand");
+    expect(line).toContain("will not appear on a statement");
+    expect(line).not.toContain("5 to 10 business days");
+  });
+
+  it("says a hand payout was made, rather than leaving the buyer watching a statement", () => {
+    const line = refundLine("manual_settled").toLowerCase();
+    expect(line).toContain("paid back by our team");
+    expect(line).toContain("nothing to wait for on a statement");
+    expect(line).not.toContain("5 to 10 business days");
+  });
+
+  it("never promises a refund on a chargeback, because the bank is taking the money back", () => {
+    const line = refundLine("disputed").toLowerCase();
+    expect(line).toContain("chargeback");
+    expect(line).toContain("bank");
+    // The exact sentence that shipped over a refusal tonight. It must not come back.
+    expect(line).not.toContain("you will still be refunded");
+    expect(line).not.toContain("still be refunded");
+    expect(line).not.toContain("5 to 10 business days");
+    expect(line).not.toContain("nothing to wait for on a statement");
+    expect(refundLabel("disputed")).not.toMatch(/refund/i);
+  });
+
+  it("gives every state a distinct label, including the three the list could not tell apart", () => {
+    const states = [
+      "refunded",
+      "pending",
+      "manual",
+      "manual_pending",
+      "manual_settled",
+      "failed",
+      "disputed",
+    ] as const;
+    const labels = states.map((s) => refundLabel(s));
+    expect(new Set(labels).size).toBe(states.length);
   });
 
   it("says the automatic refund failed, and says it only when it did", () => {
