@@ -1384,3 +1384,32 @@ describe("row 341: an arriving message moves the seller's list only when they ar
     expect(container.scrollTop).toBe(0);
   });
 });
+
+// Row 119: a message row whose stored body is not text.
+//
+// The socket's shape check and the Kafka consumer both refuse a body that is not
+// a string, so nothing writes one today. A row written before either existed, or
+// by a raw write, is still returned by the read - and both inboxes called
+// content.match on it, which throws and unmounts the thread. The reader lost the
+// whole conversation because of one message, which is the harm this asserts
+// against: the other messages stay on screen.
+describe("row 119: a stored body that is not text", () => {
+  it("renders the rest of the thread instead of taking the page down", async () => {
+    const original = all[0];
+    all[0] = { ...original, content: { a: 1 } };
+    try {
+      render(<BuyerInbox />);
+      await settle();
+
+      // The thread is still there, with the message before the poisoned one.
+      expect(screen.getByText("message 13")).toBeTruthy();
+      expect(screen.getByText("message 12")).toBeTruthy();
+      // And the row itself says what it is. A fix that filtered the row out
+      // entirely would pass the two assertions above, which is why this one is
+      // here: the row is kept, and it answers the question.
+      expect(screen.getByText("This message can't be shown")).toBeTruthy();
+    } finally {
+      all[0] = original;
+    }
+  });
+});
