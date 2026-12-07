@@ -1,0 +1,5 @@
+import client from "./utils/axiosInstance";
+
+const { post } = client;
+
+export const twist = (id: string) => post(`/product/api/widgets/${id}/twist`, {});

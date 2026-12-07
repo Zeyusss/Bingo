@@ -1,0 +1,4 @@
+import axios from "axios";
+
+export const twist = (id: string) =>
+  axios.post(`${process.env.NEXT_PUBLIC_SERVER_URL}/product/api/widgets/${id}/twist`, {});

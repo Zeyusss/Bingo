@@ -1,0 +1,3 @@
+import axios from "./utils/axiosInstance";
+
+export const twist = (id: string) => axios.post(`/product/api/widgets/${id}/twist`, {});
