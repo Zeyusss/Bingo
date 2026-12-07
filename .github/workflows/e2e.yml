@@ -106,13 +106,18 @@ jobs:
       - run: npx prisma generate
       - run: npx prisma db push --skip-generate
 
-      # The release claims a row and gives its units back in one transaction, and
-      # the give-back is a raw `update` command. That the raw command joins the
-      # transaction is a runtime property of the driver, not a documented one, so
-      # this spec is the tripwire: it writes through a transaction handle, throws,
-      # and asserts nothing landed. It is allowed to fail the job on purpose, and it
-      # fails if MONGO_TEST_URL is missing rather than skipping itself.
-      - name: Stock release spec (needs the replica set above)
+      # All eight integration specs run here, not just the stock release one. The
+      # step used to be named after that single spec, which is why a red run has
+      # been read all night as "one spec is failing" while three different ones
+      # failed across runs.
+      #
+      # The stock release spec is the tripwire among them: the release claims a row
+      # and gives its units back in one transaction, the give-back is a raw `update`
+      # command, and that the raw command joins the transaction is a runtime property
+      # of the driver rather than a documented one. It writes through a transaction
+      # handle, throws, and asserts nothing landed. It is allowed to fail the job on
+      # purpose, and it fails if MONGO_TEST_URL is missing rather than skipping.
+      - name: Integration specs (need the replica set above)
         env:
           MONGO_TEST_URL: mongodb://localhost:27017/bingo_integration?replicaSet=rs0&directConnection=true
         # Every spec in this step shares one database, and five of them delete
