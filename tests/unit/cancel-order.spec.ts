@@ -548,6 +548,30 @@ describe("cancelOrder", () => {
     expect(db.notifications.create.mock.calls[0][0].data.message).toContain("stock is back");
   });
 
+  it("tells the seller the refund was not recorded when the order write fails", async () => {
+    // The provider took the refund but the order's copy of it could not be
+    // written. "The payment was refunded." is then a claim about a record that
+    // does not carry it, and the dispute path already refuses to make it for the
+    // same condition - so one order reads the same way whichever path cancelled
+    // it.
+    processRefund.mockResolvedValue({ refunded: true, message: "refunded" });
+    db.orders.update.mockRejectedValueOnce(new Error("mongo down"));
+    await run({ ...baseOrder, status: "Paid", paymentMethod: "Credit Card", paymentIntentId: "pi_1" });
+    const seller = db.notifications.create.mock.calls
+      .map((c: any[]) => c[0].data)
+      .find((d: any) => d.receiverId === "seller-1");
+    expect(seller.message).toContain("has not been recorded on the order yet");
+    expect(seller.message).not.toContain("The payment was refunded.");
+    // The buyer is the stronger case: one sentence, no order page to check it
+    // against, and money they are waiting for that nothing is tracking.
+    const buyer = db.notifications.create.mock.calls
+      .map((c: any[]) => c[0].data)
+      .find((d: any) => d.receiverId === "user-1");
+    expect(buyer.message).toContain("has not been recorded on the order yet");
+    expect(buyer.message).not.toContain("The payment was refunded");
+    expect(buyer.title).toBe("Your refund has not been recorded yet");
+  });
+
   it("does not talk about a refund to a cash on delivery buyer", async () => {
     // Nothing was paid online, so "we could not confirm your refund" would be
     // nonsense to this buyer.

@@ -87,6 +87,13 @@ export type BuyerRefundCopyOptions = {
    * tell a partial settlement from a full one.
    */
   amountMinor?: number;
+  /**
+   * The write that records the refund on the order failed, so the order says
+   * nothing about it. The buyer has one sentence and no way to check it, so the
+   * message must not describe the money as done: a re-read returns the old status
+   * and nothing is tracking what the buyer is waiting for.
+   */
+  unrecorded?: boolean;
 };
 
 const openingClause = ({ orderId, by, lead }: BuyerRefundCopyOptions): string => {
@@ -126,22 +133,28 @@ export const buyerRefundCopy: Record<
   BuyerRefundState,
   (options: BuyerRefundCopyOptions) => { title: string; message: string }
 > = {
-  refunded: (options) => ({
-    title: "Your refund was issued",
-    // Issued, not "on its way": the provider has a refund, which is not the same
-    // claim as the money arriving.
-    //
-    // A hand payout is not a provider refund and must not borrow its sentence: no
-    // payment method took this money, no statement will show it, and there is no
-    // provider timeline to wait out. The amount is the one the payout recorded,
-    // which can be less than the order's total.
-    message:
-      options.method === "cash"
-        ? `${openingClause(options)}. ${cashRefundSentence(options)}`
-        : options.scope === "agreed"
-        ? `${openingClause(options)}. The refund has been issued to your payment method and can take ${REFUND_WAITING_TIME} to appear on your statement, depending on your bank.`
-        : `${openingClause(options)}. The payment was refunded: the money has been issued to your payment method and can take ${REFUND_WAITING_TIME} to appear on your statement, depending on your bank.`,
-  }),
+  refunded: (options) =>
+    options.unrecorded
+      ? {
+          title: "Your refund has not been recorded yet",
+          message: `${openingClause(options)}. Your refund has not been recorded on the order yet, so our team has to check it and record it.`,
+        }
+      : {
+          title: "Your refund was issued",
+          // Issued, not "on its way": the provider has a refund, which is not the
+          // same claim as the money arriving.
+          //
+          // A hand payout is not a provider refund and must not borrow its
+          // sentence: no payment method took this money, no statement will show
+          // it, and there is no provider timeline to wait out. The amount is the
+          // one the payout recorded, which can be less than the order's total.
+          message:
+            options.method === "cash"
+              ? `${openingClause(options)}. ${cashRefundSentence(options)}`
+              : options.scope === "agreed"
+              ? `${openingClause(options)}. The refund has been issued to your payment method and can take ${REFUND_WAITING_TIME} to appear on your statement, depending on your bank.`
+              : `${openingClause(options)}. The payment was refunded: the money has been issued to your payment method and can take ${REFUND_WAITING_TIME} to appear on your statement, depending on your bank.`,
+        },
 
   pending: (options) => ({
     // The title has to match the branch: where nothing watches the refund, no
