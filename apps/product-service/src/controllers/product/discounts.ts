@@ -1,9 +1,21 @@
 import { ForbiddenError, NotFoundError, ValidationError } from "@packages/error-handler";
 import prisma from "@packages/libs/prisma";
+import { createLogger } from "@packages/libs/logs/structured-logger";
 import { sendZodValidationError } from "@packages/libs/validation/zodValidation";
 import { NextFunction, Response } from "express";
 import { createDiscountCodesSchema } from "../../schemas/product.schemas";
 import { pathParam } from "@packages/middleware/params";
+import {
+  releaseDiscountCodeClaim,
+  takeDiscountCodeClaim,
+} from "../../utils/discount-code-claim";
+import {
+  MAX_ACTIVE_DISCOUNT_CODES,
+  canCreateDiscountCode,
+  summarizeDiscountCodes,
+} from "@packages/utils/discount-code";
+
+const logger = createLogger("product-service");
 
 // create discount code
 export const createDiscountCodes = async (
@@ -38,34 +50,134 @@ export const createDiscountCodes = async (
         ),
       );
     }
+    // Row 447: the eight-active-code cap lived only in the seller's page, so the
+    // API accepted what the screen refused - the cap was a suggestion. It is
+    // counted here with the same predicate the page counts with, over the same
+    // rule the checkout refuses a code by (expired, or its uses spent), so the
+    // number the seller is shown and the number the server enforces cannot
+    // disagree.
+    //
+    // The count and the create happen under the seller's claim, because a read
+    // before the create is not a limit: two creates that overlap would both read
+    // the same count and both create, and the unique index on discountCode only
+    // answers the same code sent twice, not eight different ones sent at once.
+    // The claim is a row keyed uniquely on the seller, so the second concurrent
+    // create cannot take it; it refuses instead of counting a number that is
+    // about to change. It is not a counter - the codes collection stays the only
+    // place that says how many codes are active, so the two cannot drift.
+    // The read is narrowed to the codes that could still be live: an expiry in
+    // the past is not active under the same predicate the count uses, so it is
+    // filtered at the store rather than counted and then discarded. It cannot be
+    // a count(): "its uses are spent" compares usedCount against maxUses, which
+    // Prisma cannot express as a filter, so the liveness rule has to run over
+    // four fields of the rows that survive the expiry filter.
+    const claim = await takeDiscountCodeClaim(req.seller.id);
+    if (!claim) {
+      // Held by a create for this same shop that has not finished. Refusing is
+      // the point: the count the other request is about to change is not one
+      // this request may read and act on.
+      return next(
+        new ValidationError(
+          "Another discount code is being saved for this shop right now. Please try again in a moment.",
+        ),
+      );
+    }
+
+    // The count the cap is decided on, read at two points: before the create and
+    // again after it. One read, so the two questions cannot drift apart.
+    const liveCodes = () =>
+      prisma.discount_codes.findMany({
+        where: {
+          sellerId: req.seller.id,
+          // A code with no expiry is the normal case: the create omits the
+          // field, so it is absent rather than null. Both spellings are listed,
+          // and the isSet arm is what makes the null arm safe to write - a bare
+          // null on an optional field matches a stored null and no absent field,
+          // which is the trap unset() exists for.
+          OR: [
+            { expiresAt: { isSet: false } },
+            { expiresAt: null },
+            { expiresAt: { gt: new Date() } },
+          ],
+        },
+        select: { discountType: true, expiresAt: true, maxUses: true, usedCount: true },
+      });
 
     let discount_code;
     try {
-      discount_code = await prisma.discount_codes.create({
-        data: {
-          public_name,
-          discountType,
-          discountValue,
-          discountCode,
-          ...(expiresAt ? { expiresAt } : {}),
-          // Null means unlimited; the checkout reads these two fields.
-          ...(maxUses ? { maxUses } : {}),
-          ...(perUserLimit ? { perUserLimit } : {}),
-          sellerId: req.seller.id,
-        },
-      });
-    } catch (error: any) {
-      // Two parallel creates can both pass the check above; the unique
-      // constraint lets one through, and the other lands here.
-      if (error?.code === "P2002") {
+      if (!canCreateDiscountCode(await liveCodes())) {
         return next(
           new ValidationError(
-            "Discount code already available please use a different code!",
+            `You can only create up to ${MAX_ACTIVE_DISCOUNT_CODES} discount codes.`,
           ),
         );
       }
-      throw error;
+
+      try {
+        discount_code = await prisma.discount_codes.create({
+          data: {
+            public_name,
+            discountType,
+            discountValue,
+            discountCode,
+            ...(expiresAt ? { expiresAt } : {}),
+            // Null means unlimited; the checkout reads these two fields.
+            ...(maxUses ? { maxUses } : {}),
+            ...(perUserLimit ? { perUserLimit } : {}),
+            sellerId: req.seller.id,
+          },
+        });
+      } catch (error: any) {
+        // The same code sent twice lands here; the unique index answers it.
+        if (error?.code === "P2002") {
+          return next(
+            new ValidationError(
+              "Discount code already available please use a different code!",
+            ),
+          );
+        }
+        throw error;
+      }
+
+      // Row 447, the half the lease cannot cover. The claim is a lease, so a
+      // create that outlives it can still land after a later request took the
+      // claim and counted a shop that did not have this code yet - both creates
+      // succeed and the shop ends at nine, which is the same burst, just slower.
+      // Counting again here is what makes the cap hold whatever the lease does,
+      // instead of the lease having to be long enough to guess how slow a create
+      // can be, and it also covers two claims both getting in, which the unique
+      // index is supposed to prevent and the cap should not rely on.
+      //
+      // Over the cap, not at it: the code just created is one of the codes this
+      // count returns, so eight is the seller's eighth and correct, while nine is
+      // this create having gone past it - and the code it just wrote is the one
+      // that has to come back out.
+      if (summarizeDiscountCodes(await liveCodes()).activeCodes > MAX_ACTIVE_DISCOUNT_CODES) {
+        await prisma.discount_codes.deleteMany({ where: { id: discount_code.id } });
+        return next(
+          new ValidationError(
+            `You can only create up to ${MAX_ACTIVE_DISCOUNT_CODES} discount codes.`,
+          ),
+        );
+      }
+    } finally {
+      // Released whichever way the create went, so a refused or failed create
+      // does not leave the seller locked out until the claim goes stale.
+      //
+      // A release that throws must not reach the seller as a failed create: this
+      // runs before the 201 is sent, so an error here would report a code that is
+      // written as a failure, and the retry would then be told the code already
+      // exists. The claim goes stale on its own, so a logged failure costs the
+      // seller one lease at worst - which is the same path a crash leaves.
+      try {
+        await releaseDiscountCodeClaim(req.seller.id, claim);
+      } catch (error: any) {
+        logger.error(
+          `Could not release the discount code claim of seller ${req.seller.id}: ${error?.message || error}`,
+        );
+      }
     }
+
     res.status(201).json({
       success: true,
       discount_code,

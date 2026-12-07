@@ -196,6 +196,17 @@ model job_watermarks {
   updatedAt DateTime  @updatedAt
 }
 
+// Row 447: one claim per seller, so two creates for the same shop cannot both
+// read the same count and both create. The row is the lock, not a counter - the
+// codes collection stays the only place that says how many codes are active, so
+// nothing can drift. lockedAt is what makes a claim left behind by a crash
+// takeable: anything older than the timeout is taken over by the next request.
+model discountCodeClaims {
+  id       String   @id @default(auto()) @map("_id") @db.ObjectId
+  sellerId String   @unique
+  lockedAt DateTime
+}
+
 model discount_codes {
   id            String   @id @default(auto()) @map("_id") @db.ObjectId
   public_name   String
