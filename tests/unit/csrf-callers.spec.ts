@@ -263,17 +263,26 @@ describe("the caller scan", () => {
     // Stripping comments has to know strings: `"https://example.com/docs"` on the
     // same line as the registration is not a comment, and a reader that cuts the
     // line there loses the route and passes a tokenless caller.
+    //
+    // This one and its call-side twin do not fail on the reader before the
+    // stripper existed - there was no stripper to break them. They are guards
+    // against a bad one, not reproducers of the gap, and they should not be
+    // counted as proof that the gap was closed.
     const result = scanCsrfCallers(tree);
 
     expect(files(result)).toContain("docsCaller.ts");
   });
 
   it("reports a registration whose path it cannot read", () => {
-    // A registration it cannot parse is a route the scan says nothing about while
-    // the run stays green. Reporting it is the same decision the undecided calls
-    // get: the scan could not read it, so it cannot pass.
+    // A minimal tree on purpose: the shared fixture tree already holds deliberate
+    // violations, so a run that exits 1 there proves nothing about this rule. Here
+    // the only thing in the tree is a guarded write this reader cannot resolve and
+    // the caller it would have been matched against. The old reader exits 0 with
+    // that write sitting in the tree unread; this one exits 1 naming the file and
+    // the argument.
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "csrf-unresolved-"));
-    materialise(FIXTURES, root);
+    fs.mkdirSync(path.join(root, "apps/demo-service/src/routes"), { recursive: true });
+    fs.mkdirSync(path.join(root, "apps/demo-ui/src"), { recursive: true });
     fs.writeFileSync(
       path.join(root, "apps/demo-service/src/routes/unresolved.routes.ts"),
       [
@@ -291,13 +300,24 @@ describe("the caller scan", () => {
         "",
       ].join("\n"),
     );
+    fs.writeFileSync(
+      path.join(root, "apps/demo-ui/src/pokeCaller.ts"),
+      [
+        'import axios from "axios";',
+        "",
+        "export const poke = (id: string) => axios.post(`/product/api/widgets/${id}/poke`, {});",
+        "",
+      ].join("\n"),
+    );
 
-    const result = scanCsrfCallers(root);
     const code = report(root, () => undefined, () => undefined);
+    const result = scanCsrfCallers(root);
 
-    expect(result.unresolvedRoutes.length).toBe(1);
-    expect(result.unresolvedRoutes[0]).toContain("unresolved.routes.ts pathFor");
+    // The exit code first: on the reader without this rule the run passes with the
+    // write sitting in the tree unread, and that is the statement worth failing on.
     expect(code).toBe(1);
+    expect(result.unresolvedRoutes).toHaveLength(1);
+    expect(result.unresolvedRoutes[0]).toContain("unresolved.routes.ts pathFor");
   });
 
   it("finds nothing to report on this repository", () => {
