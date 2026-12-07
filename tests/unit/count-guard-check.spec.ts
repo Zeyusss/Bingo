@@ -15,7 +15,7 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 
-const { scan, blankStringsKeepingExpressions, holdsAHigherBar } = require("../../scripts/count-guard-check");
+const { scan, writeFnHashes, blankStringsKeepingExpressions, holdsAHigherBar } = require("../../scripts/count-guard-check");
 
 const FIXTURES = path.join(__dirname, "fixtures/count-guard");
 
@@ -326,6 +326,34 @@ describe("the guarded-write check", () => {
     expect(after.problems.join("\n")).toContain("stale entry");
   });
 
+  // A guard value is the most likely thing to change in a money-adjacent where,
+  // and the statement key cannot see it when the value sits in a read above the
+  // write. Neither could the hash while string contents were blanked: this tree
+  // turned role: "admin" into role: "seller" and the run stayed green, with the
+  // reason still describing the admin read.
+  it("fails an entry whose guard value changed inside the function", () => {
+    const root = materialise("caught-guard-value-in-read");
+    const first = scan({ rootDir: root, roots: ["."], allow: [] });
+    const finding = first.findings[0];
+    const entry = {
+      rule: finding.rule,
+      file: finding.file,
+      fn: finding.fn,
+      stmt: finding.statement,
+      reason: "deliberate here, and only here",
+      fnHash: finding.fnHash,
+    };
+    expect(scan({ rootDir: root, roots: ["."], allow: [entry] }).problems).toEqual([]);
+
+    const file = path.join(root, finding.file);
+    fs.writeFileSync(file, fs.readFileSync(file, "utf8").replace('role: "admin"', 'role: "seller"'));
+
+    const after = scan({ rootDir: root, roots: ["."], allow: [entry] });
+    // The write itself did not move: only the read above it did.
+    expect(after.findings[0].statement).toBe(finding.statement);
+    expect(after.problems.join("\n")).toContain("stale entry");
+  });
+
   // The other direction, and the reason the hash is taken over the masked body:
   // a comment is not a change in behaviour, and an entry that failed on one
   // would be regenerated without being read.
@@ -366,5 +394,53 @@ describe("the guarded-write check", () => {
     // The self-check the check runs on itself: every entry must match exactly one
     // write in the tree it ships with.
     expect(scan().problems).toEqual([]);
+  });
+});
+
+describe("the hash writer", () => {
+  const script = path.join(__dirname, "../../scripts/count-guard-check.js");
+  const copy = (): string => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "count-guard-writer-"));
+    const file = path.join(dir, "count-guard-check.js");
+    fs.writeFileSync(file, fs.readFileSync(script, "utf8"));
+    return file;
+  };
+
+  // The walk pairs the nth block with the nth entry and stops when either list
+  // runs out, so a block it never visited used to be reported as success: the
+  // reviewer malformed the LAST block's opening line and got exit 0 with "fn
+  // hashes: 0 of 45 entries written". Every earlier block is caught by the file
+  // and fn check; the last one has nothing after it to disagree with.
+  it("refuses to write when it has not paired every entry", () => {
+    const source = fs.readFileSync(script, "utf8");
+    const start = source.indexOf("const ALLOW = [");
+    const end = source.indexOf("\n];", start);
+    const list = source.slice(start, end);
+
+    // The walk stops when the file or the entry list runs out. A file that ends
+    // one block early is the shape the reviewer found: 44 entries paired, the
+    // 45th never visited, and the run used to report success and write anyway.
+    const file = copy();
+    const last = list.lastIndexOf("\n  {\n");
+    const short = source.slice(0, start) + list.slice(0, last) + "\n];\n";
+    fs.writeFileSync(file, short);
+    expect(() => writeFnHashes({ file })).toThrow(/paired \d+ of \d+ entries/);
+    expect(fs.readFileSync(file, "utf8")).toBe(short);
+
+    // The other shape of the same defect: a block whose opening line is not
+    // exactly "  {" is skipped, and the pairing goes out of step. That one was
+    // already caught by the file and fn check, and it still has to be.
+    const other = copy();
+    const broken = source.slice(0, start) + list.slice(0, last) + "\n  { \n" + list.slice(last + 5) + source.slice(end);
+    fs.writeFileSync(other, broken);
+    expect(() => writeFnHashes({ file: other })).toThrow(/out of step|paired \d+ of \d+ entries/);
+    expect(fs.readFileSync(other, "utf8")).toBe(broken);
+  });
+
+  it("writes nothing and says nothing changed when every hash is current", () => {
+    const file = copy();
+    const before = fs.readFileSync(file, "utf8");
+    expect(() => writeFnHashes({ file })).not.toThrow();
+    expect(fs.readFileSync(file, "utf8")).toBe(before);
   });
 });
