@@ -24,16 +24,23 @@ let redis: any;
 let server: Server;
 let port: number;
 let createWebSocketServer: any;
+let closeChatSockets: any;
 let answerHelpRequest: any;
 
 type Frame = any;
 const frames: Record<string, Frame[]> = { buyer: [], seller: [] };
+
+// Every socket this spec opens, so teardown closes them even when an assertion
+// throws part way through. A client left open keeps the http server from closing,
+// and the run then sits alive after its assertions until the job times out.
+const opened: WebSocket[] = [];
 
 const openSocket = (token: string, who: string): Promise<WebSocket> =>
   new Promise((resolve, reject) => {
     const ws = new WebSocket(`ws://127.0.0.1:${port}`, {
       headers: { authorization: `Bearer ${token}` },
     });
+    opened.push(ws);
     ws.on("message", (raw: any) => frames[who].push(JSON.parse(raw.toString())));
     ws.on("open", () => resolve(ws));
     ws.on("error", reject);
@@ -76,7 +83,7 @@ beforeAll(async () => {
 
   prisma = require("@packages/libs/prisma").default;
   redis = require("@packages/libs/redis").default;
-  ({ createWebSocketServer } = require("../../apps/chatting-service/src/websocket"));
+  ({ createWebSocketServer, closeChatSockets } = require("../../apps/chatting-service/src/websocket"));
   ({ answerHelpRequest } = require("../../apps/order-service/src/controllers/order/cases"));
 
   server = createServer();
@@ -86,9 +93,37 @@ beforeAll(async () => {
 }, 60000);
 
 afterAll(async () => {
-  await new Promise<void>((resolve) => server?.close(() => resolve()));
+  // Everything this spec started, closed in the order that lets each one finish.
+  // The sockets go first: an open websocket client is a handle that keeps the
+  // http server from closing, and the server cannot close while one is attached.
+  // Then closeChatSockets, which is the service's own teardown - it clears the
+  // presence reaper interval and stops the live bus subscriber, and those two are
+  // what kept this process alive after the run: the reaper is a 60 s interval and
+  // the subscriber is an ioredis connection, so a suite that never called this
+  // printed its results and then sat there until CI killed the job. --forceExit
+  // would hide exactly that, and the next spec that opens a socket would inherit
+  // it, so the handle is closed here instead.
+  for (const ws of opened) {
+    try { ws.close(); } catch {}
+  }
+  opened.length = 0;
+  await wait(200);
+  try { closeChatSockets?.(); } catch {}
+  await wait(200);
+  server?.closeAllConnections?.();
+  await new Promise<void>((resolve) => (server ? server.close(() => resolve()) : resolve()));
+  // Quit and wait for the client's own close event before returning: the shared
+  // client logs "Redis connection closed" from its close listener, and a log that
+  // lands after jest has finished the run is a failed run with a passing suite in
+  // it - which is the same kind of lie as a green skip, one layer down.
+  if (redis) {
+    const closed = new Promise<void>((resolve) => {
+      redis.once?.("close", () => resolve());
+    });
+    try { await redis.quit?.(); } catch {}
+    await Promise.race([closed, wait(2000)]);
+  }
   await prisma?.$disconnect();
-  try { await redis?.quit?.(); } catch {}
 });
 
 beforeEach(async () => {
@@ -161,18 +196,12 @@ it("tells the buyer the seller answered, and counts the line", async () => {
     json(body: any) { this.body = body; return this; },
   };
   const next = (error: any) => { throw error; };
-  const fs = require("fs");
-  const trace = (m: string) => fs.appendFileSync("/tmp/row493-trace.log", `${Date.now()} ${m}\n`);
-  fs.writeFileSync("/tmp/row493-trace.log", "start\n");
-  const ticker = setInterval(() => trace("tick"), 1000);
-  trace("before answer");
-  const t0 = Date.now();
-  answerHelpRequest(req, res, next)
-    .then(() => trace("answer resolved"))
-    .catch((e: any) => trace("answer threw " + (e && e.message)));
-  await new Promise((r) => setTimeout(() => { trace("race timeout"); r(null); }, 3000));
-  trace("after race " + (Date.now() - t0) + " status " + res.statusCode);
-  clearInterval(ticker);
+  // Awaited. This used to be raced against a 3 s timer with a trace file and a
+  // one-second interval beside it: the interval was a handle of its own, and the
+  // race meant a controller that never resolved was read as a pass with an empty
+  // body instead of a failure. If it hangs now the test times out and says so.
+  await answerHelpRequest(req, res, next);
+  expect(res.statusCode).toBe(200);
 
   // The line is stored: this is not a lost write.
   const stored = await prisma.message.findMany({ where: { conversationId, kind: "system" } });
@@ -213,9 +242,5 @@ it("tells the buyer the seller answered, and counts the line", async () => {
   expect(unseenAfter).toBe(unseenBefore + 1);
   expect(delivered[0].payload.kind).toBe("system");
   expect(delivered[0].payload.senderType).toBe("system");
-  expect(res.statusCode === 200 || res.body !== null).toBe(true);
-
-  buyer.close();
-  seller.close();
 }, 60000);
 });

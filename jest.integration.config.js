@@ -11,6 +11,9 @@ module.exports = {
   // A replica set takes a moment to elect itself, and the first run of the day may
   // wait on the mongod binary.
   testTimeout: 120000,
+  // A run that executes nothing, or that skips a case, is not a pass: see the
+  // reporter for why that is a failure here rather than a note.
+  reporters: ["default", "<rootDir>/scripts/jest-integration-floor.js"],
   transform: {
     // The same transform as the unit config, for the same reason: an integration spec
     // that does not parse must fail instead of running on a best-effort transpile.
