@@ -48,7 +48,27 @@ export const refundStatusOf = (order: OrderRefund): RefundStatus | null => {
   return value as RefundStatus;
 };
 
-type CancelRefund = { refunded?: boolean; pending?: boolean } | null | undefined;
+type CancelRefund =
+  | {
+      refunded?: boolean;
+      pending?: boolean;
+      /**
+       * What the buyer is told, when the server had to say it separately from what
+       * the money did. The cancel response sets it in the one case where the refund
+       * landed but the order's record of it could not be written: the toast then
+       * says the refund is being confirmed, and this keeps the refund line
+       * underneath from saying the money is back (row 599).
+       */
+      buyerOutcome?: string | null;
+    }
+  | null
+  | undefined;
+
+const REFUND_STATUSES: readonly RefundStatus[] = ["refunded", "pending", "manual"];
+
+/** The status a buyer-side outcome names, or null when it names none of them. */
+const statusFromBuyerOutcome = (outcome: string | null | undefined): RefundStatus | null =>
+  REFUND_STATUSES.includes(outcome as RefundStatus) ? (outcome as RefundStatus) : null;
 
 /**
  * The order state right after a successful cancel. The cancel response carries
@@ -56,12 +76,27 @@ type CancelRefund = { refunded?: boolean; pending?: boolean } | null | undefined
  * they cancel, without a reload. A cash order carries no refund field, and its
  * refundStatus stays unset: nothing was paid online, so there is no refund.
  */
-export const orderAfterCancel = <T extends OrderRefund>(order: T, refund: CancelRefund): T => ({
-  ...order,
-  status: "Cancelled",
-  deliveryStatus: "Cancelled",
-  refundStatus: refund?.refunded ? "refunded" : refund?.pending ? "pending" : refund ? "manual" : (order.refundStatus ?? null),
-});
+export const orderAfterCancel = <T extends OrderRefund>(order: T, refund: CancelRefund): T => {
+  // The buyer's outcome wins when the response carries one: it is what the toast
+  // says, and the two are read on the same screen. Everything else keeps reading
+  // what the money did.
+  const hasOutcome = refund?.buyerOutcome !== undefined && refund?.buyerOutcome !== null;
+  const fromOutcome = hasOutcome ? statusFromBuyerOutcome(refund?.buyerOutcome) : null;
+  return {
+    ...order,
+    status: "Cancelled",
+    deliveryStatus: "Cancelled",
+    refundStatus: refund
+      ? hasOutcome
+        ? fromOutcome
+        : refund.refunded
+          ? "refunded"
+          : refund.pending
+            ? "pending"
+            : "manual"
+      : (order.refundStatus ?? null),
+  };
+};
 
 // Each line is a full sentence that stands on its own after the "Refund:" label.
 // "pending" means the refund was not confirmed - the provider may not have it

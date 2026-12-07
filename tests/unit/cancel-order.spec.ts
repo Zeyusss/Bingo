@@ -105,6 +105,36 @@ describe("cancelOrder", () => {
     expect(data.refundOwedMinor).toBeNull();
   });
 
+  it("carries the buyer's outcome in the refund it returns when the record write failed (row 599)", async () => {
+    // The refund landed and the order's record of it did not. The toast then says
+    // the refund is being confirmed, and the page builds its refund line from this
+    // object - so if the object still said `refunded` the screen would carry both
+    // sentences at once.
+    processRefund.mockResolvedValue({ refunded: true, message: "Stripe refund issued successfully." });
+    db.orders.update.mockRejectedValueOnce(new Error("write conflict"));
+
+    const { res } = await run({ ...baseOrder, status: "Paid", paymentMethod: "Credit Card", paymentIntentId: "pi_1" });
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    const body = res.json.mock.calls[0][0];
+    // The toast no longer says the refund was issued: the row does not carry it, so
+    // the sentence says the record is what is missing.
+    expect(body.message).not.toMatch(/issued to your payment method/i);
+    expect(body.message).toMatch(/not been recorded/i);
+    expect(body.refund.refunded).toBe(true);
+    expect(body.refund.buyerOutcome).toBe("pending");
+  });
+
+  it("leaves the refund it returns alone when the record was written (row 599)", async () => {
+    processRefund.mockResolvedValue({ refunded: true, message: "Stripe refund issued successfully." });
+
+    const { res } = await run({ ...baseOrder, status: "Paid", paymentMethod: "Credit Card", paymentIntentId: "pi_1" });
+
+    const body = res.json.mock.calls[0][0];
+    expect(body.refund.refunded).toBe(true);
+    expect(body.refund.buyerOutcome).toBeUndefined();
+  });
+
   it("refuses a buyer cancelling an order that is not theirs", async () => {
     // The ownership guard is the only thing standing between a signed-in buyer
     // and anyone else's paid order, and it is conditional on the operator flag.

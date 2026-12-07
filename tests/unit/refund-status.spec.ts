@@ -144,3 +144,27 @@ describe("the buyer-facing words", () => {
     expect(refundFailedLine({ refundStatus: "refunded" })).toBeNull();
   });
 });
+
+describe("orderAfterCancel", () => {
+  const paid = { status: "Paid", paymentMethod: "Credit Card", refundStatus: null };
+
+  it("shows the refund the money did", () => {
+    expect(orderAfterCancel(paid, { refunded: true }).refundStatus).toBe("refunded");
+    expect(orderAfterCancel(paid, { pending: true }).refundStatus).toBe("pending");
+  });
+
+  it("lets the buyer's outcome win over what the money did, because the toast says it", () => {
+    // The cancel response sets this in the one branch where the refund landed and
+    // the order's record of it could not be written: the toast says the refund is
+    // being confirmed, and the line underneath must not say the money is back.
+    const after = orderAfterCancel(paid, { refunded: true, buyerOutcome: "pending" });
+    expect(after.refundStatus).toBe("pending");
+  });
+
+  it("reads an outcome that names none of the three states as nothing to say", () => {
+    // Rather than falling through to "manual", which would promise the team has
+    // it when the server said something this page does not know.
+    const after = orderAfterCancel(paid, { refunded: true, buyerOutcome: "skipped" });
+    expect(after.refundStatus).toBeNull();
+  });
+});

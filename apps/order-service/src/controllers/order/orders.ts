@@ -4117,7 +4117,14 @@ const cancelledMessage = (
   orderId: string,
   by: "buyer" | "operator" = "buyer",
   method: "cash" | "card" = "card",
-): string => buyerRefundCopy[refund]({ orderId, by, method }).message;
+  // The write that records the refund on the order failed. The money moved and the
+  // row says nothing about it, so the buyer's sentence must not describe the refund
+  // as done: a re-read returns the old status and nothing is tracking what they are
+  // waiting for. The notification path already passes this to the same copy; the
+  // toast was the one place that did not, so the screen said the money was back
+  // while the row underneath said nothing had happened (row 599).
+  unrecorded = false,
+): string => buyerRefundCopy[refund]({ orderId, by, method, unrecorded }).message;
 
 // A cancellation that stands has to reach both sides, whichever way the refund
 // went: the seller's dashboard, stock and payout all changed without a word
@@ -4969,10 +4976,24 @@ export const cancelOrder = async (
       });
     }
 
+    // The toast and the order page's refund line are read on the same screen, and in
+    // one branch they said opposite things: the refund landed and the order's record
+    // of it did not, so the message above says the refund is being confirmed while
+    // this object still says the money went back - and the page builds its refund
+    // line from this object. So the object carries the buyer's outcome in that
+    // branch, and the page reads it before `refunded` (row 599). A reload shows
+    // neither, because the row has no refundStatus; alertAdminsRefundNotRecorded is
+    // what repairs the record, and this only stops the response contradicting
+    // itself until it does.
+    const buyerOutcome: BuyerRefundState =
+      !refundRecorded && outcome === "refunded" ? "pending" : outcome;
     return res.status(200).json({
       success: true,
-      message: cancelledMessage(outcome, order.id, by, refundMethodFor(order)),
-      refund: refundResult,
+      message: cancelledMessage(outcome, order.id, by, refundMethodFor(order), !refundRecorded),
+      refund:
+        buyerOutcome !== outcome && refundResult
+          ? { ...refundResult, buyerOutcome }
+          : refundResult,
     });
   } catch (error) {
     return next(error);
