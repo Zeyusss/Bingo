@@ -10,7 +10,7 @@ jest.mock("@packages/libs/logs/structured-logger", () => ({
 
 jest.mock("@packages/libs/prisma", () => {
   const tx = {
-    order_cases: { findUnique: jest.fn(), update: jest.fn() },
+    order_cases: { findUnique: jest.fn(), updateMany: jest.fn() },
     users: { findFirst: jest.fn() },
     case_events: { create: jest.fn() },
   };
@@ -36,6 +36,7 @@ const res = () => {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  prisma.__tx.order_cases.updateMany.mockResolvedValue({ count: 1 });
   // The target lookup must carry role: "admin". A fake that answers whatever it
   // is asked cannot tell a filtered query from an unfiltered one, so this one
   // only returns a row when the where carries the filter - dropping it from the
@@ -105,8 +106,11 @@ describe("reassigning a case", () => {
 
     expect(r.status).toHaveBeenCalledWith(200);
     expect(r.json).toHaveBeenCalledWith({ reassigned: true, ownerAdminId: OTHER });
-    expect(prisma.__tx.order_cases.update).toHaveBeenCalledWith({
-      where: { id: CASE_ID },
+    // A claim, not a blind write: the where carries the owner this request read,
+    // so a concurrent reassignment cannot have its own handover overwritten by a
+    // later commit that still records the old owner in its event.
+    expect(prisma.__tx.order_cases.updateMany).toHaveBeenCalledWith({
+      where: { id: CASE_ID, ownerAdminId: OWNER },
       data: { ownerAdminId: OTHER },
     });
     expect(prisma.__tx.case_events.create).toHaveBeenCalledWith({
@@ -126,7 +130,7 @@ describe("reassigning a case", () => {
     const r = await call({ adminId: BUYER });
 
     expect(r.status).toHaveBeenCalledWith(409);
-    expect(prisma.__tx.order_cases.update).not.toHaveBeenCalled();
+    expect(prisma.__tx.order_cases.updateMany).not.toHaveBeenCalled();
     expect(prisma.__tx.case_events.create).not.toHaveBeenCalled();
   });
 
@@ -142,7 +146,7 @@ describe("reassigning a case", () => {
     const r = await call({ adminId: OWNER }, { id: CASE_ID, ownerAdminId: OWNER, status: "open" });
 
     expect(r.json).toHaveBeenCalledWith({ reassigned: false, ownerAdminId: OWNER });
-    expect(prisma.__tx.order_cases.update).not.toHaveBeenCalled();
+    expect(prisma.__tx.order_cases.updateMany).not.toHaveBeenCalled();
     expect(prisma.__tx.case_events.create).not.toHaveBeenCalled();
   });
 
@@ -166,6 +170,44 @@ describe("reassigning a case", () => {
     expect(prisma.__tx.users.findFirst).toHaveBeenCalledTimes(1);
     expect(prisma.order_cases.findUnique).not.toHaveBeenCalled();
     expect(prisma.users.findFirst).not.toHaveBeenCalled();
+  });
+
+  it("answers 400 for a case id that is too short to be an ObjectId", async () => {
+    // The case id reaches findUnique before the admin id is used, and a malformed
+    // one makes prisma throw, which the catch would turn into a 500 on a route
+    // that promises 400/404/409. Neither the read nor the error middleware runs.
+    const r = res();
+    const next = jest.fn();
+    await reassignCase(
+      { params: { id: "abc123" }, body: { adminId: OTHER }, user: { id: OTHER } } as any,
+      r,
+      next,
+    );
+
+    expect(r.status).toHaveBeenCalledWith(400);
+    expect(prisma.__tx.order_cases.findUnique).not.toHaveBeenCalled();
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+    expect(next).not.toHaveBeenCalled();
+  });
+
+  it("refuses to reassign a case that is already decided", async () => {
+    const r = await call({ adminId: OTHER }, { id: CASE_ID, ownerAdminId: OWNER, status: "decided" });
+
+    expect(r.status).toHaveBeenCalledWith(409);
+    expect(prisma.__tx.order_cases.updateMany).not.toHaveBeenCalled();
+    expect(prisma.__tx.case_events.create).not.toHaveBeenCalled();
+  });
+
+  it("loses the claim when another admin reassigned the case first", async () => {
+    // The other request committed between this one's read and its write. The claim
+    // matches no row, so this one answers 409 and writes no event: two events both
+    // saying "from A" would be a handover that never happened.
+    prisma.__tx.order_cases.updateMany.mockResolvedValue({ count: 0 });
+
+    const r = await call({ adminId: OTHER });
+
+    expect(r.status).toHaveBeenCalledWith(409);
+    expect(prisma.__tx.case_events.create).not.toHaveBeenCalled();
   });
 
   it("accepts a 24-character hex id in either case", async () => {

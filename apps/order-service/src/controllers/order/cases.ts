@@ -1116,9 +1116,11 @@ export const reassignCase = async (req: Request, res: Response, next: NextFuncti
     const adminId = String(req.body?.adminId ?? "");
     if (!adminId) return sendApiError(res, 400, "Name the admin this case should go to.");
     // An id that is not an ObjectId makes prisma throw, and the catch would turn
-    // that into a 500. The route promises 400 for a missing name, 404 for an
-    // unknown case and 409 for a non-admin target, so it answers 400 here rather
-    // than letting a malformed value reach the query.
+    // that into a 500. Both ids the route takes are checked here for that reason,
+    // and the case id was the one that could still reach findUnique unchecked.
+    if (!/^[0-9a-f]{24}$/i.test(caseId)) {
+      return sendApiError(res, 400, "That is not a case id.");
+    }
     if (!/^[0-9a-f]{24}$/i.test(adminId)) {
       return sendApiError(res, 400, "That is not an account id.");
     }
@@ -1130,14 +1132,20 @@ export const reassignCase = async (req: Request, res: Response, next: NextFuncti
     // read on the outer client can be blocked or deleted between the check and
     // the write, and the case is then handed to an admin who cannot sign in - a
     // silent version of "nobody owns it", which is the failure the filter exists
-    // to prevent. The case row is read in there for the same reason: the owner it
-    // reports changing from has to be the one the update replaces.
+    // to prevent.
     const outcome = await prisma.$transaction(async (tx: any) => {
       const orderCase = await tx.order_cases.findUnique({
         where: { id: caseId },
         select: { id: true, ownerAdminId: true, status: true },
       });
       if (!orderCase) return { kind: "missing" as const };
+
+      // The owner is who follows the case while it is live. Once it is decided the
+      // money is settled and nobody is following anything, so a reassignment there
+      // is a change with no reader - refused rather than recorded.
+      if (orderCase.status !== "open" && orderCase.status !== "awaiting_seller") {
+        return { kind: "settled" as const };
+      }
 
       const target = await tx.users.findFirst({
         // The same filter the pool uses: an admin who cannot sign in cannot follow
@@ -1151,7 +1159,20 @@ export const reassignCase = async (req: Request, res: Response, next: NextFuncti
         return { kind: "unchanged" as const, ownerAdminId: adminId };
       }
 
-      await tx.order_cases.update({ where: { id: caseId }, data: { ownerAdminId: adminId } });
+      // A claim, not a blind write: the update only lands if the owner is still
+      // the one this request read. Two admins reassigning the same case from A to
+      // B and to C would otherwise both succeed, the last commit would win, and
+      // both case events would say "from A" - an audit trail of a handover that
+      // never happened. The loser answers 409 and writes no event.
+      const claim = orderCase.ownerAdminId
+        ? { id: caseId, ownerAdminId: orderCase.ownerAdminId }
+        : { id: caseId, AND: [unset("ownerAdminId")] };
+      const claimed = await tx.order_cases.updateMany({
+        where: claim,
+        data: { ownerAdminId: adminId },
+      });
+      if (claimed.count === 0) return { kind: "conflict" as const };
+
       await tx.case_events.create({
         data: {
           caseId,
@@ -1168,8 +1189,14 @@ export const reassignCase = async (req: Request, res: Response, next: NextFuncti
     });
 
     if (outcome.kind === "missing") return sendApiError(res, 404, "That case does not exist.");
+    if (outcome.kind === "settled") {
+      return sendApiError(res, 409, "That case is already decided or closed, so its owner does not change.");
+    }
     if (outcome.kind === "notAdmin") {
       return sendApiError(res, 409, "That account is not an admin, so it cannot own a case.");
+    }
+    if (outcome.kind === "conflict") {
+      return sendApiError(res, 409, "Another admin changed this case's owner while you were reassigning it.");
     }
     if (outcome.kind === "unchanged") {
       return res.status(200).json({ reassigned: false, ownerAdminId: outcome.ownerAdminId });
