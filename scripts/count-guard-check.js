@@ -3,20 +3,34 @@
 //
 // Two rules, because Prisma's plural and singular writes fail differently:
 //
-//  A. updateMany / deleteMany return a count. Under a state guard a zero match
-//     is a silent no-op: the write did nothing and the code carries on as if it
-//     had. Row 584's second half was exactly this - a case settle wrote the
-//     order where refundStatus "manual_pending", never read the count, and
-//     recorded the ledger and the case status anyway.
+//  A. updateMany / deleteMany return a count. Under a state guard or not, a
+//     zero match is a silent no-op: the write did nothing and the code carries
+//     on as if it had. Row 584's second half was exactly this - a case settle
+//     wrote the order where refundStatus "manual_pending", never read the
+//     count, and recorded the ledger and the case status anyway. The "or not"
+//     is deliberate and was argued for: an unconditional increment whose count
+//     is dropped drifts with nothing to show for it, and that is the shape this
+//     rule exists to find. Narrowing rule A to writes guarded in `where` would
+//     have switched off the finding on retakeCouponUse, which is a real bug.
 //
 //  B. update / delete return the row, or throw P2025 when nothing matches,
 //     which aborts the transaction. The count is not the guard and there is
 //     nothing to read. The silent version of that shape is a P2025 caught and
-//     swallowed, so rule B looks for a singular write under a state guard
-//     inside a try whose catch does not rethrow. `return next(error)` in an
-//     Express handler propagates the error exactly as `throw` does, and it is
-//     the form most of this repo's controllers use; a catch that only logs, or
-//     answers with a status of its own, is the swallowed one.
+//     swallowed, so rule B looks for a singular write under a state guard in
+//     its `where` clause, inside a try whose catch does not rethrow.
+//     `return next(error)` in an Express handler propagates the error exactly
+//     as `throw` does, and it is the form most of this repo's controllers use;
+//     a catch that only logs, or answers with a status of its own, is the
+//     swallowed one.
+//
+//     The guard has to be in `where`, and that is the whole of the rule. `data`
+//     is what the write does, not what it requires: a selector-only where plus a
+//     state write is an unguarded write that happens to set state, and a P2025
+//     on it means the row is gone rather than that it was in another state. This
+//     reader used to accept `data` as the guard, which made it wider than this
+//     paragraph and produced two findings on orders.ts that nobody could act on
+//     - the class of finding that gets dismissed in bulk. Rule A keeps the wider
+//     reading; see above.
 //
 // Advisory by default: prints what it finds and exits 0. `--strict` exits 1
 // when an unlisted finding is present. A broken allow-list - an entry that
@@ -110,6 +124,15 @@
 //    only where the helper is, not at its callers: this reader does not join a
 //    helper to the places it is called from.
 //  - `.d.ts` files and test fixtures are not scanned.
+//  - Two byte-identical statements in the same function cannot be told apart by
+//    an entry, so neither can be allow-listed. `claimAndRestock` in orders.ts
+//    holds two copies of the same product fallback restock (the order path and
+//    the cancel path); one entry matches both findings and is refused as
+//    ambiguous, two entries cover one finding each and are refused as
+//    duplicates. Both sites stay unlisted on purpose. Listing them needs an
+//    entry that names the line as well as the statement, and a line-keyed entry
+//    needs a test proving a stale line is a dead entry and does not quietly
+//    cover whatever moved into it.
 "use strict";
 
 const fs = require("node:fs");
@@ -329,6 +352,78 @@ const ALLOW = [
   },
   {
     rule: "A",
+    file: "apps/order-service/src/utils/coupon-claim.ts",
+    fn: "giveBackCouponUse",
+    stmt:
+      "prisma.coupon_user_usage.updateMany({ where: { couponId, userId, count: { gt: 0 } }, data: { count: { decrement: 1 } }, })",
+    reason:
+      "Zero means there is nothing to give back, and the buyer cannot lose a use through it: a buyer with no allowance document is left alone because the next claim seeds the document from their redemption rows, so an absent document is already the truth.",
+  },
+  {
+    rule: "A",
+    file: "apps/order-service/src/utils/coupon-claim.ts",
+    fn: "retakeCouponUse",
+    stmt:
+      "prisma.coupon_user_usage.updateMany({ where: { couponId, userId }, data: { count: { increment: 1 } }, })",
+    reason:
+      "A miss self-heals on the next claim: an absent allowance document is seeded from the buyer's redemption rows, and the row this call follows is already one of them. Reading the count would give nobody anything to act on.",
+  },
+  {
+    rule: "A",
+    file: "apps/admin-service/src/controllers/admin/seller-retirement.ts",
+    fn: "retireSeller",
+    stmt:
+      "tx.products.updateMany({ where: withProductNotDeleted({ shopId: seller.shop.id, }), data: { isDeleted: true, deletedAt: opts.purgeProducts ? when : null, }, })",
+    reason:
+      "The hide is idempotent: the write hides this shop's live products, so zero matches means every product was already hidden and hiding again would change nothing. No caller can be wrong about that. The restore half of retirement is a defect and is fixed, not listed here.",
+  },
+  {
+    rule: "A",
+    file: "apps/seller-service/src/controllers/seller/shop.ts",
+    fn: "deleteShop",
+    stmt:
+      "prisma.products.updateMany({ where: withProductNotDeleted({ shopId: seller.shop.id, }), data: { isDeleted: true, deletedAt }, })",
+    reason:
+      "The hide is idempotent: zero matches means the shop's products were already hidden, and hiding them again changes nothing. The restore path in the same file was a defect and is fixed, not listed here.",
+  },
+  {
+    rule: "A",
+    file: "apps/seller-service/src/jobs/shop-deletion.job.ts",
+    fn: "runShopDeletion",
+    stmt:
+      "tx.products.updateMany({ where: withProductNotDeleted({ shopId: shop.id, }), data: { isDeleted: true, deletedAt: now }, })",
+    reason:
+      "The hide is idempotent and the job is meant to be re-runnable: zero matches means this shop has no live products left to hide, and the deletion continues either way.",
+  },
+  {
+    rule: "A",
+    file: "apps/order-service/src/controllers/order/orders.ts",
+    fn: "settleManualOrderRefund",
+    stmt:
+      "tx.orders.updateMany({ where: { id: orderId, OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }], }, data: { refundedMinor: owedMinor }, })",
+    reason:
+      "Idempotent by construction: the write sets refundedMinor only where the row has none, so zero means somebody else already set it and this settlement is the duplicate. Nothing is left owed and nothing is overwritten.",
+  },
+  {
+    rule: "A",
+    file: "apps/order-service/src/controllers/order/shared.ts",
+    fn: "completeOrders",
+    stmt:
+      "tx.orders.updateMany({ where: { id: { in: done.map((order: any) => order.id) } }, data: { notifyPendingAt: new Date() }, })",
+    reason:
+      "The stamp lands on orders this run claimed in the same transaction, so a mismatch means the transaction is broken, not that a caller was wrong. Zero is the claim failing, and the claim itself already reports that.",
+  },
+  {
+    rule: "A",
+    file: "apps/product-service/src/utils/discount-code-claim.ts",
+    fn: "releaseDiscountCodeClaim",
+    stmt:
+      "prisma.discountCodeClaims.deleteMany({ where: { sellerId, lockedAt } })",
+    reason:
+      "The sellerId and lockedAt match is the ownership check, so zero is the answer it is asking for: this request no longer owns the claim and there is nothing of its own to release. The function returns void and its caller releases in a finally, so that answer is never read - deliberately, because the claim goes stale on its own and a release that throws is logged rather than turned into a failed create for a code that is already written.",
+  },
+  {
+    rule: "A",
     file: "apps/order-service/src/controllers/order/orders.ts",
     fn: "createOrder",
     stmt:
@@ -462,24 +557,6 @@ const ALLOW = [
     reason:
       "Marks this seller's unread notifications read. A miss means there were none.",
   },
-  {
-    rule: "B",
-    file: "apps/seller-service/src/jobs/shop-deletion.job.ts",
-    fn: "runShopDeletion",
-    stmt:
-      "tx.sellers.update({ where: { id: shop.sellerId }, data: { isDeleted: true, deletedAt: now } })",
-    reason:
-      "One transaction per shop. A failure aborts it, is counted in the run's failed total and logged, and the shop is retried next run; the catch is the batch's, not a swallow.",
-  },
-  {
-    rule: "B",
-    file: "apps/seller-service/src/jobs/shop-deletion.job.ts",
-    fn: "runShopDeletion",
-    stmt:
-      "tx.shops.update({ where: { id: shop.id }, data: { isDeleted: true } })",
-    reason:
-      "One transaction per shop. A failure aborts it, is counted in the run's failed total and logged, and the shop is retried next run.",
-  },
 ];
 
 // ---------------------------------------------------------------------------
@@ -487,6 +564,14 @@ const ALLOW = [
 // is blanked, never cut, so an offset found in the masked copy is the offset a
 // reader can point at in the file.
 // ---------------------------------------------------------------------------
+
+// A name interpolated into a pattern has to be literal, so escape every
+// character a regex reads as syntax. `$` is the one that turns up in real
+// identifiers, but escaping the whole set is what keeps the interpolation from
+// ever meaning more than the name it came from.
+function escapeForRegExp(text) {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
 
 function blankStrings(src) {
   const out = src.split("");
@@ -581,7 +666,9 @@ function objectEntries(masked, code, open) {
     if (!text) continue;
     const trimmedAt = start + (masked.slice(start, end).length - masked.slice(start, end).trimStart().length);
     if (view.startsWith("...")) {
-      entries.push({ key: null, value: text.slice(3).trim(), valueAt: -1 });
+      let spreadAt = trimmedAt + 3;
+      while (spreadAt < masked.length && /\s/.test(masked[spreadAt])) spreadAt++;
+      entries.push({ key: null, value: text.slice(3).trim(), valueAt: spreadAt });
       continue;
     }
     const m = view.match(/^(["']?)([\w$]+)\1\s*:/);
@@ -597,6 +684,391 @@ function objectEntries(masked, code, open) {
   return entries;
 }
 
+// ---------------------------------------------------------------------------
+// Shapes the reader follows
+//
+// A where or a data side is not always an object literal at the call. Three
+// other shapes say the same thing, and leaving them unread is what put "cannot
+// read" on three real findings - the line that gets allow-listed as a lie,
+// because the entry then records a decision nobody made about code nobody saw.
+//
+//   - a variable holding the object, declared above the write;
+//   - a helper call that returns the object, which is how this repo shares a
+//     filter so two sites cannot drift (withProductNotDeleted,
+//     orderMarkClearWhere);
+//   - a ternary of two of the above, which is how a write picks between two
+//     sets of fields.
+//
+// Anything else stays unreadable, and an unreadable write is still a finding:
+// the reader fails closed. A helper that cannot be resolved is unreadable even
+// when its argument is a literal, because a helper may add a guard the argument
+// does not show - assuming otherwise would turn "cannot read" into "not
+// guarded", which is a silent drop.
+//
+// A helper is read from its returned object literal, found anywhere in the
+// scanned tree by name. Two definitions of one name are ambiguous and resolve to
+// nothing. A spread inside the returned literal is not followed: the guard is
+// only as specific as the keys the helper itself writes, which is enough to say
+// whether a state condition is there and not enough to say what it compares.
+
+function unreadableShape(kind) {
+  return kind === "where" ? { readable: false, guarded: true } : { readable: false, state: true };
+}
+
+// The end of the value expression at `at`: the first comma or closing brace that
+// belongs to the enclosing object rather than to the value.
+function valueEnd(masked, at) {
+  let depth = 0;
+  for (let i = at; i < masked.length; i++) {
+    const c = masked[i];
+    if (c === "(" || c === "[" || c === "{") depth++;
+    else if (c === ")" || c === "]") depth--;
+    else if (c === "}") {
+      if (depth === 0) return i;
+      depth--;
+    } else if (c === "," && depth === 0) return i;
+  }
+  return masked.length;
+}
+
+// The `?` of a ternary at the top level of `view`, or -1.
+function ternaryQuestion(view) {
+  let depth = 0;
+  for (let i = 0; i < view.length; i++) {
+    const c = view[i];
+    if (c === "(" || c === "[" || c === "{") depth++;
+    else if (c === ")" || c === "]" || c === "}") depth--;
+    else if (depth === 0 && c === "?") return i;
+  }
+  return -1;
+}
+
+// The `:` that belongs to the `?` at `q`, skipping nested ternaries.
+function ternaryColon(view, q) {
+  let depth = 0;
+  let nested = 0;
+  for (let i = q + 1; i < view.length; i++) {
+    const c = view[i];
+    if (c === "(" || c === "[" || c === "{") depth++;
+    else if (c === ")" || c === "]" || c === "}") depth--;
+    else if (depth === 0 && c === "?") nested++;
+    else if (depth === 0 && c === ":") {
+      if (nested === 0) return i;
+      nested--;
+    }
+  }
+  return -1;
+}
+
+// The offset of the initializer in `const NAME = ...` above `before`, or -1.
+// The initializer is followed wherever it goes: a literal, a call, a ternary.
+function declarationBefore(masked, before, name) {
+  const pattern = new RegExp("(?:^|[^\\w$.])(?:const|let|var)\\s+" + name + "\\s*=\\s*", "g");
+  const text = masked.slice(0, before);
+  let found = -1;
+  let m;
+  while ((m = pattern.exec(text))) found = m.index + m[0].length;
+  return found;
+}
+
+// The end of the expression that starts at `at`: the `;` that closes the
+// statement, or the line break that ends it when the next line does not continue
+// it. A ternary written across lines continues, so `?` and `:` at the start of a
+// line keep it open.
+function expressionEnd(masked, at) {
+  let depth = 0;
+  for (let i = at; i < masked.length; i++) {
+    const c = masked[i];
+    if (c === "(" || c === "[" || c === "{") depth++;
+    else if (c === ")" || c === "]" || c === "}") depth--;
+    else if (c === ";" && depth <= 0) return i;
+    else if (c === "\n" && depth <= 0) {
+      let j = i + 1;
+      while (j < masked.length && /\s/.test(masked[j])) j++;
+      if (!/^[.?:+\-*/&|,]/.test(masked[j] || "")) return i;
+    }
+  }
+  return masked.length;
+}
+
+// The expression a helper returns, or null when the body has no return in it.
+// Kept as text rather than as an object literal because a helper may return a
+// ternary and one branch is still the guard - tokenVersionGuard is exactly that.
+function returnedExpression(masked, code, bodyOpen) {
+  const close = matching(masked, bodyOpen, "{", "}");
+  if (close < 0) return null;
+  const body = masked.slice(bodyOpen, close);
+  const m = body.match(/\breturn\b/);
+  if (!m) return null;
+  let start = bodyOpen + m.index + m[0].length;
+  while (start < masked.length && /\s/.test(masked[start])) start++;
+  return code.slice(start, expressionEnd(masked, start)).trim();
+}
+
+// Every name in the tree that holds or returns an expression, plus the aliases
+// (`export const withProductNotDeleted = withNotDeleted;`). A name defined twice
+// with different bodies is ambiguous and resolves to nothing.
+function collectHelpers(sources) {
+  const defs = new Map();
+  const touch = (name) => {
+    if (!defs.has(name)) defs.set(name, { bodies: new Set(), aliases: new Set() });
+    return defs.get(name);
+  };
+  const addBody = (name, body) => {
+    // An array literal is never a where or a data side; a same-named constant
+    // that holds one would otherwise make the real helper ambiguous.
+    if (body && !body.startsWith("[")) touch(name).bodies.add(body);
+  };
+
+  for (const { source } of sources) {
+    const code = stripComments(source);
+    const masked = blankStrings(code);
+
+    // const NAME = { ... }
+    for (const m of masked.matchAll(/(?:export\s+)?(?:const|let|var)\s+([\w$]+)\s*=\s*\{/g)) {
+      const open = m.index + m[0].length - 1;
+      const close = matching(masked, open, "{", "}");
+      if (close > open) addBody(m[1], code.slice(open, close + 1));
+    }
+
+    // const NAME = (...) => <expression>, => ({ ... }) or => { ... return ... }
+    for (const m of masked.matchAll(
+      /(?:export\s+)?(?:const|let|var)\s+([\w$]+)\s*=\s*(?:async\s*)?(?:\([^()]*\)|[\w$]+)\s*=>/g
+    )) {
+      let i = m.index + m[0].length;
+      while (i < masked.length && /\s/.test(masked[i])) i++;
+      if (masked[i] === "(") {
+        i++;
+        while (i < masked.length && /\s/.test(masked[i])) i++;
+        if (masked[i] === "{") {
+          const close = matching(masked, i, "{", "}");
+          if (close > i) addBody(m[1], code.slice(i, close + 1));
+        }
+        continue;
+      }
+      if (masked[i] === "{") addBody(m[1], returnedExpression(masked, code, i));
+      else addBody(m[1], code.slice(i, expressionEnd(masked, i)).trim());
+    }
+
+    // function NAME(...) { ... return ... }
+    for (const m of masked.matchAll(/(?:export\s+)?(?:async\s+)?function\s+([\w$]+)\s*\([^()]*\)[^{]*\{/g)) {
+      const open = m.index + m[0].length - 1;
+      addBody(m[1], returnedExpression(masked, code, open));
+    }
+
+    // const NAME = OTHER;
+    for (const m of masked.matchAll(/(?:export\s+)?(?:const|let|var)\s+([\w$]+)\s*=\s*([\w$]+)\s*;?\s*$/gm)) {
+      if (m[1] !== m[2]) touch(m[1]).aliases.add(m[2]);
+    }
+  }
+
+  return defs;
+}
+
+function helperBody(name, helpers, seen = new Set()) {
+  const def = helpers.get(name);
+  if (!def || seen.has(name)) return null;
+  if (def.bodies.size === 1) return [...def.bodies][0];
+  if (def.bodies.size > 1) return null;
+  seen.add(name);
+  for (const alias of def.aliases) {
+    const body = helperBody(alias, helpers, seen);
+    if (body) return body;
+  }
+  return null;
+}
+
+// A write whose result is `return`ed is read by whoever calls the function, one
+// hop out. This follows that hop and no further: the write counts as read when
+// the value it is returned into is assigned to a name whose `.count` is read in
+// the caller's own scope. Anything more indirect stays a finding, because
+// "returned" on its own is not evidence that anybody looked.
+// The name an arrow function is assigned to (`const bumpExistingLine = () => ...`),
+// or null when it is anonymous.
+function arrowName(masked, arrowPos) {
+  let i = arrowPos - 1;
+  while (i >= 0 && /\s/.test(masked[i])) i--;
+  if (masked[i] === ")") {
+    let depth = 0;
+    for (; i >= 0; i--) {
+      if (masked[i] === ")") depth++;
+      else if (masked[i] === "(") {
+        depth--;
+        if (depth === 0) {
+          i--;
+          break;
+        }
+      }
+    }
+  } else {
+    while (i >= 0 && /[\w$]/.test(masked[i])) i--;
+  }
+  while (i >= 0 && /\s/.test(masked[i])) i--;
+  if (i < 0 || masked[i] !== "=") return null;
+  i--;
+  while (i >= 0 && /\s/.test(masked[i])) i--;
+  const end = i + 1;
+  while (i >= 0 && /[\w$]/.test(masked[i])) i--;
+  const name = masked.slice(i + 1, end);
+  if (!name) return null;
+  if (!/(?:const|let|var)\s+$/.test(masked.slice(Math.max(0, i - 10), i + 1))) return null;
+  return name;
+}
+
+function returnedCountRead(masked, code, lines, at, close) {
+  const gapStart = Math.max(
+    masked.lastIndexOf(";", at),
+    masked.lastIndexOf("{", at),
+    masked.lastIndexOf("}", at)
+  );
+  const gap = masked.slice(gapStart + 1, at);
+  // `return <write>` hands the result out; so does an arrow written with the
+  // write as its body, which returns it without the keyword.
+  if (!/\breturn\b/.test(gap) && !/=>\s*$/.test(gap)) return false;
+
+  const receivers = [];
+  // The function the return sits in: the nearest `=>` above it, else the nearest
+  // named declaration.
+  let arrow = -1;
+  if (/=>\s*$/.test(gap)) {
+    arrow = masked.lastIndexOf("=>", at);
+    const name = arrow >= 0 ? arrowName(masked, arrow) : null;
+    if (name) {
+      const pattern = new RegExp(
+        "(?:const|let|var)\\s+([\\w$]+)\\s*=\\s*(?:await\\s+)?" + escapeForRegExp(name) + "\\s*\\(",
+        "g"
+      );
+      let m;
+      while ((m = pattern.exec(masked))) {
+        const callerScope = enclosingFunction(masked, lines, lineIndex(code)(m.index + m[0].length) - 1, m.index + m[0].length);
+        if (readsCount(code, m.index + m[0].length, callerScope.end, m[1], false)) return true;
+      }
+      return false;
+    }
+  }
+  {
+    let depth = 0;
+    for (let i = at; i >= 0; i--) {
+      const c = masked[i];
+      if (c === ")" || c === "]" || c === "}") depth++;
+      else if (c === "(" || c === "[" || c === "{") {
+        if (depth > 0) {
+          depth--;
+          continue;
+        }
+        // The brace that opens an arrow's body: the arrow is what returns.
+        if (c === "{") {
+          let j = i - 1;
+          while (j >= 0 && /\s/.test(masked[j])) j--;
+          if (j >= 1 && masked.startsWith("=>", j - 1)) arrow = j - 1;
+        }
+        break;
+      }
+    }
+  }
+
+  if (arrow >= 0) {
+    // The arrow is an argument of a call: the receiver is the name that call's
+    // result is assigned to.
+    let open = -1;
+    let depth = 0;
+    for (let i = arrow - 1; i >= 0; i--) {
+      const c = masked[i];
+      if (c === ")" || c === "]" || c === "}") depth++;
+      else if (c === "(" || c === "[" || c === "{") {
+        if (depth === 0) {
+          open = i;
+          break;
+        }
+        depth--;
+      }
+    }
+    if (open > 0) {
+      const before = masked.slice(Math.max(0, open - 240), open);
+      const m = before.match(/(?:const|let|var)\s+([\w$]+)\s*=\s*(?:await\s+)?[\w$.\s]+$/);
+      if (m) receivers.push({ name: m[1], from: open });
+    }
+  }
+
+  // A named function: whoever calls it and keeps the result.
+  const scope = enclosingFunction(masked, lines, lineIndex(code)(at) - 1, at);
+  if (!receivers.length && scope.name && scope.name !== "<top level>") {
+    const pattern = new RegExp(
+      "(?:const|let|var)\\s+([\\w$]+)\\s*=\\s*(?:await\\s+)?" + escapeForRegExp(scope.name) + "\\s*\\(",
+      "g"
+    );
+    let m;
+    while ((m = pattern.exec(masked))) receivers.push({ name: m[1], from: m.index + m[0].length });
+  }
+
+  for (const receiver of receivers) {
+    const callerScope = enclosingFunction(masked, lines, lineIndex(code)(receiver.from) - 1, receiver.from);
+    if (readsCount(code, receiver.from, callerScope.end, receiver.name, false)) return true;
+  }
+  return false;
+}
+
+// What a where or a data side says, following the three shapes above.
+function readShape(masked, code, at, kind, helpers, depth = 0, loose = false) {
+  while (at >= 0 && at < masked.length && /\s/.test(masked[at])) at++;
+  if (at < 0 || at >= masked.length) return unreadableShape(kind);
+  if (masked[at] === "{") {
+    return kind === "where"
+      ? readWhere(masked, code, at, { loose, helpers })
+      : readData(masked, code, at, { loose });
+  }
+  if (depth > 4) return unreadableShape(kind);
+  const view = masked.slice(at, valueEnd(masked, at));
+
+  const question = ternaryQuestion(view);
+  if (question >= 0) {
+    const colon = ternaryColon(view, question);
+    if (colon < 0) return unreadableShape(kind);
+    const left = readShape(masked, code, at + question + 1, kind, helpers, depth + 1, loose);
+    const right = readShape(masked, code, at + colon + 1, kind, helpers, depth + 1, loose);
+    return kind === "where"
+      ? { readable: left.readable && right.readable, guarded: left.guarded || right.guarded }
+      : { readable: left.readable && right.readable, state: left.state || right.state };
+  }
+
+  if (masked[at] === "(") {
+    // A parenthesised expression says what the expression inside says.
+    const close = matching(masked, at, "(", ")");
+    if (close < 0) return unreadableShape(kind);
+    return readShape(masked, code, at + 1, kind, helpers, depth + 1, loose);
+  }
+
+  const identifier = view.match(/^\s*([\w$]+)\s*$/);
+  if (identifier) {
+    const start = declarationBefore(masked, at, identifier[1]);
+    if (start >= 0 && start < at) {
+      return readShape(masked, code, start, kind, helpers, depth + 1, loose);
+    }
+    return unreadableShape(kind);
+  }
+
+  const call = view.match(/^\s*([\w$.]+)\s*\(/);
+  if (call) {
+    const body = helperBody(call[1].split(".").pop(), helpers);
+    if (!body) return unreadableShape(kind);
+    const fromHelper = readShape(blankStrings(body), body, 0, kind, helpers, depth + 1, true);
+    let first = at + view.indexOf("(") + 1;
+    while (first < masked.length && /\s/.test(masked[first])) first++;
+    const fromArgument =
+      masked[first] === "{"
+        ? kind === "where"
+          ? readWhere(masked, code, first, { helpers })
+          : readData(masked, code, first)
+        : null;
+    const readable = fromHelper.readable && (!fromArgument || fromArgument.readable);
+    return kind === "where"
+      ? { readable, guarded: fromHelper.guarded || Boolean(fromArgument && fromArgument.guarded) }
+      : { readable, state: fromHelper.state || Boolean(fromArgument && fromArgument.state) };
+  }
+
+  return unreadableShape(kind);
+}
+
 function normalise(text) {
   return text.replace(/\s+/g, " ").trim();
 }
@@ -607,11 +1079,22 @@ function normalise(text) {
 
 // A where that is only selectors cannot be in the wrong state; anything else
 // can. readable is false when the where is not an object literal.
-function readWhere(masked, code, open) {
+function readWhere(masked, code, open, { loose = false, helpers = new Map() } = {}) {
   const entries = objectEntries(masked, code, open);
   if (entries.length === 0) return { readable: true, guarded: false, unconditional: true };
   for (const entry of entries) {
-    if (entry.key === null) return { readable: false, guarded: true };
+    if (entry.key === null) {
+      // A spread in a helper's own returned literal is the caller's where coming
+      // back in; its keys are read at the call site.
+      if (loose) continue;
+      // Otherwise follow what is spread. A spread that cannot be resolved is
+      // unreadable for the same reason an unresolvable helper is: it may carry
+      // the guard, and calling it unguarded would drop the write silently.
+      const spread = readShape(masked, code, entry.valueAt, "where", helpers);
+      if (!spread.readable) return { readable: false, guarded: true };
+      if (spread.guarded) return { readable: true, guarded: true };
+      continue;
+    }
     if (/^(AND|OR|NOT)$/.test(entry.key)) return { readable: true, guarded: true };
     // A selector says which rows, whatever it is compared with: id: { in: ids }
     // and productId: { in: purged } are still only a list of rows.
@@ -621,11 +1104,14 @@ function readWhere(masked, code, open) {
   return { readable: true, guarded: false };
 }
 
-function readData(masked, code, open) {
+function readData(masked, code, open, { loose = false } = {}) {
   const entries = objectEntries(masked, code, open);
   if (entries.length === 0) return { readable: true, state: false };
   for (const entry of entries) {
-    if (entry.key === null) return { readable: false, state: true };
+    if (entry.key === null) {
+      if (loose) continue;
+      return { readable: false, state: true };
+    }
     if (STATE_NAME.test(entry.key)) return { readable: true, state: true };
     if (/^\{\s*(?:increment|decrement|multiply|divide)\b/.test(entry.value)) {
       return { readable: true, state: true };
@@ -745,11 +1231,19 @@ function readsCount(code, from, to, varName, destructured) {
   // follow: the result leaves the function. Counted as read, and said so in the
   // known limits.
   const handed = new RegExp("[,(]\\s*" + varName + "\\s*[,)]");
-  if (handed.test(window)) return true;
+  const handAt = window.search(handed);
+  if (handAt >= 0) {
+    const from = Math.max(
+      window.lastIndexOf(";", handAt),
+      window.lastIndexOf("{", handAt),
+      window.lastIndexOf("}", handAt)
+    );
+    if (!LOG_STATEMENT.test(window.slice(from + 1, handAt))) return true;
+  }
   const pattern = new RegExp("(?:^|[^\\w$.])" + varName + "\\s*\\??\\.\\s*count\\b", "g");
   let m;
   while ((m = pattern.exec(window))) {
-    const at = m.index + m[0].length - m[0].trimStart().length;
+    const at = m.index + m[0].lastIndexOf(varName);
     const before = window.slice(0, at);
     const statementStart = Math.max(before.lastIndexOf(";"), before.lastIndexOf("{"), before.lastIndexOf("}"));
     if (LOG_STATEMENT.test(window.slice(statementStart + 1, at))) continue;
@@ -865,7 +1359,7 @@ function callSites(masked, code, aliases) {
   return sites.sort((a, b) => a.index - b.index);
 }
 
-function scanFile(relative, source, findings) {
+function scanFile(relative, source, findings, helpers = new Map()) {
   const code = stripComments(source);
   const masked = blankStrings(code);
   const lines = masked.split("\n");
@@ -907,17 +1401,19 @@ function scanFile(relative, source, findings) {
 
     const where = !whereEntry
       ? { readable: true, guarded: false, unconditional: true }
-      : whereEntry.valueAt >= 0 && masked[whereEntry.valueAt] === "{"
-        ? readWhere(masked, code, whereEntry.valueAt)
-        : { readable: false, guarded: true };
+      : readShape(masked, code, whereEntry.valueAt, "where", helpers);
 
     const data = !dataEntry
       ? { readable: true, state: false }
-      : dataEntry.valueAt >= 0 && masked[dataEntry.valueAt] === "{"
-        ? readData(masked, code, dataEntry.valueAt)
-        : { readable: false, state: true };
+      : readShape(masked, code, dataEntry.valueAt, "data", helpers);
 
-    if (!where.guarded && !data.state) continue;
+    // Rule A is in scope when the write sits under a guard in `where` or records
+    // state; rule B only when the guard is in `where`. See the header.
+    if (PLURAL.has(method)) {
+      if (!where.guarded && !data.state) continue;
+    } else if (!where.guarded) {
+      continue;
+    }
 
     // The variable the result lands in. It is not always the nearest text: a
     // ternary (`const r = cond ? { count: 0 } : await prisma.x.updateMany(...)`)
@@ -932,12 +1428,14 @@ function scanFile(relative, source, findings) {
     const assigned = declared && !gap.includes(";") && !gap.includes("=>") ? [null, declared[1]] : null;
     const destructured = /(?:const|let|var)\s*\{[^}]*\bcount\b[^}]*\}\s*=\s*(?:await\s+)?$/.test(before);
     const unreadable =
-      (where.readable ? "" : "the where clause is not an object literal") ||
-      (data.readable ? "" : "the data is not an object literal") ||
+      (where.readable ? "" : "the where clause is not an object literal, a variable, or a helper this reader can follow") ||
+      (data.readable ? "" : "the data is not an object literal, a variable, a helper call, or a ternary of those") ||
       null;
 
     if (PLURAL.has(method)) {
-      if (readsCount(code, close + 1, scope.end, assigned ? assigned[1] : null, destructured)) continue;
+      const varName = assigned ? assigned[1] : null;
+      if (readsCount(code, close + 1, scope.end, varName, destructured)) continue;
+      if (!varName && !destructured && returnedCountRead(masked, code, lines, at, close)) continue;
       findings.push({
         rule: "A",
         file: relative,
@@ -991,10 +1489,14 @@ function collect(rootDir, roots) {
 
 function scan({ rootDir = process.cwd(), roots = defaultRoots(), allow = ALLOW } = {}) {
   const findings = [];
-  for (const file of collect(rootDir, roots)) {
-    const relative = path.relative(rootDir, file).split(path.sep).join("/");
-    scanFile(relative, fs.readFileSync(file, "utf8"), findings);
-  }
+  const sources = collect(rootDir, roots).map((file) => ({
+    relative: path.relative(rootDir, file).split(path.sep).join("/"),
+    source: fs.readFileSync(file, "utf8"),
+  }));
+  // One pass over the tree first: a where or a data side can be a helper call,
+  // and the helper is usually defined in another file.
+  const helpers = collectHelpers(sources);
+  for (const { relative, source } of sources) scanFile(relative, source, findings, helpers);
 
   const problems = [];
   const used = new Map();
@@ -1080,9 +1582,9 @@ function report(result, { strict = false, json = false } = {}) {
       console.log(
         `  UNLISTED ${finding.file}:${finding.line}  ${finding.model}.${finding.method}  (${finding.fn})`
       );
-      console.log(`      ${finding.statement.slice(0, 180)}`);
-      if (finding.unreadable) console.log(`      cannot read: ${finding.unreadable}`);
-      if (finding.caught) console.log(`      catch: ${finding.caught}`);
+      console.log(`      [${finding.line}] ${finding.statement.slice(0, 180)}`);
+      if (finding.unreadable) console.log(`      [${finding.line}] cannot read: ${finding.unreadable}`);
+      if (finding.caught) console.log(`      [${finding.line}] catch: ${finding.caught}`);
     }
     for (const finding of set.filter((item) => item.allow)) {
       console.log(`  allowed  ${finding.file}:${finding.line}  ${finding.allow.reason.slice(0, 110)}`);
@@ -1114,7 +1616,11 @@ module.exports = {
   collectAliases,
   enclosingFunction,
   readsCount,
+  returnedCountRead,
   swallowingCatch,
   blankStrings,
   normalise,
+  collectHelpers,
+  helperBody,
+  readShape,
 };

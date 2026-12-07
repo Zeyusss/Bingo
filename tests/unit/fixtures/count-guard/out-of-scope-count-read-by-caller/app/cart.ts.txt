@@ -1,0 +1,12 @@
+// The write's result leaves through the arrow and the caller reads it. One hop
+// out is followed; further is not.
+export const claimLine = (prisma: any, userId: string, productId: string, qty: number) =>
+  prisma.cart_items.updateMany({
+    where: { userId, productId, quantity: { lte: 10 - qty } },
+    data: { quantity: { increment: qty } },
+  });
+
+export const addLine = async (prisma: any, userId: string, productId: string, qty: number) => {
+  const bumped = await claimLine(prisma, userId, productId, qty);
+  if (bumped.count === 0) throw new Error("the line moved while it was claimed");
+};

@@ -1,0 +1,10 @@
+// The count is read only to print it, and the read is a member expression in the
+// log call's first argument rather than in a later one. The statement is still a
+// log, so the miss is recorded rather than acted on.
+export const stampAbandoned = async (prisma: any, orderIds: string[]) => {
+  const written = await prisma.orders.updateMany({
+    where: { id: { in: orderIds }, status: "abandoned" },
+    data: { status: "cancelled" },
+  });
+  console.log(written.count);
+};

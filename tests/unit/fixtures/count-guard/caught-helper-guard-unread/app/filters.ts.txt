@@ -1,0 +1,1 @@
+export const onlyPending = (where: Record<string, any>) => ({ ...where, status: "pending" });

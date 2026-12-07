@@ -55,7 +55,15 @@ describe("the guarded-write check", () => {
   it("does not let a log line stand in for reading the count", () => {
     const { findings } = run("caught-count-in-log");
     expect(findings).toHaveLength(1);
-    expect(findings[0].line).toBe(4);
+    expect(findings[0].fn).toBe("stampAbandoned");
+  });
+
+  it("does not let a log call stand in for reading the count when the count is the first argument", () => {
+    expect(run("caught-count-in-log-argument").findings).toHaveLength(1);
+  });
+
+  it("does not treat handing the whole result to a log call as a read", () => {
+    expect(run("caught-result-in-log").findings).toHaveLength(1);
   });
 
   it("scopes the count to the call's own result, not the rest of the file", () => {
@@ -97,8 +105,46 @@ describe("the guarded-write check", () => {
     expect(findings[0].rule).toBe("A");
   });
 
+  it("leaves a singular write whose only state is in its data out of rule B", () => {
+    expect(run("out-of-scope-rule-b-data-only").findings).toHaveLength(0);
+  });
+
   it("leaves a selector-only write that records no state out of scope", () => {
     expect(run("out-of-scope-selector-only").findings).toHaveLength(0);
+  });
+
+  it("reads a variable that holds the data side", () => {
+    expect(run("data-from-variable").findings).toHaveLength(0);
+  });
+
+  it("reads a ternary data side, and still finds state in either branch", () => {
+    expect(run("data-from-ternary").findings).toHaveLength(0);
+    const { findings } = run("caught-ternary-state");
+    expect(findings).toHaveLength(1);
+    expect(findings[0].unreadable).toBeNull();
+  });
+
+  it("keeps a helper-guarded write with an unread count as a finding, and says what guards it", () => {
+    const { findings } = run("caught-helper-guard-unread");
+    expect(findings).toHaveLength(1);
+    expect(findings[0].rule).toBe("A");
+    expect(findings[0].unreadable).toBeNull();
+  });
+
+  it("follows a spread, and still fails closed on one it cannot resolve", () => {
+    const guarded = run("where-spread-guard").findings;
+    expect(guarded).toHaveLength(1);
+    expect(guarded[0].unreadable).toBeNull();
+    expect(run("out-of-scope-spread-selector").findings).toHaveLength(0);
+    const blind = run("caught-spread-unresolvable").findings;
+    expect(blind).toHaveLength(1);
+    expect(blind[0].unreadable).toBe("the where clause is not an object literal, a variable, or a helper this reader can follow");
+  });
+
+  it("follows a returned count one hop, and only when the caller reads it", () => {
+    expect(run("out-of-scope-count-read-by-caller").findings).toHaveLength(0);
+    expect(run("out-of-scope-transaction-count-read").findings).toHaveLength(0);
+    expect(run("caught-returned-count-ignored").findings).toHaveLength(1);
   });
 
   it("leaves a write whose count is read and acted on out of scope", () => {

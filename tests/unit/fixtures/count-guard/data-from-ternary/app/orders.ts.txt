@@ -1,0 +1,9 @@
+// A ternary data side, both branches carrying no state. Same reasoning as
+// data-from-variable: unread, the ternary counts as state and the write is
+// reported.
+export const annotate = async (prisma: any, orderId: string, quiet: boolean) => {
+  await prisma.orders.updateMany({
+    where: { id: orderId },
+    data: quiet ? { note: "quiet" } : { note: "loud" },
+  });
+};

@@ -1,0 +1,17 @@
+// A singular write whose where is the id alone and whose data is the state it
+// sets. There is no condition on the row's current state, so a P2025 here means
+// the row is gone rather than that it was in another state, and rule B does not
+// look at it. The catch that only logs is real; the guard rule B asks about is
+// not. The same shape with updateMany is caught-stamp-write, because rule A
+// keeps the wider reading: a plural write that records state is a finding even
+// when the where has no guard of its own.
+export const record = async (prisma: any, logger: any, orderId: string) => {
+  try {
+    await prisma.orders.update({
+      where: { id: orderId },
+      data: { status: "paid" },
+    });
+  } catch (error) {
+    logger.error(`could not record order ${orderId}: ${error}`);
+  }
+};

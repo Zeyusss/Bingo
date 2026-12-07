@@ -1,0 +1,6 @@
+// A guard that picks its clause from the row it read, which is how the token
+// version bump decides between "absent" and "the value I read".
+export const versionGuard = (row: { version?: number | null }, current: number) =>
+  row.version === null || row.version === undefined
+    ? { OR: [{ version: null }, { version: { isSet: false } }] }
+    : { version: current };

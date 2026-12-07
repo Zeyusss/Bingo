@@ -1,0 +1,13 @@
+// Every key here says which row, not what state it is in: userId, productId and
+// the variant key, the last one spread from a ternary. A miss means the line is
+// not in the cart, which is what the delete was asking for.
+export const removeLine = async (
+  prisma: any,
+  userId: string,
+  productId: string,
+  variantKey?: string
+) => {
+  await prisma.cart_items.deleteMany({
+    where: { userId, productId, ...(variantKey === undefined ? {} : { variantKey }) },
+  });
+};
