@@ -14,14 +14,32 @@ import { useTopSellingProducts } from "../../../hooks/useDashboardData";
 import { Button } from "./ui/Button";
 import { formatEgp } from "@packages/utils/currency";
 
-// Every figure on this card is money over paid orders, and a refunded order
-// stays Paid (`saleOrderWhere`, packages/utils/order-status.ts), so refunds are
-// inside all of them. The recorded decision (row 270) is that the figure is
-// right and the label was wrong, so nothing here sums differently - but the
-// basis is named at four places on the card, and four hand-typed copies drift.
-// One constant, so the header, the stat tile, the caption over the rows and the
-// best-seller figure cannot end up describing the same number two ways.
-const REVENUE_BASIS = "paid orders, before refunds";
+// Every figure on this card is money over paid orders, net of refunds. Zeyad
+// settled that basis on 7 Dec: net, with the refunds it took out named beside
+// it. A refunded order keeps `Paid` (packages/utils/order-status.ts), so the
+// server subtracts what went back and answers `refundsTotal` with the part it
+// took out; the label says how much that was rather than calling the figure
+// "before refunds" and leaving the seller to work out which number they are
+// reading. When nothing went back the label says only "paid orders": naming a
+// refund of zero would be its own claim about money that never moved.
+//
+// The basis is named at four places on the card from one expression (row 270),
+// so the header, the stat tile, the caption over the rows and the best-seller
+// figure cannot end up describing the same number two ways.
+const basisFor = (refundsTotal: number) =>
+  refundsTotal > 0
+    ? `paid orders, net of ${formatEgp(refundsTotal)} refunds`
+    : "paid orders";
+
+// The per-product figures are the one place on this card where a number is not
+// measured: a refund is recorded against the order and nowhere on the line, so
+// each line's share of it is allocated by value (see the server's kept fraction).
+// On a multi-line order where one item was refunded in full, pro rata docks the
+// other items for a refund that was not theirs. That is defensible accounting
+// and it is not defensible as a silent claim, so the caption says the word:
+// a reader who wants to know why the mug lost money on the bowl's refund can see
+// that the figure is allocated rather than measured.
+const ALLOCATION_CLAUSE = ", allocated by line value";
 
 interface TopProduct {
   id: string;
@@ -114,6 +132,8 @@ export default function TopSellingProducts() {
   const items = data?.items ?? [];
   const totalRevenue = data?.totalRevenue ?? 0;
   const totalSold = data?.totalSold ?? 0;
+  const refundsTotal = data?.refundsTotal ?? 0;
+  const basis = basisFor(refundsTotal);
 
   return (
     <Card className="h-full hover:shadow-lg transition-shadow duration-200">
@@ -125,7 +145,7 @@ export default function TopSellingProducts() {
               Top Selling Products
             </CardTitle>
             <p className="text-sm text-gray-600">
-              Best performing products • Total revenue ({REVENUE_BASIS}):{" "}
+              Best performing products • Total revenue ({basis}):{" "}
               {formatEgp(totalRevenue)}
             </p>
           </div>
@@ -144,7 +164,7 @@ export default function TopSellingProducts() {
               <div className="flex items-center gap-2 mb-2">
                 <DollarSign className="h-4 w-4 text-orange-600" />
                 <span className="text-sm font-medium text-orange-900">
-                  Total revenue ({REVENUE_BASIS})
+                  Total revenue ({basis})
                 </span>
               </div>
               <div className="text-xl font-bold text-orange-900">
@@ -171,7 +191,8 @@ export default function TopSellingProducts() {
                 the totals' words on purpose: one card, one phrase for one basis
                 (row 293). */}
             <p className="text-sm text-gray-500">
-              Revenue per product: {REVENUE_BASIS}.
+              Revenue per product: {basis}
+              {refundsTotal > 0 ? ALLOCATION_CLAUSE : ""}.
             </p>
             {items.map((product: TopProduct, index: number) => (
               <motion.div
@@ -265,7 +286,7 @@ export default function TopSellingProducts() {
                     {formatEgp(items[0].revenue)}
                   </div>
                   <div className="text-sm text-blue-600">
-                    Best seller revenue ({REVENUE_BASIS})
+                    Best seller revenue ({basis})
                   </div>
                 </div>
               </div>

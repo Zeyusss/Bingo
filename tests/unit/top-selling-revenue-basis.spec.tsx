@@ -40,6 +40,7 @@ beforeEach(() => {
       totalRevenue: 42000,
       totalSold: 90,
       productsWithSales: 9,
+      refundsTotal: 900,
     },
     isLoading: false,
     error: null,
@@ -54,19 +55,36 @@ describe("TopSellingProducts revenue basis", () => {
     render(<TopSellingProducts />);
     // The figure sits under the list, below the caption, so the caption does not
     // cover it: it needs the phrase itself.
-    expect(text()).toContain("Best seller revenue (paid orders, before refunds)");
+    expect(text()).toContain(
+      "Best seller revenue (paid orders, net of 900.00 EGP refunds)",
+    );
   });
 
   it("leaves no second spelling of the basis anywhere on the card", () => {
     render(<TopSellingProducts />);
-    // Every "before refunds" on the card has to be the full phrase: one card,
-    // one phrase, one basis.
-    expect(mentions("before refunds")).toBe(mentions("paid orders, before refunds"));
+    // Every refund phrase on the card has to be the full one: one card, one
+    // phrase, one basis.
+    expect(mentions("net of 900.00 EGP refunds")).toBe(
+      mentions("paid orders, net of 900.00 EGP refunds"),
+    );
   });
 
   it("still names the basis at every place the card prints money", () => {
     render(<TopSellingProducts />);
     // Header, stat tile, row caption, best seller.
-    expect(mentions("paid orders, before refunds")).toBeGreaterThanOrEqual(4);
+    expect(
+      mentions("paid orders, net of 900.00 EGP refunds"),
+    ).toBeGreaterThanOrEqual(4);
+  });
+});
+
+describe("a card whose orders took nothing back", () => {
+  it("says only what it can: paid orders, with no refund named", () => {
+    state.current.data.refundsTotal = 0;
+    render(<TopSellingProducts />);
+
+    // Naming a refund of zero would be a claim about money that never moved.
+    expect(mentions("refund")).toBe(0);
+    expect(mentions("paid orders")).toBeGreaterThanOrEqual(4);
   });
 });

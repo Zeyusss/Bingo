@@ -34,6 +34,25 @@ const product = (id: string) => ({
 
 const SIX = ["a", "b", "c", "d", "e", "f"];
 
+// A line on an order that kept its whole value: the money fields the card's net
+// arithmetic reads are selected from the order, so a fixture without them would
+// read as an order that kept nothing.
+const paidLine = (productId: string, quantity: number, price: number) => ({
+  productId,
+  quantity,
+  price,
+  order: {
+    id: `o-${productId}`,
+    total: quantity * price,
+    refundedMinor: null,
+    refundStatus: null,
+    refundUnattributedAt: null,
+    isDeleted: false,
+    platformFeeMinor: 0,
+    paymentMethod: "card",
+  },
+});
+
 beforeEach(() => {
   jest.clearAllMocks();
   db.shops.findUnique.mockResolvedValue({ id: "shop-1" });
@@ -56,12 +75,12 @@ describe("row 274: only a paid order's lines are sold units", () => {
 describe("row 260: the totals are the shop's, not the five on screen", () => {
   it("sums every product with a sale and still returns only five rows", async () => {
     db.order_items.findMany.mockResolvedValue([
-      { productId: "a", quantity: 2, price: 100 },
-      { productId: "b", quantity: 1, price: 50 },
-      { productId: "c", quantity: 3, price: 10 },
-      { productId: "d", quantity: 1, price: 5 },
-      { productId: "e", quantity: 1, price: 4 },
-      { productId: "f", quantity: 10, price: 1 },
+      paidLine("a", 2, 100),
+      paidLine("b", 1, 50),
+      paidLine("c", 3, 10),
+      paidLine("d", 1, 5),
+      paidLine("e", 1, 4),
+      paidLine("f", 10, 1),
     ]);
 
     const result = await fetchShopTopSellingProducts("seller-1");
@@ -80,6 +99,7 @@ describe("row 260: the totals are the shop's, not the five on screen", () => {
     expect(result.totalRevenue).toBe(0);
     expect(result.totalSold).toBe(0);
     expect(result.productsWithSales).toBe(0);
+    expect(result.refundsTotal).toBe(0);
   });
 
   it("returns the empty summary when the seller has no shop", async () => {
@@ -90,7 +110,102 @@ describe("row 260: the totals are the shop's, not the five on screen", () => {
       totalRevenue: 0,
       totalSold: 0,
       productsWithSales: 0,
+      refundsTotal: 0,
     });
     expect(db.order_items.findMany).not.toHaveBeenCalled();
+  });
+});
+
+describe("the card's money is net of refunds", () => {
+  it("subtracts a refund from the line and reports the part it took out", async () => {
+    db.order_items.findMany.mockResolvedValue([
+      // 100 EGP of lines on one order, 40 EGP handed back: the line keeps 60.
+      {
+        productId: "a",
+        quantity: 1,
+        price: 100,
+        order: {
+          id: "o1",
+          total: 100,
+          refundedMinor: 4000,
+          refundStatus: "refunded",
+          refundUnattributedAt: null,
+          isDeleted: false,
+          platformFeeMinor: 0,
+          paymentMethod: "card",
+        },
+      },
+    ]);
+
+    const result = await fetchShopTopSellingProducts("seller-1");
+
+    expect(result.items[0].revenue).toBeCloseTo(60);
+    expect(result.totalRevenue).toBeCloseTo(60);
+    expect(result.refundsTotal).toBeCloseTo(40);
+    // Units are units: a refund does not un-sell the mug.
+    expect(result.totalSold).toBe(1);
+  });
+
+  it("keeps a line whole when its order took nothing back", async () => {
+    db.order_items.findMany.mockResolvedValue([paidLine("a", 2, 100)]);
+
+    const result = await fetchShopTopSellingProducts("seller-1");
+
+    expect(result.totalRevenue).toBeCloseTo(200);
+    expect(result.refundsTotal).toBeCloseTo(0);
+  });
+});
+
+describe("the per-product figures are allocated, not measured", () => {
+  it("splits one line's full refund across both lines by value", async () => {
+    // Two lines of equal value on one order, and the refund was for the bowl.
+    // A refund is recorded on the order, never on a line, so there is no way to
+    // say which item it was - the card divides it by value, which is why its
+    // caption says "allocated by line value". This case is written down so the
+    // next reader meets the judgement here rather than in a support ticket.
+    db.order_items.findMany.mockResolvedValue([
+      {
+        productId: "a",
+        quantity: 1,
+        price: 100,
+        order: {
+          id: "o1",
+          total: 200,
+          refundedMinor: 10000,
+          refundStatus: "refunded",
+          refundUnattributedAt: null,
+          isDeleted: false,
+          platformFeeMinor: 0,
+          paymentMethod: "card",
+        },
+      },
+      {
+        productId: "b",
+        quantity: 1,
+        price: 100,
+        order: {
+          id: "o1",
+          total: 200,
+          refundedMinor: 10000,
+          refundStatus: "refunded",
+          refundUnattributedAt: null,
+          isDeleted: false,
+          platformFeeMinor: 0,
+          paymentMethod: "card",
+        },
+      },
+    ]);
+
+    const result = await fetchShopTopSellingProducts("seller-1");
+    const byId = Object.fromEntries(result.items.map((row) => [row.id, row]));
+
+    // The bowl was refunded in full and still keeps 50; the mug was not refunded
+    // and loses 50. That is the allocation, and it is the number a seller sees.
+    expect(byId["a"].revenue).toBeCloseTo(50);
+    expect(byId["b"].revenue).toBeCloseTo(50);
+    expect(result.totalRevenue).toBeCloseTo(100);
+    expect(result.refundsTotal).toBeCloseTo(100);
+    // Both units still sold: the money went back, the sale did not un-happen.
+    expect(result.totalSold).toBe(2);
   });
 });
