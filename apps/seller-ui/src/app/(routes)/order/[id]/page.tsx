@@ -4,6 +4,7 @@ import { ArrowLeft, Loader2, CheckCircle2, XCircle } from "lucide-react";
 import axiosInstance from "apps/seller-ui/src/utils/axiosInstance";
 import { useParams, useRouter } from "next/navigation";
 import { formatEgp } from "@packages/utils/currency";
+import { orderStatusLabel } from "@packages/utils/order-status";
 import { updateStatusMessage } from "apps/seller-ui/src/shared/utils/update-status-message";
 
 interface OrderItem {
@@ -347,7 +348,7 @@ const Page = () => {
                     paid ? "text-green-600" : "text-yellow-600"
                   }`}
                 >
-                  {order.status}
+                  {orderStatusLabel(order.status)}
                 </span>
               </div>
               <div className="flex items-center gap-2">
