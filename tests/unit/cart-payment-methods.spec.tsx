@@ -46,16 +46,24 @@ it("scopes the encryption claim to the card path", () => {
   expect(html).not.toContain("Your payment information is encrypted");
 });
 
-it("does not promise more than the 14-day window", () => {
+// The panel used to carry "14 Days Money Back Guarantee (card payments):
+// Refund requests are accepted within 14 days of purchase". A return window
+// belongs to the item and is counted from delivery, and this screen cannot see
+// either, so the promise is gone rather than scoped; these three cases fail if
+// a window or a guarantee comes back.
+it("promises no return window", () => {
   expect(html).not.toContain("satisfaction is guaranteed");
-  expect(html).toContain("within 14 days of purchase");
+  expect(html).not.toMatch(/\b14[- ]days?\b/i);
+  expect(html).not.toMatch(/money back guarantee/i);
 });
 
 it("makes the refund statement once, under a plain heading", () => {
-  expect(html.match(/within 14 days of purchase/g)).toHaveLength(1);
+  expect(html.match(/case by case/g)).toHaveLength(1);
   expect(html).toContain("Payment methods</h4>");
 });
 
-it("scopes the money-back guarantee to card payments", () => {
-  expect(html).toContain("14 Days Money Back Guarantee (card payments)");
+it("scopes the refund route to the report the buyer can actually make", () => {
+  expect(html).toContain("report the problem from the order page");
+  expect(html).not.toContain("open a case from the order");
+  expect(html).not.toMatch(/within \d+ days/i);
 });
