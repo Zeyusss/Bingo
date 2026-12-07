@@ -41,6 +41,46 @@ beforeEach(() => {
   db.products.updateMany.mockResolvedValue({ count: 1 });
 });
 
+it("names the log-stream copy, not the audit row, when the copy fails", async () => {
+  // sendLog is the copy; the audit row is written above it and survives. The
+  // catch used to say "Failed to write admin audit log", which is false in the
+  // one case that produces it and sends the reader looking for a row that exists.
+  db.products.findUnique.mockResolvedValue({ id: pid, title: "T", shopId: "shop-1", isDeleted: false });
+  (sendLog as jest.Mock).mockRejectedValueOnce(new Error("log stream down"));
+  const errors: any[][] = [];
+  const spy = jest.spyOn(console, "error").mockImplementation((...args: any[]) => {
+    errors.push(args);
+  });
+
+  try {
+    await adminDeleteProduct(
+      { params: { productId: pid }, user: { id: "a1", role: "admin" }, requestId: "req-1" } as any,
+      makeRes(),
+      jest.fn(),
+    );
+    // The catch runs a tick after the controller returns.
+    await new Promise((resolve) => setImmediate(resolve));
+  } finally {
+    spy.mockRestore();
+  }
+
+  const line = errors.map((args) => args.map(String).join(" ")).join("\n");
+  // What failed: the copy.
+  expect(line).toMatch(/log stream/i);
+  // Which record it was a copy of, so the reader can find the real one.
+  expect(line).toContain(pid);
+  expect(line).toContain("product.delete");
+  expect(line).toContain("req-1");
+  // And that the durable row is there - the sentence says so, and the audit mock
+  // proves it: the claim in the line is true.
+  expect(line).toMatch(/audit row product\.delete was written/);
+  expect(db.audit_logs.create).toHaveBeenCalledWith({
+    data: expect.objectContaining({ action: "product.delete", targetId: pid, actorId: "a1" }),
+  });
+  // The old sentence, which named the wrong record.
+  expect(line).not.toMatch(/Failed to write admin audit log/);
+});
+
 it("lets an admin delete a product they do not own, and logs it", async () => {
   db.products.findUnique.mockResolvedValue({ id: pid, title: "T", shopId: "shop-1", isDeleted: false });
   const res = makeRes();

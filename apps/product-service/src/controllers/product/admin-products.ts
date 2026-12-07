@@ -45,7 +45,18 @@ const audit = async (
     requestId: req.requestId,
     userId: actorId,
     metadata: { action, productId, adminId: actorId, ...extra },
-  }).catch((err) => console.error(`Failed to write admin audit log (${action}):`, err));
+  }).catch((err) =>
+    // The audit row is the record that survives, and it was written by the await
+    // above: this line is only ever about the copy sent to the log stream. Saying
+    // "failed to write admin audit log" here sends whoever reads it looking for a
+    // row that exists, and hides the one thing that is actually missing. So it
+    // names the copy, the audit record it belongs to, and the request that ties
+    // the two together.
+    console.error(
+      `Could not copy admin product ${action} (product ${productId}) to the log stream; the audit row product.${action} was written. requestId ${req.requestId ?? "none"}:`,
+      err,
+    ),
+  );
 };
 
 export const adminDeleteProduct = async (
