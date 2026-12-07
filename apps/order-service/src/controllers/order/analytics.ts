@@ -1,7 +1,7 @@
 import { NextFunction, Response } from "express";
 import { sendApiError } from "@packages/error-handler/send-api-error";
 import prisma from "@packages/libs/prisma";
-import { fetchProductLineTotals } from "../../utils/product-line-totals";
+import { fetchProductLineTotals, fetchRefundedLineDeductions } from "../../utils/product-line-totals";
 import {
   NET_MONEY_SELECT,
   netRevenueOf,
@@ -51,8 +51,11 @@ export const getSellerAbandonmentAnalytics = async (
     // money-side figure the flag keeps its meaning, and nothing soft-deletes a
     // paid order today, so it changes no number. The abandoned read does not
     // filter on it; see the note above this handler.
-    const [paidTotals, abandonedTotals, paidOrderCount, abandonedOrderCount, awaitingPaymentOrderCount, cancelledOrderCount] = await Promise.all([
+    const [paidTotals, refundDeductions, abandonedTotals, paidOrderCount, abandonedOrderCount, awaitingPaymentOrderCount, cancelledOrderCount] = await Promise.all([
       fetchProductLineTotals(shopId, "Paid", { includeDeleted: false }),
+      // Row 416: Revenue Earned is what the seller keeps, so the refunded part of
+      // each refunded order comes off its products.
+      fetchRefundedLineDeductions(shopId),
       fetchProductLineTotals(shopId, "abandoned", { includeDeleted: true }),
       // The conversion rate is per order rather than per product, so it is
       // counts. `count` reads no documents.
@@ -98,7 +101,7 @@ export const getSellerAbandonmentAnalytics = async (
     for (const [productId, totals] of paidTotals) {
       const row = rowFor(productId);
       row.paidCount += totals.quantity;
-      row.revenueEarned += totals.revenue;
+      row.revenueEarned += totals.revenue - (refundDeductions.get(productId) ?? 0);
     }
 
     for (const [productId, totals] of abandonedTotals) {

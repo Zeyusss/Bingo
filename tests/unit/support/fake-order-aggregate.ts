@@ -14,6 +14,10 @@ export type FakeOrder = {
   shopId: string;
   status: string;
   isDeleted?: boolean;
+  total?: number;
+  refundedMinor?: number | null;
+  refundStatus?: string | null;
+  refundUnattributedAt?: Date | null;
 };
 
 export type FakeItem = {
@@ -31,6 +35,8 @@ export const state = {
   // The pipelines the controller sent, in order, and how many times it asked.
   commands: [] as any[],
   aggregateRawCalled: 0,
+  // The where of every orders.findMany the controller made (row 416).
+  findManyWheres: [] as any[],
   // A way to answer something other than a list of rows, or to fail the way the
   // engine does.
   rawReply: null as null | ((rows: any[]) => any),
@@ -44,6 +50,7 @@ export const reset = () => {
   state.shop = { id: "shop-1", sellerId: "seller-1" };
   state.commands = [];
   state.aggregateRawCalled = 0;
+  state.findManyWheres = [];
   state.rawReply = null;
   state.rawThrows = null;
 };
@@ -67,8 +74,16 @@ const resolve = (expr: any, doc: any): any => {
 const equals = (actual: any, expected: any) =>
   actual === (expected && typeof expected === "object" && "$oid" in expected ? expected.$oid : expected);
 
-const matches = (doc: any, where: Record<string, any>) =>
-  Object.entries(where).every(([key, expected]) => equals(doc[key], expected));
+// Plain equality, plus the few operators the refund read uses: OR, gt and isSet.
+const matches = (doc: any, where: Record<string, any>): boolean =>
+  Object.entries(where).every(([key, expected]) => {
+    if (key === "OR") return (expected as any[]).some((arm) => matches(doc, arm));
+    if (expected && typeof expected === "object" && !("$oid" in expected)) {
+      if ("gt" in expected) return Number(doc[key] ?? 0) > expected.gt;
+      if ("isSet" in expected) return (doc[key] !== undefined && doc[key] !== null) === expected.isSet;
+    }
+    return equals(doc[key], expected);
+  });
 
 const runPipeline = (pipeline: any[]): any[] => {
   // MongoDB's own documents carry `_id`; the seed carries it as `id`, which is
@@ -127,6 +142,10 @@ export const fakePrisma = {
   },
   orders: {
     count: async ({ where }: any) => state.orders.filter((order) => matches(order, where)).length,
+    findMany: async ({ where }: any) => {
+      state.findManyWheres.push(where);
+      return state.orders.filter((order) => matches(order, where));
+    },
     aggregateRaw: async ({ pipeline }: any) => {
       state.commands.push({ aggregateRaw: pipeline });
       state.aggregateRawCalled += 1;
@@ -135,6 +154,10 @@ export const fakePrisma = {
       if (state.rawReply) return state.rawReply(rows);
       return rows;
     },
+  },
+  order_items: {
+    findMany: async ({ where }: any) =>
+      state.items.filter((item) => where.orderId.in.includes(item.orderId)),
   },
   products: {
     findMany: async ({ where }: any) =>

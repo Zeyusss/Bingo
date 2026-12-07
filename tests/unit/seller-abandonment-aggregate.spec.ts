@@ -183,9 +183,14 @@ it("asks for the paid orders not-deleted and the abandoned orders regardless", a
 it("loads no order documents at all", async () => {
   await call();
 
-  // The whole point of the row: the fake has no `orders.findMany`, so this would
-  // throw if the controller went back to loading rows.
-  expect((prisma.orders as any).findMany).toBeUndefined();
+  // The whole point of the row: the shop's order history is summed by the database,
+  // not loaded. The one document read left is the refund deduction (row 416), and it
+  // may only ask for orders that could have been refunded - every findMany must
+  // carry the refund OR, so a plain "all this shop's orders" read fails here.
+  for (const where of state.findManyWheres) {
+    expect(Array.isArray(where.OR)).toBe(true);
+    expect(where.OR.length).toBeGreaterThan(0);
+  }
   expect((prisma as any).$runCommandRaw).toBeUndefined();
 });
 
