@@ -22,6 +22,7 @@ import { claimLease } from "@packages/libs/cron-lock";
 import { unset } from "@packages/libs/mongo/unset";
 import { resolveProvider } from "./payment-provider";
 import { canTransition, caseGeneration, caseRefundKey, validateDecision } from "./case-rules";
+import { orderMarkClearWhere } from "./case-order-filters";
 import { orderRef } from "./help-request-answer";
 import {
   isDuplicateKey,
@@ -730,8 +731,20 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
       // The refund is recorded on the order too: the cancel guard reads
       // refundStatus, and refundedMinor is what caps a later decision at what is
       // left rather than at the order total.
-          await tx.orders.update({
-            where: { id: existing.orderId },
+          // The order's mark is cleared only while it is still this case's. The
+          // clear is what lets the order carry a new case, and an unguarded clear
+          // would wipe a mark a concurrent open had just taken - the case it belongs
+          // to would then exist with nothing holding the order. That interleaving is
+          // unreachable today, because a buyer's open requires the order to read
+          // unfrozen and case-free, and the decision that clears the mark belongs to
+          // a case that is already terminal; it is pinned anyway, because an
+          // unreachable path stops being unreachable the moment another one is added.
+          const released = await tx.orders.updateMany({
+            // Pinned on the order's own mark - orders.openCaseId, which
+            // setFundsFrozen writes as this case's id - or on an order that carries
+            // no mark at all. The case row has no such field: a guard built from it
+            // is empty, and the write it was meant to guard runs by id alone.
+            where: orderMarkClearWhere(existing.orderId, input.caseId),
             data: {
               fundsFrozenAt: null,
               openCaseId: null,
@@ -751,6 +764,15 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
                 : {}),
             },
           });
+          if (released?.count !== 1) {
+            // The order moved on under this decision: its mark belongs to another
+            // case now, so this decision leaves it alone. The case row it wrote is
+            // this decision's own, and the money is recorded; what it must not do is
+            // clear a mark that is not its.
+            logger.warning(
+              `Decision on case ${input.caseId} left order ${existing.orderId} marked for another case; the mark was not cleared.`,
+            );
+          }
           return { capRefusal: null };
         });
       } catch (error: any) {

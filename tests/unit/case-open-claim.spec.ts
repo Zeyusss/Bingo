@@ -17,6 +17,9 @@
 const tx = {
   order_cases: { create: jest.fn() },
   help_requests: { updateMany: jest.fn() },
+  // The order's frozen mark is the second claim: one transaction can take it from
+  // unset, so two opens on two asks of one order cannot both create a case.
+  orders: { updateMany: jest.fn() },
   case_events: { create: jest.fn() },
 };
 const prisma: any = {
@@ -84,6 +87,7 @@ beforeEach(() => {
   prisma.help_requests.findFirst.mockResolvedValue({ ...helpRequest });
   prisma.help_requests.findUnique.mockResolvedValue({ ...helpRequest });
   tx.help_requests.updateMany.mockResolvedValue({ count: 1 });
+  tx.orders.updateMany.mockResolvedValue({ count: 1 });
   tx.order_cases.create.mockResolvedValue({ id: "case-1", unlockReason: "seller_window_elapsed" });
   tx.case_events.create.mockResolvedValue({ id: "event-1" });
   prisma.$transaction.mockImplementation(async (fn: any) => fn(tx));
@@ -182,4 +186,37 @@ it("hands a second conflict on an unclaimed request to the error middleware", as
 
   expect(next).toHaveBeenCalledWith(expect.objectContaining({ code: "P2034" }));
   expect(res.status).not.toHaveBeenCalled();
+});
+
+describe("one order, two asks", () => {
+  // The request flag covers one ask. helpRequestId is unique per case, so a buyer
+  // with two asks has two requests, and the only thing that can stop the second
+  // case is the order - which is what the order's frozen mark now claims.
+
+  it("claims the order, so the second ask's case cannot be created", async () => {
+    // The interleaving: this open read "no open case" before the other committed,
+    // and by the time it writes, the order's frozen mark is taken.
+    tx.orders.updateMany.mockResolvedValue({ count: 0 });
+    const res = makeRes();
+
+    await openCase({ user: { id: "buyer-1" }, body: { orderId: "order-1" } } as any, res, next);
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(res.json.mock.calls[0][0].message).toContain("already has a case open");
+    // Nothing of the second case stands.
+    expect(tx.order_cases.create).not.toHaveBeenCalled();
+    expect(setFundsFrozen).not.toHaveBeenCalled();
+  });
+
+  it("claims the order with the condition that it holds no frozen mark", async () => {
+    const res = makeRes();
+
+    await openCase({ user: { id: "buyer-1" }, body: { orderId: "order-1" } } as any, res, next);
+
+    expect(res.status).toHaveBeenCalledWith(201);
+    expect(tx.orders.updateMany).toHaveBeenCalledWith({
+      where: { id: "order-1", AND: [{ OR: [{ fundsFrozenAt: null }, { fundsFrozenAt: { isSet: false } }] }] },
+      data: { fundsFrozenAt: expect.any(Date) },
+    });
+  });
 });

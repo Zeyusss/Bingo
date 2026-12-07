@@ -41,6 +41,7 @@ const {
   setFundsFrozen,
   settleManualRefund,
 } = require("../../apps/order-service/src/utils/case-decision");
+const { orderMarkClearWhere } = require("../../apps/order-service/src/utils/case-order-filters");
 
 // The claim is given back through the compare-and-delete, not an unconditional
 // del, and it carries the token this caller took.
@@ -196,8 +197,8 @@ describe("cash writes no ledger row until an admin settles it", () => {
     });
     // The order carries the reason the queue row exists for, written with the
     // status in the same transaction.
-    expect(prisma.__tx.orders.update).toHaveBeenCalledWith({
-      where: { id: "order-1" },
+    expect(prisma.__tx.orders.updateMany).toHaveBeenCalledWith({
+      where: orderMarkClearWhere("order-1", "case-1"),
       data: expect.objectContaining({
         refundStatus: "manual_pending",
         refundNote: expect.stringContaining("has not been finished"),
@@ -235,7 +236,10 @@ describe("cash writes no ledger row until an admin settles it", () => {
     expect(result).toEqual({ ok: true });
     // Settling does not add to refundedMinor: the decision already held it. It
     // does clear the order out of the refund queue, in the same transaction.
-    expect(prisma.__tx.orders.updateMany).toHaveBeenCalledTimes(1);
+    const settleReservationWrites = prisma.__tx.orders.updateMany.mock.calls.filter(
+      ([arg]: any) => "refundedMinor" in (arg?.data ?? {}),
+    );
+    expect(settleReservationWrites).toHaveLength(0);
     expect(prisma.__tx.orders.updateMany).toHaveBeenCalledWith({
       where: { id: "order-1", refundStatus: "manual_pending" },
       data: { refundStatus: "refunded", refundOwedMinor: null, refundNote: null },
@@ -376,7 +380,6 @@ describe("a cash refund holds its amount from the decision", () => {
     cash();
     const decided = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
     expect(decided).toMatchObject({ ok: true, refundStatus: "manual_pending" });
-    expect(prisma.__tx.orders.updateMany).toHaveBeenCalledTimes(1);
     // an order with no amount on record takes the value outright; the write is
     // still one write, and the second one below is what must not happen
     expect(prisma.__tx.orders.updateMany).toHaveBeenCalledWith({
@@ -404,8 +407,11 @@ describe("a cash refund holds its amount from the decision", () => {
     );
     expect(reservationWrites).toHaveLength(1);
     expect(reservationWrites[0][0].data.refundedMinor).toBe(80_00);
+    // The queue clear is the settle's write, the one that marks the order refunded.
+    // The decision's own write also carries refundOwedMinor (it is what puts the
+    // amount in the queue), so the filter is the status, not the field.
     const queueClears = prisma.__tx.orders.updateMany.mock.calls.filter(
-      ([arg]: any) => "refundOwedMinor" in (arg?.data ?? {})
+      ([arg]: any) => arg?.data?.refundStatus === "refunded"
     );
     expect(queueClears).toHaveLength(1);
     expect(queueClears[0][0].data).not.toHaveProperty("refundedMinor");
@@ -553,8 +559,8 @@ describe("a decision that refunds writes one ledger row and unfreezes the order"
         idempotencyKey: "case-refund-case-1",
       }),
     });
-    expect(prisma.__tx.orders.update).toHaveBeenCalledWith({
-      where: { id: "order-1" },
+    expect(prisma.__tx.orders.updateMany).toHaveBeenCalledWith({
+      where: orderMarkClearWhere("order-1", "case-1"),
       data: expect.objectContaining({
         fundsFrozenAt: null,
         openCaseId: null,
@@ -664,8 +670,8 @@ describe("a refunding decision refuses money that already moved outside the case
 
     const closed = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "no_refund" });
     expect(closed).toMatchObject({ ok: true, alreadyDecided: false, amountMinor: 0 });
-    expect(prisma.__tx.orders.update).toHaveBeenCalledWith({
-      where: { id: "order-1" },
+    expect(prisma.__tx.orders.updateMany).toHaveBeenCalledWith({
+      where: orderMarkClearWhere("order-1", "case-1"),
       data: { fundsFrozenAt: null, openCaseId: null },
     });
   });
@@ -802,7 +808,10 @@ describe("a refunding decision refuses money that already moved outside the case
     });
 
     expect(second).toMatchObject({ ok: true });
-    expect(prisma.__tx.orders.updateMany).toHaveBeenLastCalledWith({
+    const lastReservation = [...prisma.__tx.orders.updateMany.mock.calls]
+      .filter(([arg]: any) => "refundedMinor" in (arg?.data ?? {}))
+      .pop();
+    expect(lastReservation?.[0]).toEqual({
       where: { id: "order-1", refundedMinor: 300_00 },
       data: { refundedMinor: { increment: 300_00 }, updatedAt: expect.any(Date) },
     });
@@ -844,8 +853,8 @@ describe("a refunding decision refuses money that already moved outside the case
       where: { id: "order-1", refundedMinor: 30_00 },
       data: { refundedMinor: { increment: 50_00 }, updatedAt: expect.any(Date) },
     });
-    expect(prisma.__tx.orders.update).toHaveBeenCalledWith({
-      where: { id: "order-1" },
+    expect(prisma.__tx.orders.updateMany).toHaveBeenCalledWith({
+      where: orderMarkClearWhere("order-1", "case-1"),
       data: expect.objectContaining({ refundStatus: "refunded" }),
     });
   });
@@ -963,4 +972,68 @@ describe("the claim is re-checked and extended before the provider is called", (
     expect(refund).not.toHaveBeenCalled();
     expect(prisma.__tx.ledger_entries.create).not.toHaveBeenCalled();
   });
+});
+
+describe("the decision clears the order's mark only while it is still this case's", () => {
+  // The order's row, answered by the where it is given. A stub that returns count 1
+  // regardless would pass for an unguarded write as readily as for a pinned one,
+  // which is how the first version of this test passed while pinning a field the
+  // case row does not have.
+  const orderStore = (row: Record<string, any>) => {
+    prisma.__tx.orders.updateMany.mockImplementation(async (arg: any) => {
+      if (arg?.where?.id !== row.id) return { count: 0 };
+      const arms: any[] = arg?.where?.OR ?? [];
+      const marked = arms.some((arm: any) => {
+        if ("openCaseId" in arm) return arm.openCaseId === row.openCaseId;
+        // unset("openCaseId"): null, or absent.
+        return (arm?.OR ?? []).some((inner: any) => {
+          if (inner?.openCaseId === null) return row.openCaseId === null || row.openCaseId === undefined;
+          if (inner?.openCaseId?.isSet === false) return row.openCaseId === undefined;
+          return false;
+        });
+      });
+      if (!marked) return { count: 0 };
+      Object.assign(row, arg.data);
+      return { count: 1 };
+    });
+    return row;
+  };
+  const frozen = new Date("2026-03-01T00:00:00Z");
+
+  it("pins the order's own mark, and clears it while it still holds this case", async () => {
+    const row = orderStore({ id: "order-1", openCaseId: "case-1", fundsFrozenAt: frozen });
+
+    await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "no_refund" });
+
+    // orders.openCaseId, written by setFundsFrozen as the case's id - not a field on
+    // the case row, which is where an empty guard came from once already.
+    expect(prisma.__tx.orders.updateMany).toHaveBeenCalledWith({
+      where: orderMarkClearWhere("order-1", "case-1"),
+      data: { fundsFrozenAt: null, openCaseId: null },
+    });
+    expect(row.openCaseId).toBeNull();
+    expect(row.fundsFrozenAt).toBeNull();
+  });
+
+  it("leaves a mark that belongs to another case alone", async () => {
+    // The order's mark moved to another case between the decision's read and this
+    // write, which is the interleaving the pin is for.
+    const row = orderStore({ id: "order-1", openCaseId: "case-2", fundsFrozenAt: frozen });
+
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "no_refund" });
+
+    expect(result).toMatchObject({ ok: true });
+    expect(row.openCaseId).toBe("case-2");
+    expect(row.fundsFrozenAt).toEqual(frozen);
+  });
+
+  it("still clears an order that carries no mark, so an older case does not leave it frozen", async () => {
+    // A case opened before the order claim existed: fundsFrozenAt set, no openCaseId.
+    const row = orderStore({ id: "order-1", fundsFrozenAt: frozen });
+
+    await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "no_refund" });
+
+    expect(row.fundsFrozenAt).toBeNull();
+  });
+});
 });

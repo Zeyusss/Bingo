@@ -499,6 +499,22 @@ export const openCase = async (req: Request, res: Response, next: NextFunction) 
         });
         if (claim.count === 0) throw new CaseAlreadyClaimed();
 
+        // The order is the thing that can have only one open case, and the request
+        // flag does not cover it: helpRequestId is unique per case, so a buyer with
+        // two asks has two requests, and nothing but the order ties them together.
+        // Two opens that both read "no open case" would each create one - and two
+        // cases on one order is two decisions and two refunds.
+        //
+        // The order's frozen mark is the claim. One transaction can take it from
+        // unset, and the freeze written below is the same field, so a case cannot
+        // exist without it and it cannot be taken twice. The loser leaves nothing
+        // behind: the request claim above rolls back with this transaction.
+        const orderClaim = await tx.orders.updateMany({
+          where: { id: order.id, AND: [unset("fundsFrozenAt")] },
+          data: { fundsFrozenAt: now },
+        });
+        if (orderClaim.count === 0) throw new CaseAlreadyClaimed();
+
         const orderCase = await tx.order_cases.create({
           data: {
             orderId: order.id,

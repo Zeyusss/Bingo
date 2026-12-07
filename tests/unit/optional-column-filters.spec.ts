@@ -32,6 +32,7 @@ import {
   recoveryEmailDueWhere,
   recoveryEmailPage,
 } from "../../apps/order-service/src/utils/recovery-email-filters";
+import { orderMarkClearWhere } from '../../apps/order-service/src/utils/case-order-filters';
 import {
   giveUpWhere,
   leaseFree,
@@ -367,5 +368,23 @@ describe("the recovery-email sweep's page", () => {
     expect(recoveryEmailBackoffMs(1)).toBe(30 * 60 * 1000);
     expect(recoveryEmailBackoffMs(3)).toBe(6 * 60 * 60 * 1000);
     expect(recoveryEmailBackoffMs(99)).toBe(6 * 60 * 60 * 1000);
+  });
+});
+
+describe("the decision's clear of the order's case mark", () => {
+  // The mark is orders.openCaseId, which setFundsFrozen writes as the case's id. A
+  // guard built from the case row instead is empty - that row has no openCaseId -
+  // and the write it was meant to guard runs by id alone, which is what this shape
+  // exists to catch. A stubbed updateMany cannot: it returns whatever the test says.
+  it('pins this case, and also matches an order that carries no mark at all', () => {
+    expect(orderMarkClearWhere('order-1', 'case-1')).toEqual({
+      id: 'order-1',
+      OR: [{ openCaseId: 'case-1' }, unset('openCaseId')],
+    });
+  });
+
+  it('is not the unguarded by-id write it would compile to if the pin were empty', () => {
+    expect(orderMarkClearWhere('order-1', 'case-1')).not.toEqual({ id: 'order-1' });
+    expect(JSON.stringify(orderMarkClearWhere('order-1', 'case-1'))).toContain('case-1');
   });
 });
