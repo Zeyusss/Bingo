@@ -498,6 +498,15 @@ const ALLOW = [
     reason:
       "One transaction per shop. A failure aborts it, is counted in the run's failed total and logged, and the shop is retried next run.",
   },
+  {
+    rule: "A",
+    file: "apps/product-service/src/controllers/cart.ts",
+    fn: "addToCart",
+    stmt:
+      "prisma.cart_items.updateMany({ where: { userId, productId, variantKey, quantity: { lte: room - quantity } }, data: { quantity: { increment: quantity } } })",
+    reason:
+      "One-line helper, bumpExistingLine. Both call sites read its result: bumped.count > 0 at :234, and retried.count === 0 at :268 turns a miss into a 400. The count is read into a variable on the following line, which this reader does not follow. Revisit and delete this entry if the reader learns to follow a promise into a variable: the site becomes checkable then, and the exemption should go rather than stay.",
+  },
 ];
 
 // ---------------------------------------------------------------------------
