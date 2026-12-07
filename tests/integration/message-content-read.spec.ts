@@ -8,6 +8,14 @@
  * row is written the way a raw write leaves it - an object where the schema says
  * String? - and the reads are the ones the service actually runs.
  *
+ * It also pins the two answers the fix's commit body relies on, so a Prisma
+ * upgrade that changes them fails here instead of in someone's inbox:
+ *
+ *   - a result extension's compute never runs on the poisoned row, because the
+ *     client throws while deserializing the result it would have been given;
+ *   - a query extension does run, and still cannot see or repair the row - it
+ *     wraps the query, not the deserializer.
+ *
  * Needs a replica set, because Prisma's Mongo connector needs one to write:
  *   MONGO_TEST_URL='mongodb://localhost:27017/bingo_test?replicaSet=rs0&directConnection=true' npm run test:integration
  */
@@ -163,6 +171,42 @@ describe("why the read had to change", () => {
       code: "P2023",
     });
   });
+
+  it("a result extension never sees the row: the compute does not run", async () => {
+    await poison(poisonedId, { a: 1 });
+    const compute = jest.fn((message: any) =>
+      typeof message.content === "string" ? message.content : null,
+    );
+    const extended = prisma.$extends({
+      result: { message: { content: { needs: { content: true }, compute } } },
+    });
+
+    await expect(extended.message.findMany({ where: { conversationId } })).rejects.toMatchObject({
+      code: "P2023",
+    });
+    expect(compute).not.toHaveBeenCalled();
+  });
+
+  it("a query extension runs, and still cannot see or repair the row", async () => {
+    await poison(poisonedId, { a: 1 });
+    const ran = jest.fn();
+    const extended = prisma.$extends({
+      query: {
+        message: {
+          async findMany({ args, query }: any) {
+            ran();
+            return query(args);
+          },
+        },
+      },
+    });
+
+    await expect(extended.message.findMany({ where: { conversationId } })).rejects.toMatchObject({
+      code: "P2023",
+    });
+    expect(ran).toHaveBeenCalled();
+  });
+});
 
 describe("the read that replaces it", () => {
   it("returns every row, in order, with the body that is not text as null", async () => {
