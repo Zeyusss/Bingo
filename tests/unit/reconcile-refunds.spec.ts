@@ -58,6 +58,20 @@ import {
   alertRefundJobFailure,
   settlePendingRefund,
 } from "../../apps/order-service/src/jobs/order-lifecycle.job";
+import { noCaseHoldsTheMoney } from "../../apps/order-service/src/utils/case-rules";
+import cron from "node-cron";
+
+// The sweep is registered through scheduleJob, which hands the handler to
+// node-cron; the mock keeps the registration, so the job is run the way the cron
+// runs it rather than through a copy of its body. Captured here, at module load,
+// because the beforeEach below clears the mock's calls.
+const refundSweep: () => Promise<any> = (() => {
+  const call = (cron.schedule as unknown as jest.Mock).mock.calls.find(
+    ([, , options]: any[]) => options?.name === "order-reconcile-refunds",
+  );
+  if (!call) throw new Error("no job registered as order-reconcile-refunds");
+  return call[1];
+})();
 
 const MINUTE = 60 * 1000;
 const HOUR = 60 * MINUTE;
@@ -619,5 +633,50 @@ describe("an admin alert with no admin account to receive it", () => {
     expect(deps.logger.warning).toHaveBeenCalledWith(
       expect.stringContaining("no admin account exists to tell"),
     );
+  });
+});
+
+// The settle step has fourteen cases and the query that feeds it had none, so
+// every guard in the selection could be deleted and the suite stayed green. These
+// pin the selection itself: which orders the sweep is responsible for, which ones
+// the guards keep out of it, and the page it reads them in.
+describe("the refund sweep's selection", () => {
+  const findMany = () => (prismaMock as any).orders.findMany as jest.Mock;
+  it("asks only for the orders it is responsible for", async () => {
+    await refundSweep();
+
+    const where = findMany().mock.calls[0][0].where;
+    expect(where.status).toBe("Cancelled");
+    expect(where.refundStatus).toBe("pending");
+    // Past the wait, so a refund the provider is still working on is not retried
+    // every half hour.
+    expect(where.updatedAt.lt).toBeInstanceOf(Date);
+  });
+
+  it("keeps out an order a case is holding, in the query rather than after it", async () => {
+    await refundSweep();
+
+    // A case that holds the money is the only path allowed to refund it. This
+    // job refunds unattended, so a held order must never reach the settle step -
+    // and the guard has to be in the query, because a filter after it would let
+    // the page fill with orders it then throws away.
+    expect(findMany().mock.calls[0][0].where).toEqual(
+      expect.objectContaining(noCaseHoldsTheMoney()),
+    );
+  });
+
+  it("reads the oldest first, with a page, so a backlog cannot starve the oldest order", async () => {
+    await refundSweep();
+
+    const args = findMany().mock.calls[0][0];
+    expect(args.orderBy).toEqual({ updatedAt: "asc" });
+    expect(args.take).toBe(50);
+  });
+
+  it("settles nothing and alerts nobody when the selection is empty", async () => {
+    await refundSweep();
+
+    expect((prismaMock as any).notifications.create).not.toHaveBeenCalled();
+    expect(mockJobLogger.error).not.toHaveBeenCalled();
   });
 });
