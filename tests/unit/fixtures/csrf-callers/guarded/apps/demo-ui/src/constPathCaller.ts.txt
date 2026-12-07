@@ -1,8 +1,8 @@
 import axios from "axios";
 
 // A caller of the route whose path is held in a top-level constant in the route
-// file. The registration reads `router.post(POKE, userCsrf, ...)`, so a reader
-// that only understands a quoted path in the registration call never sees this
+// file. The registration names its path through that constant rather than a
+// quoted string, so a reader that only understands a quoted path never sees the
 // route and never matches this call against it - and the request goes out with no
 // token.
 export const poke = (id: string) => axios.post(`/product/api/widgets/${id}/poke`, {});

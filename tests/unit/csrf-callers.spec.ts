@@ -229,6 +229,38 @@ describe("the caller scan", () => {
     expect(files(result)).toContain("constPathCaller.ts");
   });
 
+  it("reports a registration whose path it cannot read", () => {
+    // A registration it cannot parse is a route the scan says nothing about while
+    // the run stays green. Reporting it is the same decision the undecided calls
+    // get: the scan could not read it, so it cannot pass.
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "csrf-unresolved-"));
+    materialise(FIXTURES, root);
+    fs.writeFileSync(
+      path.join(root, "apps/demo-service/src/routes/unresolved.routes.ts"),
+      [
+        'import { Router } from "express";',
+        'import { anyCsrf } from "../../../../packages/middleware/csrf";',
+        'import { pokeWidget } from "../controllers/widget";',
+        "",
+        "const router = Router();",
+        'const PREFIX = "/widgets";',
+        'const pathFor = (name: string) => `${PREFIX}/${name}`;',
+        "",
+        'router.post(pathFor(":id/poke"), anyCsrf, pokeWidget);',
+        "",
+        "export default router;",
+        "",
+      ].join("\n"),
+    );
+
+    const result = scanCsrfCallers(root);
+    const code = report(root, () => undefined, () => undefined);
+
+    expect(result.unresolvedRoutes.length).toBe(1);
+    expect(result.unresolvedRoutes[0]).toContain("unresolved.routes.ts pathFor");
+    expect(code).toBe(1);
+  });
+
   it("finds nothing to report on this repository", () => {
     const result = scanCsrfCallers(ROOT);
 

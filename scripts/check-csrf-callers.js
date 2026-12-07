@@ -80,6 +80,7 @@ const matchesRoute = (caller, route) => {
 const guardedPaths = (root) => {
   const shapes = [];
   const unverifiable = [];
+  const unresolved = [];
   for (const file of walk(path.join(root, "apps"))) {
     // Any file under an app's src: a router registered in src/router/ or beside
     // its handlers is still a router, and the check should not depend on where
@@ -105,7 +106,15 @@ const guardedPaths = (root) => {
       );
       if (!head) continue;
       const routePath = head[2] !== undefined ? head[2] : constants.get(head[3]);
-      if (routePath === undefined) continue;
+      // A registration whose path this reader cannot resolve is reported, not
+      // skipped: a skipped registration is a route the check says nothing about
+      // while the run stays green, which is the failure this scanner exists to
+      // stop. The decision is the same one the undecided calls get - the check
+      // cannot read it, so it cannot pass.
+      if (routePath === undefined) {
+        unresolved.push(`${path.relative(root, file)} ${head[3]}`);
+        continue;
+      }
       const end = part.indexOf(");");
       const registration = end === -1 ? part : part.slice(0, end + 1);
       if (!CSRF_MIDDLEWARE.test(registration)) continue;
@@ -125,7 +134,7 @@ const guardedPaths = (root) => {
       else shapes.push({ segments, where, method });
     }
   }
-  return { shapes, unverifiable };
+  return { shapes, unverifiable, unresolved };
 };
 
 const tokenModules = (root) => {
@@ -370,7 +379,7 @@ const enclosingTokenSource = (text, callIndex, args = "") => {
 };
 
 const scanCsrfCallers = (root) => {
-  const { shapes, unverifiable } = guardedPaths(root);
+  const { shapes, unverifiable, unresolved } = guardedPaths(root);
   const tokenMods = tokenModules(root);
   const index = fileIndex(root);
   const violations = [];
@@ -463,6 +472,7 @@ const scanCsrfCallers = (root) => {
   return {
     guardedPaths: shapes.map((shape) => shape.where),
     unverifiableRoutes: unverifiable,
+    unresolvedRoutes: unresolved,
     tokenModules: [...tokenMods],
     violations,
     ...splitAllowlisted(root, undecided),
@@ -564,11 +574,16 @@ const report = (root, out = console.log, err = console.error) => {
     err(`${result.unkeyedAllowlist.length} allowlist entr(ies) carry no line, so they are not a review of any one call:`);
     for (const entry of result.unkeyedAllowlist) err(`  ! ${entry}`);
   }
+  if (result.unresolvedRoutes.length) {
+    err(`${result.unresolvedRoutes.length} guarded registration(s) name a path this scan cannot read, so it says nothing about them:`);
+    for (const route of result.unresolvedRoutes) err(`  ? ${route}`);
+  }
   if (
     result.violations.length ||
     result.undecided.length ||
     result.unusedAllowlist.length ||
-    result.unkeyedAllowlist.length
+    result.unkeyedAllowlist.length ||
+    result.unresolvedRoutes.length
   ) {
     return 1;
   }
