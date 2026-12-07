@@ -658,9 +658,15 @@ const CartPage = () => {
                     </button>
                   </div>
                   
-                  {/* Cart Summary */}
+                  {/* The subtotal, and it is called that. Labelled "Cart Total"
+                      it printed the number before the coupon while the panel
+                      beside the checkout button printed the number after it, so
+                      a buyer with a coupon read two different totals for one
+                      cart and nothing said which one would be charged (row 509).
+                      The panel on the right is the one that totals the cart;
+                      this is the subtotal it subtracts the discount from. */}
                   <div className="text-right">
-                    <div className="text-sm text-gray-600">Cart Total</div>
+                    <div className="text-sm text-gray-600">Cart subtotal</div>
                     <div className="text-2xl font-bold text-gray-900">{formatEgp(subtotal)}</div>
                   </div>
                 </div>
