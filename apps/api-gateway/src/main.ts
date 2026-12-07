@@ -10,7 +10,7 @@ import { normalizeRoutePath } from "./normalize-path";
 import { cookieSameSiteProblem } from "@packages/libs/auth/cookie-options";
 import { makeProxyErrorHandler, stampProxyStart } from "./proxy-errors";
 import { RedisRateLimitStore } from "@packages/libs/redis/rate-limit-store";
-import { createRateLimiter, createApiBackstopLimiter, createApiRouteLimiter, limitFromEnv } from "./rate-limiters";
+import { createRateLimiter, createApiBackstopLimiter, createApiRouteLimiter, createDashboardBackstopLimiter, createDashboardRouteLimiter, limitFromEnv } from "./rate-limiters";
 import cookieParser from "cookie-parser";
 import initializeConfig from "./libs/initializeSiteConfig";
 import { SITE_CONFIG_TIMEOUT_LINE, SITE_CONFIG_WAIT_MS, waitForConfig } from "./libs/site-config-wait";
@@ -223,13 +223,15 @@ const apiRouteLimiters = {
 };
 
 
-const dashboardLimiter = createRateLimiter(
-  "dashboard",
-  60 * 1000,
-  limitFromEnv("RATE_LIMIT_DASHBOARD_MAX", 500),
-  'Dashboard rate limit exceeded. Reducing polling frequency temporarily.',
-  HEALTH_PATHS
-);
+// The dashboard group: one bucket per mount so a panel that spends its budget
+// cannot lock the admin out of the rest of the dashboard, plus a per-address
+// backstop over the group. Both numbers and the reasoning are in rate-limiters.ts.
+const dashboardBackstopLimiter = createDashboardBackstopLimiter(HEALTH_PATHS);
+const dashboardRouteLimiters = {
+  revenue: createDashboardRouteLimiter("revenue", HEALTH_PATHS),
+  dashboard: createDashboardRouteLimiter("dashboard", HEALTH_PATHS),
+  orders: createDashboardRouteLimiter("orders", HEALTH_PATHS),
+};
 
 
 const monitoringLimiter = createRateLimiter(
@@ -348,9 +350,9 @@ app.use(
 
 app.use('/admin/api/dashboard/resource-monitor', monitoringLimiter, proxy(services.admin, makeProxyOptions('/admin/api/dashboard/resource-monitor', () => '/api/dashboard/resource-monitor'))); // ultra-high for monitoring
 app.use('/admin/api/dashboard/system-stats', monitoringLimiter, proxy(services.admin, makeProxyOptions('/admin/api/dashboard/system-stats', () => '/api/dashboard/system-stats'))); // ultra-high for stats
-app.use('/admin/api/dashboard/revenue', dashboardLimiter, proxy(services.admin, makeProxyOptions('/admin/api/dashboard/revenue', () => '/api/dashboard/revenue'))); // specific route for revenue
-app.use('/admin/api/dashboard', dashboardLimiter, proxy(services.admin, makeProxyOptions('/admin/api/dashboard', (req) => `/api/dashboard${req.url}`))); // high capacity for dashboards
-app.use('/order/api/get-recent-orders', dashboardLimiter, proxy(services.order, makeProxyOptions('/order/api/get-recent-orders', () => '/api/get-recent-orders'))); // high capacity for order dashboard
+app.use('/admin/api/dashboard/revenue', dashboardBackstopLimiter, dashboardRouteLimiters.revenue, proxy(services.admin, makeProxyOptions('/admin/api/dashboard/revenue', () => '/api/dashboard/revenue'))); // specific route for revenue
+app.use('/admin/api/dashboard', dashboardBackstopLimiter, dashboardRouteLimiters.dashboard, proxy(services.admin, makeProxyOptions('/admin/api/dashboard', (req) => `/api/dashboard${req.url}`))); // high capacity for dashboards
+app.use('/order/api/get-recent-orders', dashboardBackstopLimiter, dashboardRouteLimiters.orders, proxy(services.order, makeProxyOptions('/order/api/get-recent-orders', () => '/api/get-recent-orders'))); // high capacity for order dashboard
 app.use("/blogs", apiBackstopLimiter, apiRouteLimiters.blogs, proxy(services.blog, makeProxyOptions("/blogs")));
 app.use("/recommendation", apiBackstopLimiter, apiRouteLimiters.recommendation, proxy(services.recommendation, makeProxyOptions("/recommendation")));
 app.use("/chatting", apiBackstopLimiter, apiRouteLimiters.chatting, proxy(services.chatting, makeProxyOptions("/chatting"))); // standard limits

@@ -92,3 +92,33 @@ export const createApiBackstopLimiter = (skipPaths: string[] = []) =>
     "Too many requests. Please wait a moment before trying again.",
     skipPaths,
   );
+
+// The admin dashboard's three mounts shared one bucket too: the revenue panel,
+// the dashboard root (which also carries device-usage and world-activity) and
+// /order/api/get-recent-orders all counted into one 500-a-minute counter per
+// address. A page load asks three of them, and a panel stuck refetching spends
+// the whole budget on its own: the recent-orders table and the rest of the
+// dashboard then refuse the same address, which is the failure the api group had.
+//
+// Same shape as the api group: one bucket per mount, keyed on the mount, plus a
+// per-address backstop over the group. The backstop is deliberately below the sum
+// of the mounts - 1,000 against three at 500 - so it can actually refuse. A
+// backstop set at the total would never fire, and a guard no request can reach is
+// one nobody can prove.
+export const createDashboardRouteLimiter = (route: string, skipPaths: string[] = []) =>
+  createRateLimiter(
+    `dashboard-${route}`,
+    60 * 1000,
+    limitFromEnv("RATE_LIMIT_DASHBOARD_MAX", 500),
+    "Dashboard rate limit exceeded. Reducing polling frequency temporarily.",
+    skipPaths,
+  );
+
+export const createDashboardBackstopLimiter = (skipPaths: string[] = []) =>
+  createRateLimiter(
+    "dashboard",
+    60 * 1000,
+    limitFromEnv("RATE_LIMIT_DASHBOARD_GLOBAL_MAX", 1000),
+    "Dashboard rate limit exceeded. Reducing polling frequency temporarily.",
+    skipPaths,
+  );
