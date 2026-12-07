@@ -143,13 +143,38 @@ describe("resolveDeliveryDispute", () => {
   });
 
   it("cancels with a manual refund when the admin rules for the buyer", async () => {
-    await run("cancel-refund");
+    // A paid order: the cash was collected, so a person does owe it back.
+    await run("cancel-refund", { ...disputed, status: "Paid", total: 250 });
 
     expect(db.orders.updateMany.mock.calls[0][0].data).toMatchObject({
       status: "Cancelled",
       refundStatus: "manual",
       deliveryDisputedAt: null,
     });
+  });
+
+  it("writes no refund on a cash order that was never paid", async () => {
+    // Pending for a cash on delivery order means the buyer has not confirmed
+    // receipt, so no cash was ever collected. Writing a refund here put the whole
+    // total in the queue as money to hand back, with a reason line asserting the
+    // cash was with the seller as though that were established.
+    await run("cancel-refund");
+
+    const data = db.orders.updateMany.mock.calls[0][0].data;
+    expect(data.status).toBe("Cancelled");
+    expect(data.deliveryDisputedAt).toBe(null);
+    expect("refundStatus" in data).toBe(false);
+    expect("refundOwedMinor" in data).toBe(false);
+    expect("refundNote" in data).toBe(false);
+  });
+
+  it("still writes the refund on a paid order, so the guard does not stop every cancel", async () => {
+    await run("cancel-refund", { ...disputed, status: "Paid", total: 250 });
+
+    const data = db.orders.updateMany.mock.calls[0][0].data;
+    expect(data.refundStatus).toBe("manual");
+    expect(data.refundOwedMinor).toBe(250_00);
+    expect(data.refundNote).toMatch(/cash is with the seller/i);
   });
 
   it("tells both the buyer and the seller", async () => {
