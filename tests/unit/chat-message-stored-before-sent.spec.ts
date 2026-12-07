@@ -52,7 +52,13 @@ jest.mock("@packages/libs/auth/session-revocation", () => ({
 }));
 jest.mock("@packages/libs/redis/message.redis", () => ({
   __esModule: true,
-  incrementUnseenCount: jest.fn(async () => undefined),
+  // A working increment returns true and a failed one returns false; the
+  // function's own signature says Promise<boolean> and it has no third answer.
+  // This fake used to resolve undefined, which made every send in this file
+  // look uncounted: the socket then never read the count back and never
+  // published a badge frame, so the cases below passed without exercising the
+  // behaviour they name. Keep it a boolean.
+  incrementUnseenCount: jest.fn(async () => true),
   getUnseenCount: jest.fn(async () => 1),
   clearUnseenCount: jest.fn(async () => undefined),
   unseenMessageKey: (senderType: string, senderId: string, createdAt: string) =>
@@ -523,4 +529,39 @@ it("delivers the message but publishes no count when the badge read failed", asy
     conversationId: "c1",
     count: 4,
   });
+});
+
+// The other half of row 384, and the one the gate above was added for: the
+// count is only read when this message was actually counted. When the write
+// side failed, the number a read would return is one behind the message that
+// just arrived, so it is not read and not published - even though the read
+// would answer happily. This case fails without the gate (it is the only one
+// that does), which is what makes it worth having.
+//
+// The read is left answering 4 for the rest of the file; this is the last case.
+it("publishes no count when the member could not be counted", async () => {
+  const buyer = await connect("buyer");
+  const seller = await connect("seller");
+  // The increment failed; a read would answer 4 if anyone asked it.
+  unseen.mockResolvedValueOnce(false);
+  unseenRead.mockResolvedValue(4);
+
+  buyer.ws.send(
+    JSON.stringify({
+      toUserId: "s1",
+      conversationId: "c1",
+      messageBody: "hello",
+      senderType: "user",
+      clientMessageId: "temp-10",
+    }),
+  );
+
+  await waitUntil(() => of(seller.frames, "NEW_MESSAGE").length === 1);
+  await new Promise((resolve) => setTimeout(resolve, 150));
+
+  // The message is not held hostage to the badge.
+  expect(of(seller.frames, "NEW_MESSAGE")).toHaveLength(1);
+  // 4 here would be the count before this message, published as the count
+  // after it.
+  expect(of(seller.frames, "UNSEEN_COUNT_UPDATE")).toHaveLength(0);
 });
