@@ -311,6 +311,20 @@ export const settlePendingRefund = async (
     return { state: 'pending' };
   }
 
+  // 4. The provider refused the request itself, and asking again will be refused
+  // again: the money is owed and no sweep will send it. Counted as an attempt so
+  // the day-long hand-over above does not need to wait out an outage that is not
+  // an outage, and said as a person's job on the first look instead of after a
+  // day of retries that cannot work.
+  if (answer === 'provider-refused') {
+    if (attempts > 0 || !(await claimAttempt())) return { state: 'pending' };
+    deps.logger.error(
+      `[order-lifecycle] Order ${order.id} is Cancelled with a pending refund the provider refused the request for (a permanent failure, not an outage); nothing is retried, a person has to send it.`,
+    );
+    await notifyBuyer('pending');
+    return { state: 'pending' };
+  }
+
   // 4. The provider answered, and the answer is not this order's to act on: a
   // partial refund of its share, live refunds that cannot be attributed to it,
   // or no card provider at all. Issuing anything here is how a buyer got paid

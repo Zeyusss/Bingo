@@ -4,9 +4,20 @@ const list = jest.fn();
 const retrieve = jest.fn();
 jest.mock("stripe", () => class StripeMock { refunds = { create, list }; paymentIntents = { retrieve }; }, { virtual: true });
 
-import { processRefund, refundAlreadyIssued } from "../../apps/order-service/src/utils/processRefund";
+const mockLogLines: string[] = [];
+jest.mock("@packages/libs/logs/structured-logger", () => ({
+  __esModule: true,
+  createLogger: () => ({
+    info: (line: string) => mockLogLines.push(String(line)),
+    warning: (line: string) => mockLogLines.push(String(line)),
+    error: (line: string) => mockLogLines.push(String(line)),
+  }),
+}));
+
+import { processRefund, refundAlreadyIssued, refundStateAtProvider } from "../../apps/order-service/src/utils/processRefund";
 
 beforeEach(() => {
+  mockLogLines.length = 0;
   create.mockClear();
   list.mockReset();
   retrieve.mockReset();
@@ -229,5 +240,63 @@ describe("refundAlreadyIssued", () => {
     list.mockResolvedValue({ data: [{ id: "re_1", status: "failed" }] });
     create.mockRejectedValueOnce(new Error("still down"));
     expect(await refundAlreadyIssued({ ...order, total: 25 })).toBe("provider-unreadable");
+  });
+});
+
+// A provider that refuses the request and a provider that cannot be reached are
+// not the same fact: the first ends with a person sending the money, the second
+// ends when the provider is reachable again. Both used to be thrown away, so the
+// queue could not tell them apart and nothing left a line.
+describe("a provider failure the next sweep cannot fix", () => {
+  const order = { id: "order-1", paymentMethod: "Credit Card", paymentIntentId: "pi_1", total: 10 };
+
+  it("answers provider-refused when Stripe rejects the read, and logs it against the order", async () => {
+    list.mockRejectedValueOnce(
+      Object.assign(new Error("No such payment_intent: pi_1"), {
+        type: "StripeInvalidRequestError",
+        statusCode: 400,
+      }),
+    );
+
+    expect(await refundAlreadyIssued(order)).toBe("provider-refused");
+    expect(create).not.toHaveBeenCalled();
+    expect(mockLogLines.some((line) => line.includes("order-1") && line.includes("permanent"))).toBe(true);
+  });
+
+  it("answers provider-unreadable for a dropped connection, and logs it as retryable", async () => {
+    list.mockRejectedValueOnce(
+      Object.assign(new Error("socket hang up"), { type: "StripeConnectionError" }),
+    );
+
+    expect(await refundAlreadyIssued(order)).toBe("provider-unreadable");
+    expect(mockLogLines.some((line) => line.includes("order-1") && line.includes("retryable"))).toBe(true);
+  });
+
+  it("answers provider-refused when the repair attempt itself is rejected", async () => {
+    list.mockResolvedValue({ data: [{ id: "re_1", status: "failed" }] });
+    create.mockRejectedValueOnce(
+      Object.assign(new Error("Amount must be at least 50 cents"), {
+        type: "StripeInvalidRequestError",
+        statusCode: 400,
+      }),
+    );
+
+    expect(await refundAlreadyIssued({ ...order, total: 25 })).toBe("provider-refused");
+    expect(mockLogLines.some((line) => line.includes("order-1") && line.includes("permanent"))).toBe(true);
+  });
+
+  it("still answers unknown when the state read is refused, and says which failure it was", async () => {
+    // This one answers what the provider holds, so a failed read is "unknown"
+    // whatever the class. The class still belongs in the log: a refused request
+    // and an outage send whoever reads it to different places.
+    list.mockRejectedValueOnce(
+      Object.assign(new Error("No such payment_intent: pi_1"), {
+        type: "StripeInvalidRequestError",
+        statusCode: 400,
+      }),
+    );
+
+    expect(await refundStateAtProvider(order)).toBe("unknown");
+    expect(mockLogLines.some((line) => line.includes("order-1") && line.includes("permanent"))).toBe(true);
   });
 });

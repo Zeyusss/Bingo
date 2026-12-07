@@ -4626,6 +4626,20 @@ export const cancelOrder = async (
             cancelledMessage("pending", order.id, by, refundMethodFor(order)),
           refund: { refunded: false, pending: true },
         });
+      } else if (refundAnswer === "provider-refused") {
+        // The provider refused the request itself, permanently: asking again will
+        // be refused again, so nothing is issued and a person settles it. Told
+        // apart from "provider-unreadable" below, because telling the buyer the
+        // next sweep will look again would be false.
+        logger.error(
+          `The payment provider refused the refund-state request for order ${order.id} (permanent); it stays Cancelled with a pending refund for manual settling.`,
+        );
+        await notifyCancellation(order, req.user.id, "pending", by);
+        return res.status(200).json({
+          success: true,
+          message: cancelledMessage("pending", order.id, by, refundMethodFor(order)),
+          refund: { refunded: false, pending: true },
+        });
       } else if (
         refundAnswer === "partial" ||
         refundAnswer === "unattributable" ||
