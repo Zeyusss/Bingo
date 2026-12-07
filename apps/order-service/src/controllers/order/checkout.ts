@@ -175,7 +175,7 @@ export const confirmCashOnDelivery = async (
     // Re-resolve prices before placing: a seller price edit since the session
     // started must not silently place the order at the old total.
     try {
-      await revalidateSessionTotal(session, { userId: req.user.id });
+      await revalidateSessionTotal(session, { userId: req.user.id, sessionId });
     } catch (error) {
       if (error instanceof PriceChangedError) {
         return sendApiError(res, 409, error.message);
@@ -285,7 +285,31 @@ export const verifyCouponCode = async (
     );
 
     try {
-      const validated = await resolveCouponFromDb(couponCode, resolvedCart, req.user?.id);
+      // The buyer's own checkout holds a claim for this code, and that claim is
+      // the use they are asking about rather than a second one. payment.ts keeps
+      // the buyer's live session under this key.
+      //
+      // The cart is a browse surface, not a commit surface: an outage here must
+      // not turn a coupon check into a 500 when it has an answer to give. Without
+      // the exclusion the count can come back one high, and the only thing that
+      // can produce is a refusal of a code this buyer is already mid-checkout
+      // with - the checkout path passes its own session and still decides that
+      // correctly.
+      let ownSessionId: string | null = null;
+      if (req.user?.id) {
+        try {
+          ownSessionId = await redis.get(`payment-session-user:${req.user.id}`);
+        } catch (error) {
+          console.error(
+            "Coupon check ran without the buyer's own session excluded: could not read the session pointer for user %s:",
+            req.user.id,
+            error,
+          );
+        }
+      }
+      const validated = await resolveCouponFromDb(couponCode, resolvedCart, req.user?.id, {
+        ownSessions: ownSessionId ? [ownSessionId] : [],
+      });
       return res.status(200).json({
         valid: true,
         discount: validated.discount,

@@ -5,6 +5,9 @@ const findManyProducts = jest.fn();
 const findUniqueCode = jest.fn();
 const findManyShops = jest.fn();
 const countRedemptions = jest.fn();
+// The per-user and cap checks read the claim rows as well as the redemptions:
+// a use a checkout is holding is a use.
+const countClaims = jest.fn();
 
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
@@ -13,6 +16,7 @@ jest.mock("@packages/libs/prisma", () => ({
     discount_codes: { findUnique: findUniqueCode },
     shops: { findMany: findManyShops },
     coupon_redemptions: { count: countRedemptions },
+    coupon_claims: { count: countClaims },
   },
 }));
 
@@ -55,6 +59,7 @@ beforeEach(() => {
   findUniqueCode.mockReset().mockResolvedValue(liveCode);
   findManyShops.mockReset().mockResolvedValue([{ id: "shop1", sellerId: "s1" }]);
   countRedemptions.mockReset().mockResolvedValue(0);
+  countClaims.mockReset().mockResolvedValue(0);
 });
 
 it("accepts a session whose coupon is still live and whose total matches", async () => {

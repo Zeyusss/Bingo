@@ -451,7 +451,7 @@ export const createPaymentIntent = async (
     // checkout start, and a seller edit since then must not bill the stale
     // total. The buyer restarts checkout at the new prices instead.
     try {
-      await revalidateSessionTotal(session, { userId: session.userId });
+      await revalidateSessionTotal(session, { userId: session.userId, sessionId });
     } catch (error) {
       if (error instanceof PriceChangedError) {
         return sendApiError(res, 409, error.message);
@@ -837,7 +837,11 @@ export const createPaymentSession = async (
 
     let validatedCoupon = null;
     if (couponCode) {
-      validatedCoupon = await resolveCouponFromDb(couponCode, resolvedCart, userId);
+      // The buyer's own live session holds a claim for this code, and that claim
+      // is the use they are asking about, not a second one.
+      validatedCoupon = await resolveCouponFromDb(couponCode, resolvedCart, userId, {
+        ownSessions: existingSessionId ? [existingSessionId] : [],
+      });
     }
 
     const normailizedCart = serializeCartForSessionCompare(resolvedCart);
