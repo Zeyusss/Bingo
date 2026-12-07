@@ -23,9 +23,16 @@ const PaymentMethodsPanel: React.FC = () => (
       card details to protect.
     </p>
 
-    <p>
-      <strong>14 Days Money Back Guarantee (card payments):</strong> Refund
-      requests are accepted within 14 days of purchase.
+    {/* No window and no guarantee. This panel used to promise a "14 Days Money
+        Back Guarantee" counted from the purchase, which is neither the platform's
+        rule - a return window belongs to the item and is counted from delivery -
+        nor anything this screen can see. Refunds are decided case by case by our
+        team, and the buyer's way in is the order page's problem report: the case
+        routes are not reachable from the buyer UI yet, so this sentence must not
+        send them to a control that does not exist. */}
+    <p className="text-gray-600">
+      Refunds are decided case by case by our team. If something is wrong with an
+      order, report the problem from the order page and we will pick it up there.
     </p>
   </div>
 );
