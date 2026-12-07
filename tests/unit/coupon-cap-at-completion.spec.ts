@@ -12,6 +12,7 @@ jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
     $transaction: jest.fn(),
+    $runCommandRaw: jest.fn(),
     orders: { updateMany: jest.fn(), findMany: jest.fn() },
     products: { updateMany: jest.fn(), findMany: jest.fn() },
     stock_reservations: {
@@ -32,9 +33,11 @@ jest.mock("@packages/libs/prisma", () => ({
   },
 }));
 jest.mock("@packages/mail", () => ({ sendEmail: jest.fn().mockResolvedValue(undefined) }));
-jest.mock("@packages/libs/logs/structured-logger", () => ({
-  createLogger: () => ({ info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() }),
-}));
+jest.mock("@packages/libs/logs/structured-logger", () => {
+  const logger = { info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() };
+  (globalThis as any).__logger = logger;
+  return { createLogger: () => logger };
+});
 
 import prisma from "@packages/libs/prisma";
 import { completeOrders, CouponCapReachedError } from "../../apps/order-service/src/controllers/order/shared";
@@ -132,5 +135,74 @@ describe("a per-user limit reached between checkout and payment", () => {
     // so there is no window where the count is wrong for another checkout.
     expect(db.discount_codes.updateMany).toHaveBeenCalledTimes(1);
     expect(db.coupon_redemptions.create).not.toHaveBeenCalled();
+  });
+});
+
+describe("a coupon row written before usedCount existed", () => {
+  // The row has no number on it, so the compare-and-set cannot take its first
+  // use: there is nothing to increment, and a filter on a number that is not
+  // there matches nothing. The write is a raw document update for that reason,
+  // and these cases pin the command, the count it is judged by, and what each
+  // outcome means.
+  const absentRow = () => {
+    const state = { usedCount: null as number | null, maxUses: 5, perUserLimit: null };
+    db.discount_codes.findUnique.mockImplementation(async ({ select }: any) =>
+      select && select.usedCount !== undefined ? { ...state } : { id: "d1" },
+    );
+    return state;
+  };
+
+  it("takes the first use with one raw write, and counts the row it modified", async () => {
+    absentRow();
+    db.$runCommandRaw.mockResolvedValue({ n: 1, nModified: 1 });
+
+    const completed = await complete(order());
+
+    // One document write, filter and write together: `usedCount: null` is what
+    // matches an absent field on Mongo, and `nModified` is the evidence the
+    // caller decides on - the same evidence updateMany's count gave before.
+    expect(db.$runCommandRaw).toHaveBeenCalledWith({
+      update: "discount_codes",
+      updates: [
+        {
+          q: { _id: { $oid: "d1" }, usedCount: null },
+          u: { $set: { usedCount: 1 } },
+          multi: false,
+        },
+      ],
+    });
+    expect(db.discount_codes.updateMany).not.toHaveBeenCalled();
+    expect(completed.map((o: any) => o.id)).toEqual(["order-1"]);
+    expect(db.coupon_redemptions.create).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses the discount when the first-use write loses the row to another writer", async () => {
+    absentRow();
+    // Nothing modified, and the row is no longer absent: someone set the counter
+    // first, so this is the cap race the conditional increment already refuses.
+    db.$runCommandRaw
+      .mockResolvedValueOnce({ n: 1, nModified: 0 })
+      .mockResolvedValueOnce({ n: 0 });
+
+    await expect(complete(order())).rejects.toBeInstanceOf(CouponCapReachedError);
+    expect(db.coupon_redemptions.create).not.toHaveBeenCalled();
+  });
+
+  it("logs the data error rather than refusing when the row is still absent after the write", async () => {
+    absentRow();
+    // Nothing modified and the row still has no counter: the write could not
+    // reach it at all. That is the old diagnostic's case, and it must not read
+    // as a usage cap - the buyer is not refused for a row nobody can count.
+    db.$runCommandRaw
+      .mockResolvedValueOnce({ n: 1, nModified: 0 })
+      .mockResolvedValueOnce({ n: 1 });
+
+    const completed = await complete(order());
+
+    expect(completed.map((o: any) => o.id)).toEqual(["order-1"]);
+    expect(db.coupon_redemptions.create).not.toHaveBeenCalled();
+    expect((globalThis as any).__logger.error).toHaveBeenCalledWith(
+      expect.stringContaining("run scripts/backfill-legacy-defaults.mjs"),
+    );
   });
 });

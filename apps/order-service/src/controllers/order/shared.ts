@@ -8,7 +8,7 @@ import { Prisma } from "@prisma/client";
 import { sendEmail } from "@packages/mail";
 import { createLogger } from "@packages/libs/logs/structured-logger";
 import { commitReservation, releaseReservation } from "../../utils/stock-reservation";
-import { couponUsedCountIsAbsent } from "../../utils/coupon-data";
+import { couponUsedCountIsAbsent, takeFirstCouponUse } from "../../utils/coupon-data";
 import { releaseCouponClaim } from "../../utils/coupon-claim";
 import { caseHoldsTheMoney } from "../../utils/case-rules";
 import { refundRecord } from "../../utils/order-refund-record";
@@ -544,14 +544,30 @@ export const completeOrders = async (
           let counted = false;
           let couponDataError = false;
           if (coupon) {
-            const redeemed = await tx.discount_codes.updateMany({
-              where: { id: couponId, usedCount: coupon.usedCount },
-              data: { usedCount: { increment: 1 } },
-            });
-            counted = redeemed.count === 1;
-            if (!counted && (await couponUsedCountIsAbsent(couponId))) {
-              // Not a usage cap: the coupon row has no usedCount, so the
-              // compare-and-set can never match it.
+            // A row written before usedCount existed has no number on it, and the
+            // compare-and-set cannot take its first use: Prisma reads the absent
+            // field as 0, but `{ usedCount: 0 }` matches nothing, and there is no
+            // number to increment either. So every order with such a code used to
+            // complete with the discount honoured and uncounted. The first use is
+            // written by a raw document write instead - one step, filter and write
+            // together - and every later use goes through the conditional
+            // increment as before. No row needs repairing for this, and the
+            // backfill is not needed here.
+            counted =
+              coupon.usedCount == null
+                ? await takeFirstCouponUse(tx, couponId)
+                : (
+                    await tx.discount_codes.updateMany({
+                      where: { id: couponId, usedCount: coupon.usedCount },
+                      data: { usedCount: { increment: 1 } },
+                    })
+                  ).count === 1;
+            if (!counted && (await couponUsedCountIsAbsent(couponId, tx))) {
+              // Not a usage cap: the row still has no counter, so nothing could
+              // match it and the write changed nothing. That is a data error, not
+              // a refusal - the premise for removing this line was that no row can
+              // be created without a counter, and the write that replaces it is
+              // new, so the diagnostic stays until the write has a record.
               couponDataError = true;
               logger.error(`Coupon ${couponId} (${order.couponCode}) has no usedCount on its row, so redeeming it updated 0 rows (order ${order.id}). This is a data error, not a usage cap: run scripts/backfill-legacy-defaults.mjs. The discount was honored but not counted.`);
             }
