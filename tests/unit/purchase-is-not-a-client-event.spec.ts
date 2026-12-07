@@ -94,6 +94,26 @@ describe("the analytics consumer", () => {
     expect(db.userAnalytics.updateMany.mock.calls[0][0].data.actions).toEqual([]);
   });
 
+  it("does not append a purchase even when the event claims to come from the order service", async () => {
+    // The action object this handler builds is {action, productId, shopId} and the
+    // event's own `source` is dropped on purpose. That omission is load-bearing: the
+    // merge appends a purchase only when the entry says source: "order", so
+    // forwarding the event's claim would let any event that says so write a purchase
+    // into the buyer's history - which is the hole row 138 closed. A missing field
+    // looks like an oversight to the next reader; this is the case that makes adding
+    // it cost a red test instead of nothing.
+    await updateUserAnalytics({
+      action: "purchase",
+      source: "order",
+      userId: "buyer-1",
+      productId: "p1",
+      shopId: "s1",
+    });
+
+    expect(db.userAnalytics.updateMany).toHaveBeenCalledTimes(1);
+    expect(db.userAnalytics.updateMany.mock.calls[0][0].data.actions).toEqual([]);
+  });
+
   it("still appends the actions the beacon does send", async () => {
     await updateUserAnalytics({ action: "add_to_cart", userId: "buyer-1", productId: "p1" });
 
