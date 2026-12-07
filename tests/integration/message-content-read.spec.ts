@@ -79,6 +79,7 @@ let getUserConversations: any;
 let getSellerConversations: any;
 let fetchMessages: any;
 let fetchSellerMessages: any;
+let deleteMessage: any;
 
 const buyerId = "64b7f0f0f0f0f0f0f0f0c101";
 const sellerId = "64b7f0f0f0f0f0f0f0f0c102";
@@ -172,6 +173,7 @@ beforeAll(async () => {
     getSellerConversations,
     fetchMessages,
     fetchSellerMessages,
+    deleteMessage,
   } = require("../../apps/chatting-service/src/controllers/chatting"));
 });
 
@@ -359,6 +361,34 @@ describe("the seller's inbox and thread", () => {
       null,
       "is it in stock?",
     ]);
+  });
+});
+
+describe("taking a message back", () => {
+  // The unit spec fakes the model, so it cannot see that a full-row findUnique
+  // deserializes the body. This is the case that does: restore the full-row read
+  // in deleteMessage and it throws P2023 here while all fifteen unit tests stay
+  // green, which is exactly the gap the review named.
+  it("takes back a message whose stored body is not text", async () => {
+    await poison(poisonedId, { a: 1 });
+
+    const res = makeRes();
+    const next = jest.fn();
+    await deleteMessage(
+      { params: { messageId: poisonedId }, role: "seller", seller: { id: sellerId } },
+      res,
+      next,
+    );
+
+    expect(next).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(200);
+
+    const row = await prisma.message.findUnique({
+      where: { id: poisonedId },
+      select: { deletedAt: true, deletedBy: true },
+    });
+    expect(row?.deletedAt).toBeInstanceOf(Date);
+    expect(row?.deletedBy).toBe(sellerId);
   });
 });
 

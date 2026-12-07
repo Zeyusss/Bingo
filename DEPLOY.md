@@ -109,6 +109,8 @@ Additive first, code second, removal last. A release stopped halfway then still 
 
 **One exception: the message index (row 383).** The unique index on `message (conversationId, clientMessageId)` cannot be built until every existing row carries a `clientMessageId`, and an old instance writes rows without one. For that release the order inverts: drain the old instances (3a), run `node scripts/backfill-message-client-ids.mjs`, then `npx prisma db push`, then start the new image. A rolling deploy that keeps old instances serving is not safe for this change. Prisma cannot create a sparse index, MongoDB indexes a missing field as null, so the first row an old instance writes in a conversation builds and the second one in the same conversation is refused with a duplicate key error - the sender is told their message could not be saved, for as long as the last old instance keeps writing. Not corrupt, but a refused send, and it lasts the length of the deploy rather than seconds.
 
+Run `npx prisma generate` before that script if you are working from a checkout rather than the image. The image's build generates the client; a fresh checkout has not, and the script then fails on a field the schema does have - the error names the argument, not the missing client, and reads like a schema problem at three in the morning when it is not one.
+
 ## 2. Database
 
 If this release touches `prisma/schema.prisma`, do 1b first: it is the diff review and the snapshot, and the push below has no undo.
