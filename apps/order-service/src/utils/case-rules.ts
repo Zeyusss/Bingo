@@ -91,6 +91,27 @@ export const DECISION_OUTCOMES = [
 ] as const;
 export type DecisionOutcome = (typeof DECISION_OUTCOMES)[number];
 
+// The names that keep an outstanding obligation's refund from being returned.
+// A decision that finds fraud, or records that the buyer already has the goods,
+// keeps it through the reason it gives; a replacement keeps it by its outcome
+// alone, because the buyer receives goods for the money and paying them back as
+// well would pay them twice.
+//
+// A closed set on purpose. reasonCode is free text (case_events.reasonCode), and
+// matching strings in it would be a rule that stops working the day someone
+// writes "Fraud" or "goods received" instead of "fraud". A new way of keeping the
+// money gets in by joining this list, so whoever adds a decision outcome has to
+// look at it.
+export const KEEPS_THE_MONEY_REASONS = ["fraud", "goods_received", "replacement"] as const;
+export type KeepsTheMoneyReason = (typeof KEEPS_THE_MONEY_REASONS)[number];
+
+export const keepsTheMoney = (outcome: string, reasonCode?: string | null): boolean => {
+  const names: readonly string[] = KEEPS_THE_MONEY_REASONS;
+  // An outcome that keeps the money by itself, whatever reason it names.
+  if (names.includes(outcome)) return true;
+  return outcome === "no_refund" && !!reasonCode && names.includes(reasonCode);
+};
+
 // open            the case exists and no admin has asked the seller for anything
 // awaiting_seller the admin asked, and the seller's 48 hours are running
 // decided         a decision is recorded; the money has been dealt with or is owed

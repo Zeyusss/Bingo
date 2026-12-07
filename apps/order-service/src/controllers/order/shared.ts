@@ -146,6 +146,26 @@ export const handlePaidOrderCannotComplete = async (details: {
   const held = cancelled.filter((order) => caseHoldsTheMoney(order));
   if (held.length > 0) {
     const heldIds = held.map((order) => order.id);
+    // The record that outlives Stripe's retries. A case can stay open longer
+    // than the provider will redeliver, so the obligation is written here and
+    // drained by the case's own decision, which is already the only place
+    // allowed to spend this money. Upsert on sessionId: a redelivery writes the
+    // same row instead of a second one. Nothing else in this branch writes, so
+    // there is no second party for a transaction to be atomic with; what holds
+    // instead is that the caller answers non-200 only after this returns, and a
+    // throw here becomes a redelivery rather than a lost record.
+    await prisma.refund_obligations.upsert({
+      where: { sessionId: details.sessionId },
+      create: {
+        sessionId: details.sessionId,
+        orderIds: heldIds,
+        paymentReference: details.paymentReference,
+        refundKey,
+        amountMinor: Math.round(amount * 100),
+        reason: refundKey,
+      },
+      update: {},
+    });
     logger.error(
       `Payment captured but the order cannot complete (${refundKey}), and a case holds the money: ${what}, session ${details.sessionId}, order(s) ${heldIds.join(", ")}. Nothing was refunded or cancelled; the case decision owns the refund.`,
     );

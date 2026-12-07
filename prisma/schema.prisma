@@ -1142,3 +1142,31 @@ model ledger_entries {
   @@index([orderId, createdAt])
   @@index([caseId])
 }
+
+// A paid session whose completion was refused while a case held the money. That
+// path cannot refund and cannot close, and the webhook may not ack the event, so
+// the obligation is written here and drained by the case's own decision, which is
+// already the only place allowed to spend a held order's money. One paid session,
+// one obligation: sessionId is unique, so a redelivery upserts rather than adding
+// a second row.
+model refund_obligations {
+  id               String   @id @default(auto()) @map("_id") @db.ObjectId
+  sessionId        String   @unique
+  orderIds         String[] @db.ObjectId
+  // The payment the session was charged on, and the key the refund is idempotent
+  // under. Kept here so the drain refunds what this path would have refunded.
+  paymentReference String
+  refundKey        String
+  // Minor units, the same unit ledger_entries writes and the provider charges.
+  amountMinor      Int
+  // out-of-stock | coupon-unavailable: why completion refused this session.
+  reason           String
+  // held | drained. A row is written held and never returns to it.
+  status           String   @default("held")
+  createdAt        DateTime @default(now())
+  drainedAt        DateTime?
+  drainedByCaseId  String?  @db.ObjectId
+  // drained | nothing_owed | held, the drain's own answer, kept so a decision
+  // that found nothing to do is not read later as one that moved money.
+  drainOutcome     String?
+}

@@ -17,6 +17,9 @@ jest.mock("@packages/libs/prisma", () => ({
       updateMany: jest.fn().mockResolvedValue({ count: 1 }),
     },
     users: { findUnique: jest.fn(), findFirst: jest.fn() },
+    // The held branch records what it owes so the record outlives Stripe's
+    // retries; a run that refunds never reaches it.
+    refund_obligations: { upsert: jest.fn().mockResolvedValue({ id: "ob1" }) },
     notifications: { create: jest.fn() },
   },
 }));
@@ -117,6 +120,20 @@ describe("handlePaidOrderCannotComplete", () => {
 
     expect(processRefund).not.toHaveBeenCalled();
     expect(db.orders.updateMany).not.toHaveBeenCalled();
+    // The obligation is the only thing this branch writes, keyed on the session
+    // so a redelivery rewrites the same row instead of a second one.
+    expect(db.refund_obligations.upsert).toHaveBeenCalledWith({
+      where: { sessionId: "session-1" },
+      create: {
+        sessionId: "session-1",
+        orderIds: ["o1"],
+        paymentReference: "pi_1",
+        refundKey: expect.any(String),
+        amountMinor: 12_000,
+        reason: expect.any(String),
+      },
+      update: {},
+    });
     expect(db.notifications.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
         title: "An out-of-stock refund is held by a case",
