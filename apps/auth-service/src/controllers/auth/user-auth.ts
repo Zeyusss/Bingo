@@ -446,6 +446,14 @@ export const refreshToken = async (
     }
 
     if (!account) {
+      // The row this session belonged to is gone, so nothing will ever accept
+      // this token again. Both halves go: the key, which nothing can present
+      // once the cookie is gone, and the cookie itself. The clients sign out on
+      // a refusal - the seller and admin apps on any failure, the buyer on a
+      // protected route - and none of them can clear an httpOnly cookie, so
+      // this refusal is the only place the loop ends.
+      if (matchedToken) await revokeRefreshToken(matchedToken);
+      clearRefreshCookie(res, decoded.role as "user" | "seller" | "admin");
       return next(new AuthError("Forbidden ! User/Seller not found"));
     }
 
@@ -470,6 +478,18 @@ export const refreshToken = async (
           : "user";
 
     if (account.isBlocked || account.isDeleted) {
+      // Same cookie, different decision about the key. The browser is told the
+      // session is over and the client signs out, but it keeps an httpOnly
+      // refresh cookie it cannot clear: every later protected request 401s,
+      // each 401 triggers a refresh, and each refresh 401s again - a loop that
+      // outlives the sign-out by the seven days the cookie has left.
+      //
+      // The key is left to live out those seven days on purpose. Whether a
+      // restricted account should pick its session back up when the restriction
+      // is lifted is a product question, and with the cookie gone nothing can
+      // present the key anyway - the person signs in again, which is what they
+      // would have to do with the cookie cleared either way.
+      clearRefreshCookie(res, decoded.role as "user" | "seller" | "admin");
       return res.status(401).json({
         message:
           "Your account is currently restricted. Please contact support or the site administration for assistance.",
