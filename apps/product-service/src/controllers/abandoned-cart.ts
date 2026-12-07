@@ -225,11 +225,17 @@ export const sendTestAbandonedCartEmail = async (req: Request, res: Response) =>
       });
     }
 
-    await sendAbandonedCartEmail(userCart);
+    const outcome = await sendAbandonedCartEmail(userCart);
 
     return res.status(200).json({
       success: true,
-      message: 'Test abandoned cart email sent successfully'
+      // Two facts, said as two: the email went out, and whether the record of it
+      // did. A message that says only "sent" is the one that leaves an admin
+      // believing the next trigger will know about this send.
+      message: outcome.stampRecorded
+        ? 'Test abandoned cart email sent successfully'
+        : 'Test abandoned cart email was sent, but the record of it could not be updated, so the buyer may be sent a second reminder',
+      data: { sent: outcome.sent, stampRecorded: outcome.stampRecorded }
     });
   } catch (error: any) {
     console.error('Error sending test abandoned cart email:', error);
@@ -333,19 +339,23 @@ export const triggerAbandonedCartEmailForUser = async (req: Request, res: Respon
     }
 
     // Send email with error handling
-    await sendAbandonedCartEmail(userCart);
-    
+    const outcome = await sendAbandonedCartEmail(userCart);
+
     const processingTime = Date.now() - startTime;
     auditLog('automated_trigger_success', userId, {
       userEmail: userCart.userEmail,
       cartValue: userCart.totalAmount,
       itemCount: userCart.cartItems.length,
+      stampRecorded: outcome.stampRecorded,
       processingTimeMs: processingTime
     }, true);
 
     return res.status(200).json({
       success: true,
-      message: `Recovery email sent successfully to ${userCart.userEmail}`,
+      message: outcome.stampRecorded
+        ? `Recovery email sent successfully to ${userCart.userEmail}`
+        : `Recovery email sent to ${userCart.userEmail}, but the record of it could not be updated, so the buyer may be sent a second reminder`,
+      stampRecorded: outcome.stampRecorded,
       data: {
         userId: userCart.userId,
         userEmail: userCart.userEmail,
@@ -498,8 +508,10 @@ export const adminForceAbandonedCartEmail = async (req: Request, res: Response) 
     }
 
     // Send email with comprehensive error handling
+    let stampRecorded = true;
     try {
-      await sendAbandonedCartEmail(userCart);
+      const outcome = await sendAbandonedCartEmail(userCart);
+      stampRecorded = outcome.stampRecorded;
     } catch (emailError: any) {
       auditLog('admin_trigger_email_failed', userId, {
         adminUser,
@@ -525,12 +537,16 @@ export const adminForceAbandonedCartEmail = async (req: Request, res: Response) 
       itemCount: userCart.cartItems.length,
       foundThreshold: `${foundThreshold} hours`,
       emailHistory,
+      stampRecorded,
       processingTimeMs: processingTime
     }, true);
 
     return res.status(200).json({
       success: true,
-      message: `Admin recovery email sent successfully to ${userCart.userEmail}${warningMessage}`,
+      message: stampRecorded
+        ? `Admin recovery email sent successfully to ${userCart.userEmail}${warningMessage}`
+        : `Admin recovery email sent to ${userCart.userEmail}, but the record of it could not be updated, so the buyer may be sent a second reminder${warningMessage}`,
+      stampRecorded,
       data: {
         userId: userCart.userId,
         userEmail: userCart.userEmail,
