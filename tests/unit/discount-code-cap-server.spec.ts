@@ -101,7 +101,15 @@ it("counts only the seller's own codes", async () => {
   // Prisma cannot express as a filter.
   const read = db.discount_codes.findMany.mock.calls[0][0];
   expect(read.where.sellerId).toBe("seller-1");
-  expect(read.where.OR).toEqual([{ expiresAt: null }, { expiresAt: { gt: expect.any(Date) } }]);
+  // This assertion used to pin the where as [{ expiresAt: null }, { gt: now }],
+  // which is the clause that skipped every code written without an expiry field.
+  // It now pins the absent arm as well: a code that never expires is a code the
+  // cap has to count, and on Mongo a null filter does not reach it.
+  expect(read.where.OR).toEqual([
+    { expiresAt: null },
+    { expiresAt: { isSet: false } },
+    { expiresAt: { gt: expect.any(Date) } },
+  ]);
   expect(read.select).toEqual({
     discountType: true,
     expiresAt: true,

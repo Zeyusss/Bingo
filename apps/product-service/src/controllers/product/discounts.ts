@@ -7,6 +7,7 @@ import { pathParam } from "@packages/middleware/params";
 import {
   MAX_ACTIVE_DISCOUNT_CODES,
   canCreateDiscountCode,
+  liveDiscountCodesWhere,
 } from "@packages/utils/discount-code";
 
 // create discount code
@@ -64,10 +65,7 @@ export const createDiscountCodes = async (
     // Prisma cannot express as a filter, so the liveness rule has to run over
     // four fields of the rows that survive the expiry filter.
     const existingCodes = await prisma.discount_codes.findMany({
-      where: {
-        sellerId: req.seller.id,
-        OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
-      },
+      where: liveDiscountCodesWhere(req.seller.id),
       select: { discountType: true, expiresAt: true, maxUses: true, usedCount: true },
     });
     if (!canCreateDiscountCode(existingCodes)) {

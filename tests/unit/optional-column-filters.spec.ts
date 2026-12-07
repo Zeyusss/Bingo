@@ -43,6 +43,7 @@ import { sellerDeliveryWhere, stampedOrderWhere } from "../../apps/order-service
 import { claimableOrderWhere } from "../../apps/order-service/src/utils/order-claim-filters";
 import { autoDecideWhere, sweepAttemptClaimWhere } from "../../apps/order-service/src/jobs/case-sweep.job";
 import { claimableCartWhere } from "../../apps/product-service/src/utils/cart-claim-filters";
+import { liveDiscountCodesWhere } from "../../packages/utils/discount-code";
 
 // Every `{ field: null }` arm has to be paired with `{ field: { isSet: false } }`
 // in the same OR, which is the shape unset() emits. Walking the built where
@@ -75,6 +76,22 @@ const bareNullArms = (node: any, path = "where"): string[] => {
   visit(node, path);
   return out;
 };
+
+describe("the discount cap's read of a seller's live codes", () => {
+  it("asks for an absent expiry as well as a null one, so a code that never expires is counted", () => {
+    const where = liveDiscountCodesWhere("seller-1", new Date("2026-12-07T00:00:00.000Z"));
+
+    expect(where).toEqual({
+      sellerId: "seller-1",
+      OR: [
+        { expiresAt: null },
+        { expiresAt: { isSet: false } },
+        { expiresAt: { gt: new Date("2026-12-07T00:00:00.000Z") } },
+      ],
+    });
+    expect(bareNullArms(where)).toEqual([]);
+  });
+});
 
 describe("the claim completeOrders makes on an order it completes", () => {
   it("refuses a stamped order, and asks for an absent stamp column as well as a null one", () => {

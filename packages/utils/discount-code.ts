@@ -1,3 +1,5 @@
+import { unset } from "@packages/libs/mongo/unset";
+
 // What a discount code's state is, in the same terms the checkout refuses it.
 //
 // The seller's page counted every code it was handed as "active" and capped new
@@ -25,6 +27,26 @@
 // number that guessed at it would be worse than one that is exactly what it says.
 // The label is "active", and this is the honest extent of it.
 export const MAX_ACTIVE_DISCOUNT_CODES = 8;
+
+/**
+ * The codes a seller could still redeem, as a where clause for the cap's read.
+ *
+ * The first version of the cap filtered `{ expiresAt: null }` for codes with no
+ * expiry, and on Mongo that matches only a field written as an explicit null:
+ * `discount_codes.create` omits `expiresAt` entirely when the seller sets none, so
+ * the field is absent, and the filter skipped exactly the codes that never expire.
+ * A seller with eight non-expiring codes counted zero and could create eight more,
+ * which is the cap being bypassed by the codes it exists to count.
+ *
+ * `unset()` is the repo's treatment for that: a null arm paired with an absent arm,
+ * so both forms of "no value" are read. The expiry arm sits in the same OR because
+ * a code with a future expiry is live too; the past ones are the only rows this
+ * read is allowed to drop.
+ */
+export const liveDiscountCodesWhere = (sellerId: string, now: Date = new Date()) => ({
+  sellerId,
+  OR: [...unset("expiresAt").OR, { expiresAt: { gt: now } }],
+});
 
 export interface DiscountCodeLiveness {
   discountType?: string | null;
