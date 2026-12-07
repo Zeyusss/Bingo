@@ -201,9 +201,18 @@ router.get(
     store: new RedisRateLimitStore("order-seller-payments"),
     standardHeaders: true,
     legacyHeaders: false,
-    // After isAuthenticated, so the account is what is counted, not the address.
+    // The seller is the account here, and a seller's token lands on req.seller -
+    // isAuthenticated puts it there and never on req.user (packages/middleware/
+    // isAuthenticated.ts). Keyed on req.user this fell through to the client
+    // address for every seller: one bucket for every seller behind the same
+    // office or carrier NAT, and a fresh allowance for any seller who changed
+    // network. The address is the fallback that keeps the key from throwing on a
+    // request the guards let through without a seller, which is what it was meant
+    // to be.
     keyGenerator: (req: any) =>
-      `user-${req.user?.id ?? ipKeyGenerator(String(req.ip ?? ""), 56)}`,
+      req.seller?.id
+        ? `seller-${req.seller.id}`
+        : `ip-${ipKeyGenerator(String(req.ip ?? ""), 56)}`,
     message: {
       success: false,
       message: "Too many payments refreshes. Please wait a minute and try again.",
