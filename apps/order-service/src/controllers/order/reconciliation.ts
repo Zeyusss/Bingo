@@ -15,6 +15,7 @@ import {
 import { completeOrders, CouponCapReachedError, OutOfStockError } from "./shared";
 import { stampedOrderStatuses } from "../../utils/reconciliation-statuses";
 import { refundOutcome } from "../../utils/reconciliation-money";
+import { providerRefundWrite } from "../../utils/reconciliation-refund-write";
 
 const logger = createLogger("order-service");
 
@@ -116,6 +117,20 @@ export const clearReconciliation = async (
     const refund = refundOutcome(order, providerState);
 
     if (refund.kind === "refunded_in_full") {
+      // Row 462: the money goes on the order's record, in the same write that
+      // closes it. Before this the clear said the refund in prose only - a
+      // refundNote and an audit row - and every figure that sums refundedMinor
+      // missed a refund that had really happened. The write is a compare-and-set
+      // on the amount the order records now, so a refund a webhook wrote in
+      // between wins and this caller is told to reload instead of overwriting it.
+      const recordedMinor = Math.max(0, Math.round(Number(order.refundedMinor ?? 0)));
+      const money = providerRefundWrite({
+        recordedMinor,
+        // The provider has paid at least this order's total back, which is what
+        // "refunded in full" means here; an order that already records more keeps
+        // its own figure.
+        refundedMinor: Math.max(recordedMinor, Math.round(Number(refund.totalMinor ?? 0))),
+      });
       // The order can never be completed: the buyer has the money back in full.
       // Refusing the clear would keep the row here for good, and clearing the
       // stamp alone would hand the order back to the lifecycle sweeps, which
@@ -129,6 +144,7 @@ export const clearReconciliation = async (
           id: order.id,
           status: order.status,
           needsReconciliationAt: { not: null },
+          ...(money.where ? { AND: [money.where] } : {}),
         },
         data: {
           status: "Cancelled",
@@ -140,6 +156,7 @@ export const clearReconciliation = async (
             0,
             500,
           ),
+          ...money.data,
         },
       });
       if (closed.count !== 1) {
@@ -159,8 +176,11 @@ export const clearReconciliation = async (
         metadata: {
           status: "Cancelled",
           completed: false,
-          refundedMinor: refund.refundedMinor,
+          // The order's own field, not only this row's metadata: row 462 is that
+          // the metadata was the only structured record of the amount.
+          refundedMinor: money.data.refundedMinor ?? recordedMinor,
           totalMinor: refund.totalMinor,
+          refundRecordedOnTheOrder: money.recordsMoney,
           providerState,
         },
         requestId: req.requestId ?? null,
