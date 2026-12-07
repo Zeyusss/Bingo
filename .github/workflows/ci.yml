@@ -216,17 +216,24 @@ jobs:
           fi
           node scripts/lint-summary.mjs eslint-report.json
 
-      # Advisory until the backlog it reports is closed. It reports every guarded
-      # write whose result count is never read (rule A) and every singular write
-      # under a guard inside a catch that does not rethrow (rule B). The scope is
-      # every service's source - apps/*/src and packages - on purpose: the first
-      # cut read only order-service, payment-service and packages/libs, and that
-      # scope is why rule B found nothing at all.
+      # Required, not advisory: --strict is on the line below, so a guarded write
+      # whose result count is never read (rule A), or a singular write under a
+      # guard inside a catch that does not rethrow (rule B), with no allow-list
+      # entry arguing for it, fails the build. The scope is every service's
+      # source - apps/*/src and packages - on purpose: the first cut read only
+      # order-service, payment-service and packages/libs, and that scope is why
+      # rule B found nothing at all.
+      #
+      # What it does not gate, so a green run is read for what it is: a client it
+      # does not follow and a where built into a variable first are in the
+      # script's own header, and a reason is only held to the function it hashes
+      # - an entry whose argument rests on another file's code can go stale
+      # while every hash still matches.
       #
       # It fails on its own configuration either way, --strict or not: an entry
       # that matches no write, or one that matches two, exits 1.
       #
-      # What has to be true before --strict goes on this line:
+      # What had to be true before --strict went on the line, all now in place:
       #   - no dead entries, and no entry a new call can inherit: each is keyed on
       #     the file, the enclosing function and the whole statement, and
       #     tests/unit/count-guard-check.spec.ts proves both;
@@ -241,10 +248,11 @@ jobs:
       # The count reached zero on the day this step was made required: rule A 47
       # found, 47 allow-listed, 0 unlisted. Those are that day's numbers, not
       # today's - the run prints its own.
-      # The two sites that were unlisted now have entries in the script -
-      # case-decision.ts (row 693) and refund-obligations.ts:134 - and each entry
-      # states what it covers and what it does not. --strict is on this line, so
-      # a write nobody has argued for fails the build instead of printing.
+      # The two sites that were unlisted then are covered without an entry now:
+      # case-decision.ts has one (row 693), and the refund-obligations drain
+      # reads its counts in drainRefundObligationBySession, where that write
+      # moved. --strict is on this line, so a write nobody has argued for fails
+      # the build instead of printing.
       - name: Guarded writes read their count
         run: node scripts/count-guard-check.js --strict
 
