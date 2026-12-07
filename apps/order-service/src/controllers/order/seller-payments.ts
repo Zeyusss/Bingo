@@ -174,6 +174,15 @@ export const getSellerPayments = async (
     let totalRevenue = 0;
     let platformFeeTotal = 0;
     let sellerEarnings = 0;
+    // The two halves of the gap between what passed through the shop and what it
+    // kept: gross is every matching order's total, refunds is the part of it that
+    // went back. The net figure is the one to lead with - it is what the seller is
+    // paid on - but on its own it gives no reason for being lower than the totals
+    // printed on the rows beside it, so the two that explain the gap are reported
+    // with it and printed under it (row 407; Zeyad 2026-12-07: a seller has to see
+    // what they will actually receive, with the refunds as their own visible line).
+    let grossRevenue = 0;
+    let refundsTotal = 0;
     // Orders whose fee was never recorded, so the fee and the earning are not
     // known for them. They are counted, not summed: printing 0.00 for one would
     // claim the platform took nothing, and folding it into the total silently
@@ -182,6 +191,9 @@ export const getSellerPayments = async (
     let unrecordedFeePayments = 0;
     for (const order of matching) {
       const money = orderMoneyOf(order);
+      const gross = Number(order.total ?? 0);
+      grossRevenue += gross;
+      refundsTotal += gross - money.netRevenue;
       totalRevenue += money.netRevenue;
       if (money.platformFee === null || money.sellerEarning === null) {
         unrecordedFeePayments += 1;
@@ -218,6 +230,11 @@ export const getSellerPayments = async (
       },
       summary: {
         totalRevenue: round2(totalRevenue),
+        // What was taken, and what went back: `grossRevenue - refundsTotal` is
+        // `totalRevenue` to the cent, so the page can print the net figure with its
+        // cause beside it instead of a number that is lower for no stated reason.
+        grossRevenue: round2(grossRevenue),
+        refundsTotal: round2(refundsTotal),
         platformFeeTotal: round2(platformFeeTotal),
         sellerEarnings: round2(sellerEarnings),
         totalPayments: total,

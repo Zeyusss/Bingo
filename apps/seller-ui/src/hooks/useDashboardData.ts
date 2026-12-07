@@ -73,6 +73,10 @@ export interface ShopStatsData {
   activeListings: number;
   ordersToday: number;
   totalRevenue: number;
+  // What went back, so the revenue card can say why it is lower than the money
+  // the shop took. Absent from an older server, which is why the card treats a
+  // missing value as "no refunds to name" rather than as zero refunds.
+  refundsTotal?: number;
   conversionRate: number;
   averageRating: number;
   // Why the storefront does not show this shop - the seller is blocked, not

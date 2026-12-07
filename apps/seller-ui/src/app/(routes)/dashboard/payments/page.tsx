@@ -29,6 +29,8 @@ const fetchPayments = async (queryString: string) => {
     pagination,
     summary: res.data.summary || {
       totalRevenue: 0,
+      grossRevenue: 0,
+      refundsTotal: 0,
       totalPayments: 0,
       platformFeeTotal: 0,
       sellerEarnings: 0,
@@ -70,7 +72,7 @@ const SellerPayments = () => {
 
   const payments = data?.payments || []
   const pagination = data?.pagination || { total: 0, page: 1, limit: 10, totalPages: 1, hasNext: false, hasPrev: false }
-  const summary = data?.summary || { totalRevenue: 0, totalPayments: 0, platformFeeTotal: 0, sellerEarnings: 0, unrecordedFeePayments: 0 }
+  const summary = data?.summary || { totalRevenue: 0, grossRevenue: 0, refundsTotal: 0, totalPayments: 0, platformFeeTotal: 0, sellerEarnings: 0, unrecordedFeePayments: 0 }
 
   const columns = useMemo(
     () => [
@@ -193,6 +195,17 @@ const SellerPayments = () => {
               Total Revenue (after refunds): {formatEgp(summary.totalRevenue)}
             </span>
           </div>
+          {/* The reason the net figure is lower than the totals on the rows beside
+              it. "After refunds" without an amount leaves the seller unable to tell
+              one refund from ten, so the amount given back and the amount taken
+              before it are printed here, next to the net (row 407). */}
+          {summary.refundsTotal > 0 && (
+            <div className="bg-white px-4 py-2 rounded-full border border-gray-200 shadow-sm">
+              <span className="text-sm text-gray-700 font-[Work Sans]">
+                Refunds: {formatEgp(summary.refundsTotal)} (before refunds {formatEgp(summary.grossRevenue)})
+              </span>
+            </div>
+          )}
           <div className="bg-white px-4 py-2 rounded-full border border-gray-200 shadow-sm">
             <span className="text-sm text-gray-700 font-[Work Sans]">
               Platform fees: {formatEgp(summary.platformFeeTotal)}

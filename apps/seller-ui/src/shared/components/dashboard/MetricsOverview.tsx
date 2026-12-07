@@ -73,9 +73,15 @@ export const MetricsOverview: React.FC = () => {
       icon: <ShoppingCart className="h-5 w-5" />,
     },
     {
+      // Net of refunds, and the description says what came back: the card used to
+      // read "All time earnings" over a gross sum, and after the sum was netted it
+      // still gave no reason for being smaller than the totals on the payments
+      // page (row 407).
       title: "Total Revenue",
       value: formatEgp(stats?.totalRevenue || 0),
-      description: "All time earnings",
+      description: stats?.refundsTotal
+        ? `All time, net of ${formatEgp(stats.refundsTotal)} refunds`
+        : "All time earnings",
       icon: <DollarSign className="h-5 w-5" />,
     },
     {
