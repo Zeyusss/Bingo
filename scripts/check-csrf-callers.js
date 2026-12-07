@@ -31,8 +31,11 @@ const CSRF_MIDDLEWARE = /(userCsrf|sellerCsrf|adminCsrf|anyCsrf|requireCsrf\s*\(
 const TOKEN_SOURCE = /(csrfHeadersFor\s*\(|csrfFetch\s*\(|withCsrfRetry\s*\()/;
 const INTERCEPTOR = /interceptors\.request\.use/;
 const TOKEN_HINT = /(csrfHeadersFor|CSRF_HEADER|csrfFetch|withCsrfRetry|x-csrf-token)/i;
-const MEMBER_CALL = /(?:^|[^\w.$])([A-Za-z_$][\w$]*)\s*\.\s*(post|put|patch|delete)\s*\(/;
-const PLAIN_CALL = /(?:^|[^\w.$])(fetch|csrfFetch|axios)\s*\(\s*[`"']/;
+const MEMBER_CALL = /(?:^|[^\w.$])([A-Za-z_$][\w$]*)\s*\.\s*(post|put|patch|delete|request)\s*\(/;
+// A plain call counts whether or not its URL is a literal: a target held in a
+// variable is a call this scan cannot judge, and it has to say so rather than
+// walk past it.
+const PLAIN_CALL = /(?:\bwindow\s*\.\s*)?\b(fetch|csrfFetch|axios)\s*\(/;
 
 const walk = (dir, out = []) => {
   if (!fs.existsSync(dir)) return out;
@@ -191,6 +194,39 @@ const namesGuarded = (segments, entry) => {
   return false;
 };
 
+// The first argument of the call whose "(" is at openIndex: for an HTTP call that
+// is the URL, and whether it is a literal decides whether this scan can judge it.
+const firstArg = (text, openIndex) => {
+  let depth = 0;
+  let quote = null;
+  let current = "";
+  for (let i = openIndex; i < text.length; i += 1) {
+    const ch = text[i];
+    const escaped = text[i - 1] === "\\";
+    if (quote) {
+      current += ch;
+      if (ch === quote && !escaped) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === "`") {
+      quote = ch;
+      current += ch;
+      continue;
+    }
+    if (ch === "(" || ch === "[" || ch === "{") {
+      depth += 1;
+      if (depth === 1) continue;
+    } else if (ch === ")" || ch === "]" || ch === "}") {
+      depth -= 1;
+      if (depth === 0) return current;
+    } else if (ch === "," && depth === 1) {
+      return current;
+    }
+    current += ch;
+  }
+  return current;
+};
+
 const scanCsrfCallers = (root) => {
   const guarded = guardedPaths(root);
   const tokenMods = tokenModules(root);
@@ -207,27 +243,61 @@ const scanCsrfCallers = (root) => {
       const member = line.match(MEMBER_CALL);
       const plain = line.match(PLAIN_CALL);
       if (!member && !plain) return;
-      const callee = member ? member[1] : plain[1];
-      if (callee === "csrfFetch") return;
-      if (names.get(callee) === true) return;
-      // A fetch with no method, or with GET, changes nothing and needs no token.
-      if (!member) {
-        const statement = lines.slice(i, i + 8).join("\n");
-        if (!/method\s*:\s*["'`](POST|PUT|PATCH|DELETE)["'`]/i.test(statement)) return;
-      }
-      // The token can be set a few lines above the call (a retry wrapper, a
-      // headers object built first) or a few below it.
-      const around = lines.slice(Math.max(0, i - 8), i + 8).join("\n");
-      if (TOKEN_HINT.test(around)) return;
-      const literals = [...around.matchAll(/[`"']([^`"']*)[`"']/g)].map((m) => m[1]);
-      const hit = [...guarded.entries()].find(([, entry]) =>
-        literals.some((literal) => namesGuarded(pathSegments(literal), entry)),
-      );
       const where = `${path.relative(root, file)}:${i + 1}`;
+      const around = lines.slice(Math.max(0, i - 8), i + 8).join("\n");
+      const literals = [...around.matchAll(/[`"']([^`"']*)[`"']/g)].map((m) => m[1]);
+
+      // What the call goes through, decided by its binding: the axios package and
+      // an axios instance look identical at a call site. `.delete` on a Set or a
+      // URLSearchParams is not an HTTP call at all, so a member call is judged by
+      // its receiver rather than by its method name.
+      let isHttp = false;
+      let carriesToken = false;
+      if (member) {
+        const receiver = member[1];
+        const method = member[2];
+        if (receiver === "window") isHttp = true;
+        else if (names.has(receiver)) {
+          isHttp = true;
+          carriesToken = names.get(receiver) === true;
+        } else if (receiver === "axios") {
+          isHttp = true;
+        } else if (["post", "put", "patch"].includes(method)) {
+          // An unresolved receiver on a writing method is a candidate only when a
+          // literal in the call names a guarded path.
+          isHttp = literals.some((literal) =>
+            [...guarded.values()].some((entry) => namesGuarded(pathSegments(literal), entry)),
+          );
+        }
+      } else {
+        const callee = plain[1];
+        isHttp = true;
+        if (callee === "csrfFetch") carriesToken = true;
+        else if (callee === "axios") carriesToken = names.get("axios") === true;
+        if (!carriesToken && !/method\s*:\s*["'`](POST|PUT|PATCH|DELETE)["'`]/i.test(around)) {
+          // A fetch with no method, or with GET, changes nothing.
+          return;
+        }
+      }
+      if (!isHttp || carriesToken) return;
+      if (TOKEN_HINT.test(around)) return;
+
+      // The URL argument, not "some literal in the call": a call can carry a
+      // method name and a content type and still name no path at all.
+      const callIndex = line.indexOf(member ? member[2] : plain[1]);
+      const open = callIndex === -1 ? -1 : line.indexOf("(", callIndex);
+      const target = open === -1 ? "" : firstArg(line, open).trim();
+      const isLiteral = /^[`"']/.test(target);
+      const hit = isLiteral
+        ? [...guarded.entries()].find(([, entry]) => namesGuarded(pathSegments(target.slice(1, -1)), entry))
+        : undefined;
       if (hit) {
         violations.push(`${where} writes to a guarded path (${hit[1].where}) with no CSRF token`);
-      } else if (!literals.length || literals.some((l) => l.includes("${"))) {
-        undecided.push(`${where} ${line.trim().slice(0, 100)}`);
+      } else if (!isLiteral || target.includes("${")) {
+        // The target is not a literal this scan can read - a variable, a value
+        // built at runtime - so whether it is guarded is unknown, and unknown is
+        // what gets reported rather than passing as clean.
+        undecided.push(`${where} ${line.trim().slice(0, 110)}`);
       }
     });
   }

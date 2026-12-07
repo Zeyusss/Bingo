@@ -82,6 +82,28 @@ describe("the caller scan", () => {
     expect(files(result)).not.toContain("retryWrapped.ts");
   });
 
+  it("reports a call whose URL is held in a variable, rather than passing it", () => {
+    const result = scanCsrfCallers(tree);
+    const reported = [...result.violations, ...result.undecided].map((entry) =>
+      path.basename(entry.split(":")[0]),
+    );
+
+    expect(reported).toContain("urlInVariable.ts");
+  });
+
+  it("lists a target it cannot resolve at all as undecided", () => {
+    const result = scanCsrfCallers(tree);
+
+    expect(result.undecided.map((entry) => path.basename(entry.split(":")[0]))).toContain("opaqueTarget.ts");
+  });
+
+  it("does not call Set.delete or URLSearchParams.delete an HTTP write", () => {
+    const result = scanCsrfCallers(tree);
+    const seen = [...result.violations, ...result.undecided].map((entry) => path.basename(entry.split(":")[0]));
+
+    expect(seen).not.toContain("notHttp.ts");
+  });
+
   it("reads the guarded paths from the route registrations, not a list", () => {
     const result = scanCsrfCallers(tree);
 

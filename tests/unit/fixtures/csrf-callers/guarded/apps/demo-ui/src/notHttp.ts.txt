@@ -1,0 +1,6 @@
+// Deleting from a Set and from a URLSearchParams is not an HTTP call, and a scan
+// that keys on the method name alone reports both.
+export const prune = (seen: Set<string>, params: URLSearchParams, id: string) => {
+  seen.delete(id);
+  params.delete("page");
+};
