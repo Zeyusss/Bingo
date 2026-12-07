@@ -13,6 +13,7 @@ import { spawn } from "child_process";
 import { startStripeStub } from "./stripe-stub.mjs";
 import { refundReconcileChecks } from "./refund-reconcile.mjs";
 import { couponClaimRaceChecks } from "./coupon-claim-races.mjs";
+import { reconcileJobChecks } from "./jobs.mjs";
 
 const GATEWAY = "http://localhost:8080";
 const MAIL = "http://localhost:8025";
@@ -2822,6 +2823,7 @@ if (MODE !== "early") {
 if (MODE !== "early") {
   await refundReconcileChecks({ check, expect, prisma, stripeStub, run, state });
   await couponClaimRaceChecks({ check, expect, run });
+  await reconcileJobChecks({ check, expect, prisma, redis, run });
 }
 
 // ---------- summary ----------

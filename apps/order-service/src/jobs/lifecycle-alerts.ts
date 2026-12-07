@@ -1,3 +1,4 @@
+import { adminRecipientId } from '@packages/libs/notify/admin-recipient';
 import { ADMIN_ROLE_WHERE, isActiveAdmin, unresolvedIntentAgeWhere, undeliveredCardWhere, awaitingShipmentCardWhere, REMINDER_CAP } from './lifecycle-alert-filters';
 
 export const UNRESOLVED_INTENT_ALERT_TITLE = 'Checkout payment intents need manual review';
@@ -149,4 +150,82 @@ export const reportUndeliveredCardOrders = async (prisma: any, now = Date.now())
     }
   }
   return { reminded, overdue };
+};
+
+export const COUPON_RECONCILE_ALERT_TITLE = 'Coupon usage reconcile stopped without writing';
+
+// A run that stops on the ceiling records success with nothing written, every
+// hour, in a log nobody reads. Since this job is the only thing that heals the
+// counter drift, a silent stop is the failure that matters: the admin is told
+// once an hour while it keeps stopping.
+export const alertCouponReconcileStopped = async (db: any, log: any, message: string) => {
+  try {
+    // Through the client the job handed us, not the module's: the e2e flow runs
+    // its own connection and has to see the row it wrote.
+    const adminId = await adminRecipientId(db);
+    if (!adminId) {
+      log.warning(
+        `[order-lifecycle] ${COUPON_RECONCILE_ALERT_TITLE} was not written: no admin account exists to receive it.`,
+      );
+      return;
+    }
+    const alreadyTold = await db.notifications.findFirst({
+      where: {
+        receiverId: adminId,
+        title: COUPON_RECONCILE_ALERT_TITLE,
+        createdAt: { gte: new Date(Date.now() - 60 * 60 * 1000) },
+      },
+      select: { id: true },
+    });
+    if (alreadyTold) return;
+    await db.notifications.create({
+      data: {
+        title: COUPON_RECONCILE_ALERT_TITLE,
+        message,
+        creatorId: adminId,
+        receiverId: adminId,
+        redirect_link: `/dashboard/cron-jobs`,
+      },
+    });
+    log.info(`[order-lifecycle] Told admin ${adminId}: ${COUPON_RECONCILE_ALERT_TITLE}.`);
+  } catch (notifyError) {
+    log.error(`[order-lifecycle] Could not alert the admin about the coupon usage reconcile: ${notifyError}`);
+  }
+};
+
+export const STOCK_RECONCILE_ALERT_TITLE = 'Reserved stock reconcile stopped without writing';
+
+// The coupon side alerts on a stop and the stock side only logged. That was
+// defensible while a stop meant "the ceiling was hit and the backlog is being
+// worked off"; now one group key the job cannot read stops every product's
+// counter repair, and the only trace was a log line nobody reads. Same shape as
+// the coupon alert, once an hour while it keeps stopping.
+export const alertStockReconcileStopped = async (db: any, log: any, message: string) => {
+  try {
+    const adminUser = await db.users.findFirst({
+      where: { role: 'admin' },
+      select: { id: true },
+    });
+    if (!adminUser) return;
+    const alreadyTold = await db.notifications.findFirst({
+      where: {
+        receiverId: adminUser.id,
+        title: STOCK_RECONCILE_ALERT_TITLE,
+        createdAt: { gte: new Date(Date.now() - 60 * 60 * 1000) },
+      },
+      select: { id: true },
+    });
+    if (alreadyTold) return;
+    await db.notifications.create({
+      data: {
+        title: STOCK_RECONCILE_ALERT_TITLE,
+        message,
+        creatorId: adminUser.id,
+        receiverId: adminUser.id,
+        redirect_link: `/dashboard/cron-jobs`,
+      },
+    });
+  } catch (notifyError) {
+    log.error(`[order-lifecycle] Could not alert the admin about the reserved stock reconcile: ${notifyError}`);
+  }
 };
