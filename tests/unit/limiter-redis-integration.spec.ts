@@ -1,6 +1,7 @@
 // The unit spec fakes Redis, so it cannot tell a working Lua script from a
 // broken one. This runs the same scripts against a real server. It is skipped
-// unless REDIS_URL is set, because CI has no Redis:
+// unless REDIS_URL is set. CI sets it in the unit job, next to the step that
+// installs the server, so these cases do run there; on a box without one:
 //   REDIS_URL=redis://127.0.0.1:6379 npx jest -c jest.unit.config.js tests/unit/limiter-redis-integration.spec.ts
 import Redis from "ioredis";
 import {
