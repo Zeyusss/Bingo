@@ -140,10 +140,20 @@ describe("the guarded-write check", () => {
     expect(run("out-of-scope-next-rethrow").findings).toHaveLength(0);
   });
 
-  it("reports a state write that leaves out a field its value implies", () => {
+  it("reports a state write that leaves out a field its value implies, as a pair to check", () => {
     const { state } = run("state-missing-field");
     expect(state).toHaveLength(1);
     expect(state[0].missing).toContain("refundNote null");
+    // Nothing else in that function supplies the field, so the finding says so
+    // rather than claiming it is absent.
+    expect(state[0].needsPairCheck).toBe(true);
+    expect(state[0].supplied).toBe("");
+  });
+
+  it("names the write that supplies the field when the transition is a pair", () => {
+    const { state } = run("state-paired-transition");
+    expect(state).toHaveLength(1);
+    expect(state[0].supplied).toContain("refundedMinor at");
   });
 
   it("leaves a field-clearing write, another model's field and a computed value alone", () => {

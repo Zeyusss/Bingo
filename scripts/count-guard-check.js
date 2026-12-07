@@ -1344,6 +1344,29 @@ function stateDataObjects(masked, code, open) {
   return out;
 }
 
+
+// Other writes in this function that set the field the finding says is missing.
+// Same model, same enclosing function, any method: this is how a state transition
+// written as a pair looks to a reader that sees one write at a time.
+function supplierLines(masked, code, lineOf, scope, model, at, field) {
+  const lines = [];
+  const scopeText = masked.slice(scope.start, scope.end);
+  for (const other of callSitesRaw(scopeText)) {
+    if (!STATE_METHODS.has(other.method)) continue;
+    if (other.model !== model) continue;
+    const otherAt = other.at + scope.start;
+    if (otherAt === at) continue;
+    for (const dataAt of stateDataObjects(masked, code, other.open + scope.start)) {
+      const entries = objectEntries(masked, code, dataAt);
+      if (entries.some((entry) => entry.key === field)) {
+        const line = lineOf(otherAt);
+        if (!lines.includes(line)) lines.push(line);
+      }
+    }
+  }
+  return lines;
+}
+
 function scanStateFile(relative, code, masked, lines, lineOf, state) {
   for (const site of callSitesRaw(masked)) {
     const { at, model, method } = site;
@@ -1396,6 +1419,18 @@ function scanStateFile(relative, code, masked, lines, lineOf, state) {
           }
         }
         if (missing.length === 0) continue;
+        // A state transition is often a pair: the amount is recorded by one
+        // write and the status closed by another, in the same transaction. Before
+        // reporting the second half as a missing field, look for a write in this
+        // same function that supplies it. When one is found the pair is named;
+        // when none is, the finding says so rather than claiming the field is
+        // absent, because a helper called here can supply it and this reader does
+        // not follow a helper into its body.
+        const suppliers = missing.map((field) => ({
+          field: field.split(" ")[0],
+          at: supplierLines(masked, code, lineOf, scope, model, at, field.split(" ")[0]),
+        }));
+        const named = suppliers.filter((item) => item.at.length > 0);
         state.push({
           file: relative,
           line: lineOf(at),
@@ -1404,6 +1439,8 @@ function scanStateFile(relative, code, masked, lines, lineOf, state) {
           method,
           statement,
           missing: `writes ${model}.${declared.field} "${declared.value}" without ${missing.join(", ")}`,
+          supplied: named.map((item) => `${item.field} at ${item.at.join(", ")}`).join("; "),
+          needsPairCheck: suppliers.length > 0,
         });
       }
     }
@@ -1558,11 +1595,16 @@ function report(result, { strict = false, json = false } = {}) {
   const missing = state.filter((item) => item.missing);
   const unprovable = state.filter((item) => item.unprovable);
   console.log(
-    `\nrule C (advisory): ${state.length} writers found, ${missing.length} missing an implied field, ${unprovable.length} unprovable`
+    `\nrule C (advisory): ${state.length} writers found, ${missing.length} needing the pair checked, ${unprovable.length} unprovable`
   );
   for (const item of missing) {
-    console.log(`  MISSING ${item.file}:${item.line}  (${item.fn})  ${item.missing}`);
+    console.log(`  NEEDS-PAIR ${item.file}:${item.line}  (${item.fn})  ${item.missing}`);
     console.log(`      ${item.statement.slice(0, 180)}`);
+    console.log(
+      item.supplied
+        ? `      the same function writes ${item.supplied} - check the pair before calling this a missing field`
+        : "      no other write in this function supplies it; a helper called here may - check the pair before calling this a missing field",
+    );
   }
   for (const item of unprovable) {
     console.log(`  UNPROVABLE ${item.file}:${item.line}  (${item.fn})  ${item.unprovable}`);
