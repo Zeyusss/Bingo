@@ -1,0 +1,19 @@
+// The limiter-present tree, with one prose comment inside the registration. The
+// apostrophe in "seller's" is the whole point: a reader that treats it as an
+// opening quote never closes the string, skips every paren after it, and reports
+// this correct registration as unclosed. This tree must pass.
+import express, {Router} from "express";
+import { rateLimit } from "express-rate-limit";
+import isAuthenticated from "@packages/middleware/isAuthenticated";
+
+const router: Router = express.Router();
+
+router.post(
+  "/limiter-probe",
+  // the seller's own limiter, written inline rather than mounted at the edge
+  isAuthenticated,
+  rateLimit({windowMs: 60 * 1000, max: 5}),
+  createThing,
+);
+
+export default router;

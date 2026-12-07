@@ -1,0 +1,19 @@
+// The same file as comment-apostrophe, with the registration genuinely
+// unclosed: the comment's apostrophe must not be the reason the checker fails,
+// but a missing paren still has to be. This tree must be refused, and refused
+// for the missing paren.
+import express, {Router} from "express";
+import { rateLimit } from "express-rate-limit";
+import isAuthenticated from "@packages/middleware/isAuthenticated";
+
+const router: Router = express.Router();
+
+router.post(
+  "/limiter-probe",
+  // the seller's own limiter, written inline rather than mounted at the edge
+  isAuthenticated,
+  rateLimit({windowMs: 60 * 1000, max: 5}),
+  createThing,
+;
+
+export default router;
