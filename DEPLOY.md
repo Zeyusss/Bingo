@@ -37,6 +37,7 @@ Copy `.env.example` and fill every value that has no default. Required in produc
 - `ACCESS_TOKEN_SECRET`, `REFRESH_TOKEN_SECRET` (long random values, different from each other)
 - `INTERNAL_SERVICE_TOKEN`: the shared token every service presents to every other one. Long and random, different from the two above. auth-service requires it on everything except `GET /`, `/health` and `/ready`, so a service started without it answers 403 to its siblings; the gateway refuses to start when it is unset.
 - `EMAIL_UNSUBSCRIBE_SECRET`: signs the one-click unsubscribe links in emails, which have to work without a login. Long and random, and deliberately not the internal service token: sharing it would mean rotating one silently invalidates every unsubscribe link already sent. `requireEnv` throws at boot when it is unset, and any service that sends mail calls it.
+- `CONTACT_INBOX_EMAIL`: the address the user-ui contact form delivers to. **Required** - the route refuses with 503 and logs why when it is unset, because it used to fall back to a real personal address and mail every message there. Set it per environment; there is no default.
 - `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `NEXT_PUBLIC_STRIPE_PUBLIC_KEY`
 - `IMAGEKIT_*`, `SMTP_*`
 - `KAFKA_API_KEY`, `KAFKA_API_SECRET` (and `KAFKA_BROKERS` if not the default). A deploy that sets neither `KAFKA_API_KEY` nor `KAFKA_ENABLED=false` fails `scripts/check-deploy-env.js` before it starts: chatting-service refuses to boot in that state rather than publish into a topic nothing reads.

@@ -124,6 +124,17 @@
 //    only where the helper is, not at its callers: this reader does not join a
 //    helper to the places it is called from.
 //  - `.d.ts` files and test fixtures are not scanned.
+//  - An entry can name a repeated function by its ordinal (`claimAndRestock#1`),
+//    and the ordinal is positional: inserting another same-named declaration
+//    above renumbers the sites silently. The statement is still part of the key,
+//    which is what stops a renumbered entry from covering a write nobody read -
+//    so an entry keyed on the ordinal alone would reopen that hole.
+//  - An array destructure is followed to the name at the write's own position in
+//    the array literal, using the same read test as the object form. A shape that
+//    keeps the count some other way (an index, a helper that unwraps the array, a
+//    `$transaction` result passed on whole) is not followed and reports as unread.
+//    That is a limit of the reader, not a defect in the write, and it is the first
+//    thing to check when a site looks wrongly reported.
 //  - Two byte-identical statements in the same function cannot be told apart by
 //    an entry, so neither can be allow-listed. `claimAndRestock` in orders.ts
 //    holds two copies of the same product fallback restock (the order path and
