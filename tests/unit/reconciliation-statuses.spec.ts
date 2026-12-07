@@ -29,9 +29,12 @@ describe("the statuses a stamped order can be in", () => {
     expect(stampedOrderStatuses()).toEqual(["pending_payment", "abandoned"]);
   });
 
-  it("is what the writer passes, at both places it passes a status list", () => {
+  it("is what the writer passes, at every place it passes a status list", () => {
     const writer = source("apps/order-service/src/controllers/order/orders.ts");
-    expect(callCount(writer, "stampedOrderStatuses()")).toBe(2);
+    // Three: the out-of-stock refund, the stranded-order read, and the coupon
+    // refusal that refunds the session. The count is pinned so a new caller
+    // cannot pass a hand-written list instead of this one.
+    expect(callCount(writer, "stampedOrderStatuses()")).toBe(3);
   });
 
   it("is what the clearer claims the order from, so the two cannot drift", () => {

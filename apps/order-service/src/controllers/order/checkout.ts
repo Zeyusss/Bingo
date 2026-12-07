@@ -8,7 +8,7 @@ import { PriceChangedError, PersonalizationRequiredAtConfirmError, revalidateSes
 import { releaseReservation } from "../../utils/stock-reservation";
 import { resolveCouponFromDb } from "../../utils/resolve-coupon";
 import { releaseCouponClaim } from "../../utils/coupon-claim";
-import { completeOrders, OutOfStockError } from "./shared";
+import { completeOrders, CouponCapReachedError, OutOfStockError } from "./shared";
 import { sendSessionGone } from "./payment";
 import { pathParam } from "@packages/middleware/params";
 
@@ -200,6 +200,16 @@ export const confirmCashOnDelivery = async (
     } catch (error) {
       if (error instanceof OutOfStockError) {
         return sendApiError(res, 409, "Not enough stock for one of the items.");
+      }
+      // The code was taken by a checkout that committed first. Nothing has been
+      // charged on a cash order, so the buyer is asked to try again without it
+      // rather than being charged a total they did not agree to.
+      if (error instanceof CouponCapReachedError) {
+        return sendApiError(
+          res,
+          409,
+          "This coupon is no longer available. Remove it and check out again.",
+        );
       }
       throw error;
     }

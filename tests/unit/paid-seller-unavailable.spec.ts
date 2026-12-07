@@ -22,9 +22,10 @@ jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
   stripe: { webhooks: { constructEvent: jest.fn() } },
   logger: { info: jest.fn(), warn: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() },
   completeOrders: (...a: any[]) => completeOrders(...a),
-  handlePaidOrderOutOfStock: jest.fn(),
+  handlePaidOrderCannotComplete: jest.fn(),
   tellBuyerAboutTheRefund: (...a: any[]) => tellBuyerAboutTheRefund(...a),
   OutOfStockError: class OutOfStockError extends Error {},
+  CouponCapReachedError: class CouponCapReachedError extends Error { couponCode = ""; orderId = ""; reason = "cap"; },
 }));
 
 const processRefund = jest.fn();

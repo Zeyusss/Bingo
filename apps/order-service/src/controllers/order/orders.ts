@@ -10,7 +10,7 @@ import { DELIVERY_STATUSES, isDeliveryStatus } from "@packages/utils/delivery-st
 import { NET_MONEY_SELECT, ORDER_STATUSES, countsAsSale, isOrderStatus } from "@packages/utils/order-status";
 import { orderMoneyOf } from "@packages/utils/order-money";
 import { orderIdSearchClause, sellerDeliveryWhere, stampedOrderWhere } from "../../utils/order-list-filters";
-import { stripe, logger, completeOrders, OutOfStockError, handlePaidOrderOutOfStock, tellBuyerAboutTheRefund, tellBuyerThePaymentIsBeingConfirmed } from "./shared";
+import { stripe, logger, completeOrders, CouponCapReachedError, OutOfStockError, handlePaidOrderCannotComplete, tellBuyerAboutTheRefund, tellBuyerThePaymentIsBeingConfirmed } from "./shared";
 import { stampedOrderStatuses } from "../../utils/reconciliation-statuses";
 import { heldUnitsByProduct, releaseReservation } from "../../utils/stock-reservation";
 import { giveBackCouponUse, retakeCouponUse } from "../../utils/coupon-claim";
@@ -988,13 +988,28 @@ export const createOrder = async (
         if (error instanceof OutOfStockError) {
           // The payment is already taken and nothing was changed on our side.
           // Retrying would fail the same way, so answer 200 and flag it.
-          await handlePaidOrderOutOfStock({
+          await handlePaidOrderCannotComplete({
             productId: error.productId,
             sessionId,
             paymentReference: paymentIntent.id,
             userId,
             // completeOrders rolled back, so every order of the session is
             // still in the status it was read in - pending or abandoned.
+            statuses: stampedOrderStatuses(),
+          });
+          await redis.set(`stripe-event:${event.id}`, 'processed', 'EX', 86400);
+          return res.status(200).json({ received: true });
+        }
+        if (error instanceof CouponCapReachedError) {
+          // The money is taken and the discount cannot be honoured. Charging the
+          // full price instead would be a total the buyer never agreed to, so the
+          // session is refunded and closed, and the buyer is told why.
+          await handlePaidOrderCannotComplete({
+            reason: "coupon-unavailable",
+            couponCode: error.couponCode,
+            sessionId,
+            paymentReference: paymentIntent.id,
+            userId,
             statuses: stampedOrderStatuses(),
           });
           await redis.set(`stripe-event:${event.id}`, 'processed', 'EX', 86400);
