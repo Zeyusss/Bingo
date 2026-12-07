@@ -113,6 +113,31 @@ it("refuses a one-per-user code the buyer has already redeemed", async () => {
   });
 });
 
+it("refuses a per-user code it cannot check, rather than passing", async () => {
+  // The limit used to be skipped whenever no user id arrived, so a caller that
+  // forgot one silently switched the limit off for that request. Refusing is the
+  // only answer that cannot be read as "under the limit".
+  findUnique.mockResolvedValue(code({ perUserLimit: 1 }));
+
+  await expect(resolveCouponFromDb("SAVE10", [line()])).rejects.toThrow(
+    "Sign in to use this coupon.",
+  );
+  expect(countRedemptions).not.toHaveBeenCalled();
+});
+
+it("refuses the same per-user code twice: the second call counts the first", async () => {
+  // The count is the limit: one redemption row means the second attempt on a
+  // one-per-user code is refused, and the refusal is the same sentence the
+  // screen shows.
+  findUnique.mockResolvedValue(code({ perUserLimit: 1 }));
+  countRedemptions.mockResolvedValueOnce(0).mockResolvedValueOnce(1);
+
+  await expect(resolveCouponFromDb("SAVE10", [line()], "user-1")).resolves.toBeTruthy();
+  await expect(resolveCouponFromDb("SAVE10", [line()], "user-1")).rejects.toThrow(
+    "You have already used this coupon.",
+  );
+});
+
 it("allows the code while the buyer is under the per-user limit", async () => {
   findUnique.mockResolvedValue(code({ perUserLimit: 2 }));
   countRedemptions.mockResolvedValue(1);
