@@ -2949,24 +2949,38 @@ export const resolveDeliveryDispute = async (
               : {
                   status: "Cancelled",
                   deliveryStatus: "Cancelled",
-                  // A cash-on-delivery dispute has no card payment to reverse: the
-                  // cash is with the seller, so the refund is a manual one and is
-                  // recorded as such rather than pretending a refund was issued.
-                  refundStatus: order.paymentMethod === "Cash on Delivery" ? "manual" : "pending",
-                  // The reason, recorded in the same write that says a person is
-                  // needed: a queue row without it is a blank line where the one
-                  // thing the person needs to know should be.
-                  refundNote:
-                    order.paymentMethod === "Cash on Delivery"
-                      ? "Cash on delivery: the cash is with the seller, so the refund has to be sent by hand."
-                      : "The refund was sent to the payment provider and has not settled yet.",
-                  // What still has to be sent. refundedMinor is written as the
-                  // whole order total by every path that commits a refund, so
-                  // it cannot answer this on the rows the queue holds.
-                  refundOwedMinor: Math.max(
-                    0,
-                    orderTotalMinor(order.total) - Math.round(Number(order.refundedMinor ?? 0))
-                  ),
+                  // Only an order that was paid owes anything, and the sibling
+                  // cancel path has carried this condition since #352
+                  // (cancelOrder, below). A cash on delivery order sits at Pending
+                  // until the buyer confirms receipt, and Pending means the cash
+                  // was never collected - so writing the refund fields here put
+                  // the whole total in the queue as money to hand back, with a
+                  // reason line asserting the cash was with the seller as though
+                  // that were established.
+                  ...(order.status === "Paid"
+                    ? {
+                        // A cash-on-delivery dispute has no card payment to
+                        // reverse: the cash is with the seller, so the refund is a
+                        // manual one and is recorded as such rather than pretending
+                        // a refund was issued.
+                        refundStatus: order.paymentMethod === "Cash on Delivery" ? "manual" : "pending",
+                        // The reason, recorded in the same write that says a person
+                        // is needed: a queue row without it is a blank line where the
+                        // one thing the person needs to know should be.
+                        refundNote:
+                          order.paymentMethod === "Cash on Delivery"
+                            ? "Cash on delivery: the cash is with the seller, so the refund has to be sent by hand."
+                            : "The refund was sent to the payment provider and has not settled yet.",
+                        // What still has to be sent. refundedMinor is written as
+                        // the whole order total by every path that commits a
+                        // refund, so it cannot answer this on the rows the queue
+                        // holds.
+                        refundOwedMinor: Math.max(
+                          0,
+                          orderTotalMinor(order.total) - Math.round(Number(order.refundedMinor ?? 0))
+                        ),
+                      }
+                    : {}),
                   deliveryDisputedAt: null,
                   updatedAt: now,
                 },
