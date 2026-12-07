@@ -613,16 +613,63 @@ describe("settleManualOrderRefund", () => {
 
     expect(res.status).toHaveBeenCalledWith(200);
     expect(body(res)).toEqual({ settled: true, providerRefund: true, amountMinor: 40000 });
-    const write = db.orders.updateMany.mock.calls[0][0];
-    expect(write.where).toEqual({ id: "o1", refundStatus: "pending" });
-    expect(write.data).toEqual({
+    // The row already records the whole total, so the raise has nothing to add and
+    // the only write is the status: no amount is assigned here at all, which is
+    // what keeps a row that is ahead of the total from being taken down to it.
+    const writes = db.orders.updateMany.mock.calls.map((c: any[]) => c[0]);
+    expect(writes).toHaveLength(1);
+    expect(writes[0].where).toEqual({ id: "o1", refundStatus: "pending" });
+    expect(writes[0].data).toEqual({
       refundStatus: "refunded",
-      refundedMinor: 40000,
       refundOwedMinor: null,
       refundNote: null,
     });
     // No payout was made, so there is nothing to record.
     expect(db.ledger_entries.create).not.toHaveBeenCalled();
+  });
+
+  it("does not take an order's refunded amount down to its total when the record is ahead of it", async () => {
+    // A case decision records what the provider actually paid, which can be more
+    // than the order's own total. The handler reads the order at the top, then goes
+    // to the provider; a decision can record the payout in that window. The amount
+    // written here used to be Math.max(<the read taken before the round trip>,
+    // total) as an absolute value, so it lowered the record to the total and the
+    // order read as less refunded than the money that moved - the number the next
+    // refund decision caps itself at.
+    let reads = 0;
+    db.orders.findUnique.mockImplementation(async () => {
+      reads += 1;
+      if (reads === 1) {
+        return {
+          id: "o1",
+          userId: "u1",
+          refundStatus: "manual",
+          refundOwedMinor: 40000,
+          total: 400,
+          // What the handler read: 300 of the 400.
+          refundedMinor: 30000,
+          paymentMethod: "card",
+          paymentIntentId: "pi_1",
+        };
+      }
+      // What the row holds by the time the write runs: the provider paid 450.
+      return { refundedMinor: 45000 };
+    });
+    (refundStateAtProvider as jest.Mock).mockResolvedValue("succeeded");
+    db.orders.updateMany.mockResolvedValue({ count: 1 });
+
+    const { res } = await settle();
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    const writes = db.orders.updateMany.mock.calls.map((c: any[]) => c[0]);
+    // Nothing writes the total as an absolute value: the record stays at 450.
+    for (const write of writes) {
+      expect(write.data.refundedMinor).not.toBe(40000);
+      expect(write.data.refundedMinor?.set).toBeUndefined();
+    }
+    const statusWrite = writes.find((w: any) => w.data.refundStatus === "refunded");
+    expect(statusWrite).toBeTruthy();
+    expect(statusWrite.data.refundedMinor).toBeUndefined();
   });
 
   it("tells the buyer the refund is back once the provider has confirmed it", async () => {
