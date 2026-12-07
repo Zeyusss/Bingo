@@ -94,7 +94,10 @@ const OrdersTable = () => {
     },
     {
       accessorKey: "status",
-      header: "Status",
+      // "Status" and "Order Status" side by side named neither column for what
+      // it holds: the one headed "Status" is the money, and the one headed
+      // "Order Status" is the delivery. Each header now says its subject.
+      header: "Payment",
       cell: ({ row }: any) => (
         <span className={`px-2.5 py-0.5 rounded-full text-xs font-medium ${
           row.original.status === "Paid"
@@ -107,7 +110,7 @@ const OrdersTable = () => {
     },
     {
       accessorKey: "deliveryStatus",
-      header: "Order Status",
+      header: "Delivery",
       cell: ({ row }: any) => (
         <span className={`px-2.5 py-0.5 rounded-full text-xs font-semibold ${
           row.original.deliveryStatus === "Delivered"
@@ -120,7 +123,12 @@ const OrdersTable = () => {
             ? "bg-yellow-100 text-yellow-800"
             : "bg-gray-100 text-gray-800"
         }`}>
-          {row.original.deliveryStatus}
+          {/* "Cancelled" in the payment column already says the order was
+              cancelled; a delivery cell printing the same word beside it read
+              as one fact twice. The delivery word now names what it is. */}
+          {row.original.deliveryStatus === "Cancelled"
+            ? "Delivery cancelled"
+            : row.original.deliveryStatus}
         </span>
       ),
     },
