@@ -31,6 +31,7 @@ jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
 }));
 
 import prisma from "@packages/libs/prisma";
+import { netRevenueOf } from "@packages/utils/order-status";
 import { refundAlreadyIssued, refundStateAtProvider } from "../../apps/order-service/src/utils/processRefund";
 import {
   getRefundsNeedingAttention,
@@ -455,8 +456,9 @@ describe("settleManualOrderRefund", () => {
       refundNote: null,
     });
     // refundedMinor already holds the committed amount; adding it again would
-    // record one payout twice.
+    // record one payout twice, so this row takes no amount write at all.
     expect(write.data).not.toHaveProperty("refundedMinor");
+    expect(db.orders.updateMany).toHaveBeenCalledTimes(1);
 
     // The payout is traceable: the same ledger row the case route writes, under
     // this order's own key, in the same transaction.
@@ -470,6 +472,44 @@ describe("settleManualOrderRefund", () => {
         idempotencyKey: "order-hand-refund-o1-settled",
       }),
     });
+  });
+
+  it("records the amount on a cancellation-sourced row that was queued without one", async () => {
+    // The buyer's or operator's cancel queues the row with refundOwedMinor and no
+    // refundedMinor, because at pending time nothing had gone back and an amount
+    // there would say money moved before it did. Settling is the moment it did.
+    db.orders.findUnique.mockResolvedValue({
+      id: "o1",
+      refundStatus: "manual",
+      refundOwedMinor: 15000,
+      total: 300,
+      refundedMinor: null,
+    });
+    db.orders.updateMany.mockResolvedValue({ count: 1 });
+
+    const { res } = await settle();
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    const fill = db.orders.updateMany.mock.calls.find(
+      (call: any[]) => call[0]?.data?.refundedMinor !== undefined,
+    );
+    // The amount the queue recorded, and the absence in the write's own filter so
+    // a refund recorded by another path in between is never overwritten.
+    expect(fill?.[0]).toEqual({
+      where: {
+        id: "o1",
+        OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }],
+      },
+      data: { refundedMinor: 15000 },
+    });
+    // What the settled row now reads: half the order came back, not all of it.
+    // Without the amount, netRevenueOf returns 0 for a "refunded" row.
+    expect(
+      netRevenueOf({ total: 300, refundedMinor: 15000, refundStatus: "refunded" }),
+    ).toBe(150);
+    expect(
+      netRevenueOf({ total: 300, refundedMinor: null, refundStatus: "refunded" }),
+    ).toBe(0);
   });
 
   it("refuses a refund a case owns, and points at the case", async () => {

@@ -3786,12 +3786,35 @@ export const settleManualOrderRefund = async (
             refundStatus: "refunded",
             // refundedMinor already carries the committed amount, written by
             // whichever path put this order in the queue. Adding it again here
-            // would record one payout twice.
+            // would record one payout twice. Absent is not zero: the cancel path
+            // queues a row with refundOwedMinor and no amount, because at pending
+            // time nothing had gone back yet - so an absent amount is filled in
+            // below, from what the queue recorded, and a present one is left
+            // alone.
             refundOwedMinor: null,
             refundNote: null,
           },
         });
         if (settled.count !== 1) return;
+        // Settling is the moment the money is known to have gone back, and this is
+        // the only place that knows it, so it is the only place that may set the
+        // amount - and only where the row has none. A cancellation-sourced row is
+        // queued with `refundOwedMinor` and no `refundedMinor`; left absent, the
+        // row reads as fully refunded to netRevenueOf and refuses every later case
+        // with "already refunded". The absence is in the write's own filter, not
+        // only in the value read above, so a refund another path recorded in
+        // between is never overwritten.
+        const amountMissing =
+          order.refundedMinor === null || order.refundedMinor === undefined;
+        if (amountMissing) {
+          await tx.orders.updateMany({
+            where: {
+              id: orderId,
+              OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }],
+            },
+            data: { refundedMinor: owedMinor },
+          });
+        }
         if (owedMinor > 0) {
           // The same row the case route writes for a hand payout, under this
           // order's own key so a retry cannot record the same payout twice.
