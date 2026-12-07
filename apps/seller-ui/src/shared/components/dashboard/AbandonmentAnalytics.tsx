@@ -123,7 +123,7 @@ export default function AbandonmentAnalytics() {
               <div className="text-2xl font-bold text-green-700">
                 {formatEgp(data.totalRevenueEarned)}
               </div>
-              <div className="text-xs text-green-600 mt-1">From completed orders, all{"\u00A0"}time</div>
+              <div className="text-xs text-green-600 mt-1">From completed orders, all{"\u00A0"}time, net{"\u00A0"}of{"\u00A0"}refunds</div>
             </motion.div>
 
             <motion.div

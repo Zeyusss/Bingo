@@ -67,4 +67,24 @@ describe("the abandonment revenue captions name the period and basis their query
     expect(seller).not.toContain("createdAt: { gte:");
     expect(seller).not.toContain("thirtyDaysAgo");
   });
+
+  it("seller card: the earned figure names its basis, and the read it describes subtracts refunds", () => {
+    const card = read(SELLER_CARD);
+    expect(card).toContain('From completed orders, all{"\\u00A0"}time, net{"\\u00A0"}of{"\\u00A0"}refunds');
+    // The basis must ship bound like the window: a plain-space version would pass
+    // here while the screen shows something else.
+    expect(card).not.toContain("net of refunds");
+
+    // Row 416 made the figure net, and the caption may only say so because the
+    // read takes the refunded part of each line off what the seller earned.
+    const seller = handler("getSellerAbandonmentAnalytics");
+    expect(seller).toContain("fetchRefundedLineDeductions(shopId)");
+    expect(seller).toContain("refundDeductions.get(productId)");
+
+    // The lost figure is money that never arrived, so it has no basis to name and
+    // must not borrow the earned figure's.
+    const lostLine = card.split("\n").find((line) => line.includes("From abandoned carts"));
+    expect(lostLine).toBeTruthy();
+    expect(lostLine as string).not.toContain("net");
+  });
 });
