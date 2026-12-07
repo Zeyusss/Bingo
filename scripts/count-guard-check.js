@@ -425,6 +425,24 @@ const ALLOW = [
   {
     rule: "A",
     file: "apps/order-service/src/controllers/order/orders.ts",
+    fn: "claimAndRestock#1",
+    stmt:
+      "tx.products.updateMany({ where: { id: item.productId }, data: { stock: { increment: item.quantity } }, })",
+    reason:
+      "The fallback restock after the guarded one missed. The where is the id alone, so zero means the product row is gone, and a product that does not exist has no stock to put back - the code's own comment says restocking it is a no-op. It cannot miss on a row that exists.",
+  },
+  {
+    rule: "A",
+    file: "apps/order-service/src/controllers/order/orders.ts",
+    fn: "claimAndRestock#2",
+    stmt:
+      "tx.products.updateMany({ where: { id: item.productId }, data: { stock: { increment: item.quantity } }, })",
+    reason:
+      "The same fallback restock in the second claimAndRestock closure, on the cancel path. Zero means the product row is gone and there is no stock to put back; it cannot miss on a row that exists.",
+  },
+  {
+    rule: "A",
+    file: "apps/order-service/src/controllers/order/orders.ts",
     fn: "createOrder",
     stmt:
       "prisma.orders.updateMany({ where: { id: order.id, status: \"abandoned\", AND: [unset(\"needsReconciliationAt\")], }, data: { status: \"Cancelled\", ...refundRecord(refunded, order.total), paymentIntentId: paymentIntent.id, }, })",
@@ -1166,6 +1184,36 @@ const FUNCTION_PATTERNS = [
 
 const NOT_A_NAME = /^(?:if|for|while|switch|catch|return|await|typeof|new)$/;
 
+// A file can declare the same name twice - two closures called claimAndRestock in
+// one controller - and then the name alone does not say which write this is. The
+// first declaration of a repeated name is `name#1`, the second `name#2`, so an
+// entry can name one of them. A name declared once is returned bare, so nothing
+// that is unambiguous changes shape.
+//
+// The ordinal is positional, which is the point and the risk: it is stable while
+// the same-named declarations stay in order, and an entry whose ordinal no longer
+// lands on its statement is a dead entry. It never covers a statement whose text
+// changed, because the statement is still part of the key.
+function declarationCount(lines, name, from, to) {
+  let seen = 0;
+  for (let i = from; i <= to; i++) {
+    for (const pattern of FUNCTION_PATTERNS) {
+      const m = lines[i].match(pattern);
+      if (m && m[1] === name) {
+        seen++;
+        break;
+      }
+    }
+  }
+  return seen;
+}
+
+function qualifiedName(lines, name, atLine) {
+  const total = declarationCount(lines, name, 0, lines.length - 1);
+  if (total <= 1) return name;
+  return `${name}#${declarationCount(lines, name, 0, atLine)}`;
+}
+
 function enclosingFunction(masked, lines, index, offset) {
   for (let i = index; i >= 0; i--) {
     for (const pattern of FUNCTION_PATTERNS) {
@@ -1203,9 +1251,10 @@ function enclosingFunction(masked, lines, index, offset) {
       // the next function's brace is not it.
       if (open < 0 || open > offset) continue;
       const close = matching(masked, open, "{", "}");
-      if (close < 0) return { name: m[1], start, end: masked.length };
+      const qualified = qualifiedName(lines, m[1], i);
+      if (close < 0) return { name: qualified, start, end: masked.length };
       if (offset > close) continue;
-      return { name: m[1], start, end: close };
+      return { name: qualified, start, end: close };
     }
   }
   return { name: "<top level>", start: 0, end: masked.length };

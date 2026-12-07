@@ -192,6 +192,43 @@ describe("the guarded-write check", () => {
     expect(unlisted[0].fn).toBe("releaseSecond");
   });
 
+  it("names the second of two same-named closures, so each one can be listed", () => {
+    const plain = run("same-name-twice");
+    expect(plain.findings.map((finding: any) => finding.fn)).toEqual([
+      "claimAndRestock#1",
+      "claimAndRestock#2",
+    ]);
+    const covered = plain.findings[0];
+    const { findings, problems } = run("same-name-twice", [
+      { rule: "A", file: covered.file, fn: covered.fn, stmt: covered.statement, reason: "here, and only here" },
+    ]);
+    expect(problems).toEqual([]);
+    const unlisted = findings.filter((finding: any) => !finding.allow);
+    expect(unlisted).toHaveLength(1);
+    expect(unlisted[0].fn).toBe("claimAndRestock#2");
+  });
+
+  it("fails an entry whose ordinal is stale", () => {
+    const plain = run("same-name-twice");
+    const { problems } = run("same-name-twice", [
+      { rule: "A", file: plain.findings[0].file, fn: "claimAndRestock#3", stmt: plain.findings[0].statement, reason: "x" },
+    ]);
+    expect(problems.join("\n")).toContain("dead entry");
+  });
+
+  it("does not let an ordinal cover a write whose statement changed under it", () => {
+    // The risk of a positional key: an edit that keeps the ordinal must not
+    // inherit the old exemption. The statement is still part of the key, so the
+    // entry goes dead and both writes stay unlisted.
+    const plain = run("same-name-twice");
+    const changed = plain.findings[0].statement.replace('status: "pending"', 'status: "processing"');
+    const { findings, problems } = run("same-name-twice", [
+      { rule: "A", file: plain.findings[0].file, fn: "claimAndRestock#1", stmt: changed, reason: "x" },
+    ]);
+    expect(problems.join("\n")).toContain("dead entry");
+    expect(findings.filter((finding: any) => !finding.allow)).toHaveLength(2);
+  });
+
   it("has no dead or ambiguous entry in the repo's own allow-list", () => {
     // The self-check the check runs on itself: every entry must match exactly one
     // write in the tree it ships with.
