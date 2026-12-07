@@ -1405,6 +1405,11 @@ export const refreshStaleRatings = async (deps: RatingsRefreshDeps = {}) => {
   let cursor: string | undefined;
   let refreshed = 0;
   let covered = since;
+  // The updatedAt of the last order that actually refreshed. The mark is taken
+  // from this and not from the page's last row: an order whose refresh threw was
+  // written behind the new watermark and never revisited, which made the record
+  // claim coverage the pass did not have.
+  let lastRefreshedAt: Date | null = null;
   let hitCap = false;
 
   for (let page = 0; page < maxPages; page++) {
@@ -1422,13 +1427,14 @@ export const refreshStaleRatings = async (deps: RatingsRefreshDeps = {}) => {
       try {
         await refresh(order.id);
         refreshed++;
+        if (order.updatedAt) lastRefreshedAt = order.updatedAt;
       } catch (orderError) {
         logger.error(`[order-lifecycle] Could not refresh ratings for order ${order.id}: ${orderError}`);
       }
     }
 
     const last = batch[batch.length - 1];
-    if (last.updatedAt) covered = last.updatedAt;
+    if (lastRefreshedAt) covered = lastRefreshedAt;
     cursor = last.id;
 
     if (batch.length < pageSize) break;

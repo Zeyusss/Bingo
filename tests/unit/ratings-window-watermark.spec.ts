@@ -109,6 +109,33 @@ describe("the sweep's own progress", () => {
     expect(db.job_watermarks.upsert.mock.calls[0][0].update.watermark.toISOString()).toBe(reached.toISOString());
   });
 
+  it("stops the mark at the last row that refreshed, not the last row it read", async () => {
+    // One order's refresh throws. The mark used to be taken from the page's last
+    // row regardless, so the order that failed sat behind the new watermark and
+    // was never read again unless it changed on its own.
+    const a = new Date(NOW.getTime() - 4 * HOUR);
+    const b = new Date(NOW.getTime() - 2 * HOUR);
+    const db = makeDb({
+      watermark: new Date(NOW.getTime() - 6 * HOUR),
+      pages: [[order("a", a), order("b", b)]],
+    });
+
+    const result = await refreshStaleRatings({
+      prisma: db,
+      now: () => NOW,
+      pageSize: 2,
+      maxPages: 1,
+      refresh: async (id: string) => {
+        if (id === "b") throw new Error("ratings write failed");
+      },
+    });
+
+    expect(result.watermark.toISOString()).toBe(a.toISOString());
+    // And the next pass starts there, so the order that failed is read first.
+    expect(result.watermark.getTime()).toBeLessThan(b.getTime());
+    expect(db.job_watermarks.upsert.mock.calls[0][0].update.watermark.toISOString()).toBe(a.toISOString());
+  });
+
   it("leaves the watermark alone when the pass fails", async () => {
     const db = makeDb({ watermark: new Date(NOW.getTime() - 2 * HOUR) });
     db.orders.findMany.mockRejectedValue(new Error("mongo is down"));
