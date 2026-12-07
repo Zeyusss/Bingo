@@ -118,7 +118,7 @@ describe("settlePendingRefund", () => {
     // The other settled write in this job. Both branches close the row the same
     // way, so neither may leave the claim's sentence behind.
     const deps = makeDeps({
-      refundAlreadyIssued: jest.fn().mockResolvedValue(true),
+      refundAlreadyIssued: jest.fn().mockResolvedValue("issued"),
       refundStateAtProvider: jest.fn().mockResolvedValue("succeeded"),
     });
     await settlePendingRefund(makeOrder(), deps);
