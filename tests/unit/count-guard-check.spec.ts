@@ -162,8 +162,69 @@ describe("the guarded-write check", () => {
     expect(findings[0].caught).toContain("logger.error");
   });
 
+  it("does not report a catch that sets a flag a later condition acts on", () => {
+    expect(run("out-of-scope-catch-flag-read").findings).toHaveLength(0);
+  });
+
+  it("still reports a flag whose only reader is a log line", () => {
+    const { findings } = run("caught-catch-flag-log-read");
+    expect(findings).toHaveLength(1);
+    expect(findings[0].rule).toBe("B");
+  });
+
+  it("still reports a catch that sets a flag nothing reads", () => {
+    const { findings } = run("caught-catch-flag-unread");
+    expect(findings).toHaveLength(1);
+    expect(findings[0].rule).toBe("B");
+  });
+
+  it("does not report a catch that records the failure and alerts a person", () => {
+    expect(run("out-of-scope-catch-handles").findings).toHaveLength(0);
+  });
+
   it("treats next(error) as a rethrow, not as a swallowed failure", () => {
     expect(run("out-of-scope-next-rethrow").findings).toHaveLength(0);
+  });
+
+  it("reports a state write that leaves out a field its value implies, as a pair to check", () => {
+    const { state } = run("state-missing-field");
+    expect(state).toHaveLength(1);
+    expect(state[0].missing).toContain("refundNote null");
+    // Nothing else in that function supplies the field, so the finding says so
+    // rather than claiming it is absent.
+    expect(state[0].needsPairCheck).toBe(true);
+    expect(state[0].supplied).toBe("");
+  });
+
+  it("names the write that supplies the field when the transition is a pair", () => {
+    const { state } = run("state-paired-transition");
+    expect(state).toHaveLength(1);
+    expect(state[0].supplied).toContain("refundedMinor at");
+  });
+
+  it("leaves a field-clearing write, another model's field and a computed value alone", () => {
+    const { state } = run("state-out-of-scope");
+    expect(state.filter((item: any) => item.missing)).toHaveLength(0);
+    expect(state).toHaveLength(1);
+    expect(state[0].unprovable).toContain("computed");
+  });
+
+  it("reports a branch that resets the flag it reads", () => {
+    expect(run("caught-catch-flag-reset").findings).toHaveLength(1);
+  });
+
+  it("reports a branch that returns instead of recording", () => {
+    expect(run("caught-catch-flag-bare-return").findings).toHaveLength(1);
+  });
+
+  it("reports a branch that resets the flag and returns it", () => {
+    const { findings } = run("caught-catch-flag-reset-return");
+    expect(findings).toHaveLength(1);
+    expect(findings[0].rule).toBe("B");
+  });
+
+  it("still passes a branch that alerts a person, so the rule reports what is real", () => {
+    expect(run("out-of-scope-catch-flag-alert").findings).toHaveLength(0);
   });
 
   it("fails an allow entry that matches no write", () => {

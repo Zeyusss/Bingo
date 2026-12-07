@@ -578,7 +578,7 @@ const ALLOW = [
     stmt:
       "prisma.orders.updateMany({ where: { id: orderId }, data: { sweepAttemptedAt: new Date() }, })",
     reason:
-      "A stamp that fails must not take the run with it: the order was skipped correctly, the page moves on the other rows, and the next run tries the stamp again. Throwing would abort the sweep over a write that only decides who gets looked at first.",
+      "The write already sits in its own try/catch that logs a warning, so a thrown stamp cannot abort the sweep; this entry covers the other case, a write that matches zero rows and throws nothing. A persistent zero means the order is looked at first on every run for as long as it stays unprocessable, and nothing records that - the cost is repeated work on the same rows, not a wrong result, which is why it is accepted. Delete the entry if the sweep ever stops being a skip.",
     fnHash: "b686a666a5fb6052",
   },
   {
@@ -1465,7 +1465,111 @@ function readsCount(code, from, to, varName, destructured) {
 // clause, and a `.catch()` chained onto the call itself. Both are read.
 const RETHROW = /(?:\bthrow\b|\bnext\s*\(|\bPromise\s*\.\s*reject\b)/;
 
-function swallowingCatch(masked, code, lines, index, offset, callClose) {
+// A catch that does more than log is handling the failure, not swallowing it.
+// Two shapes count as handling. It can call something that is not a logger -
+// the refund paths alert a person - and it can set a flag that a later
+// condition acts on. A catch that only logs, or that sets a flag nobody reads,
+// is still a swallow: that is the shape that made a failed write look done.
+const LOG_ONLY = /^(?:[\w$]+\.)*(?:logger|log|console)(?:\.[\w$]+)*\s*\(/;
+const ASSIGNMENT = /^([\w$]+(?:\.[\w$]+)*)\s*(?:\+|-|\|\||&&)?=(?![=>])/;
+
+// A branch records the failure only if it does something that is neither a log
+// call nor a write to the flag itself. Three shapes that look like handling and
+// are not: a log line where the record should be (`if (!ok) logger.error(...)`),
+// the flag reset inside the branch that reads it (`if (!ok) { ok = true; }` -
+// un-recording the failure, and the cheapest way to turn a red finding green),
+// and a bare return that hands the caller the success the write did not earn.
+function branchRecords(branch, flag) {
+  const statements = branch
+    .trim()
+    .split(";")
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0 && part !== "}");
+  const reset = new RegExp(`^${flag}\\s*(?:\\+|-|\\|\\||&&)?=(?![=>])`);
+  return statements.some((statement) => {
+    if (LOG_ONLY.test(statement)) return false;
+    if (reset.test(statement)) return false;
+    if (/^return\b/.test(statement)) return false;
+    return true;
+  });
+}
+
+// Is the flag acted on after the catch? Only a condition counts - if, while, a
+// ternary - and only when the branch it controls does something other than log.
+// A plain return or a mention inside a log line is not a record of the loss.
+function flagActedOn(code, from, to, flag) {
+  const tail = code.slice(from, to);
+  const word = new RegExp(`\\b${flag}\\b`);
+  const conditions = /(?:if|while)\s*\(/g;
+  let m;
+  while ((m = conditions.exec(tail))) {
+    const open = m.index + m[0].length - 1;
+    const close = matching(tail, open, "(", ")");
+    if (close < 0) continue;
+    if (!word.test(tail.slice(open + 1, close))) continue;
+    let at = close + 1;
+    while (at < tail.length && /\s/.test(tail[at])) at++;
+    let branch;
+    if (tail[at] === "{") {
+      const end = matching(tail, at, "{", "}");
+      branch = end < 0 ? "" : tail.slice(at + 1, end);
+    } else {
+      const end = tail.indexOf(";", at);
+      branch = tail.slice(at, end < 0 ? undefined : end);
+    }
+    if (branchRecords(branch, flag)) return true;
+  }
+  // A ternary whose condition reads the flag: `status: failed === 0 ? "Success"
+  // : "Failed"` records the failure in the row it writes. Judge the statement
+  // the ternary sits in, so a ternary inside a log line stays a log line.
+  const questions = /\?(?![.?])/g;
+  while ((m = questions.exec(tail))) {
+    const before = tail.slice(0, m.index);
+    const start = Math.max(
+      before.lastIndexOf(";"),
+      before.lastIndexOf("{"),
+      before.lastIndexOf("}"),
+      before.lastIndexOf(",")
+    );
+    const condition = before.slice(start + 1);
+    if (!word.test(condition)) continue;
+    const end = tail.indexOf(";", m.index);
+    const statement = tail.slice(start + 1, end < 0 ? undefined : end);
+    if (!LOG_ONLY.test(statement.trim()) && !/^return\b/.test(statement.trim())) return true;
+  }
+  return false;
+}
+
+// True when the catch swallows: it logs and/or sets flags, and no condition
+// after it acts on those flags. A flag that only a logger reads, or that is
+// read outside this function, is not the failure being recorded.
+function catchSwallows(body, code, afterOffset, scopeEnd) {
+  // `.catch((e) => logger.error(e))` is an arrow, not a statement list: judge
+  // what the arrow returns.
+  const inner = body
+    .replace(/^\s*(?:async\s*)?\([^)]*\)\s*=>\s*/, "")
+    .replace(/^\s*[\w$]+\s*=>\s*/, "");
+  const statements = inner
+    .split(";")
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0);
+  const flags = [];
+  for (const statement of statements) {
+    if (LOG_ONLY.test(statement)) continue;
+    const assignment = statement.match(ASSIGNMENT);
+    if (assignment) {
+      flags.push(assignment[1].split(".")[0]);
+      continue;
+    }
+    // Anything else - a call that is not a logger, a return, a rethrow the
+    // pattern above already caught - is the failure being handled.
+    return false;
+  }
+  if (flags.length === 0) return true;
+  return !flags.some((flag) => flagActedOn(code, afterOffset, scopeEnd, flag));
+}
+
+function swallowingCatch(masked, code, lines, index, offset, callClose, scopeEnd) {
   // `.catch(logger.error)` after the call is a catch clause written shorter.
   if (typeof callClose === "number" && callClose > offset) {
     let after = callClose + 1;
@@ -1475,7 +1579,9 @@ function swallowingCatch(masked, code, lines, index, offset, callClose) {
       const end = open < 0 ? -1 : matching(masked, open, "(", ")");
       if (end > open) {
         const body = code.slice(open + 1, end);
-        if (!RETHROW.test(body)) return normalise(body).slice(0, 140);
+        if (!RETHROW.test(body) && catchSwallows(body, code, end + 1, scopeEnd)) {
+          return normalise(body).slice(0, 140);
+        }
       }
     }
   }
@@ -1511,6 +1617,7 @@ function swallowingCatch(masked, code, lines, index, offset, callClose) {
   if (catchClose < 0) return null;
   const body = code.slice(catchOpen + 1, catchClose);
   if (RETHROW.test(body)) return null;
+  if (!catchSwallows(body, code, catchClose + 1, scopeEnd)) return null;
   return normalise(body).slice(0, 140);
 }
 
@@ -1567,7 +1674,7 @@ function callSites(masked, code, aliases) {
   return sites.sort((a, b) => a.index - b.index);
 }
 
-function scanFile(relative, source, findings, helpers = new Map()) {
+function scanFile(relative, source, findings, helpers = new Map(), state = []) {
   const code = stripComments(source);
   const masked = blankStrings(code);
   // The read decision looks at code, so it gets the mask that keeps `${...}`.
@@ -1575,6 +1682,7 @@ function scanFile(relative, source, findings, helpers = new Map()) {
   const lines = masked.split("\n");
   const lineOf = lineIndex(code);
   const aliases = collectAliases(masked);
+  scanStateFile(relative, code, masked, lines, lineOf, state);
 
   for (const site of callSites(readable, code, aliases)) {
     const { index: at, model, method, full } = site;
@@ -1716,7 +1824,7 @@ function scanFile(relative, source, findings, helpers = new Map()) {
         unreadable,
       });
     } else if (SINGULAR.has(method)) {
-      const caught = swallowingCatch(view, code, lines, index, at, close);
+      const caught = swallowingCatch(masked, code, lines, index, at, close, scope.end);
       if (!caught) continue;
       findings.push({
         rule: "B",
@@ -1759,6 +1867,206 @@ function collect(rootDir, roots) {
   return files;
 }
 
+
+// ---------------------------------------------------------------------------
+// Rule C: a state transition writes what the value implies
+//
+// A declared (model, field, value) carries fields that value cannot be read
+// without: an order whose refundStatus says "refunded" but whose refundNote
+// still explains a manual refund is two answers in one row. This is the same
+// instrument as A and B pointed at a state transition instead of a count, and
+// it is advisory only: it never changes the exit code.
+//
+// The table is data, and it is keyed on model AND field on purpose. A field
+// name alone is not a vocabulary: order_cases.refundStatus means something
+// else, and a name grep would report half the repo for using the same word.
+//
+// What it cannot do:
+//  - prove the write reached the database; a failed write leaves no row to read
+//  - see a state left stale by a write that never happened at all
+//  - see ordering between two writes in one function
+//  - read a value computed beyond recognition. Those are reported as
+//    unprovable with a count, never skipped: the unprovable count is the health
+//    of this rule, and it has to be watched before the rule is enforced.
+const STATE_TRANSITIONS = [
+  {
+    model: "orders",
+    field: "refundStatus",
+    value: "refunded",
+    implies: [
+      { field: "refundOwedMinor", must: "null" },
+      { field: "refundNote", must: "null" },
+      { field: "refundedMinor", must: "set" },
+    ],
+  },
+  {
+    model: "orders",
+    field: "refundStatus",
+    value: "manual",
+    implies: [
+      { field: "refundOwedMinor", must: "set" },
+      { field: "refundNote", must: "set" },
+    ],
+  },
+];
+
+// create counts: a row born in a state has to be born with what the state says.
+const STATE_METHODS = new Set(["create", "createMany", "update", "updateMany", "upsert"]);
+const STATE_CALL =
+  /((?:[\w$]+\s*\.\s*)*[\w$]+)\s*(?:\[\s*["'][^"']*["']\s*\])?\s*\.\s*(createMany|create|updateMany|update|upsert)\s*\(/g;
+
+const lastSegment = (prefix) => {
+  const parts = prefix.split(".").map((part) => part.trim()).filter(Boolean);
+  return parts.length ? parts[parts.length - 1] : "";
+};
+
+function stateDataObjects(masked, code, open) {
+  // The data object of a create/update, and both halves of an upsert.
+  let arg = open + 1;
+  while (arg < masked.length && /\s/.test(masked[arg])) arg++;
+  if (masked[arg] !== "{") return [];
+  const entries = objectEntries(masked, code, arg);
+  const out = [];
+  for (const entry of entries) {
+    if (entry.key === "data" && entry.valueAt >= 0 && masked[entry.valueAt] === "{") {
+      out.push(entry.valueAt);
+    }
+    if (entry.key === "create" || entry.key === "update") {
+      if (entry.valueAt >= 0 && masked[entry.valueAt] === "{") {
+        const nested = objectEntries(masked, code, entry.valueAt);
+        const data = nested.find((item) => item.key === "data");
+        if (data && data.valueAt >= 0 && masked[data.valueAt] === "{") out.push(data.valueAt);
+      }
+    }
+  }
+  return out;
+}
+
+
+// Other writes in this function that set the field the finding says is missing.
+// Same model, same enclosing function, any method: this is how a state transition
+// written as a pair looks to a reader that sees one write at a time.
+function supplierLines(masked, code, lineOf, scope, model, at, field) {
+  const lines = [];
+  const scopeText = masked.slice(scope.start, scope.end);
+  for (const other of callSitesRaw(scopeText)) {
+    if (!STATE_METHODS.has(other.method)) continue;
+    if (other.model !== model) continue;
+    const otherAt = other.at + scope.start;
+    if (otherAt === at) continue;
+    for (const dataAt of stateDataObjects(masked, code, other.open + scope.start)) {
+      const entries = objectEntries(masked, code, dataAt);
+      if (entries.some((entry) => entry.key === field)) {
+        const line = lineOf(otherAt);
+        if (!lines.includes(line)) lines.push(line);
+      }
+    }
+  }
+  return lines;
+}
+
+function scanStateFile(relative, code, masked, lines, lineOf, state) {
+  for (const site of callSitesRaw(masked)) {
+    const { at, model, method } = site;
+    if (!STATE_METHODS.has(method)) continue;
+    const transition = STATE_TRANSITIONS.filter((item) => item.model === model);
+    if (transition.length === 0) continue;
+
+    const open = site.open;
+    const close = matching(masked, open, "(", ")");
+    if (close < 0) continue;
+    const scope = enclosingFunction(masked, lines, lineOf(at) - 1, at);
+    const fn = scope.name;
+    const statement = normalise(code.slice(at, close + 1));
+
+    const seenHere = new Set();
+    for (const dataAt of stateDataObjects(masked, code, open)) {
+      const entries = objectEntries(masked, code, dataAt);
+      for (const declared of transition) {
+        const valueEntry = entries.find((entry) => entry.key === declared.field);
+        if (!valueEntry) continue;
+        const seenKey = `${at}:${dataAt}:${declared.field}`;
+        if (seenHere.has(seenKey)) continue;
+        seenHere.add(seenKey);
+        const raw = (valueEntry.value || "").trim();
+        const literal = raw.match(/^"([^"]*)"$/);
+        if (!literal) {
+          state.push({
+            file: relative,
+            line: lineOf(at),
+            fn,
+            model,
+            method,
+            statement,
+            unprovable: `${declared.field} is computed here, so the fields ${declared.field} implies cannot be checked`,
+          });
+          continue;
+        }
+        if (literal[1] !== declared.value) continue;
+        const missing = [];
+        for (const implied of declared.implies) {
+          const set = entries.find((entry) => entry.key === implied.field);
+          if (!set) {
+            missing.push(`${implied.field} ${implied.must === "null" ? "null" : "set"}`);
+            continue;
+          }
+          const value = (set.value || "").trim();
+          if (implied.must === "null" && value !== "null") missing.push(`${implied.field} null`);
+          if (implied.must === "set" && (value === "null" || value === "undefined" || value === "")) {
+            missing.push(`${implied.field} set`);
+          }
+        }
+        if (missing.length === 0) continue;
+        // A state transition is often a pair: the amount is recorded by one
+        // write and the status closed by another, in the same transaction. Before
+        // reporting the second half as a missing field, look for a write in this
+        // same function that supplies it. When one is found the pair is named;
+        // when none is, the finding says so rather than claiming the field is
+        // absent, because a helper called here can supply it and this reader does
+        // not follow a helper into its body.
+        const suppliers = missing.map((field) => ({
+          field: field.split(" ")[0],
+          at: supplierLines(masked, code, lineOf, scope, model, at, field.split(" ")[0]),
+        }));
+        const named = suppliers.filter((item) => item.at.length > 0);
+        state.push({
+          file: relative,
+          line: lineOf(at),
+          fn,
+          model,
+          method,
+          statement,
+          missing: `writes ${model}.${declared.field} "${declared.value}" without ${missing.join(", ")}`,
+          supplied: named.map((item) => `${item.field} at ${item.at.join(", ")}`).join("; "),
+          needsPairCheck: suppliers.length > 0,
+        });
+      }
+    }
+  }
+}
+
+// Every call site whose model this file can name, whatever the method.
+function callSitesRaw(masked) {
+  const sites = [];
+  const seen = new Set();
+  let m;
+  STATE_CALL.lastIndex = 0;
+  while ((m = STATE_CALL.exec(masked))) {
+    const open = m.index + m[0].length - 1;
+    if (seen.has(open)) continue;
+    seen.add(open);
+    const bracket = m[0].match(/\[\s*["']([\w$]+)["']\s*\]/);
+    sites.push({
+      at: m.index,
+      open,
+      model: bracket ? bracket[1] : lastSegment(m[1]),
+      method: m[2],
+      full: m[0],
+    });
+  }
+  return sites;
+}
+
 function scan({ rootDir = process.cwd(), roots = defaultRoots(), allow = ALLOW } = {}) {
   const findings = [];
   const sources = collect(rootDir, roots).map((file) => ({
@@ -1768,7 +2076,8 @@ function scan({ rootDir = process.cwd(), roots = defaultRoots(), allow = ALLOW }
   // One pass over the tree first: a where or a data side can be a helper call,
   // and the helper is usually defined in another file.
   const helpers = collectHelpers(sources);
-  for (const { relative, source } of sources) scanFile(relative, source, findings, helpers);
+  const state = [];
+  for (const { relative, source } of sources) scanFile(relative, source, findings, helpers, state);
 
   const problems = [];
   const used = new Map();
@@ -1826,7 +2135,12 @@ function scan({ rootDir = process.cwd(), roots = defaultRoots(), allow = ALLOW }
     const unlisted = set.filter((finding) => !finding.allow);
     counts[rule] = { found: set.length, allowed: set.length - unlisted.length, unlisted: unlisted.length };
   }
-  return { findings, problems, counts, allow };
+  counts.C = {
+    found: state.length,
+    missing: state.filter((item) => item.missing).length,
+    unprovable: state.filter((item) => item.unprovable).length,
+  };
+  return { findings, problems, counts, allow, state };
 }
 
 // ---------------------------------------------------------------------------
@@ -1868,6 +2182,16 @@ function report(result, { strict = false, json = false } = {}) {
             caught: finding.caught || null,
             statement: finding.statement,
           })),
+          state: result.state.map((item) => ({
+            file: item.file,
+            line: item.line,
+            fn: item.fn,
+            model: item.model,
+            method: item.method,
+            missing: item.missing || null,
+            unprovable: item.unprovable || null,
+            statement: item.statement,
+          })),
         },
         null,
         2
@@ -1891,7 +2215,12 @@ function report(result, { strict = false, json = false } = {}) {
       if (finding.caught) console.log(`      [${finding.line}] catch: ${finding.caught}`);
     }
     for (const finding of set.filter((item) => item.allow)) {
-      console.log(`  allowed  ${finding.file}:${finding.line}  ${finding.allow.reason.slice(0, 110)}`);
+      // The reason is printed where the decision is read, not only in the file.
+      // An entry whose justification is half true is visible here, beside the
+      // write it covers, and the whole statement is printed for the same reason.
+      console.log(`  allowed  ${finding.file}:${finding.line}  ${finding.model}.${finding.method}  (${finding.fn})`);
+      console.log(`      ${finding.statement.slice(0, 180)}`);
+      console.log(`      reason: ${finding.allow.reason}`);
     }
   }
 
@@ -1905,6 +2234,26 @@ function report(result, { strict = false, json = false } = {}) {
       console.log(`      function: ${finding.fnFirstLine.slice(0, 150)}`);
       console.log(`      reason:   ${finding.allow.reason.replace(/\s+/g, " ")}`);
     }
+  }
+
+  // Rule C is advisory: it is printed and counted, never enforced.
+  const state = result.state || [];
+  const missing = state.filter((item) => item.missing);
+  const unprovable = state.filter((item) => item.unprovable);
+  console.log(
+    `\nrule C (advisory): ${state.length} writers found, ${missing.length} needing the pair checked, ${unprovable.length} unprovable`
+  );
+  for (const item of missing) {
+    console.log(`  NEEDS-PAIR ${item.file}:${item.line}  (${item.fn})  ${item.missing}`);
+    console.log(`      ${item.statement.slice(0, 180)}`);
+    console.log(
+      item.supplied
+        ? `      the same function writes ${item.supplied} - check the pair before calling this a missing field`
+        : "      no other write in this function supplies it; a helper called here may - check the pair before calling this a missing field",
+    );
+  }
+  for (const item of unprovable) {
+    console.log(`  UNPROVABLE ${item.file}:${item.line}  (${item.fn})  ${item.unprovable}`);
   }
 
   console.log(

@@ -1,0 +1,19 @@
+// Rule C, out of scope: a write that only clears fields sets no state; the
+// same field name on another model is a different vocabulary; and a computed
+// value is reported as unprovable rather than guessed at.
+export const clear = async (prisma: any, orderId: string, next: string) => {
+  await prisma.orders.updateMany({
+    where: { id: orderId },
+    data: { refundOwedMinor: null, refundNote: null },
+  });
+
+  await prisma.order_cases.updateMany({
+    where: { id: orderId },
+    data: { refundStatus: "refunded" },
+  });
+
+  await prisma.orders.updateMany({
+    where: { id: orderId },
+    data: { refundStatus: next },
+  });
+};

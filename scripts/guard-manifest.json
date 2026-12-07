@@ -4,8 +4,8 @@
     "count-guard-check.js": {
       "kind": "guard",
       "step": "Guarded writes read their count",
-      "covers": "Every .ts file under apps/*/src and packages: a plural write under a guard or one that records state, and a singular write under a guard inside a catch that does not rethrow, whose result count or row is never read.",
-      "doesNotCover": "Raw commands ($queryRaw, $runCommandRaw), which this reader does not follow, and writes that neither sit under a guard nor record state. Both are out of scope in the script's own header."
+      "covers": "Every .ts file under apps/*/src and packages: a plural write under a guard or one that records state, and a singular write under a guard inside a catch that does not rethrow, whose result count or row is never read. It also counts a plural write that sets a state field to a literal value implying another field, when nothing in the same function supplies that field (rule C). Rule C is advisory: it prints and counts, and it does not fail the run.",
+      "doesNotCover": "Raw commands ($queryRaw, $runCommandRaw), which this reader does not follow, and writes that neither sit under a guard nor record state. Both are out of scope in the script's own header. Rule C does not read a state that is computed in the function rather than written as a literal: 11 writers on aff9a369, and each of them is read by a human or not at all. Nor does it read a pair supplied by a helper the function calls: those are reported as needing the pair checked, 4 writers on aff9a369, not as a missing field. All four have been read: each supplies the field by a helper called in the same transaction, or by the path that queued the row, so 4 is a count of places a person checked and not four defects."
     },
     "env-required-check.js": {
       "kind": "guard",
