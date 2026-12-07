@@ -219,6 +219,13 @@ export const confirmCashOnDelivery = async (
             releaseError,
           );
         }
+        // Both session keys go, as they do on the blocked-seller refusal ten
+        // lines above. Left in place, the same session could be confirmed again
+        // once the cap frees inside the claim's life: completeOrders would then
+        // write a redemption for an order the buyer was told had been refused,
+        // against an allowance already given back.
+        await redis.del(`payment-session:${sessionId}`);
+        await redis.del(`payment-session-user:${req.user.id}`);
         return sendApiError(
           res,
           409,
