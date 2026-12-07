@@ -11,6 +11,7 @@ import crypto from "crypto";
 import http from "http";
 import { spawn } from "child_process";
 import { startStripeStub } from "./stripe-stub.mjs";
+import { refundReconcileChecks } from "./refund-reconcile.mjs";
 
 const GATEWAY = "http://localhost:8080";
 const MAIL = "http://localhost:8025";
@@ -2804,6 +2805,13 @@ await check("backfill-product-counters: a stale snapshot cannot put an edited fi
     await prisma.$runCommandRaw({ delete: "stock_reservations", deletes: [{ q: { sessionId: "counter-fixture-session" }, limit: 0 }] });
   }
 });
+}
+
+// ---------- the refund reconcile, end to end ----------
+// settlePendingRefund against the real database and provider functions, with the
+// Stripe stub answering. Own file: see tests/e2e/refund-reconcile.mjs.
+if (MODE !== "early") {
+  await refundReconcileChecks({ check, expect, prisma, stripeStub, run, state });
 }
 
 // ---------- summary ----------
