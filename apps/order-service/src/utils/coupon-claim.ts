@@ -156,9 +156,11 @@ export const giveBackCouponUse = async ({
 };
 
 /**
- * Takes a use back without a claim, for the one path that puts a redemption row
- * back: undoing a cancellation. The restored row is a use the buyer holds, so
- * the allowance has to show it or the same code can be spent on that very order.
+ * Takes a use back without a claim, for the two paths that write a redemption
+ * row with no claim in hand: undoing a cancellation, and a payment that lands
+ * after the sweep has already returned the claim's use. Either way the row is a
+ * use the buyer holds, so the allowance has to show it or the same code can be
+ * spent on that very order.
  *
  * Unconditional and no insert: an absent document is seeded from the rows the
  * next time the buyer claims, and the row this call follows is already one of
