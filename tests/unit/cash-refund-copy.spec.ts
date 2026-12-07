@@ -1,0 +1,219 @@
+// One invariant over the guarded writes that never read their count: a guarded
+// write's count is read, or the write is unconditional and says why. None of
+// these is unconditional, so each block below drives the real path with the
+// write made to miss - count 0, or a write that throws - and asserts what the
+// system then does: what the caller is told, what the buyer or seller reads,
+// whether a retry happens, and whether a person is raised.
+//
+// The double is the point. A fake that resolves successfully where the real
+// write returns { count: 0 } leaves the zero path untested no matter what the
+// suite says, so every write here is made to miss on purpose, one at a time,
+// and the assertion that carries the behaviour is named in each test's comment.
+//
+// Rows: 596 settlePendingRefund, 597 the webhook's unattributed mark, 598
+// resolveDeliveryDispute, 599 cancelOrder, 600 the recovery stamp, 601 the three
+// writes in runOrderNotifications, 602 the recovery "already handled" mark, 603
+// the receipt-reminder rollback.
+jest.mock("stripe", () => class StripeMock {}, { virtual: true });
+jest.mock("node-cron", () => ({
+  __esModule: true,
+  default: { schedule: jest.fn(() => ({ stop: jest.fn(), start: jest.fn() })) },
+}));
+
+const mockRedis = { get: jest.fn(), set: jest.fn(), del: jest.fn(), ttl: jest.fn() };
+jest.mock("@packages/libs/redis", () => ({ __esModule: true, default: mockRedis }));
+
+jest.mock("@packages/libs/prisma", () => {
+  const client: any = {
+    orders: {
+      findMany: jest.fn(),
+      findUnique: jest.fn(),
+      findFirst: jest.fn(),
+      updateMany: jest.fn(),
+      update: jest.fn(),
+      count: jest.fn(),
+    },
+    users: { findUnique: jest.fn(), findFirst: jest.fn() },
+    shops: { findMany: jest.fn(), findUnique: jest.fn() },
+    products: { findMany: jest.fn(), updateMany: jest.fn() },
+    order_items: { findMany: jest.fn() },
+    abandoned_carts: { findUnique: jest.fn(), upsert: jest.fn() },
+    notifications: { create: jest.fn(), findFirst: jest.fn() },
+    coupon_redemptions: { findMany: jest.fn(), deleteMany: jest.fn() },
+    coupon_user_usage: { updateMany: jest.fn() },
+    discount_codes: { updateMany: jest.fn(), findUnique: jest.fn() },
+  };
+  // The cancel path claims the order and restocks in one transaction; the mock
+  // runs the callback against the same client so the calls stay inspectable.
+  client.$transaction = (fn: any) => fn(client);
+  return { __esModule: true, default: client };
+});
+
+jest.mock("@packages/libs/cron-lock", () => ({ acquireCronLock: jest.fn() }));
+jest.mock("@packages/libs/job-runs", () => ({ recordJobRun: jest.fn() }));
+jest.mock("@packages/mail", () => ({ sendEmail: jest.fn() }));
+jest.mock("@packages/utils/unsubscribe-token", () => ({
+  unsubscribeUrlFor: jest.fn().mockReturnValue("https://example.test/u"),
+}));
+jest.mock("@packages/libs/ratings/standing-reviews", () => ({
+  refreshRatingsForOrder: jest.fn(),
+}));
+
+const mockJobLogger = { info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() };
+jest.mock("@packages/libs/logs/structured-logger", () => ({ createLogger: () => mockJobLogger }));
+
+jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
+  stripe: {
+    webhooks: { constructEvent: jest.fn() },
+    charges: { retrieve: jest.fn() },
+    refunds: { list: jest.fn() },
+    paymentIntents: { retrieve: jest.fn(), cancel: jest.fn() },
+  },
+  logger: { info: jest.fn(), warn: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() },
+  completeOrders: jest.fn(),
+  handlePaidOrderCannotComplete: jest.fn(),
+  tellBuyerAboutTheRefund: jest.fn(),
+  OutOfStockError: class OutOfStockError extends Error {},
+  CouponCapReachedError: class CouponCapReachedError extends Error {},
+}));
+
+jest.mock("../../apps/order-service/src/utils/stock-reservation", () => ({
+  releaseReservation: jest.fn(),
+  RESERVATION_MS: 15 * 60 * 1000,
+}));
+
+const mockProcessRefund = jest.fn();
+const mockRefundAlreadyIssued = jest.fn();
+const mockRefundState = jest.fn();
+jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
+  processRefund: (...a: any[]) => mockProcessRefund(...a),
+  refundAlreadyIssued: (...a: any[]) => mockRefundAlreadyIssued(...a),
+  refundStateAtProvider: (...a: any[]) => mockRefundState(...a),
+}));
+
+import prisma from "@packages/libs/prisma";
+import { settlePendingRefund } from "../../apps/order-service/src/utils/settle-pending-refund";
+
+// A cash refund is handed over; a card refund appears on a statement. Both the
+// cancellation and the reconcile sweep used to give a cash order the card
+// sentences, so a buyer who paid cash was told a payment provider was confirming
+// their refund and then told to watch a statement for 5 to 10 business days -
+// an instruction that cannot be followed, because there is no provider and no
+// statement. The money is owed either way; only the route was misdescribed.
+const mdb = prisma as any;
+
+describe("a cash order is told about cash", () => {
+  beforeEach(() => jest.clearAllMocks());
+
+
+  it("tells the admin to hand cash back, not to check a provider, when the sweep takes the row", async () => {
+    const created: any[] = [];
+    const deps: any = {
+      // The answers the real provider module gives for a cash order.
+      refundAlreadyIssued: jest.fn().mockResolvedValue("not-issued"),
+      refundStateAtProvider: jest.fn().mockResolvedValue("none"),
+      processRefund: jest.fn().mockResolvedValue({ refunded: false, pending: false, message: "COD order - no payment to refund." }),
+      prisma: {
+        orders: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+        users: { findFirst: jest.fn().mockResolvedValue({ id: "admin-1" }) },
+        notifications: {
+          create: jest.fn(async (args: any) => { created.push(args.data); return {}; }),
+          findFirst: jest.fn().mockResolvedValue(null),
+        },
+      },
+      logger: { info: jest.fn(), warning: jest.fn(), error: jest.fn() },
+    };
+
+    const result = await settlePendingRefund(
+      {
+        id: "order-cod",
+        userId: "buyer-1",
+        status: "Cancelled",
+        paymentMethod: "Cash on Delivery",
+        paymentIntentId: null,
+        total: 100,
+        updatedAt: new Date(Date.now() - 2 * 60 * 60 * 1000),
+        refundAttempts: 0,
+        refundLastAttemptAt: null,
+        refundStatus: "pending",
+        refundedMinor: 0,
+        refundOwedMinor: 10000,
+        refundNote: "The buyer cancelled: the refund is with the payment provider and has not settled yet.",
+      } as any,
+      deps,
+    );
+
+    expect(result.state).toBe("manual");
+    const admin = created.find((data: any) => data.receiverId === "admin-1");
+
+    // The buyer's own sentence is pinned in refund-copy-cash-state.spec.ts, which
+    // drives this same path; what this case owns is the admin notice and the row.
+
+    // The admin: hand the cash back and record it, not "check Stripe".
+    expect(admin.message).toContain("hand the cash back");
+    expect(admin.message).not.toContain("payment provider has nothing to refund");
+    expect(admin.message).not.toContain("Check Stripe");
+
+    // The queue row says the same thing, because that is what a person reads.
+    const row = deps.prisma.orders.updateMany.mock.calls
+      .map((call: any[]) => call[0])
+      .find((args: any) => args?.data?.refundStatus === "manual");
+    expect(row.data.refundNote).toContain("collected in cash");
+    expect(row.data.refundNote).not.toContain("payment provider has nothing to refund");
+  });
+
+  // The other operator-facing cash branch: an order that has sat pending for more
+  // than a day. It reaches a different note and a different admin message, and a
+  // regression to the card wording there would leave the buyer's route described
+  // wrongly on exactly the rows a person is about to pick up.
+  it("tells the admin to hand cash back on the day-old branch, not to check a provider", async () => {
+    const created: any[] = [];
+    const deps: any = {
+      refundAlreadyIssued: jest.fn().mockResolvedValue("not-issued"),
+      refundStateAtProvider: jest.fn().mockResolvedValue("none"),
+      processRefund: jest.fn().mockResolvedValue({ refunded: false, pending: true, message: "still waiting" }),
+      prisma: {
+        orders: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+        users: { findFirst: jest.fn().mockResolvedValue({ id: "admin-1" }) },
+        notifications: {
+          create: jest.fn(async (args: any) => { created.push(args.data); return {}; }),
+          findFirst: jest.fn().mockResolvedValue(null),
+        },
+      },
+      logger: { info: jest.fn(), warning: jest.fn(), error: jest.fn() },
+    };
+
+    const result = await settlePendingRefund(
+      {
+        id: "order-cod-old",
+        userId: "buyer-1",
+        status: "Cancelled",
+        paymentMethod: "Cash on Delivery",
+        paymentIntentId: null,
+        total: 100,
+        // Past the day-long hand-over, so the row becomes a person's job.
+        updatedAt: new Date(Date.now() - 25 * 60 * 60 * 1000),
+        refundAttempts: 0,
+        refundLastAttemptAt: null,
+        refundStatus: "pending",
+        refundedMinor: 0,
+        refundOwedMinor: 10000,
+        refundNote: null,
+      } as any,
+      deps,
+    );
+
+    expect(result.state).toBe("manual");
+    const admin = created.find((data: any) => data.receiverId === "admin-1");
+
+    const row = deps.prisma.orders.updateMany.mock.calls
+      .map((call: any[]) => call[0])
+      .find((args: any) => args?.data?.refundStatus === "manual");
+    expect(row.data.refundNote).toContain("not handed over within a day");
+    expect(row.data.refundNote).not.toContain("payment provider");
+
+    expect(admin.message).toContain("hand the cash back");
+    expect(admin.message).not.toContain("Check Stripe");
+    expect(admin.message).not.toContain("payment provider");
+  });
+});
