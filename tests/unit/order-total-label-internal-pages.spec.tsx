@@ -1,0 +1,158 @@
+/**
+ * @jest-environment jsdom
+ */
+// The total line and the payment status colour on the two internal order pages
+// (row 512).
+//
+// Both pages printed "Total Paid:" over whatever number the line held, and both
+// painted the status green whenever it read "Paid", so a cash order whose cash
+// had not been collected, and a refunded order whose money had been given back,
+// read as settled to the seller and to support. The buyer page already decided
+// this by what the line holds; these drive the real seller and admin pages the
+// same way and look at the screen.
+import React from "react";
+import { render, screen, cleanup, waitFor } from "@testing-library/react";
+
+jest.mock("next/navigation", () => ({
+  useParams: () => ({ id: "64b7f0f0f0f0f0f0f0f0f0f0" }),
+  useRouter: () => ({ push: jest.fn(), back: jest.fn(), replace: jest.fn() }),
+}));
+jest.mock("next/link", () => ({
+  __esModule: true,
+  default: ({ href, children, ...rest }: any) => (
+    <a href={typeof href === "string" ? href : "#"} {...rest}>
+      {children}
+    </a>
+  ),
+}));
+jest.mock("react-hot-toast", () => ({
+  __esModule: true,
+  default: { success: jest.fn(), error: jest.fn() },
+  toast: { success: jest.fn(), error: jest.fn() },
+}));
+jest.mock("@packages/utils/currency", () => ({
+  formatEgp: (value: number) => `${value} EGP`,
+}));
+jest.mock(
+  "@/utils/format-currency",
+  () => jest.requireActual("../../apps/admin-ui/src/utils/format-currency"),
+  { virtual: true }
+);
+
+const sellerGetMock = jest.fn();
+jest.mock("apps/seller-ui/src/utils/axiosInstance", () => ({
+  __esModule: true,
+  default: { get: (...args: any[]) => sellerGetMock(...args), put: jest.fn() },
+}));
+const adminGetMock = jest.fn();
+jest.mock("apps/admin-ui/src/utils/axiosInstance", () => ({
+  __esModule: true,
+  default: { get: (...args: any[]) => adminGetMock(...args), put: jest.fn() },
+}));
+
+import SellerOrderPage from "../../apps/seller-ui/src/app/(routes)/order/[id]/page";
+import AdminOrderPage from "../../apps/admin-ui/src/app/order/[id]/page";
+
+afterEach(() => {
+  cleanup();
+  sellerGetMock.mockReset();
+  adminGetMock.mockReset();
+});
+
+const order = (extra: any = {}) => ({
+  id: "64b7f0f0f0f0f0f0f0f0f0f0",
+  status: "Pending",
+  deliveryStatus: "Ordered",
+  total: 200,
+  discountAmount: 0,
+  paymentMethod: "Cash on Delivery",
+  createdAt: "2026-12-01T10:00:00Z",
+  items: [],
+  ...extra,
+});
+
+describe("seller order page", () => {
+  it("calls the line the order total while the cash has not been collected", async () => {
+    // A cash on delivery order reads Pending until the cash is in hand. The
+    // seller must not read that as money received.
+    sellerGetMock.mockResolvedValue({ data: { order: order() } });
+
+    render(<SellerOrderPage />);
+
+    await waitFor(() => expect(screen.getByText("Payment Status:")).toBeTruthy());
+    expect(screen.getByText("Order total:")).toBeTruthy();
+    expect(screen.queryByText("Total Paid:")).toBeNull();
+    expect(screen.getByText("Pending").className).not.toContain("green");
+  });
+
+  it("calls it the total paid once the order is paid", async () => {
+    sellerGetMock.mockResolvedValue({
+      data: { order: order({ status: "Paid", paymentMethod: "Credit Card" }) },
+    });
+
+    render(<SellerOrderPage />);
+
+    await waitFor(() => expect(screen.getByText("Total Paid:")).toBeTruthy());
+    expect(screen.queryByText("Order total:")).toBeNull();
+    expect(screen.getByText("Paid").className).toContain("green");
+  });
+
+  it("does not call it paid when the money has been refunded", async () => {
+    // A refund made in the payment provider's dashboard moves the money and only
+    // sets refundStatus; the order still reads Paid. The seller has nothing, and
+    // the status word is still the stored one, but the page must not paint it as
+    // money in hand.
+    sellerGetMock.mockResolvedValue({
+      data: {
+        order: order({ status: "Paid", paymentMethod: "Credit Card", refundStatus: "refunded" }),
+      },
+    });
+
+    render(<SellerOrderPage />);
+
+    await waitFor(() => expect(screen.getByText("Payment Status:")).toBeTruthy());
+    expect(screen.getByText("Order total:")).toBeTruthy();
+    expect(screen.queryByText("Total Paid:")).toBeNull();
+    expect(screen.getByText("Paid").className).not.toContain("green");
+  });
+});
+
+describe("admin order page", () => {
+  it("calls the line the order total while the cash has not been collected", async () => {
+    adminGetMock.mockResolvedValue({ data: { order: order() } });
+
+    render(<AdminOrderPage />);
+
+    await waitFor(() => expect(screen.getByText("Payment Status:")).toBeTruthy());
+    expect(screen.getByText("Order total:")).toBeTruthy();
+    expect(screen.queryByText("Total Paid:")).toBeNull();
+    expect(screen.getByText("Pending").className).not.toContain("green");
+  });
+
+  it("calls it the total paid once the order is paid", async () => {
+    adminGetMock.mockResolvedValue({
+      data: { order: order({ status: "Paid", paymentMethod: "Credit Card" }) },
+    });
+
+    render(<AdminOrderPage />);
+
+    await waitFor(() => expect(screen.getByText("Total Paid:")).toBeTruthy());
+    expect(screen.queryByText("Order total:")).toBeNull();
+    expect(screen.getByText("Paid").className).toContain("green");
+  });
+
+  it("does not call it paid when the money has been refunded", async () => {
+    adminGetMock.mockResolvedValue({
+      data: {
+        order: order({ status: "Paid", paymentMethod: "Credit Card", refundStatus: "refunded" }),
+      },
+    });
+
+    render(<AdminOrderPage />);
+
+    await waitFor(() => expect(screen.getByText("Payment Status:")).toBeTruthy());
+    expect(screen.getByText("Order total:")).toBeTruthy();
+    expect(screen.queryByText("Total Paid:")).toBeNull();
+    expect(screen.getByText("Paid").className).not.toContain("green");
+  });
+});

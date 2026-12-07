@@ -42,6 +42,8 @@ interface Order {
   // The buyer, for the support role: the admin audience of the order details
   // carries name and email and nothing else. Row 283.
   user?: { name?: string | null; email?: string | null } | null;
+  // A refunded order has had the money taken back, so it is not paid either.
+  refundStatus?: string | null;
   items: OrderItem[];
 }
 
@@ -96,6 +98,10 @@ const Page = () => {
   const orderId = params.id as string;
 
   const [order, setOrder] = useState<Order | null>(null);
+  // Paid is the only status that has had the money, and a refunded order has had
+  // it taken back, so neither a cash order waiting for the cash nor a refunded
+  // one may wear the word. Same rule as the seller and buyer pages.
+  const paid = order?.status === 'Paid' && !order?.refundStatus;
   const [loading, setLoading] = useState(true);
   const [updating, setUpdating] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -245,10 +251,16 @@ const Page = () => {
               )}
               <div className="flex items-center gap-2">
                 <span className='font-semibold text-gray-300'>Payment Status:</span>
-                <span className={`font-bold ${order.status === 'Paid' ? 'text-green-500' : 'text-yellow-400'}`}>{order.status}</span>
+                {/* Green is the page's verdict on the money, so it follows the
+                    same predicate as the label below: a refunded order still
+                    reads Paid in the database and must not wear green. */}
+                <span className={`font-bold ${paid ? 'text-green-500' : 'text-yellow-400'}`}>{order.status}</span>
               </div>
               <div className="flex items-center gap-2">
-                <span className='font-semibold text-gray-300'>Total Paid:</span>
+                {/* The line holds the order's total, so that is what it is called
+                    until the money has arrived. "Total Paid" over a pending cash
+                    order told support the money was in when it was not. */}
+                <span className='font-semibold text-gray-300'>{paid ? 'Total Paid:' : 'Order total:'}</span>
                 <span className='font-bold text-blue-400'>{formatEgp(order.total)}</span>
               </div>
               {order.discountAmount > 0 && (
