@@ -276,7 +276,10 @@ export const runCaseSweep = async (input: {
       const orderCase = await db.order_cases.findUnique({ where: { id: order.openCaseId } });
       const caseIsOpen = orderCase && OPEN_STATUSES.includes(orderCase.status) && !orderCase.decidedAt;
       if (caseIsOpen) continue;
-      await setFundsFrozen({ orderId: order.id, caseId: order.openCaseId, frozen: false, now });
+      // A false answer means the case is open again - a reopen landed between the
+      // read above and this write - so the mark stays and nothing was released.
+      const released = await setFundsFrozen({ orderId: order.id, caseId: order.openCaseId, frozen: false, now });
+      if (released === false) continue;
       result.released.push(order.id);
     } catch (releaseError: any) {
       // One order that cannot be unfrozen must not stop the rest of the repair, and
@@ -302,7 +305,16 @@ export const runCaseSweep = async (input: {
     try {
       const order = await db.orders.findUnique({ where: { id: orderCase.orderId } });
       if (!order || order.fundsFrozenAt) continue;
-      await setFundsFrozen({ orderId: order.id, caseId: orderCase.id, frozen: true, now });
+      // A false answer means the case was decided or released after the read above,
+      // so nothing was frozen and its fundsReleasedAt was left alone.
+      const frozen = await setFundsFrozen({
+        orderId: order.id,
+        caseId: orderCase.id,
+        frozen: true,
+        now,
+        onlyWhileOpen: true,
+      });
+      if (frozen === false) continue;
       result.frozen.push(orderCase.id);
     } catch (freezeError: any) {
       result.failed.push({

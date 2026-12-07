@@ -215,22 +215,68 @@ export const setFundsFrozen = async (input: {
   frozen: boolean;
   now?: Date;
   tx?: any;
-}): Promise<void> => {
+  /**
+   * The sweep's freeze acts on a read taken earlier. With this set, the freeze is
+   * written only while the case is still open and was never released, with the
+   * count read; a miss returns false and writes nothing. Without it, a decision
+   * landing in that window got its fundsReleasedAt erased by the freeze.
+   */
+  onlyWhileOpen?: boolean;
+}): Promise<boolean> => {
   const now = input.now ?? new Date();
-  const write = async (tx: any) => {
-    await tx.order_cases.update({
-      where: { id: input.caseId },
-      data: input.frozen ? { fundsFrozenAt: now, fundsReleasedAt: null } : { fundsReleasedAt: now },
-    });
+  const write = async (tx: any): Promise<boolean> => {
+    if (!input.frozen) {
+      // A release is guarded on the case still being past its open life, and the
+      // count is read. The sweep decides to release from a read taken earlier, and
+      // a reopen that commits after that read leaves an open case: clearing the
+      // order's mark then, with nothing guarding it, left an open case unmarked,
+      // and a released case keeps its own fundsFrozenAt, so nothing selects it
+      // again. A miss means the case is open again and the mark is its own.
+      const released = await tx.order_cases.updateMany({
+        where: {
+          id: input.caseId,
+          OR: [{ status: { notIn: ["open", "awaiting_seller"] } }, { decidedAt: { not: null } }],
+        },
+        data: { fundsReleasedAt: now },
+      });
+      if (released?.count !== 1) return false;
+      // The order's mark is cleared only while it is still this case's, or unset.
+      // A miss means another case took the order; its mark is not this one's to
+      // clear, and that is the order's right state.
+      await tx.orders.updateMany({
+        where: orderMarkClearWhere(input.orderId, input.caseId),
+        data: { fundsFrozenAt: null, openCaseId: null },
+      });
+      return true;
+    }
+    if (input.onlyWhileOpen) {
+      // The freeze direction mirrors the release. It self-heals when it goes wrong
+      // (a decided case left marked is what the stale-mark query selects), but the
+      // unguarded write clears fundsReleasedAt on a case that was released, which
+      // erases the record until the next pass stamps it again.
+      const taken = await tx.order_cases.updateMany({
+        where: {
+          id: input.caseId,
+          status: { in: ["open", "awaiting_seller"] },
+          AND: [unset("decidedAt"), unset("fundsReleasedAt")],
+        },
+        data: { fundsFrozenAt: now },
+      });
+      if (taken?.count !== 1) return false;
+    } else {
+      await tx.order_cases.update({
+        where: { id: input.caseId },
+        data: { fundsFrozenAt: now, fundsReleasedAt: null },
+      });
+    }
     await tx.orders.update({
       where: { id: input.orderId },
-      data: input.frozen
-        ? { fundsFrozenAt: now, openCaseId: input.caseId }
-        : { fundsFrozenAt: null, openCaseId: null },
+      data: { fundsFrozenAt: now, openCaseId: input.caseId },
     });
+    return true;
   };
   if (input.tx) return write(input.tx);
-  await prisma.$transaction(async (tx: any) => write(tx));
+  return prisma.$transaction(async (tx: any) => write(tx));
 };
 
 /**
