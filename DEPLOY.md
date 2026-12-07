@@ -147,6 +147,7 @@ Four unique indexes fail to build if old data already breaks them. Run this step
 
 4. The message index, `message (conversationId, clientMessageId)`. Not a duplicate check but an ordering one: MongoDB treats a missing field as null in a unique index, so every message written before the field existed collides inside its own conversation. Drain the old instances first, then:
 
+       npx prisma generate                              # a fresh checkout has no client; the image's build has one
        node scripts/backfill-message-client-ids.mjs     # sets legacy-<row id>; refuses a clean exit while any row is still missing one
        npx prisma db push                               # now the index builds
 
