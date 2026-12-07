@@ -1,0 +1,95 @@
+// The buyer's action history, as a pure function.
+//
+// The merge is the whole rule about what the array looks like after one event, and
+// it is worth pinning apart from the write: the compare-and-swap decides whether a
+// merge lands, this decides what a landing merge produces.
+//
+// The case that is here for a reason: the 100-entry cap. Base applied it after the
+// removal branches; the rewrite returned from those branches before reaching it, so
+// the bound held on the paths that could not exceed it and was skipped on the ones
+// that can. The order service appends a purchase per order line and has no cap of
+// its own, so a buyer with a long history who then removes something from their cart
+// was the case that grew the array past the bound and kept it there.
+import {
+  MAX_STORED_ACTIONS,
+  mergeAnalyticsAction,
+} from "../../packages/utils/user-analytics-actions";
+
+const at = new Date("2026-12-07T09:00:00.000Z");
+
+const entry = (productId: string, action: string) => ({
+  productId,
+  shopId: "shop-1",
+  action,
+  timestamp: at,
+});
+
+const history = (count: number) =>
+  Array.from({ length: count }, (_, index) => entry(`p${index}`, "product_view"));
+
+it("caps the array on the removal path, which is the one that can grow it", () => {
+  const stored = history(MAX_STORED_ACTIONS + 5);
+  stored[2] = entry("target", "add_to_cart");
+
+  const merged = mergeAnalyticsAction(
+    stored,
+    { productId: "target", action: "remove_from_cart" },
+    at,
+  );
+
+  expect(merged).toHaveLength(MAX_STORED_ACTIONS);
+  expect(merged.some((item) => item.productId === "target" && item.action === "add_to_cart")).toBe(false);
+  // The newest are the ones kept: the cap drops from the front.
+  expect(merged[merged.length - 1].productId).toBe(`p${MAX_STORED_ACTIONS + 4}`);
+});
+
+it("caps the array when a purchase is appended to a full history", () => {
+  const stored = history(MAX_STORED_ACTIONS);
+
+  const merged = mergeAnalyticsAction(stored, { productId: "bought", action: "purchase" }, at);
+
+  expect(merged).toHaveLength(MAX_STORED_ACTIONS);
+  expect(merged[0].productId).toBe("p1");
+  expect(merged[merged.length - 1]).toMatchObject({ productId: "bought", action: "purchase" });
+});
+
+it("leaves the array it was handed alone", () => {
+  const stored = history(3);
+  const before = JSON.stringify(stored);
+
+  mergeAnalyticsAction(stored, { productId: "p9", action: "product_view" }, at);
+
+  // The caller keeps using that array as the value it compares against, so a merge
+  // that mutated it would make every attempt match its own write.
+  expect(JSON.stringify(stored)).toBe(before);
+});
+
+it("counts two views of one product as two entries", () => {
+  const merged = mergeAnalyticsAction(
+    [entry("p1", "product_view")],
+    { productId: "p1", action: "product_view" },
+    at,
+  );
+  expect(merged).toHaveLength(2);
+});
+
+it("does not stack a second add of the same product", () => {
+  const merged = mergeAnalyticsAction(
+    [entry("p1", "add_to_cart")],
+    { productId: "p1", action: "add_to_cart" },
+    at,
+  );
+  expect(merged).toHaveLength(1);
+});
+
+it("removes only the cart entry the event names", () => {
+  const merged = mergeAnalyticsAction(
+    [entry("p1", "add_to_cart"), entry("p2", "add_to_cart"), entry("p1", "product_view")],
+    { productId: "p1", action: "remove_from_cart" },
+    at,
+  );
+  expect(merged.map((item) => `${item.action}:${item.productId}`)).toEqual([
+    "add_to_cart:p2",
+    "product_view:p1",
+  ]);
+});

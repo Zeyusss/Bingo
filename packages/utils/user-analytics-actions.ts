@@ -25,7 +25,19 @@ export const MAX_MERGE_ATTEMPTS = 10;
 
 // The array is capped so one buyer's history cannot grow without limit. It is
 // oldest-first, so the oldest entries are the ones that go.
+//
+// Every path goes through this, including the two removals: base applied the cap
+// after the removal branches and the rewrite returned before it, so the cap held on
+// the paths that could not exceed it and was skipped on the ones that can. They can
+// now: the order service appends a purchase per order line and has no cap of its
+// own, so a buyer with a long history and a removal was the case that grew the
+// array past the bound and kept it there.
 export const MAX_STORED_ACTIONS = 100;
+
+const capped = (actions: any[]): any[] =>
+  actions.length > MAX_STORED_ACTIONS
+    ? actions.slice(actions.length - MAX_STORED_ACTIONS)
+    : actions;
 
 // The merge itself, with no I/O: what the `actions` array looks like once this
 // action is in it. It never mutates the array it is handed - the caller keeps
@@ -62,32 +74,31 @@ export const mergeAnalyticsAction = (
   }
   // remove "add to cart" when "remove from cart" is triggered
   else if (incoming.action === "remove_from_cart") {
-    return updatedActions.filter(
-      (stored: any) =>
-        !(
-          stored.productId === incoming.productId &&
-          stored.action === "add_to_cart"
-        ),
+    return capped(
+      updatedActions.filter(
+        (stored: any) =>
+          !(
+            stored.productId === incoming.productId &&
+            stored.action === "add_to_cart"
+          ),
+      ),
     );
   }
 
   // remove "add to wishlist" when "remove from wishlist" is triggered
   else if (incoming.action === "remove_from_wishlist") {
-    return updatedActions.filter(
-      (stored: any) =>
-        !(
-          stored.productId === incoming.productId &&
-          stored.action === "add_to_wishlist"
-        ),
+    return capped(
+      updatedActions.filter(
+        (stored: any) =>
+          !(
+            stored.productId === incoming.productId &&
+            stored.action === "add_to_wishlist"
+          ),
+      ),
     );
   }
 
-  // keep only the last 100 actions (prevent storage overload)
-  if (updatedActions.length > MAX_STORED_ACTIONS) {
-    updatedActions.splice(0, updatedActions.length - MAX_STORED_ACTIONS);
-  }
-
-  return updatedActions;
+  return capped(updatedActions);
 };
 
 export type MergeUserAnalyticsInput = {
