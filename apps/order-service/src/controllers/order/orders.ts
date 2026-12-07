@@ -2815,7 +2815,10 @@ export const getOrderDetails = async (
             prisma.order_cases.findFirst({
               where: { orderId },
               orderBy: { openedAt: "desc" },
-              select: { refundStatus: true },
+              // The decision as well as the refund status: a case decided with no
+              // refund writes nothing on the order, so the buyer's page had no way
+              // to know the question had been answered at all.
+              select: { refundStatus: true, decisionOutcome: true, decidedAt: true },
             }),
           ])
         : [null, null];
@@ -2857,6 +2860,15 @@ export const getOrderDetails = async (
           ? {
               refundMethod: refundLedgerRow ? "cash" : "card",
               refundFailed: refundCase?.refundStatus === "failed",
+              // The decision this order's case reached, when it reached one. Null
+              // for an order with no case and for a case still open, so the page
+              // can tell "no decision" from "decided, and the answer was no".
+              caseDecision: refundCase?.decisionOutcome
+                ? {
+                    outcome: refundCase.decisionOutcome,
+                    decidedAt: refundCase.decidedAt ?? null,
+                  }
+                : null,
             }
           : {}),
         ...(audience === "admin" ? { user: pickAdminDetailBuyer(adminBuyer) } : {}),
@@ -3700,16 +3712,29 @@ export const getUserOrders = async (
     // sent nothing, so the same order showed the failure on one screen and an
     // ordinary Paid row on the other. One query for the page's orders, newest case
     // row per order, rather than one query per row.
+    //
+    // The same read carries the decision. A case decided with no refund writes
+    // nothing on the order, so the list's row cannot say it, and a stale "refunded"
+    // or "manual" on that row would keep a refund label the decision already
+    // refused. The newest case is the one that decides both, so one pass fills both.
     const latestCaseRefund = new Map<string, string | null>();
+    const latestCaseDecision = new Map<string, { outcome: string; decidedAt: string | null }>();
     if (orders.length) {
       const caseRows = await prisma.order_cases.findMany({
         where: { orderId: { in: orders.map((order: any) => order.id) } },
         orderBy: { openedAt: "desc" },
-        select: { orderId: true, refundStatus: true },
+        select: { orderId: true, refundStatus: true, decisionOutcome: true, decidedAt: true },
       });
       for (const row of caseRows) {
         // Newest first, so the first row seen for an order is its latest case.
-        if (!latestCaseRefund.has(row.orderId)) latestCaseRefund.set(row.orderId, row.refundStatus);
+        if (latestCaseRefund.has(row.orderId)) continue;
+        latestCaseRefund.set(row.orderId, row.refundStatus);
+        if (row.decisionOutcome === "no_refund") {
+          latestCaseDecision.set(row.orderId, {
+            outcome: "no_refund",
+            decidedAt: row.decidedAt ? new Date(row.decidedAt).toISOString() : null,
+          });
+        }
       }
     }
 
@@ -3723,6 +3748,10 @@ export const getUserOrders = async (
         // refundStatusOf maps an unknown status to null, so a new value there
         // would render nothing, which is the bug this closes.
         refundFailed: latestCaseRefund.get(order.id) === "failed",
+        // Only when there is one: a row with no decision keeps the list's own
+        // shape, and the absence of the key reads as "no decision" rather than as
+        // a field every list row has to carry.
+        ...(latestCaseDecision.has(order.id) ? { caseDecision: latestCaseDecision.get(order.id) } : {}),
       })),
     });
   } catch (error) {

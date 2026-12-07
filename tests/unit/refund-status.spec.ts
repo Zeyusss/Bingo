@@ -1,4 +1,7 @@
 import {
+  caseRefusedLabel,
+  caseRefusedLine,
+  caseRefusedRefund,
   orderAfterCancel,
   refundFailedLine,
   refundLabel,
@@ -232,5 +235,33 @@ describe("orderAfterCancel", () => {
     // it when the server said something this page does not know.
     const after = orderAfterCancel(paid, { refunded: true, buyerOutcome: "skipped" });
     expect(after.refundStatus).toBeNull();
+  });
+});
+
+describe("a case that decided no refund", () => {
+  const decided = { outcome: "no_refund", decidedAt: "2026-12-03T10:00:00.000Z" };
+
+  it("wins over whatever refund status the order still carries", () => {
+    // The decision writes nothing on the order, and the statuses below are written
+    // by other paths that know nothing about it. Read off the order alone, the
+    // page promised a refund the decision had already refused.
+    for (const refundStatus of ["refunded", "pending", "manual", "manual_pending"]) {
+      expect(refundStatusOf({ ...card, refundStatus, caseDecision: decided })).toBe(null);
+      expect(caseRefusedLine({ ...card, refundStatus, caseDecision: decided })).toBe(
+        "Your case was reviewed and no refund is due on this order."
+      );
+      expect(caseRefusedLabel({ ...card, refundStatus, caseDecision: decided })).toBe("No refund");
+    }
+  });
+
+  it("leaves every other outcome alone, including a replacement", () => {
+    for (const outcome of ["full_refund", "partial_refund", "replacement", null, undefined]) {
+      expect(refundStatusOf({ ...card, refundStatus: "manual", caseDecision: { outcome } })).toBe("manual");
+      expect(caseRefusedLine({ ...card, caseDecision: { outcome } })).toBe(null);
+      expect(caseRefusedRefund({ ...card, caseDecision: { outcome } })).toBe(false);
+    }
+    // No case at all is not a refusal.
+    expect(refundStatusOf({ ...card, refundStatus: "manual" })).toBe("manual");
+    expect(caseRefusedLine({ ...card })).toBe(null);
   });
 });

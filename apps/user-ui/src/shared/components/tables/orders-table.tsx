@@ -6,7 +6,7 @@ import axiosInstance from 'apps/user-ui/src/utils/axiosInstance';
 import {ArrowUpRight} from "lucide-react";
 import {useRouter} from "next/navigation";
 import { formatEgp } from "@packages/utils/currency";
-import { refundLabel, refundStatusOf } from "apps/user-ui/src/shared/refund-status";
+import { caseRefusedLabel, refundLabel, refundStatusOf } from "apps/user-ui/src/shared/refund-status";
 
 // The refund words for a row: the order's own refund state when it has one, and
 // the failed case's label when it has none. A case's automatic refund can fail
@@ -14,6 +14,12 @@ import { refundLabel, refundStatusOf } from "apps/user-ui/src/shared/refund-stat
 // rather than as a refund status, so a row with only that flag used to print
 // nothing here while its own page printed the sentence.
 const refundWordsFor = (order: any): string | null => {
+    // A case on this order decided that no refund is owed. That is the answer,
+    // whatever the order's own status still says: the statuses are written by other
+    // paths that know nothing about the decision, and the decision does not clear
+    // them, so without this the list kept a refund label the decision refused.
+    const refused = caseRefusedLabel(order);
+    if (refused) return refused;
     const refund = refundStatusOf(order);
     if (refund) return refundLabel(refund);
     return order?.refundFailed === true ? refundLabel("failed") : null;

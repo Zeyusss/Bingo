@@ -35,6 +35,12 @@ type OrderRefund = {
    * that can carry the line - it is not a fourth refund status.
    */
   refundFailed?: boolean | null;
+  /**
+   * The decision the order's case reached, when it reached one. A case decided
+   * with no refund writes nothing on the order, so this is the only thing on the
+   * payload that can carry the answer.
+   */
+  caseDecision?: { outcome?: string | null; decidedAt?: string | null } | null;
 };
 
 /**
@@ -48,6 +54,13 @@ type OrderRefund = {
  */
 export const refundStatusOf = (order: OrderRefund): RefundStatus | null => {
   if (isCashOnDelivery(order.paymentMethod)) return null;
+  // A case decided that no refund is owed, so nothing about a refund may be said
+  // on this order - whatever the row still carries. The row's status is written by
+  // other writers (the cancel path, the day-old sweep, charge.refunded) and a
+  // decision does not clear it, so without this a buyer could read "a refund is on
+  // its way" beside the decision that refused it. The decision wins, here, once,
+  // for the page and the list together.
+  if (caseRefusedRefund(order)) return null;
   const value = order.refundStatus;
   const known: readonly (string | null | undefined)[] = [
     "refunded",
@@ -135,6 +148,32 @@ export const refundFailedLine = (order: OrderRefund): string | null =>
   order.refundFailed === true
     ? refundLineFor("failed")
     : null;
+
+/**
+ * Whether a case on this order decided that no refund is owed.
+ *
+ * Read by refundStatusOf, so the precedence is decided in one place rather than
+ * in each screen: a page and a list that answer this differently is exactly how a
+ * buyer ends up with two stories about one order.
+ */
+export const caseRefusedRefund = (order: OrderRefund): boolean =>
+  order.caseDecision?.outcome === "no_refund";
+
+/**
+ * What the buyer is told on the order page when their case decided no refund.
+ *
+ * The decision notification already says "Your case was reviewed and decided with
+ * no refund. It is on your order page." - and until this line existed the page
+ * said nothing at all, so the promise was false. The second sentence gives them a
+ * way to raise anything else; the route it names is the app's own contact page,
+ * because the product publishes no support address.
+ */
+export const caseRefusedLine = (order: OrderRefund): string | null =>
+  caseRefusedRefund(order) ? "Your case was reviewed and no refund is due on this order." : null;
+
+/** The same fact, short, for the order list. */
+export const caseRefusedLabel = (order: OrderRefund): string | null =>
+  caseRefusedRefund(order) ? "No refund" : null;
 
 /** A short label, for the order list. */
 export const refundLabel = (status: RefundStatus): string => refundLabelFor(status);

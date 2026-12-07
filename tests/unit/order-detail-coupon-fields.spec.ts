@@ -192,3 +192,38 @@ describe("getOrderDetails refund method and failure", () => {
     expect(res.json.mock.calls[0][0].order.refundFailed).toBe(false);
   });
 });
+
+// Row: the buyer's page after a case decided no refund.
+describe("getOrderDetails case decision", () => {
+  it("carries the decision, because the order row cannot say it", async () => {
+    // A no_refund decision writes nothing on the order, so without this field the
+    // page has no way to know the question was answered - and the buyer waits for
+    // a refund that was already refused.
+    const decidedAt = new Date("2026-12-03T10:00:00.000Z");
+    db.order_cases.findFirst.mockResolvedValue({
+      refundStatus: "none",
+      decisionOutcome: "no_refund",
+      decidedAt,
+    });
+
+    const { res, next } = await run();
+
+    expect(next).not.toHaveBeenCalled();
+    expect(res.json.mock.calls[0][0].order.caseDecision).toEqual({
+      outcome: "no_refund",
+      decidedAt,
+    });
+  });
+
+  it("is null for an order whose case is still open", async () => {
+    db.order_cases.findFirst.mockResolvedValue({
+      refundStatus: "pending",
+      decisionOutcome: null,
+      decidedAt: null,
+    });
+
+    const { res } = await run();
+
+    expect(res.json.mock.calls[0][0].order.caseDecision).toBeNull();
+  });
+});
