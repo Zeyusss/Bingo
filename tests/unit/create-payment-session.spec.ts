@@ -1800,4 +1800,34 @@ describe("createPaymentSession", () => {
       delete (db as any).coupon_user_usage;
     }
   });
+
+  // The per-shop sums the order rows are written from, pinned before they move
+  // onto the shared line helper. Shop-a has two noisy lines (10.005 + 0.005 is
+  // 10.010000000000002 in binary) and shop-b a sub-piaster fraction (30.125).
+  // Today: each shop's raw sum is rounded once, so the rows are 10.01 and 30.13,
+  // and the session total rounds the whole subtotal once. Per-line rounding would
+  // have made shop-a 10.02.
+  it("sums each shop's lines before rounding, and rounds the session once", async () => {
+    const mixedCart = [
+      { id: "product-a", quantity: 1, sale_price: 10.005, shopId: "shop-a", selectedOptions: {} },
+      { id: "product-c", quantity: 1, sale_price: 0.005, shopId: "shop-a", selectedOptions: {} },
+      { id: "product-b", quantity: 1, sale_price: 30.125, shopId: "shop-b", selectedOptions: {} },
+    ];
+    mockedResolveCart.mockResolvedValue({
+      cart: mixedCart,
+      subtotal: 10.005 + 0.005 + 30.125,
+    });
+
+    const { res } = await call(mixedCart);
+
+    expect(res.status).toHaveBeenCalledWith(201);
+    const byShop = Object.fromEntries(
+      db.orders.create.mock.calls.map((c: any[]) => [c[0].data.shopId, c[0].data.total]),
+    );
+    // Shop-a's two lines are summed raw (10.010000000000002) and rounded once, so
+    // 10.01; rounding each line first would have given 10.02. Shop-b's 30.125
+    // rounds to 30.13. The session rounds the whole subtotal once: 40.14.
+    expect(byShop).toEqual({ "shop-a": 10.01, "shop-b": 30.13 });
+    expect(JSON.parse(mockedRedis.setex.mock.calls[0][2]).totalAmount).toBe(40.14);
+  });
 });
