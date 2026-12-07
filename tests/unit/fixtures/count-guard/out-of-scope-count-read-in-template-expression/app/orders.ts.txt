@@ -1,0 +1,10 @@
+// The count is read inside a template expression, and an expression is code, not
+// prose: the guard that acts on the miss is written there. The write is out of
+// scope, and it stays out of scope when the mask starts keeping expressions.
+export const claim = async (prisma: any, orderId: string) => {
+  const written = await prisma.orders.updateMany({
+    where: { id: orderId, status: "pending" },
+    data: { status: "paid" },
+  });
+  if (`${written.count}` === "0") throw new Error("the order moved while it was claimed");
+};

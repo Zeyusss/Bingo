@@ -15,7 +15,7 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 
-const { scan } = require("../../scripts/count-guard-check");
+const { scan, blankStringsKeepingExpressions } = require("../../scripts/count-guard-check");
 
 const FIXTURES = path.join(__dirname, "fixtures/count-guard");
 
@@ -227,6 +227,51 @@ describe("the guarded-write check", () => {
     ]);
     expect(problems.join("\n")).toContain("dead entry");
     expect(findings.filter((finding: any) => !finding.allow)).toHaveLength(2);
+  });
+
+  it("does not let template prose stand in for reading the count", () => {
+    // The count is named only in a sentence. A sentence is data, and a mask that
+    // keeps it readable lets prose answer for a read nobody took.
+    const { findings } = run("caught-count-in-template-text");
+    expect(findings).toHaveLength(1);
+    expect(findings[0].rule).toBe("A");
+    expect(findings[0].fn).toBe("stampAbandoned");
+  });
+
+  it("keeps a count read inside a template expression, because an expression is code", () => {
+    expect(run("out-of-scope-count-read-in-template-expression").findings).toHaveLength(0);
+  });
+
+  it("keeps the expression mask the same length and brace-balanced on a regex, an object literal and a nested template", () => {
+    // A mask that loses a brace silently stops masking the rest of the file, and
+    // every shape that does it lives inside an expression: a regex with `{` in
+    // it, an object literal, a template inside a template. This file is where a
+    // naive "keep everything from `${` to the next `}`" stops balancing, and it
+    // is why the mask cannot be written by counting braces forwards.
+    const source = fs.readFileSync(
+      path.join(FIXTURES, "mask-template-expression/app/orders.ts.txt"),
+      "utf8"
+    );
+    const masked = blankStringsKeepingExpressions(source);
+    expect(masked).toHaveLength(source.length);
+    expect(masked.split("\n")).toHaveLength(source.split("\n").length);
+    let depth = 0;
+    let lowest = 0;
+    for (const c of masked) {
+      if (c === "{") depth++;
+      else if (c === "}") {
+        depth--;
+        if (depth < lowest) lowest = depth;
+      }
+    }
+    expect(depth).toBe(0);
+    expect(lowest).toBe(0);
+    // The expression is code and stays readable; the prose and the regex body do
+    // not, and a `{` inside either one would be a brace the walker miscounts.
+    expect(masked).toContain("written.count");
+    expect(masked).toContain("JSON.stringify");
+    expect(masked).not.toContain("rows, brace");
+    expect(masked).not.toContain("\\{");
   });
 
   it("has no dead or ambiguous entry in the repo's own allow-list", () => {
