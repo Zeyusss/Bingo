@@ -28,6 +28,7 @@ jest.mock("@packages/libs/prisma", () => ({
     users: { findUnique: (...a: any[]) => findUser(...a) },
     sellers: { findUnique: (...a: any[]) => findSeller(...a) },
     orders: { findMany: jest.fn(), findUnique: jest.fn() },
+    order_cases: { findMany: jest.fn().mockResolvedValue([]) },
   },
 }));
 

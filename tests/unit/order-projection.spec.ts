@@ -27,7 +27,7 @@ jest.mock("@packages/libs/prisma", () => ({
     notifications: { create: jest.fn() },
     users: { findUnique: jest.fn(), findFirst: jest.fn() },
     ledger_entries: { findFirst: jest.fn() },
-    order_cases: { findFirst: jest.fn() },
+    order_cases: { findFirst: jest.fn(), findMany: jest.fn() },
   },
 }));
 
@@ -199,6 +199,7 @@ beforeEach(() => {
   db.orders.findUnique.mockResolvedValue(fullOrderRow());
   db.ledger_entries.findFirst.mockResolvedValue(null);
   db.order_cases.findFirst.mockResolvedValue(null);
+  db.order_cases.findMany.mockResolvedValue([]);
   db.orders.findMany.mockResolvedValue([fullOrderRow()]);
   db.shops.findUnique.mockResolvedValue({ id: "6512a1b2c3d4e5f60718293c" });
   db.address.findUnique.mockResolvedValue({
@@ -457,7 +458,7 @@ describe("the buyer's order list", () => {
     const orders = await runList();
 
     expect(Object.keys(orders[0]).sort()).toEqual(
-      ["createdAt", "deliveryStatus", "discountAmount", "estimatedDeliveryAt", "estimatedDeliverySource", "id", "paymentMethod", "refundStatus", "sessionId", "status", "total"].sort(),
+      ["createdAt", "deliveryStatus", "discountAmount", "estimatedDeliveryAt", "estimatedDeliverySource", "id", "paymentMethod", "refundFailed", "refundStatus", "sessionId", "status", "total"].sort(),
     );
   });
 });

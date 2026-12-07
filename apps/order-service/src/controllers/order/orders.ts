@@ -3398,12 +3398,35 @@ export const getUserOrders = async (
       take: limit,
     });
 
+    // A case's automatic refund can fail while the order keeps no refund status at
+    // all - it still reads Paid. The detail endpoint reads the case row for that and
+    // sends `refundFailed`, so the order's own page prints the sentence; the list
+    // sent nothing, so the same order showed the failure on one screen and an
+    // ordinary Paid row on the other. One query for the page's orders, newest case
+    // row per order, rather than one query per row.
+    const latestCaseRefund = new Map<string, string | null>();
+    if (orders.length) {
+      const caseRows = await prisma.order_cases.findMany({
+        where: { orderId: { in: orders.map((order: any) => order.id) } },
+        orderBy: { openedAt: "desc" },
+        select: { orderId: true, refundStatus: true },
+      });
+      for (const row of caseRows) {
+        // Newest first, so the first row seen for an order is its latest case.
+        if (!latestCaseRefund.has(row.orderId)) latestCaseRefund.set(row.orderId, row.refundStatus);
+      }
+    }
+
     res.status(200).json({
       success: true,
       // Picked rather than passed through: the query is already narrow, and the
       // response should be decided by the projection even if the row is wider.
       orders: orders.map((order: any) => ({
         ...orderResponse(order, orderListSelect()),
+        // Beside the refund status rather than as a fourth value of it:
+        // refundStatusOf maps an unknown status to null, so a new value there
+        // would render nothing, which is the bug this closes.
+        refundFailed: latestCaseRefund.get(order.id) === "failed",
       })),
     });
   } catch (error) {

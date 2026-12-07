@@ -1,4 +1,3 @@
-import React from 'react'
 import {ColumnDef,useReactTable
 ,getCoreRowModel,flexRender
 } from "@tanstack/react-table"
@@ -8,6 +7,17 @@ import {ArrowUpRight} from "lucide-react";
 import {useRouter} from "next/navigation";
 import { formatEgp } from "@packages/utils/currency";
 import { refundLabel, refundStatusOf } from "apps/user-ui/src/shared/refund-status";
+
+// The refund words for a row: the order's own refund state when it has one, and
+// the failed case's label when it has none. A case's automatic refund can fail
+// while the order still reads Paid, and the payload carries that as `refundFailed`
+// rather than as a refund status, so a row with only that flag used to print
+// nothing here while its own page printed the sentence.
+const refundWordsFor = (order: any): string | null => {
+    const refund = refundStatusOf(order);
+    if (refund) return refundLabel(refund);
+    return order?.refundFailed === true ? refundLabel("failed") : null;
+};
 
 const OrdersTable = () => {
     const router = useRouter();
@@ -29,12 +39,12 @@ const OrdersTable = () => {
             header : "Status",
             cell : (info:any) => {
                 const order = info.row.original;
-                const refund = refundStatusOf(order);
+                const refundWords = refundWordsFor(order);
                 return (
                     <div className="flex flex-col gap-0.5">
                         <span>{info.getValue()}</span>
-                        {refund && (
-                            <span className="text-xs text-gray-600">{refundLabel(refund)}</span>
+                        {refundWords && (
+                            <span className="text-xs text-gray-600">{refundWords}</span>
                         )}
                     </div>
                 );
@@ -76,7 +86,7 @@ const OrdersTable = () => {
     <div className='flex flex-col gap-3 sm:hidden'>
         {table.getRowModel().rows.map((row)=>{
             const order = row.original;
-            const refund = refundStatusOf(order);
+            const refundWords = refundWordsFor(order);
             return (
                 <div key={row.id} className='border border-gray-200 rounded-md p-3 flex flex-col gap-1 text-sm'>
                     <div className='flex items-center justify-between'>
@@ -87,8 +97,8 @@ const OrdersTable = () => {
                         <span>{order.status}</span>
                         <span className='font-medium'>{formatEgp(order.total)}</span>
                     </div>
-                    {refund && (
-                        <span className='text-xs text-gray-600'>{refundLabel(refund)}</span>
+                    {refundWords && (
+                        <span className='text-xs text-gray-600'>{refundWords}</span>
                     )}
                     <button
                         onClick={()=>router.push(`/order/${order.id}`)}
