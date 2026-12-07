@@ -230,6 +230,7 @@ export default function AbandonmentFunnel() {
             <span className="text-xs font-medium text-gray-600">Revenue Earned</span>
           </div>
           <div className="text-xl font-bold text-gray-900">{formatEgp(revenue.earned)}</div>
+          <div className="text-xs text-gray-600 mt-1">Orders placed in the last 30 days, net{"\u00A0"}of{"\u00A0"}refunds</div>
         </div>
         <div className="bg-red-50 rounded-lg p-4 border border-red-100">
           <div className="flex items-center gap-2 mb-1">
@@ -237,6 +238,7 @@ export default function AbandonmentFunnel() {
             <span className="text-xs font-medium text-red-700">Revenue Lost</span>
           </div>
           <div className="text-xl font-bold text-red-900">{formatEgp(revenue.lost)}</div>
+          <div className="text-xs text-red-600 mt-1">Value of abandoned carts, last{"\u00A0"}30{"\u00A0"}days</div>
         </div>
         <div className="bg-purple-50 rounded-lg p-4 border border-purple-100">
           <div className="flex items-center gap-2 mb-1">
