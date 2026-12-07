@@ -274,7 +274,8 @@ const applyEvent = async (event: any) => {
     // beacon action cannot go silent.
     if (!isIgnoredAction(event.action)) {
       console.warn(
-        `[kafka-service] the beacon accepts the action ${event.action} and this consumer has no rule for it, so nothing was recorded for that event (row 878):`,
+        "[kafka-service] the beacon accepts the action %s and this consumer has no rule for it, so nothing was recorded for that event (row 878):",
+        String(event.action).replace(/[\r\n]+/g, " "),
         event,
       );
     }
