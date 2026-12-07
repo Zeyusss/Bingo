@@ -147,6 +147,11 @@ jobs:
       - name: Integration specs (need the replica set above)
         env:
           MONGO_TEST_URL: mongodb://localhost:27017/bingo_integration?replicaSet=rs0&directConnection=true
+          # The live specs gate on REDIS_TEST_URL, not on REDIS_DATABASE_URL that
+          # the job already exports, so a spec that needed both was skipping
+          # itself here and reporting green for not running. Same redis, under
+          # the name the specs read.
+          REDIS_TEST_URL: redis://localhost:6379
         # Every spec in this step shares one database, and five of them delete
         # collections the others read in beforeEach. Two workers overlapping means
         # one spec's cleanup empties another's fixture mid-test, which fails as a
