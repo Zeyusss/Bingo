@@ -21,6 +21,13 @@ jest.mock("@packages/libs/prisma", () => {
         return data;
       }),
       update: jest.fn(async () => ({})),
+      // The seller path seeds a new analytics row from this count, so the fake
+      // answers it from the visitor rows it actually holds rather than a number.
+      count: jest.fn(async ({ where }: any) => {
+        let n = 0;
+        for (const k of visitors) if (k.startsWith(`${where.shopId}:`)) n += 1;
+        return n;
+      }),
       upsert: jest.fn(async ({ where }: any) => {
         visitors.add(key(where.shopId_userId));
         return {};
@@ -34,6 +41,9 @@ jest.mock("@packages/libs/prisma", () => {
         updatedAt: new Date(0),
       })),
       upsert: jest.fn(async () => ({})),
+      // The seller path writes through updateMany now: the count it returns says
+      // whether this visit created the row or found one (row 428, seller half).
+      updateMany: jest.fn(async () => ({ count: 1 })),
       create: jest.fn(),
     },
     // The shop-stat increment (row 428) is one `update` command on the client; this
@@ -53,12 +63,18 @@ import { trackShopVisitor } from "../../apps/seller-service/src/controllers/sell
 const db = prisma as any;
 const SHOP = "aaaaaaaaaaaaaaaaaaaaaaaa";
 
+// Both paths increment through updateMany, so tell their calls apart by the where
+// they pass: the kafka writer guards on the maps it read plus updatedAt, the seller
+// path has nothing but the shop id.
 const kafkaIncrements = () =>
   db.$runCommandRaw.mock.calls.filter(
     (c: any[]) => c[0]?.updates?.[0]?.u?.$inc?.totalVisitors,
   ).length;
 const sellerIncrements = () =>
-  db.shopAnalytics.upsert.mock.calls.filter((c: any[]) => c[0].update.totalVisitors).length;
+  db.shopAnalytics.updateMany.mock.calls.filter(
+    (c: any[]) =>
+      Object.keys(c[0].where).length === 1 && c[0].where.shopId && c[0].data.totalVisitors,
+  ).length;
 
 const track = async () => {
   const res: any = { status: jest.fn(() => res), json: jest.fn() };
