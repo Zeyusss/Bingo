@@ -1,0 +1,119 @@
+/**
+ * @jest-environment jsdom
+ */
+// The order list's refund line for a case that failed (review of the refund copy).
+//
+// A case's automatic refund can fail while the order keeps no refund status at
+// all: the order still reads Paid. The detail payload carries that as
+// `refundFailed` and its page prints the sentence, but the list payload did not
+// carry the flag, so the same order showed the failure on its own page and
+// nothing at all in the list.
+jest.mock("stripe", () => ({ __esModule: true, default: class Stripe { constructor() {} } }));
+jest.mock("@packages/libs/redis", () => ({ __esModule: true, default: { get: jest.fn(), set: jest.fn(), del: jest.fn() } }));
+jest.mock("@packages/libs/prisma", () => ({
+  __esModule: true,
+  default: {
+    orders: { findMany: jest.fn() },
+    products: { findMany: jest.fn() },
+    order_cases: { findMany: jest.fn() },
+  },
+}));
+jest.mock("@packages/error-handler", () => ({
+  NotFoundError: class NotFoundError extends Error {},
+  ValidationError: class ValidationError extends Error {},
+  AuthError: class AuthError extends Error {},
+}));
+jest.mock("@tanstack/react-query", () => ({ useQuery: jest.fn() }));
+jest.mock("next/navigation", () => ({ useRouter: () => ({ push: () => {} }) }));
+jest.mock("apps/user-ui/src/utils/axiosInstance", () => ({ __esModule: true, default: { get: jest.fn() } }));
+
+import { render, screen, cleanup } from "@testing-library/react";
+import { useQuery } from "@tanstack/react-query";
+import prisma from "@packages/libs/prisma";
+import { getUserOrders } from "../../apps/order-service/src/controllers/order/orders";
+import OrdersTable from "../../apps/user-ui/src/shared/components/tables/orders-table";
+
+const db = prisma as any;
+const makeRes = () => {
+  const res: any = {};
+  res.status = jest.fn().mockReturnValue(res);
+  res.json = jest.fn().mockReturnValue(res);
+  return res;
+};
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  db.orders.findMany.mockResolvedValue([]);
+  db.products.findMany.mockResolvedValue([]);
+  db.order_cases.findMany.mockResolvedValue([]);
+});
+
+afterEach(cleanup);
+
+describe("the list payload's refundFailed flag", () => {
+  it("carries the case's failed refund for the order it belongs to", async () => {
+    db.orders.findMany.mockResolvedValue([
+      { id: "o-failed", status: "Paid", paymentMethod: "card", total: 100, userId: "u1" },
+      { id: "o-paid", status: "Paid", paymentMethod: "card", total: 200, userId: "u1" },
+    ]);
+    db.order_cases.findMany.mockResolvedValue([{ orderId: "o-failed", refundStatus: "failed" }]);
+    const res = makeRes();
+
+    await getUserOrders({ user: { id: "u1" }, query: {} } as any, res, jest.fn());
+
+    const payload = res.json.mock.calls[0][0];
+    const byId = Object.fromEntries(payload.orders.map((o: any) => [o.id, o]));
+    expect(byId["o-failed"].refundFailed).toBe(true);
+    expect(byId["o-paid"].refundFailed).toBe(false);
+  });
+
+  it("asks once for the page's cases, not once per order", async () => {
+    db.orders.findMany.mockResolvedValue([
+      { id: "o-1", status: "Paid", paymentMethod: "card", total: 100, userId: "u1" },
+      { id: "o-2", status: "Paid", paymentMethod: "card", total: 200, userId: "u1" },
+    ]);
+    await getUserOrders({ user: { id: "u1" }, query: {} } as any, makeRes(), jest.fn());
+    expect(db.order_cases.findMany).toHaveBeenCalledTimes(1);
+    expect(db.order_cases.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { orderId: { in: ["o-1", "o-2"] } } }),
+    );
+  });
+});
+
+describe("the order list's refund column", () => {
+  it("prints a line for a Paid order whose case refund failed", () => {
+    (useQuery as any).mockReturnValue({
+      data: [
+        {
+          id: "ord_01HZX9FAILED1",
+          status: "Paid",
+          paymentMethod: "card",
+          total: 487,
+          createdAt: new Date().toISOString(),
+          refundFailed: true,
+        },
+      ],
+      isLoading: false,
+    });
+    render(<OrdersTable />);
+    // The list has a phone card and a desktop row; both carry the line.
+    expect(screen.getAllByText("Refund failed").length).toBeGreaterThan(0);
+  });
+
+  it("prints nothing when there is no refund to report", () => {
+    (useQuery as any).mockReturnValue({
+      data: [
+        {
+          id: "ord_01HZX9PLAIN22",
+          status: "Paid",
+          paymentMethod: "card",
+          total: 487,
+          createdAt: new Date().toISOString(),
+        },
+      ],
+      isLoading: false,
+    });
+    render(<OrdersTable />);
+    expect(screen.queryByText("Refund failed")).toBeNull();
+  });
+});
