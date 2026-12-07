@@ -20,7 +20,7 @@ const completeOrders = jest.fn();
 const tellBuyerAboutTheRefund = jest.fn();
 jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
   stripe: { webhooks: { constructEvent: jest.fn() } },
-  logger: { info: jest.fn(), warn: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() },
+  logger: { info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() },
   completeOrders: (...a: any[]) => completeOrders(...a),
   handlePaidOrderCannotComplete: jest.fn(),
   tellBuyerAboutTheRefund: (...a: any[]) => tellBuyerAboutTheRefund(...a),

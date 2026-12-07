@@ -13,6 +13,7 @@ jest.mock("@packages/libs/prisma", () => {
   const client: any = {
     orders: { findMany: jest.fn(), count: jest.fn(), findUnique: jest.fn(), updateMany: jest.fn() },
     ledger_entries: { create: jest.fn() },
+    notifications: { create: jest.fn() },
   };
   // The settle route writes the order and the ledger row in one transaction.
   client.$transaction = jest.fn((fn: any) => fn(client));
@@ -622,6 +623,61 @@ describe("settleManualOrderRefund", () => {
     });
     // No payout was made, so there is nothing to record.
     expect(db.ledger_entries.create).not.toHaveBeenCalled();
+  });
+
+  it("tells the buyer the refund is back once the provider has confirmed it", async () => {
+    // The webhook no longer announces a refund the moment Stripe creates it, so a
+    // paid order whose refund settles on its own waits in this queue. This click is
+    // where the money is known to be back, and the buyer used to hear nothing at
+    // all: the notice belongs here.
+    db.orders.findUnique.mockResolvedValue({
+      id: "o1",
+      userId: "u1",
+      refundStatus: "manual",
+      refundOwedMinor: 40000,
+      total: 400,
+      refundedMinor: 40000,
+      paymentMethod: "card",
+      paymentIntentId: "pi_1",
+    });
+    (refundStateAtProvider as jest.Mock).mockResolvedValue("succeeded");
+    db.orders.updateMany.mockResolvedValue({ count: 1 });
+
+    const { res } = await settle();
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(db.notifications.create).toHaveBeenCalledTimes(1);
+    const notice = db.notifications.create.mock.calls[0][0].data;
+    expect(notice.receiverId).toBe("u1");
+    expect(notice.title).toBe("Your refund was issued");
+    expect(notice.message).toMatch(/Order o1 was refunded/);
+    expect(notice.message).toMatch(/5 to 10 business days/);
+    expect(notice.redirect_link).toBe("/order/o1");
+  });
+
+  it("tells nobody when the write matched no row", async () => {
+    // Two people working the same row: the second click reads "manual" and the
+    // first has already moved it. Nothing was written, so nothing is announced -
+    // and the click reads as a refusal rather than a settlement that did not
+    // happen.
+    db.orders.findUnique.mockResolvedValue({
+      id: "o1",
+      userId: "u1",
+      refundStatus: "manual",
+      refundOwedMinor: 40000,
+      total: 400,
+      refundedMinor: 40000,
+      paymentMethod: "card",
+      paymentIntentId: "pi_1",
+    });
+    (refundStateAtProvider as jest.Mock).mockResolvedValue("succeeded");
+    db.orders.updateMany.mockResolvedValue({ count: 0 });
+
+    const { res } = await settle();
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(body(res).message).toMatch(/changed while you were looking/i);
+    expect(db.notifications.create).not.toHaveBeenCalled();
   });
 
   it("refuses a refund the provider has accepted but not paid out, and leaves the row in the queue", async () => {

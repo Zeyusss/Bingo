@@ -5,7 +5,7 @@ jest.mock("@packages/libs/prisma", () => ({
   default: { sellers: { findUnique: jest.fn(), update: jest.fn() } },
 }));
 jest.mock("../../apps/auth-service/src/controllers/auth/shared", () => ({
-  logger: { error: jest.fn(), info: jest.fn(), warn: jest.fn() },
+  logger: { error: jest.fn(), info: jest.fn() },
   stripe: {
     accounts: { create: jest.fn(), retrieve: jest.fn() },
     accountLinks: { create: jest.fn() },

@@ -293,8 +293,40 @@ export const settleManualRefund = async (input: {
     await prisma.$transaction(async (tx: any) => {
     const fresh = await tx.orders.findUnique({
       where: { id: orderCase.orderId },
-      select: { refundedMinor: true },
+      select: { refundedMinor: true, refundStatus: true },
     });
+    if (fresh?.refundStatus === "refunded") {
+      // The provider already paid this refund. The charge.refunded webhook closes a
+      // fully settled refund over a case's row on purpose - the money is back, and
+      // leaving the row to the case would invite a hand payout on top of a provider
+      // refund - so a person opening the case afterwards finds the row moved. The
+      // guarded write below would then match nothing, and throwing there would leave
+      // a case that can never be settled: the row will not be "manual_pending"
+      // again, so every retry fails the same way. The case is closed as settled by
+      // the provider instead, and no ledger row is written, because nothing was
+      // paid by hand.
+      await tx.order_cases.update({
+        where: { id: input.caseId },
+        data: {
+          refundStatus: "manual_settled",
+          refundReference: input.reference
+            ? `paid by the payment provider, not by hand (${input.reference})`
+            : "paid by the payment provider, not by hand",
+        },
+      });
+      await tx.case_events.create({
+        data: {
+          caseId: input.caseId,
+          at: now,
+          actorType: "admin",
+          actorId: input.adminId,
+          kind: "refund_settled",
+          amountMinor,
+          note: "The payment provider had already paid this refund, so the case was closed as settled without a hand payout.",
+        },
+      });
+      return;
+    }
     const reserved = Math.max(0, Math.round(Number(fresh?.refundedMinor ?? 0)));
     if (reserved < amountMinor) {
       // Nothing is held for this payout any more (released, or never recorded), so
@@ -321,10 +353,22 @@ export const settleManualRefund = async (input: {
     });
     // The order leaves the queue in the same transaction that records the
     // settlement: a row that cannot be cleared is a list nobody can finish.
-    await tx.orders.updateMany({
+    const cleared = await tx.orders.updateMany({
       where: { id: orderCase.orderId, refundStatus: "manual_pending" },
       data: { refundStatus: "refunded", refundOwedMinor: null, refundNote: null },
     });
+    if (cleared.count !== 1) {
+      // The case and its order were read above and a missing one answers 404, so a
+      // zero match here means the row moved or was deleted out of band - manual DB
+      // work, a migration, a restore - between that read and this write. Throwing
+      // is what keeps the ledger row, the case status and the case event from being
+      // written around an order that is not there: a hand payout recorded with no
+      // order carrying it is money out of the books, and the rest of this
+      // transaction describes a settlement that did not happen.
+      throw new Error(
+        "the order this cash refund belongs to is no longer in the state the case recorded, so nothing was settled",
+      );
+    }
     await tx.case_events.create({
       data: {
         caseId: input.caseId,

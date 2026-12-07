@@ -78,6 +78,10 @@ const provider = (impl: any) => resolveProvider.mockReturnValue({ ok: true, prov
 
 beforeEach(() => {
   jest.clearAllMocks();
+  // The default transaction runs its callback against the shared double. The
+  // rollback cases at the end of this file install their own, and this puts the
+  // ordinary one back for every other case.
+  prisma.$transaction.mockImplementation(async (fn: any) => fn(prisma.__tx));
   prisma.order_cases.findUnique.mockResolvedValue({ ...openCase });
   prisma.orders.findUnique.mockResolvedValue({ ...order });
   // the guarded increment reads the order inside the transaction
@@ -1034,5 +1038,185 @@ describe("the decision clears the order's mark only while it is still this case'
     await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "no_refund" });
 
     expect(row.fundsFrozenAt).toBeNull();
+  });
+});
+
+// What a transaction leaves behind when one of its writes cannot find its row.
+//
+// Both case transactions write the money first and the order last, and both were
+// reachable with the order write matching nothing: the settle's guarded updateMany
+// discarded its count, and the decide's id-only update relies on Prisma's P2025 to
+// abort. These cases run the transaction against a double that only hands back the
+// writes the callback resolved with - a real transaction discards them when it
+// throws, so a double that recorded them unconditionally would pass on the broken
+// code and prove nothing.
+const rolledBackTransaction = () => {
+  const committed: string[] = [];
+  prisma.$transaction.mockImplementation(async (fn: any) => {
+    const staged: string[] = [];
+    const stage = (name: string, call: any) =>
+      jest.fn(async (...args: any[]) => {
+        staged.push(name);
+        return call(...args);
+      });
+    const inner: any = {
+      order_cases: { update: stage("order_cases.update", prisma.__tx.order_cases.update) },
+      orders: {
+        findUnique: (...args: any[]) => prisma.__tx.orders.findUnique(...args),
+        update: stage("orders.update", prisma.__tx.orders.update),
+        updateMany: jest.fn(async (args: any) => {
+          const result = await prisma.__tx.orders.updateMany(args);
+          if (result?.count === 1) staged.push("orders.updateMany");
+          return result;
+        }),
+      },
+      case_events: { create: stage("case_events.create", prisma.__tx.case_events.create) },
+      ledger_entries: { create: stage("ledger_entries.create", prisma.__tx.ledger_entries.create) },
+    };
+    const result = await fn(inner);
+    committed.push(...staged);
+    return result;
+  });
+  return committed;
+};
+
+describe("a transaction whose order write matches nothing", () => {
+  it("rolls the settlement back with the order write, ledger row and case status included", async () => {
+    // The case and the order were both read and answered for; the order row is then
+    // gone by the time the transaction runs. Without the count read the ledger row
+    // and the case status are written anyway: a hand payout recorded with no order
+    // carrying it, and a case that reads as settled.
+    prisma.order_cases.findUnique.mockResolvedValue({
+      ...openCase,
+      status: "decided",
+      decidedAt: new Date(),
+      refundStatus: "manual_pending",
+      decisionAmountMinor: 80_00,
+      refundKey: "case-refund-case-1",
+      reopenedAt: null,
+    });
+    prisma.orders.findUnique.mockResolvedValue({ ...order, total: 800, refundedMinor: 80_00 });
+    prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: 80_00 });
+    prisma.__tx.orders.updateMany.mockResolvedValue({ count: 0 });
+    const committed = rolledBackTransaction();
+
+    await expect(
+      settleManualRefund({ caseId: "case-1", adminId: "admin-1" }),
+    ).rejects.toThrow(/no longer in the state the case recorded/i);
+
+    // The writes were attempted, in order, and none of them survived the abort.
+    expect(prisma.__tx.ledger_entries.create).toHaveBeenCalled();
+    expect(prisma.__tx.order_cases.update).toHaveBeenCalled();
+    expect(committed).toEqual([]);
+  });
+
+  it("records no decision around an order that is not there", async () => {
+    // The decide transaction's order write is guarded on its count on this base. A
+    // zero match means the row moved or was deleted out of band, and by then the
+    // provider has already refunded, so a decision recorded around a missing order
+    // is money gone with nothing to attach it to. The write is identified by the
+    // field only it sets, so the refundedMinor increment beside it still succeeds.
+    prisma.__tx.orders.updateMany.mockImplementation(async (args: any) =>
+      args?.data && "openCaseId" in args.data ? { count: 0 } : { count: 1 },
+    );
+    const committed = rolledBackTransaction();
+
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+    expect(result).toMatchObject({ ok: false, code: 409, reason: "decision_not_recorded" });
+    // Nothing survived the abort: no case write, no case event, no ledger row.
+    expect(committed).toEqual([]);
+  });
+
+  it("commits every write when the count comes back 1", async () => {
+    // The control. The same double, the same transaction, one row matched: the
+    // rollback case above is only evidence if this one passes with it, and a
+    // double pinned to a single answer could not tell the two apart - which is how
+    // the discarded count stayed invisible in the first place.
+    prisma.order_cases.findUnique.mockResolvedValue({
+      ...openCase,
+      status: "decided",
+      decidedAt: new Date(),
+      refundStatus: "manual_pending",
+      decisionAmountMinor: 80_00,
+      refundKey: "case-refund-case-1",
+      reopenedAt: null,
+    });
+    prisma.orders.findUnique.mockResolvedValue({ ...order, total: 800, refundedMinor: 80_00 });
+    prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: 80_00 });
+    prisma.__tx.orders.updateMany.mockResolvedValue({ count: 1 });
+    const committed = rolledBackTransaction();
+
+    const result = await settleManualRefund({ caseId: "case-1", adminId: "admin-1" });
+
+    expect(result).toEqual({ ok: true });
+    expect(committed).toEqual([
+      "ledger_entries.create",
+      "order_cases.update",
+      "orders.updateMany",
+      "case_events.create",
+    ]);
+  });
+});
+
+describe("a case whose refund the provider paid first", () => {
+  const settledCase = {
+    ...openCase,
+    status: "decided",
+    decidedAt: new Date(),
+    refundStatus: "manual_pending",
+    decisionAmountMinor: 80_00,
+    refundKey: "case-refund-case-1",
+    reopenedAt: null,
+  };
+
+  it("closes the case as settled by the provider instead of leaving it unsettleable", async () => {
+    // The sequence this exists for. A case decides a hand refund and the provider
+    // call errors after Stripe accepted it, so the order is manual_pending with the
+    // agreed amount. That refund then succeeds, and charge.refunded closes the order
+    // as refunded over the case - which is right, the money is back. A person
+    // opening the case afterwards finds the row moved: without this branch the
+    // guarded write matches nothing, the throw rolls the settlement back, and the
+    // case can never be settled, because the order will not be manual_pending again.
+    //
+    // Two of the steps are driven where they live rather than here: the decision is
+    // decideCase's own case below this file's provider tests, and the webhook's write
+    // over a case's row is pinned in tests/unit/stripe-refund-event.spec.ts ("does
+    // take a case's row once the provider has actually settled the refund"). This
+    // case starts from the row state those two leave behind.
+    prisma.order_cases.findUnique.mockResolvedValue({ ...settledCase });
+    prisma.orders.findUnique.mockResolvedValue({ ...order, total: 800, refundedMinor: 80_00 });
+    prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: 80_00, refundStatus: "refunded" });
+
+    const result = await settleManualRefund({ caseId: "case-1", adminId: "admin-1" });
+
+    expect(result).toEqual({ ok: true });
+    const caseWrite = prisma.__tx.order_cases.update.mock.calls[0][0];
+    expect(caseWrite.data.refundStatus).toBe("manual_settled");
+    expect(String(caseWrite.data.refundReference)).toMatch(/paid by the payment provider/i);
+    // Nothing was paid by hand, so there is no payout to record and no guarded
+    // write to make.
+    expect(prisma.__tx.ledger_entries.create).not.toHaveBeenCalled();
+    expect(prisma.__tx.orders.updateMany).not.toHaveBeenCalled();
+    const event = prisma.__tx.case_events.create.mock.calls[0][0];
+    expect(event.data.kind).toBe("refund_settled");
+    expect(String(event.data.note)).toMatch(/provider had already paid/i);
+  });
+
+  it("still refuses when the order moved to any other state", async () => {
+    // The branch is narrow on purpose: only "refunded" closes the case without a
+    // settlement. Anything else keeps the throw, so a row that vanished or was moved
+    // by another writer is still an error and still rolls back.
+    prisma.order_cases.findUnique.mockResolvedValue({ ...settledCase });
+    prisma.orders.findUnique.mockResolvedValue({ ...order, total: 800, refundedMinor: 80_00 });
+    prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: 80_00, refundStatus: "pending" });
+    prisma.__tx.orders.updateMany.mockResolvedValue({ count: 0 });
+
+    await expect(
+      settleManualRefund({ caseId: "case-1", adminId: "admin-1" }),
+    ).rejects.toThrow(/no longer in the state the case recorded/i);
+
+    expect(prisma.__tx.order_cases.update).toHaveBeenCalled();
+    expect(prisma.__tx.ledger_entries.create).toHaveBeenCalled();
   });
 });
