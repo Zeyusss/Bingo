@@ -41,6 +41,7 @@ import {
   MANUAL_REFUND_PROMISE_SELLER,
   MANUAL_REFUND_PROMISE_SELLER_CLAUSE,
   REFUND_WAITING_TIME,
+  refundMethodFor,
 } from "../../utils/buyer-refund-copy";
 import { writeAuditLog } from "@packages/libs/audit/audit-log";
 
@@ -3163,7 +3164,7 @@ export const resolveDeliveryDispute = async (
         : // Same words the cancel path uses when it could not confirm the refund,
           // so one order reads the same way whichever path cancelled it.
           refundUnknown
-          ? buyerRefundCopy.pending({ orderId: order.id }).message
+          ? buyerRefundCopy.pending({ orderId: order.id, method: refundMethodFor(order) }).message
           : `Order ${order.id}: the delivery dispute was resolved for the buyer. The order is cancelled${refundSentence}.`;
     // The seller does not get the buyer's promise with it: the confirmation the
     // pending message promises is sent to the buyer alone when the sweep settles
@@ -4025,12 +4026,6 @@ export const settleManualOrderRefund = async (
 // thing as their notification: "Order cancelled successfully" on an order whose
 // refund did not go through is the sentence that stops a person watching their
 // money.
-// Which way the money has to travel decides the words: a card refund appears on
-// a statement, a cash refund is handed over. A cash order told to watch a
-// statement is told to look for money that will never arrive there.
-const refundMethodFor = (order: { paymentMethod?: string | null }): "cash" | "card" =>
-  isCashOnDeliveryOrder(order.paymentMethod) ? "cash" : "card";
-
 const cancelledMessage = (
   refund: BuyerRefundState,
   orderId: string,

@@ -1,3 +1,5 @@
+import { isCashOnDelivery } from "./payment-method";
+
 // One source for the words a buyer is told about a refund. Three places used to
 // write their own: the cancellation, the job that settles it afterwards, and the
 // case decision. They drifted - one said a person was already on a manual
@@ -10,6 +12,14 @@
 // refund says the money is still owed rather than only what is happening to it;
 // and nothing promises a notification or a hand-over the calling path does not
 // actually perform.
+
+// Which way the money has to travel decides the words: a card refund appears on a
+// statement, a cash refund is handed over. A cash order told to watch a statement
+// is told to look for money that will never arrive there. Every call site asks
+// this rather than deciding it, because a site that leaves the answer out gets
+// "card" and a cash order then reads as a card refund.
+export const refundMethodFor = (order: { paymentMethod?: string | null }): "cash" | "card" =>
+  isCashOnDelivery(order.paymentMethod) ? "cash" : "card";
 
 // How long money takes to show up, in every refund message. The order page says
 // the same, and a second wording is how "a few days" and "5 to 10 business days"
