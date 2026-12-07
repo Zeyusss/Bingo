@@ -1,0 +1,8 @@
+// The count is read and acted on: the call moved one row or it did not.
+export const claim = async (prisma: any, orderId: string) => {
+  const written = await prisma.orders.updateMany({
+    where: { id: orderId, status: "pending" },
+    data: { status: "paid" },
+  });
+  if (written.count !== 1) throw new Error("the order moved while it was claimed");
+};

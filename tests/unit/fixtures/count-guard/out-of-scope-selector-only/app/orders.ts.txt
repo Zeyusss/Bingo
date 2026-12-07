@@ -1,0 +1,8 @@
+// Selector only, and the data records no state: a miss means the row is gone or
+// the field already holds this value. Out of scope by definition.
+export const annotate = async (prisma: any, orderId: string) => {
+  await prisma.orders.updateMany({
+    where: { id: orderId },
+    data: { note: "looked at" },
+  });
+};

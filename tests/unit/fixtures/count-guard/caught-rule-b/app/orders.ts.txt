@@ -1,0 +1,13 @@
+// Rule B: a singular write under a state guard inside a try whose catch only
+// logs. A zero match throws P2025, the catch swallows it, and the caller never
+// learns the order did not move.
+export const settle = async (prisma: any, logger: any, orderId: string) => {
+  try {
+    await prisma.orders.update({
+      where: { id: orderId, status: "pending" },
+      data: { status: "paid" },
+    });
+  } catch (error) {
+    logger.error(`could not settle order ${orderId}: ${error}`);
+  }
+};

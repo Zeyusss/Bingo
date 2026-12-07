@@ -1,0 +1,16 @@
+// The same statement twice, in two functions. An allow entry names one of them;
+// the other is a new call at a different site and must stay unlisted. This is
+// what a key made of a where-clause fragment could not do.
+export const releaseFirst = async (prisma: any, orderId: string) => {
+  await prisma.orders.updateMany({
+    where: { id: orderId, status: "abandoned" },
+    data: { status: "cancelled" },
+  });
+};
+
+export const releaseSecond = async (prisma: any, orderId: string) => {
+  await prisma.orders.updateMany({
+    where: { id: orderId, status: "abandoned" },
+    data: { status: "cancelled" },
+  });
+};

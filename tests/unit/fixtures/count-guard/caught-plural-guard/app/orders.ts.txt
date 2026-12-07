@@ -1,0 +1,8 @@
+// A plural write under a state guard whose count is never read. The plain case
+// rule A exists for.
+export const reopenCase = async (tx: any, orderCase: { orderId: string }) => {
+  await tx.orders.updateMany({
+    where: { id: orderCase.orderId, refundStatus: "manual_pending" },
+    data: { refundStatus: null, refundOwedMinor: null, refundNote: null },
+  });
+};
