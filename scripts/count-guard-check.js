@@ -568,7 +568,7 @@ const ALLOW = [
     stmt:
       "prisma.cart_items.updateMany({ where: { userId, productId, variantKey, quantity: { lte: room - quantity } }, data: { quantity: { increment: quantity } } })",
     reason:
-      "Guarded on quantity <= room - quantity. A miss means another request filled the room, and bumpExistingLine's callers read .count on both paths (cart.ts:234, :268) and answer tooMany() or re-read the line. This reader cannot join a closure to its call sites.",
+      "bumpExistingLine is a one-line helper and both of its call sites read the count: bumped.count > 0 at cart.ts:234, and retried.count === 0 at cart.ts:268, which turns a miss into a 400. A miss therefore means another request filled the room and the buyer is told so. This reader does not follow a promise into a variable, which is the only reason the site is reported. Delete this entry if it learns to.",
   },
   {
     rule: "A",
@@ -943,8 +943,66 @@ const RETHROW = /(?:\bthrow\b|\bnext\s*\(|\bPromise\s*\.\s*reject\b)/;
 const LOG_ONLY = /^(?:[\w$]+\.)*(?:logger|log|console)(?:\.[\w$]+)*\s*\(/;
 const ASSIGNMENT = /^([\w$]+(?:\.[\w$]+)*)\s*(?:\+|-|\|\||&&)?=(?![=>])/;
 
-// True when the catch swallows: it logs and/or sets flags, and nothing else
-// reads those flags afterwards in the same function.
+// A branch that only logs is still a log line standing where the record should
+// be: `if (!ok) logger.error(...)` reads the flag and tells nobody who can act.
+function branchRecords(branch) {
+  const statements = branch
+    .trim()
+    .split(";")
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0 && part !== "}");
+  return statements.some((statement) => !LOG_ONLY.test(statement));
+}
+
+// Is the flag acted on after the catch? Only a condition counts - if, while, a
+// ternary - and only when the branch it controls does something other than log.
+// A plain return or a mention inside a log line is not a record of the loss.
+function flagActedOn(code, from, to, flag) {
+  const tail = code.slice(from, to);
+  const word = new RegExp(`\\b${flag}\\b`);
+  const conditions = /(?:if|while)\s*\(/g;
+  let m;
+  while ((m = conditions.exec(tail))) {
+    const open = m.index + m[0].length - 1;
+    const close = matching(tail, open, "(", ")");
+    if (close < 0) continue;
+    if (!word.test(tail.slice(open + 1, close))) continue;
+    let at = close + 1;
+    while (at < tail.length && /\s/.test(tail[at])) at++;
+    let branch;
+    if (tail[at] === "{") {
+      const end = matching(tail, at, "{", "}");
+      branch = end < 0 ? "" : tail.slice(at + 1, end);
+    } else {
+      const end = tail.indexOf(";", at);
+      branch = tail.slice(at, end < 0 ? undefined : end);
+    }
+    if (branchRecords(branch)) return true;
+  }
+  // A ternary whose condition reads the flag: `status: failed === 0 ? "Success"
+  // : "Failed"` records the failure in the row it writes. Judge the statement
+  // the ternary sits in, so a ternary inside a log line stays a log line.
+  const questions = /\?(?![.?])/g;
+  while ((m = questions.exec(tail))) {
+    const before = tail.slice(0, m.index);
+    const start = Math.max(
+      before.lastIndexOf(";"),
+      before.lastIndexOf("{"),
+      before.lastIndexOf("}"),
+      before.lastIndexOf(",")
+    );
+    const condition = before.slice(start + 1);
+    if (!word.test(condition)) continue;
+    const end = tail.indexOf(";", m.index);
+    const statement = tail.slice(start + 1, end < 0 ? undefined : end);
+    if (!LOG_ONLY.test(statement.trim())) return true;
+  }
+  return false;
+}
+
+// True when the catch swallows: it logs and/or sets flags, and no condition
+// after it acts on those flags. A flag that only a logger reads, or that is
+// read outside this function, is not the failure being recorded.
 function catchSwallows(body, code, afterOffset, scopeEnd) {
   // `.catch((e) => logger.error(e))` is an arrow, not a statement list: judge
   // what the arrow returns.
@@ -968,8 +1026,7 @@ function catchSwallows(body, code, afterOffset, scopeEnd) {
     return false;
   }
   if (flags.length === 0) return true;
-  const tail = code.slice(afterOffset, scopeEnd);
-  return !flags.some((flag) => new RegExp(`\\b${flag}\\b`).test(tail));
+  return !flags.some((flag) => flagActedOn(code, afterOffset, scopeEnd, flag));
 }
 
 function swallowingCatch(masked, code, lines, index, offset, callClose, scopeEnd) {

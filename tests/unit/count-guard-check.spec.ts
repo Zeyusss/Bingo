@@ -120,6 +120,12 @@ describe("the guarded-write check", () => {
     expect(run("out-of-scope-catch-flag-read").findings).toHaveLength(0);
   });
 
+  it("still reports a flag whose only reader is a log line", () => {
+    const { findings } = run("caught-catch-flag-log-read");
+    expect(findings).toHaveLength(1);
+    expect(findings[0].rule).toBe("B");
+  });
+
   it("still reports a catch that sets a flag nothing reads", () => {
     const { findings } = run("caught-catch-flag-unread");
     expect(findings).toHaveLength(1);
