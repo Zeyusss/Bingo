@@ -88,6 +88,42 @@ describe("cancelOrder", () => {
     expect(processRefund).toHaveBeenCalled();
   });
 
+  it("tells the buyer what the record says when the status write failed", async () => {
+    // The terminal write rejects. The order still carries the status the
+    // cancellation claim wrote - "pending", with the note that says so - so the
+    // buyer must be told pending, not "refunded", which is only what this run
+    // meant to write. And an admin has to hear that the record and the message
+    // disagree, because only a person can reconcile them.
+    // The row read at the top of the handler is the one from before the claim; the
+    // claim is what writes "pending" (and its note and owed amount) before this
+    // write runs, so the order reads "pending" once the terminal write fails.
+    const order = {
+      ...baseOrder,
+      status: "Paid",
+      paymentMethod: "Credit Card",
+      paymentIntentId: "pi_1",
+      refundStatus: null,
+    };
+    processRefund.mockResolvedValue({ refunded: true, message: "Stripe refund issued successfully." });
+    db.orders.update.mockRejectedValueOnce(new Error("mongo went away"));
+
+    const { res } = await run(order);
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    const buyerNotices = db.notifications.create.mock.calls
+      .map((call: any[]) => call[0].data)
+      .filter((data: any) => data.receiverId === "user-1");
+    expect(buyerNotices).toHaveLength(1);
+    expect(buyerNotices[0].message).not.toMatch(/We refunded|has been issued/);
+    expect(buyerNotices[0].message).toMatch(/confirming|accepted/i);
+    const adminNotices = db.notifications.create.mock.calls
+      .map((call: any[]) => call[0].data)
+      .filter((data: any) => data.receiverId === "admin-1");
+    expect(adminNotices.map((data: any) => data.title)).toContain(
+      "A cancelled order's refund status was not recorded",
+    );
+  });
+
   it("refuses a buyer cancelling an order that is not theirs", async () => {
     // The ownership guard is the only thing standing between a signed-in buyer
     // and anyone else's paid order, and it is conditional on the operator flag.

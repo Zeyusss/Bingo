@@ -3968,6 +3968,33 @@ const alertAdminsRefundNeedsManual = async (
   }
 };
 
+// The refund status write failed, so the order and the buyer's message disagree.
+// Said as its own sentence rather than through alertAdminsRefundNeedsManual, whose
+// message asserts the buyer was told the refund is still owed - which is exactly
+// what may not be true here.
+const alertAdminsRefundStatusNotRecorded = async (
+  order: { id: string; total: number; paymentMethod?: string | null },
+  intended: string | null,
+) => {
+  try {
+    const adminUser = await adminRecipient(logger);
+    if (!adminUser) return;
+    await prisma.notifications.create({
+      data: {
+        title: "A cancelled order's refund status was not recorded",
+        message: `Order ${order.id} (${order.total} EGP, ${order.paymentMethod ?? "payment method not recorded"}) was cancelled and its refund went as far as ${intended ?? "nothing to refund"}, but the write that records it failed. The order still reads what the cancellation claim wrote, so check it against the provider and settle it by hand if the money moved.`,
+        creatorId: adminUser.id,
+        receiverId: adminUser.id,
+        redirect_link: `/dashboard/orders`,
+      },
+    });
+  } catch (notifyError) {
+    logger.error(
+      `Order ${order.id} could not have its refund status recorded and the admin was not notified: ${(notifyError as Error)?.message}`,
+    );
+  }
+};
+
 // cancel order
 export const cancelOrder = async (
   req: any,
@@ -4493,6 +4520,7 @@ export const cancelOrder = async (
         : refundResult?.pending
           ? "pending"
           : "manual";
+    let recorded = true;
     await prisma.orders
       .update({
         where: { id: orderId },
@@ -4517,14 +4545,25 @@ export const cancelOrder = async (
             }
           : { refundStatus },
       })
-      .catch((e: any) =>
-        logger.error(`Could not record the refund status of order ${order.id}: ${e?.message}`),
-      );
+      .catch((e: any) => {
+        // The write is swallowed on purpose - a 500 here would invite a retry on a
+        // cancellation whose money has already moved - but what it did has to be
+        // known, because everything below says what happened to the money. A local
+        // variable is not the record.
+        recorded = false;
+        logger.error(`Could not record the refund status of order ${order.id}: ${e?.message}`);
+      });
 
     // A card (or any other provider) order that could not be refunded
     // automatically needs a person, and that person has to hear about it.
-    if (refundStatus === "manual") {
+    if (recorded && refundStatus === "manual") {
       await alertAdminsRefundNeedsManual(order, refundResult?.message);
+    }
+    if (!recorded) {
+      // The buyer is about to be told what the refund did while the order still
+      // reads what the cancellation claim wrote. Only a person can reconcile those
+      // two, and only if they are told they disagree.
+      await alertAdminsRefundStatusNotRecorded(order, refundStatus);
     }
 
     // What happened to the money decides both what is recorded above and what
@@ -4535,12 +4574,25 @@ export const cancelOrder = async (
     // a card order with no intent on record still had a payment attempted from
     // the buyer's side, and a person is settling it, so it is not "nothing was
     // paid".
+    // Read from the record when the write failed. The row then carries what the
+    // cancellation claim wrote, not what this handler meant to write over it: the
+    // claim sets "manual" on a cash on delivery order and "pending" on a paid one,
+    // and the value read at the top of this handler is the one from before the
+    // claim, so it cannot be used here. Telling the buyer "refunded" on the
+    // strength of a local variable is a message the row contradicts.
+    const statedStatus = recorded
+      ? refundStatus
+      : order.status === "Paid"
+        ? order.paymentMethod === "Cash on Delivery"
+          ? "manual"
+          : "pending"
+        : null;
     const outcome: "refunded" | "pending" | "manual" | "none" =
-      refundStatus === "refunded"
+      statedStatus === "refunded"
         ? "refunded"
-        : refundStatus === "pending"
+        : statedStatus === "pending"
           ? "pending"
-          : refundStatus === "manual"
+          : statedStatus === "manual"
             ? "manual"
             : "none";
 
