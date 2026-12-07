@@ -168,7 +168,26 @@ export async function startConsumer(){
                 // wedge the partition: the unique index answers P2002, the
                 // offset resolves, and the next message still gets written.
                 for (const { msg, offset } of valid) {
-                    const storedHere = await storeMessage(msg);
+                    // One message that cannot be stored must not stop the batch.
+                    // This call sits on the consumer's only path, and a throw
+                    // here used to leave eachBatch without resolving the offset:
+                    // the batch was redelivered onto the same failure and the
+                    // partition stalled with everything behind it. The offset is
+                    // resolved and the message is dropped with a loud line, which
+                    // is the trade - a lost message that says so beats a queue
+                    // that stops.
+                    let storedHere: boolean;
+                    try {
+                        storedHere = await storeMessage(msg);
+                    } catch (error) {
+                        console.error(
+                            `chat-message.consumer: could not store message ${msg.clientMessageId ?? "(no client id)"} ` +
+                                `in conversation ${msg.conversationId} at ${msg.createdAt}; skipping it so the batch can continue:`,
+                            error,
+                        );
+                        resolveOffset(offset);
+                        continue;
+                    }
                     if (!storedHere) {
                         console.log(`chat-message.consumer: message already stored in ${msg.conversationId}, skipping`);
                     }

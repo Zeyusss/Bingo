@@ -173,8 +173,48 @@ export type MessageReadUniqueArgs = Omit<MessageReadArgs, "where"> & {
   where: Prisma.messageWhereUniqueInput;
 };
 
+// A unique read is written with a compound-unique input, and `findMany` does not
+// take one: its `where` is field filters only. Handing the input straight to
+// `readMessages` threw PrismaClientValidationError ("Unknown argument
+// conversationId_clientMessageId") for every call, and because the caller sat
+// inside a catch that a batch loop awaited, one such call stopped a partition.
+// tsc could not see it: the call into `readMessages` was cast (`as
+// MessageReadArgs`), so the wrong shape was only wrong at runtime. The cast is
+// gone - the translation below is what lets the call type-check without one -
+// and it lives here, where the door decides what a read means, so the next
+// caller cannot reintroduce it.
+//
+// `message` has one compound unique - [conversationId, clientMessageId], which
+// Prisma names `conversationId_clientMessageId`.
+// tests/unit/message-unique-read-shape.spec.ts reads the schema and fails if a
+// second one is added that this does not translate.
+type CompoundUniqueWhere = {
+  conversationId_clientMessageId?: { conversationId?: string; clientMessageId?: string };
+};
+
+const uniqueWhereToFilter = (
+  where: Prisma.messageWhereUniqueInput,
+): Prisma.messageWhereInput => {
+  const { conversationId_clientMessageId, ...rest } = where as
+    Prisma.messageWhereUniqueInput & CompoundUniqueWhere;
+  if (!conversationId_clientMessageId) return rest as Prisma.messageWhereInput;
+  return {
+    ...(rest as Prisma.messageWhereInput),
+    ...conversationId_clientMessageId,
+  } as Prisma.messageWhereInput;
+};
+
 export const readMessage = async (args: MessageReadUniqueArgs): Promise<MessageRow | undefined> => {
-  const { rows } = await readMessages({ ...args, take: 1 } as MessageReadArgs);
+  // No cast on this call. The cast that used to be here (`as MessageReadArgs`)
+  // is what let a unique-input `where` reach `findMany` with tsc satisfied, so
+  // the object below has to type-check as a findMany read on its own: a
+  // `MessageReadArgs` `where` is `messageWhereInput`, and that is what the
+  // translation returns.
+  const { rows } = await readMessages({
+    ...args,
+    where: uniqueWhereToFilter(args.where),
+    take: 1,
+  });
   return rows[0];
 };
 

@@ -75,6 +75,7 @@ jest.mock("../../apps/chatting-service/src/live-events", () => ({
 
 let prisma: PrismaClient;
 let readMessages: (args: any) => Promise<{ rows: any[]; coerced: Set<string>; unavailable: Set<string> }>;
+let readMessage: (args: any) => Promise<any>;
 let getUserConversations: any;
 let getSellerConversations: any;
 let fetchMessages: any;
@@ -167,7 +168,7 @@ beforeAll(async () => {
   }
   process.env.DATABASE_URL = scratchDatabaseUrl(url);
   prisma = require("@packages/libs/prisma").default as PrismaClient;
-  ({ readMessages } = require("@packages/libs/message-read"));
+  ({ readMessages, readMessage } = require("@packages/libs/message-read"));
   ({
     getUserConversations,
     getSellerConversations,
@@ -447,5 +448,66 @@ describe("after the deploy step has run", () => {
 
     expect(inbox.conversations).toHaveLength(1);
     expect(inbox.conversations[0].conversationId).toBe(conversationId);
+  });
+});
+
+// #1020: the door's unique read, against a real mongod.
+//
+// `readMessage` handed a compound-unique input to `prisma.message.findMany`,
+// which takes field filters only, so every call threw PrismaClientValidationError
+// ("Unknown argument conversationId_clientMessageId"). No unit double could have
+// caught it: the double is what agreed with the call. This case runs the real
+// query on the real engine, which is where the wrong shape was wrong.
+describe("the unique read, on the real engine", () => {
+  it("answers a compound-unique read instead of throwing on it", async () => {
+    await prisma.message.create({
+      data: {
+        id: "64b7f0f0f0f0f0f0f0f0c108",
+        conversationId,
+        clientMessageId: "dedupe-key-1",
+        senderId: buyerId,
+        senderType: "user",
+        content: "is the blue one in stock?",
+        createdAt: at(3),
+      },
+    });
+
+    const found = await readMessage({
+      where: { conversationId_clientMessageId: { conversationId, clientMessageId: "dedupe-key-1" } },
+    });
+
+    expect(found).toMatchObject({
+      id: "64b7f0f0f0f0f0f0f0f0c108",
+      conversationId,
+      clientMessageId: "dedupe-key-1",
+      content: "is the blue one in stock?",
+    });
+  });
+
+  it("returns nothing, rather than throwing, when the key names no row", async () => {
+    const found = await readMessage({
+      where: { conversationId_clientMessageId: { conversationId, clientMessageId: "never-written" } },
+    });
+
+    expect(found).toBeUndefined();
+  });
+
+  it("still reads the body from the raw document, not from the typed selection", async () => {
+    // The single-door invariant, on the unique path: the row is poisoned and the
+    // unique read still answers, with the body reported as unshowable rather
+    // than taking the read down.
+    await poison(poisonedId, { a: 1 });
+
+    const poisonedRow = await prisma.message.findFirst({ where: { id: poisonedId }, select: { clientMessageId: true } });
+    const found = await readMessage({
+      where: {
+        conversationId_clientMessageId: {
+          conversationId,
+          clientMessageId: String(poisonedRow?.clientMessageId),
+        },
+      },
+    });
+
+    expect(found).toMatchObject({ id: poisonedId, content: null });
   });
 });
