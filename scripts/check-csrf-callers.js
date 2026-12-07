@@ -81,7 +81,10 @@ const guardedPaths = (root) => {
   const shapes = [];
   const unverifiable = [];
   for (const file of walk(path.join(root, "apps"))) {
-    if (!/\/src\/routes\/|main\.ts$/.test(file)) continue;
+    // Any file under an app's src: a router registered in src/router/ or beside
+    // its handlers is still a router, and the check should not depend on where
+    // someone put it.
+    if (!/\/src\//.test(file)) continue;
     const source = fs.readFileSync(file, "utf8");
     const skipWhenNoSession = new Set();
     for (const decl of source.matchAll(/(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*requireCsrf\s*\(([^;]*?)\)\s*;/g)) {
@@ -374,6 +377,14 @@ const scanCsrfCallers = (root) => {
 // every time the scan runs. An entry names the file, the route the call reaches
 // and why it is safe; anything not on the list still fails the run, so the check
 // keeps working for the next caller.
+const normalise = (text) => text.replace(/\s+/g, " ").trim();
+
+// An entry names the call it clears, not a word that happens to appear in it. A
+// substring match on "url" cleared a POST appended to the same file, with the
+// read fetcher's reason attached - a blanket wearing a review's clothes. The key
+// is the file plus the call's whole argument text, so a different call in the
+// same file does not match, and a call that changes stops matching and goes back
+// to failing the run. The line is carried for a reader, not for the match.
 const splitAllowlisted = (root, undecided) => {
   const file = path.join(root, "scripts/csrf-callers-allowlist.json");
   const entries = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : [];
@@ -381,12 +392,15 @@ const splitAllowlisted = (root, undecided) => {
   const open = [];
   for (const call of undecided) {
     const entry = entries.find(
-      (candidate) => candidate.file === call.file && candidate.route && call.text.includes(candidate.route),
+      (candidate) =>
+        candidate.file === call.file &&
+        typeof candidate.call === "string" &&
+        normalise(candidate.call) === normalise(call.text),
     );
-    if (entry) allowed.push(`${call.where} ${entry.route} - ${entry.reason}`);
+    if (entry) allowed.push(`${call.where} ${normalise(call.text).slice(0, 80)} - ${entry.reason}`);
     else open.push(`${call.where} ${call.text.split("\n")[0].trim().slice(0, 100)}`);
   }
-  return { undecided: open, allowedUndecided: allowed };
+  return { undecided: open, allowedUndecided: allowed, undecidedRaw: undecided };
 };
 
 // The exit code, so the spec can assert that an undecided call fails the run

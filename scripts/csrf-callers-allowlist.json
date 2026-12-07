@@ -1,32 +1,38 @@
 [
   {
     "file": "apps/admin-ui/src/app/dashboard/cron-jobs/page.tsx",
-    "route": "url",
-    "reason": "health read: url comes from RECORD_HEALTH_SERVICES, one /health address per service, fetched with no method and no body; /health is mounted before the internal token check by design"
+    "line": 185,
+    "call": "url",
+    "reason": "the health read: url comes from RECORD_HEALTH_SERVICES, one /health address per service, fetched with no method and no body, and /health is mounted before the internal token check"
   },
   {
     "file": "apps/admin-ui/src/hooks/useDashboardData.ts",
-    "route": "url",
-    "reason": "shared read fetcher: fetch(url, { credentials: \"include\" }) with no method and no body, so it sends GET to whatever read path its caller passes"
+    "line": 6,
+    "call": "url, { credentials: \"include\" }",
+    "reason": "the shared read fetcher: no method and no body, so it sends GET to whatever read path its caller passes"
   },
   {
     "file": "apps/seller-ui/src/hooks/useDashboardData.ts",
-    "route": "url",
-    "reason": "the seller-side copy of the same read fetcher: no method, no body, GET to its caller's read path"
+    "line": 6,
+    "call": "url, { credentials: \"include\", headers: { \"Content-Type\": \"application/json\", }, }",
+    "reason": "the seller-side copy of the same read fetcher: no method and no body, a content-type header only, GET to its caller's read path"
   },
   {
     "file": "apps/user-ui/src/shared/components/homepage/HomeSlider.tsx",
-    "route": "/admin/api/sliders/active",
-    "reason": "read of the active sliders for the storefront; the guarded /sliders/:sliderId route is a write with a different method, so the path tail matches but the call cannot"
+    "line": 61,
+    "call": "`${process.env.NEXT_PUBLIC_SERVER_URL}/admin/api/sliders/active`",
+    "reason": "the storefront read of the active sliders: a GET, while the guarded /sliders/:sliderId route is a write with a different method, so the path tail matches but the call cannot"
   },
   {
     "file": "apps/user-ui/src/utils/axiosInstance.ts",
-    "route": "config",
+    "line": 58,
+    "call": "config",
     "reason": "the shared client replaying a queued request config it already took through its own request interceptor, which is where the token is attached"
   },
   {
     "file": "apps/user-ui/src/utils/axiosInstance.ts",
-    "route": "config",
+    "line": 114,
+    "call": "config",
     "reason": "the same client's concurrency-limited replay of a config that already passed its request interceptor"
   }
 ]
