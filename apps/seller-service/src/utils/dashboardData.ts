@@ -642,7 +642,9 @@ export type TopSellingProductRow = {
 export type TopSellingProducts = {
   items: TopSellingProductRow[];
   // Over every product in the shop with a sale, not just the five rows above:
-  // the card that prints these says "Total", and the rows are a top five.
+  // the card that prints these totals the whole shop, and the rows are a top
+  // five. It is gross - refunded orders stay in `saleOrderWhere` - and the card's
+  // label says so (row 293).
   totalRevenue: number;
   totalSold: number;
   productsWithSales: number;

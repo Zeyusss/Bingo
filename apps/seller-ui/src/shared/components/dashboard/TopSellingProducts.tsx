@@ -116,7 +116,8 @@ export default function TopSellingProducts() {
               Top Selling Products
             </CardTitle>
             <p className="text-sm text-gray-600">
-              Best performing products • Total: {formatEgp(totalRevenue)}
+              Best performing products • Total revenue (paid orders, before
+              refunds): {formatEgp(totalRevenue)}
             </p>
           </div>
           <div className="flex items-center gap-1 text-sm text-orange-600">
@@ -134,7 +135,7 @@ export default function TopSellingProducts() {
               <div className="flex items-center gap-2 mb-2">
                 <DollarSign className="h-4 w-4 text-orange-600" />
                 <span className="text-sm font-medium text-orange-900">
-                  Total Revenue (before refunds)
+                  Total revenue (paid orders, before refunds)
                 </span>
               </div>
               <div className="text-xl font-bold text-orange-900">
@@ -248,7 +249,7 @@ export default function TopSellingProducts() {
                     {formatEgp(items[0].revenue)}
                   </div>
                   <div className="text-sm text-blue-600">
-                    Best seller revenue
+                    Best seller revenue (before refunds)
                   </div>
                 </div>
               </div>
