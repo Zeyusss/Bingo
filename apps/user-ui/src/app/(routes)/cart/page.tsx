@@ -658,9 +658,13 @@ const CartPage = () => {
                     </button>
                   </div>
                   
-                  {/* Cart Summary */}
+                  {/* The figure here is the subtotal, before any coupon, which is
+                      what the summary below calls it. It used to be labelled "Cart
+                      Total" while the summary's own "Total" was a different number,
+                      so the page named one figure twice and called the smaller one
+                      the total. */}
                   <div className="text-right">
-                    <div className="text-sm text-gray-600">Cart Total</div>
+                    <div className="text-sm text-gray-600">Subtotal</div>
                     <div className="text-2xl font-bold text-gray-900">{formatEgp(subtotal)}</div>
                   </div>
                 </div>

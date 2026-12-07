@@ -23,9 +23,14 @@ const PaymentMethodsPanel: React.FC = () => (
       card details to protect.
     </p>
 
-    <p>
-      <strong>14 Days Money Back Guarantee (card payments):</strong> Refund
-      requests are accepted within 14 days of purchase.
+    {/* No window and no guarantee. This panel used to promise a "14 Days Money
+        Back Guarantee" counted from the purchase, which is neither the platform's
+        rule - a return window belongs to the item and is counted from delivery -
+        nor anything this screen can see. Refunds go through the case system, so
+        the sentence says that and stops. */}
+    <p className="text-gray-600">
+      Refunds are handled case by case through the case system: open a case from
+      the order and our team picks it up there.
     </p>
   </div>
 );
