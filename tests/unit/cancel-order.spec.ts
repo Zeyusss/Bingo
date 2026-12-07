@@ -88,6 +88,19 @@ describe("cancelOrder", () => {
     expect(processRefund).toHaveBeenCalled();
   });
 
+  it("clears the claim's note when the refund settles on the way out", async () => {
+    // The cancellation claim writes "pending" and the sentence that explains it.
+    // A refund that comes back settled must not keep a sentence about waiting.
+    processRefund.mockResolvedValue({ refunded: true, message: "Stripe refund issued successfully." });
+    const { res } = await run({ ...baseOrder, status: "Paid", paymentMethod: "Credit Card", paymentIntentId: "pi_1" });
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    const data = db.orders.update.mock.calls[0][0].data;
+    expect(data.refundStatus).toBe("refunded");
+    expect(data.refundNote).toBeNull();
+    expect(data.refundOwedMinor).toBeNull();
+  });
+
   it("refuses a buyer cancelling an order that is not theirs", async () => {
     // The ownership guard is the only thing standing between a signed-in buyer
     // and anyone else's paid order, and it is conditional on the operator flag.
