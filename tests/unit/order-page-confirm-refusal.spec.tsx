@@ -59,6 +59,9 @@ const confirm = async () => {
 };
 
 const HELP_PATH = "/help-request/";
+// The cash order page also reads its case row, which is not an order read: counting
+// it as one made a refetch assertion pass before the refetch happened.
+const CASE_PATH = "/cases/";
 
 // The page reads the ask on mount as well as the order, so the mock answers by
 // path and only the order reads are counted as refetches.
@@ -68,12 +71,13 @@ const queueOrderReads = (...orders: any[]) => {
   orderReads.push(...orders);
 };
 const orderReadCount = () =>
-  getMock.mock.calls.filter(([url]) => !String(url).includes(HELP_PATH)).length;
+  getMock.mock.calls.filter(([url]) => !String(url).includes(HELP_PATH) && !String(url).includes(CASE_PATH)).length;
 
 beforeEach(() => {
   jest.clearAllMocks();
   orderReads.length = 0;
   getMock.mockImplementation((url: string) => {
+    if (String(url).includes(CASE_PATH)) return Promise.resolve({ data: { case: null } });
     if (String(url).includes(HELP_PATH)) {
       return Promise.resolve({
         data: { helpRequest: null, openCase: null, canOpenCase: false, reason: null, unlockAt: null },
