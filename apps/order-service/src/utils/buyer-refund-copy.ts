@@ -101,6 +101,15 @@ const cashRefundSentence = (options: BuyerRefundCopyOptions): string => {
   return `The payment was refunded: ${paid} handed back to you in cash, so there is nothing to wait for on a statement.`;
 };
 
+// A cash refund has no provider to accept it and no statement to appear on: it is
+// owed until a person hands it over, which is the event the hand-payout notice
+// tells the buyer about. So the cash arm promises the money the way the manual
+// copy does and names no provider, no card and no statement.
+const cashPendingSentence = (options: BuyerRefundCopyOptions): string =>
+  options.followUp === "none"
+    ? `${MANUAL_REFUND_PROMISE_BUYER} The refund is handed over in cash, so there is no payment method to watch and nothing to wait for on a statement.`
+    : `We are arranging this refund and will tell you when it is handed over in cash; if it is not settled ${REFUND_HANDOVER_DEADLINE}, our team takes over.`;
+
 // Typed as a total map over the states: a new state fails the build here rather
 // than reaching a buyer with no words.
 export const buyerRefundCopy: Record<
@@ -128,14 +137,22 @@ export const buyerRefundCopy: Record<
     // The title has to match the branch: where nothing watches the refund, no
     // confirmation is happening, so the message must not announce one.
     title:
-      options.followUp === "none" ? "Your refund was accepted" : "We are still confirming your refund",
+      options.method === "cash"
+        ? options.followUp === "none"
+          ? "Your refund is still owed"
+          : "We are still arranging your refund"
+        : options.followUp === "none"
+          ? "Your refund was accepted"
+          : "We are still confirming your refund",
     // True whether the provider accepted the refund and has not settled it, or
     // nobody can say whether it moved - as long as something is actually
     // watching it. Where nothing is, the message says only what is known.
     message:
-      options.followUp === "none"
-        ? `${openingClause(options)}. The refund has been accepted by the payment provider and can take ${REFUND_WAITING_TIME} to appear on your statement, depending on your bank.`
-        : `${openingClause(options)}. We are confirming the refund with the payment provider and will tell you as soon as it is confirmed; if it cannot be confirmed ${REFUND_HANDOVER_DEADLINE}, our team takes over.`,
+      options.method === "cash"
+        ? `${openingClause(options)}. ${cashPendingSentence(options)}`
+        : options.followUp === "none"
+          ? `${openingClause(options)}. The refund has been accepted by the payment provider and can take ${REFUND_WAITING_TIME} to appear on your statement, depending on your bank.`
+          : `${openingClause(options)}. We are confirming the refund with the payment provider and will tell you as soon as it is confirmed; if it cannot be confirmed ${REFUND_HANDOVER_DEADLINE}, our team takes over.`,
   }),
 
   manual: (options) => ({
