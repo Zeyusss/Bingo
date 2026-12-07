@@ -3,6 +3,12 @@ import { reportUndeliveredCardOrders } from '../../apps/order-service/src/jobs/l
 import { undeliveredCardWhere, unresolvedIntentAgeWhere } from '../../apps/order-service/src/jobs/lifecycle-alert-filters';
 import { unset } from '@packages/libs/mongo/unset';
 
+// The digests take the caller's logger so a digest that was not written leaves a
+// line. These cases are not about that line, so they pass one that records
+// nothing; the seam itself is covered in admin-recipient-filter.spec.ts.
+const quietLog = () => ({ warning: jest.fn(), info: jest.fn(), error: jest.fn() });
+
+
 const DAY = 24 * 60 * 60 * 1000;
 const now = Date.parse('2026-12-06T00:00:00Z');
 const makeDb = () => ({
@@ -14,7 +20,7 @@ const makeDb = () => ({
 describe('card delivery operational clock (row 13)', () => {
   it('reminds the seller and escalates a digest to all active admins without changing orders', async () => {
     const db = makeDb();
-    await expect(reportUndeliveredCardOrders(db, now)).resolves.toEqual({ reminded: 1, overdue: 2 });
+    await expect(reportUndeliveredCardOrders(db, quietLog(), now)).resolves.toEqual({ reminded: 1, overdue: 2 });
     expect(db.notifications.create).toHaveBeenCalledTimes(3);
     expect(db.notifications.create).toHaveBeenCalledWith({ data: expect.objectContaining({ receiverId: 's1', redirect_link: '/order/o1' }) });
     expect(db.notifications.create).toHaveBeenCalledWith({ data: expect.objectContaining({ receiverId: 'a2', message: expect.stringContaining('2 paid card') }) });
@@ -22,20 +28,20 @@ describe('card delivery operational clock (row 13)', () => {
   });
   it('does not repeat reminders or digests inside 24 hours', async () => {
     const db = makeDb(); db.notifications.findFirst.mockResolvedValue({ id: 'sent' });
-    await reportUndeliveredCardOrders(db, now);
+    await reportUndeliveredCardOrders(db, quietLog(), now);
     expect(db.notifications.create).not.toHaveBeenCalled();
   });
   it('pages past 100 due orders instead of starving the next page', async () => {
     const db = makeDb();
     db.orders.findMany.mockResolvedValueOnce(Array.from({ length: 100 }, (_, i) => ({ id: `o${i}`, shop: null })))
       .mockResolvedValueOnce([{ id: 'next', shop: { sellerId: 's2' } }]);
-    await reportUndeliveredCardOrders(db, now);
+    await reportUndeliveredCardOrders(db, quietLog(), now);
     expect(db.orders.findMany).toHaveBeenNthCalledWith(2, expect.objectContaining({ cursor: { id: 'o99' }, skip: 1 }));
     expect(db.notifications.create).toHaveBeenCalledWith({ data: expect.objectContaining({ receiverId: 's2' }) });
   });
   it('propagates notification failure for job-run visibility and retry', async () => {
     const db = makeDb(); db.notifications.create.mockRejectedValueOnce(new Error('db down'));
-    await expect(reportUndeliveredCardOrders(db, now)).rejects.toThrow('db down');
+    await expect(reportUndeliveredCardOrders(db, quietLog(), now)).rejects.toThrow('db down');
   });
 });
 

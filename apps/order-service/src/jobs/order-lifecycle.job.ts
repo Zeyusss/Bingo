@@ -1023,7 +1023,7 @@ export const cleanupAbandonedOrders = async () => {
       logger.info(`[order-lifecycle] Soft-deleted ${result.count} old abandoned orders`);
     }
 
-    const unresolvedIntents = await reportUnresolvedIntents(prisma);
+    const unresolvedIntents = await reportUnresolvedIntents(prisma, logger);
     return { details: { deleted: result.count, unresolvedIntents } };
   } catch (error) {
     logger.error(`[order-lifecycle] cleanupAbandonedOrdersJob failed: ${error}`);
@@ -1278,6 +1278,6 @@ export { markAbandonedJob, sendRecoveryEmailsJob, cleanupAbandonedOrdersJob };
 // follow-up only and never constitutes evidence of delivery or a refund.
 export const checkCardDelivery = async () => {
   if (!(await acquireCronLock('order-card-delivery', 50 * 60 * 1000))) return { skipped: true as const };
-  return { details: await reportUndeliveredCardOrders(prisma) };
+  return { details: await reportUndeliveredCardOrders(prisma, logger) };
 };
 export const cardDeliveryJob = scheduleJob('order-card-delivery', '37 * * * *', trackedRun('order_card_delivery', checkCardDelivery));
