@@ -41,7 +41,8 @@ const runBatch = async () => {
       "product_view",
       "remove_from_cart",
       "remove_from_wishlist",
-      "purchase",
+      // "purchase" is not a beacon action: the order service records a purchase
+      // when an order completes, so this consumer has nothing to add for one.
     ];
     if (!event.action || !validActions.includes(event.action)) {
       continue;
