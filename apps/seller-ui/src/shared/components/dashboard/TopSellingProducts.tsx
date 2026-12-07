@@ -133,6 +133,10 @@ export default function TopSellingProducts() {
   const totalRevenue = data?.totalRevenue ?? 0;
   const totalSold = data?.totalSold ?? 0;
   const refundsTotal = data?.refundsTotal ?? 0;
+  // An older server answers only the net figure; then there is no gross to name and
+  // the refunds line is not printed, rather than printing "before refunds" of a
+  // number we do not have.
+  const grossRevenue = data?.grossRevenue ?? totalRevenue + refundsTotal;
   const basis = basisFor(refundsTotal);
 
   return (
@@ -193,6 +197,22 @@ export default function TopSellingProducts() {
             <p className="text-sm text-gray-500">
               Revenue per product: {basis}
               {refundsTotal > 0 ? ALLOCATION_CLAUSE : ""}.
+            </p>
+            {/* The other revenue figure on this dashboard, and why it is bigger.
+                Without this the seller reads 98,500 here and 125,000 on the Total
+                Revenue card and cannot tell a refund from a scope difference from a
+                bug (row 721). This card sums product lines; that card sums order
+                totals, which carry shippingFee and are net of discountAmount. Both
+                are net of refunds, so the difference is shipping and discounts. */}
+            <p className="text-sm text-gray-500">
+              This counts what the goods sold for, at line price &times; quantity,
+              before shipping and before any order discount
+              {refundsTotal > 0
+                ? ` (${formatEgp(grossRevenue)} before ${formatEgp(refundsTotal)} went back)`
+                : ""}
+              . The dashboard&apos;s Total Revenue counts what buyers were charged, so
+              it is higher by the shipping and the discounts
+              {refundsTotal > 0 ? ", and both are after refunds" : ""}.
             </p>
             {items.map((product: TopProduct, index: number) => (
               <motion.div

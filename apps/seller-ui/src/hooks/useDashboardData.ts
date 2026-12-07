@@ -60,10 +60,12 @@ export interface TopSellingResult {
   totalRevenue: number;
   totalSold: number;
   productsWithSales: number;
-  // What went back on those same orders. The server sends it beside the net figure
-  // and the card names it, so the type has to carry it - without this line the
-  // card's `data?.refundsTotal` does not compile.
+  // The card names the refunds it subtracted and the gross it subtracted them
+  // from, so both have to be on the type: reading them off a response that did not
+  // declare them is a compile error waiting for the first typecheck. The server
+  // always sends both, so they are required rather than optional.
   refundsTotal: number;
+  grossRevenue: number;
 }
 
 export interface ShopStatsData {

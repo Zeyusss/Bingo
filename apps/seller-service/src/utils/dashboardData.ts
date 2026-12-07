@@ -676,6 +676,10 @@ export type TopSellingProducts = {
   // figure. Refunds live on the order (orders.refundedMinor), never on a line, so
   // this is the gross value of the shop's sold lines minus what they kept.
   refundsTotal: number;
+  // The same lines before anything went back, so the card states the figure it
+  // subtracted from instead of making the reader add the two numbers themselves -
+  // and so this response carries the same pair the payments summary does (row 407).
+  grossRevenue: number;
 };
 
 const NO_TOP_SELLING: TopSellingProducts = {
@@ -684,6 +688,7 @@ const NO_TOP_SELLING: TopSellingProducts = {
   totalSold: 0,
   productsWithSales: 0,
   refundsTotal: 0,
+  grossRevenue: 0,
 };
 
 export async function fetchShopTopSellingProducts(
@@ -775,5 +780,6 @@ export async function fetchShopTopSellingProducts(
     totalSold: sold.reduce((sum, product) => sum + product.totalSold, 0),
     productsWithSales: sold.length,
     refundsTotal: sold.reduce((sum, product) => sum + product.refunded, 0),
+    grossRevenue: sold.reduce((sum, product) => sum + product.revenue + product.refunded, 0),
   };
 }

@@ -108,6 +108,10 @@ describe("row 260: the totals are the shop's, not the five on screen", () => {
     expect(result).toEqual({
       items: [],
       totalRevenue: 0,
+      // Rows 721: the response carries the gross and the refunds the card names
+      // beside the net figure, so the empty summary carries them too.
+      grossRevenue: 0,
+      refundsTotal: 0,
       totalSold: 0,
       productsWithSales: 0,
       refundsTotal: 0,
