@@ -62,13 +62,29 @@ describe("refundOutcome", () => {
   });
 
   it("refuses for every state that means the money is going back", () => {
-    for (const refundStatus of ["pending", "manual", "manual_pending", "refunded"]) {
+    for (const refundStatus of ["pending", "manual", "manual_pending"]) {
       const outcome = refundOutcome(order({ refundStatus }), "none");
       expect(outcome.kind).toBe("refused");
       if (outcome.kind !== "refused") throw new Error("unreachable");
       expect(outcome.reason).toBe("in_flight");
       expect(outcome.completionRefusal).toMatch(/already in the refund path/);
     }
+  });
+
+  // Row 478. "refunded" with no amount recorded used to answer with the
+  // in-flight sentence, which told an admin money was still moving when nothing
+  // was and named no step - so the row sat in the queue behind a refusal that
+  // could never change. The refusal is right; the sentence has to say what is
+  // actually missing and what a person does about it.
+  it("says the amount is missing, not that money is moving, when a refunded order records none", () => {
+    const outcome = refundOutcome(order({ refundStatus: "refunded" }), "none");
+    expect(outcome.kind).toBe("refused");
+    if (outcome.kind !== "refused") throw new Error("unreachable");
+    expect(outcome.reason).toBe("refunded_without_amount");
+    expect(outcome.completionRefusal).not.toMatch(/already in the refund path/);
+    expect(outcome.completionRefusal).toMatch(/no amount is recorded/);
+    expect(outcome.completionRefusal).toMatch(/Nothing is still moving/);
+    expect(outcome.completionRefusal).toMatch(/this screen cannot record it/);
   });
 
   it("refuses while a refund is in flight at the provider", () => {
