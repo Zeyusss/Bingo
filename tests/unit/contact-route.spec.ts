@@ -130,11 +130,19 @@ it("refuses to send when no inbox is configured, and delivers nowhere", async ()
   // Row 524: the route used to fall back to a personal address, so an unset
   // variable delivered visitor mail to one person. Unset must refuse instead,
   // and must not spend the caller's allowance on a request it will not send.
-  const res = await post(load(undefined, null));
+  //
+  // Both buckets are reachable here on purpose: TRUST_PROXY is a hop count and
+  // the caller sends an address, so the per-address bucket exists for this
+  // request. The refusal has to come before either bucket is counted - not just
+  // before the shared ceiling, which is the one a request without an address
+  // would have spent.
+  const res = await post(load("1", null), valid, "198.51.100.9");
 
   expect(res.status).toBe(503);
   expect(sendEmail).not.toHaveBeenCalled();
   expect(keys).toEqual([]);
+  expect(counters.get("ratelimit:contact-form:address:198.51.100.9")).toBeUndefined();
+  expect(counters.get("ratelimit:contact-form:all")).toBeUndefined();
 });
 
 it("refuses a request with no message, and sends nothing", async () => {
