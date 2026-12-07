@@ -19,8 +19,11 @@ jest.mock("@packages/libs/redis", () => ({
     decr: jest.fn().mockResolvedValue(0),
   },
 }));
+// One logger for the whole file, so a test can read what a branch said. The
+// two refund answers that are not about the money have to read differently.
+const mockLogger = { info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() };
 jest.mock("@packages/libs/logs/structured-logger", () => ({
-  createLogger: () => ({ info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() }),
+  createLogger: () => mockLogger,
 }));
 jest.mock("@packages/mail", () => ({ sendEmail: jest.fn() }));
 
@@ -270,6 +273,44 @@ it("tells the seller the team cancelled when the refund answer is lost", async (
   expect(sellerNote.title).toBe("Order cancelled by our team");
   expect(sellerNote.message).toContain("was cancelled by our team, not by the buyer.");
   expect(sellerNote.message).not.toContain("cancelled by the buyer");
+});
+
+it("says the provider could not be read, not that a person must settle it", async () => {
+  // Two facts used to share one value. The order behaves the same either way -
+  // it stays cancelled with the refund pending, because a live Paid order beside
+  // a refund pays the buyer twice - but an incident reader has to be able to tell
+  // a failed read from an answer, and so does the next caller that reads this
+  // answer.
+  processRefund.mockRejectedValue(new Error("provider timeout"));
+  refundAlreadyIssued.mockResolvedValue("provider-unreadable");
+
+  const res = await cancel();
+
+  expect(res.status).toBe(200);
+  expect(await res.json()).toEqual(
+    expect.objectContaining({ success: true, refund: { refunded: false, pending: true } }),
+  );
+  // The cancellation is not undone: the undo puts the order back to Paid.
+  expect(
+    tx.orders.updateMany.mock.calls.some(([arg]: any[]) => arg?.data?.status === "Paid"),
+  ).toBe(false);
+  expect(mockLogger.warning.mock.calls.map((c: any[]) => c[0]).join("\n")).toMatch(
+    /could not read the refund state/i,
+  );
+
+  // The answer that is a fact about the money keeps its own line and its own
+  // route: a person settles it.
+  mockLogger.warning.mockClear();
+  mockLogger.error.mockClear();
+  refundAlreadyIssued.mockResolvedValue("unattributable");
+  const again = await cancel();
+  expect(again.status).toBe(200);
+  expect(mockLogger.error.mock.calls.map((c: any[]) => c[0]).join("\n")).toMatch(
+    /Could not attribute the provider's refund state/,
+  );
+  expect(mockLogger.warning.mock.calls.map((c: any[]) => c[0]).join("\n")).not.toMatch(
+    /could not read the refund state/i,
+  );
 });
 
 it("refuses to run for a caller who is not an admin, even when asked to", async () => {

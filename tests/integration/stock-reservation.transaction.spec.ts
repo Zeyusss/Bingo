@@ -33,6 +33,11 @@ let releaseReservation: (details: {
   items: Array<{ productId: string; quantity: number }>;
   reason: string;
 }) => Promise<{ released: number; stuck: number }>;
+let reserveCartStock: (tx: any, cart: Array<{ id: string; quantity: number }>, sessionId: string) => Promise<void>;
+let commitReservation: (
+  tx: any,
+  details: { sessionId: string; orderId: string; items: Array<{ productId: string; quantity: number }> },
+) => Promise<string[]>;
 
 const hexId = () =>
   Array.from({ length: 24 }, () => "0123456789abcdef"[Math.floor(Math.random() * 16)]).join("");
@@ -45,6 +50,9 @@ const insertProduct = async (stock: number, reserved?: number | null) => {
     _id: { $oid: _id },
     title: "test product",
     stock,
+    // A real product document has the counter; the commit below increments it,
+    // and a document written without it is not what the app stores.
+    totalSales: 0,
     updatedAt: { $date: OLD },
   };
   if (reserved !== undefined) document.reservedStock = reserved;
@@ -102,7 +110,7 @@ beforeAll(async () => {
   // for that reason.
   process.env.DATABASE_URL = url;
   prisma = require("@packages/libs/prisma").default as PrismaClient;
-  ({ releaseReservation } = require(
+  ({ releaseReservation, reserveCartStock, commitReservation } = require(
     "../../apps/order-service/src/utils/stock-reservation"
   ));
 });
@@ -261,4 +269,100 @@ it("treats an explicitly null counter as absent rather than subtracting from nul
   expect(product.stock).toBe(12);
   expect(product.reservedStock).toBeUndefined();
   expect((await readRow(rowId)).state).toBe("released");
+});
+
+describe("releaseReservation honours the quantities it is given", () => {
+  // The tracked path used to release a whole row for any product the caller
+  // named, whatever quantity it named. The units went back on sale while the
+  // order they were held for still needed them, and another buyer took them.
+  it("gives back only the units it was asked for, and keeps the rest held", async () => {
+    // Three units held by one session, none of them available.
+    const productId = await insertProduct(0, 3);
+    const rowId = await insertRow("session-cut", productId, 3);
+
+    const out = await releaseReservation({
+      sessionId: "session-cut",
+      items: [{ productId, quantity: 1 }],
+      reason: "cart cut from three to two",
+    });
+
+    expect(out).toEqual({ released: 1, stuck: 0 });
+    const product = await readProduct(productId);
+    expect(product.stock).toBe(1);
+    expect(product.reservedStock).toBe(2);
+    // The row is still the record of what the session holds: one unit given
+    // back, two still held.
+    const row = await readRow(rowId);
+    expect(row.state).toBe("held");
+    expect(row.quantity).toBe(2);
+  });
+
+  it("does not put the units it kept in front of another buyer, with both buyers at once", async () => {
+    // The measured failure: three units, all held by session A. A's cart is cut
+    // from three to one, so two go back and one is still A's.
+    const productId = await insertProduct(0, 3);
+    await insertRow("session-a", productId, 3);
+    const released = await releaseReservation({
+      sessionId: "session-a",
+      items: [{ productId, quantity: 2 }],
+      reason: "cart cut from three to one",
+    });
+    expect(released).toEqual({ released: 1, stuck: 0 });
+    expect((await readProduct(productId)).stock).toBe(2);
+
+    // B wants all three. Only the two that went back may be sold: the third is
+    // still A's, and the product's conditional update is what decides it - the
+    // same write that keeps two buyers from taking one last unit.
+    await expect(
+      prisma.$transaction((tx) =>
+        reserveCartStock(tx, [{ id: productId, quantity: 3 }], "session-b"),
+      ),
+    ).rejects.toThrow(/not have enough stock/);
+
+    // On the base tree that line is what fails: the release took all three,
+    // B's three were allowed, and A's order then completed from available stock
+    // with nothing reserved - four units sold from three.
+    const committed = await prisma.$transaction((tx) =>
+      commitReservation(tx, {
+        sessionId: "session-a",
+        orderId: "64b7f0f0f0f0f0f0f0f0f0a1",
+        items: [{ productId, quantity: 1 }],
+      }),
+    );
+    expect(committed).toEqual([productId]);
+
+    // B takes the two that were released, and the product ends with exactly
+    // three units sold, none reserved, none left.
+    await prisma.$transaction((tx) =>
+      reserveCartStock(tx, [{ id: productId, quantity: 2 }], "session-b"),
+    );
+    await prisma.$transaction((tx) =>
+      commitReservation(tx, {
+        sessionId: "session-b",
+        orderId: "64b7f0f0f0f0f0f0f0f0f0b2",
+        items: [{ productId, quantity: 2 }],
+      }),
+    );
+    const product = await readProduct(productId);
+    expect(product.totalSales).toBe(3);
+    expect(product.reservedStock ?? 0).toBe(0);
+    expect(product.stock).toBe(0);
+  });
+
+  it("releases what is there when the caller names more than the row holds", async () => {
+    // A caller naming the whole order still works when the session holds less:
+    // the row goes, and nothing is invented to make up the difference.
+    const productId = await insertProduct(0, 2);
+    const rowId = await insertRow("session-short-hold", productId, 2);
+
+    const out = await releaseReservation({
+      sessionId: "session-short-hold",
+      items: [{ productId, quantity: 3 }],
+      reason: "order of three, hold of two",
+    });
+
+    expect(out).toEqual({ released: 1, stuck: 0 });
+    expect((await readProduct(productId)).stock).toBe(2);
+    expect((await readRow(rowId)).state).toBe("released");
+  });
 });

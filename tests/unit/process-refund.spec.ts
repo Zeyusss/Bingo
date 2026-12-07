@@ -102,23 +102,23 @@ it("does not call the provider for cash on delivery or a missing payment intent"
 describe("refundAlreadyIssued", () => {
   const order = { id: "order-9", paymentMethod: "Credit Card", paymentIntentId: "pi_9" };
 
-  it("is true when this order's refund succeeded or is pending", async () => {
+  it("answers issued when this order's refund succeeded or is pending", async () => {
     list.mockResolvedValue({ data: [{ id: "re_1", status: "succeeded", metadata: { orderId: "order-9" } }] });
-    expect(await refundAlreadyIssued(order)).toBe(true);
+    expect(await refundAlreadyIssued(order)).toBe("issued");
     list.mockResolvedValue({ data: [{ id: "re_1", status: "pending", metadata: { orderId: "order-9" } }] });
-    expect(await refundAlreadyIssued(order)).toBe(true);
+    expect(await refundAlreadyIssued(order)).toBe("issued");
   });
 
   it("counts a requires_action refund as live, so no repair is issued on top of it", async () => {
     list.mockResolvedValue({
       data: [{ id: "re_wait", status: "requires_action", amount: 2500, metadata: { orderId: "order-9" } }],
     });
-    expect(await refundAlreadyIssued({ ...order, total: 25 })).toBe(true);
+    expect(await refundAlreadyIssued({ ...order, total: 25 })).toBe("issued");
     expect(create).not.toHaveBeenCalled();
 
     // Unattributed, it is still someone's live refund: nothing is issued.
     list.mockResolvedValue({ data: [{ id: "re_wait", status: "requires_action", amount: 5000 }] });
-    expect(await refundAlreadyIssued({ ...order, total: 100 })).toBe(null);
+    expect(await refundAlreadyIssued({ ...order, total: 100 })).toBe("unattributable");
     expect(create).not.toHaveBeenCalled();
   });
 
@@ -129,7 +129,7 @@ describe("refundAlreadyIssued", () => {
       data: [{ id: "re_other", status: "succeeded", amount: 5000, metadata: { orderId: "order-other" } }],
     });
 
-    expect(await refundAlreadyIssued({ ...order, total: 10 })).toBe(true);
+    expect(await refundAlreadyIssued({ ...order, total: 10 })).toBe("issued");
     expect(create).toHaveBeenCalledWith(
       expect.objectContaining({ payment_intent: "pi_9", amount: 1000 }),
       expect.anything(),
@@ -138,14 +138,14 @@ describe("refundAlreadyIssued", () => {
 
   it("attributes a refund with no metadata by its exact amount", async () => {
     list.mockResolvedValue({ data: [{ id: "re_legacy", status: "succeeded", amount: 1000 }] });
-    expect(await refundAlreadyIssued({ ...order, total: 10 })).toBe(true);
+    expect(await refundAlreadyIssued({ ...order, total: 10 })).toBe("issued");
     expect(create).not.toHaveBeenCalled();
 
     // A different amount is not this order's money, and nobody can say whose
     // it is: the order is left for a person instead of being refunded on top
     // of a refund that may already be its own.
     list.mockResolvedValue({ data: [{ id: "re_legacy", status: "succeeded", amount: 5000 }] });
-    expect(await refundAlreadyIssued({ ...order, total: 10 })).toBe(null);
+    expect(await refundAlreadyIssued({ ...order, total: 10 })).toBe("unattributable");
     expect(create).not.toHaveBeenCalled();
   });
 
@@ -154,18 +154,27 @@ describe("refundAlreadyIssued", () => {
     // hand-refunding 50 from the dashboard without metadata. Repairing here
     // refunded another 100 on top of the hand refund.
     list.mockResolvedValue({ data: [{ id: "re_hand", status: "succeeded", amount: 5000 }] });
-    expect(await refundAlreadyIssued({ ...order, total: 100 })).toBe(null);
+    expect(await refundAlreadyIssued({ ...order, total: 100 })).toBe("unattributable");
     expect(create).not.toHaveBeenCalled();
 
     // Still in flight counts the same: the money may already be gone.
     list.mockResolvedValue({ data: [{ id: "re_hand", status: "pending", amount: 5000 }] });
-    expect(await refundAlreadyIssued({ ...order, total: 100 })).toBe(null);
+    expect(await refundAlreadyIssued({ ...order, total: 100 })).toBe("unattributable");
     expect(create).not.toHaveBeenCalled();
   });
 
-  it("is false when the provider has no refund at all", async () => {
+  it("answers partial, not unattributable, when the order's own refunds do not cover its share", async () => {
+    // The refund carries this order's id, so it is attributable - it just is not
+    // the whole share. A person settles it, and the answer says which fact it is
+    // so a caller's log and its copy can be true.
+    list.mockResolvedValue({ data: [{ id: "re_part", status: "succeeded", amount: 2000, metadata: { orderId: "order-9" } }] });
+    expect(await refundAlreadyIssued({ ...order, total: 50 })).toBe("partial");
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it("answers not-issued when the provider has no refund at all", async () => {
     list.mockResolvedValue({ data: [] });
-    expect(await refundAlreadyIssued(order)).toBe(false);
+    expect(await refundAlreadyIssued(order)).toBe("not-issued");
     expect(create).not.toHaveBeenCalled();
   });
 
@@ -174,18 +183,18 @@ describe("refundAlreadyIssued", () => {
     // click that was recording a hand payout issued a real refund through Stripe
     // and wrote no ledger row - the money moved and nothing recorded it.
     list.mockResolvedValue({ data: [{ id: "re_1", status: "cancelled", amount: 12345 }] });
-    expect(await refundAlreadyIssued({ ...order, total: 500 }, { repair: false })).toBe(false);
+    expect(await refundAlreadyIssued({ ...order, total: 500 }, { repair: false })).toBe("not-issued");
     expect(create).not.toHaveBeenCalled();
 
     // The job's own question still repairs: that is how a refund whose every
     // attempt failed gets sent.
-    expect(await refundAlreadyIssued({ ...order, total: 500 })).toBe(true);
+    expect(await refundAlreadyIssued({ ...order, total: 500 })).toBe("issued");
     expect(create).toHaveBeenCalledTimes(1);
   });
 
   it("retries with a fresh key, scoped to the order's share, when every attempt failed", async () => {
     list.mockResolvedValue({ data: [{ id: "re_1", status: "failed" }] });
-    expect(await refundAlreadyIssued({ ...order, total: 25 })).toBe(true);
+    expect(await refundAlreadyIssued({ ...order, total: 25 })).toBe("issued");
     // The whole intent is never refunded here: other orders may share it.
     expect(create).toHaveBeenCalledWith(
       {
@@ -201,15 +210,24 @@ describe("refundAlreadyIssued", () => {
 
   it("refuses to guess when the order's share is unknown", async () => {
     list.mockResolvedValue({ data: [{ id: "re_1", status: "failed" }] });
-    expect(await refundAlreadyIssued(order)).toBe(null);
+    expect(await refundAlreadyIssued(order)).toBe("unattributable");
     expect(create).not.toHaveBeenCalled();
   });
 
-  it("is null when the retry also fails or the provider cannot be asked", async () => {
+  it("says the provider could not be read when the read fails, which is not 'no refund'", async () => {
+    // The row this replaces: a Stripe outage answered null, the same value as
+    // "cannot attribute". A caller cannot tell "I could not ask" from an answer,
+    // and the next one to read "not true" as "no refund" pays a buyer twice.
+    list.mockRejectedValueOnce(new Error("provider down"));
+    expect(await refundAlreadyIssued(order)).toBe("provider-unreadable");
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it("says the provider could not be read when the repair attempt's answer is lost", async () => {
+    // The repair may have reached the provider before its answer was lost, so
+    // nobody knows whether money moved. That is not "not-issued".
     list.mockResolvedValue({ data: [{ id: "re_1", status: "failed" }] });
     create.mockRejectedValueOnce(new Error("still down"));
-    expect(await refundAlreadyIssued({ ...order, total: 25 })).toBe(null);
-    list.mockRejectedValueOnce(new Error("provider down"));
-    expect(await refundAlreadyIssued(order)).toBe(null);
+    expect(await refundAlreadyIssued({ ...order, total: 25 })).toBe("provider-unreadable");
   });
 });

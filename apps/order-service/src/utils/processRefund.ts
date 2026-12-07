@@ -154,10 +154,53 @@ export const processRefund = async (
  * threw. A refund that failed or was canceled does not count as issued - when
  * every attempt failed, one fresh retry is made with a new idempotency key
  * (the original key would just return the failed refund again).
- * True = money is refunded or on its way, false = definitely no refund,
- * null = could not tell - including when the intent carries live refunds that
- * cannot be attributed to this order, where issuing one would pay the buyer twice.
  */
+
+/**
+ * What the recovery check answered.
+ *
+ * This used to be boolean | null, and null carried two unrelated facts: the
+ * provider could not be read, and the provider answered something that cannot be
+ * attributed to this order. A caller cannot tell "I could not ask" from "the
+ * answer is not mine to decide", so a Stripe outage took the same path as a hand
+ * refund from the dashboard. In the refund sweep that meant an attempt was
+ * counted against the order, the buyer was told the refund could not be
+ * confirmed, and the row was handed to a person after a day - for a provider that
+ * was down for a minute. Worse, the shape invites the next caller to read a
+ * failed read as "not true, so no refund exists" and issue a second one.
+ *
+ * So the answer is one of these, and exactly one of them is about the ask rather
+ * than about the money:
+ *
+ * issued          = a live refund for this order exists (or the repair below sent
+ *                   one). It may still be settling; this is "do not send another",
+ *                   not "the buyer has the money" - that is refundStateAtProvider.
+ * not-issued      = the provider definitely holds no refund for this order. The
+ *                   only answer that permits another attempt.
+ * provider-unreadable = the provider could not be asked, or the repair attempt's
+ *                   answer was lost. Nothing is known, so nothing may be decided:
+ *                   no attempt counted, nobody told, and no refund issued.
+ * partial         = the provider holds this order's own refunds but they do not
+ *                   cover its share (a 200-of-500 refund). A person settles it.
+ * unattributable  = live refunds on the intent that carry no order id and do not
+ *                   match this order's amount: a hand refund from the dashboard,
+ *                   or another legacy order's share. Issuing here paid a buyer
+ *                   twice. A person settles it.
+ * no-provider     = there is no card provider to ask (cash on delivery, paymob,
+ *                   or no payment intent on record). A person settles it.
+ *
+ * "provider-unreadable" is the answer no caller may act on beyond waiting and
+ * asking again, and every caller switches on all six so the compiler fails when
+ * a new one is added.
+ */
+export type RefundIssuedAnswer =
+  | "issued"
+  | "not-issued"
+  | "provider-unreadable"
+  | "partial"
+  | "unattributable"
+  | "no-provider";
+
 export const refundAlreadyIssued = async (
   order: {
     id?: string;
@@ -171,13 +214,13 @@ export const refundAlreadyIssued = async (
   // issue one: that moved real money and recorded nothing, on exactly the rows
   // this question exists for.
   options: { repair?: boolean } = {},
-): Promise<boolean | null> => {
+): Promise<RefundIssuedAnswer> => {
   const method = order.paymentMethod?.toLowerCase() ?? "";
   if (isCashOnDelivery(order.paymentMethod)) {
-    return false;
+    return "not-issued";
   }
   if (method === "paymob" || !order.paymentIntentId) {
-    return null;
+    return "no-provider";
   }
   let refunds;
   try {
@@ -188,7 +231,9 @@ export const refundAlreadyIssued = async (
       limit: 100,
     });
   } catch {
-    return null;
+    // Not "no refund": the provider was never asked a question it answered. This
+    // is the outage case, and it must not be mistaken for an answer.
+    return "provider-unreadable";
   }
 
   const expected = toMinorUnits(order.total);
@@ -197,14 +242,14 @@ export const refundAlreadyIssued = async (
   );
   const liveForOrder = refundsForOrder.filter(refundIsLive);
   if (liveForOrder.length > 0) {
-    if (expected === undefined) return true;
+    if (expected === undefined) return "issued";
     const covered = liveForOrder.reduce((sum, refund) => sum + (refund.amount ?? 0), 0);
-    if (covered >= expected) return true;
+    if (covered >= expected) return "issued";
     // Some of this order's money came back, but not the order's share. Neither
-    // "refunded" nor "nothing happened": saying true here told an admin that a
-    // 200-of-500 refund was the full refund, and saying false would refund the
-    // whole share on top of it.
-    return null;
+    // "refunded" nor "nothing happened": saying issued here told an admin that a
+    // 200-of-500 refund was the full refund, and saying not-issued would refund
+    // the whole share on top of it.
+    return "partial";
   }
 
   // Refunds written before the metadata stamp carry no order id, so an amount
@@ -218,15 +263,15 @@ export const refundAlreadyIssued = async (
         !refund.metadata?.orderId &&
         refund.amount === expected,
     );
-  if (legacyMatch) return true;
+  if (legacyMatch) return "issued";
 
   // Nothing was ever attempted: definitely not refunded.
-  if (refunds.data.length === 0) return false;
+  if (refunds.data.length === 0) return "not-issued";
 
   // Attempts exist but none of them is this order's money. Without the order's
   // share there is nothing safe to retry: refunding the whole intent would take
   // money back from orders that were never cancelled.
-  if (expected === undefined) return null;
+  if (expected === undefined) return "unattributable";
 
   // A live refund on this intent that carries no order id cannot be attributed
   // to anyone: it is either this order's money refunded by hand from the Stripe
@@ -246,14 +291,14 @@ export const refundAlreadyIssued = async (
         `(${unattributedLive.map((refund) => `${refund.id}:${refund.amount}:${refund.status}`).join(", ")}) ` +
         `against this order's ${expected}. Not issuing another refund; leaving it for manual settling.`,
     );
-    return null;
+    return "unattributable";
   }
 
   // Every attempt on this intent failed or was cancelled: nothing moved. The job
   // sends one more attempt for this order's own share here; a read-only caller is
   // told that, so it can record the payout by hand instead of issuing a refund
   // nobody asked it for.
-  if (options.repair === false) return false;
+  if (options.repair === false) return "not-issued";
 
   try {
     await stripe.refunds.create(
@@ -262,9 +307,12 @@ export const refundAlreadyIssued = async (
         idempotencyKey: `order-refund-repair-${order.id ?? order.paymentIntentId}-${refunds.data.length}`,
       },
     );
-    return true;
+    return "issued";
   } catch {
-    return null;
+    // The repair may have reached the provider before its answer was lost, so the
+    // honest answer is that nobody knows. A failed read is not "not-issued":
+    // sending another refund on it is the double payment this check exists for.
+    return "provider-unreadable";
   }
 };
 

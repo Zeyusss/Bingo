@@ -33,6 +33,7 @@ import {
   refundRecord,
 } from "../../utils/order-refund-record";
 import { planRefundAllocation, type AllocatableRefund } from "../../utils/refund-allocation";
+import type { RefundIssuedAnswer } from "../../utils/processRefund";
 import {
   buyerRefundCopy,
   type BuyerRefundState,
@@ -4229,10 +4230,13 @@ export const cancelOrder = async (
       // never came back (a timeout, a dropped connection). Undoing the
       // cancellation then would leave the buyer with both the refund and a
       // live Paid order, so check before reverting anything.
-      let refundState = null;
+      // The check answers one of six things, and "the provider could not be
+      // asked" is not one of the facts about the money. It starts as unreadable
+      // because that is what a check that throws means.
+      let refundAnswer: RefundIssuedAnswer = "provider-unreadable";
       try {
         const { refundAlreadyIssued } = require("../../utils/processRefund");
-        refundState = await refundAlreadyIssued({
+        refundAnswer = await refundAlreadyIssued({
           id: order.id,
           paymentMethod: order.paymentMethod,
           paymentIntentId: order.paymentIntentId,
@@ -4240,8 +4244,8 @@ export const cancelOrder = async (
           // refund from another order's on the same intent.
           total: order.total,
         });
-      } catch { /* treated as unknown below */ }
-      if (refundState === true) {
+      } catch { /* provider-unreadable: nothing is issued on a guess */ }
+      if (refundAnswer === "issued") {
         // A refund that is live at the provider is not a refund it has paid out:
         // a pending or requires_action one can still fail. Only money the
         // provider has actually sent is recorded as refunded. Anything else keeps
@@ -4275,11 +4279,31 @@ export const cancelOrder = async (
             message: `${why}; it stays pending and the reconciliation job keeps checking it.`,
           };
         }
-      } else if (refundState === null) {
-        // Nobody can say whether the money moved. Keep the cancellation with
-        // refundStatus "pending" so the order is found and settled by hand,
-        // instead of risking a refund on top of a live order.
-        logger.error(`Could not confirm the refund state of order ${order.id}; it stays Cancelled with a pending refund for manual settling.`);
+      } else if (refundAnswer === "provider-unreadable") {
+        // The provider could not be asked, so nobody knows whether the money
+        // moved. The cancellation stands - the stock is back and the order is
+        // closed - and the refund stays pending so the sweep asks again. Said
+        // differently from the branch below on purpose: this one is a failed
+        // read, and telling the buyer a person has taken it over would be false
+        // while the next sweep will simply look again.
+        logger.warning(`Could not read the refund state of order ${order.id} at the provider; it stays Cancelled with the refund pending and the reconciliation job will ask again.`);
+        await notifyCancellation(order, req.user.id, "pending", by);
+        return res.status(200).json({
+          success: true,
+          message:
+            cancelledMessage("pending", order.id, by),
+          refund: { refunded: false, pending: true },
+        });
+      } else if (
+        refundAnswer === "partial" ||
+        refundAnswer === "unattributable" ||
+        refundAnswer === "no-provider"
+      ) {
+        // The provider answered, and the answer is not this order's to act on.
+        // Keep the cancellation with refundStatus "pending" so the order is
+        // found and settled by hand, instead of risking a refund on top of a
+        // live order.
+        logger.error(`Could not attribute the provider's refund state for order ${order.id} (${refundAnswer}); it stays Cancelled with a pending refund for manual settling.`);
         // The cancellation itself stands: the stock is back and the buyer's
         // order is closed. Both sides are told, and the response says what is
         // true - the order is cancelled, the refund is not confirmed yet - so
@@ -4291,8 +4315,7 @@ export const cancelOrder = async (
             cancelledMessage("pending", order.id, by),
           refund: { refunded: false, pending: true },
         });
-      }
-      if (refundState === false) {
+      } else if (refundAnswer === "not-issued") {
         // definitely no refund at the provider: undo the cancellation so the
         // order stays exactly as it was
         // What the undo did, so the answer can say something true: it put the
@@ -4441,10 +4464,19 @@ export const cancelOrder = async (
           502,
           "The refund could not be processed and the cancellation could not be undone. The order stays cancelled with the refund marked for manual settling; please contact support and we will finish it by hand.",
         );
+      } else {
+        // Unreachable while every answer is classified above, and a compile error
+        // the day one is added: an answer nobody handled must never fall through
+        // to the write below, which would record a refund status nobody decided.
+        const unhandled: never = refundAnswer;
+        logger.error(`Order ${order.id}: unhandled refund answer ${String(unhandled)}; the cancellation stands and the refund stays pending.`);
+        await notifyCancellation(order, req.user.id, "pending", by);
+        return res.status(200).json({
+          success: true,
+          message: cancelledMessage("pending", order.id, by),
+          refund: { refunded: false, pending: true },
+        });
       }
-      // refundState === true: a refund is live at the provider, so the
-      // cancellation stands. Whether the order is recorded as refunded depends on
-      // whether the provider has paid it out, decided above.
     }
 
     // A cash on delivery order has nothing to refund, so it records no refund
