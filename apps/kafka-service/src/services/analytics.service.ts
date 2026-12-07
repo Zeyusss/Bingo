@@ -1,6 +1,9 @@
 import prisma from "@packages/libs/prisma";
 import { recordShopVisitor } from "@packages/utils/record-shop-visitor";
-import { mergeUserAnalyticsAction } from "@packages/utils/user-analytics-actions";
+import {
+  ANALYTICS_ORIGIN_FIELD,
+  mergeUserAnalyticsAction,
+} from "@packages/utils/user-analytics-actions";
 
 // The merge and the compare-and-swap that writes it live in packages/utils, so the
 // consumer and the order service send the same guard: the order service appends a
@@ -25,6 +28,10 @@ const writeUserAnalytics = async (event: any) => {
       action: event.action,
       productId: event.productId,
       shopId: event.shopId,
+      // Row 643: which broker record this is, so a redelivered batch does not
+      // append its views again. Absent on a purchase from the order service, which
+      // has no record and needs none.
+      origin: event[ANALYTICS_ORIGIN_FIELD],
     },
     extraFields: extraFieldsFrom(event),
     createFields: (at) => ({ lastTrained: at }),

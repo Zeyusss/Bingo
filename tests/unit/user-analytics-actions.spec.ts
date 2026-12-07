@@ -83,6 +83,61 @@ it("ignores a purchase that did not come from the order service", () => {
   expect(fromOrder).toHaveLength(1);
 });
 
+it("appends a view once when the broker delivers the same record again", () => {
+  // Row 643: a batch whose offset commit failed is delivered again, and every view
+  // in it used to append again - on every further failed commit. The origin is the
+  // record's identity, so a replay finds the entry it already made. A second look
+  // at the same product is a different record, carries a different offset, and
+  // still counts: the two cases below separate them.
+  const origin = "users-events:0:42";
+  const first = mergeAnalyticsAction(
+    [],
+    { productId: "p1", action: "product_view", origin },
+    at,
+  );
+  expect(first).toHaveLength(1);
+  expect(first[0].origin).toBe(origin);
+
+  const replay = mergeAnalyticsAction(
+    first,
+    { productId: "p1", action: "product_view", origin },
+    new Date(at.getTime() + 4_000),
+  );
+  expect(replay).toHaveLength(1);
+
+  const secondLook = mergeAnalyticsAction(
+    replay,
+    { productId: "p1", action: "product_view", origin: "users-events:0:43" },
+    at,
+  );
+  expect(secondLook).toHaveLength(2);
+});
+
+it("does not dedupe views that carry no record, and does not lose a cap slot to a replay", () => {
+  // The order service appends purchases from a committed order, so nothing it
+  // writes carries an origin; a view without one is still a view.
+  const first = mergeAnalyticsAction([], { productId: "p1", action: "product_view" }, at);
+  const second = mergeAnalyticsAction(first, { productId: "p1", action: "product_view" }, at);
+  expect(second).toHaveLength(2);
+
+  // A replay on a full history must not push a real action out of the cap.
+  const stored = history(MAX_STORED_ACTIONS);
+  const replayed = mergeAnalyticsAction(
+    stored,
+    { productId: "p1", action: "product_view", origin: "users-events:0:9" },
+    at,
+  );
+  expect(replayed).toHaveLength(MAX_STORED_ACTIONS);
+  expect(replayed[0].productId).toBe("p1");
+  const again = mergeAnalyticsAction(
+    replayed,
+    { productId: "p1", action: "product_view", origin: "users-events:0:9" },
+    at,
+  );
+  // The entry is already there, so the second delivery changes nothing at all.
+  expect(again).toEqual(replayed);
+});
+
 it("counts two views of one product as two entries", () => {
   const merged = mergeAnalyticsAction(
     [entry("p1", "product_view")],

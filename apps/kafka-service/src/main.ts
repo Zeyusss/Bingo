@@ -7,6 +7,7 @@ requireEnv("DATABASE_URL", "INTERNAL_SERVICE_TOKEN");
 import { kafka, kafkaEnabled } from "@packages/libs/kafka";
 import { installGracefulShutdown } from "@packages/libs/lifecycle";
 import { createLogger } from "@packages/libs/logs/structured-logger";
+import { ANALYTICS_ORIGIN_FIELD } from "@packages/utils/user-analytics-actions";
 import {
   updateUserAnalytics,
   updateShopAnalytics,
@@ -491,6 +492,12 @@ export const queueKafkaMessage = async ({
   // batch is lost and the same records come back on every pass. Same fallback
   // as a parse failure, so the offset still moves.
   if (!event || typeof event !== "object") event = {};
+  // Row 643: the record's own identity, carried onto the event so the merge can
+  // tell this record delivered again from a buyer's second look at the same
+  // product. It is set here rather than read off the payload, so a producer cannot
+  // choose it. A record is redelivered after a failed commit; a record retried
+  // inside the batch reuses its QueuedEvent and keeps the same string.
+  event[ANALYTICS_ORIGIN_FIELD] = `${topic}:${partition}:${message.offset}`;
   eventQueue.push({ event, topic, partition, offset: message.offset });
 };
 
