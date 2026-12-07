@@ -91,7 +91,7 @@ export const MetricsOverview: React.FC = () => {
     {
       title: "Active Sellers",
       value: stats?.activeSellers || 0,
-      description: "Verified sellers",
+      description: "Verified sellers with a live shop",
       icon: <Store className="h-5 w-5" />,
     },
     {
