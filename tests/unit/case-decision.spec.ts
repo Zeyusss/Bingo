@@ -1310,7 +1310,7 @@ describe("row 729: a case decided with the money kept completes the order it lea
   };
 
   it("completes it, so the sale stands and the seller is paid", async () => {
-    orderReads(freshOrder());
+    orderReads(freshOrder({ paymentMethod: "Credit Card", paymentIntentId: "pi_1" }));
     prisma.users.findUnique.mockResolvedValue(buyer);
     completeOrders.mockResolvedValue([{ id: "order-1" }]);
 
@@ -1324,7 +1324,7 @@ describe("row 729: a case decided with the money kept completes the order it lea
     // Completion's own claim: it takes the stock, increments totalSales and
     // writes Paid. A bare status write from the decision would mark a sale whose
     // stock never left.
-    expect(update).toMatchObject({ status: "Paid", paymentMethod: "Cash on Delivery" });
+    expect(update).toMatchObject({ status: "Paid", paymentMethod: "Credit Card" });
     expect(prisma.case_events.create).not.toHaveBeenCalled();
   });
 
@@ -1352,7 +1352,7 @@ describe("row 729: a case decided with the money kept completes the order it lea
   });
 
   it("records why completion refused, and leaves the order where it is", async () => {
-    orderReads(freshOrder());
+    orderReads(freshOrder({ paymentMethod: "Credit Card", paymentIntentId: "pi_1" }));
     prisma.users.findUnique.mockResolvedValue(buyer);
     completeOrders.mockRejectedValue(new Error("product p1 no longer has 1 unit in stock to take"));
 
@@ -1385,6 +1385,32 @@ describe("row 729: a case decided with the money kept completes the order it lea
     expect(completeOrders).not.toHaveBeenCalled();
     expect(prisma.case_events.create).toHaveBeenCalledWith({
       data: expect.objectContaining({ kind: "completion_refused", note: expect.stringContaining("Cancelled") }),
+    });
+  });
+
+  // A sale needs a payment behind it. A card order is created in pending_payment
+  // and has its intent stamped in the same request (payment.ts:1276, :753-756), so
+  // a pending_payment card order with no intent is a checkout that broke between
+  // the two, not a sale. Completing it wrote Paid with no payment reference and
+  // paid the seller for money nobody took. Cash on delivery never reaches here:
+  // those orders are Pending, and this path refuses anything that is not
+  // pending_payment above.
+  it("refuses to complete an order that carries no payment intent", async () => {
+    orderReads(freshOrder({ paymentMethod: "Credit Card", paymentIntentId: null }));
+    prisma.users.findUnique.mockResolvedValue(buyer);
+    // Completion's own shape: it answers with the orders its claim took.
+    completeOrders.mockResolvedValue([{ id: "order-1" }]);
+
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "no_refund" });
+
+    // The decision stands; only the completion is refused, and the case says why.
+    expect(result).toMatchObject({ ok: true });
+    expect(completeOrders).not.toHaveBeenCalled();
+    expect(prisma.case_events.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        kind: "completion_refused",
+        note: expect.stringContaining("no payment intent"),
+      }),
     });
   });
 });
