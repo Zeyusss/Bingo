@@ -18,6 +18,14 @@ import {
 import { heldUnitsByProduct, releaseReservation, reserveCartStock, transferHeldRows, MAX_CHECKOUT_MS, RESERVATION_MINUTES, RESERVATION_MS, remainingCheckoutMs } from "../../utils/stock-reservation";
 import { AuthenticatedRequest, logger, stripe } from "./shared";
 import { unset } from "@packages/libs/mongo/unset";
+
+// Money, not arithmetic. A line is quantity x sale_price and most prices are not
+// representable in binary floating point (9.95 x 3 is 29.849999999999998), so a
+// total summed that way and written to an order is a number nobody can pay and
+// no receipt can print. Every amount written to an order is rounded to piasters
+// where it is computed, and the coupon is allocated in piasters so the shops'
+// discounts add up to exactly what the session total subtracted (row 500).
+const toPiastres = (value: number): number => Math.round(value * 100) / 100;
 import { platformFeeMinorUnits } from "@packages/utils/platform-fee";
 
 import Stripe from "stripe";
@@ -1231,9 +1239,8 @@ export const createPaymentSession = async (
           for (const shopId of Object.keys(cartByShop).sort()) {
             const shopItems = cartByShop[shopId];
 
-            const orderTotalBeforeDiscount = shopItems.reduce(
-              (sum, p) => sum + p.quantity * p.sale_price,
-              0,
+            const orderTotalBeforeDiscount = toPiastres(
+              shopItems.reduce((sum, p) => sum + p.quantity * p.sale_price, 0),
             );
             // A coupon is stamped only on the order it actually discounted.
             // Copied onto every shop's order, the confirmation email added the
@@ -1243,22 +1250,22 @@ export const createPaymentSession = async (
             const discountedIds = new Set(
               validatedCoupon?.discountedProductIds ?? [],
             );
-            const discountedTotalHere = shopItems
-              .filter((item) => discountedIds.has(item.id))
-              .reduce((sum, item) => sum + item.quantity * item.sale_price, 0);
+            const discountedTotalHere = toPiastres(
+              shopItems
+                .filter((item) => discountedIds.has(item.id))
+                .reduce((sum, item) => sum + item.quantity * item.sale_price, 0),
+            );
             const shopDiscount =
               discountedTotalHere > 0
-                ? Math.min(couponDiscountLeft, discountedTotalHere)
+                ? toPiastres(Math.min(couponDiscountLeft, discountedTotalHere))
                 : 0;
             // The rest of the coupon goes to the next shop in the cart. The
             // coupon is capped at the cart's eligible total when it is validated,
             // so this reaches zero by the last eligible shop rather than leaving
             // a discount the buyer never got.
-            couponDiscountLeft =
-              Math.round((couponDiscountLeft - shopDiscount) * 100) / 100;
-            const orderTotal = Math.max(
-              0,
-              orderTotalBeforeDiscount - shopDiscount,
+            couponDiscountLeft = toPiastres(couponDiscountLeft - shopDiscount);
+            const orderTotal = toPiastres(
+              Math.max(0, orderTotalBeforeDiscount - shopDiscount),
             );
 
             await tx.orders.create({
