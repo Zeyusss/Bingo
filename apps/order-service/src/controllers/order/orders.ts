@@ -30,6 +30,7 @@ import {
   isDuplicateKey,
   isWriteConflict,
   orderTotalMinor,
+  raiseRefundedMinorToTotal,
   refundRecord,
 } from "../../utils/order-refund-record";
 import { planRefundAllocation, type AllocatableRefund } from "../../utils/refund-allocation";
@@ -1346,27 +1347,57 @@ export const createOrder = async (
         // Mongo does not match `notIn` against a missing refundStatus.
         for (const order of refundedOrders) {
           const orderMinor = orderTotalMinor(order.total);
-          const result = await prisma.orders.updateMany({
-            where: {
-              id: order.id,
-              AND: [{
-                OR: [
-                  { refundStatus: { notIn: ["refunded", "disputed"] } },
-                  { refundStatus: { isSet: false } },
-                ],
-              }],
-            },
-            data: {
-              refundStatus: "refunded",
-              refundedMinor: Math.max(orderMinor, Math.round(Number(order.refundedMinor ?? 0))),
-              // The queue now prices a pending row, so a refund that lands here
-              // after it was priced would keep an amount to send on a row that
-              // owes nothing. Cleared the way the settle route and the case path
-              // clear it.
-              refundOwedMinor: null,
-              refundNote: null,
-              updatedAt: new Date(),
-            },
+          // The amount is raised, never assigned. This order's own total is what
+          // the write records, but the row can already hold more than that - a case
+          // decision writes what the provider actually paid - and the figure here
+          // comes from a read taken earlier in the webhook, so an absolute write
+          // would lower a record that is ahead of it. raiseRefundedMinorToTotal
+          // reads the field again inside this transaction and adds only the
+          // difference.
+          //
+          // The fresh status read is the other half, and it is a different failure
+          // from the amount: an order that moved to "refunded" or "disputed"
+          // between the webhook's read and this write must be left alone, not have
+          // its amount raised under it. A dispute in particular is settled by its
+          // own events, and adding money to the record while it is open states
+          // something about the outcome before it has one.
+          const result = await prisma.$transaction(async (tx: any) => {
+            const fresh = await tx.orders.findUnique({
+              where: { id: order.id },
+              select: { refundStatus: true },
+            });
+            const status: string | null = fresh?.refundStatus ?? null;
+            if (status === "refunded" || status === "disputed") return { count: 0 };
+            const raised = await raiseRefundedMinorToTotal({
+              tx,
+              orderId: order.id,
+              totalMinor: orderMinor,
+              guard: status === null
+                ? { OR: [{ refundStatus: null }, { refundStatus: { isSet: false } }] }
+                : { refundStatus: status },
+            });
+            if (!raised.ok) return { count: 0 };
+            return tx.orders.updateMany({
+              where: {
+                id: order.id,
+                AND: [{
+                  OR: [
+                    { refundStatus: { notIn: ["refunded", "disputed"] } },
+                    { refundStatus: { isSet: false } },
+                  ],
+                }],
+              },
+              data: {
+                refundStatus: "refunded",
+                // The queue now prices a pending row, so a refund that lands here
+                // after it was priced would keep an amount to send on a row that
+                // owes nothing. Cleared the way the settle route and the case path
+                // clear it.
+                refundOwedMinor: null,
+                refundNote: null,
+                updatedAt: new Date(),
+              },
+            });
           });
           changed.count += result.count;
         }
@@ -3693,23 +3724,34 @@ export const settleManualOrderRefund = async (
       if (providerState === "succeeded") {
         // The money did move and only the status write was lost. Record that,
         // rather than a second payout for the same refund.
-        const marked = await prisma.orders.updateMany({
-          // The status it read: a sweep that moved the row meanwhile loses here.
-          where: { id: orderId, refundStatus: order.refundStatus as string },
-          data: {
-            refundStatus: "refunded",
-            refundedMinor: Math.max(
-              Math.round(Number(order.refundedMinor ?? 0)),
-              orderTotalMinor(order.total)
-            ),
-            refundOwedMinor: null,
-            refundNote: null,
-          },
+        //
+        // The amount is raised, never assigned. What an order has already refunded
+        // can be more than its own total - a case decision records what the
+        // provider actually paid - and the figure written here used to be computed
+        // from a read taken before the provider round trip, so it took that record
+        // down to the total and left the order reading as less refunded than the
+        // money that moved. raiseRefundedMinorToTotal re-reads inside the
+        // transaction and adds only the difference; the status keeps its guard.
+        const settled = await prisma.$transaction(async (tx: any) => {
+          const raised = await raiseRefundedMinorToTotal({
+            tx,
+            orderId,
+            totalMinor: orderTotalMinor(order.total),
+            guard: { refundStatus: order.refundStatus as string },
+          });
+          if (!raised.ok) return false;
+          const marked = await tx.orders.updateMany({
+            // The status it read: a sweep that moved the row meanwhile loses here.
+            where: { id: orderId, refundStatus: order.refundStatus as string },
+            data: {
+              refundStatus: "refunded",
+              refundOwedMinor: null,
+              refundNote: null,
+            },
+          });
+          return marked.count === 1;
         });
-        logger.info(
-          `[refund-queue] Order ${order.id}: the provider had already refunded it, so it was marked refunded instead of recording a hand payout.`
-        );
-        if (marked.count !== 1) {
+        if (!settled) {
           // Someone else settled or moved the row between the read and the write.
           // Nothing was written and nothing is announced: the row's new state is
           // the one that owns the notice, and this click did not create it.
@@ -3719,6 +3761,9 @@ export const settleManualOrderRefund = async (
             "This order's refund changed while you were looking at it, so nothing was written. Reload the queue."
           );
         }
+        logger.info(
+          `[refund-queue] Order ${order.id}: the provider had already refunded it, so it was marked refunded instead of recording a hand payout.`
+        );
         // The buyer is told here because this is where the money is known to be
         // back. The webhook used to announce a refund the moment Stripe created it,
         // which told buyers their money had returned while the refund could still

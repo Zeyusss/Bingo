@@ -155,6 +155,61 @@ export const releaseRefundedMinor = async (input: {
 };
 
 /**
+ * Raise an order's refunded amount to at least its total, and never lower it.
+ *
+ * Two places that record "the provider has refunded this order" used to write
+ * `Math.max(<amount read before a provider round trip>, total)` as an absolute
+ * value. That number is not what the row holds: a case decision records what the
+ * provider actually paid, which can be more than the order's own total, so an
+ * absolute write computed from an older read takes the record down to the total -
+ * and the order then reads as less refunded than the money that moved, which is
+ * the number the next refund decision caps itself at.
+ *
+ * This reads the field inside the caller's transaction and adds only the
+ * difference, guarded on the value it read and on whatever else the caller needs
+ * held still (its status). A row that moved meanwhile loses the match and reports
+ * a conflict, and the caller decides; nothing here can lower the field, because
+ * the write is an increment or, on a row with no amount yet, the first value.
+ */
+export const raiseRefundedMinorToTotal = async (input: {
+  tx: any;
+  orderId: string;
+  totalMinor: number;
+  /** Extra conditions that must still hold, such as the status the caller read. */
+  guard?: Record<string, unknown>;
+}): Promise<{ ok: true; refundedTotal: number } | { ok: false; reason: "conflict" }> => {
+  const fresh = await input.tx.orders.findUnique({
+    where: { id: input.orderId },
+    select: { refundedMinor: true },
+  });
+  const recorded = Math.max(0, Math.round(Number(fresh?.refundedMinor ?? 0)));
+  if (recorded >= input.totalMinor) return { ok: true, refundedTotal: recorded };
+  const unset = fresh?.refundedMinor === null || fresh?.refundedMinor === undefined;
+  const written = await input.tx.orders.updateMany({
+    where: {
+      id: input.orderId,
+      // The caller's guard and this field's own condition are both ANDed, never
+      // merged as sibling keys: a guard that carries its own OR (the absent-field
+      // arm a null status needs) would otherwise be overwritten by the amount's.
+      AND: [
+        ...(input.guard ? [input.guard] : []),
+        unset
+          ? { OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }] }
+          : { refundedMinor: recorded },
+      ],
+    },
+    data: {
+      // An increment, never an assignment, except on a row that has no amount at
+      // all - where there is nothing to lower.
+      refundedMinor: unset ? input.totalMinor : { increment: input.totalMinor - recorded },
+      updatedAt: new Date(),
+    },
+  });
+  if (written?.count === 0) return { ok: false, reason: "conflict" };
+  return { ok: true, refundedTotal: input.totalMinor };
+};
+
+/**
  * Did the database refuse a write because another one got there first?
  *
  * Prisma on Mongo does not report a lost race as a zero-count update: the
