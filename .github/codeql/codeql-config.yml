@@ -25,5 +25,3 @@
 #
 # Everything else is still analysed: apps/, packages/, prisma/, every route file,
 # every service and every UI caller.
-paths-ignore:
-  - tests/unit
