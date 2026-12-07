@@ -30,21 +30,19 @@ const logger = {
 
 (async () => {
   const prisma: any = new PrismaClient();
-  const alerts: string[] = [];
-  const alert = async (message: string) => {
-    alerts.push(message);
-  };
   try {
+    // No alert argument: the job's own fallback runs, which is the path the move
+    // exists for and the one the checks read back as a notification row.
     const result =
       kind === 'stock'
-        ? await runReservedStockReconcile({ prisma, logger, alert })
+        ? await runReservedStockReconcile({ prisma, logger })
         : kind === 'card'
           ? await checkCardDelivery()
-          : await runCouponUsageReconcile({ prisma, logger, alert });
+          : await runCouponUsageReconcile({ prisma, logger });
     // Written synchronously and awaited: process.exit() does not wait for a
     // piped stdout to drain, and the flow reads this line.
     await new Promise<void>((resolve) => {
-      process.stdout.write(`${JSON.stringify({ result, alerts })}\n`, () => resolve());
+      process.stdout.write(`${JSON.stringify({ result })}\n`, () => resolve());
     });
     await prisma.$disconnect();
   } catch (error) {

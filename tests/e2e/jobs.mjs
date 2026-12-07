@@ -59,21 +59,32 @@ const find = async (prisma, collection, filter) => {
 const remove = (prisma, collection, filter) =>
   prisma.$runCommandRaw({ delete: collection, deletes: [{ q: filter, limit: 0 }] });
 
+const seedAdmin = async (prisma, id) => {
+  const longAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+  await insert(prisma, "users", [{
+    _id: { $oid: id }, email: `reconcile-admin-${id}@bingo.test`, role: "admin",
+    createdAt: { $date: longAgo.toISOString() }, updatedAt: { $date: longAgo.toISOString() },
+  }]);
+};
+
 export const reconcileJobChecks = async ({ check, expect, prisma, redis, run }) => {
   build();
 
   await check("reconcile: a counter the job can repair is repaired, and the admin is not told, because there is nothing to tell", async () => {
     const couponId = oid();
+    const adminId = oid();
     try {
+      await seedAdmin(prisma, adminId);
       await insert(prisma, "discount_codes", [
         { _id: { $oid: couponId }, discountCode: `E2E-RECONCILE-${run}`, usedCount: 0 },
       ]);
       await insert(prisma, "coupon_redemptions", [{ couponId }, { couponId }]);
 
-      const { result, alerts } = await runJob("coupon");
+      const { result } = await runJob("coupon");
 
       expect(result.fixed >= 1, `the run repaired ${result.fixed} coupons, expected at least the one seeded here`);
-      expect(alerts.length === 0, `the admin was told ${JSON.stringify(alerts)} about a run that repaired a counter`);
+      const told = await find(prisma, "notifications", { receiverId: { $oid: adminId } });
+      expect(told.length === 0, `the admin was told ${JSON.stringify(told.map((n) => n.title))} about a run that repaired a counter`);
 
       const after = await findOne(prisma, "discount_codes", couponId);
       expect(
@@ -81,6 +92,8 @@ export const reconcileJobChecks = async ({ check, expect, prisma, redis, run }) 
         `the stored usedCount is ${after.usedCount}, expected the 2 redemptions: the run reported a repair that did not land`,
       );
     } finally {
+      await remove(prisma, "notifications", { receiverId: { $oid: adminId } });
+      await remove(prisma, "users", { _id: { $oid: adminId } });
       await remove(prisma, "coupon_redemptions", { couponId });
       await remove(prisma, "discount_codes", { _id: { $oid: couponId } });
     }
@@ -109,6 +122,7 @@ export const reconcileJobChecks = async ({ check, expect, prisma, redis, run }) 
       }
       expect(failed !== null, "the run reported a clean result over a collection it could not read");
       expect(/P2023|incompatible value|cannot read/i.test(failed), `the run failed for some other reason: ${failed}`);
+
 
       const after = await findOne(prisma, "discount_codes", couponId);
       expect(

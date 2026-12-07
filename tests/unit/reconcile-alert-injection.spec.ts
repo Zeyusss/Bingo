@@ -12,6 +12,21 @@ jest.mock("@packages/libs/prisma", () => ({
   },
 }));
 
+// The job module schedules the crons at import, and a schedule left armed keeps
+// the process alive after the run: without this the five tests pass and jest
+// then waits, which on a CI step with a timeout is a red build with nothing
+// wrong in the code under test. The coupon spec mocks it for the same reason.
+jest.mock("node-cron", () => ({
+  __esModule: true,
+  default: { schedule: jest.fn(() => ({ stop: jest.fn(), start: jest.fn() })) },
+}));
+
+// The job module builds a Stripe client at import; this spec is about the alert
+// path, so the client is stood in for the same way the coupon spec stands it in.
+jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
+  stripe: { paymentIntents: { retrieve: jest.fn(), cancel: jest.fn() } },
+}));
+
 import prismaMock from "@packages/libs/prisma";
 import {
   alertCouponReconcileStopped,
@@ -19,6 +34,7 @@ import {
   COUPON_RECONCILE_ALERT_TITLE,
   STOCK_RECONCILE_ALERT_TITLE,
 } from "../../apps/order-service/src/jobs/lifecycle-alerts";
+import { runCouponUsageReconcile } from "../../apps/order-service/src/jobs/order-lifecycle.job";
 
 const client = () => ({
   users: { findFirst: jest.fn().mockResolvedValue({ id: "admin-1" }) },
@@ -70,4 +86,36 @@ it("logs through the logger it was given", async () => {
   await alertCouponReconcileStopped(db, l, "the run stopped");
 
   expect(l.info).toHaveBeenCalledWith(expect.stringContaining(COUPON_RECONCILE_ALERT_TITLE));
+});
+
+// The job's own fallback is the path the move exists for, and it was unpinned:
+// replacing the alert with a no-op, or pointing it at the module client, left
+// every other test green. So this one omits the alert argument entirely, hands
+// the job a client, and reads the notification row the real alert wrote through
+// that client.
+it("writes the admin notification through the job's own alert path when it is given no alert", async () => {
+  const db = client();
+  const reconcile = jest.fn().mockResolvedValue({
+    checked: 4,
+    differing: 3,
+    fixed: 0,
+    wouldFix: 0,
+    unwritable: 0,
+    danglingRows: 0,
+    stopped: "3 coupons differ in total, more than the 0 a run may rewrite",
+  });
+
+  await runCouponUsageReconcile({ prisma: db, logger: log(), reconcile });
+
+  expect(db.notifications.create).toHaveBeenCalledWith({
+    data: expect.objectContaining({
+      title: COUPON_RECONCILE_ALERT_TITLE,
+      receiverId: "admin-1",
+      message: expect.stringContaining("stopped without writing"),
+    }),
+  });
+  // The module client must not be touched: the alert resolves its admin through
+  // the client the job was given.
+  expect((prismaMock as any).notifications.create).not.toHaveBeenCalled();
+  expect((prismaMock as any).users.findFirst).not.toHaveBeenCalled();
 });
