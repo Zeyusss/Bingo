@@ -671,7 +671,9 @@ export type TopSellingProducts = {
   productsWithSales: number;
   // What went back on those same orders, so the card can name it beside the net
   // figure. Refunds live on the order (orders.refundedMinor), never on a line, so
-  // this is the gross value of the shop's sold lines minus what they kept.
+  // each line's share of them is allocated by line value - and the coupon is
+  // allocated the same way, so a discounted order reports its refunds and not its
+  // discount.
   refundsTotal: number;
   // The same lines before anything went back, so the card states the figure it
   // subtracted from instead of making the reader add the two numbers themselves -
@@ -734,26 +736,56 @@ export async function fetchShopTopSellingProducts(
     },
   });
 
+  // What each order's lines were worth before anything went back. A line's share
+  // of its order's money is its share of this, not of `orders.total`: the total
+  // already has the coupon taken off it (payment.ts writes it as the shop's line
+  // value minus that shop's discount), so dividing by it makes a discounted line
+  // report the price it was listed at, and the difference between that and the
+  // net reads back as a refund that never happened.
+  const orderLinesGross = new Map<string, number>();
+  for (const item of orderItems) {
+    const orderId = item.order?.id;
+    if (!orderId) continue;
+    orderLinesGross.set(
+      orderId,
+      (orderLinesGross.get(orderId) ?? 0) + (item.price || 0) * (item.quantity || 0),
+    );
+  }
+
+  // A line's share of one of its order's figures, as a fraction of the order's
+  // line value. Every figure on the card is a share of that value, so an order
+  // whose total is not a positive number splits to zero on its own - it is not
+  // counted at full value with the whole of it reported as refunded (rows 747
+  // and 748). The guard is only for the division: a line worth nothing would
+  // divide by zero, and NaN in a sum reads as a total rather than as a fault.
+  const shareOfOrder = (
+    item: (typeof orderItems)[number],
+    valueOf: (order: NonNullable<(typeof orderItems)[number]["order"]>) => number,
+  ) => {
+    const order = item.order;
+    // A line the query returned without its order cannot be placed on one, so it
+    // counts for nothing rather than throwing on a missing relation.
+    if (!order) return 0;
+    const orderLines = orderLinesGross.get(order.id) ?? 0;
+    if (!(orderLines > 0)) return 0;
+    return Math.max(0, Math.min(1, valueOf(order) / orderLines));
+  };
+
   const productSales = products.map((product) => {
     const items = orderItems.filter((item) => item.productId === product.id);
     const totalSold = items.reduce(
       (sum, item) => sum + (item.quantity || 0),
       0,
     );
-    const gross = items.reduce(
-      (sum, item) => sum + (item.price || 0) * (item.quantity || 0),
-      0,
-    );
+    // The line value before refunds but after the coupon, so `gross - refunded`
+    // is the net figure the card prints beside it.
+    const gross = items.reduce((sum, item) => {
+      const line = (item.price || 0) * (item.quantity || 0);
+      return sum + line * shareOfOrder(item, (order) => Number(order.total ?? 0));
+    }, 0);
     const revenue = items.reduce((sum, item) => {
       const line = (item.price || 0) * (item.quantity || 0);
-      const orderTotal = Number(item.order?.total ?? 0);
-      // The fraction of the order that survived its refunds. An order whose
-      // total is not a positive number cannot be split, so it keeps nothing.
-      const kept =
-        orderTotal > 0
-          ? Math.max(0, Math.min(1, netRevenueOf(item.order) / orderTotal))
-          : 0;
-      return sum + line * kept;
+      return sum + line * shareOfOrder(item, (order) => netRevenueOf(order));
     }, 0);
 
     return {
