@@ -118,3 +118,110 @@ it("says nothing when the write landed", async () => {
 
   spy.mockRestore();
 });
+
+const captureLines = () => {
+  const lines: string[] = [];
+  const spy = jest.spyOn(console, "error").mockImplementation((...args: any[]) => {
+    lines.push(args.map((arg) => String(arg)).join(" "));
+  });
+  return { lines, spy };
+};
+
+it("names the committed offset, not the dropped one, when a later event in the batch succeeded", async () => {
+  // Offset 7 fails, offset 8 succeeds: the commit is 9 (8 + 1), so the record at 7 is
+  // committed past by the one at 8. One event cannot tell the two numbers apart.
+  mockUpdateUserAnalytics.mockImplementationOnce(async () => {
+    throw new Error("userAnalytics for user u1 was not written: 10 attempts.");
+  });
+  mockUpdateUserAnalytics.mockImplementationOnce(async () => {});
+  const { lines, spy } = captureLines();
+
+  await queue("7", { action: "add_to_cart", userId: "u1", productId: "p1", shopId: "s1" });
+  await queue("8", { action: "add_to_cart", userId: "u2", productId: "p2", shopId: "s1" });
+  await processQueue();
+
+  const dropped = lines.filter((line) => line.includes("[kafka-service] dropped"));
+  expect(dropped).toHaveLength(1);
+  expect(dropped[0]).toContain(`dropped ${TOPIC}:0@7:`);
+  expect(dropped[0]).toContain(`${TOPIC}:0@8 is committed past it`);
+  expect(dropped[0]).not.toContain("@9");
+  expect(mockConsumer.commitOffsets).toHaveBeenCalledWith([
+    { topic: TOPIC, partition: 0, offset: "9" },
+  ]);
+
+  spy.mockRestore();
+});
+
+it("keeps the reason to one trimmed line, capped at 200 characters", async () => {
+  mockUpdateUserAnalytics.mockImplementationOnce(async () => {
+    throw new Error(`${"x".repeat(300)}\nsecond line that must not appear`);
+  });
+  const { lines, spy } = captureLines();
+
+  await queue("7", { action: "add_to_cart", userId: "u1", productId: "p1", shopId: "s1" });
+  await processQueue();
+
+  const dropped = lines.filter((line) => line.includes("[kafka-service] dropped"));
+  expect(dropped).toHaveLength(1);
+  expect(dropped[0]).not.toContain("\n");
+  expect(dropped[0]).not.toContain("second line");
+  expect(dropped[0]).toContain(`reason=${"x".repeat(200)}...`);
+  expect(dropped[0]).not.toContain("x".repeat(201));
+
+  spy.mockRestore();
+});
+
+it("says no message when the error has none", async () => {
+  mockUpdateUserAnalytics.mockImplementationOnce(async () => {
+    throw new Error("");
+  });
+  const { lines, spy } = captureLines();
+
+  await queue("7", { action: "add_to_cart", userId: "u1", productId: "p1", shopId: "s1" });
+  await processQueue();
+
+  const dropped = lines.filter((line) => line.includes("[kafka-service] dropped"));
+  expect(dropped).toHaveLength(1);
+  expect(dropped[0]).toContain("reason=no message");
+
+  spy.mockRestore();
+});
+
+it("does not print a commit error, or lose the batch, when printing a drop line throws", async () => {
+  mockUpdateUserAnalytics.mockImplementationOnce(async () => {
+    throw new Error("userAnalytics for user u1 was not written: 10 attempts.");
+  });
+  const lines: string[] = [];
+  const spy = jest.spyOn(console, "error").mockImplementation((...args: any[]) => {
+    const line = args.map((arg) => String(arg)).join(" ");
+    lines.push(line);
+    if (line.includes("[kafka-service] dropped")) throw new Error("log sink broke");
+  });
+
+  await queue("7", { action: "add_to_cart", userId: "u1", productId: "p1", shopId: "s1" });
+  await expect(processQueue()).resolves.toBeUndefined();
+
+  expect(mockConsumer.commitOffsets).toHaveBeenCalledWith([
+    { topic: TOPIC, partition: 0, offset: "8" },
+  ]);
+  expect(lines.filter((line) => line.includes("Error committing"))).toHaveLength(0);
+
+  spy.mockRestore();
+});
+
+it("trims whitespace around the reason", async () => {
+  mockUpdateUserAnalytics.mockImplementationOnce(async () => {
+    throw new Error("   padded message   ");
+  });
+  const { lines, spy } = captureLines();
+
+  await queue("7", { action: "add_to_cart", userId: "u1", productId: "p1", shopId: "s1" });
+  await processQueue();
+
+  const dropped = lines.filter((line) => line.includes("[kafka-service] dropped"));
+  expect(dropped).toHaveLength(1);
+  expect(dropped[0]).toContain("reason=padded message");
+  expect(dropped[0].endsWith("padded message")).toBe(true);
+
+  spy.mockRestore();
+});

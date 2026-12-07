@@ -90,16 +90,29 @@ const runBatch = async () => {
     // leaves the loss real and unrecoverable. With the offset a person can replay
     // from it by hand, so this line is the difference between a lost event and a
     // found one.
-    for (const { q, reason } of dropped) {
-      const committed = latestByPartition.get(`${q.topic}:${q.partition}`);
-      if (!committed || BigInt(q.offset) > committed.offset) continue;
-      console.error(
-        `[kafka-service] dropped ${q.topic}:${q.partition}@${q.offset}: its write failed and ` +
-          `${q.topic}:${q.partition}@${committed.offset} is committed past it, so this record will ` +
-          `not be redelivered. origin=${q.topic}/${q.partition}/${q.offset} ` +
-          `action=${(q.event as any)?.action ?? "none"} productId=${(q.event as any)?.productId ?? "none"} ` +
-          `userId=${(q.event as any)?.userId ?? "none"} reason=${reason}`,
-      );
+    // A log line must never be able to affect the batch, or be mistaken for a commit
+    // failure: the commit above has already succeeded, and a throw here would reach
+    // the catch below and print "Error committing" for a commit that worked, losing
+    // every remaining drop line with it. Swallowed rather than moved after the
+    // commit, where a throw would reject a run whose offsets are already committed.
+    try {
+      for (const { q, reason } of dropped) {
+        const committed = latestByPartition.get(`${q.topic}:${q.partition}`);
+        // Defensive only: a dropped event is always in the batch its own partition's
+        // commit was computed from, so this cannot be true today. It stays so that a
+        // future change to how the commit is computed cannot make the line claim a
+        // commit that did not cover the record.
+        if (!committed || BigInt(q.offset) > committed.offset) continue;
+        console.error(
+          `[kafka-service] dropped ${q.topic}:${q.partition}@${q.offset}: its write failed and ` +
+            `${q.topic}:${q.partition}@${committed.offset} is committed past it, so this record will ` +
+            `not be redelivered. origin=${q.topic}/${q.partition}/${q.offset} ` +
+            `action=${(q.event as any)?.action ?? "none"} productId=${(q.event as any)?.productId ?? "none"} ` +
+            `userId=${(q.event as any)?.userId ?? "none"} reason=${reason}`,
+        );
+      }
+    } catch {
+      // Nothing to do: the record of the drop is the thing that failed.
     }
   } catch (error) {
     // The events are processed; a failed commit only means they are
