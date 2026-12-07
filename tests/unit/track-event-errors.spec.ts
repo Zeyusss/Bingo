@@ -7,6 +7,13 @@ jest.mock("@packages/libs/kafka", () => ({
   kafkaEnabled: false,
 }));
 
+// The handler reads the product's own shop before publishing, so the client is
+// never constructed here; every case in this file answers before that read.
+jest.mock("@packages/libs/prisma", () => ({
+  __esModule: true,
+  default: { products: { findUnique: async () => null } },
+}));
+
 import { trackEvent } from "../../apps/product-service/src/controllers/track";
 
 const makeRes = () => {
