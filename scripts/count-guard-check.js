@@ -472,22 +472,148 @@ const ALLOW = [
       "Marks this seller's unread notifications read. A miss means there were none.",
   },
   {
-    rule: "B",
-    file: "apps/seller-service/src/jobs/shop-deletion.job.ts",
-    fn: "runShopDeletion",
+    rule: "A",
+    file: "apps/admin-service/src/controllers/admin/seller-retirement.ts",
+    fn: "retireSeller",
     stmt:
-      "tx.sellers.update({ where: { id: shop.sellerId }, data: { isDeleted: true, deletedAt: now } })",
+      "tx.products.updateMany({ where: withProductNotDeleted({ shopId: seller.shop.id, }), data: { isDeleted: true, deletedAt: opts.purgeProducts ? when : null, }, })",
     reason:
-      "One transaction per shop. A failure aborts it, is counted in the run's failed total and logged, and the shop is retried next run; the catch is the batch's, not a swallow.",
+      "Retiring a seller hides the shop's live products. The where comes from withProductNotDeleted(), which adds deletedAt: null, so a miss means every product is already hidden and there is nothing left to hide.",
   },
   {
-    rule: "B",
+    rule: "A",
+    file: "apps/admin-service/src/controllers/admin/sellers.ts",
+    fn: "restoreSeller",
+    stmt:
+      "prisma.products.updateMany({ where: { shopId: seller.shop.id, isDeleted: true, OR: hiddenByRetirement, }, data: { isDeleted: false, deletedAt: null }, })",
+    reason:
+      "Un-hides a seller's hidden products. The where selects isDeleted: true, so a miss means nothing is hidden and there is nothing to restore.",
+  },
+  {
+    rule: "A",
+    file: "apps/order-service/src/controllers/order/cases.ts",
+    fn: "clearUnattributedRefund",
+    stmt:
+      "tx.orders.updateMany({ where: { id: order.id }, data: { refundUnattributedAt: null, updatedAt: now }, })",
+    reason:
+      "Clears the unattributed mark on the order whose amount was just recorded, in the same transaction and on the row it read. A miss would need the order row to vanish inside its own transaction, which nothing does.",
+  },
+  {
+    rule: "A",
+    file: "apps/order-service/src/controllers/order/orders.ts",
+    fn: "claimAndRestock#1",
+    stmt:
+      "tx.products.updateMany({ where: { id: item.productId }, data: { stock: { increment: item.quantity } }, })",
+    reason:
+      "Gives back the stock of a hard-deleted product. updateMany rather than update is deliberate: a row that is gone has no stock to restore, and a miss must not throw.",
+  },
+  {
+    rule: "A",
+    file: "apps/order-service/src/controllers/order/orders.ts",
+    fn: "claimAndRestock#1",
+    stmt:
+      "tx.discount_codes.updateMany({ where: { discountCode: order.couponCode, usedCount: { gt: 0 } }, data: { usedCount: { decrement: removed.count } }, })",
+    reason:
+      "Gives the coupon use back, guarded on usedCount > 0: a miss means the count is already zero and decrementing it would be wrong.",
+  },
+  {
+    rule: "A",
+    file: "apps/order-service/src/controllers/order/orders.ts",
+    fn: "claimAndRestock#2",
+    stmt:
+      "tx.products.updateMany({ where: { id: item.productId }, data: { stock: { increment: item.quantity } }, })",
+    reason:
+      "The same pair as the first claimAndRestock closure, in the second one. Gives back the stock of a hard-deleted product. updateMany rather than update is deliberate: a row that is gone has no stock to restore, and a miss must not throw.",
+  },
+  {
+    rule: "A",
+    file: "apps/order-service/src/controllers/order/orders.ts",
+    fn: "claimAndRestock#2",
+    stmt:
+      "tx.discount_codes.updateMany({ where: { discountCode: order.couponCode, usedCount: { gt: 0 } }, data: { usedCount: { decrement: removed.count } }, })",
+    reason:
+      "The same pair as the first claimAndRestock closure, in the second one. Gives the coupon use back, guarded on usedCount > 0: a miss means the count is already zero and decrementing it would be wrong.",
+  },
+  {
+    rule: "A",
+    file: "apps/order-service/src/controllers/order/shared.ts",
+    fn: "completeOrders",
+    stmt:
+      "tx.orders.updateMany({ where: { id: { in: done.map((order: any) => order.id) } }, data: { notifyPendingAt: new Date() }, })",
+    reason:
+      "Stamps notifyPendingAt on the orders this call just moved to done, by id. A miss means the row is gone, and nothing reads the stamp of a row that is not there.",
+  },
+  {
+    rule: "A",
+    file: "apps/order-service/src/utils/coupon-claim.ts",
+    fn: "giveBackCouponUse",
+    stmt:
+      "prisma.coupon_user_usage.updateMany({ where: { couponId, userId, count: { gt: 0 } }, data: { count: { decrement: 1 } }, })",
+    reason:
+      "Guarded decrement on count > 0. A miss means the usage row is absent or already zero, so there is nothing to give back.",
+  },
+  {
+    rule: "A",
+    file: "apps/order-service/src/utils/coupon-claim.ts",
+    fn: "retakeCouponUse",
+    stmt:
+      "prisma.coupon_user_usage.updateMany({ where: { couponId, userId }, data: { count: { increment: 1 } }, })",
+    reason:
+      "An increment with no guard, by design: the row is created by the claim, and a miss means there is no usage row to increment. Taking a use back never invents a row.",
+  },
+  {
+    rule: "A",
+    file: "apps/product-service/src/controllers/cart.ts",
+    fn: "addToCart",
+    stmt:
+      "prisma.cart_items.updateMany({ where: { userId, productId, variantKey, quantity: { lte: room - quantity } }, data: { quantity: { increment: quantity } } })",
+    reason:
+      "Guarded on quantity <= room - quantity. A miss means another request filled the room, and bumpExistingLine's callers read .count on both paths (cart.ts:234, :268) and answer tooMany() or re-read the line. This reader cannot join a closure to its call sites.",
+  },
+  {
+    rule: "A",
+    file: "apps/product-service/src/controllers/cart.ts",
+    fn: "removeFromCart",
+    stmt:
+      "prisma.cart_items.deleteMany({ where: { userId, productId, ...(variantKey === undefined ? {} : { variantKey }) } })",
+    reason:
+      "Deletes the cart line, with the where built by a conditional spread this reader cannot parse. A miss means the line is already gone, and a delete that matches nothing has the same outcome.",
+  },
+  {
+    rule: "A",
+    file: "apps/product-service/src/utils/discount-code-claim.ts",
+    fn: "releaseDiscountCodeClaim",
+    stmt:
+      "prisma.discountCodeClaims.deleteMany({ where: { sellerId, lockedAt } })",
+    reason:
+      "Release-if-still-ours. A miss means another request has taken the claim, and doing nothing is the correct release.",
+  },
+  {
+    rule: "A",
+    file: "apps/seller-service/src/controllers/seller/shop.ts",
+    fn: "deleteShop",
+    stmt:
+      "prisma.products.updateMany({ where: withProductNotDeleted({ shopId: seller.shop.id, }), data: { isDeleted: true, deletedAt }, })",
+    reason:
+      "Hides the shop's live products through withProductNotDeleted(). A miss means every product is already hidden.",
+  },
+  {
+    rule: "A",
+    file: "apps/seller-service/src/controllers/seller/shop.ts",
+    fn: "restoreShop",
+    stmt:
+      "prisma.products.updateMany({ where: { shopId: seller.shop.id, isDeleted: true, OR: [{ deletedAt }, { deletedAt: null }, { deletedAt: { isSet: false } }], }, data: { isDeleted: false, deletedAt: null }, })",
+    reason:
+      "Un-hides the shop's hidden products, selected on isDeleted: true. A miss means nothing is hidden.",
+  },
+  {
+    rule: "A",
     file: "apps/seller-service/src/jobs/shop-deletion.job.ts",
     fn: "runShopDeletion",
     stmt:
-      "tx.shops.update({ where: { id: shop.id }, data: { isDeleted: true } })",
+      "tx.products.updateMany({ where: withProductNotDeleted({ shopId: shop.id, }), data: { isDeleted: true, deletedAt: now }, })",
     reason:
-      "One transaction per shop. A failure aborts it, is counted in the run's failed total and logged, and the shop is retried next run.",
+      "Inside the per-shop transaction, hides the shop's live products through withProductNotDeleted(). A miss means no live products remain.",
   },
 ];
 
@@ -689,6 +815,43 @@ const FUNCTION_PATTERNS = [
 
 const NOT_A_NAME = /^(?:if|for|while|switch|catch|return|await|typeof|new)$/;
 
+// A file can declare the same name twice - two closures called claimAndRestock
+// in one controller - and then the name alone does not say which write this is.
+// The first declaration of a repeated name is `name#1` and the second `name#2`,
+// so an entry can name one of them. The ordinal is stable while the same-named
+// declarations stay in order; insert another above and the entry stops matching,
+// which the check reports as a dead entry rather than covering a new write.
+function lineIndexOf(lines, offset) {
+  let lo = 0;
+  let hi = lines.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (lineOffset(lines, mid) <= offset) lo = mid;
+    else hi = mid - 1;
+  }
+  return lo;
+}
+
+function qualifiedName(lines, name, atLine) {
+  const count = (from, to) => {
+    let seen = 0;
+    for (let i = from; i <= to; i++) {
+      for (const pattern of FUNCTION_PATTERNS) {
+        const m = lines[i].match(pattern);
+        if (m && m[1] === name) {
+          seen++;
+          break;
+        }
+      }
+    }
+    return seen;
+  };
+  const before = count(0, atLine);
+  const after = count(atLine + 1, lines.length - 1);
+  if (before === 1 && after === 0) return name;
+  return `${name}#${before}`;
+}
+
 function enclosingFunction(masked, lines, index, offset) {
   for (let i = index; i >= 0; i--) {
     for (const pattern of FUNCTION_PATTERNS) {
@@ -772,7 +935,44 @@ function readsCount(code, from, to, varName, destructured) {
 // clause, and a `.catch()` chained onto the call itself. Both are read.
 const RETHROW = /(?:\bthrow\b|\bnext\s*\(|\bPromise\s*\.\s*reject\b)/;
 
-function swallowingCatch(masked, code, lines, index, offset, callClose) {
+// A catch that does more than log is handling the failure, not swallowing it.
+// Two shapes count as handling. It can call something that is not a logger -
+// the refund paths alert a person - and it can set a flag that a later
+// condition acts on. A catch that only logs, or that sets a flag nobody reads,
+// is still a swallow: that is the shape that made a failed write look done.
+const LOG_ONLY = /^(?:[\w$]+\.)*(?:logger|log|console)(?:\.[\w$]+)*\s*\(/;
+const ASSIGNMENT = /^([\w$]+(?:\.[\w$]+)*)\s*(?:\+|-|\|\||&&)?=(?![=>])/;
+
+// True when the catch swallows: it logs and/or sets flags, and nothing else
+// reads those flags afterwards in the same function.
+function catchSwallows(body, code, afterOffset, scopeEnd) {
+  // `.catch((e) => logger.error(e))` is an arrow, not a statement list: judge
+  // what the arrow returns.
+  const inner = body
+    .replace(/^\s*(?:async\s*)?\([^)]*\)\s*=>\s*/, "")
+    .replace(/^\s*[\w$]+\s*=>\s*/, "");
+  const statements = inner
+    .split(";")
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0);
+  const flags = [];
+  for (const statement of statements) {
+    if (LOG_ONLY.test(statement)) continue;
+    const assignment = statement.match(ASSIGNMENT);
+    if (assignment) {
+      flags.push(assignment[1].split(".")[0]);
+      continue;
+    }
+    // Anything else - a call that is not a logger, a return, a rethrow the
+    // pattern above already caught - is the failure being handled.
+    return false;
+  }
+  if (flags.length === 0) return true;
+  const tail = code.slice(afterOffset, scopeEnd);
+  return !flags.some((flag) => new RegExp(`\\b${flag}\\b`).test(tail));
+}
+
+function swallowingCatch(masked, code, lines, index, offset, callClose, scopeEnd) {
   // `.catch(logger.error)` after the call is a catch clause written shorter.
   if (typeof callClose === "number" && callClose > offset) {
     let after = callClose + 1;
@@ -782,7 +982,9 @@ function swallowingCatch(masked, code, lines, index, offset, callClose) {
       const end = open < 0 ? -1 : matching(masked, open, "(", ")");
       if (end > open) {
         const body = code.slice(open + 1, end);
-        if (!RETHROW.test(body)) return normalise(body).slice(0, 140);
+        if (!RETHROW.test(body) && catchSwallows(body, code, end + 1, scopeEnd)) {
+          return normalise(body).slice(0, 140);
+        }
       }
     }
   }
@@ -818,6 +1020,7 @@ function swallowingCatch(masked, code, lines, index, offset, callClose) {
   if (catchClose < 0) return null;
   const body = code.slice(catchOpen + 1, catchClose);
   if (RETHROW.test(body)) return null;
+  if (!catchSwallows(body, code, catchClose + 1, scopeEnd)) return null;
   return normalise(body).slice(0, 140);
 }
 
@@ -901,7 +1104,7 @@ function scanFile(relative, source, findings) {
         rule: PLURAL.has(method) ? "A" : "B",
         file: relative,
         line,
-        fn: scope.name,
+        fn: qualifiedName(lines, scope.name, lineIndexOf(lines, scope.start)),
         model,
         method,
         statement,
@@ -951,20 +1154,20 @@ function scanFile(relative, source, findings) {
         rule: "A",
         file: relative,
         line,
-        fn: scope.name,
+        fn: qualifiedName(lines, scope.name, lineIndexOf(lines, scope.start)),
         model,
         method,
         statement,
         unreadable,
       });
     } else if (SINGULAR.has(method)) {
-      const caught = swallowingCatch(masked, code, lines, index, at, close);
+      const caught = swallowingCatch(masked, code, lines, index, at, close, scope.end);
       if (!caught) continue;
       findings.push({
         rule: "B",
         file: relative,
         line,
-        fn: scope.name,
+        fn: qualifiedName(lines, scope.name, lineIndexOf(lines, scope.start)),
         model,
         method,
         statement,
