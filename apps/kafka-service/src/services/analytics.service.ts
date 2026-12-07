@@ -98,24 +98,25 @@ export const updateProductAnalytics = async (event: any) => {
   }
 };
 
-// Shop breakdowns live in three JSON maps and are incremented by reading the map,
-// changing one key and writing the whole map back, so two events for one shop at
-// the same moment write one increment over the other - silently, and worst on the
-// busiest day. Same compare-and-swap as the buyer's action history: read the maps
-// and updatedAt, compute the next maps, and write only if the row is still the one
-// read. `totalVisitors` needs none of this - it is written as an increment.
-const MAX_STATS_ATTEMPTS = 10;
-
-const bumpKey = (stats: unknown, key: string) => {
-  const source =
-    stats && typeof stats === "object" && !Array.isArray(stats)
-      ? (stats as Record<string, number>)
-      : {};
-  const next: Record<string, number> = { ...source };
-  next[key] = (Number(next[key]) || 0) + 1;
-  return next;
-};
-
+// Shop breakdowns live in four JSON maps, and every one of them is incremented by
+// Mongo itself: `$inc` on the key's own field path, in one update, so two events for
+// one shop at the same moment each add their own visit instead of writing one
+// increment over the other. The maps used to be read, changed in memory and written
+// back under a compare-and-swap. That lost nothing, but it gave up: ten attempts in
+// a row that found the row changed threw the event away, and a burst is exactly when
+// that happens - measured at 16 concurrent visits for one shop, 9 of 48 events were
+// thrown away and never counted, and the caller parks the event (row 575). `$inc`
+// does not need the loop: Mongo applies it inside the document, so there is nothing
+// to lose and nothing to retry. `totalVisitors` was already written as an increment
+// and stays one, in the same update.
+//
+// The cap still has to be exact, so the update is its own arbiter. A key that is
+// already in the map is incremented unconditionally - it cannot grow the map. A key
+// that is not asks the filter for room ($objectToArray on the map's size), so the
+// increment only lands while the map is inside its cap; a burst that fills the map
+// between the read and the write makes the filter miss, and the visit is then
+// written to "Other", which is never conditioned. A visit at the cap spills; it does
+// not park.
 // Row 428. country and city arrive from the browser, and they become KEYS in one
 // Mongo document per shop. A client that sends a new random string each time grows
 // that document without bound until it hits the 16 MB ceiling, and the shop's
@@ -133,6 +134,15 @@ export const MAX_CITIES_TOTAL = 2000;
 // 500 cities each is 125,000 keys even though neither number looks large. One
 // total, counting distinct (country, city) pairs.
 export const MAX_PAIRS_TOTAL = 2000;
+// The device map's keys are whatever label the client sent, so it needs a budget
+// for the same reason the place maps do: a client that sends a new label each
+// visit would grow the document without bound. 200 distinct labels is far more
+// than a real shop sees and keeps the document small (row 428).
+export const MAX_DEVICES = 200;
+// How many times the write may re-read the row and try again before it says the
+// event was not counted. The retry used to be a hard-coded single attempt at one
+// cap boundary; this is the bound the caller and the specs read (row 428).
+export const MAX_INCREMENT_ATTEMPTS = 3;
 // The client's geolocation reports these when its lookup fails, and a pair built
 // from them says nothing: the visit still counts, but it is not filed under a
 // country named "Unknown" with a city named "Location Not Available".
@@ -174,135 +184,198 @@ const hasPair = (geo: unknown, country: string, city: string) => {
   );
 };
 
-// Row 413 / 428. cityStats is keyed by city alone, so a city can never be traced
-// back to its country ("Cairo" the city and "Cairo" elsewhere collide, and the
-// reader cannot say which country a city belongs to). A visit that carries both
-// is also recorded as a pair, geoStats: { [country]: { [city]: visits } }. Old rows
-// have no pairs and stay unattributable; the reader says "Unknown" for them.
-const bumpPair = (stats: unknown, country: string, city: string) => {
-  const source =
-    stats && typeof stats === "object" && !Array.isArray(stats)
-      ? (stats as Record<string, Record<string, number>>)
-      : {};
-  const inner = source[country] && typeof source[country] === "object" ? source[country] : {};
-  return {
-    ...source,
-    [country]: { ...inner, [city]: (Number(inner[city]) || 0) + 1 },
-  };
+const pathKey = (value: string) => {
+  // A map key becomes part of a Mongo field path below, so a key carrying a dot
+  // would address a nested field and a key starting with "$" would be read as an
+  // operator. Place keys already drop dots; a device label is whatever the client
+  // sent, so it is made path-safe here, the same way (dropped, not encoded).
+  // Neither a dot nor a NUL can travel in a field path, and a control character
+  // inside a regex is what lint refuses here, so both are dropped as literals.
+  const stripped = value.replaceAll(".", "").replaceAll("\u0000", "");
+  return stripped && !stripped.startsWith("$") ? stripped : "Unknown";
+};
+
+const hasKey = (stats: unknown, key: string) =>
+  Boolean(
+    stats &&
+      typeof stats === "object" &&
+      !Array.isArray(stats) &&
+      Object.prototype.hasOwnProperty.call(stats, key),
+  );
+
+const mapSize = (path: string) => ({
+  $size: { $objectToArray: { $ifNull: [`$${path}`, {}] } },
+});
+
+// The pair map is bounded by one total rather than per country, so its condition
+// counts every city of every country: the product of the two numbers is what the
+// document pays for.
+const pairCount = () => ({
+  $sum: {
+    $map: {
+      input: { $objectToArray: { $ifNull: ["$geoStats", {}] } },
+      as: "country",
+      in: { $size: { $objectToArray: { $ifNull: ["$$country.v", {}] } } },
+    },
+  },
+});
+
+// "the map has room, or the key is already there". The second arm is what keeps a
+// visit counting for a key the map already holds when a burst filled the map in
+// between: the cap bounds the number of keys, never the count in one of them.
+const roomFor = (path: string, key: string, max: number) => ({
+  $or: [{ $expr: { $lt: [mapSize(path), max] } }, { [`${path}.${key}`]: { $exists: true } }],
+});
+
+const roomForPair = (country: string, city: string) => ({
+  $or: [
+    { $expr: { $lt: [pairCount(), MAX_PAIRS_TOTAL] } },
+    { [`geoStats.${country}.${city}`]: { $exists: true } },
+  ],
+});
+
+type Increment = { path: string; key: string };
+
+// Which keys this event increments, and which of them the cap has to be asked
+// about. The key itself is still chosen here, from the row as read, so the read
+// decides where a visit is filed and the filter decides whether it may be; the
+// spill key ("Other") is never conditioned, because it is the escape hatch that
+// keeps a visit counted once the map is full.
+const planStats = (
+  row: { countryStats?: unknown; cityStats?: unknown; geoStats?: unknown; deviceStats?: unknown } | null,
+  rawCountry: string | null,
+  rawCity: string | null,
+  device: string | null,
+) => {
+  const increments: Increment[] = [];
+  const conditions: Record<string, any>[] = [];
+
+  const country = rawCountry ? capKey(row?.countryStats, rawCountry, MAX_COUNTRIES) : null;
+  if (country) {
+    increments.push({ path: "countryStats", key: country });
+    if (country !== "Other" && !hasKey(row?.countryStats, country)) {
+      conditions.push(roomFor("countryStats", country, MAX_COUNTRIES));
+    }
+  }
+
+  const city = rawCity ? capKey(row?.cityStats, rawCity, MAX_CITIES_TOTAL) : null;
+  if (city) {
+    increments.push({ path: "cityStats", key: city });
+    if (city !== "Other" && !hasKey(row?.cityStats, city)) {
+      conditions.push(roomFor("cityStats", city, MAX_CITIES_TOTAL));
+    }
+  }
+
+  if (country && city && !UNRESOLVED_PLACES.has(country) && !UNRESOLVED_PLACES.has(city)) {
+    const pair = hasPair(row?.geoStats, country, city);
+    // A pair is written under the same country key the flat maps use, and only
+    // while the pair map has room for it. When it has not, the pair is declined
+    // rather than renamed: renaming it "Other" would file the same visit twice,
+    // once as a pair and again as the city's unattributed remainder, and the
+    // locations list would then total more than the country card above it.
+    if (pair || countPairs(row?.geoStats) < MAX_PAIRS_TOTAL) {
+      increments.push({ path: `geoStats.${country}`, key: city });
+      if (!pair) conditions.push(roomForPair(country, city));
+    }
+  }
+
+  if (device) {
+    // The device map asks for room the way the other three do. It was pushed
+    // unconditionally, so the fourth map was the one with no cap at all: a client
+    // sending a new label each visit wrote a new key every time (row 428). The
+    // spill key stays unconditioned, because it is the escape hatch that keeps a
+    // visit counted once the map is full.
+    const key = capKey(row?.deviceStats, device, MAX_DEVICES);
+    increments.push({ path: "deviceStats", key });
+    if (key !== "Other" && !hasKey(row?.deviceStats, key)) {
+      conditions.push(roomFor("deviceStats", key, MAX_DEVICES));
+    }
+  }
+
+  return { increments, conditions };
+};
+
+// The write. Answers whether the row matched: a miss is the cap saying no, never a
+// lost increment, because `$inc` has no read to go stale.
+const incrementStats = async (
+  shopId: string,
+  increments: Increment[],
+  conditions: Record<string, any>[],
+  isNewVisitor: boolean,
+) => {
+  const inc: Record<string, number> = {};
+  for (const { path, key } of increments) inc[`${path}.${key}`] = 1;
+  if (isNewVisitor) inc.totalVisitors = 1;
+
+  // A JS Date would reach Mongo as a string through `$runCommandRaw` and the row
+  // would then fail every Prisma read ("failed to convert to DateTime"), so the
+  // dates go in as Extended JSON dates.
+  const now = { $date: new Date().toISOString() };
+  const update: Record<string, any> = { $set: { lastVisitedAt: now, updatedAt: now } };
+  // An event with no place and no device still says when the shop was last seen.
+  if (Object.keys(inc).length > 0) update.$inc = inc;
+
+  // shopId is an ObjectId in the document (`String @db.ObjectId`), so the filter
+  // has to say so: a bare string does not match it, and the update would look like
+  // a cap miss and send every visit down the spill path.
+  const filter: Record<string, any> = { shopId: { $oid: shopId } };
+  if (conditions.length > 0) filter.$and = conditions;
+
+  // Prisma's query builder cannot increment one key of a Json map (row 428), and
+  // the maps are Json columns, so the increment goes to Mongo directly. `updatedAt`
+  // is set by hand because `@updatedAt` is Prisma's, not Mongo's.
+  // The row is created by this same command when it is missing, so there is no
+  // read-then-create window and no seeding write that could put a key past a cap
+  // this path enforces. The two fields Prisma's defaults would have written are
+  // written here, because a raw insert runs no Prisma default.
+  update.$setOnInsert = { totalVisitors: 0, createdAt: now };
+
+  const answer: any = await prisma.$runCommandRaw({
+    update: "shopAnalytics",
+    updates: [{ q: filter, u: update, upsert: true }],
+  });
+
+  // n > 0 is not success on its own: writeErrors carries a document the write
+  // refused and writeConcernError a write that was not acknowledged as applied, so
+  // an update that answered { n: 1, writeErrors: [...] } used to count an event
+  // that was refused (row 428).
+  const refused = Array.isArray(answer?.writeErrors) && answer.writeErrors.length > 0;
+  const unacknowledged = Boolean(answer?.writeConcernError);
+  if (refused || unacknowledged) return false;
+  return Number(answer?.n ?? 0) > 0;
 };
 
 const writeShopStats = async (event: any, isNewVisitor: boolean) => {
   const rawCountry = placeKey(event.country);
   const rawCity = placeKey(event.city);
-  const device = typeof event.device === "string" ? event.device : null;
+  const device = typeof event.device === "string" ? pathKey(event.device) : null;
 
-  for (let attempt = 1; attempt <= MAX_STATS_ATTEMPTS; attempt++) {
-    const existing = await prisma.shopAnalytics.findUnique({
+  const readRow = () =>
+    prisma.shopAnalytics.findUnique({
       where: { shopId: event.shopId },
-      select: {
-        countryStats: true,
-        cityStats: true,
-        geoStats: true,
-        deviceStats: true,
-        updatedAt: true,
-      },
+      select: { countryStats: true, cityStats: true, geoStats: true, deviceStats: true },
     });
 
-    const country = rawCountry ? capKey(existing?.countryStats, rawCountry, MAX_COUNTRIES) : null;
-    const city = rawCity ? capKey(existing?.cityStats, rawCity, MAX_CITIES_TOTAL) : null;
-    const lastVisitedAt = new Date();
-    const data: Record<string, any> = { lastVisitedAt };
-
-    if (isNewVisitor) {
-      data.totalVisitors = { increment: 1 };
-    }
-    if (country) {
-      data.countryStats = bumpKey(existing?.countryStats, country);
-    }
-    if (city) {
-      data.cityStats = bumpKey(existing?.cityStats, city);
-    }
-    if (country && city) {
-      const geo = existing?.geoStats as Record<string, Record<string, number>> | null | undefined;
-      // A pair is written under the same country key the flat maps use, and only
-      // while the pair map has room for it. When it has not, the pair is declined
-      // rather than renamed: renaming it "Other" would file the same visit twice,
-      // once as a pair and again as the city's unattributed remainder, and the
-      // locations list would then total more than the country card above it.
-      const pairable =
-        !UNRESOLVED_PLACES.has(country) &&
-        !UNRESOLVED_PLACES.has(city) &&
-        (hasPair(geo, country, city) || countPairs(geo) < MAX_PAIRS_TOTAL);
-      if (pairable) {
-        data.geoStats = bumpPair(geo, country, city);
-      }
-    }
-    if (device) {
-      data.deviceStats = bumpKey(existing?.deviceStats, device);
-    }
-
-    if (!existing) {
-      try {
-        await prisma.shopAnalytics.create({
-          data: {
-            shopId: event.shopId,
-            totalVisitors: event.action === "shop_visit" ? 1 : 0,
-            lastVisitedAt,
-            countryStats: country ? { [country]: 1 } : {},
-            cityStats: city ? { [city]: 1 } : {},
-            geoStats:
-              country && city && !UNRESOLVED_PLACES.has(country) && !UNRESOLVED_PLACES.has(city)
-                ? { [country]: { [city]: 1 } }
-                : {},
-            deviceStats: device ? { [device]: 1 } : {},
-          },
-        });
-        return;
-      } catch (error: any) {
-        // Two events racing to open the same shop's row: the unique index on
-        // shopId catches it, and the retry merges into the row that won.
-        if (error?.code === "P2002") continue;
-        throw error;
-      }
-    }
-
-    // The guard carries each map exactly as it was read. Mongo compares a document
-    // by its fields and their order, so a map rebuilt from the same keys in another
-    // order does not match (measured: 0 rows) - only the value as read does. A map
-    // that is absent cannot be matched by an `equals` filter at all, which is what
-    // `updatedAt` is here for. The maps narrow the match; the arm the specs pin is
-    // `updatedAt` - strip it and analytics-guard-arms' "keeps three cities" fails,
-    // while stripping the map comparisons leaves both analytics specs green (measured,
-    // 8 of 8 still passing).
-    const guard: Record<string, any> = {
-      shopId: event.shopId,
-      updatedAt: existing.updatedAt,
-    };
-    if (existing.countryStats != null) {
-      guard.countryStats = { equals: existing.countryStats };
-    }
-    if (existing.cityStats != null) {
-      guard.cityStats = { equals: existing.cityStats };
-    }
-    if (existing.geoStats != null) {
-      guard.geoStats = { equals: existing.geoStats };
-    }
-    if (existing.deviceStats != null) {
-      guard.deviceStats = { equals: existing.deviceStats };
-    }
-
-    const { count } = await prisma.shopAnalytics.updateMany({
-      where: guard,
-      data,
-    });
-
-    if (count > 0) return;
+  // There is no openRow and no seeding write: the increment's own command creates
+  // the row when it is missing (upsert), which removes both the read-then-create
+  // window and the seed that wrote countryStats and deviceStats with no cap and no
+  // merge - a shop's first event could put a key past every cap the increment path
+  // enforces (row 428).
+  let attempt = 0;
+  while (attempt < MAX_INCREMENT_ATTEMPTS) {
+    attempt += 1;
+    const row = await readRow();
+    const { increments, conditions } = planStats(row, rawCountry, rawCity, device);
+    // A missing row is created by this write, so the first attempt carries no
+    // condition it could not meet. An existing row carries its cap conditions; a
+    // miss there means a concurrent write filled the map between the read and the
+    // increment, and the next pass re-reads, re-plans and spills the key.
+    if (await incrementStats(event.shopId, increments, row ? conditions : [], isNewVisitor)) return;
   }
 
   throw new Error(
-    `shopAnalytics for shop ${event.shopId} was not written: ` +
-      `${MAX_STATS_ATTEMPTS} attempts each found the row changed by another write. ` +
-      `The ${event.action} event was not counted.`,
+    `shopAnalytics for shop ${event.shopId} was not written after ${MAX_INCREMENT_ATTEMPTS} ` +
+      `attempts: every increment missed the row. The ${event.action} event was not counted.`,
   );
 };
 

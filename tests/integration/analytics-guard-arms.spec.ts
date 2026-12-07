@@ -1,25 +1,28 @@
 /**
- * The compare-and-swap guard has two arms, and a row opened the way the seller
- * service opens one needs the second.
+ * The compare-and-swap guard on the buyer's action history has two arms, and a row
+ * opened the way the product opens one needs the second.
  *
- * `userAnalytics.actions` and the three `shopAnalytics` maps are written with a
- * compare-and-swap: the write only lands if the row is still the one that was read.
- * The guard carries the value that was read (a Json `equals` on the array, or on
- * each map) and `updatedAt`.
+ * `userAnalytics.actions` is written with a compare-and-swap: the write only lands
+ * if the row is still the one that was read. The guard carries the value that was
+ * read (a Json `equals` on the array) and `updatedAt`.
  *
- * A row whose `actions` is absent, or whose maps were never written, has nothing
- * for the `equals` arms to compare - and a Json `equals` cannot match an absent
- * field at all, so on such a row `updatedAt` is the only arm holding. That is not a
- * hypothetical shape: apps/seller-service/src/controllers/seller/analytics.ts opens
- * a shopAnalytics row with `shopId`, `totalVisitors` and `lastVisitedAt` and no maps
- * (row 428's file, its create branch), and a buyer's row is created without
- * `actions` by anything that writes only `lastVisited`.
+ * A row whose `actions` is absent has nothing for the `equals` arm to compare - and
+ * a Json `equals` cannot match an absent field at all - so on such a row `updatedAt`
+ * is the only arm holding. That is not a hypothetical shape: a buyer's row is created
+ * without `actions` by anything that writes only `lastVisited`.
  *
- * So this file opens each row the way the product opens it and runs the real
- * handlers concurrently. Drop the `updatedAt` arm and these cases fail; drop the
- * `equals` arms and the other two integration specs (user-analytics and
- * shop-analytics concurrency) fail. Neither arm is redundant, and this is the file
- * that says so for the absent-value one.
+ * So this file opens the row the way the product opens it and runs the real handler
+ * concurrently. Drop the `updatedAt` arm and this case fails; drop the `equals` arm
+ * and the user-analytics concurrency spec fails. Neither arm is redundant, and this
+ * is the file that says so for the absent-value one.
+ *
+ * The shop's maps left that group in row 428: they are incremented by Mongo in one
+ * update whose filter holds the cap, so there is no read for a guard to compare
+ * against. The first case below keeps the shape that used to need the second arm - a
+ * shopAnalytics row opened with no maps at all, the way
+ * apps/seller-service/src/controllers/seller/analytics.ts opens one - because that
+ * row still has to end up holding every city. It passes now for a different reason,
+ * and it fails if the increment stops creating the keys it needs.
  *
  * Needs a replica set:
  *   MONGO_TEST_URL='mongodb://localhost:27017/bingo_test?replicaSet=rs0&directConnection=true' npm run test:integration
@@ -99,8 +102,9 @@ it("keeps three cities when the shop row was opened with no maps at all", async 
     cities.map((city) => updateShopAnalytics({ action: "shop_visit", shopId, city })),
   );
 
-  // With the `updatedAt` arm gone there is nothing to compare on this row: all
-  // three writes match, and the map ends up holding whichever landed last.
+  // A row with no maps has nothing for a guard to compare against, which is why the
+  // maps are incremented rather than written back: each city's `$inc` creates its key
+  // in the document, so no write has to see what another wrote.
   expect((await readShop(shopId)).cityStats).toEqual({
     Cairo: 1,
     Giza: 1,

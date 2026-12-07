@@ -8,18 +8,11 @@
 // through the reader, so the claim is measured across both halves rather than
 // argued from one of them.
 const rows: any[] = [];
-const matches = (row: any, where: any) =>
-  Object.entries(where).every(([k, v]: [string, any]) =>
-    v && typeof v === "object" && "equals" in v && !(v instanceof Date)
-      ? JSON.stringify(row[k]) === JSON.stringify(v.equals)
-      : v instanceof Date
-        ? +row[k] === +v
-        : row[k] === v
-  );
-
 const SHOP = "aaaaaaaaaaaaaaaaaaaaaaaa";
 
-jest.mock("@packages/libs/prisma", () => ({
+jest.mock("@packages/libs/prisma", () => {
+  const { applyShopStats } = require("./shop-stats-fake");
+  return {
   __esModule: true,
   default: {
     uniqueShopVisitors: { findUnique: jest.fn(async () => null), create: jest.fn(async () => ({})), upsert: jest.fn(async () => ({})) },
@@ -29,18 +22,12 @@ jest.mock("@packages/libs/prisma", () => ({
       create: jest.fn(async ({ data }: any) => {
         rows.push({ ...data, updatedAt: new Date(1) });
       }),
-      updateMany: jest.fn(async ({ where, data }: any) => {
-        const row = rows.find((r) => matches(r, where));
-        if (!row) return { count: 0 };
-        for (const [k, v] of Object.entries<any>(data)) {
-          row[k] = v && typeof v === "object" && "increment" in v ? (row[k] || 0) + v.increment : v;
-        }
-        row.updatedAt = new Date(+row.updatedAt + 1);
-        return { count: 1 };
-      }),
     },
+    // One `update` command with `$inc` on map paths (row 428): the fake applies it.
+    $runCommandRaw: jest.fn(async (command: any) => applyShopStats(rows, command)),
   },
-}));
+  };
+});
 
 import { updateShopAnalytics, MAX_PAIRS_TOTAL } from "../../apps/kafka-service/src/services/analytics.service";
 import { fetchShopVisitorAnalytics } from "../../apps/seller-service/src/utils/dashboardData";

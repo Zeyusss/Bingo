@@ -3,16 +3,9 @@
 // must look like place names and their number is capped; the rest is counted under
 // "Unknown" or "Other" so the visit still counts and the document stays bounded.
 const rows: any[] = [];
-const matches = (row: any, where: any) =>
-  Object.entries(where).every(([k, v]: [string, any]) =>
-    v && typeof v === "object" && "equals" in v && !(v instanceof Date)
-      ? JSON.stringify(row[k]) === JSON.stringify(v.equals)
-      : v instanceof Date
-        ? +row[k] === +v
-        : row[k] === v
-  );
-
-jest.mock("@packages/libs/prisma", () => ({
+jest.mock("@packages/libs/prisma", () => {
+  const { applyShopStats } = require("./shop-stats-fake");
+  return {
   __esModule: true,
   default: {
     uniqueShopVisitors: { findUnique: jest.fn(async () => null), create: jest.fn(async () => ({})), upsert: jest.fn(async () => ({})) },
@@ -21,18 +14,12 @@ jest.mock("@packages/libs/prisma", () => ({
       create: jest.fn(async ({ data }: any) => {
         rows.push({ ...data, updatedAt: new Date(1) });
       }),
-      updateMany: jest.fn(async ({ where, data }: any) => {
-        const row = rows.find((r) => matches(r, where));
-        if (!row) return { count: 0 };
-        for (const [k, v] of Object.entries<any>(data)) {
-          row[k] = v && typeof v === "object" && "increment" in v ? (row[k] || 0) + v.increment : v;
-        }
-        row.updatedAt = new Date(+row.updatedAt + 1);
-        return { count: 1 };
-      }),
     },
+    // One `update` command with `$inc` on map paths (row 428): the fake applies it.
+    $runCommandRaw: jest.fn(async (command: any) => applyShopStats(rows, command)),
   },
-}));
+  };
+});
 
 import { updateShopAnalytics } from "../../apps/kafka-service/src/services/analytics.service";
 
@@ -61,7 +48,7 @@ it("does not file a failed geolocation lookup as a pair", async () => {
   await visit("Unknown", "Location Not Available");
   expect(rows[0].countryStats).toEqual({ Unknown: 1 });
   expect(rows[0].cityStats).toEqual({ "Location Not Available": 1 });
-  expect(rows[0].geoStats).toEqual({});
+  expect(rows[0].geoStats ?? {}).toEqual({});
 });
 
 it("does not take a prototype key for an existing one at the cap", async () => {
