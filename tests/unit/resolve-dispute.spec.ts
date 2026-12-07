@@ -100,12 +100,18 @@ describe("resolveDeliveryDispute", () => {
     expect(res.status).toHaveBeenCalledWith(200);
   });
 
-  it("tells nobody the refund happened when the write that records it failed", async () => {
+  it("tells the buyer about the record and the seller about the money when the write that records it failed", async () => {
     // The refund-status write rejects. The record still says what it said before,
-    // so neither party may be told the money came back - and neither may be told
-    // nothing was paid, which is the opposite lie when the provider did issue the
-    // refund. "A person has to record this" is the only sentence true in both
-    // directions, which is what the admin alert is for.
+    // so the buyer - whose own order page reads that record - may not be told the
+    // money came back, and may not be told nothing was paid either: "a person has
+    // to record this" is the sentence true in both directions.
+    //
+    // The seller has no such page: their order view reads `refundStatus` only to
+    // decide whether an order is paid, and a cancelled order never is. What they
+    // can act on is the money, which the provider's answer decides and our write
+    // does not, so the seller gets that sentence. Telling them about a record they
+    // cannot see or repair is the mistake the open-case sentence was taken out of
+    // seller copy for.
     db.users.findFirst.mockResolvedValue({ id: "admin-1" });
     db.orders.update.mockRejectedValueOnce(new Error("mongo went away"));
 
@@ -121,16 +127,20 @@ describe("resolveDeliveryDispute", () => {
     const seller = notices.find((data: any) => data.receiverId === "seller-1");
     expect(buyer).toBeDefined();
     expect(seller).toBeDefined();
-    for (const notice of [buyer, seller]) {
-      // Not "the money came back"...
-      expect(notice.message).not.toMatch(/payment was refunded|has been issued/);
-      // ...and not the opposite lie either.
-      expect(notice.message).not.toMatch(/nothing was paid|no payment was taken/i);
-      // Positive, not only two negatives: the sentence that is true in both
-      // directions has to be the one that is there. A reworded claim ("the refund
-      // was processed by the payment provider") passes both negatives above.
-      expect(notice.message).toMatch(/a person has to check it and record it/);
-    }
+
+    // The buyer: not "the money came back", not the opposite lie, and the
+    // sentence that is true in both directions has to be the one that is there -
+    // a reworded claim would pass both negatives.
+    expect(buyer.message).not.toMatch(/payment was refunded|has been issued/);
+    expect(buyer.message).not.toMatch(/nothing was paid|no payment was taken/i);
+    expect(buyer.message).toMatch(/a person has to check it and record it/);
+
+    // The seller: the money, which is what their side can act on. The absence of
+    // the record sentence is the assertion with teeth - a copy carrying both
+    // would pass every presence check above.
+    expect(seller.message).toMatch(/the payment was refunded/);
+    expect(seller.message).not.toMatch(/has not been recorded/);
+
     const admin = notices.find((data: any) => data.receiverId === "admin-1");
     // Pinned, not /refund/: an admin notice that the refund went through would
     // pass a loose match.

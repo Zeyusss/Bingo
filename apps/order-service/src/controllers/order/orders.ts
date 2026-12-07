@@ -3104,22 +3104,28 @@ export const resolveDeliveryDispute = async (
     // A refund the provider accepted is on its way, not one that failed: saying
     // it "did not go through" to the buyer and the seller describes a different
     // problem and invites a second refund.
-    const refundSentence =
+    // What the money did. The provider's answer does not depend on our write, so
+    // this is known even on the branch where the write failed - and it is the only
+    // sentence the seller can do anything with.
+    const moneySentence =
       isCashOnDeliveryOrder(order.paymentMethod)
         ? " and the cash refund is settled by hand"
-        : // The write that records the refund failed, so the order says nothing
-          // about it. Neither "the payment was refunded" nor "nothing was paid" is
-          // true of the record: a re-read would return the OLD status, and the
-          // money may well have moved. "A person has to record this" is the only
-          // sentence true in both directions, which is what the admin alert above
-          // already says.
-          !refundRecorded
-          ? " and the refund has not been recorded on the order yet, so a person has to check it and record it"
-          : refundOutcome === "refunded"
+        : refundOutcome === "refunded"
           ? " and the payment was refunded"
           : refundOutcome === "pending" && refundAccepted
             ? " and the refund was accepted and is still settling with the payment provider, so it has not appeared yet"
             : ` and the automatic refund did not go through, so ${MANUAL_REFUND_PROMISE_SELLER_CLAUSE}`;
+    // The buyer's copy also has to be true against their own order page, which
+    // still shows the status the claim wrote when this write failed, so on that
+    // branch the buyer is told about the record instead of the money. The seller
+    // has no such page - the seller's order view reads `refundStatus` only to
+    // decide whether an order is paid, and a cancelled order never is - so a
+    // sentence about our record tells them about a screen they do not have, which
+    // is the shape the open-case sentence was taken out of seller copy for.
+    const refundSentence =
+      !refundRecorded && !isCashOnDeliveryOrder(order.paymentMethod)
+        ? " and the refund has not been recorded on the order yet, so a person has to check it and record it"
+        : moneySentence;
     const buyerMessage =
       resolution === "delivered"
         ? `Order ${order.id}: the delivery was confirmed, so the order is paid out to the seller and no longer on hold.`
@@ -3130,10 +3136,14 @@ export const resolveDeliveryDispute = async (
           : `Order ${order.id}: the delivery dispute was resolved for the buyer. The order is cancelled${refundSentence}.`;
     // The seller does not get the buyer's promise with it: the confirmation the
     // pending message promises is sent to the buyer alone when the sweep settles
-    // the refund, so the seller's line says only what is known.
+    // the refund, so the seller's line says only what is known. Nor does the
+    // seller get the buyer's record-gap sentence: what they can act on is the
+    // money, and their own view of the order says nothing about the refund.
     const sellerMessage = refundUnknown
       ? `Order ${order.id}: the delivery dispute was resolved for the buyer. The order is cancelled and its refund has not been confirmed with the payment provider yet.`
-      : buyerMessage;
+      : resolution === "delivered"
+        ? buyerMessage
+        : `Order ${order.id}: the delivery dispute was resolved for the buyer. The order is cancelled${moneySentence}.`;
     try {
       const receivers = [order.userId, order.shop?.sellerId].filter(Boolean) as string[];
       for (const receiverId of receivers) {
