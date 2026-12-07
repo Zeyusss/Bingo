@@ -238,8 +238,22 @@ jobs:
       #     and in the script;
       #   - the unlisted count at zero. Every run prints found / allow-listed /
       #     unlisted per rule, so the number to close is the one on the last run.
+      # Flipping this to --strict is a scheduled act, not an intention: the one
+      # site it would fail on is case-decision.ts:254 (row 693, deliberately
+      # unlisted). Close that site, watch the unlisted count reach zero on the
+      # run, then add --strict to the line below in its own PR.
       - name: Guarded writes read their count
         run: node scripts/count-guard-check.js
+
+      # Required, not advisory. The defect this catches is exactly the one that
+      # bit us with CONTACT_INBOX_EMAIL: the code refuses to run without the
+      # variable and neither .env.example nor DEPLOY.md mentions it, so a fresh
+      # environment boots fine and the feature fails closed at runtime with
+      # nothing telling an operator the variable exists. It reads both files
+      # against the variables the code requires; --strict fails when any is
+      # undocumented in either, and a mention inside a sentence does not count.
+      - name: Required env vars are documented
+        run: node scripts/env-required-check.js --strict
 
       - uses: nrwl/nx-set-shas@v4
 
