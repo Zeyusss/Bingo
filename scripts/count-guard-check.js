@@ -124,6 +124,15 @@
 //    only where the helper is, not at its callers: this reader does not join a
 //    helper to the places it is called from.
 //  - `.d.ts` files and test fixtures are not scanned.
+//  - Two byte-identical statements in the same function cannot be told apart by
+//    an entry, so neither can be allow-listed. `claimAndRestock` in orders.ts
+//    holds two copies of the same product fallback restock (the order path and
+//    the cancel path); one entry matches both findings and is refused as
+//    ambiguous, two entries cover one finding each and are refused as
+//    duplicates. Both sites stay unlisted on purpose. Listing them needs an
+//    entry that names the line as well as the statement, and a line-keyed entry
+//    needs a test proving a stale line is a dead entry and does not quietly
+//    cover whatever moved into it.
 "use strict";
 
 const fs = require("node:fs");
@@ -385,6 +394,33 @@ const ALLOW = [
       "tx.products.updateMany({ where: withProductNotDeleted({ shopId: shop.id, }), data: { isDeleted: true, deletedAt: now }, })",
     reason:
       "The hide is idempotent and the job is meant to be re-runnable: zero matches means this shop has no live products left to hide, and the deletion continues either way.",
+  },
+  {
+    rule: "A",
+    file: "apps/order-service/src/controllers/order/orders.ts",
+    fn: "settleManualOrderRefund",
+    stmt:
+      "tx.orders.updateMany({ where: { id: orderId, OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }], }, data: { refundedMinor: owedMinor }, })",
+    reason:
+      "Idempotent by construction: the write sets refundedMinor only where the row has none, so zero means somebody else already set it and this settlement is the duplicate. Nothing is left owed and nothing is overwritten.",
+  },
+  {
+    rule: "A",
+    file: "apps/order-service/src/controllers/order/shared.ts",
+    fn: "completeOrders",
+    stmt:
+      "tx.orders.updateMany({ where: { id: { in: done.map((order: any) => order.id) } }, data: { notifyPendingAt: new Date() }, })",
+    reason:
+      "The stamp lands on orders this run claimed in the same transaction, so a mismatch means the transaction is broken, not that a caller was wrong. Zero is the claim failing, and the claim itself already reports that.",
+  },
+  {
+    rule: "A",
+    file: "apps/product-service/src/utils/discount-code-claim.ts",
+    fn: "releaseDiscountCodeClaim",
+    stmt:
+      "prisma.discountCodeClaims.deleteMany({ where: { sellerId, lockedAt } })",
+    reason:
+      "The sellerId and lockedAt match is the ownership check, so zero is the answer it is asking for: this request no longer owns the claim and there is nothing of its own to release. The function returns void and its caller releases in a finally, so that answer is never read - deliberately, because the claim goes stale on its own and a release that throws is logged rather than turned into a failed create for a code that is already written.",
   },
   {
     rule: "A",
