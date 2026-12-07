@@ -1162,9 +1162,11 @@ export const createPaymentSession = async (
               });
             if (!claim.ok) {
               throw new ValidationError(
-                claim.reason === "per-user"
-                  ? "You have already used this coupon."
-                  : "This coupon has been fully used.",
+                claim.reason === "no-user"
+                  ? "Sign in to use this coupon."
+                  : claim.reason === "per-user"
+                    ? "You have already used this coupon."
+                    : "This coupon has been fully used.",
               );
             }
           }
