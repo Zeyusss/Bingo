@@ -1,3 +1,5 @@
+import { createLogger } from "@packages/libs/logs/structured-logger";
+
 // A coupon use that a checkout in progress holds.
 //
 // The per-user limit used to be checked only against coupon_redemptions, which
@@ -10,6 +12,11 @@
 // counted against the global cap by adding the live claims to it: incrementing
 // usedCount at checkout would put a number there the usage reconcile cannot
 // explain, and that job would set it back down.
+
+// The allowance give-backs below are the only place a buyer's per-code allowance
+// moves down without a checkout asking for it, so their failure is reported from
+// here rather than from five call sites.
+const logger = createLogger("order-service");
 
 // Only a floor: a checkout passes its own expiry, which is the session's maximum
 // life. This is what a caller with no session clock falls back to.
@@ -145,10 +152,23 @@ export const giveBackCouponUse = async ({
   // Same reason as takeUserUse: without a user id this where clause matches the
   // coupon alone and would hand back a use on every buyer's allowance for it.
   if (!userId) return;
-  await prisma.coupon_user_usage.updateMany({
+  const written = await prisma.coupon_user_usage.updateMany({
     where: { couponId, userId, count: { gt: 0 } },
     data: { count: { decrement: 1 } },
   });
+  // The guard is `count > 0`, so a miss means one of two things and the count
+  // cannot tell them apart: the buyer has no allowance document yet, which is
+  // benign because the next claim seeds it from their redemption rows, or the
+  // document reads zero, in which case the use was not handed back and their
+  // next checkout can be refused a code they still hold. Both are said, because
+  // reading the row to separate them would put a second query inside a caller's
+  // transaction on a path that is already unwinding a coupon use.
+  const handedBack = Number(written?.count);
+  if (Number.isFinite(handedBack) && handedBack === 0) {
+    logger.warning(
+      `Coupon ${couponId}: a use was not handed back to buyer ${userId}, because their allowance document is missing or already reads zero. If it reads zero they can be refused a use they hold; the next claim re-seeds the document from their redemption rows.`,
+    );
+  }
 };
 
 /**

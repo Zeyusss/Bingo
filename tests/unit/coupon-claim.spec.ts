@@ -1,6 +1,13 @@
 // A coupon use held by a checkout in progress. The point of the claim is that
 // the per-user limit is checked against uses that are in flight, not only
 // against redemptions, which are written when the money arrives.
+// The allowance give-back reports its own shortfall, so the service logger is a
+// double here rather than the real one, which builds a Kafka producer on import.
+const mockLogger = { info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() };
+jest.mock("@packages/libs/logs/structured-logger", () => ({
+  createLogger: () => mockLogger,
+}));
+
 import {
   CLAIM_TTL_MS,
   claimCouponForCheckout,
@@ -541,6 +548,34 @@ describe("a coupon use with no buyer attached", () => {
     expect(prisma.coupon_user_usage.updateMany).not.toHaveBeenCalled();
     expect(prisma.coupon_claims.upsert).not.toHaveBeenCalled();
     expect(store.claims).toHaveLength(0);
+  });
+
+  it("says when a use was not handed back because the allowance had nothing to give", async () => {
+    // The document is there and reads zero, so the guarded decrement matches
+    // nothing. The use is not handed back and the buyer can be refused a code
+    // they still hold; the write's count is the only thing that knows.
+    const { prisma, store } = makePrisma();
+    store.usages.push({ couponId: "c1", userId: "u1", count: 0 });
+
+    await giveBackCouponUse({ prisma, couponId: "c1", userId: "u1" });
+
+    expect(store.usages).toEqual([{ couponId: "c1", userId: "u1", count: 0 }]);
+    expect(mockLogger.warning).toHaveBeenCalledWith(
+      expect.stringContaining("a use was not handed back to buyer u1"),
+    );
+  });
+
+  it("says nothing when the use goes back", async () => {
+    const { prisma, store } = makePrisma();
+    store.usages.push({ couponId: "c1", userId: "u1", count: 1 });
+    // Counted from here rather than from zero: this spec does not clear the
+    // doubles between cases, so an earlier case's line would read as this one's.
+    const before = mockLogger.warning.mock.calls.length;
+
+    await giveBackCouponUse({ prisma, couponId: "c1", userId: "u1" });
+
+    expect(store.usages).toEqual([{ couponId: "c1", userId: "u1", count: 0 }]);
+    expect(mockLogger.warning.mock.calls.length).toBe(before);
   });
 
   it("does not give a use back, or take one, when there is no user to move it for", async () => {
