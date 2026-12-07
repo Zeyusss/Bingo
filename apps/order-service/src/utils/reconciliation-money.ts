@@ -28,10 +28,22 @@ import type { RefundProviderState } from "./processRefund";
 // and this one has to stay a pure decision the specs can call without a database.
 const totalMinorOf = (total?: number | null) => Math.round(Number(total ?? 0) * 100);
 
-// Every state that means money is going back or has gone back: "pending" is a
-// refund the job is retrying, "manual" and "manual_pending" are refunds the
-// provider would not send, and "refunded" is done.
-const REFUND_STATES = ["pending", "manual", "manual_pending", "refunded"];
+// Every state that means a refund decision already exists on this order, so no
+// other path may refund it, queue a refund on it, or close it as though a refund
+// were owed: "pending" is a refund the job is retrying, "manual" and
+// "manual_pending" are refunds the provider would not send, "refunded" is done,
+// and "disputed" is the bank's decision about the same money. The chargeback
+// handler writes "disputed" on every order of the payment intent that has no
+// refund on it, including one still in pending_payment (orders.ts:1188-1213), and
+// a refund issued under it pays the buyer while the bank takes the money back
+// too, which is what the cancel guard at orders.ts:4314-4325 refuses. The drain
+// that queues a session's refunds asks the same question, and a second copy of
+// this list is a second answer to it.
+//
+// "failed" and "manual_settled" are absent because they are case-row states: both
+// are written only on order_cases (case-decision.ts:676, :413), never on
+// orders.refundStatus.
+export const REFUND_DECIDED_STATES = ["pending", "manual", "manual_pending", "refunded", "disputed"];
 
 const money = (minor: number) => `EGP ${(minor / 100).toFixed(2)}`;
 
@@ -143,11 +155,14 @@ export const refundOutcome = (
     };
   }
 
-  if (status && REFUND_STATES.includes(status)) {
+  if (status && REFUND_DECIDED_STATES.includes(status)) {
     return {
       kind: "refused",
       reason: "in_flight",
-      completionRefusal: `This order's money is already in the refund path (${status}), so completing it would deliver an order that is being paid back.`,
+      completionRefusal:
+        status === "disputed"
+          ? "This order's payment is under a bank dispute: the money is not ours to refund, and completing it would deliver an order the bank is taking the money back for."
+          : `This order's money is already in the refund path (${status}), so completing it would deliver an order that is being paid back.`,
     };
   }
 

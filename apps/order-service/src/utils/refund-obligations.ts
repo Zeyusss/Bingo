@@ -30,6 +30,7 @@
 // decision with nothing to drain, and "held" is money that stays where it is
 // because another case still holds an order of the session.
 import { noCaseHoldsTheMoney } from "./case-rules";
+import { REFUND_DECIDED_STATES } from "./reconciliation-money";
 
 export type DrainOutcome = "drained" | "nothing_owed" | "held";
 
@@ -40,6 +41,34 @@ export interface DrainResult {
 
 const OWED_NOTE =
   "Payment captured but the order could not complete while a case held the money; the case decided, so the refund is queued.";
+
+// An order whose refund state does not forbid the drain from closing it.
+//
+// REFUND_DECIDED_STATES is the shared answer to "a refund decision already exists
+// on this order", and it is what keeps the drain off an order whose money is
+// already going back, already gone back, in a person's hands, or under a bank
+// dispute. `pending` is the one decided state that still needs this drain: the
+// settle job picks a pending refund up from a Cancelled order
+// (settle-pending-refund.cli.ts:30) and the drain's candidates are
+// pending_payment or abandoned, so leaving a pending order alone here is what
+// would strand it and the buyer would never be paid back. It is closed by a
+// status-only write instead, below, which makes it settle-eligible without
+// writing the owed note over a refund that is already moving.
+const REFUND_ALREADY_DECIDED = REFUND_DECIDED_STATES.filter((state) => state !== "pending");
+
+// `{ notIn: [...] }` on its own is not this filter: refundStatus is optional, an
+// order written before the column existed has it absent rather than null, and
+// Prisma does not match a negated literal against an absent field (see
+// packages/libs/mongo/unset.ts). Those absent rows are orders with no refund on
+// them, which is exactly what this clause has to keep, so it carries both arms.
+// Spelled once because the drain reads it and writes it, and two copies of a
+// filter are two answers.
+export const refundNotDecided = {
+  OR: [
+    { refundStatus: { notIn: [...REFUND_ALREADY_DECIDED] } },
+    { refundStatus: { isSet: false } },
+  ],
+};
 
 export const drainRefundObligationBySession = async (
   db: any,
@@ -86,15 +115,21 @@ export const drainRefundObligationBySession = async (
   // What this drain may close: the session's orders no case holds, minus the one
   // this decision decided, minus any order a case has ever been opened on. A
   // decided case's order is that decision's to settle - a no_refund there keeps
-  // its money - and closing it here would return money a person kept.
+  // its money - and closing it here would return money a person kept. And minus
+  // any order whose own refund has started or finished: the close below writes
+  // refundStatus "pending" with an owed note, so an order already in that flow
+  // would be queued for a second payment, with only the settle job's own check
+  // standing between that and the buyer being paid twice.
   const candidates = await db.orders.findMany({
     where: {
       sessionId: input.sessionId,
       status: { in: ["pending_payment", "abandoned"] },
       ...(input.excludeOrderId ? { id: { not: input.excludeOrderId } } : {}),
-      ...noCaseHoldsTheMoney(),
+      // In the same AND list as the case clause, so the two cannot overwrite
+      // each other's key.
+      AND: [...noCaseHoldsTheMoney().AND, refundNotDecided],
     },
-    select: { id: true },
+    select: { id: true, refundStatus: true },
   });
   const candidateIds: string[] = (candidates ?? []).map((row: any) => row.id);
   const everCased: string[] = candidateIds.length
@@ -107,17 +142,28 @@ export const drainRefundObligationBySession = async (
     : [];
   const toClose = candidateIds.filter((id) => !everCased.includes(id));
 
-  const closed = toClose.length
+  // A pending refund needs the order cancelled and nothing else: its refund is
+  // already queued, so the status-only write leaves its refundStatus and its note
+  // exactly as they are and does not re-queue money that is already moving.
+  const pendingRefund = toClose.filter(
+    (id) => (candidates ?? []).find((row: any) => row.id === id)?.refundStatus === "pending",
+  );
+  const toQueue = toClose.filter((id) => !pendingRefund.includes(id));
+  const closeWhere = (ids: string[]) => ({
+    id: { in: ids },
+    sessionId: input.sessionId,
+    status: { in: ["pending_payment", "abandoned"] },
+    // Kept on the write as well as on the read above: the clause every
+    // unattended close carries, because settle-pending-refund selects
+    // Cancelled + refundStatus "pending" with no case filter of its own. And the
+    // refund state, for the same reason it is on the read: an order whose refund
+    // started between the two must not be rewritten as owed.
+    AND: [...noCaseHoldsTheMoney().AND, refundNotDecided],
+  });
+
+  const queued = toQueue.length
     ? await db.orders.updateMany({
-        where: {
-          id: { in: toClose },
-          sessionId: input.sessionId,
-          status: { in: ["pending_payment", "abandoned"] },
-          // Kept on the write as well as on the read above: the clause every
-          // unattended close carries, because settle-pending-refund selects
-          // Cancelled + refundStatus "pending" with no case filter of its own.
-          ...noCaseHoldsTheMoney(),
-        },
+        where: closeWhere(toQueue),
         data: {
           status: "Cancelled",
           refundStatus: "pending",
@@ -126,6 +172,13 @@ export const drainRefundObligationBySession = async (
         },
       })
     : { count: 0 };
+  const cancelledOnly = pendingRefund.length
+    ? await db.orders.updateMany({
+        where: closeWhere(pendingRefund),
+        data: { status: "Cancelled", updatedAt: now },
+      })
+    : { count: 0 };
+  const closed = { count: Number(queued?.count ?? 0) + Number(cancelledOnly?.count ?? 0) };
 
   // What is left in the session that a case still holds. Anything left means the
   // obligation is not finished and stays held for that case's decision.
