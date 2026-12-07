@@ -577,7 +577,9 @@ function objectEntries(masked, code, open) {
     if (!text) continue;
     const trimmedAt = start + (masked.slice(start, end).length - masked.slice(start, end).trimStart().length);
     if (view.startsWith("...")) {
-      entries.push({ key: null, value: text.slice(3).trim(), valueAt: -1 });
+      let spreadAt = trimmedAt + 3;
+      while (spreadAt < masked.length && /\s/.test(masked[spreadAt])) spreadAt++;
+      entries.push({ key: null, value: text.slice(3).trim(), valueAt: spreadAt });
       continue;
     }
     const m = view.match(/^(["']?)([\w$]+)\1\s*:/);
@@ -669,39 +671,64 @@ function ternaryColon(view, q) {
   return -1;
 }
 
-// The open brace of `const NAME = {` above `before`, or -1.
+// The offset of the initializer in `const NAME = ...` above `before`, or -1.
+// The initializer is followed wherever it goes: a literal, a call, a ternary.
 function declarationBefore(masked, before, name) {
-  const pattern = new RegExp("(?:^|[^\\w$.])(?:const|let|var)\\s+" + name + "\\s*=\\s*\\{", "g");
+  const pattern = new RegExp("(?:^|[^\\w$.])(?:const|let|var)\\s+" + name + "\\s*=\\s*", "g");
   const text = masked.slice(0, before);
   let found = -1;
   let m;
-  while ((m = pattern.exec(text))) found = m.index + m[0].length - 1;
+  while ((m = pattern.exec(text))) found = m.index + m[0].length;
   return found;
 }
 
-// The object literal a helper returns, or null when it cannot be resolved.
-function returnLiteral(masked, code, bodyOpen) {
+// The end of the expression that starts at `at`: the `;` that closes the
+// statement, or the line break that ends it when the next line does not continue
+// it. A ternary written across lines continues, so `?` and `:` at the start of a
+// line keep it open.
+function expressionEnd(masked, at) {
+  let depth = 0;
+  for (let i = at; i < masked.length; i++) {
+    const c = masked[i];
+    if (c === "(" || c === "[" || c === "{") depth++;
+    else if (c === ")" || c === "]" || c === "}") depth--;
+    else if (c === ";" && depth <= 0) return i;
+    else if (c === "\n" && depth <= 0) {
+      let j = i + 1;
+      while (j < masked.length && /\s/.test(masked[j])) j++;
+      if (!/^[.?:+\-*/&|,]/.test(masked[j] || "")) return i;
+    }
+  }
+  return masked.length;
+}
+
+// The expression a helper returns, or null when the body has no return in it.
+// Kept as text rather than as an object literal because a helper may return a
+// ternary and one branch is still the guard - tokenVersionGuard is exactly that.
+function returnedExpression(masked, code, bodyOpen) {
   const close = matching(masked, bodyOpen, "{", "}");
   if (close < 0) return null;
   const body = masked.slice(bodyOpen, close);
-  const m = body.match(/\breturn\s*\{/);
+  const m = body.match(/\breturn\b/);
   if (!m) return null;
-  const open = bodyOpen + m.index + m[0].length - 1;
-  const end = matching(masked, open, "{", "}");
-  if (end < 0) return null;
-  return code.slice(open, end + 1);
+  let start = bodyOpen + m.index + m[0].length;
+  while (start < masked.length && /\s/.test(masked[start])) start++;
+  return code.slice(start, expressionEnd(masked, start)).trim();
 }
 
-// Every name in the tree that holds or returns an object literal, plus the
-// aliases (`export const withProductNotDeleted = withNotDeleted;`).
+// Every name in the tree that holds or returns an expression, plus the aliases
+// (`export const withProductNotDeleted = withNotDeleted;`). A name defined twice
+// with different bodies is ambiguous and resolves to nothing.
 function collectHelpers(sources) {
   const defs = new Map();
   const touch = (name) => {
-    if (!defs.has(name)) defs.set(name, { literals: new Set(), aliases: new Set() });
+    if (!defs.has(name)) defs.set(name, { bodies: new Set(), aliases: new Set() });
     return defs.get(name);
   };
-  const addLiteral = (name, literal) => {
-    if (literal) touch(name).literals.add(literal);
+  const addBody = (name, body) => {
+    // An array literal is never a where or a data side; a same-named constant
+    // that holds one would otherwise make the real helper ambiguous.
+    if (body && !body.startsWith("[")) touch(name).bodies.add(body);
   };
 
   for (const { source } of sources) {
@@ -712,10 +739,10 @@ function collectHelpers(sources) {
     for (const m of masked.matchAll(/(?:export\s+)?(?:const|let|var)\s+([\w$]+)\s*=\s*\{/g)) {
       const open = m.index + m[0].length - 1;
       const close = matching(masked, open, "{", "}");
-      if (close > open) addLiteral(m[1], code.slice(open, close + 1));
+      if (close > open) addBody(m[1], code.slice(open, close + 1));
     }
 
-    // const NAME = (...) => { ... } or => ({ ... })
+    // const NAME = (...) => <expression>, => ({ ... }) or => { ... return ... }
     for (const m of masked.matchAll(
       /(?:export\s+)?(?:const|let|var)\s+([\w$]+)\s*=\s*(?:async\s*)?(?:\([^()]*\)|[\w$]+)\s*=>/g
     )) {
@@ -726,17 +753,18 @@ function collectHelpers(sources) {
         while (i < masked.length && /\s/.test(masked[i])) i++;
         if (masked[i] === "{") {
           const close = matching(masked, i, "{", "}");
-          if (close > i) addLiteral(m[1], code.slice(i, close + 1));
+          if (close > i) addBody(m[1], code.slice(i, close + 1));
         }
         continue;
       }
-      if (masked[i] === "{") addLiteral(m[1], returnLiteral(masked, code, i));
+      if (masked[i] === "{") addBody(m[1], returnedExpression(masked, code, i));
+      else addBody(m[1], code.slice(i, expressionEnd(masked, i)).trim());
     }
 
-    // function NAME(...) { ... return { ... } ... }
+    // function NAME(...) { ... return ... }
     for (const m of masked.matchAll(/(?:export\s+)?(?:async\s+)?function\s+([\w$]+)\s*\([^()]*\)[^{]*\{/g)) {
       const open = m.index + m[0].length - 1;
-      addLiteral(m[1], returnLiteral(masked, code, open));
+      addBody(m[1], returnedExpression(masked, code, open));
     }
 
     // const NAME = OTHER;
@@ -748,25 +776,27 @@ function collectHelpers(sources) {
   return defs;
 }
 
-function helperLiteral(name, helpers, seen = new Set()) {
+function helperBody(name, helpers, seen = new Set()) {
   const def = helpers.get(name);
   if (!def || seen.has(name)) return null;
-  if (def.literals.size === 1) return [...def.literals][0];
-  if (def.literals.size > 1) return null;
+  if (def.bodies.size === 1) return [...def.bodies][0];
+  if (def.bodies.size > 1) return null;
   seen.add(name);
   for (const alias of def.aliases) {
-    const literal = helperLiteral(alias, helpers, seen);
-    if (literal) return literal;
+    const body = helperBody(alias, helpers, seen);
+    if (body) return body;
   }
   return null;
 }
 
 // What a where or a data side says, following the three shapes above.
-function readShape(masked, code, at, kind, helpers, depth = 0) {
+function readShape(masked, code, at, kind, helpers, depth = 0, loose = false) {
   while (at >= 0 && at < masked.length && /\s/.test(masked[at])) at++;
   if (at < 0 || at >= masked.length) return unreadableShape(kind);
   if (masked[at] === "{") {
-    return kind === "where" ? readWhere(masked, code, at) : readData(masked, code, at);
+    return kind === "where"
+      ? readWhere(masked, code, at, { loose, helpers })
+      : readData(masked, code, at, { loose });
   }
   if (depth > 4) return unreadableShape(kind);
   const view = masked.slice(at, valueEnd(masked, at));
@@ -775,37 +805,40 @@ function readShape(masked, code, at, kind, helpers, depth = 0) {
   if (question >= 0) {
     const colon = ternaryColon(view, question);
     if (colon < 0) return unreadableShape(kind);
-    const left = readShape(masked, code, at + question + 1, kind, helpers, depth + 1);
-    const right = readShape(masked, code, at + colon + 1, kind, helpers, depth + 1);
+    const left = readShape(masked, code, at + question + 1, kind, helpers, depth + 1, loose);
+    const right = readShape(masked, code, at + colon + 1, kind, helpers, depth + 1, loose);
     return kind === "where"
       ? { readable: left.readable && right.readable, guarded: left.guarded || right.guarded }
       : { readable: left.readable && right.readable, state: left.state || right.state };
   }
 
+  if (masked[at] === "(") {
+    // A parenthesised expression says what the expression inside says.
+    const close = matching(masked, at, "(", ")");
+    if (close < 0) return unreadableShape(kind);
+    return readShape(masked, code, at + 1, kind, helpers, depth + 1, loose);
+  }
+
   const identifier = view.match(/^\s*([\w$]+)\s*$/);
   if (identifier) {
-    const open = declarationBefore(masked, at, identifier[1]);
-    if (open >= 0) {
-      return kind === "where" ? readWhere(masked, code, open) : readData(masked, code, open);
+    const start = declarationBefore(masked, at, identifier[1]);
+    if (start >= 0 && start < at) {
+      return readShape(masked, code, start, kind, helpers, depth + 1, loose);
     }
     return unreadableShape(kind);
   }
 
   const call = view.match(/^\s*([\w$.]+)\s*\(/);
   if (call) {
-    const literal = helperLiteral(call[1].split(".").pop(), helpers);
-    if (!literal) return unreadableShape(kind);
-    const literalMasked = blankStrings(literal);
-    const fromHelper =
-      kind === "where"
-        ? readWhere(literalMasked, literal, 0, { loose: true })
-        : readData(literalMasked, literal, 0, { loose: true });
+    const body = helperBody(call[1].split(".").pop(), helpers);
+    if (!body) return unreadableShape(kind);
+    const fromHelper = readShape(blankStrings(body), body, 0, kind, helpers, depth + 1, true);
     let first = at + view.indexOf("(") + 1;
     while (first < masked.length && /\s/.test(masked[first])) first++;
     const fromArgument =
       masked[first] === "{"
         ? kind === "where"
-          ? readWhere(masked, code, first)
+          ? readWhere(masked, code, first, { helpers })
           : readData(masked, code, first)
         : null;
     const readable = fromHelper.readable && (!fromArgument || fromArgument.readable);
@@ -827,15 +860,21 @@ function normalise(text) {
 
 // A where that is only selectors cannot be in the wrong state; anything else
 // can. readable is false when the where is not an object literal.
-function readWhere(masked, code, open, { loose = false } = {}) {
+function readWhere(masked, code, open, { loose = false, helpers = new Map() } = {}) {
   const entries = objectEntries(masked, code, open);
   if (entries.length === 0) return { readable: true, guarded: false, unconditional: true };
   for (const entry of entries) {
-    // A spread in a helper's own returned literal is the caller's where coming
-    // back in; its keys are read at the call site.
     if (entry.key === null) {
+      // A spread in a helper's own returned literal is the caller's where coming
+      // back in; its keys are read at the call site.
       if (loose) continue;
-      return { readable: false, guarded: true };
+      // Otherwise follow what is spread. A spread that cannot be resolved is
+      // unreadable for the same reason an unresolvable helper is: it may carry
+      // the guard, and calling it unguarded would drop the write silently.
+      const spread = readShape(masked, code, entry.valueAt, "where", helpers);
+      if (!spread.readable) return { readable: false, guarded: true };
+      if (spread.guarded) return { readable: true, guarded: true };
+      continue;
     }
     if (/^(AND|OR|NOT)$/.test(entry.key)) return { readable: true, guarded: true };
     // A selector says which rows, whatever it is compared with: id: { in: ids }
@@ -1322,9 +1361,9 @@ function report(result, { strict = false, json = false } = {}) {
       console.log(
         `  UNLISTED ${finding.file}:${finding.line}  ${finding.model}.${finding.method}  (${finding.fn})`
       );
-      console.log(`      ${finding.statement.slice(0, 180)}`);
-      if (finding.unreadable) console.log(`      cannot read: ${finding.unreadable}`);
-      if (finding.caught) console.log(`      catch: ${finding.caught}`);
+      console.log(`      [${finding.line}] ${finding.statement.slice(0, 180)}`);
+      if (finding.unreadable) console.log(`      [${finding.line}] cannot read: ${finding.unreadable}`);
+      if (finding.caught) console.log(`      [${finding.line}] catch: ${finding.caught}`);
     }
     for (const finding of set.filter((item) => item.allow)) {
       console.log(`  allowed  ${finding.file}:${finding.line}  ${finding.allow.reason.slice(0, 110)}`);
@@ -1360,6 +1399,6 @@ module.exports = {
   blankStrings,
   normalise,
   collectHelpers,
-  helperLiteral,
+  helperBody,
   readShape,
 };

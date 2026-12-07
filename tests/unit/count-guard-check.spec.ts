@@ -131,6 +131,16 @@ describe("the guarded-write check", () => {
     expect(findings[0].unreadable).toBeNull();
   });
 
+  it("follows a spread, and still fails closed on one it cannot resolve", () => {
+    const guarded = run("where-spread-guard").findings;
+    expect(guarded).toHaveLength(1);
+    expect(guarded[0].unreadable).toBeNull();
+    expect(run("out-of-scope-spread-selector").findings).toHaveLength(0);
+    const blind = run("caught-spread-unresolvable").findings;
+    expect(blind).toHaveLength(1);
+    expect(blind[0].unreadable).toBe("the where clause is not an object literal, a variable, or a helper this reader can follow");
+  });
+
   it("leaves a write whose count is read and acted on out of scope", () => {
     expect(run("out-of-scope-count-read").findings).toHaveLength(0);
   });

@@ -1,0 +1,9 @@
+// The guard arrives as a spread of a variable holding a helper call. Unread, the
+// whole where is "cannot read" and the finding says nothing about what guards
+// it; read, it is the version compare-and-swap and the unread count is the point.
+import { versionGuard } from "./guard";
+
+export const bump = async (prisma: any, row: any, current: number) => {
+  const guard = versionGuard(row, current);
+  await prisma.users.updateMany({ where: { id: row.id, ...guard }, data: { version: current + 1 } });
+};

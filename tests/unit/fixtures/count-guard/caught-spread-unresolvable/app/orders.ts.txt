@@ -1,0 +1,9 @@
+// The spread cannot be resolved: it is built from a call the reader knows
+// nothing about. It stays unreadable, and an unreadable write is still a
+// finding - the same fail-closed rule an unresolvable helper gets.
+export const mark = async (prisma: any, buildClause: any, orderId: string) => {
+  await prisma.orders.updateMany({
+    where: { id: orderId, ...buildClause() },
+    data: { status: "flagged" },
+  });
+};
