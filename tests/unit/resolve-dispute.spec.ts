@@ -100,6 +100,47 @@ describe("resolveDeliveryDispute", () => {
     expect(res.status).toHaveBeenCalledWith(200);
   });
 
+  it("tells nobody the refund happened when the write that records it failed", async () => {
+    // The refund-status write rejects. The record still says what it said before,
+    // so neither party may be told the money came back - and neither may be told
+    // nothing was paid, which is the opposite lie when the provider did issue the
+    // refund. "A person has to record this" is the only sentence true in both
+    // directions, which is what the admin alert is for.
+    db.users.findFirst.mockResolvedValue({ id: "admin-1" });
+    db.orders.update.mockRejectedValueOnce(new Error("mongo went away"));
+
+    const { res } = await run("cancel-refund", {
+      ...disputed,
+      paymentMethod: "Credit Card",
+      paymentIntentId: "pi_1",
+    });
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    const notices = db.notifications.create.mock.calls.map((call: any[]) => call[0].data);
+    const buyer = notices.find((data: any) => data.receiverId === "buyer-1");
+    const seller = notices.find((data: any) => data.receiverId === "seller-1");
+    expect(buyer).toBeDefined();
+    expect(seller).toBeDefined();
+    for (const notice of [buyer, seller]) {
+      // Not "the money came back"...
+      expect(notice.message).not.toMatch(/payment was refunded|has been issued/);
+      // ...and not the opposite lie either.
+      expect(notice.message).not.toMatch(/nothing was paid|no payment was taken/i);
+      // Positive, not only two negatives: the sentence that is true in both
+      // directions has to be the one that is there. A reworded claim ("the refund
+      // was processed by the payment provider") passes both negatives above.
+      expect(notice.message).toMatch(/a person has to check it and record it/);
+    }
+    const admin = notices.find((data: any) => data.receiverId === "admin-1");
+    // Pinned, not /refund/: an admin notice that the refund went through would
+    // pass a loose match.
+    expect(admin?.title ?? "").toMatch(/could not be recorded/);
+    // The answer is read by the API, not only by the two people: it must not
+    // report a refund status the record does not carry.
+    const body = res.json.mock.calls[0][0];
+    expect(body.refundStatus).toBeUndefined();
+  });
+
   it("cancels with a manual refund when the admin rules for the buyer", async () => {
     await run("cancel-refund");
 

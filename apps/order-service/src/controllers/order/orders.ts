@@ -2979,6 +2979,9 @@ export const resolveDeliveryDispute = async (
     // pay the buyer out of pocket on top of it.
     let refundAccepted = false;
     let refundUnknown = false;
+    // Whether the order says what the refund did. False leaves the record silent,
+    // and everything told to the buyer and the seller has to read from that.
+    let refundRecorded = true;
     if (resolution === "cancel-refund" && !isCashOnDeliveryOrder(order.paymentMethod)) {
       const { processRefund, refundStateAtProvider } = require("../../utils/processRefund");
       const refundOrder = {
@@ -3028,7 +3031,6 @@ export const resolveDeliveryDispute = async (
       // moved and the record does not say so, which is the one state where a
       // person has to write it down before anything else decides a refund on this
       // order.
-      let refundRecorded = true;
       if (refundOutcome !== "pending") {
         try {
           await prisma.orders.update({
@@ -3074,7 +3076,15 @@ export const resolveDeliveryDispute = async (
     const refundSentence =
       isCashOnDeliveryOrder(order.paymentMethod)
         ? " and the cash refund is settled by hand"
-        : refundOutcome === "refunded"
+        : // The write that records the refund failed, so the order says nothing
+          // about it. Neither "the payment was refunded" nor "nothing was paid" is
+          // true of the record: a re-read would return the OLD status, and the
+          // money may well have moved. "A person has to record this" is the only
+          // sentence true in both directions, which is what the admin alert above
+          // already says.
+          !refundRecorded
+          ? " and the refund has not been recorded on the order yet, so a person has to check it and record it"
+          : refundOutcome === "refunded"
           ? " and the payment was refunded"
           : refundOutcome === "pending" && refundAccepted
             ? " and the refund was accepted and is still settling with the payment provider, so it has not appeared yet"
@@ -3116,7 +3126,10 @@ export const resolveDeliveryDispute = async (
       success: true,
       message: refundUnknown ? cancelledMessage("pending", order.id) : title,
       resolution,
-      ...(refundOutcome ? { refundStatus: refundOutcome } : {}),
+      // What the record says, not what this run meant to write: a failed write
+      // leaves the order silent about the refund, and an API answer that reports
+      // one is the same lie the notices used to tell.
+      ...(refundOutcome && refundRecorded ? { refundStatus: refundOutcome } : {}),
     });
   } catch (error) {
     return next(error);
