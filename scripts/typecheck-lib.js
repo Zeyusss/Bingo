@@ -16,12 +16,37 @@
 // here is a service CI fails on and a local run would not.
 const UNCHECKED = [];
 
-// The generated client, and a model name that only exists in a client built from
-// this schema. A client generated from an older schema still has index.d.ts, so
-// the file existing is not enough; the canary catches a client old enough to
-// predate that model. Rename the model and this moves with it.
+// The generated client. A client generated from an older schema still has
+// index.d.ts, so the file existing is not enough: every model declared in
+// prisma/schema.prisma has to be in the client, because one fixed model name is
+// a floor and not a proof. `shopReviws` was the fixed name for a while, and a
+// client generated after it but before discountCodeClaims passed the check and
+// still failed tsc - the canary proved "not ancient", not "from this schema".
+const { readFileSync } = require("node:fs");
+const { join } = require("node:path");
+
 const PRISMA_CLIENT = "node_modules/.prisma/client/index.d.ts";
+const SCHEMA_FILE = "prisma/schema.prisma";
+// Kept as the floor this check used to be, so a reader can see what it replaced.
 const SCHEMA_CANARY = "shopReviws";
+
+/** Every model declared in the schema file, in declaration order. */
+const schemaModels = (schemaText) =>
+  [...String(schemaText ?? "").matchAll(/^\s*model\s+([A-Za-z0-9_]+)\s*\{/gm)].map((match) => match[1]);
+
+/** The models a client does not contain: empty means the client is from this schema. */
+const missingModels = (clientText, models) => {
+  const text = normalize(clientText);
+  return models.filter((model) => !text.includes(model));
+};
+
+const readSchemaModels = () => {
+  try {
+    return schemaModels(readFileSync(join(__dirname, "..", SCHEMA_FILE), "utf8"));
+  } catch {
+    return [];
+  }
+};
 
 // The two browser packages no service project compiles: tsconfig.service.json
 // leaves packages/ui (React, needs --jsx) and packages/utils/convertToWebP.ts
@@ -43,7 +68,7 @@ const BROWSER_PACKAGE_PROJECTS = [
 const ASSERTIONS = {
   sourceFiles: "/apps/${name}/src/",
   prismaClient: PRISMA_CLIENT,
-  schemaCanary: SCHEMA_CANARY,
+  schemaModels: SCHEMA_FILE,
 };
 
 const serviceConfigFor = (name) => `apps/${name}/tsconfig.app.json`;
@@ -92,10 +117,10 @@ const normalize = (text) => String(text ?? "").replace(/\\/g, "/");
  * Empty means the run actually checked this service's source against a client
  * generated from this schema.
  *
- * @param {{name: string, status: number, output: string, clientText?: string | null}} run
+ * @param {{name: string, status: number, output: string, clientText?: string | null, models?: string[]}} run
  * @returns {string[]}
  */
-const problemsFor = ({ name, status, output, clientText }) => {
+const problemsFor = ({ name, status, output, clientText, models: modelsOverride }) => {
   const problems = [];
   const listed = normalize(output);
 
@@ -112,10 +137,16 @@ const problemsFor = ({ name, status, output, clientText }) => {
     problems.push(
       `${name} type-checked without a generated Prisma client, so a wrong field or a renamed column would pass: run npx prisma generate`,
     );
-  } else if (clientText !== undefined && clientText !== null && !normalize(clientText).includes(SCHEMA_CANARY)) {
-    problems.push(
-      `the Prisma client was not generated from this schema (no ${SCHEMA_CANARY} model): run npx prisma generate`,
-    );
+  } else if (clientText !== undefined && clientText !== null) {
+    const models = modelsOverride || readSchemaModels();
+    const missing = missingModels(clientText, models);
+    if (missing.length > 0) {
+      problems.push(
+        `the Prisma client was not generated from this schema (missing ${missing.length} of ${models.length} models: ${missing
+          .slice(0, 3)
+          .join(", ")}): run npx prisma generate`,
+      );
+    }
   }
   return problems;
 };
@@ -138,7 +169,10 @@ const problemsForBrowserPackage = ({ name, status, output, source }) => {
 module.exports = {
   UNCHECKED,
   PRISMA_CLIENT,
+  SCHEMA_FILE,
   SCHEMA_CANARY,
+  schemaModels,
+  missingModels,
   BROWSER_PACKAGE_PROJECTS,
   ASSERTIONS,
   serviceConfigFor,

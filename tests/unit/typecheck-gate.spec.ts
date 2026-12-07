@@ -16,6 +16,8 @@ const {
   ASSERTIONS,
   UNCHECKED,
   SCHEMA_CANARY,
+  SCHEMA_FILE,
+  schemaModels,
 } = require("../../scripts/typecheck-lib.js");
 const { readFileSync } = require("node:fs");
 const { join } = require("node:path");
@@ -31,7 +33,10 @@ const cleanOutput = (name: string) =>
     "/home/runner/work/Bingo/node_modules/.prisma/client/index.d.ts",
   ].join("\n");
 
-const generatedClient = `export type ordersWhereInput = { id?: string };\nmodel ${SCHEMA_CANARY}`;
+const schemaText = read("prisma/schema.prisma");
+const models = schemaModels(schemaText);
+// A client from this schema carries every model the schema declares.
+const generatedClient = models.join(" ");
 
 describe("the type-check gate's checks", () => {
   it("passes a run that listed this service's source and a client from this schema", () => {
@@ -48,6 +53,22 @@ describe("the type-check gate's checks", () => {
       expect.stringContaining("covered no source files"),
       expect.stringContaining("without a generated Prisma client"),
     ]);
+  });
+
+  it("refuses a client that has the old canary but is missing a newer model", () => {
+    // The defect this replaced: shopReviws was one fixed name, so a client
+    // generated after it but before discountCodeClaims passed the canary and
+    // still failed tsc. Every model the schema declares is now required.
+    const stale = models.filter((model: string) => model !== "discountCodeClaims").join(" ");
+    expect(stale).toContain(SCHEMA_CANARY);
+    const problems = problemsFor({
+      name: "order-service",
+      status: 0,
+      output: cleanOutput("order-service"),
+      clientText: stale,
+    });
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toContain("discountCodeClaims");
   });
 
   it("refuses a run that saw another service's sources but not its own", () => {
@@ -185,14 +206,17 @@ describe("the local gate and CI run the same steps", () => {
   });
 
   it("makes every assertion CI makes, and no fewer", () => {
-    const tokens = grepTokens.map((token) => token.replace("$name", "${name}"));
+    const tokens = grepTokens
+      .filter((token: string) => !token.startsWith("$"))
+      .map((token: string) => token.replace("$name", "${name}"));
     // The source-files assertion is made in both loops, so the set is what must
     // match; the number of times CI makes it is asserted separately below.
+    // A token that is a shell variable (`$model`) is the model loop, asserted
+    // separately below: CI reads the schema and greps each model it declares.
     const fromCi = [...new Set(tokens)];
     const ours = [
       ASSERTIONS.sourceFiles,
       ASSERTIONS.prismaClient,
-      ASSERTIONS.schemaCanary,
       ...BROWSER_PACKAGE_PROJECTS.map((project: any) => project.source),
     ];
     expect([...ours].sort()).toEqual([...fromCi].sort());

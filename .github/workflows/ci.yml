@@ -105,14 +105,18 @@ jobs:
               exit 1
             }
             # A client generated from an older schema has an index.d.ts too, so
-            # the file existing is not enough. This one is coarse: shopReviws is a
-            # model in prisma/schema.prisma, and its name only appears in a client
-            # built from a schema that has it. It catches a client old enough to
-            # predate that model, not one stale by a single recent change - a
-            # client from before #489 still contains shopReviws and passes. Rename
-            # the model and this canary moves with it.
-            grep -q "shopReviws" node_modules/.prisma/client/index.d.ts || {
-              echo "::error::the Prisma client was not generated from this schema (no shopReviws model); run npx prisma generate"
+            # the file existing is not enough. Every model in prisma/schema.prisma
+            # has to be in the client. One fixed name was not a proof: a client
+            # generated after that model but before the newest one passed the
+            # check and still failed tsc, because the canary only said "not
+            # ancient". Reading the schema means a model added today is asserted
+            # tomorrow without anyone remembering to rename a canary.
+            missing=""
+            for model in $(sed -n 's/^model \([A-Za-z0-9_]*\) {.*/\1/p' prisma/schema.prisma); do
+              grep -q "$model" node_modules/.prisma/client/index.d.ts || missing="$missing $model"
+            done
+            [ -z "$missing" ] || {
+              echo "::error::the Prisma client was not generated from this schema (missing models:$missing); run npx prisma generate"
               exit 1
             }
           done
