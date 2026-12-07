@@ -291,7 +291,7 @@ describe("cancelOrder", () => {
     expect(res.status).toHaveBeenCalledWith(502);
     // the cancel gave the use back
     expect(tx.discount_codes.updateMany).toHaveBeenCalledWith({
-      where: { discountCode: "SAVE10", usedCount: { gt: 0 } },
+      where: { discountCode: "SAVE10", usedCount: { gte: 1 } },
       data: { usedCount: { decrement: 1 } },
     });
     // and the undo takes it up again, on the code it came from
@@ -314,6 +314,89 @@ describe("cancelOrder", () => {
       where: { couponId: "code-1", userId: "user-1" },
       data: { count: { increment: 1 } },
     });
+  });
+
+  it("gives back only the use the counter holds, and records the shortfall", async () => {
+    processRefund.mockRejectedValue(new Error("provider down"));
+    refundAlreadyIssued.mockResolvedValue("not-issued");
+    // Two redemption rows for this order, but the counter only holds one use:
+    // a plain decrement of two would drive usedCount to -1, and every cap check
+    // reads a negative counter as "uses available".
+    tx.coupon_redemptions.findMany.mockResolvedValue([
+      { couponId: "code-1", createdAt: new Date("2026-01-01") },
+      { couponId: "code-1", createdAt: new Date("2026-01-02") },
+    ]);
+    tx.coupon_redemptions.deleteMany.mockResolvedValue({ count: 2 });
+    tx.discount_codes.findUnique.mockResolvedValue({ usedCount: 1, maxUses: 10 });
+
+    const { res } = await run({ ...baseOrder, status: "Paid", paymentMethod: "Credit Card", couponCode: "SAVE10" });
+
+    expect(res.status).toHaveBeenCalledWith(502);
+    // One use comes off, floored: the counter lands on 0, not -1.
+    expect(tx.discount_codes.updateMany).not.toHaveBeenCalledWith({
+      where: expect.objectContaining({ discountCode: "SAVE10" }),
+      data: { usedCount: { decrement: 2 } },
+    });
+    expect(tx.discount_codes.updateMany).toHaveBeenCalledWith({
+      where: { discountCode: "SAVE10", usedCount: { gte: 1 } },
+      data: { usedCount: { decrement: 1 } },
+    });
+    // The give-back is short, and the log is the only place that says so.
+    expect((globalThis as any).__logger.warning).toHaveBeenCalledWith(
+      expect.stringMatching(/gave back 1 of the 2/),
+    );
+  });
+
+  it("records the give-back it could not make when the counter is already at zero", async () => {
+    processRefund.mockRejectedValue(new Error("provider down"));
+    refundAlreadyIssued.mockResolvedValue("not-issued");
+    tx.coupon_redemptions.findMany.mockResolvedValue([{ couponId: "code-1", createdAt: new Date("2026-01-01") }]);
+    tx.coupon_redemptions.deleteMany.mockResolvedValue({ count: 1 });
+    // The counter is already 0, so there is nothing to give back. The old
+    // `gt: 0` guard skipped the write and said nothing, which left the counter
+    // reading one use more than the redemption rows do and refused the buyer.
+    tx.discount_codes.findUnique.mockResolvedValue({ usedCount: 0, maxUses: 10 });
+
+    const { res } = await run({ ...baseOrder, status: "Paid", paymentMethod: "Credit Card", couponCode: "SAVE10" });
+
+    expect(res.status).toHaveBeenCalledWith(502);
+    expect((globalThis as any).__logger.warning).toHaveBeenCalledWith(
+      expect.stringMatching(/gave back 0 of the 1/),
+    );
+    // And the counter stays at 0: no write goes out to take a use that is not
+    // there.
+    const decrements = tx.discount_codes.updateMany.mock.calls
+      .map(([arg]: any[]) => arg)
+      .filter((arg: any) => arg?.data?.usedCount?.decrement != null);
+    expect(decrements).toEqual([]);
+  });
+
+  it("says when the counter fell below the give-back between the read and the write", async () => {
+    processRefund.mockRejectedValue(new Error("provider down"));
+    refundAlreadyIssued.mockResolvedValue("not-issued");
+    tx.coupon_redemptions.findMany.mockResolvedValue([{ couponId: "code-1", createdAt: new Date("2026-01-01") }]);
+    tx.coupon_redemptions.deleteMany.mockResolvedValue({ count: 1 });
+    // The read sees the use this give-back needs, so the floor allows a write of
+    // one; another cancel takes that use before the write lands and the floor
+    // then matches nothing. The write is the only place that can tell the two
+    // apart, so its count is what the second line is built from.
+    tx.discount_codes.findUnique.mockResolvedValue({ usedCount: 1, maxUses: 10 });
+    tx.discount_codes.updateMany.mockImplementation(async (arg: any) =>
+      arg?.where?.usedCount?.gte != null ? { count: 0 } : { count: 1 },
+    );
+
+    const { res } = await run({ ...baseOrder, status: "Paid", paymentMethod: "Credit Card", couponCode: "SAVE10" });
+
+    expect(res.status).toHaveBeenCalledWith(502);
+    expect(tx.discount_codes.updateMany).toHaveBeenCalledWith({
+      where: { discountCode: "SAVE10", usedCount: { gte: 1 } },
+      data: { usedCount: { decrement: 1 } },
+    });
+    // A skipped give-back leaves the counter exactly as high as the shortfall
+    // line describes, and nothing else would say so.
+    expect((globalThis as any).__logger.warning).toHaveBeenCalledWith(
+      expect.stringMatching(/was to give back 1 use\(s\) but its counter fell below that/),
+    );
   });
 
   it("leaves the counter alone but still re-takes the redemption when the code is at its last use", async () => {

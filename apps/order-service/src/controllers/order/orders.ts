@@ -13,7 +13,7 @@ import { orderIdSearchClause, sellerDeliveryWhere, stampedOrderWhere } from "../
 import { stripe, logger, completeOrders, CouponCapReachedError, OutOfStockError, handlePaidOrderCannotComplete, tellBuyerAboutTheRefund, tellBuyerThePaymentIsBeingConfirmed } from "./shared";
 import { stampedOrderStatuses } from "../../utils/reconciliation-statuses";
 import { heldUnitsByProduct, releaseReservation } from "../../utils/stock-reservation";
-import { giveBackCouponUse, retakeCouponUse } from "../../utils/coupon-claim";
+import { giveBackCouponUse, giveBackCouponUses, retakeCouponUse } from "../../utils/coupon-claim";
 import { recordReconciliation, refundIsUnsettled } from "../../utils/reconciliation-queue";
 import { unset } from "@packages/libs/mongo/unset";
 import { pathParam } from "@packages/middleware/params";
@@ -2956,9 +2956,12 @@ export const resolveDeliveryDispute = async (
               where: { orderId: order.id, userId: order.userId },
             });
             if (removed.count > 0) {
-              await tx.discount_codes.updateMany({
-                where: { discountCode: order.couponCode, usedCount: { gt: 0 } },
-                data: { usedCount: { decrement: removed.count } },
+              await giveBackCouponUses({
+                prisma: tx,
+                couponCode: order.couponCode,
+                removedCount: removed.count,
+                logger,
+                orderId: order.id,
               });
               // The row is the coupon's record; the allowance is what the
               // per-user limit reads. Giving back one and not the other left the
@@ -4306,9 +4309,12 @@ export const cancelOrder = async (
             where: { orderId: order.id, userId: order.userId },
           });
           if (removed.count > 0) {
-            await tx.discount_codes.updateMany({
-              where: { discountCode: order.couponCode, usedCount: { gt: 0 } },
-              data: { usedCount: { decrement: removed.count } },
+            await giveBackCouponUses({
+              prisma: tx,
+              couponCode: order.couponCode,
+              removedCount: removed.count,
+              logger,
+              orderId: order.id,
             });
             // The allowance gives the use back with the row, or the buyer keeps
             // a code their next checkout is refused on.

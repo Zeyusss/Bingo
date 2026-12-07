@@ -176,6 +176,69 @@ export const retakeCouponUse = async ({
   });
 };
 
+/**
+ * Gives the coupon's own counter back the uses a cancellation removed.
+ *
+ * The counter is `discount_codes.usedCount`, and it is what a cap check compares
+ * against `maxUses`. Two ways a plain `decrement` gets it wrong: it can pass zero
+ * and leave a negative counter, which reads as "uses available" to every cap
+ * check, and its `gt: 0` guard silently skips the whole give-back when the counter
+ * had already reached zero, which leaves the counter higher than the redemption
+ * rows say and refuses a buyer who is entitled - with nothing to show it happened.
+ *
+ * So the read does the arithmetic and the write carries the floor: `giveBack` is
+ * what is actually there, `gte: giveBack` refuses any write that would pass zero,
+ * and a shortfall is logged with both numbers, because a skipped give-back that
+ * nobody can see is the failure this replaces.
+ *
+ * `coupon-usage-reconcile.ts` recomputes the counter from the redemption rows, so
+ * a shortfall here is a window rather than permanent drift - the log is what tells
+ * a person the window was hit.
+ */
+export const giveBackCouponUses = async ({
+  prisma,
+  couponCode,
+  removedCount,
+  logger,
+  orderId,
+}: {
+  prisma: any;
+  couponCode: string;
+  removedCount: number;
+  logger: any;
+  orderId: string;
+}) => {
+  if (removedCount <= 0) return;
+  const row = await prisma.discount_codes.findUnique({
+    where: { discountCode: couponCode },
+    select: { usedCount: true },
+  });
+  const held = Math.max(0, Math.round(Number(row?.usedCount ?? 0)));
+  const giveBack = Math.min(held, removedCount);
+  if (giveBack > 0) {
+    const written = await prisma.discount_codes.updateMany({
+      where: { discountCode: couponCode, usedCount: { gte: giveBack } },
+      data: { usedCount: { decrement: giveBack } },
+    });
+    // The floor is read above and spent here, and the two are not one statement:
+    // between them the counter can fall below what this give-back would subtract,
+    // and the guard then matches nothing. A count of zero is a give-back that did
+    // not happen, which leaves the counter exactly as high as the shortfall line
+    // below describes - the same drift reached the other way - so it is said
+    // rather than assumed away.
+    if (Number(written?.count ?? 0) === 0) {
+      logger.warning(
+        `Order ${orderId}: the code ${couponCode} was to give back ${giveBack} use(s) but its counter fell below that between the read and the write, so nothing was given back. The counter is now ${removedCount} higher than the redemption rows show, so a buyer may be refused a use they hold; coupon-usage-reconcile recomputes it from the rows.`,
+      );
+    }
+  }
+  if (giveBack < removedCount) {
+    logger.warning(
+      `Order ${orderId}: the code ${couponCode} gave back ${giveBack} of the ${removedCount} use(s) this cancellation removed, because its counter read ${held}. The counter is now ${removedCount - giveBack} higher than the redemption rows show, so a buyer may be refused a use they hold; coupon-usage-reconcile recomputes it from the rows.`,
+    );
+  }
+};
+
 export const claimCouponForCheckout = async ({
   prisma,
   couponId,

@@ -11,7 +11,7 @@ jest.mock("@packages/libs/prisma", () => {
     products: { updateMany: jest.fn() },
     coupon_redemptions: { findMany: jest.fn(), deleteMany: jest.fn() },
     coupon_user_usage: { updateMany: jest.fn() },
-    discount_codes: { updateMany: jest.fn() },
+    discount_codes: { updateMany: jest.fn(), findUnique: jest.fn() },
     notifications: { create: jest.fn() },
     users: { findFirst: jest.fn() },
   };
@@ -82,6 +82,7 @@ beforeEach(() => {
   db.coupon_redemptions.deleteMany.mockResolvedValue({ count: 1 });
   db.coupon_user_usage.updateMany.mockResolvedValue({ count: 1 });
   db.discount_codes.updateMany.mockResolvedValue({ count: 1 });
+  db.discount_codes.findUnique.mockResolvedValue({ usedCount: 1 });
   db.orders.update.mockResolvedValue({});
   mockProcessRefund.mockResolvedValue({ refunded: true, message: "ok" });
   mockRefundAlreadyIssued.mockResolvedValue(false);
@@ -213,7 +214,7 @@ it("puts the goods back on sale and returns the coupon when the buyer wins", asy
     where: { orderId: "o1", userId: "buyer-1" },
   });
   expect(db.discount_codes.updateMany).toHaveBeenCalledWith({
-    where: { discountCode: "SAVE10", usedCount: { gt: 0 } },
+    where: { discountCode: "SAVE10", usedCount: { gte: 1 } },
     data: { usedCount: { decrement: 1 } },
   });
   // The buyer's allowance gives the use back with the row: the row alone would
