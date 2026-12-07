@@ -356,23 +356,41 @@ export const settleManualRefund = async (input: {
       where: { id: orderCase.orderId },
       select: { refundedMinor: true, refundStatus: true },
     });
-    if (fresh?.refundStatus === "refunded") {
-      // The provider already paid this refund. The charge.refunded webhook closes a
-      // fully settled refund over a case's row on purpose - the money is back, and
-      // leaving the row to the case would invite a hand payout on top of a provider
-      // refund - so a person opening the case afterwards finds the row moved. The
-      // guarded write below would then match nothing, and throwing there would leave
-      // a case that can never be settled: the row will not be "manual_pending"
-      // again, so every retry fails the same way. The case is closed as settled by
-      // the provider instead, and no ledger row is written, because nothing was
-      // paid by hand.
+    if (fresh?.refundStatus === "refunded" || fresh?.refundStatus === "disputed") {
+      // The money is already back with the buyer, so a hand payout here would pay
+      // them twice. Two states say so. "refunded": the provider paid the refund.
+      // The charge.refunded webhook closes a fully settled refund over a case's row
+      // on purpose - the money is back, and leaving the row to the case would invite
+      // a hand payout on top of a provider refund - so a person opening the case
+      // afterwards finds the row moved. "disputed": a chargeback took the payment
+      // back. The case lane keeps its own "manual_pending" while the order carries
+      // "disputed", so nothing else stops this queue from asking a person to send
+      // money the bank has already reversed.
+      // In both, the guarded write below would match nothing, and throwing there
+      // would leave a case that can never be settled: the row will not be
+      // "manual_pending" again, so every retry fails the same way. The case is
+      // closed as settled instead, and no ledger row is written, because nothing
+      // was paid by hand. The case row says which of the two closed it: the case
+      // page reads that line, and a clawback described as a provider refund is the
+      // wrong story.
+      const chargeback = fresh.refundStatus === "disputed";
+      // One sentence for the reference and the event, because for a seller the
+      // reference is stripped out of the case while the events are not: the note is
+      // the only place they read what closed it. A settled case also leaves the open
+      // list, so that note is what a person finds months later.
+      const chargebackClosed =
+        "a chargeback had already taken this payment back, so the case was closed as settled without a hand payout";
       await tx.order_cases.update({
         where: { id: input.caseId },
         data: {
           refundStatus: "manual_settled",
-          refundReference: input.reference
-            ? `paid by the payment provider, not by hand (${input.reference})`
-            : "paid by the payment provider, not by hand",
+          refundReference: chargeback
+            ? input.reference
+              ? `not paid by hand: ${chargebackClosed} (${input.reference})`
+              : `not paid by hand: ${chargebackClosed}`
+            : input.reference
+              ? `paid by the payment provider, not by hand (${input.reference})`
+              : "paid by the payment provider, not by hand",
         },
       });
       await tx.case_events.create({
@@ -383,9 +401,31 @@ export const settleManualRefund = async (input: {
           actorId: input.adminId,
           kind: "refund_settled",
           amountMinor,
-          note: "The payment provider had already paid this refund, so the case was closed as settled without a hand payout.",
+          note: chargeback
+            ? `Not paid by hand: ${chargebackClosed}.`
+            : "The payment provider had already paid this refund, so the case was closed as settled without a hand payout.",
         },
       });
+      if (chargeback) {
+        // The order still holds the hand refund's reservation, and nothing will ever
+        // pay it: the refund queue selects manual and manual_pending only, so a
+        // disputed order is never in it, and a won dispute puts refundStatus back to
+        // null, which would leave the reservation as the only refund state on the
+        // row. So the amount a person was meant to send, and the note that says why,
+        // are cleared here. refundedMinor stays: it is the cap reservation, and the
+        // money did go back to the buyer. The guard is the state this branch read: a
+        // zero match means the row moved under us, and throwing rolls the closure
+        // back rather than closing a case over an order it no longer describes.
+        const cleared = await tx.orders.updateMany({
+          where: { id: orderCase.orderId, refundStatus: "disputed" },
+          data: { refundOwedMinor: null, refundNote: null },
+        });
+        if (cleared.count !== 1) {
+          throw new Error(
+            "the order this cash refund belongs to is no longer in the state the case recorded, so nothing was settled",
+          );
+        }
+      }
       return;
     }
     const reserved = Math.max(0, Math.round(Number(fresh?.refundedMinor ?? 0)));
