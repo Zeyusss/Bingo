@@ -50,6 +50,38 @@ const jobFiles = (root) => {
   return files;
 };
 
+// The same glob read straight off the disk, through a different reader from the
+// walk above. The walk is the thing a lost subtree breaks, so a count taken
+// through it agrees with the loss and says nothing; this one is readdirSync's own
+// recursion, with the walk's name rules spelled out again, and the two lists are
+// compared by path. Measured on 58f93505: 11 job files on disk, 11 read.
+const jobFilesOnDisk = (root) => {
+  const apps = path.join(root, "apps");
+  if (!fs.existsSync(apps)) return [];
+  const out = [];
+  for (const entry of fs.readdirSync(apps, { recursive: true, withFileTypes: true })) {
+    if (!entry.isFile()) continue;
+    if (!entry.name.endsWith(".ts") || entry.name.endsWith(".spec.ts")) continue;
+    const relative = path
+      .relative(root, path.join(entry.parentPath, entry.name))
+      .split(path.sep)
+      .join("/");
+    const parts = relative.split("/");
+    if (parts.length < 5 || parts[0] !== "apps" || parts[2] !== "src" || parts[3] !== "jobs") continue;
+    if (parts.some((part) => part === "node_modules" || part.startsWith("."))) continue;
+    out.push(relative);
+  }
+  return out;
+};
+
+// The job files the disk has and the walk did not read. A partial read is a
+// mismatch here rather than a number somebody chose, and the caller prints the
+// names rather than only a count.
+const unreadJobFiles = (root, read) => {
+  const seen = new Set(read.map((file) => String(file).split(path.sep).join("/")));
+  return jobFilesOnDisk(root).filter((file) => !seen.has(file));
+};
+
 // The arguments of the call whose "(" is at openIndex. Commas inside quotes are
 // not separators, which is what makes a multi-hour expression one argument.
 const splitArgs = (text, openIndex) => {
@@ -214,28 +246,38 @@ const scanJobTimezones = (root) => {
 
 // The exit code, so the spec can assert that an unreadable cron fails the run
 // rather than printing a line nobody gates on.
+//
 // Every offender this scan reports lives in a job file it opened, so a walk that
 // opens none reports none and then prints "every fixed-hour job names its clock"
-// about an empty set. Measured on 8797c941: 11 job files carrying 19 scheduled
-// calls. The floors sit just under those, so deleting a job still passes and a
-// walk that stopped finding them does not. Lower them only when the tree has
-// genuinely shrunk, and say why in the same commit; never to turn a red run green.
-const MIN_JOB_FILES = 8;
-const MIN_SCHEDULED_CALLS = 12;
-
-// The floors are the real tree's; a fixture tree states its own, because a
-// two-file fixture is not the repo and a floor sized for the repo would only ever
-// be lowered to make a fixture pass.
-const report = (root, out = console.log, err = console.error, { minJobFiles = MIN_JOB_FILES, minScheduledCalls = MIN_SCHEDULED_CALLS } = {}) => {
+// about an empty set. The gate for that is the disk, not a number: the files the
+// walk read are compared by path against the files on disk for the same glob, so
+// a walk that lost a subtree is a mismatch and the names it missed are printed.
+// A floor sitting a chosen distance under the real count cannot see a lost
+// subtree smaller than that distance: on 58f93505 a walk that skipped
+// product-service's two job files still reported 9 files and 14 calls, above the
+// 8 and 12 such a floor would ask for.
+const report = (root, out = console.log, err = console.error) => {
   const { files, calls, offenders, unresolved } = scanJobTimezones(root);
-  out(`job timezones: ${files.length} job files, ${calls.length} scheduled calls`);
-  // Reported with the rest rather than instead of it: a small tree that also has
-  // an offender should print both, and only an empty scan has nothing else.
-  const underFloor = files.length < minJobFiles || calls.length < minScheduledCalls;
-  if (underFloor) {
+  const unread = unreadJobFiles(root, files);
+  out(
+    `job timezones: ${files.length} job files, ${calls.length} scheduled calls, ${files.length} of ${files.length + unread.length} job files on disk read`
+  );
+  // Nothing under apps/*/src/jobs at all is the empty scan: every list below is
+  // empty because there was nothing to compare, not because every job names its
+  // clock.
+  const readNothing = files.length === 0 && unread.length === 0;
+  if (readNothing) {
     err(
-      `job timezones: the scan read ${files.length} job file(s) and ${calls.length} scheduled call(s), under the floor of ${minJobFiles} and ${minScheduledCalls}. It found no offender because it opened nothing, not because every job names its clock.`
+      "job timezones: there are no job files under apps/*/src/jobs on this tree, so the scan read nothing and every list below is empty because there was nothing to read."
     );
+  }
+  // A walk that lost a subtree is a mismatch against the disk, not a smaller
+  // number nobody chose, so the files it did not open are named.
+  if (unread.length) {
+    err(
+      `job timezones: the walk did not read ${unread.length} job file(s) that are on the disk for the same glob, so this scan says nothing about them:`
+    );
+    for (const file of unread) err(`  ? ${file}`);
   }
   if (offenders.length) {
     err(`${offenders.length} fixed-hour job(s) name no clock:`);
@@ -245,13 +287,14 @@ const report = (root, out = console.log, err = console.error, { minJobFiles = MI
     err(`${unresolved.length} call(s) this scan could not decide, so the check cannot pass:`);
     for (const u of unresolved) err(`  ? ${u}`);
   }
-  if (offenders.length || unresolved.length || underFloor) return 1;
+  if (offenders.length || unresolved.length || readNothing || unread.length) return 1;
   out("every fixed-hour job names its clock");
   return 0;
 };
 
 module.exports = {
   scanJobTimezones, report, splitArgs, fixedHour, namesAClock, zoneOf, isValidZone, expression, codeOnly, UNRESOLVED,
+  jobFilesOnDisk, unreadJobFiles,
 };
 
 if (require.main === module) {

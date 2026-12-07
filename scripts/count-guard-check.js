@@ -109,7 +109,9 @@
 // normalised and string contents kept: a comment is not a change in behaviour, a
 // new step is, and so is a guard value inside the same function - the hole a
 // masked hash left open, where role: "admin" could become "seller" in the read
-// above a write and the entry stayed green. Regenerating is
+// above a write and the entry stayed green. Only comments are excluded: a
+// message is a string and counts like any other value, so editing one inside an
+// allow-listed function does make its entry stale. Regenerating is
 // `--write-fn-hashes`, which prints every entry it rewrites with the reason it
 // is asking about: the acknowledgement is meant to be read, not typed.
 //
@@ -546,7 +548,7 @@ const ALLOW = [
     stmt:
       "prisma.orders.updateMany({ where: { sessionId, status: \"pending_payment\", AND: [unset(\"paymentIntentId\")] }, data: { paymentIntentId: paymentIntent.id }, })",
     reason:
-      "Attaches the intent once. A miss means the orders already carry one or are no longer pending, both correct.",
+      "The attach lands once per session, so a miss means the orders already carry an intent or are no longer pending_payment. It can also mean a cancellation closed the orders between the Stripe mint and this write, which is why the live-order re-check after the mint counts pending and abandoned orders again and, when none is left to pay for, cancels the intent and answers 409 with checkout_closed, logging a cancel that fails because the intent is then payable and somebody has to know. Without that re-check the miss leaves a payable intent attached to nothing while the handler hands the buyer a client secret. tests/unit/create-payment-intent.spec.ts:329 pins it: \"cancels an intent it minted after the orders closed underneath it\" asserts paymentIntents.cancel with pi_1 and a 409.",
     fnHash: "1754e8474d085c31",
   },
   {
@@ -1603,8 +1605,10 @@ function scanFile(relative, source, findings, helpers = new Map()) {
     // statement text cannot see that behaviour change. The hash is taken over
     // the body with comments stripped, whitespace normalised and string contents
     // kept, so editing a comment does not make an entry stale while adding a step
-    // above the write does. String contents stay in because a guard value is the
-    // likeliest thing to change in a money-adjacent where and it sits in the read,
+    // above the write does. Only comments are excluded: a message is a string and
+    // counts, so editing one does make its entry stale. String contents stay in
+    // because a guard value is the likeliest thing to change in a money-adjacent
+    // where and it sits in the read,
     // not in the statement: with the contents blanked, role: "admin" could become
     // "seller" and the entry kept matching.
     const fnHash = crypto
@@ -1929,6 +1933,18 @@ function writeFnHashes({ file = __filename } = {}) {
   const result = scan();
   const wanted = new Map();
   for (const finding of result.findings) if (finding.allow) wanted.set(finding.allow, finding.fnHash);
+  // A scan that read nothing still walks the list, writes nothing for every
+  // entry and then reports "fn hashes: 0 of 45 entries written" with exit 0 over
+  // a tree it never opened. An entry with no finding is an entry whose hash this
+  // run would leave exactly as it is, so the writer refuses rather than pairing
+  // it: the strict run already calls that entry dead, and the writer is the one
+  // that can leave it stale while printing success.
+  const unmatched = result.allow.filter((entry) => !wanted.has(entry));
+  if (unmatched.length > 0) {
+    throw new Error(
+      `the scan matched ${result.allow.length - unmatched.length} of ${result.allow.length} entries: ${unmatched.length} matched no finding, so their hashes would have been left as they are. The first is ${unmatched[0].file} in ${unmatched[0].fn}. Nothing was written.`
+    );
+  }
   const lines = fs.readFileSync(file, "utf8").split("\n");
   const start = lines.findIndex((line) => line.startsWith("const ALLOW = ["));
   if (start < 0) throw new Error("the allow-list is not in this file any more");
