@@ -577,7 +577,7 @@ describe("cancelOrder", () => {
     // What the buyer is told, in full: the refund needs the team, and nobody
     // claims to be on it. The settle route writes no buyer notification, so a
     // promise that they would hear when it is done would be false.
-    expect(buyer.title).toBe("We could not refund this order automatically");
+    expect(buyer.title).toBe("We still owe you this refund");
     expect(buyer.message).toBe(
       `Order ${oid} was cancelled. You will still be refunded; our team has been told and will review it. Once it is sent, it can take 5 to 10 business days to appear on your statement, depending on your bank.`,
     );

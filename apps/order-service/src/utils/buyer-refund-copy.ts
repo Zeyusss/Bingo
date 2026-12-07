@@ -109,7 +109,7 @@ export const buyerRefundCopy: Record<
   }),
 
   manual: (options) => ({
-    title: "We could not refund this order automatically",
+    title: "We still owe you this refund",
     // The money is still owed: the order records the amount and the refund queue
     // exists to pay it. Saying only what is happening reads as a refusal, which
     // is the one thing this message must not do.

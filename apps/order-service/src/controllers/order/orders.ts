@@ -2631,7 +2631,7 @@ export const confirmDeliveryReceived = async (
       return next(new ValidationError("This order has not been delivered yet."));
     }
     if (order.deliveryDisputedAt) {
-      return next(new ValidationError("This order has an open dispute and cannot be confirmed."));
+      return next(new ValidationError("This order has a delivery problem reported, so it cannot be confirmed as received."));
     }
     if (order.status !== "Pending" || order.paymentMethod !== "Cash on Delivery") {
       return next(new ValidationError("This order does not need a receipt confirmation."));
@@ -2985,10 +2985,10 @@ export const disputeDelivery = async (
       return next(new ValidationError("This order has not been delivered yet."));
     }
     if (order.status !== "Pending" || order.paymentMethod !== "Cash on Delivery") {
-      return next(new ValidationError("This order does not need a dispute."));
+      return next(new ValidationError("This order cannot be reported as a delivery problem."));
     }
     if (order.deliveryDisputedAt) {
-      return next(new ValidationError("A dispute is already open for this order."));
+      return next(new ValidationError("A delivery problem is already reported for this order."));
     }
 
     const claimed = await prisma.orders.updateMany({
@@ -3023,7 +3023,8 @@ export const disputeDelivery = async (
 
     return res.status(200).json({
       success: true,
-      message: "We opened a case for this order. The seller will be in touch, and the order will not be auto-confirmed.",
+      message:
+        "We reported the delivery problem to the seller. They will be in touch, and the order will not be auto-confirmed.",
     });
   } catch (error) {
     return next(error);
