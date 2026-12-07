@@ -147,6 +147,23 @@ it("refuses a per-user code the buyer holds through a claim the money has not re
   );
 });
 
+it("answers the refusal when the redemption count fails, instead of failing the request", async () => {
+  // The refusal is already earned by the count above; this second read only
+  // chooses which of the two sentences the buyer gets. A read that throws here
+  // used to escape the caller as a 500 - the buyer met a server fault where a
+  // refusal belongs, and on the checkout path it happened inside the claim's
+  // transaction.
+  findUnique.mockResolvedValue(code({ perUserLimit: 1 }));
+  countClaims.mockResolvedValue(1);
+  countRedemptions
+    .mockResolvedValueOnce(0) // the count that earns the refusal
+    .mockRejectedValueOnce(new Error("connection reset")); // the read that only picks the words
+
+  await expect(resolveCouponFromDb("SAVE10", [line()], "user-1")).rejects.toThrow(
+    "A checkout with this coupon is still in progress.",
+  );
+});
+
 it("counts the buyer's other checkouts but not the one in front of them", async () => {
   // The claim the session in front of the buyer holds is the use being asked
   // about; counting it would refuse the pricing re-check of the checkout that

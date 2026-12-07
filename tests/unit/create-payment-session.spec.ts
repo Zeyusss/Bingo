@@ -469,6 +469,62 @@ describe("createPaymentSession", () => {
     delete (db as any).coupon_claims;
     delete (db as any).coupon_redemptions;
   });
+  it("answers the refusal, not a 500, when the redemption count cannot be read", async () => {
+    // The same refusal as the test above, with the sentence's own read failing.
+    // That read runs inside the claim's transaction, so a throw here replaced the
+    // 409 with a 500: the buyer met a server fault where a refusal belongs.
+    (resolveCouponFromDb as jest.Mock).mockResolvedValue({
+      code: "SAVE10",
+      discount: 10,
+      discountAmount: 10,
+      discountType: "fixed",
+      discountedProductId: "product-a",
+      discountedProductIds: ["product-a"],
+      discountPercent: 0,
+    });
+    (db as any).discount_codes = {
+      findUnique: jest.fn().mockResolvedValue({ id: "code-1", perUserLimit: 1, maxUses: 10, usedCount: 3 }),
+    };
+    (db as any).coupon_claims = {
+      count: jest.fn().mockResolvedValue(1),
+      upsert: jest.fn(),
+    };
+    // The document already exists, so the seed does not read: the first read is
+    // the admission count and the second is the one that picks the words.
+    (db as any).coupon_redemptions = {
+      count: jest
+        .fn()
+        .mockResolvedValueOnce(0)
+        .mockRejectedValueOnce(new Error("connection reset")),
+    };
+    (db as any).coupon_user_usage = {
+      updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+      findUnique: jest.fn().mockResolvedValue({ id: "usage-1" }),
+      create: jest.fn(),
+    };
+    const logged = jest.spyOn(console, "error").mockImplementation(() => {});
+
+    const { res, next } = await call(undefined, { coupon: { code: "SAVE10" } });
+
+    // The refusal answers. Reaching next is the 500 this test exists for: the
+    // read threw inside the transaction and the error left the handler instead of
+    // the 409 that had already been earned.
+    expect(next).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(res.json).toHaveBeenCalledWith({
+      success: false,
+      message: "A checkout with this coupon is still in progress. If that checkout is cancelled or expires, the use comes back; if it completes, the coupon is used there.",
+    });
+    // The log says the sentence was a fallback, so an operator can tell this
+    // refusal from one that read the buyer's rows.
+    const loggedText = logged.mock.calls.map((args) => args.join(" ")).join("\n");
+    expect(loggedText).toContain("fell back to the in-progress sentence");
+    expect((db as any).coupon_claims.upsert).not.toHaveBeenCalled();
+    logged.mockRestore();
+    delete (db as any).discount_codes;
+    delete (db as any).coupon_claims;
+    delete (db as any).coupon_redemptions;
+  });
   it("keeps the used sentence when the buyer has redeemed the code themselves", async () => {
     (resolveCouponFromDb as jest.Mock).mockResolvedValue({
       code: "SAVE10",

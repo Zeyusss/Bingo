@@ -54,8 +54,33 @@ export const perUserCouponRefusal = async ({
   }
   // The redemption half alone: that is the difference between a use and a claim,
   // and it is the only question the words turn on.
-  const redeemed = await prisma.coupon_redemptions.count({ where: { couponId, userId } });
-  return Number(redeemed) >= perUserLimit
+  //
+  // The refusal has already been decided by the time this runs - the caller is
+  // only choosing the words for it - so a read that fails here must not decide
+  // anything, and least of all turn a refusal into a 500. On the checkout path
+  // this read runs inside the claim's transaction, where a throw leaves the buyer
+  // with a 500 in place of the 409 they had already earned; on the resolve path
+  // it runs before any refusal reaches them at all.
+  let redeemed: number;
+  try {
+    redeemed = Number(
+      await prisma.coupon_redemptions.count({ where: { couponId, userId } }),
+    );
+  } catch (error) {
+    console.error(
+      `Coupon refusal for coupon ${couponId} and buyer ${userId} fell back to the in-progress sentence: the buyer's redemption rows could not be read:`,
+      error,
+    );
+    // Why this sentence and not the other. The refusal says the buyer holds a
+    // use, and the two sentences say it is a redemption or that it is a claim.
+    // A claim is a use that is not a redemption, so this is the only one of the
+    // two that can be true without the rows - and it is the one that cannot
+    // accuse a buyer of something that was never verified. Row 828 exists because
+    // the used sentence was said to buyers whose use was a checkout in flight;
+    // saying it again whenever this read fails would re-create exactly that.
+    return PER_USER_IN_PROGRESS_REFUSAL;
+  }
+  return redeemed >= perUserLimit
     ? PER_USER_USED_REFUSAL
     : PER_USER_IN_PROGRESS_REFUSAL;
 };
