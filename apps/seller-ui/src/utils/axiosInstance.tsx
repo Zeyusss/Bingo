@@ -1,6 +1,7 @@
 import axios, { AxiosRequestConfig, AxiosResponse } from 'axios';
 import { requestManager, RequestOptions } from './requestManager';
 import { refreshRecoveryMessage, refreshWasRefused } from '@packages/utils/http/refresh-outcome';
+import { clearSessionRecoveryNotice, setSessionRecoveryNotice } from './session-recovery';
 import { CSRF_HEADER, csrfHeadersFor, isCsrfFailure, withCsrfRetry } from '@packages/libs/auth/csrf-client';
 
 
@@ -27,8 +28,6 @@ const axiosInstance = axios.create({
 });
 
 let isRefreshing = false;
-// The recovery sentence is worth saying once, not once per failing request.
-let refreshRecoveryShown = false;
 // Row 323: each parked request keeps its own resolve AND reject, the way
 // user-ui's interceptor does. A resolve alone could not settle a request whose
 // refresh had already failed.
@@ -64,8 +63,8 @@ const onRefreshSuccess = () => {
   const parked = refreshSubscribers;
   refreshSubscribers = [];
   parked.forEach((waiter) => waiter.resolve());
-  // A refresh that worked clears the notice for the next time it is needed.
-  refreshRecoveryShown = false;
+  // A refresh that worked is the end of the condition the notice described.
+  clearSessionRecoveryNotice();
 };
 
 // Row 323: every request that joined the wait gets its own rejection. Clearing
@@ -212,10 +211,13 @@ axiosInstance.interceptors.response.use(
         // with the refresh's failure instead, which the page reports as a
         // failure, and the parked ones fail the same way.
         onRefreshFailure(refreshError);
+        // Row 308: this condition lasts until the document reloads, so it is a
+        // state rather than a toast - a four-second toast expired while every
+        // request kept failing. The banner subscribes to it and stays up until a
+        // refresh works (onRefreshSuccess clears it) or the seller reloads.
         const recovery = refreshRecoveryMessage(refreshError);
-        if (recovery && showToast && !refreshRecoveryShown) {
-          refreshRecoveryShown = true;
-          showToast(recovery, 'error');
+        if (recovery) {
+          setSessionRecoveryNotice(recovery);
         }
         console.warn('Token refresh failed:', (refreshError as any)?.message);
         return Promise.reject(refreshError);

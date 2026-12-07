@@ -4,6 +4,7 @@ import React, { useEffect } from "react";
 import { useRouter } from "next/navigation";
 import useSeller from "../../../hooks/useSeller";
 import { Shield, AlertTriangle } from "lucide-react";
+import { SessionRecoveryBanner } from "../../../shared/components/ui/SessionRecoveryBanner";
 
 const Layout = ({ children }: { children: React.ReactNode }) => {
   const { seller, isLoading, isError } = useSeller();
@@ -124,6 +125,9 @@ const Layout = ({ children }: { children: React.ReactNode }) => {
             borderRadius: "1.25rem 0 0 1.25rem",
           }}
         >
+          {/* Above the page, because it describes the page: every request it
+              makes is being refused until the document reloads (row 308). */}
+          <SessionRecoveryBanner />
           {children}
         </div>
       </main>
