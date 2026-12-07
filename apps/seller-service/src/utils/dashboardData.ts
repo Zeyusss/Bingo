@@ -8,6 +8,7 @@ import {
   netSaleOrderWhere,
   saleOrderWhere,
 } from "@packages/utils/order-status";
+import { splitPercentages } from "@packages/utils/percent-split";
 
 const COUNTRY_COORDS: Record<string, { lat: number; lng: number }> = {
   USA: { lat: 37.7749, lng: -122.4194 },
@@ -567,11 +568,6 @@ export async function fetchShopDeviceUsage(sellerId: string) {
   }
 
   const deviceStats = shopAnalytics.deviceStats as Record<string, number>;
-  const totalDevices = Object.values(deviceStats).reduce(
-    (sum, count) => sum + count,
-    0,
-  );
-
   const deviceCategories = {
     Phone: 0,
     Tablet: 0,
@@ -594,31 +590,18 @@ export async function fetchShopDeviceUsage(sellerId: string) {
     }
   });
 
+  // Row 427: the three shares are split together so they add up to 100. Rounding
+  // each on its own printed 33 / 33 / 33 for three equal buckets.
+  const [phone, tablet, computer] = splitPercentages([
+    deviceCategories.Phone,
+    deviceCategories.Tablet,
+    deviceCategories.Computer,
+  ]);
+
   return [
-    {
-      id: "Phone",
-      label: "Phone",
-      value:
-        totalDevices > 0
-          ? Math.round((deviceCategories.Phone / totalDevices) * 100)
-          : 0,
-    },
-    {
-      id: "Tablet",
-      label: "Tablet",
-      value:
-        totalDevices > 0
-          ? Math.round((deviceCategories.Tablet / totalDevices) * 100)
-          : 0,
-    },
-    {
-      id: "Computer",
-      label: "Computer",
-      value:
-        totalDevices > 0
-          ? Math.round((deviceCategories.Computer / totalDevices) * 100)
-          : 0,
-    },
+    { id: "Phone", label: "Phone", value: phone },
+    { id: "Tablet", label: "Tablet", value: tablet },
+    { id: "Computer", label: "Computer", value: computer },
   ];
 }
 
