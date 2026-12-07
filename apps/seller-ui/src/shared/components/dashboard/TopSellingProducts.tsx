@@ -157,6 +157,13 @@ export default function TopSellingProducts() {
 
           <div className="space-y-3">
             <h4 className="font-medium text-gray-900">Top 5 Products</h4>
+            {/* The rows print money over the same gross set the totals do, and a
+                label on the totals does not travel down to them. The words are
+                the totals' words on purpose: one card, one phrase for one basis
+                (row 293). */}
+            <p className="text-sm text-gray-500">
+              Revenue per product: paid orders, before refunds.
+            </p>
             {items.map((product: TopProduct, index: number) => (
               <motion.div
                 key={product.id}
