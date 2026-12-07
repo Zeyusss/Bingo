@@ -93,6 +93,11 @@ const page = () => {
       if (!(error as any)?.__timeoutToastShown) {
         toast.error(error?.response?.data?.message || "Could not confirm the order.");
       }
+      // The same rule as the case button below: a failed request leaves the page
+      // not knowing whether the confirmation landed, and a live "Received the
+      // order" invites a second click on work that may already be done. The order
+      // knows, so read it again and let the answer decide what stays on screen.
+      setReloadKey((key) => key + 1);
     } finally {
       setConfirming(false);
     }

@@ -1,0 +1,112 @@
+/**
+ * @jest-environment jsdom
+ */
+// The buyer's order page after a failed "Received the order" (row 504, confirm
+// path).
+//
+// Same rule as the report button: the confirmation used to fail silently on
+// screen, leaving the button live over work that may already have been done, so
+// a second click was invited on the strength of an answer that never arrived.
+import React from "react";
+import { render, screen, cleanup, waitFor, fireEvent } from "@testing-library/react";
+
+jest.mock("next/navigation", () => ({
+  useParams: () => ({ orderId: "64b7f0f0f0f0f0f0f0f0f0f0" }),
+}));
+jest.mock("next/link", () => ({
+  __esModule: true,
+  default: ({ href, children, ...rest }: any) => (
+    <a href={typeof href === "string" ? href : "#"} {...rest}>
+      {children}
+    </a>
+  ),
+}));
+jest.mock("react-hot-toast", () => ({
+  __esModule: true,
+  default: { success: jest.fn(), error: jest.fn() },
+  toast: { success: jest.fn(), error: jest.fn() },
+}));
+jest.mock("@packages/utils/currency", () => ({
+  formatEgp: (value: number) => `${value} EGP`,
+}));
+
+const getMock = jest.fn();
+const postMock = jest.fn();
+jest.mock("apps/user-ui/src/utils/axiosInstance", () => ({
+  __esModule: true,
+  default: { get: (...args: any[]) => getMock(...args), post: (...args: any[]) => postMock(...args) },
+}));
+
+import { toast } from "react-hot-toast";
+import OrderPage from "../../apps/user-ui/src/app/(routes)/order/[orderId]/page";
+
+const ORDER_ID = "64b7f0f0f0f0f0f0f0f0f0f0";
+
+const deliveredCodOrder = () => ({
+  id: ORDER_ID,
+  status: "Pending",
+  paymentMethod: "Cash on Delivery",
+  deliveryStatus: "Delivered",
+  total: 80,
+  items: [],
+  createdAt: new Date("2026-12-01T10:00:00Z").toISOString(),
+});
+
+const CONFIRM_BUTTON = /received the order/i;
+
+const confirm = async () => {
+  fireEvent.click(await screen.findByRole("button", { name: CONFIRM_BUTTON }));
+};
+
+beforeEach(() => jest.clearAllMocks());
+
+afterEach(cleanup);
+
+it("refetches after a failed confirmation, so the button stops being live", async () => {
+  // The second read is the order after the failure: the confirmation had landed
+  // and only the answer was lost, so the order is Paid and neither button applies.
+  getMock
+    .mockResolvedValueOnce({ data: { order: deliveredCodOrder() } })
+    .mockResolvedValueOnce({ data: { order: { ...deliveredCodOrder(), status: "Paid" } } });
+  postMock.mockRejectedValue({
+    response: { status: 400, data: { message: "This order cannot be confirmed." } },
+  });
+
+  render(<OrderPage />);
+  await confirm();
+
+  await waitFor(() => expect(getMock).toHaveBeenCalledTimes(2));
+  expect(toast.error).toHaveBeenCalledWith("This order cannot be confirmed.");
+  await waitFor(() => expect(screen.queryByRole("button", { name: CONFIRM_BUTTON })).toBeNull());
+});
+
+it("refetches after a gateway timeout without a second copy of its sentence", async () => {
+  const timeout = Object.assign(new Error("timeout"), {
+    response: { status: 504, data: { code: "upstream_timeout", message: "The server took too long." } },
+    __timeoutToastShown: true,
+  });
+  getMock
+    .mockResolvedValueOnce({ data: { order: deliveredCodOrder() } })
+    .mockResolvedValueOnce({ data: { order: deliveredCodOrder() } });
+  postMock.mockRejectedValue(timeout);
+
+  render(<OrderPage />);
+  await confirm();
+
+  await waitFor(() => expect(getMock).toHaveBeenCalledTimes(2));
+  expect(toast.error).not.toHaveBeenCalled();
+});
+
+it("does not refetch when the confirmation lands, and marks the order paid", async () => {
+  getMock.mockResolvedValueOnce({ data: { order: deliveredCodOrder() } });
+  postMock.mockResolvedValue({ data: { success: true } });
+
+  render(<OrderPage />);
+  await confirm();
+
+  await waitFor(() =>
+    expect(toast.success).toHaveBeenCalledWith("Thank you! The order is marked as received."),
+  );
+  await waitFor(() => expect(screen.queryByRole("button", { name: CONFIRM_BUTTON })).toBeNull());
+  expect(getMock).toHaveBeenCalledTimes(1);
+});
