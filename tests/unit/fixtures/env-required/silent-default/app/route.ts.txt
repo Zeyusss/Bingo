@@ -1,0 +1,9 @@
+// A fallback that would work if nothing were configured: an unconfigured deploy
+// sends to a real address instead of failing, and nobody is told.
+import { NextResponse } from "next/server";
+
+const INBOX = process.env.CONTACT_INBOX_EMAIL || "ops@example.test";
+
+export async function POST() {
+  return NextResponse.json({ ok: true, to: INBOX });
+}

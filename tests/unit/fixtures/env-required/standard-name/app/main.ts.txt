@@ -1,0 +1,5 @@
+// A standard name is excluded by name, not by a pattern: the platform sets it,
+// so it is not something a deploy documents.
+if (!process.env.NODE_ENV) {
+  process.exit(1);
+}

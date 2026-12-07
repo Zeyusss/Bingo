@@ -1,0 +1,12 @@
+// A route that refuses every visitor when its variable is unset, with the
+// variable set nowhere and only mentioned in prose in DEPLOY.md.
+import { NextResponse } from "next/server";
+
+const INBOX = process.env.CONTACT_INBOX_EMAIL;
+
+export async function POST() {
+  if (!INBOX) {
+    return NextResponse.json({ error: "not accepting messages" }, { status: 503 });
+  }
+  return NextResponse.json({ ok: true });
+}
