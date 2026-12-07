@@ -201,3 +201,21 @@ export const netRevenueOf = (order: {
 
   return Math.max(0, total - Number(recorded ?? 0) / 100);
 };
+
+// Every state that means a refund decision already exists on this order, so no
+// other path may refund it, queue a refund on it, or close it as though a refund
+// were owed: "pending" is a refund the job is retrying, "manual" and
+// "manual_pending" are refunds the provider would not send, "refunded" is done,
+// and "disputed" is the bank's decision about the same money. The chargeback
+// handler writes "disputed" on every order of the payment intent that has no
+// refund on it, including one still in pending_payment (orders.ts:1188-1213), and
+// a refund issued under it pays the buyer while the bank takes the money back
+// too, which is what the cancel guard at orders.ts:4314-4325 refuses. The drain
+// that queues a session's refunds asks the same question, and the admin
+// reconciliation queue asks it of the row it is about to complete, so the list
+// lives here where the service and the screen both read it.
+//
+// "failed" and "manual_settled" are absent because they are case-row states: both
+// are written only on order_cases (case-decision.ts:676, :413), never on
+// orders.refundStatus.
+export const REFUND_DECIDED_STATES = ["pending", "manual", "manual_pending", "refunded", "disputed"];

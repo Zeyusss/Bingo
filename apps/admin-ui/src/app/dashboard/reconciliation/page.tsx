@@ -18,6 +18,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { clampPage } from "@packages/utils/list-page";
+import { REFUND_DECIDED_STATES } from "@packages/utils/order-status";
 import { isCashOnDelivery } from "@packages/utils/payment-method";
 import { DEFAULT_RECONCILIATION_REASON } from "@packages/utils/reconciliation-reason";
 import { AlertTriangle, ChevronLeft, ChevronRight, Copy, RefreshCw } from "lucide-react";
@@ -89,7 +90,12 @@ const isOldest = (stamp: string) => Date.now() - new Date(stamp).getTime() >= 48
 // A hand refund in the payment provider writes no status here, so the route asks
 // the provider too; the screen only knows what the order itself records, and a
 // row that looks untouched here can still come back closed as refunded.
-const REFUND_STATES = ["pending", "manual", "manual_pending", "refunded"];
+//
+// The states come from REFUND_DECIDED_STATES rather than a list written here. This
+// screen used to carry its own copy, four states long, written for the refunds the
+// clear route itself writes; it never learned "disputed", which the chargeback
+// handler writes on the same money, so an order under chargeback drew "Complete
+// order" - the control the clear route refuses under a dispute.
 const orderTotalMinor = (total?: number | null) => Math.round(Number(total ?? 0) * 100);
 const rowMoney = (row: ReconciliationQueueRow): "none" | "full" | "partial" | "onRecord" => {
   const total = orderTotalMinor(row.total);
@@ -100,9 +106,20 @@ const rowMoney = (row: ReconciliationQueueRow): "none" | "full" | "partial" | "o
     // No total to compare against: the route refuses rather than guess.
     return total > 0 ? "full" : "onRecord";
   }
-  if (REFUND_STATES.includes(status)) return "onRecord";
+  if (REFUND_DECIDED_STATES.includes(status)) return "onRecord";
   return "none";
 };
+
+// Why a row with a refund on record refuses a close, in the terms of the row it
+// is on. Four of the states mean a refund whose amount this screen does not know,
+// and the fix a reader infers is to record the amount. A dispute is not that: the
+// bank has the payment, and a close waits on the dispute whatever this screen
+// records, so the same sentence on a chargeback row would send the operator after
+// an amount that changes nothing.
+const onRecordRefusal = (row: ReconciliationQueueRow) =>
+  String(row.refundStatus ?? "") === "disputed"
+    ? "The buyer's bank has this payment under a dispute, so a close is refused until the dispute is settled. Recording an amount here would not change that."
+    : "A refund is on this order but the amount is not recorded here, so a close is refused until the whole order is back.";
 
 // The date in the row, so an admin on the phone can say "the order from
 // 2 December, e0f001" and paste the id from the copy control.
@@ -376,7 +393,7 @@ const ReconciliationQueuePage = () => {
                         ) : rowMoney(row) === "onRecord" ? (
                           <span
                             className="whitespace-nowrap text-xs text-gray-500"
-                            title="A refund is on this order but the amount is not recorded here, so a close is refused until the whole order is back."
+                            title={onRecordRefusal(row)}
                           >
                             Refund on record
                           </span>
