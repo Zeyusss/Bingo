@@ -1,0 +1,14 @@
+// A handler doing the right thing: the failure reaches the caller with a
+// status. A return of a call is a record, so this is not a swallow.
+export const settle = async (res: any, tx: any, orderId: string) => {
+  let ok = true;
+  try {
+    await tx.orders.update({ where: { id: orderId }, data: { refundStatus: "refunded" } });
+  } catch {
+    ok = false;
+  }
+  if (!ok) {
+    return res.status(500).json({ error: "the order did not settle" });
+  }
+  return res.status(200).json({ ok: true });
+};

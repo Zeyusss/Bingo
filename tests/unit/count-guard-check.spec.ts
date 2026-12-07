@@ -149,6 +149,16 @@ describe("the guarded-write check", () => {
     expect(findings[0].rule).toBe("B");
   });
 
+  it("does not report a handler that answers the failure with a status", () => {
+    const { findings } = run("out-of-scope-catch-flag-error-response");
+    expect(findings).toHaveLength(0);
+  });
+
+  it("does not report a handler that logs and then answers with a status", () => {
+    const { findings } = run("out-of-scope-catch-flag-logged-response");
+    expect(findings).toHaveLength(0);
+  });
+
   it("still reports a catch that sets a flag nothing reads", () => {
     const { findings } = run("caught-catch-flag-unread");
     expect(findings).toHaveLength(1);

@@ -1,0 +1,15 @@
+// The same handler with a log line first. The log is not the record; the error
+// response after it is.
+export const settle = async (res: any, logger: any, tx: any, orderId: string) => {
+  let ok = true;
+  try {
+    await tx.orders.update({ where: { id: orderId }, data: { refundStatus: "refunded" } });
+  } catch {
+    ok = false;
+  }
+  if (!ok) {
+    logger.error("did not settle");
+    return res.status(500).json({ error: "did not settle" });
+  }
+  return res.status(200).json({ ok: true });
+};

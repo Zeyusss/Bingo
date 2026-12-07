@@ -23,6 +23,22 @@
 // matches nothing, or one that matches more than one write - exits 1 either
 // way, because that is a configuration error rather than a finding.
 //
+//
+// ---------------------------------------------------------------------------
+// Known limits of rule B, written down so nobody assumes it is wider
+//
+//   - A flag that is copied into another name is not followed. In
+//     `if (!ok) { problem = true; }` the rule sees a branch that assigns
+//     something other than the flag it read, which it counts as a record, so a
+//     chain of flags is not reported. One flag is followed, not a chain.
+//   - A property flag is not matched by the reset pattern, which keys on the
+//     base name: `if (!state.ok) { state.ok = true; }` resets the very flag the
+//     condition read, and the rule does not see it because `state.ok` is read
+//     as `state`. The site is reported or not on its other statements alone.
+//
+// Both are false negatives, which is the direction a gate should fail in: they
+// let a swallow through rather than flagging a handler that answered.
+//
 // Run from the repo root: node scripts/count-guard-check.js [--strict] [--json]
 //
 // ---------------------------------------------------------------------------
@@ -397,7 +413,7 @@ const ALLOW = [
     stmt:
       "prisma.orders.updateMany({ where: { id: orderId }, data: { sweepAttemptedAt: new Date() }, })",
     reason:
-      "The write already sits in its own try/catch that logs a warning, so a thrown stamp cannot abort the sweep; this entry covers the other case, a write that matches zero rows and throws nothing. A persistent zero means the order is looked at first on every run for as long as it stays unprocessable, and nothing records that - the cost is repeated work on the same rows, not a wrong result, which is why it is accepted. Delete the entry if the sweep ever stops being a skip.",
+      "The write already sits in its own try/catch that logs a warning, so a thrown stamp cannot abort the sweep; this entry covers the other case, a write that matches zero rows and throws nothing. A zero match here needs the row to be gone between the read that produced orderId and this stamp, and a row that is gone has already left the sweep's own query, so the cost is bounded by that race rather than repeating on every run: the next run does not see the order at all. Nothing records the miss and nothing needs to, because there is no work left to repeat. Delete the entry if the sweep ever stops being a skip.",
   },
   {
     rule: "A",
@@ -1003,7 +1019,11 @@ function branchRecords(branch, flag) {
   return statements.some((statement) => {
     if (LOG_ONLY.test(statement)) return false;
     if (reset.test(statement)) return false;
-    if (/^return\b/.test(statement)) return false;
+    // A bare return hands back a value and records nothing: `return;`,
+    // `return null;`, `return ok;`, `return false;`. A return of a call hands
+    // the caller a result, so it is a record: `return res.status(500).json(...)`
+    // is the failure answered, and `return next(error)` is it propagated.
+    if (/^return\b/.test(statement) && !statement.includes("(")) return false;
     return true;
   });
 }
