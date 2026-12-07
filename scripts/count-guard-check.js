@@ -1077,12 +1077,13 @@ function callSites(masked, code, aliases) {
   return sites.sort((a, b) => a.index - b.index);
 }
 
-function scanFile(relative, source, findings) {
+function scanFile(relative, source, findings, state = []) {
   const code = stripComments(source);
   const masked = blankStrings(code);
   const lines = masked.split("\n");
   const lineOf = lineIndex(code);
   const aliases = collectAliases(masked);
+  scanStateFile(relative, code, masked, lines, lineOf, state);
 
   for (const site of callSites(masked, code, aliases)) {
     const { index: at, model, method, full } = site;
@@ -1201,11 +1202,175 @@ function collect(rootDir, roots) {
   return files;
 }
 
+
+// ---------------------------------------------------------------------------
+// Rule C: a state transition writes what the value implies
+//
+// A declared (model, field, value) carries fields that value cannot be read
+// without: an order whose refundStatus says "refunded" but whose refundNote
+// still explains a manual refund is two answers in one row. This is the same
+// instrument as A and B pointed at a state transition instead of a count, and
+// it is advisory only: it never changes the exit code.
+//
+// The table is data, and it is keyed on model AND field on purpose. A field
+// name alone is not a vocabulary: order_cases.refundStatus means something
+// else, and a name grep would report half the repo for using the same word.
+//
+// What it cannot do:
+//  - prove the write reached the database; a failed write leaves no row to read
+//  - see a state left stale by a write that never happened at all
+//  - see ordering between two writes in one function
+//  - read a value computed beyond recognition. Those are reported as
+//    unprovable with a count, never skipped: the unprovable count is the health
+//    of this rule, and it has to be watched before the rule is enforced.
+const STATE_TRANSITIONS = [
+  {
+    model: "orders",
+    field: "refundStatus",
+    value: "refunded",
+    implies: [
+      { field: "refundOwedMinor", must: "null" },
+      { field: "refundNote", must: "null" },
+      { field: "refundedMinor", must: "set" },
+    ],
+  },
+  {
+    model: "orders",
+    field: "refundStatus",
+    value: "manual",
+    implies: [
+      { field: "refundOwedMinor", must: "set" },
+      { field: "refundNote", must: "set" },
+    ],
+  },
+];
+
+// create counts: a row born in a state has to be born with what the state says.
+const STATE_METHODS = new Set(["create", "createMany", "update", "updateMany", "upsert"]);
+const STATE_CALL =
+  /((?:[\w$]+\s*\.\s*)*[\w$]+)\s*(?:\[\s*["'][^"']*["']\s*\])?\s*\.\s*(createMany|create|updateMany|update|upsert)\s*\(/g;
+
+const lastSegment = (prefix) => {
+  const parts = prefix.split(".").map((part) => part.trim()).filter(Boolean);
+  return parts.length ? parts[parts.length - 1] : "";
+};
+
+function stateDataObjects(masked, code, open) {
+  // The data object of a create/update, and both halves of an upsert.
+  let arg = open + 1;
+  while (arg < masked.length && /\s/.test(masked[arg])) arg++;
+  if (masked[arg] !== "{") return [];
+  const entries = objectEntries(masked, code, arg);
+  const out = [];
+  for (const entry of entries) {
+    if (entry.key === "data" && entry.valueAt >= 0 && masked[entry.valueAt] === "{") {
+      out.push(entry.valueAt);
+    }
+    if (entry.key === "create" || entry.key === "update") {
+      if (entry.valueAt >= 0 && masked[entry.valueAt] === "{") {
+        const nested = objectEntries(masked, code, entry.valueAt);
+        const data = nested.find((item) => item.key === "data");
+        if (data && data.valueAt >= 0 && masked[data.valueAt] === "{") out.push(data.valueAt);
+      }
+    }
+  }
+  return out;
+}
+
+function scanStateFile(relative, code, masked, lines, lineOf, state) {
+  for (const site of callSitesRaw(masked)) {
+    const { at, model, method } = site;
+    if (!STATE_METHODS.has(method)) continue;
+    const transition = STATE_TRANSITIONS.filter((item) => item.model === model);
+    if (transition.length === 0) continue;
+
+    const open = site.open;
+    const close = matching(masked, open, "(", ")");
+    if (close < 0) continue;
+    const scope = enclosingFunction(masked, lines, lineOf(at) - 1, at);
+    const fn = qualifiedName(lines, scope.name, lineIndexOf(lines, scope.start));
+    const statement = normalise(code.slice(at, close + 1));
+
+    const seenHere = new Set();
+    for (const dataAt of stateDataObjects(masked, code, open)) {
+      const entries = objectEntries(masked, code, dataAt);
+      for (const declared of transition) {
+        const valueEntry = entries.find((entry) => entry.key === declared.field);
+        if (!valueEntry) continue;
+        const seenKey = `${at}:${dataAt}:${declared.field}`;
+        if (seenHere.has(seenKey)) continue;
+        seenHere.add(seenKey);
+        const raw = (valueEntry.value || "").trim();
+        const literal = raw.match(/^"([^"]*)"$/);
+        if (!literal) {
+          state.push({
+            file: relative,
+            line: lineOf(at),
+            fn,
+            model,
+            method,
+            statement,
+            unprovable: `${declared.field} is computed here, so the fields ${declared.field} implies cannot be checked`,
+          });
+          continue;
+        }
+        if (literal[1] !== declared.value) continue;
+        const missing = [];
+        for (const implied of declared.implies) {
+          const set = entries.find((entry) => entry.key === implied.field);
+          if (!set) {
+            missing.push(`${implied.field} ${implied.must === "null" ? "null" : "set"}`);
+            continue;
+          }
+          const value = (set.value || "").trim();
+          if (implied.must === "null" && value !== "null") missing.push(`${implied.field} null`);
+          if (implied.must === "set" && (value === "null" || value === "undefined" || value === "")) {
+            missing.push(`${implied.field} set`);
+          }
+        }
+        if (missing.length === 0) continue;
+        state.push({
+          file: relative,
+          line: lineOf(at),
+          fn,
+          model,
+          method,
+          statement,
+          missing: `writes ${model}.${declared.field} "${declared.value}" without ${missing.join(", ")}`,
+        });
+      }
+    }
+  }
+}
+
+// Every call site whose model this file can name, whatever the method.
+function callSitesRaw(masked) {
+  const sites = [];
+  const seen = new Set();
+  let m;
+  STATE_CALL.lastIndex = 0;
+  while ((m = STATE_CALL.exec(masked))) {
+    const open = m.index + m[0].length - 1;
+    if (seen.has(open)) continue;
+    seen.add(open);
+    const bracket = m[0].match(/\[\s*["']([\w$]+)["']\s*\]/);
+    sites.push({
+      at: m.index,
+      open,
+      model: bracket ? bracket[1] : lastSegment(m[1]),
+      method: m[2],
+      full: m[0],
+    });
+  }
+  return sites;
+}
+
 function scan({ rootDir = process.cwd(), roots = defaultRoots(), allow = ALLOW } = {}) {
   const findings = [];
+  const state = [];
   for (const file of collect(rootDir, roots)) {
     const relative = path.relative(rootDir, file).split(path.sep).join("/");
-    scanFile(relative, fs.readFileSync(file, "utf8"), findings);
+    scanFile(relative, fs.readFileSync(file, "utf8"), findings, state);
   }
 
   const problems = [];
@@ -1246,7 +1411,12 @@ function scan({ rootDir = process.cwd(), roots = defaultRoots(), allow = ALLOW }
     const unlisted = set.filter((finding) => !finding.allow);
     counts[rule] = { found: set.length, allowed: set.length - unlisted.length, unlisted: unlisted.length };
   }
-  return { findings, problems, counts, allow };
+  counts.C = {
+    found: state.length,
+    missing: state.filter((item) => item.missing).length,
+    unprovable: state.filter((item) => item.unprovable).length,
+  };
+  return { findings, problems, counts, allow, state };
 }
 
 // ---------------------------------------------------------------------------
@@ -1274,6 +1444,16 @@ function report(result, { strict = false, json = false } = {}) {
             caught: finding.caught || null,
             statement: finding.statement,
           })),
+          state: result.state.map((item) => ({
+            file: item.file,
+            line: item.line,
+            fn: item.fn,
+            model: item.model,
+            method: item.method,
+            missing: item.missing || null,
+            unprovable: item.unprovable || null,
+            statement: item.statement,
+          })),
         },
         null,
         2
@@ -1297,8 +1477,28 @@ function report(result, { strict = false, json = false } = {}) {
       if (finding.caught) console.log(`      catch: ${finding.caught}`);
     }
     for (const finding of set.filter((item) => item.allow)) {
-      console.log(`  allowed  ${finding.file}:${finding.line}  ${finding.allow.reason.slice(0, 110)}`);
+      // The reason is printed where the decision is read, not only in the file.
+      // An entry whose justification is half true is visible here, beside the
+      // write it covers, and the whole statement is printed for the same reason.
+      console.log(`  allowed  ${finding.file}:${finding.line}  ${finding.model}.${finding.method}  (${finding.fn})`);
+      console.log(`      ${finding.statement.slice(0, 180)}`);
+      console.log(`      reason: ${finding.allow.reason}`);
     }
+  }
+
+  // Rule C is advisory: it is printed and counted, never enforced.
+  const state = result.state || [];
+  const missing = state.filter((item) => item.missing);
+  const unprovable = state.filter((item) => item.unprovable);
+  console.log(
+    `\nrule C (advisory): ${state.length} writers found, ${missing.length} missing an implied field, ${unprovable.length} unprovable`
+  );
+  for (const item of missing) {
+    console.log(`  MISSING ${item.file}:${item.line}  (${item.fn})  ${item.missing}`);
+    console.log(`      ${item.statement.slice(0, 180)}`);
+  }
+  for (const item of unprovable) {
+    console.log(`  UNPROVABLE ${item.file}:${item.line}  (${item.fn})  ${item.unprovable}`);
   }
 
   console.log(
