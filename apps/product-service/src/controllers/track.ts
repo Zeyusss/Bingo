@@ -1,5 +1,6 @@
 import { Response } from "express";
 import { kafka, kafkaEnabled } from "@packages/libs/kafka";
+import prisma from "@packages/libs/prisma";
 
 // Actions the storefront sends.
 //
@@ -99,7 +100,7 @@ export const trackEvent = async (req: any, res: Response) => {
   }
 
   const event: Record<string, string> = { action: body.action, userId: String(userId) };
-  for (const field of ["productId", "shopId", "device", "country", "city"]) {
+  for (const field of ["productId", "device", "country", "city"]) {
     const value = body[field];
     if (value === undefined || value === null) continue;
     if (typeof value !== "string" || value.length > MAX_FIELD_LENGTH) {
@@ -110,6 +111,55 @@ export const trackEvent = async (req: any, res: Response) => {
       });
     }
     event[field] = value;
+  }
+
+  // The shop is not the client's to name. When the event is about a product the
+  // shop is that product's own, read here, and a shopId in the body is ignored -
+  // otherwise a signed-in buyer could attribute their views, carts and wishlists
+  // to a shop they never opened, and the seller's dashboard and the
+  // recommendation service would learn from it (row 528: the same class as 138,
+  // a subject a client can claim instead of an action).
+  if (event.productId) {
+    let shopId: string | null = null;
+    try {
+      const product = await prisma.products.findUnique({
+        where: { id: event.productId },
+        select: { shopId: true },
+      });
+      shopId = product?.shopId ?? null;
+    } catch {
+      // A malformed id is the same answer as a missing product, and neither is
+      // worth a 500 to a fire-and-forget beacon.
+      shopId = null;
+    }
+    if (!shopId) {
+      return res.status(400).json({
+        status: "error",
+        message: "That product does not exist, so the event was not recorded.",
+        code: "unknown_product",
+      });
+    }
+    event.shopId = shopId;
+  } else if (body.action === "shop_visit") {
+    // A shop_visit names a shop and carries no product, so there is nothing here
+    // to check the name against; the field is still accepted and still validated.
+    // It is accepted for this action only: the consumer files an event under
+    // whatever shop it carries, so any other action naming a shop would move
+    // that shop's lastVisitedAt, country, city and device counts just as well.
+    // shop_visit is therefore the only action that may name a shop: a new
+    // shop-scoped action that sends shopId without a productId loses it here,
+    // silently, and needs its own branch above.
+    const shopId = body.shopId;
+    if (shopId !== undefined && shopId !== null) {
+      if (typeof shopId !== "string" || shopId.length > MAX_FIELD_LENGTH) {
+        return res.status(400).json({
+          status: "error",
+          message: `"shopId" must be a string of at most ${MAX_FIELD_LENGTH} characters.`,
+          code: "invalid_field",
+        });
+      }
+      event.shopId = shopId;
+    }
   }
 
   if (!kafkaEnabled) return res.status(200).json({ status: "ok" });
