@@ -13,7 +13,7 @@
 import fs from "fs";
 import os from "os";
 import path from "path";
-import { scanCsrfCallers } from "../../scripts/check-csrf-callers";
+import { scanCsrfCallers, report } from "../../scripts/check-csrf-callers";
 
 const FIXTURES = path.join(__dirname, "fixtures/csrf-callers/guarded");
 const ROOT = path.join(__dirname, "../..");
@@ -89,6 +89,112 @@ describe("the caller scan", () => {
     );
 
     expect(reported).toContain("urlInVariable.ts");
+  });
+
+  it("fails on an allowlist entry that matches no call", () => {
+    // An entry that matches nothing is not a review: it waits for a future call
+    // with the same text and clears it without anyone reading it.
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "csrf-allowlist-"));
+    materialise(FIXTURES, root);
+    fs.mkdirSync(path.join(root, "scripts"), { recursive: true });
+    fs.writeFileSync(
+      path.join(root, "scripts/csrf-callers-allowlist.json"),
+      JSON.stringify([
+        { file: "apps/demo-ui/src/opaqueTarget.ts", call: "someOtherCall()", line: 999, reason: "stale entry" },
+      ]),
+    );
+
+    const result = scanCsrfCallers(root);
+    const code = report(root, () => undefined, () => undefined);
+
+    expect(result.unusedAllowlist.length).toBe(1);
+    expect(code).toBe(1);
+  });
+
+  it("fails an allowlist entry with no line, which would clear every call worded the same", () => {
+    // Two identically worded calls in one file, and one entry without a line: it
+    // cleared both and the run passed, so one review answered for two calls - and
+    // for every other call someone words the same way later.
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "csrf-unkeyed-"));
+    materialise(FIXTURES, root);
+    fs.writeFileSync(
+      path.join(root, "apps/demo-ui/src/twinCalls.ts"),
+      [
+        'export const pokeA = (url: string) => fetch(`${url}/poke`, { method: "POST" });',
+        'export const pokeB = (url: string) => fetch(`${url}/poke`, { method: "POST" });',
+        "",
+      ].join("\n"),
+    );
+
+    // The text the scan records for the call, so the entry is worded exactly as a
+    // reviewer would copy it.
+    const first = scanCsrfCallers(root);
+    const call = first.undecidedRaw[0].text;
+
+    fs.mkdirSync(path.join(root, "scripts"), { recursive: true });
+    fs.writeFileSync(
+      path.join(root, "scripts/csrf-callers-allowlist.json"),
+      JSON.stringify([{ file: "apps/demo-ui/src/twinCalls.ts", call, reason: "reviewed as safe" }]),
+    );
+
+    const result = scanCsrfCallers(root);
+    const code = report(root, () => undefined, () => undefined);
+
+    expect(result.unkeyedAllowlist.length).toBe(1);
+    expect(result.allowedUndecided).toEqual([]);
+    expect(result.undecided.length).toBe(2);
+    expect(code).toBe(1);
+  });
+
+  it("counts a block-bodied wrapper only when the call forwards its parameter", () => {
+    // Inside a block body the call is not the wrapper's expression, so being
+    // inside the wrapper proves nothing on its own. What decides it is whether the
+    // call forwards the callback's parameter - the header object the wrapper
+    // built. Both halves matter: the forwarding call is correct code and stays
+    // clean, and the one that drops the parameter is reported.
+    const result = scanCsrfCallers(tree);
+    const reported = [...result.violations, ...result.undecided].map((entry) =>
+      path.basename(entry.split(":")[0]),
+    );
+
+    expect(reported).not.toContain("blockWrapped.ts");
+    expect(reported).toContain("blockWrappedNoForward.ts");
+  });
+
+  it("reads a literal options object with no method as a GET", () => {
+    // The path this reads has a guarded write on it, so a call whose method is
+    // read as unknown matches the write and is reported as a violation on a read.
+    // fetch defaults to GET and these objects carry credentials only.
+    const result = scanCsrfCallers(tree);
+
+    expect(files(result)).not.toContain("literalOptionsGet.ts");
+  });
+
+  it("reads the callback parameter in every spelling this repo uses", () => {
+    // async, typed, and bare - three spellings of the same parameter, all three
+    // forwarding it as the headers value. A pattern that knows only `(headers)`
+    // reports all three, and the typed one is what callbacks here actually look
+    // like.
+    const result = scanCsrfCallers(tree);
+    const reported = [...result.violations, ...result.undecided].map((entry) =>
+      path.basename(entry.split(":")[0]),
+    );
+
+    expect(reported).not.toContain("retryAsyncParam.ts");
+    expect(reported).not.toContain("retryTypedParam.ts");
+    expect(reported).not.toContain("retryBareParam.ts");
+  });
+
+  it("reports a wrapper callback that uses its parameter anywhere but the headers", () => {
+    // The parameter appears in the arguments, so "mentioned in the call" clears
+    // it - but it is in the body, and the request leaves with no token. The
+    // headers value is the only thing that carries it.
+    const result = scanCsrfCallers(tree);
+    const reported = [...result.violations, ...result.undecided].map((entry) =>
+      path.basename(entry.split(":")[0]),
+    );
+
+    expect(reported).toContain("retryParamInBody.ts");
   });
 
   it("lists a target it cannot resolve at all as undecided", () => {

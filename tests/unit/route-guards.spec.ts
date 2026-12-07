@@ -14,6 +14,9 @@ import path from "path";
 import {
   checkRouteGuards,
   checkNotFoundHandlers,
+  unscopedWrites,
+  deadCsrfExemptions,
+  CSRF_SCOPED_FILES,
   entryProblems,
   carriesLimiter,
   gatewayLimiterMounts,
@@ -646,6 +649,55 @@ describe("every state-changing route carries a limiter", () => {
     }
     // And every one of them is still a route with no limiter, which the main
     // "gives every handler the guard" test proves by passing.
+  });
+});
+
+describe("a write the CSRF register does not read", () => {
+  // The per-route CSRF rule reads the files in CSRF_SCOPED_FILES and says nothing
+  // about the rest, so a write in a file nobody added to the register shipped
+  // unread and the run stayed green. The register grows one service at a time,
+  // which is exactly the shape of a gap that is never noticed.
+  const write = (file: string, routePath: string) =>
+    ({ file, line: 1, method: "POST", path: routePath, middleware: [], guards: [], handler: "handler" }) as never;
+
+  it("fails a write in a file the register does not name", () => {
+    const violations = unscopedWrites([
+      write("apps/new-service/src/routes/new.routes.ts", "/new/api/thing"),
+    ]);
+
+    expect(violations.map((v: { rule: string }) => v.rule)).toEqual(["csrf-unscoped-write"]);
+  });
+
+  it("does not fail a write in a registered file", () => {
+    const violations = unscopedWrites([write(CSRF_SCOPED_FILES[0], "/api/thing")]);
+
+    expect(violations).toEqual([]);
+  });
+
+  it("does not fail the webhook, which has no cookie to ride", () => {
+    // createOrder is authenticated by stripe-signature over the raw body and is
+    // mounted before checkInternalToken: no browser session reaches it, so there
+    // is no cookie for a CSRF check to protect.
+    const violations = unscopedWrites([
+      write("apps/order-service/src/main.ts", "/order/api/create-order"),
+    ]);
+
+    expect(violations).toEqual([]);
+  });
+
+  it("fails an exemption that no longer matches a write", () => {
+    // An exemption that outlives its route is the same hole as a stale allowlist
+    // entry: it sits there waiting to cover the next route with that path.
+    const violations = deadCsrfExemptions([]);
+
+    expect(violations.map((v: { rule: string }) => v.rule)).toEqual(["dead-csrf-exemption"]);
+  });
+
+  it("reads every write in this repository", () => {
+    const routes = checkRouteGuards().routes;
+
+    expect(unscopedWrites(routes)).toEqual([]);
+    expect(deadCsrfExemptions(routes)).toEqual([]);
   });
 });
 

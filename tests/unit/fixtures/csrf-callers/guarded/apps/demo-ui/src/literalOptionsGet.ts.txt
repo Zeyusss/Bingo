@@ -1,0 +1,12 @@
+import axios from "axios";
+
+// A literal options object with no method key is a GET: fetch defaults to GET and
+// the object carries credentials only. Reading the top-level comma as "unknown
+// method" made this call match any route method, which is a false violation on a
+// read of a path that has a guarded write on it.
+export const readWidget = (id: string) =>
+  fetch(`/product/api/widgets/${id}/twist`, { credentials: "include" });
+
+// The same shape through the package, which also defaults to GET.
+export const readWidgetViaClient = (id: string) =>
+  axios(`/product/api/widgets/${id}/twist`, { headers: {} });

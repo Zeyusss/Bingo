@@ -1,0 +1,19 @@
+import axios from "axios";
+import { withCsrfRetry } from "@packages/libs/auth/csrf-client";
+
+// A typed callback parameter, which is what most callbacks in this repo look
+// like. The type annotation sits between the name and the closing paren, so a
+// pattern that expects the paren right after the name does not see it and
+// reports a caller that forwards the headers.
+export const twistLater = async (url: string) => {
+  const result = await withCsrfRetry(
+    (headers: Record<string, string>) => {
+      const response = axios.post(`/product/api/widgets/${url}/twist`, {}, { headers });
+      return response;
+    },
+    "user",
+  );
+  return result;
+};
+
+export default twistLater;

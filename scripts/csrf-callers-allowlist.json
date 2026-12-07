@@ -18,12 +18,6 @@
     "reason": "the seller-side copy of the same read fetcher: no method and no body, a content-type header only, GET to its caller's read path"
   },
   {
-    "file": "apps/user-ui/src/shared/components/homepage/HomeSlider.tsx",
-    "line": 61,
-    "call": "`${process.env.NEXT_PUBLIC_SERVER_URL}/admin/api/sliders/active`",
-    "reason": "the storefront read of the active sliders: a GET, while the guarded /sliders/:sliderId route is a write with a different method, so the path tail matches but the call cannot"
-  },
-  {
     "file": "apps/user-ui/src/utils/axiosInstance.ts",
     "line": 58,
     "call": "config",

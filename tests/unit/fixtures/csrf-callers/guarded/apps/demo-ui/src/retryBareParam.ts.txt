@@ -1,0 +1,17 @@
+import axios from "axios";
+import { withCsrfRetry } from "@packages/libs/auth/csrf-client";
+
+// A callback parameter with no parentheses around it. It is the same parameter
+// and the same forwarding call, so it has to come out clean too.
+export const twistLater = async (url: string) => {
+  const result = await withCsrfRetry(
+    headers => {
+      const response = axios.post(`/product/api/widgets/${url}/twist`, {}, { headers });
+      return response;
+    },
+    "user",
+  );
+  return result;
+};
+
+export default twistLater;

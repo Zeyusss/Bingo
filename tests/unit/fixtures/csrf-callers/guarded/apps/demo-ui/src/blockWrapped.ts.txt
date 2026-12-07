@@ -1,0 +1,20 @@
+import axios from "axios";
+import { withCsrfRetry } from "@packages/libs/auth/csrf-client";
+
+// A block-bodied wrapper callback. The call inside it is NOT the wrapper's
+// single expression: the arrow returns `result`, and whatever the wrapper does
+// with the token is the wrapper's business, not this call's. Treating every call
+// inside a wrapper as carrying the token is a check reporting on something it did
+// not observe.
+export const twistLater = async (url: string) => {
+  const result = await withCsrfRetry(
+    (headers) => {
+      const response = axios.post(`/product/api/widgets/${url}/twist`, {}, { headers });
+      return response;
+    },
+    "user",
+  );
+  return result;
+};
+
+export default twistLater;

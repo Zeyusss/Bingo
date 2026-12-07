@@ -213,6 +213,45 @@ const callText = (text, openIndex) => {
   return current;
 };
 
+// The nth top-level argument of a call, so a decision can read the second one
+// instead of inferring from a comma that there is one.
+const argAt = (text, openIndex, wanted) => {
+  let depth = 0;
+  let quote = null;
+  let escaped = false;
+  let current = "";
+  let index = 0;
+  for (let i = openIndex; i < text.length; i += 1) {
+    const ch = text[i];
+    if (quote) {
+      current += ch;
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === "`") {
+      quote = ch;
+      current += ch;
+      continue;
+    }
+    if (ch === "(" || ch === "[" || ch === "{") {
+      depth += 1;
+      if (depth === 1) continue;
+    } else if (ch === ")" || ch === "]" || ch === "}") {
+      depth -= 1;
+      if (depth === 0) return index === wanted ? current : "";
+    } else if (ch === "," && depth === 1) {
+      if (index === wanted) return current;
+      index += 1;
+      current = "";
+      continue;
+    }
+    current += ch;
+  }
+  return index === wanted ? current : "";
+};
+
 const firstArg = (text, openIndex) => {
   let depth = 0;
   let quote = null;
@@ -261,7 +300,17 @@ const pathSegments = (literal) => {
 // axios.post(url, body, { headers }))` is correct, and reading only the argument
 // text called three correct callers broken. Walk back to the enclosing unclosed
 // "(" and read the callee in front of it.
-const enclosingTokenSource = (text, callIndex) => {
+// The value of the `headers` property in a call's options object, or null when
+// the call sets no headers at all. `{ headers }` is shorthand for `headers:
+// headers`, so it reads as the name itself.
+const headersValue = (args) => {
+  const explicit = args.match(/["']?headers["']?\s*:\s*([^,}]+)/);
+  if (explicit) return explicit[1];
+  if (/(^|[{,\s])headers\s*(,|})/.test(args)) return "headers";
+  return null;
+};
+
+const enclosingTokenSource = (text, callIndex, args = "") => {
   let depth = 0;
   for (let i = callIndex - 1; i >= 0; i -= 1) {
     const ch = text[i];
@@ -269,7 +318,36 @@ const enclosingTokenSource = (text, callIndex) => {
     else if (ch === "(") {
       if (depth === 0) {
         const before = text.slice(Math.max(0, i - 40), i);
-        return /(withCsrfRetry|csrfFetch|csrfHeadersFor)\s*$/.test(before);
+        if (!/(withCsrfRetry|csrfFetch|csrfHeadersFor)\s*$/.test(before)) return false;
+        const body = text.slice(i + 1, callIndex);
+        const arrow = body.lastIndexOf("=>");
+        if (arrow === -1) return false;
+        // A single-expression arrow body is the wrapper's own expression.
+        if (!body.slice(arrow + 2).includes("{")) return true;
+        // A block body is not, on its own: the call's result may go anywhere. It
+        // does carry the token when the call forwards the callback's parameter -
+        // the parameter is the header object the wrapper builds - so the decision
+        // is whether the call passes it as the headers value. Three spellings of
+        // the same parameter have to be read, because all three appear in this
+        // repo: a bare `headers`, an `async` callback, and a typed parameter.
+        const parameter = body.match(
+          /^\s*(?:async\s+)?(?:\(\s*([A-Za-z_$][\w$]*)\s*(?::[^)]*)?\)|([A-Za-z_$][\w$]*))\s*=>/,
+        );
+        if (!parameter) return false;
+        const name = parameter[1] || parameter[2];
+        // Appearing in the arguments is not enough: `body: JSON.stringify({ note: h })`
+        // mentions the parameter and sends no header. Only the headers value carries
+        // the token, so that is the property this reads.
+        const value = headersValue(args);
+        if (!value) return false;
+        const forwarded = value
+          .trim()
+          .replace(/^\{/, "")
+          .replace(/\}$/, "")
+          .trim()
+          .replace(/^\.\.\./, "")
+          .trim();
+        return forwarded === name;
       }
       depth -= 1;
     } else if (ch === ";" && depth === 0) {
@@ -343,14 +421,20 @@ const scanCsrfCallers = (root) => {
       if (member) callerMethod = member.method.toUpperCase();
       else {
         const stated = args.match(/method\s*:\s*["'`]([A-Za-z]+)["'`]/);
+        const second = argAt(source, open, 1).trim();
         if (stated) callerMethod = stated[1].toUpperCase();
-        else if (!args.trim().includes(",")) callerMethod = "GET";
+        // No second argument, or a literal options object with no method key, is a
+        // GET: fetch defaults to GET and those objects carry credentials only.
+        // Reading the comma alone as "unknown" made a read match every route
+        // method and reported a false violation on a path with a guarded write.
+        else if (!second) callerMethod = "GET";
+        else if (/^\{/.test(second) && !/method\s*:/.test(second) && !/\.\.\./.test(second)) callerMethod = "GET";
       }
       if (!isHttp || carriesToken) continue;
       // Only the call's own arguments can carry the token, or a wrapper around
       // the whole call: a mention eight lines away belongs to some other call.
       if (TOKEN_HINT.test(args)) continue;
-      if (enclosingTokenSource(source, match.index)) continue;
+      if (enclosingTokenSource(source, match.index, args)) continue;
 
       const routeHit = isLiteral ? shapes.find((shape) => matchesRoute(targetSegments, shape.segments)) : undefined;
       // The method decides a route that ends in a param: a GET to
@@ -359,8 +443,8 @@ const scanCsrfCallers = (root) => {
       const hit = routeHit && (callerMethod === null || routeHit.method === callerMethod) ? routeHit : undefined;
       if (hit) {
         violations.push(`${where} writes to a guarded path (${hit.where}) with no CSRF token`);
-      } else if (!isLiteral || (routeHit && (callerMethod === null || target.includes("${")))) {
-        undecided.push({ where, file: path.relative(root, file), text: args });
+      } else if (!isLiteral || (routeHit && callerMethod === null)) {
+        undecided.push({ where, file: path.relative(root, file), line: lineNo, text: args });
       }
     }
   }
@@ -390,17 +474,53 @@ const splitAllowlisted = (root, undecided) => {
   const entries = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : [];
   const allowed = [];
   const open = [];
+  const matches = entries.map(() => 0);
   for (const call of undecided) {
-    const entry = entries.find(
-      (candidate) =>
-        candidate.file === call.file &&
-        typeof candidate.call === "string" &&
-        normalise(candidate.call) === normalise(call.text),
-    );
-    if (entry) allowed.push(`${call.where} ${normalise(call.text).slice(0, 80)} - ${entry.reason}`);
-    else open.push(`${call.where} ${call.text.split("\n")[0].trim().slice(0, 100)}`);
+    const hit = entries
+      .map((candidate, position) => ({ candidate, position }))
+      .filter(
+        ({ candidate }) =>
+          candidate.file === call.file &&
+          typeof candidate.call === "string" &&
+          normalise(candidate.call) === normalise(call.text) &&
+          // A file can hold two identically worded calls, and the line is the only
+          // thing that tells them apart. An entry with no line cleared every one of
+          // them, so the line is required and an entry without it clears nothing.
+          candidate.line === call.line,
+      );
+    if (hit.length === 1) {
+      matches[hit[0].position] += 1;
+      allowed.push(`${call.where} ${normalise(call.text).slice(0, 80)} - ${hit[0].candidate.reason}`);
+    } else if (hit.length > 1) {
+      // Two entries claiming one call means neither of them is a review of it.
+      open.push(`${call.where} is claimed by ${hit.length} allowlist entries`);
+    } else {
+      open.push(`${call.where} ${call.text.split("\n")[0].trim().slice(0, 100)}`);
+    }
   }
-  return { undecided: open, allowedUndecided: allowed, undecidedRaw: undecided };
+  // An entry that matches nothing is not a review either: it waits for a future
+  // call with the same text and clears it without anyone reading it. check-route-
+  // guards.js already fails on an entry that matches no route; the same rule here.
+  const unused = entries
+    .map((entry, position) => ({ entry, position }))
+    .filter(({ entry, position }) => Number.isInteger(entry.line) && matches[position] === 0)
+    .map(({ entry }) => `${entry.file} "${normalise(String(entry.call ?? "")).slice(0, 60)}" matches no call`);
+  // An entry without a line is reported on its own, because the defect is the
+  // missing key rather than a stale entry: it clears every call in the file
+  // worded the same way, which is a review of none of them.
+  const unkeyed = entries
+    .filter((entry) => !Number.isInteger(entry.line))
+    .map(
+      (entry) =>
+        `${entry.file} "${normalise(String(entry.call ?? "")).slice(0, 60)}" has no line, so it would clear every call worded the same way in that file`,
+    );
+  return {
+    undecided: open,
+    allowedUndecided: allowed,
+    unusedAllowlist: unused,
+    unkeyedAllowlist: unkeyed,
+    undecidedRaw: undecided,
+  };
 };
 
 // The exit code, so the spec can assert that an undecided call fails the run
@@ -424,13 +544,30 @@ const report = (root, out = console.log, err = console.error) => {
     err(`${result.violations.length} caller(s) of a guarded write send no token:`);
     for (const violation of result.violations) err(`  ${violation}`);
   }
-  if (result.violations.length || result.undecided.length) return 1;
+  if (result.unusedAllowlist.length) {
+    err(`${result.unusedAllowlist.length} allowlist entr(ies) match no call, so they clear nothing and are not a review:`);
+    for (const entry of result.unusedAllowlist) err(`  ! ${entry}`);
+  }
+  if (result.unkeyedAllowlist.length) {
+    err(`${result.unkeyedAllowlist.length} allowlist entr(ies) carry no line, so they are not a review of any one call:`);
+    for (const entry of result.unkeyedAllowlist) err(`  ! ${entry}`);
+  }
+  if (
+    result.violations.length ||
+    result.undecided.length ||
+    result.unusedAllowlist.length ||
+    result.unkeyedAllowlist.length
+  ) {
+    return 1;
+  }
   out("every caller of a guarded write sends a token");
   return 0;
 };
 
 module.exports = {
   scanCsrfCallers,
+  argAt,
+  headersValue,
   report,
   pathSegments,
   matchesRoute,

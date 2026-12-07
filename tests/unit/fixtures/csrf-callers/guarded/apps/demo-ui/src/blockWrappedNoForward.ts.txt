@@ -1,0 +1,19 @@
+import axios from "axios";
+import { withCsrfRetry } from "@packages/libs/auth/csrf-client";
+
+// A block-bodied wrapper callback whose call does NOT forward the callback's
+// parameter. The wrapper builds the header object and hands it to the callback,
+// and this call ignores it - so the request leaves with no token, and neither the
+// single-expression rule nor "it is inside a wrapper" makes it wrapped.
+export const twistLater = async (url: string) => {
+  const result = await withCsrfRetry(
+    (headers) => {
+      const response = axios.post(`/product/api/widgets/${url}/twist`, {}, {});
+      return response;
+    },
+    "user",
+  );
+  return result;
+};
+
+export default twistLater;
