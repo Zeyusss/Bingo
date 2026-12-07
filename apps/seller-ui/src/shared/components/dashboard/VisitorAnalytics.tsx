@@ -26,8 +26,8 @@ interface VisitorData {
   topCountry: {
     country: string;
     visitors: number;
-    states: number;
-    cities: string[];
+    states: number | null;
+    cities: string[] | null;
     percentage: number;
   } | null;
   topState: {
@@ -40,8 +40,8 @@ interface VisitorData {
   countries: Array<{
     country: string;
     visitors: number;
-    states: number;
-    cities: string[];
+    states: number | null;
+    cities: string[] | null;
     percentage: number;
   }>;
   locations: Array<{
@@ -244,8 +244,12 @@ export default function VisitorAnalytics() {
                   {topCountry.visitors.toLocaleString()} visitors
                 </div>
                 <div className="flex items-center gap-4 text-xs text-gray-500">
-                  <span>{topCountry.states} states</span>
-                  <span>{getCityCount(topCountry.cities)} cities</span>
+                  {typeof topCountry.states === "number" && (
+                    <span>{topCountry.states} states</span>
+                  )}
+                  {Array.isArray(topCountry.cities) && (
+                    <span>{getCityCount(topCountry.cities)} cities</span>
+                  )}
                 </div>
               </motion.div>
             )}
@@ -260,7 +264,7 @@ export default function VisitorAnalytics() {
                   <div className="flex items-center gap-2">
                     <Building2 className="h-4 w-4 text-gray-600" />
                     <span className="font-semibold text-gray-900">
-                      Top State
+                      Top City
                     </span>
                   </div>
                   <div className="text-right">
@@ -276,7 +280,9 @@ export default function VisitorAnalytics() {
                 <div className="text-sm text-gray-700 mb-2">
                   {topState.visitors.toLocaleString()} visitors
                 </div>
-                <div className="text-xs text-gray-500">{topState.country}</div>
+                {topState.country !== "Unknown" && (
+                  <div className="text-xs text-gray-500">{topState.country}</div>
+                )}
               </motion.div>
             )}
           </div>
@@ -308,8 +314,9 @@ export default function VisitorAnalytics() {
                         {country.country}
                       </div>
                       <div className="text-sm text-gray-500">
-                        {country.visitors.toLocaleString()} visitors •{" "}
-                        {getCityCount(country.cities)} cities
+                        {country.visitors.toLocaleString()} visitors
+                        {Array.isArray(country.cities) &&
+                          ` • ${getCityCount(country.cities)} cities`}
                       </div>
                     </div>
                   </div>
@@ -328,7 +335,7 @@ export default function VisitorAnalytics() {
               <div className="flex items-center gap-2">
                 <MapPin className="h-4 w-4 text-gray-600" />
                 <h4 className="font-semibold text-gray-900">
-                  Top Cities & States
+                  Top Cities
                 </h4>
               </div>
               {locations.slice(0, 5).map((location, index) => (
@@ -350,7 +357,8 @@ export default function VisitorAnalytics() {
                         {location.state}
                       </div>
                       <div className="text-sm text-gray-500">
-                        {location.country} •{" "}
+                        {location.country !== "Unknown" &&
+                          `${location.country} • `}
                         {location.visitors.toLocaleString()} visitors
                       </div>
                     </div>

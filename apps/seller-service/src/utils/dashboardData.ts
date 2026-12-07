@@ -496,12 +496,20 @@ export async function fetchShopVisitorAnalytics(sellerId: string) {
     0,
   );
 
+  // Row 413. cityStats is keyed by city alone, so the data cannot say which
+  // country a city is in. With exactly one country every city is that country's;
+  // with several it is unknown, and is reported as unknown rather than filed under
+  // whichever key comes first. No state count is recorded anywhere, so none is
+  // reported (it used to be the constant 1).
+  const onlyCountry =
+    Object.keys(countryStats).length === 1 ? Object.keys(countryStats)[0] : null;
+
   const countries = Object.entries(countryStats)
     .map(([country, visitors]) => ({
       country,
       visitors,
-      states: 1,
-      cities: Object.keys(cityStats),
+      states: null as number | null,
+      cities: onlyCountry ? Object.keys(cityStats) : (null as string[] | null),
       percentage:
         actualCountryTotal > 0
           ? Math.round((visitors / actualCountryTotal) * 100)
@@ -524,10 +532,9 @@ export async function fetchShopVisitorAnalytics(sellerId: string) {
     })
     .sort((a, b) => b.visitors - a.visitors);
 
-  if (Object.keys(countryStats).length > 0) {
-    const country = Object.keys(countryStats)[0];
+  if (onlyCountry) {
     locations.forEach((location) => {
-      location.country = country;
+      location.country = onlyCountry;
     });
   }
 
