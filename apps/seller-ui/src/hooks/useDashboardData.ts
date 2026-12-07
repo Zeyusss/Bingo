@@ -60,6 +60,10 @@ export interface TopSellingResult {
   totalRevenue: number;
   totalSold: number;
   productsWithSales: number;
+  // What went back on those same orders. The server sends it beside the net figure
+  // and the card names it, so the type has to carry it - without this line the
+  // card's `data?.refundsTotal` does not compile.
+  refundsTotal: number;
 }
 
 export interface ShopStatsData {
