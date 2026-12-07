@@ -1,11 +1,17 @@
 import { Router } from "express";
 import { requireCsrf } from "../../../../packages/middleware/csrf";
-import { twistWidget, readWidget } from "../controllers/widget";
+import { twistWidget, readWidget, pokeWidget } from "../controllers/widget";
 
 const router = Router();
 const userCsrf = requireCsrf(["user"]);
 
 router.get("/widgets/:id", readWidget);
+// The path of this registration is a constant, not a literal in the call. A
+// reader that only reads a quoted first argument never sees this route, so a
+// caller of it is matched against nothing and passes unread.
+const POKE = "/widgets/:id/poke";
+
 router.post("/widgets/:id/twist", userCsrf, twistWidget);
+router.post(POKE, userCsrf, pokeWidget);
 
 export default router;

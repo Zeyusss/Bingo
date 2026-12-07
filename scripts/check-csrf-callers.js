@@ -90,10 +90,22 @@ const guardedPaths = (root) => {
     for (const decl of source.matchAll(/(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*requireCsrf\s*\(([^;]*?)\)\s*;/g)) {
       if (/skipWhenNoSession/.test(decl[2])) skipWhenNoSession.add(decl[1]);
     }
+    // A route path can be a top-level constant in the same file:
+    // `const POKE = "/widgets/:id/poke"; router.post(POKE, anyCsrf, poke)`. Reading
+    // only a quoted first argument skipped that registration entirely, so the
+    // route was not a guarded path and every caller of it passed unread.
+    const constants = new Map();
+    for (const decl of source.matchAll(/^\s*(?:export\s+)?const\s+([A-Za-z_$][\w$]*)\s*=\s*["'`]([^"'`]+)["'`]\s*;?\s*$/gm)) {
+      constants.set(decl[1], decl[2]);
+    }
     const parts = source.split(/(?=\b(?:router|app)\.(?:get|post|put|patch|delete)\s*\()/);
     for (const part of parts) {
-      const head = part.match(/^\b(?:router|app)\.(get|post|put|patch|delete)\s*\(\s*["'`]([^"'`]+)["'`]/);
+      const head = part.match(
+        /^\b(?:router|app)\.(get|post|put|patch|delete)\s*\(\s*(?:["'`]([^"'`]+)["'`]|([A-Za-z_$][\w$]*))/,
+      );
       if (!head) continue;
+      const routePath = head[2] !== undefined ? head[2] : constants.get(head[3]);
+      if (routePath === undefined) continue;
       const end = part.indexOf(");");
       const registration = end === -1 ? part : part.slice(0, end + 1);
       if (!CSRF_MIDDLEWARE.test(registration)) continue;
@@ -107,8 +119,8 @@ const guardedPaths = (root) => {
       });
       if (!guardedByReal) continue;
       const method = head[1].toUpperCase();
-      const segments = head[2].split("/").filter(Boolean);
-      const where = `${path.relative(root, file)} ${head[2]}`;
+      const segments = routePath.split("/").filter(Boolean);
+      const where = `${path.relative(root, file)} ${routePath}`;
       if (!segments.some((segment) => !isParam(segment))) unverifiable.push(where);
       else shapes.push({ segments, where, method });
     }

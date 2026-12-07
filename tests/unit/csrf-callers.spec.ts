@@ -218,6 +218,17 @@ describe("the caller scan", () => {
     expect(result.guardedPaths.join(" ")).not.toContain('"/widgets/:id"');
   });
 
+  it("resolves a route path held in a top-level constant", () => {
+    // `const POKE = "/widgets/:id/poke"; router.post(POKE, userCsrf, poke)` is the
+    // same guarded write as a quoted path. Reading only a quoted first argument
+    // skipped the registration, so the route was not a guarded path and a caller
+    // of it was matched against nothing and passed unread.
+    const result = scanCsrfCallers(tree);
+
+    expect(result.guardedPaths.join(" ")).toContain("/widgets/:id/poke");
+    expect(files(result)).toContain("constPathCaller.ts");
+  });
+
   it("finds nothing to report on this repository", () => {
     const result = scanCsrfCallers(ROOT);
 
