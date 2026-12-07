@@ -52,9 +52,18 @@ let keys: string[];
 
 // A fresh module per test: the route reads TRUST_PROXY when it loads, so the
 // ladder's answer has to be part of the load, not something set afterwards.
-const load = (trustProxy?: string): ((request: Request) => Promise<Response>) => {
+const TEST_INBOX = "inbox@example.com";
+const load = (
+  trustProxy?: string,
+  inbox: string | null = TEST_INBOX,
+): ((request: Request) => Promise<Response>) => {
   if (trustProxy === undefined) delete process.env.TRUST_PROXY;
   else process.env.TRUST_PROXY = trustProxy;
+  // The route has no default destination any more: it refuses when the variable
+  // is unset. Every case that expects a send sets it, and the case that expects
+  // the refusal passes null.
+  if (inbox === null) delete process.env.CONTACT_INBOX_EMAIL;
+  else process.env.CONTACT_INBOX_EMAIL = inbox;
   jest.resetModules();
   return require(ROUTE).POST;
 };
@@ -93,7 +102,15 @@ beforeEach(() => {
 
 afterEach(() => {
   delete process.env.TRUST_PROXY;
+  delete process.env.CONTACT_INBOX_EMAIL;
   jest.resetModules();
+});
+
+it("refuses to send when no inbox is configured, instead of guessing one", async () => {
+  const res = await post(load(undefined, null));
+
+  expect(res.status).toBe(503);
+  expect(sendEmail).not.toHaveBeenCalled();
 });
 
 it("sends the message through the product's own mail path", async () => {
