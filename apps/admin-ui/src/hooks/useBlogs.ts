@@ -14,9 +14,15 @@ interface Blog {
   title: string;
   content: string;
   status: "Pending" | "Accepted" | "Rejected";
+  // The admin list selects the author's state as well as their name and email
+  // (packages/libs/user-view.ts:218-231), and the queue needs it: a deleted
+  // author stops the post publishing, a blocked one does not (row 442).
   author: {
+    id?: string;
     name: string;
     email: string;
+    isDeleted?: boolean;
+    isBlocked?: boolean;
   };
   createdAt: string;
   updatedAt: string;

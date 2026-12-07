@@ -10,6 +10,7 @@ import {
 } from "../../../hooks/useBlogs";
 import { Eye, X, Check, XCircle, AlertTriangle, Trash2 } from "lucide-react";
 import SafeHtml from "packages/ui/components/safe-html";
+import { authorStateOf } from "../../../shared/author-state";
 
 const AdminBlogReviewPage = () => {
   const [activeTab, setActiveTab] = useState<"blogs" | "reports">("blogs");
@@ -192,6 +193,16 @@ const AdminBlogReviewPage = () => {
                         <div className="text-sm text-gray-500">
                           {blog.author?.email || "N/A"}
                         </div>
+                        {authorStateOf(blog.author) && (
+                          <div className="mt-1">
+                            <span className="px-2 py-0.5 rounded text-xs font-semibold bg-red-100 text-red-800">
+                              {authorStateOf(blog.author)!.label}
+                            </span>
+                            <span className="ml-2 text-xs text-red-700">
+                              {authorStateOf(blog.author)!.note}
+                            </span>
+                          </div>
+                        )}
                       </td>
                       <td className="px-6 py-4 whitespace-nowrap">
                         <span
@@ -319,6 +330,14 @@ const AdminBlogReviewPage = () => {
                       {selectedBlog.author?.name || "N/A"} (
                       {selectedBlog.author?.email || "N/A"})
                     </p>
+                    {authorStateOf(selectedBlog.author) && (
+                      <p className="mt-1 text-xs font-semibold text-red-800">
+                        {authorStateOf(selectedBlog.author)!.label}:{" "}
+                        <span className="font-normal text-red-700">
+                          {authorStateOf(selectedBlog.author)!.note}
+                        </span>
+                      </p>
+                    )}
                   </div>
                   <div>
                     <p className="font-medium">Status:</p>
