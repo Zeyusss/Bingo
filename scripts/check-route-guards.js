@@ -481,7 +481,6 @@ const ALLOWED = [
 // Generated from the tree in the commit that added the rule, so it describes
 // what exists rather than what should.
 const LIMITER_BASELINE = [
-  { method: "POST", path: "/chatting/api/create-user-conversationGroup", basis: "edge-limiter", reason: "opens a conversation with the seller of the product being viewed" },
   { method: "DELETE", path: "/chatting/api/message/:messageId", basis: "edge-limiter", reason: "deletes the caller's own message" },
   { method: "PUT", path: "/order/api/admin-update-status/:orderId", basis: "edge-limiter", reason: "an operator moves an order's delivery status" },
   { method: "PUT", path: "/order/api/cancel-order/:orderId", basis: "edge-limiter", reason: "the buyer cancels their own order" },
