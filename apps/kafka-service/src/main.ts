@@ -13,15 +13,25 @@ import {
 
 const consumer = kafka.consumer({ groupId: "user-events-group" });
 
-type QueuedEvent = { event: any; topic: string; partition: number; offset: string };
+type QueuedEvent = {
+  event: any;
+  topic: string;
+  partition: number;
+  offset: string;
+  // Row 137: how many passes have tried this event's write and failed. A failed
+  // write used to be logged and left behind - the offset moved past it and
+  // nothing ever tried it again. It is retried on every pass now, and this
+  // counter is what keeps a payload the store will never accept from holding
+  // its partition forever.
+  attempts?: number;
+};
 
-const eventQueue: QueuedEvent[] = [];
-
-// The batch currently being written, if any. A drain joins it rather than
-// returning at once: a batch mid-write is exactly what a shutdown has to wait
-// for, and an early return there made onDrained's processQueue() a no-op in the
-// one case it exists for, while disconnect raced the commit.
-let inFlight: Promise<void> | null = null;
+// Four attempts on the 3-second tick: three waits, about nine seconds plus the
+// writes' own time. That is long enough to ride out a store restart or a burst of
+// write conflicts and no longer, because every pass the event is retried is a pass
+// the partition behind it waits. A failure that outlasts this is not transient and
+// belongs in the dead-letter topic; what the cap costs is said in the log line.
+const MAX_WRITE_ATTEMPTS = 4;
 
 // The reason for the drop, kept with the offset so the one line says why as well as
 // where. First line of the message only, trimmed, so the record stays one greppable line.
@@ -31,92 +41,331 @@ const describe = (error: unknown): string => {
   return first.length > 200 ? `${first.slice(0, 200)}...` : first;
 };
 
+// Where an event that cannot be processed is kept, so it is findable afterwards
+// and not only counted (row 575). The batch retries a failed write; past the bound
+// it used to log the event and commit past it, which is a named loss but still a
+// loss. The event is written here first, and only then is its offset committed
+// past - so the payload, its origin and the reason it failed all survive, and a
+// person can read the topic and decide whether to replay it.
+//
+// A Kafka topic rather than a collection: the whole point of the park is the case
+// where the database is the thing that is failing, and parking in the database
+// would fail with it. The topic is created on the first park if it is missing,
+// because a dead-letter path that needs an undocumented manual step is a path that
+// is not there on the day it is needed.
+const DEAD_LETTER_TOPIC =
+  process.env.KAFKA_DEAD_LETTER_TOPIC || "users-events-dead-letter";
+
+type DeadLetterProducer = ReturnType<typeof kafka.producer>;
+
+let deadLetterProducer: DeadLetterProducer | null = null;
+let deadLetterConnected: Promise<void> | null = null;
+
+const producer = () => {
+  if (!deadLetterProducer) deadLetterProducer = kafka.producer();
+  return deadLetterProducer;
+};
+
+const connectDeadLetterProducer = async () => {
+  if (!deadLetterConnected) {
+    deadLetterConnected = producer()
+      .connect()
+      .catch((error) => {
+        // A failed connect is not remembered: the next park tries again.
+        deadLetterConnected = null;
+        throw error;
+      });
+  }
+  return deadLetterConnected;
+};
+
+let deadLetterTopicExists = false;
+
+// How long a parked event is kept: thirty days. Long enough that an incident is
+// still readable after the weekend it was found on, short enough that the topic
+// does not quietly become a second store of buyer events.
+const DEAD_LETTER_RETENTION_MS = 2592000000;
+
+// `cleanup.policy=delete`, which is the opposite of what a topic keyed by an id
+// would want, and deliberate. Every record here is written with a null key, so
+// compaction would keep one record per key - that is, the newest park alone - and
+// the earlier parks of the same event are exactly what a reader needs to see. The
+// broker deduplicates nothing here; the duplicate parks are the history.
+//
+// Kafka applies topic configs when it creates a topic and ignores them for one that
+// already exists, and the catch below treats "already exists" as the ordinary
+// case. So an environment where the topic predates these settings keeps whatever
+// retention it was created with until someone alters it on the broker. DEPLOY.md
+// section 5b has the command, and it is a deployment step, not something this
+// service can do: it only ever creates.
+const DEAD_LETTER_TOPIC_CONFIGS = [
+  { name: "retention.ms", value: String(DEAD_LETTER_RETENTION_MS) },
+  { name: "cleanup.policy", value: "delete" },
+];
+
+const createDeadLetterTopic = async () => {
+  if (deadLetterTopicExists) return;
+  const admin = kafka.admin();
+  await admin.connect();
+  try {
+    await admin.createTopics({
+      topics: [
+        {
+          topic: DEAD_LETTER_TOPIC,
+          numPartitions: 1,
+          configEntries: DEAD_LETTER_TOPIC_CONFIGS,
+        },
+      ],
+      waitForLeaders: true,
+    });
+  } catch (error) {
+    // Already there is the ordinary case from the second park onwards, and the
+    // settings above did not apply to it - see the comment on
+    // DEAD_LETTER_TOPIC_CONFIGS.
+    if (!/already exists/i.test(String((error as any)?.message ?? error))) throw error;
+  } finally {
+    await admin.disconnect();
+  }
+  deadLetterTopicExists = true;
+};
+
+const reasonFrom = (error: unknown) =>
+  String((error as any)?.message ?? error).slice(0, 900);
+
+// What a replay of this topic has to respect, written for whoever writes the first
+// one. Nothing reads the topic today - main.ts is the only file in the repo that
+// names it and there is no replay tool - so it is a forensic record, and these two
+// rules are what keep it safe to use as one later.
+//
+//   1. Replay one copy per origin triple (topic, partition, offset), not one per
+//      record. Two parks of the same event carry byte-identical values and the same
+//      x-origin-* headers; they differ only in x-attempts and x-failed-at. The
+//      duplicates are the history of the failure, not two events.
+//   2. Apply each partition in ascending offset order. An add_to_cart and a
+//      remove_from_cart for one product are state changes: replayed out of order
+//      they land the wrong state, even though each one on its own is idempotent.
+//
+// Rule 1 is not tidiness. The merge behind these events dedupes views, carts and
+// wishlists, but its purchase branch appends whenever the entry says
+// source: "order" and checks nothing against an existing entry (row 576), so a
+// double replay does not apply a view twice - it puts two purchases in the buyer's
+// history, and the recommendations are built from that array.
+//
+// Writes one event to the dead-letter topic. Throws if it could not be parked -
+// the caller then falls through to the drop line and commits past the event, so a
+// broken dead-letter path costs that event (named, with its offset) and never the
+// partition.
+export const parkEvent = async (
+  queued: QueuedEvent,
+  attempts: number,
+  reason: string,
+): Promise<void> => {
+  await connectDeadLetterProducer();
+  const message = {
+    key: null,
+    // The payload as it arrived, so a replay does not have to reconstruct it.
+    value: JSON.stringify(queued.event ?? null),
+    headers: {
+      "x-origin-topic": queued.topic,
+      "x-origin-partition": String(queued.partition),
+      "x-origin-offset": queued.offset,
+      "x-attempts": String(attempts),
+      "x-failed-at": new Date().toISOString(),
+      "x-reason": reason,
+    },
+  };
+  try {
+    await producer().send({ topic: DEAD_LETTER_TOPIC, messages: [message] });
+  } catch (error) {
+    // The topic does not exist yet on a fresh deployment. Create it and send
+    // once more; anything else is a real failure to park.
+    const notFound = /UNKNOWN_TOPIC_OR_PARTITION|unknown topic|does not exist/i.test(
+      String((error as any)?.message ?? error),
+    );
+    if (!notFound) throw error;
+    await createDeadLetterTopic();
+    await producer().send({ topic: DEAD_LETTER_TOPIC, messages: [message] });
+  }
+};
+
+// A record the broker refuses to park (RECORD_TOO_LARGE, say) is handled like any
+// other park failure: parkEvent throws, the batch falls through to the drop line
+// with the offset in it and commits past, so a record that can never be parked
+// cannot hold its partition. Nothing on this topic comes near a broker's record
+// limit today (the storefront beacon caps every field at 200 characters,
+// apps/product-service/src/controllers/track.ts, and the order service writes
+// purchases straight to the database), and a second producer that could would want
+// to park a bounded substitute - a null value with the origin headers kept, plus
+// x-value-bytes and a hash - so the record is named in the topic and not only in a log.
+const eventQueue: QueuedEvent[] = [];
+
+// The batch currently being written, if any. A drain joins it rather than
+// returning at once: a batch mid-write is exactly what a shutdown has to wait
+// for, and an early return there made onDrained's processQueue() a no-op in the
+// one case it exists for, while disconnect raced the commit.
+let inFlight: Promise<void> | null = null;
+
+const validActions = [
+  "add_to_wishlist",
+  "add_to_cart",
+  "product_view",
+  "remove_from_cart",
+  "remove_from_wishlist",
+  // "purchase" is not a beacon action: the order service records a purchase
+  // when an order completes, so this consumer has nothing to add for one.
+];
+
+// One event's writes, as the batch retries them. Both handlers throw now
+// (analytics.service.ts, row 137): they used to catch their own errors and
+// return, so this batch could not tell a stored event from a lost one.
+const applyEvent = async (event: any) => {
+  if (event.action === "shop_visit") {
+    await updateShopAnalytics(event);
+    return;
+  }
+  if (!event.action || !validActions.includes(event.action)) return;
+  await updateUserAnalytics(event);
+};
+
 const runBatch = async () => {
   const queued = [...eventQueue];
   eventQueue.length = 0;
-  // Every event whose write failed, kept so the commit can say what it is covering.
-  const dropped: { q: QueuedEvent; reason: string }[] = [];
-  for (const q of queued) {
-    const event = q.event;
-    if (event.action === "shop_visit") {
-      try {
-        await updateShopAnalytics(event);
-      } catch (error) {
-        console.error("Error processing shop analytics:", error);
-        dropped.push({ q, reason: describe(error) });
-      }
-    }
-    const validActions = [
-      "add_to_wishlist",
-      "add_to_cart",
-      "product_view",
-      "remove_from_cart",
-      "remove_from_wishlist",
-      // "purchase" is not a beacon action: the order service records a purchase
-      // when an order completes, so this consumer has nothing to add for one.
-    ];
-    if (!event.action || !validActions.includes(event.action)) {
-      continue;
-    }
-    try {
-      await updateUserAnalytics(event);
-    } catch (error) {
-      console.error("Error processing event:", error);
-      dropped.push({ q, reason: describe(error) });
-    }
-  }
-  // Acknowledge only after the batch ran: with auto-commit, a crash between
-  // push and process would lose the events silently.
-  const latestByPartition = new Map<string, { topic: string; partition: number; offset: bigint }>();
+
+  // The newest offset this pass may commit, per partition: the last one whose
+  // write landed. A failure stops that partition there, so a later offset is
+  // never committed past the gap.
+  const commitUpTo = new Map<
+    string,
+    { topic: string; partition: number; offset: bigint }
+  >();
+  const blocked = new Set<string>();
+  const retry: QueuedEvent[] = [];
+  // Events this batch gives up on. Their offsets move past them in the commit at
+  // the end of the batch, which is the moment the loss becomes permanent, so the
+  // line that names them is written there and not here.
+  const dropped: { q: QueuedEvent; reason: string; parkError: string }[] = [];
+
   for (const q of queued) {
     const key = `${q.topic}:${q.partition}`;
-    const offset = BigInt(q.offset);
-    const current = latestByPartition.get(key);
-    if (!current || offset > current.offset) latestByPartition.set(key, { topic: q.topic, partition: q.partition, offset });
+    // Everything behind a failed event waits with it: committing a newer offset
+    // in the same partition would skip the one that failed.
+    if (blocked.has(key)) {
+      retry.push(q);
+      continue;
+    }
+
+    try {
+      await applyEvent(q.event);
+    } catch (error) {
+      blocked.add(key);
+      const attempts = (q.attempts ?? 0) + 1;
+      if (attempts >= MAX_WRITE_ATTEMPTS) {
+        // The bound is spent. Park it before the offset moves: an event that is
+        // in neither the store nor the dead letter is the loss this row is about.
+        // If the park itself fails there is nowhere left to put the event, and the
+        // partition must not wait on it: the offset moves and the drop line below
+        // names it, so a person can act on the offset. Never an unbounded hold.
+        commitUpTo.set(key, {
+          topic: q.topic,
+          partition: q.partition,
+          offset: BigInt(q.offset),
+        });
+        try {
+          await parkEvent(q, attempts, reasonFrom(error));
+          console.error(
+            `[kafka-service] parked ${key}@${q.offset} in ${DEAD_LETTER_TOPIC} after ${attempts} failed writes; its offset is committed past and the event can be read from that topic:`,
+            error,
+          );
+        } catch (parkError) {
+          dropped.push({
+            q: { ...q, attempts },
+            reason: describe(error),
+            parkError: describe(parkError),
+          });
+          console.error(
+            `[kafka-service] ${key}@${q.offset} could not be written after ${attempts} attempts and could not be parked in ${DEAD_LETTER_TOPIC}; dropping it and committing past:`,
+            parkError,
+          );
+        }
+        continue;
+      }
+      retry.push({ ...q, attempts });
+      console.error(
+        `[kafka-service] ${key}@${q.offset} was not written (attempt ${attempts}/${MAX_WRITE_ATTEMPTS}); it is retried on the next pass and its offset stays behind:`,
+        error,
+      );
+      continue;
+    }
+    commitUpTo.set(key, {
+      topic: q.topic,
+      partition: q.partition,
+      offset: BigInt(q.offset),
+    });
   }
+
+  // Back at the front, in their original order, so the next pass retries them
+  // before anything that arrived while they were waiting.
+  if (retry.length > 0) eventQueue.unshift(...retry);
+
+  // Acknowledge only after the batch ran: with auto-commit, a crash between
+  // push and process would lose the events silently. A partition whose event
+  // failed is not committed at all, so those records are redelivered.
+  if (commitUpTo.size === 0) return;
   try {
     await consumer.commitOffsets(
-      [...latestByPartition.values()].map(({ topic, partition, offset }) => ({
+      [...commitUpTo.values()].map(({ topic, partition, offset }) => ({
         topic,
         partition,
         offset: (offset + 1n).toString(),
       })),
     );
 
-    // The commit above covers every event in this batch for its partition, including
-    // the ones whose write failed: their offsets move past them here and Kafka will
-    // not deliver them again. One line per dropped event, with the offset in it -
-    // the console.error above names the failure but not where the record was, which
-    // leaves the loss real and unrecoverable. With the offset a person can replay
-    // from it by hand, so this line is the difference between a lost event and a
-    // found one.
+    // One line per event this batch dropped, written only now: until the commit
+    // returns the event is still inside the batch and could still be written, and
+    // the commit is what makes the loss permanent. The offset is the whole point -
+    // a console.error without it leaves the record real and unfindable, while with
+    // it a person can replay from that offset by hand.
+    //
     // A log line must never be able to affect the batch, or be mistaken for a commit
     // failure: the commit above has already succeeded, and a throw here would reach
     // the catch below and print "Error committing" for a commit that worked, losing
     // every remaining drop line with it. Swallowed rather than moved after the
     // commit, where a throw would reject a run whose offsets are already committed.
     try {
-      for (const { q, reason } of dropped) {
-        const committed = latestByPartition.get(`${q.topic}:${q.partition}`);
-        // Defensive only: a dropped event is always in the batch its own partition's
-        // commit was computed from, so this cannot be true today. It stays so that a
-        // future change to how the commit is computed cannot make the line claim a
-        // commit that did not cover the record.
-        if (!committed || BigInt(q.offset) > committed.offset) continue;
+      for (const { q, reason, parkError } of dropped) {
+        // The newest offset this commit covers; the commit value is this plus one.
+        const committed = commitUpTo.get(`${q.topic}:${q.partition}`);
+        // A dropped event is always the newest offset its partition's commit was set
+        // to in this batch, so `covered` is true today. If a later change broke that,
+        // the line must still print - it is the record of a loss and a guard that
+        // suppressed it would lose the loss as well - but it must not claim a commit
+        // that did not cover the record, so it says so instead.
+        const covered = !!committed && BigInt(q.offset) <= committed.offset;
+        if (!covered) {
+          console.error(
+            `[kafka-service] dropped ${q.topic}:${q.partition}@${q.offset}: its write failed and no ` +
+              `commit in this batch is known to cover it; check the partition's committed offset ` +
+              `before replaying. origin=${q.topic}/${q.partition}/${q.offset} ` +
+              `action=${(q.event as any)?.action ?? "none"} productId=${(q.event as any)?.productId ?? "none"} ` +
+              `userId=${(q.event as any)?.userId ?? "none"} attempts=${q.attempts} park-error=${parkError} reason=${reason}`,
+          );
+          continue;
+        }
         console.error(
           `[kafka-service] dropped ${q.topic}:${q.partition}@${q.offset}: its write failed and ` +
-            `${q.topic}:${q.partition}@${committed.offset} is committed past it, so this record will ` +
+            `${q.topic}:${q.partition}@${committed!.offset} is committed past it, so this record will ` +
             `not be redelivered. origin=${q.topic}/${q.partition}/${q.offset} ` +
             `action=${(q.event as any)?.action ?? "none"} productId=${(q.event as any)?.productId ?? "none"} ` +
-            `userId=${(q.event as any)?.userId ?? "none"} reason=${reason}`,
+            `userId=${(q.event as any)?.userId ?? "none"} attempts=${q.attempts} park-error=${parkError} reason=${reason}`,
         );
       }
     } catch {
       // Nothing to do: the record of the drop is the thing that failed.
     }
   } catch (error) {
-    // The events are processed; a failed commit only means they are
-    // delivered again, and the handlers tolerate repeats.
+    // The events are processed; a failed commit only means they are delivered
+    // again, and the analytics writes are applied twice - the at-least-once
+    // cost that was already here, unchanged by this patch.
     console.error("Error committing users-events offsets:", error);
   }
 };
@@ -214,6 +463,7 @@ installGracefulShutdown({
     // tolerate repeats - but the pass makes the window one batch instead of one
     // tick.
     await processQueue();
+    if (deadLetterProducer) await deadLetterProducer.disconnect();
     await consumer.disconnect();
   },
 });

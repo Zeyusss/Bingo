@@ -441,3 +441,87 @@ Each job records its last run in Redis (`packages/libs/job-runs/index.ts`): `cro
     redis-cli get cron:last:order_mark_abandoned
 
 A last run older than the release either has not ticked yet (check the interval) or is failing. An empty record is not a pass: with Redis down the dashboard shows "Never" in the last-run column (admin-ui/src/app/dashboard/cron-jobs/page.tsx:194) while every replica is running everything.
+
+## 5b. The user-events dead-letter topic
+
+kafka-service parks an event it cannot write after four attempts (three waits of the
+3-second tick, about nine seconds, during which the partition behind it is held)
+in `users-events-dead-letter`; `KAFKA_DEAD_LETTER_TOPIC` overrides the name. If the
+park itself fails, the event is not held for another try: the service logs a
+`[kafka-service] dropped` line with the topic, partition, offset, the park error and
+the write's reason, and commits past it. A broken dead-letter topic therefore costs
+those events, named in the log, and never a stalled partition.
+
+How long a failing event holds its partition. If the broker rejects the park fast
+(RECORD_TOO_LARGE, say) it is the nine seconds of retry and no more. If the
+dead-letter topic is unreachable and the park hangs instead of rejecting, the shared
+client bounds it: `requestTimeout: 5000` with `retries: 2, initialRetryTime: 300`
+(`packages/libs/kafka`) is about 15 seconds for the park, so roughly 24 seconds per
+failing event in all. A burst of such events costs 24 seconds each, one after another
+within a partition.
+
+The dropped line's second offset is the newest offset the commit covers, not the value
+sent to Kafka (that is one more). To replay, start at the first offset in the line.
+To check what the group has committed, run
+`kafka-consumer-groups.sh --describe --group user-events-group --topic users-events`
+and read CURRENT-OFFSET for the partition. Grep for the dropped line after any broker
+incident on the dead-letter topic.
+
+If instead you see `Error committing users-events offsets` and no dropped line, the
+commit itself failed, so the offsets did not move and the records are redelivered and
+go round the retry again. That is delay, not loss: do not go looking for a lost record.
+
+The topic is created on the first park, not at deploy time, so nothing appears until the
+first event is given up on. Until this release nothing mentioned it anywhere.
+
+Its settings are in `createDeadLetterTopic` (`apps/kafka-service/src/main.ts`): one
+partition, `retention.ms=2592000000` (thirty days), `cleanup.policy=delete`. Delete
+rather than compaction on purpose. Every record is written with a null key, so
+compaction would keep only the newest record per key - that is, the newest park - and
+the earlier parks of the same event are what a reader needs to see.
+
+**Those settings only apply at creation.** `createTopics` takes the config entries
+when it creates a topic and ignores them for one that already exists, and
+`createDeadLetterTopic` treats "already exists" as the ordinary case, so it never
+reports the difference. An environment where the topic already exists - anything that
+ran this patch before these settings were added - keeps the retention it was created
+with until someone alters it on the broker:
+
+    kafka-configs.sh --bootstrap-server <broker> \
+      --entity-type topics --entity-name users-events-dead-letter \
+      --alter --add-config retention.ms=2592000000,cleanup.policy=delete
+
+That is a deployment step for Zeyad, or for whoever holds the broker credentials: it
+needs admin rights on the cluster and the service only ever creates topics, so it
+cannot do this for itself. Confirm the result with `--describe` on the same entity,
+which should show both settings under "configs".
+
+Nothing reads the topic today: it is a forensic record, and the payload, its origin
+topic/partition/offset, the attempt count and the reason travel with the event so a
+person can decide what to do with it. Two rules for whoever writes the first replay
+tool, both cheap to get wrong:
+
+- **Replay one copy per origin triple** (topic, partition, offset), not one per
+  record. Two parks of one event carry byte-identical values and the same
+  `x-origin-*` headers; they differ only in `x-attempts` and `x-failed-at`.
+- **Per partition, in ascending offset order.** An `add_to_cart` and a
+  `remove_from_cart` for one product are state changes: replayed out of order they
+  land the wrong state even though each one on its own is idempotent.
+
+The first rule is not tidiness. The merge behind these events dedupes views, carts and
+wishlists, but its purchase branch appends whenever the entry says `source: "order"`
+and checks nothing against an existing entry (row 576), so a double replay does not
+apply a view twice - it puts two purchases in the buyer's history, and the
+recommendation service is built from that array.
+
+One case loses an event rather than stalling: a record too large to park. `parkEvent`
+throws, like any park failure, and the batch does not keep the event for another try.
+It commits past the record and prints the `[kafka-service] dropped` line with the
+topic, partition, offset, the park error (RECORD_TOO_LARGE) and the write's reason, so
+the record is lost and named, and it cannot hold the partition. It is not reachable
+today: the beacon caps every field at 200 characters and the order service writes
+purchases straight to the database rather than publishing them, so nothing on the
+topic is near the limit. If you see that line with that park error, the record is
+still in the origin topic at that offset until its retention runs out, and the comment
+above `eventQueue` in `main.ts` records what to park for whoever adds a second
+producer.
