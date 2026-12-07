@@ -682,12 +682,17 @@ export async function createWebSocketServer(server: HttpServer) {
             // consumer sees the row already there and does not count it again,
             // so the number the receiver is shown is the number the
             // conversation list will show.
-            await incrementUnseenCount(
+            const counted = await incrementUnseenCount(
               receiverType,
               conversationId,
               unseenMessageKey(senderType, rawUserId, createdAt),
             );
-            const unseenCount = await getUnseenCount(receiverType, conversationId);
+            // A member redis would not take is not in the set, so reading the
+            // count back would report a number that leaves this message out and
+            // publish it as the truth (row 384). Unknown, like a failed read.
+            const unseenCount = counted
+              ? await getUnseenCount(receiverType, conversationId)
+              : undefined;
 
             // One frame out per event, through the bus, so it reaches whichever
             // replica holds the receiver's sockets. This process no longer
@@ -710,7 +715,7 @@ export async function createWebSocketServer(server: HttpServer) {
               if (!warnedUnknownUnseenCount) {
                 warnedUnknownUnseenCount = true;
                 console.error(
-                  `Unseen count for ${receiverKey} could not be read; the badge frame was not published. Logged once per process.`,
+                  `Unseen count for ${receiverKey} could not be read, or the member for this message could not be counted; the badge frame was not published. Logged once per process.`,
                 );
               }
             } else {
