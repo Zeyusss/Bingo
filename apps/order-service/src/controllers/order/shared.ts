@@ -158,6 +158,40 @@ export const handlePaidOrderCannotComplete = async (details: {
     return;
   }
 
+  // A redelivery more than a day later finds these orders already closed, so the
+  // total below is 0 - which processRefund reads as the full intent - under an
+  // idempotency key Stripe has expired by then. Stripe treats that as a new
+  // refund and pays the buyer a second time (row 561). The provider already
+  // knows the money is back, so read it before asking again, but only when there
+  // is nothing left to close: that is the shape of a redelivery, and it keeps the
+  // first delivery's path free of an extra API call.
+  if (cancelled.length === 0) {
+    let alreadyRefundedMinor = 0;
+    let intentTotalMinor = 0;
+    try {
+      // The pinned SDK types the retrieve as a Response wrapper; the two fields
+      // this reads are on the intent itself, which is what the API returns.
+      const intent = (await stripe.paymentIntents.retrieve(
+        details.paymentReference,
+      )) as unknown as { amount?: number | null; amount_refunded?: number | null };
+      alreadyRefundedMinor = Math.round(Number(intent.amount_refunded ?? 0));
+      intentTotalMinor = Math.round(Number(intent.amount ?? 0));
+    } catch (error: any) {
+      // Fail closed: a refund is not sent on a guess about money that may
+      // already be back. The redelivery is logged for an admin instead.
+      logger.error(
+        `Payment captured but the order cannot complete (${refundKey}), and the payment could not be read before refunding: ${what}, session ${details.sessionId}, payment ${details.paymentReference}. Nothing was refunded. ${error?.message ?? ""}`,
+      );
+      return;
+    }
+    if (intentTotalMinor > 0 && alreadyRefundedMinor >= intentTotalMinor) {
+      logger.info(
+        `Payment captured but the order cannot complete (${refundKey}), already refunded: ${what}, session ${details.sessionId}, payment ${details.paymentReference}. ${alreadyRefundedMinor} of ${intentTotalMinor} minor units are back, so nothing was refunded again.`,
+      );
+      return;
+    }
+  }
+
   let refunded = false;
   try {
     const result = await processRefund({
