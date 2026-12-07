@@ -116,6 +116,64 @@ const bumpKey = (stats: unknown, key: string) => {
   return next;
 };
 
+// Row 428. country and city arrive from the browser, and they become KEYS in one
+// Mongo document per shop. A client that sends a new random string each time grows
+// that document without bound until it hits the 16 MB ceiling, and the shop's
+// analytics stop being writable. So a key must look like a place name (letters,
+// marks, spaces, apostrophes, hyphens, at most 64 characters; dots are dropped
+// because a dot in a field name is a path in Mongo), and the number of distinct
+// keys is capped. Anything that fails either test is counted under "Unknown", or
+// "Other" once the cap is full, so the visit still counts and the document stays
+// bounded. The value is the place's name as the client's geolocation reports it
+// (a country name, not an ISO code), so the shape check is on characters.
+export const MAX_COUNTRIES = 250;
+export const MAX_CITIES_TOTAL = 2000;
+// The pair map needs one budget of its own rather than a per-country cap: what the
+// document pays for is the product of countries and cities, so 250 countries times
+// 500 cities each is 125,000 keys even though neither number looks large. One
+// total, counting distinct (country, city) pairs.
+export const MAX_PAIRS_TOTAL = 2000;
+// The client's geolocation reports these when its lookup fails, and a pair built
+// from them says nothing: the visit still counts, but it is not filed under a
+// country named "Unknown" with a city named "Location Not Available".
+const UNRESOLVED_PLACES = new Set(["Unknown", "Location Not Available"]);
+const PLACE_NAME = /^[\p{L}\p{M}][\p{L}\p{M} '-]{0,63}$/u;
+
+export const placeKey = (value: unknown): string | null => {
+  if (typeof value !== "string") return null;
+  const trimmed = value.replace(/\./g, "").replace(/\s+/g, " ").trim();
+  return PLACE_NAME.test(trimmed) ? trimmed : "Unknown";
+};
+
+// hasOwnProperty, not `in`: `in` walks the prototype chain, so a key named
+// "constructor" or "toString" would answer yes to a map that does not contain it
+// and slip past the cap as a brand new key.
+const capKey = (stats: unknown, key: string, max: number) => {
+  const source = stats && typeof stats === "object" && !Array.isArray(stats) ? (stats as object) : {};
+  return Object.prototype.hasOwnProperty.call(source, key) || Object.keys(source).length < max
+    ? key
+    : "Other";
+};
+
+const countPairs = (geo: unknown) => {
+  if (!geo || typeof geo !== "object" || Array.isArray(geo)) return 0;
+  let pairs = 0;
+  for (const cities of Object.values(geo as Record<string, unknown>)) {
+    if (cities && typeof cities === "object" && !Array.isArray(cities)) {
+      pairs += Object.keys(cities as object).length;
+    }
+  }
+  return pairs;
+};
+
+const hasPair = (geo: unknown, country: string, city: string) => {
+  if (!geo || typeof geo !== "object" || Array.isArray(geo)) return false;
+  const inner = (geo as Record<string, unknown>)[country];
+  return Boolean(
+    inner && typeof inner === "object" && Object.prototype.hasOwnProperty.call(inner, city),
+  );
+};
+
 // Row 413 / 428. cityStats is keyed by city alone, so a city can never be traced
 // back to its country ("Cairo" the city and "Cairo" elsewhere collide, and the
 // reader cannot say which country a city belongs to). A visit that carries both
@@ -134,8 +192,8 @@ const bumpPair = (stats: unknown, country: string, city: string) => {
 };
 
 const writeShopStats = async (event: any, isNewVisitor: boolean) => {
-  const country = typeof event.country === "string" ? event.country : null;
-  const city = typeof event.city === "string" ? event.city : null;
+  const rawCountry = placeKey(event.country);
+  const rawCity = placeKey(event.city);
   const device = typeof event.device === "string" ? event.device : null;
 
   for (let attempt = 1; attempt <= MAX_STATS_ATTEMPTS; attempt++) {
@@ -150,6 +208,8 @@ const writeShopStats = async (event: any, isNewVisitor: boolean) => {
       },
     });
 
+    const country = rawCountry ? capKey(existing?.countryStats, rawCountry, MAX_COUNTRIES) : null;
+    const city = rawCity ? capKey(existing?.cityStats, rawCity, MAX_CITIES_TOTAL) : null;
     const lastVisitedAt = new Date();
     const data: Record<string, any> = { lastVisitedAt };
 
@@ -163,7 +223,19 @@ const writeShopStats = async (event: any, isNewVisitor: boolean) => {
       data.cityStats = bumpKey(existing?.cityStats, city);
     }
     if (country && city) {
-      data.geoStats = bumpPair(existing?.geoStats, country, city);
+      const geo = existing?.geoStats as Record<string, Record<string, number>> | null | undefined;
+      // A pair is written under the same country key the flat maps use, and only
+      // while the pair map has room for it. When it has not, the pair is declined
+      // rather than renamed: renaming it "Other" would file the same visit twice,
+      // once as a pair and again as the city's unattributed remainder, and the
+      // locations list would then total more than the country card above it.
+      const pairable =
+        !UNRESOLVED_PLACES.has(country) &&
+        !UNRESOLVED_PLACES.has(city) &&
+        (hasPair(geo, country, city) || countPairs(geo) < MAX_PAIRS_TOTAL);
+      if (pairable) {
+        data.geoStats = bumpPair(geo, country, city);
+      }
     }
     if (device) {
       data.deviceStats = bumpKey(existing?.deviceStats, device);
@@ -178,7 +250,10 @@ const writeShopStats = async (event: any, isNewVisitor: boolean) => {
             lastVisitedAt,
             countryStats: country ? { [country]: 1 } : {},
             cityStats: city ? { [city]: 1 } : {},
-            geoStats: country && city ? { [country]: { [city]: 1 } } : {},
+            geoStats:
+              country && city && !UNRESOLVED_PLACES.has(country) && !UNRESOLVED_PLACES.has(city)
+                ? { [country]: { [city]: 1 } }
+                : {},
             deviceStats: device ? { [device]: 1 } : {},
           },
         });

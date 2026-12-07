@@ -491,25 +491,54 @@ export async function fetchShopVisitorAnalytics(sellerId: string) {
     (sum, count) => sum + count,
     0,
   );
-  const actualCityTotal = Object.values(cityStats).reduce(
-    (sum, count) => sum + count,
-    0,
-  );
-
-  // Row 413. cityStats is keyed by city alone, so the data cannot say which
-  // country a city is in. With exactly one country every city is that country's;
-  // with several it is unknown, and is reported as unknown rather than filed under
-  // whichever key comes first. No state count is recorded anywhere, so none is
-  // reported (it used to be the constant 1).
+  // Rows 413 and 428. A visit that carried both a country and a city is stored as a
+  // pair (geoStats: { country: { city: visits } }), so those cities are filed under
+  // their own country. What the pairs do not cover - rows written before geoStats
+  // existed, and visits that reported only one half - is the remainder: per city,
+  // cityStats minus what the pairs account for. The remainder cannot be attributed,
+  // so it is "Unknown", except that with exactly one country every city is that
+  // country's. No state count is recorded anywhere, so none is reported.
+  const geoStats = ((shopAnalytics as any).geoStats ?? {}) as Record<
+    string,
+    Record<string, number>
+  >;
   const onlyCountry =
     Object.keys(countryStats).length === 1 ? Object.keys(countryStats)[0] : null;
+
+  const paired: { country: string; city: string; visitors: number }[] = [];
+  const pairedByCity: Record<string, number> = {};
+  for (const [country, cities] of Object.entries(geoStats)) {
+    for (const [city, visitors] of Object.entries(cities || {})) {
+      const n = Number(visitors) || 0;
+      if (n <= 0) continue;
+      paired.push({ country, city, visitors: n });
+      pairedByCity[city] = (pairedByCity[city] || 0) + n;
+    }
+  }
+
+  const remainder: { country: string; city: string; visitors: number }[] = [];
+  for (const [city, visitors] of Object.entries(cityStats)) {
+    const left = (Number(visitors) || 0) - (pairedByCity[city] || 0);
+    if (left > 0) {
+      remainder.push({ country: onlyCountry ?? "Unknown", city, visitors: left });
+    }
+  }
+
+  const citiesOf = (country: string): string[] | null => {
+    const fromPairs = Object.keys(geoStats[country] || {});
+    if (onlyCountry === country) {
+      return Array.from(new Set([...fromPairs, ...remainder.map((r) => r.city)]));
+    }
+    // Several countries: only the paired cities are known to belong to this one.
+    return fromPairs.length > 0 ? fromPairs : null;
+  };
 
   const countries = Object.entries(countryStats)
     .map(([country, visitors]) => ({
       country,
       visitors,
       states: null as number | null,
-      cities: onlyCountry ? Object.keys(cityStats) : (null as string[] | null),
+      cities: citiesOf(country),
       percentage:
         actualCountryTotal > 0
           ? Math.round((visitors / actualCountryTotal) * 100)
@@ -517,26 +546,19 @@ export async function fetchShopVisitorAnalytics(sellerId: string) {
     }))
     .sort((a, b) => b.visitors - a.visitors);
 
-  const locations = Object.entries(cityStats)
-    .map(([city, visitors]) => {
-      return {
-        country: "Unknown",
-        state: city,
-        visitors,
-        cities: [city],
-        percentage:
-          actualCityTotal > 0
-            ? Math.round((visitors / actualCityTotal) * 100)
-            : 0,
-      };
-    })
+  const locationTotal =
+    paired.reduce((sum, r) => sum + r.visitors, 0) +
+    remainder.reduce((sum, r) => sum + r.visitors, 0);
+  const locations = [...paired, ...remainder]
+    .map(({ country, city, visitors }) => ({
+      country,
+      state: city,
+      visitors,
+      cities: [city],
+      percentage:
+        locationTotal > 0 ? Math.round((visitors / locationTotal) * 100) : 0,
+    }))
     .sort((a, b) => b.visitors - a.visitors);
-
-  if (onlyCountry) {
-    locations.forEach((location) => {
-      location.country = onlyCountry;
-    });
-  }
 
   return {
     totalVisitors,
