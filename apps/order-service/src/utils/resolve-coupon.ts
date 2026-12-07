@@ -2,7 +2,13 @@ import { ValidationError } from "@packages/error-handler";
 import prisma from "@packages/libs/prisma";
 import type { ResolvedCartLine } from "./resolve-cart-pricing";
 import { sumLineAmounts, toPiastres } from "./money";
-import { countHeldCouponClaims, countHeldCouponUses, perUserCouponRefusal } from "./coupon-claim";
+import {
+  countHeldCouponClaims,
+  countHeldCouponUses,
+  perUserCouponRefusal,
+  sweepExpiredCouponClaimsForBuyer,
+  sweepExpiredCouponClaimsForCoupon,
+} from "./coupon-claim";
 
 export interface ValidatedCoupon {
   code: string;
@@ -59,13 +65,31 @@ export async function resolveCouponFromDb(
   // checkout's own admission check takes: a code the checkout would refuse is not
   // offered to the buyer first.
   if (discount.maxUses != null) {
-    const held = await countHeldCouponClaims({
+    let held = await countHeldCouponClaims({
       prisma,
       couponId: discount.id,
       ownSessions: options?.ownSessions,
     });
     if (Number(discount.usedCount) + held >= discount.maxUses) {
-      throw new ValidationError("This coupon has been fully used.");
+      // An expired claim row is a use nobody holds, and it keeps counting until
+      // something deletes it. The sweep that deletes it is a cron job, so a
+      // stalled job would call this code finished while a checkout with it would
+      // still go through. Ask again after handing back what has expired, and
+      // only then refuse.
+      const swept = await sweepExpiredCouponClaimsForCoupon({
+        prisma,
+        couponId: discount.id,
+      });
+      if (swept > 0) {
+        held = await countHeldCouponClaims({
+          prisma,
+          couponId: discount.id,
+          ownSessions: options?.ownSessions,
+        });
+      }
+      if (Number(discount.usedCount) + held >= discount.maxUses) {
+        throw new ValidationError("This coupon has been fully used.");
+      }
     }
   }
   if (discount.perUserLimit != null) {
@@ -80,12 +104,30 @@ export async function resolveCouponFromDb(
     // taken by another checkout of theirs is a use, and it is what the allowance
     // document counted when it was seeded. ownSessions is the buyer's own
     // checkout, whose claim is the use they are asking about.
-    const mine = await countHeldCouponUses({
+    let mine = await countHeldCouponUses({
       prisma,
       couponId: discount.id,
       userId,
       ownSessions: options?.ownSessions,
     });
+    if (mine >= discount.perUserLimit) {
+      // Same at the buyer's end: the row that refuses them may have expired, and
+      // the checkout they would place next hands it back before it counts. Do it
+      // here too, or the cart refuses a checkout that would succeed.
+      const swept = await sweepExpiredCouponClaimsForBuyer({
+        prisma,
+        couponId: discount.id,
+        userId,
+      });
+      if (swept > 0) {
+        mine = await countHeldCouponUses({
+          prisma,
+          couponId: discount.id,
+          userId,
+          ownSessions: options?.ownSessions,
+        });
+      }
+    }
     if (mine >= discount.perUserLimit) {
       // Which sentence the buyer earns is a question about their redemption
       // rows alone: a claim is a checkout in flight, not a use.

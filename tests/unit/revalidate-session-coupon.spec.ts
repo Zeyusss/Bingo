@@ -16,7 +16,7 @@ jest.mock("@packages/libs/prisma", () => ({
     discount_codes: { findUnique: findUniqueCode },
     shops: { findMany: findManyShops },
     coupon_redemptions: { count: countRedemptions },
-    coupon_claims: { count: countClaims },
+    coupon_claims: { count: countClaims, findMany: jest.fn().mockResolvedValue([]) },
   },
 }));
 

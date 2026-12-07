@@ -70,7 +70,12 @@ jest.mock("@packages/libs/prisma", () => ({
     // A use is held by a redemption row or a claim row. This fixture has no
     // checkout in flight, so the claim half is empty and the redemption row the
     // undo puts back is the whole answer.
-    coupon_claims: { count: jest.fn().mockResolvedValue(0) },
+    coupon_claims: {
+      count: jest.fn().mockResolvedValue(0),
+      // Nothing expired to hand back: the cart step sweeps only when a refusal is
+      // about to be given.
+      findMany: jest.fn().mockResolvedValue([]),
+    },
   },
 }));
 jest.mock("@packages/mail", () => ({ sendEmail: jest.fn() }));
