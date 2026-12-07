@@ -1,0 +1,12 @@
+// The count is never read. The only place it is named is prose inside a template
+// literal, which is data: a sentence about the count is not a look at it. An
+// earlier version blanked the whole template and then read the raw text back, so
+// this write passed for the wrong reason - the prose answered for the read.
+export const stampAbandoned = async (prisma: any, orderIds: string[]) => {
+  const written = await prisma.orders.updateMany({
+    where: { id: { in: orderIds }, status: "abandoned" },
+    data: { status: "cancelled" },
+  });
+  const note = `stamped abandoned orders; written.count is not inspected here`;
+  return { note };
+};

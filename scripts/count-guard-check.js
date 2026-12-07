@@ -129,6 +129,14 @@
 //    above renumbers the sites silently. The statement is still part of the key,
 //    which is what stops a renumbered entry from covering a write nobody read -
 //    so an entry keyed on the ordinal alone would reopen that hole.
+//  - A write whose call sits inside `${...}` is still not found: call sites are
+//    read off the mask that blanks the template whole, and only the decision
+//    about whether a count was read gets the mask that keeps expressions. The
+//    two masks answer different questions, and only one of them finds calls.
+//  - A `/` starts a regex in the read mask unless the character before it could
+//    end a value (a name, a digit, `)` or `]`). A regex written straight after a
+//    name would be read as division, which only costs the balance guard inside
+//    that expression, not a finding.
 //  - An array destructure is followed to the name at the write's own position in
 //    the array literal, using the same read test as the object form. A shape that
 //    keeps the count some other way (an index, a helper that unwraps the array, a
@@ -628,6 +636,85 @@ function blankStrings(src) {
   return out.join("");
 }
 
+// The mask above blanks a template literal whole, which is what a reader that
+// walks braces and finds calls needs: `${...}` is code, but the span it sits in
+// is not. A read is decided differently - by looking for `result.count` in the
+// text between the call and the end of its function - and there the template's
+// prose is what has to be invisible, not its code. So this second mask keeps the
+// code inside `${...}` and blanks the template text and the ordinary strings
+// around it. Length and line numbers are preserved the same way, and the `${`
+// and its closing `}` are kept so the braces a reader walks still balance even
+// when the expression holds an object literal or a nested template.
+function blankStringsKeepingExpressions(src) {
+  const out = src.split("");
+  const blank = (i) => {
+    if (src[i] !== "\n") out[i] = " ";
+  };
+  // One frame per open template literal, plus the frame for the file itself:
+  // `code` is code, `template` is prose, and a `${` opens code inside prose.
+  const stack = [{ kind: "code", depth: 0 }];
+  let quote = null;
+  // A regex body is blanked like a string, because a `{` inside one is not a
+  // brace and a count cannot be read from it. Only a `/` that cannot be a
+  // division starts one: after an operator, an opening bracket or a comma.
+  let prev = "";
+  let inClass = false;
+  for (let i = 0; i < src.length; i++) {
+    const c = src[i];
+    const top = stack[stack.length - 1];
+    if (quote === "/") {
+      blank(i);
+      if (c === "\\") {
+        if (i + 1 < src.length) blank(++i);
+      } else if (c === "[" && !inClass) {
+        inClass = true;
+      } else if (c === "]" && inClass) {
+        inClass = false;
+      } else if (c === "/" && !inClass) {
+        quote = null;
+        prev = "/";
+      }
+      continue;
+    }
+    if (quote) {
+      blank(i);
+      if (c === "\\") {
+        if (i + 1 < src.length) blank(++i);
+      } else if (c === quote) quote = null;
+      continue;
+    }
+    if (top.kind === "template") {
+      if (c === "\\") {
+        blank(i);
+        if (i + 1 < src.length) blank(++i);
+      } else if (c === "`") {
+        stack.pop();
+      } else if (c === "$" && src[i + 1] === "{") {
+        stack.push({ kind: "code", depth: 1 });
+        i++;
+      } else {
+        blank(i);
+      }
+      continue;
+    }
+    if (c === '"' || c === "'") {
+      quote = c;
+    } else if (c === "`") {
+      stack.push({ kind: "template" });
+    } else if (c === "/" && !/[\w$)\]}]/.test(prev)) {
+      quote = "/";
+      inClass = false;
+    } else if (c === "{") {
+      top.depth++;
+    } else if (c === "}") {
+      top.depth--;
+      if (top.depth === 0 && stack.length > 1) stack.pop();
+    }
+    if (!/\s/.test(c)) prev = c;
+  }
+  return out.join("");
+}
+
 function lineIndex(text) {
   const starts = [0];
   for (let i = 0; i < text.length; i++) if (text[i] === "\n") starts.push(i + 1);
@@ -944,7 +1031,7 @@ function arrowName(masked, arrowPos) {
   return name;
 }
 
-function returnedCountRead(masked, code, lines, at, close) {
+function returnedCountRead(masked, readable, lines, at, close) {
   const gapStart = Math.max(
     masked.lastIndexOf(";", at),
     masked.lastIndexOf("{", at),
@@ -969,8 +1056,8 @@ function returnedCountRead(masked, code, lines, at, close) {
       );
       let m;
       while ((m = pattern.exec(masked))) {
-        const callerScope = enclosingFunction(masked, lines, lineIndex(code)(m.index + m[0].length) - 1, m.index + m[0].length);
-        if (readsCount(code, m.index + m[0].length, callerScope.end, m[1], false)) return true;
+        const callerScope = enclosingFunction(masked, lines, lineIndex(readable)(m.index + m[0].length) - 1, m.index + m[0].length);
+        if (readsCount(readable, m.index + m[0].length, callerScope.end, m[1], false)) return true;
       }
       return false;
     }
@@ -1020,7 +1107,7 @@ function returnedCountRead(masked, code, lines, at, close) {
   }
 
   // A named function: whoever calls it and keeps the result.
-  const scope = enclosingFunction(masked, lines, lineIndex(code)(at) - 1, at);
+  const scope = enclosingFunction(masked, lines, lineIndex(readable)(at) - 1, at);
   if (!receivers.length && scope.name && scope.name !== "<top level>") {
     const pattern = new RegExp(
       "(?:const|let|var)\\s+([\\w$]+)\\s*=\\s*(?:await\\s+)?" + escapeForRegExp(scope.name) + "\\s*\\(",
@@ -1031,8 +1118,8 @@ function returnedCountRead(masked, code, lines, at, close) {
   }
 
   for (const receiver of receivers) {
-    const callerScope = enclosingFunction(masked, lines, lineIndex(code)(receiver.from) - 1, receiver.from);
-    if (readsCount(code, receiver.from, callerScope.end, receiver.name, false)) return true;
+    const callerScope = enclosingFunction(masked, lines, lineIndex(readable)(receiver.from) - 1, receiver.from);
+    if (readsCount(readable, receiver.from, callerScope.end, receiver.name, false)) return true;
   }
   return false;
 }
@@ -1422,6 +1509,8 @@ function callSites(masked, code, aliases) {
 function scanFile(relative, source, findings, helpers = new Map()) {
   const code = stripComments(source);
   const masked = blankStrings(code);
+  // The read decision looks at code, so it gets the mask that keeps `${...}`.
+  const readable = blankStringsKeepingExpressions(code);
   const lines = masked.split("\n");
   const lineOf = lineIndex(code);
   const aliases = collectAliases(masked);
@@ -1524,9 +1613,9 @@ function scanFile(relative, source, findings, helpers = new Map()) {
       const varName = assigned ? assigned[1] : null;
       // The array form reuses the object form's read test on the name at this
       // write's position, so the two cannot drift apart.
-      if (arrayName && readsCount(code, close + 1, scope.end, arrayName, false)) continue;
-      if (readsCount(code, close + 1, scope.end, varName, destructured)) continue;
-      if (!varName && !arrayName && !destructured && returnedCountRead(masked, code, lines, at, close)) continue;
+      if (arrayName && readsCount(readable, close + 1, scope.end, arrayName, false)) continue;
+      if (readsCount(readable, close + 1, scope.end, varName, destructured)) continue;
+      if (!varName && !arrayName && !destructured && returnedCountRead(masked, readable, lines, at, close)) continue;
       findings.push({
         rule: "A",
         file: relative,
@@ -1710,6 +1799,7 @@ module.exports = {
   returnedCountRead,
   swallowingCatch,
   blankStrings,
+  blankStringsKeepingExpressions,
   normalise,
   collectHelpers,
   helperBody,

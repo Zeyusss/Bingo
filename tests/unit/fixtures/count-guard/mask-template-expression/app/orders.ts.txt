@@ -1,0 +1,5 @@
+export const describeClaim = (written: any, label: string) => {
+  const braceOnly = /\{/;
+  const text = `count ${JSON.stringify({ count: written.count })} in ${`${label} ${written.count}`} rows, brace ${braceOnly.test("{") ? "found" : "absent"}`;
+  return text;
+};
