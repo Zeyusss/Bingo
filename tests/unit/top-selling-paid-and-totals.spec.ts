@@ -112,6 +112,7 @@ describe("row 260: the totals are the shop's, not the five on screen", () => {
       // beside the net figure, so the empty summary carries them too.
       grossRevenue: 0,
       refundsTotal: 0,
+      refundsUnattributed: false,
       totalSold: 0,
       productsWithSales: 0,
     });
@@ -304,3 +305,121 @@ describe("row 721: a discount is not a refund", () => {
     expect(result.refundsTotal).toBe(0);
   });
 });
+
+// Row 827: the denominator is the order's own line value, not the lines of the
+// shop's live products. A seller who deletes a product keeps its lines on the
+// orders it was sold on and `orders.total` still counts them, so with only the
+// live lines as the denominator both shares clamped at 1: the card reported the
+// line at its full price and the refund on that order as zero.
+describe("row 827: a deleted product's line still counts in its order", () => {
+  const order = {
+    id: "o1",
+    total: 100,
+    refundedMinor: 2000,
+    refundStatus: "refunded",
+    refundUnattributedAt: null,
+    isDeleted: false,
+    platformFeeMinor: 0,
+    paymentMethod: "card",
+  };
+  const line = (id: string, productId: string, price: number) => ({
+    id,
+    orderId: "o1",
+    productId,
+    quantity: 1,
+    price,
+    order,
+  });
+
+  it("reads the order's every line, so the refund on it is not clamped away", async () => {
+    const live = line("l1", "a", 50);
+    const deletedProductLine = line("l2", "gone", 50);
+    // The products read returns the live product only, so the first read cannot
+    // see the deleted product's line; the second read is keyed on the order.
+    // The fake applies the clause it is given, so the ids the second read asks
+    // for are what decide the answer: a read keyed on the wrong ids returns
+    // nothing here the way it would return nothing from the database.
+    const everyLine = [live, deletedProductLine];
+    db.order_items.findMany.mockImplementation(async ({ where }: any) => {
+      const ids: string[] | undefined = where?.orderId?.in;
+      if (!ids) return [live];
+      return everyLine.filter((each) => ids.includes(each.orderId));
+    });
+
+    const result = await fetchShopTopSellingProducts("seller-1");
+
+    // 50 of a 100 order that kept 80: the line reports 40 and the 10 it gave
+    // back, instead of 50 and no refund.
+    expect(result.items[0].revenue).toBeCloseTo(40);
+    // No row-level refund field exists, by design: a refund belongs to the order
+    // and never to a line. The 10 the line gave back shows in the gap to gross.
+    expect(result.grossRevenue).toBeCloseTo(50);
+    // The card's refunds figure is the orders' own money, so it carries the
+    // deleted line's half of the refund too, which no row on the card shows.
+    expect(result.refundsTotal).toBeCloseTo(20);
+    expect(result.refundsUnattributed).toBe(false);
+  });
+});
+
+// Row 827, the other half: a refund the platform recorded but never attributed to
+// an order. netRevenueOf refuses to call such an order revenue, so the order is
+// left out of the refunds figure and the card is told to say so - the alternative
+// is a total that silently leaves the money out.
+describe("row 827: an order whose refund is not attributed", () => {
+  it("reports it as unattributed and leaves it out of the figure", async () => {
+    const unattributed = {
+      id: "o1",
+      total: 100,
+      refundedMinor: null,
+      refundStatus: "refunded",
+      refundUnattributedAt: new Date(),
+      isDeleted: false,
+      platformFeeMinor: 0,
+      paymentMethod: "card",
+    };
+    const line = { id: "l1", orderId: "o1", productId: "a", quantity: 1, price: 50, order: unattributed };
+    db.order_items.findMany.mockImplementation(async ({ where }: any) =>
+      where?.orderId?.in ? [line] : [line],
+    );
+
+    const result = await fetchShopTopSellingProducts("seller-1");
+
+    // The order's money moved and the platform knows it, but not which order it
+    // belongs to: the figure is 0 rather than the whole order, and the flag is
+    // what keeps the seller from reading 0 as "nothing came back".
+    expect(result.refundsTotal).toBe(0);
+    expect(result.refundsUnattributed).toBe(true);
+  });
+});
+
+// Row 827: refundedMinor is a reservation in the two states where a refund is
+// committed but not paid. netRevenueOf refuses to read it as money returned there,
+// and the figure beside the card has to agree with it - otherwise the card prints
+// "net of refunds: 100" over "refunds: 100" on an order where nothing went back.
+describe("row 827: a reserved refund is not money returned", () => {
+  it("counts nothing as refunded while the refund is still pending", async () => {
+    const pending = {
+      id: "o1",
+      total: 100,
+      refundedMinor: 10000,
+      refundStatus: "pending",
+      refundUnattributedAt: null,
+      isDeleted: false,
+      platformFeeMinor: 0,
+      paymentMethod: "card",
+    };
+    const line = { id: "l1", orderId: "o1", productId: "a", quantity: 1, price: 100, order: pending };
+    db.order_items.findMany.mockImplementation(async ({ where }: any) =>
+      where?.orderId?.in ? [line] : [line],
+    );
+
+    const result = await fetchShopTopSellingProducts("seller-1");
+
+    expect(result.refundsTotal).toBe(0);
+    // The row carries no refund field at all - refunds are the order's, never a
+    // line's - so what agrees with the figure is the row's revenue: a reserved
+    // refund does not make a line read as money returned.
+    expect(result.items[0].revenue).toBe(100);
+  });
+});
+

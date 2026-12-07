@@ -118,14 +118,40 @@ describe("the one definition", () => {
 });
 
 describe("seller dashboard, top-selling products", () => {
-  it("asks for order lines whose order took money", async () => {
+  it("asks for order lines whose order took money, then for those orders' own lines", async () => {
+    db.order_items.findMany.mockResolvedValueOnce([
+      {
+        id: "l1",
+        productId: "p1",
+        quantity: 1,
+        price: 100,
+        order: { id: "o1", total: 100, refundedMinor: null, refundStatus: null },
+      },
+    ]);
+    db.order_items.findMany.mockResolvedValueOnce([
+      { id: "l1", orderId: "o1", price: 100, quantity: 1 },
+    ]);
+
     await fetchShopTopSellingProducts("seller1");
 
-    expect(db.order_items.findMany).toHaveBeenCalledTimes(1);
-    const where = db.order_items.findMany.mock.calls[0][0].where;
-    // The pair, not just the status: saleOrderWhere excludes soft-deleted orders by
-    // default, so a removed order's lines stop counting as sold units here too.
-    expect(orderClauseOf(where)).toEqual({ status: "Paid", isDeleted: false });
+    expect(db.order_items.findMany).toHaveBeenCalledTimes(2);
+    // The first read is the sale lines. The pair, not just the status:
+    // saleOrderWhere excludes soft-deleted orders by default, so a removed order's
+    // lines stop counting as sold units here too.
+    expect(orderClauseOf(db.order_items.findMany.mock.calls[0][0].where)).toEqual({
+      status: "Paid",
+      isDeleted: false,
+    });
+    // The second is the denominator's own read, keyed on the orders the first one
+    // found, so a deleted product's line still counts toward what its order was
+    // worth.
+    expect(db.order_items.findMany.mock.calls[1][0].where).toEqual({ orderId: { in: ["o1"] } });
+    // The dedup that keeps a mocked prisma from double-counting is keyed on id, so
+    // the select has to carry it: without this, dropping id from the select doubles
+    // every denominator with the rest of the suite still green.
+    expect(db.order_items.findMany.mock.calls[1][0].select).toEqual(
+      expect.objectContaining({ id: true })
+    );
   });
 
   it("does not count an abandoned or cancelled line as sold", async () => {

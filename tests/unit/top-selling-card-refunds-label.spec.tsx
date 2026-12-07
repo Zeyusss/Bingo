@@ -65,7 +65,7 @@ beforeEach(() => {
 it("says the figure is net of an allocated refund, and names no amount", () => {
   render(<TopSellingProducts />);
 
-  expect(screenText()).toContain("Total revenue (paid orders, net of refunds allocated by line value)");
+  expect(screenText()).toContain("Total revenue (paid orders, net of refunds)");
   expect(screenText()).toContain("750 EGP");
 });
 
@@ -75,7 +75,7 @@ it("labels the panel's total the same way as the header", () => {
   // A header that names the refunds over a panel that does not is the same
   // half-honest card in a different spot.
   const named =
-    screenText().split("Total revenue (paid orders, net of refunds allocated by line value)").length - 1;
+    screenText().split("Total revenue (paid orders, net of refunds)").length - 1;
   expect(named).toBeGreaterThanOrEqual(2);
 });
 
@@ -83,7 +83,7 @@ it("does not leave the best-seller figure reading a different basis", () => {
   render(<TopSellingProducts />);
 
   expect(screenText()).toContain(
-    "Best seller revenue (paid orders, net of refunds allocated by line value)",
+    "Best seller revenue (paid orders, net of refunds)",
   );
 });
 
@@ -95,15 +95,39 @@ it("drops the refund phrase when nothing went back", () => {
   expect(screenText()).not.toContain("refund");
 });
 
-it("says the per-product figures are allocated, and only when there is a refund", () => {
+it("says the per-product figures are net of refunds, and only when there is a refund", () => {
   render(<TopSellingProducts />);
 
-  // A number that is divided rather than measured has to say so, in the caption
-  // rather than a tooltip: an admin who reads the row must not have to hover.
+  // The rows are net figures and the card says what they are net of, in the
+  // caption rather than a tooltip: a seller who reads the row must not have to
+  // hover. The refunds figure itself is the orders' money (row 827), not a sum of
+  // the rows' allocations, so nothing on the card calls it allocated.
   const caption = Array.from(document.querySelectorAll("p")).find((p) =>
     (p.textContent ?? "").includes("Revenue per product"),
   );
-  expect(caption?.textContent ?? "").toContain("allocated by line value");
+  expect(caption?.textContent ?? "").toContain("net of refunds");
+});
+
+it("says when an order's refund is not in the figure, instead of printing a short total", () => {
+  // Row 827: an order whose refund the platform never attributed carries no
+  // refundedMinor, so it cannot be in the figure. A total that silently leaves
+  // money out is the one thing a refunds line must not do, so the card says the
+  // word - and says it even when the figure is zero, because that is the state
+  // where the omission is most complete.
+  const unattributed = card(0);
+  state.current = {
+    ...unattributed,
+    data: { ...unattributed.data, refundsUnattributed: true },
+  };
+  render(<TopSellingProducts />);
+
+  expect(screenText()).toContain("Refunds on these orders: 0 EGP");
+  // Neither half of that order is in either figure: netRevenueOf reads it as 0, so
+  // the row shows nothing earned, and a sentence about a refund alone would leave
+  // the seller reading a paid order that earned nothing with no explanation for it.
+  expect(screenText()).toContain(
+    "An order whose refund could not be attributed to it is left out of both figures here: neither its revenue nor its refund is counted."
+  );
 });
 
 it("does not claim an allocation when nothing was allocated", () => {

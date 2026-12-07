@@ -62,7 +62,11 @@ it("answers the gross the refunds came out of, as well as the refunds", async ()
   expect(result.grossRevenue).toBe(500);
   expect(result.refundsTotal).toBe(100);
   expect(result.totalRevenue).toBe(400);
-  // The pair has to describe the same figure the card leads with.
+  // The pair has to describe the same figure the card leads with. The identity
+  // holds where every order in the set is attributed and no product line is
+  // missing: an unattributed order (total 100, net 0, refunds 0) and an order
+  // whose deleted line holds part of a refund (gross 10, refunds 100, net 0) both
+  // break it, and nothing on the card prints grossRevenue for that to mislead.
   expect(result.grossRevenue - result.refundsTotal).toBeCloseTo(result.totalRevenue, 10);
 });
 
@@ -78,7 +82,7 @@ it("prints no refund figure and no before-refunds claim anywhere on the card", (
   expect(html).not.toContain("went back");
   expect(html).not.toContain("before refunds");
   expect(html).not.toContain("EGP refunds");
-  expect(html).toContain("net of refunds allocated by line value");
+  expect(html).toContain("net of refunds");
 });
 
 it("still prints no refund figure when nothing went back", () => {
