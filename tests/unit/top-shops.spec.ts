@@ -53,13 +53,27 @@ it("ranks on net, so a shop that refunded everything drops out", async () => {
   expect(ids).toEqual(["shop-b"]);
 });
 
-it("ranks a partial refund below a smaller untouched sale", async () => {
+it("ranks a settled partial refund below a smaller untouched sale", async () => {
   db.orders.findMany.mockResolvedValue([
     // 100 with 60 refunded nets to 40, so the 50 sale ranks above it.
-    { shopId: "shop-a", total: 100, refundedMinor: 6000, refundStatus: "pending" },
+    { shopId: "shop-a", total: 100, refundedMinor: 6000, refundStatus: "refunded" },
     { shopId: "shop-b", total: 50, refundedMinor: null, refundStatus: null },
   ]);
   await topShops({ query: {} } as any, makeRes(), jest.fn());
   const ids = db.shops.findMany.mock.calls[0][0].where.id.in;
   expect(ids).toEqual(["shop-b", "shop-a"]);
+});
+
+it("ranks a refund that has not settled at what the shop still holds", async () => {
+  // Row 840: only a status that means the money is out subtracts. A partial
+  // under "pending" has been asked for and not settled, so shop-a still holds
+  // its 100 and ranks above the 50 sale - the old rule ranked it as if 60 had
+  // already gone back.
+  db.orders.findMany.mockResolvedValue([
+    { shopId: "shop-a", total: 100, refundedMinor: 6000, refundStatus: "pending" },
+    { shopId: "shop-b", total: 50, refundedMinor: null, refundStatus: null },
+  ]);
+  await topShops({ query: {} } as any, makeRes(), jest.fn());
+  const ids = db.shops.findMany.mock.calls[0][0].where.id.in;
+  expect(ids).toEqual(["shop-a", "shop-b"]);
 });

@@ -79,9 +79,20 @@ export const MetricsOverview: React.FC = () => {
       // page (row 407).
       title: "Total Revenue",
       value: formatEgp(stats?.totalRevenue || 0),
-      description: stats?.refundsTotal
-        ? `All time, net of ${formatEgp(stats.refundsTotal)} refunds`
-        : "All time earnings",
+      // A negative figure is a refund that came out of money the shop never took
+      // in, and "net of X refunds" would read as an ordinary deduction. Below
+      // zero the line says what was refunded and what it was refunded against,
+      // so the number is explained rather than left to be worked out (row 840).
+      description:
+        (stats?.totalRevenue || 0) < 0 && stats?.refundsTotal
+          ? `refunds ${formatEgp(stats.refundsTotal)} on ${formatEgp((stats?.totalRevenue || 0) + stats.refundsTotal)} of orders`
+          : stats?.refundsTotal
+            ? `All time, net of ${formatEgp(stats.refundsTotal)} refunds`
+            : "All time earnings",
+      // Beside the revenue, not inside it: a chargeback has taken nothing yet.
+      note: stats?.atRiskTotal
+        ? `${formatEgp(stats.atRiskTotal)} at risk in open chargebacks`
+        : undefined,
       icon: <DollarSign className="h-5 w-5" />,
     },
     {
@@ -126,6 +137,7 @@ export const MetricsOverview: React.FC = () => {
             title={metric.title}
             value={metric.value}
             description={metric.description}
+            note={metric.note}
             icon={metric.icon}
             isLoading={isLoading}
           />

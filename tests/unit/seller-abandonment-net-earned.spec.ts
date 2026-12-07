@@ -49,7 +49,7 @@ describe("seller abandonment, Revenue Earned", () => {
 
   it("a half-refunded order keeps half, spread over its lines by value", async () => {
     state.orders = [
-      { id: "o1", shopId: "shop-1", status: "Paid", isDeleted: false, total: 100, refundedMinor: 5000 },
+      { id: "o1", shopId: "shop-1", status: "Paid", isDeleted: false, total: 100, refundedMinor: 5000, refundStatus: "refunded" },
       { id: "o2", shopId: "shop-1", status: "Paid", isDeleted: false, total: 40 },
     ];
     state.items = [
@@ -62,6 +62,22 @@ describe("seller abandonment, Revenue Earned", () => {
     expect(earnedOf(body, "p-1")).toBe(77.5);
     expect(earnedOf(body, "p-2")).toBe(12.5);
     expect(body.totalRevenueEarned).toBe(90);
+  });
+
+  it("a half refund that has not settled earns in full (row 840)", async () => {
+    // The status table decides, not the amount: under "pending" the 50 has been
+    // asked for and has not gone back, so the order still earns its whole value.
+    state.orders = [
+      { id: "o1", shopId: "shop-1", status: "Paid", isDeleted: false, total: 100, refundedMinor: 5000, refundStatus: "pending" },
+    ];
+    state.items = [
+      { orderId: "o1", productId: "p-1", quantity: 1, price: 75 },
+      { orderId: "o1", productId: "p-2", quantity: 1, price: 25 },
+    ];
+    const body = await run();
+    expect(earnedOf(body, "p-1")).toBe(75);
+    expect(earnedOf(body, "p-2")).toBe(25);
+    expect(body.totalRevenueEarned).toBe(100);
   });
 
   it("the refund reservation (refundedMinor equal to the total, status not refunded) is not money back", async () => {

@@ -4,7 +4,7 @@ import { NotFoundError } from "@packages/error-handler";
 import { DELIVERY_STATUSES, isDeliveryStatus } from "@packages/utils/delivery-status";
 import { escapeRegex } from "@packages/libs/validation/escape-regex";
 import { orderIdSearchClause, sellerDeliveryWhere } from "../../utils/order-list-filters";
-import { NET_MONEY_SELECT } from "@packages/utils/order-status";
+import { NET_MONEY_SELECT, atRiskOf, refundOwedOf } from "@packages/utils/order-status";
 import { orderMoneyOf } from "@packages/utils/order-money";
 
 // The seller's payments page: the orders the platform has collected money for,
@@ -183,6 +183,15 @@ export const getSellerPayments = async (
     // what they will actually receive, with the refunds as their own visible line).
     let grossRevenue = 0;
     let refundsTotal = 0;
+    // A chargeback is not a refund: the bank has taken nothing yet and may take
+    // nothing. It is reported beside the net figure rather than subtracted from
+    // it, and what is at risk is what is still on the order (row 840).
+    let atRiskTotal = 0;
+    // What is waiting to be sent: a hand refund's reservation, or a queued refund
+    // the provider has not settled. Never subtracted - the money has not gone
+    // back - but it answers "what do I still owe", which the page used to answer
+    // by quietly subtracting it from revenue.
+    let owedTotal = 0;
     // Orders whose fee was never recorded, so the fee and the earning are not
     // known for them. They are counted, not summed: printing 0.00 for one would
     // claim the platform took nothing, and folding it into the total silently
@@ -195,6 +204,8 @@ export const getSellerPayments = async (
       grossRevenue += gross;
       refundsTotal += gross - money.netRevenue;
       totalRevenue += money.netRevenue;
+      if (order.refundStatus === "disputed") atRiskTotal += atRiskOf(order);
+      owedTotal += refundOwedOf(order);
       if (money.platformFee === null || money.sellerEarning === null) {
         unrecordedFeePayments += 1;
         continue;
@@ -235,6 +246,10 @@ export const getSellerPayments = async (
         // cause beside it instead of a number that is lower for no stated reason.
         grossRevenue: round2(grossRevenue),
         refundsTotal: round2(refundsTotal),
+        // Both sit beside the net figure and are never folded into it: at risk is
+        // money that may not come back, owed is money that has not left yet.
+        atRiskTotal: round2(atRiskTotal),
+        owedTotal: round2(owedTotal),
         platformFeeTotal: round2(platformFeeTotal),
         sellerEarnings: round2(sellerEarnings),
         totalPayments: total,

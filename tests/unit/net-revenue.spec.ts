@@ -21,7 +21,7 @@ jest.mock("@packages/libs/prisma", () => ({
 }));
 
 import prisma from "@packages/libs/prisma";
-import { netRevenueOf, countsAsSale, netSaleOrderWhere } from "@packages/utils/order-status";
+import { netRevenueOf, atRiskOf, refundOwedOf, countsAsSale, netSaleOrderWhere } from "@packages/utils/order-status";
 import { fetchShopRevenueData, fetchShopStats } from "../../apps/seller-service/src/utils/dashboardData";
 import { fetchRevenueData } from "../../apps/admin-service/src/utils/dashboardData";
 
@@ -36,10 +36,11 @@ describe("netRevenueOf", () => {
     expect(netRevenueOf({ total: 300, refundedMinor: null, refundStatus: null })).toBe(300);
   });
 
-  it("subtracts a partial refund, which the status alone would miss", () => {
-    // refundStatus "pending" is not "refunded", so a filter on the status counts
-    // this order at full value while 75 of its 300 has gone back.
-    expect(netRevenueOf({ total: 300, refundedMinor: 7500, refundStatus: "pending" })).toBe(225);
+  it("keeps a partial refund under a status that has not settled", () => {
+    // Row 840. "pending" means the provider has not paid it back yet, so nothing
+    // has gone back: the amount is a reservation, and subtracting it showed money
+    // as returned before anyone sent it. This used to read 225.
+    expect(netRevenueOf({ total: 300, refundedMinor: 7500, refundStatus: "pending" })).toBe(300);
   });
 
   it("nets a full refund recorded before the amount column existed to zero", () => {
@@ -65,11 +66,47 @@ describe("netRevenueOf", () => {
     expect(netRevenueOf({ total: 300, refundedMinor: 30000, refundStatus: "manual_pending" })).toBe(300);
   });
 
-  it("subtracts a refund above the total, and clamps at zero", () => {
-    // Above the total is real money out - the writer only goes past the total on
-    // the moneyMoved path, where the provider has already paid - so it is not a
-    // reservation. The answer cannot go negative.
-    expect(netRevenueOf({ total: 300, refundedMinor: 30001, refundStatus: "pending" })).toBe(0);
+  it("reads a settled refund above the total as negative, with no clamp", () => {
+    // Row 840. Money went out that the shop never took in. Flattening it to zero
+    // hides the one anomaly on this page that most needs seeing.
+    expect(netRevenueOf({ total: 300, refundedMinor: 30001, refundStatus: "refunded" })).toBeCloseTo(-0.01, 6);
+  });
+
+  it("keeps an amount above the total under a status that has not settled", () => {
+    // Nothing has gone back while the status says it is still in flight, so the
+    // order keeps its value whatever the recorded amount says. This used to read
+    // 0 through the clamp.
+    expect(netRevenueOf({ total: 300, refundedMinor: 30001, refundStatus: "pending" })).toBe(300);
+  });
+
+  // Row 840, the four cases on an order of total 100. Each one is a figure the
+  // payments page and the revenue card print.
+  it("reads a hand refund decision as money still held, not returned", () => {
+    // manual_pending with 40 recorded is a reservation: case-decision writes the
+    // amount before anyone sends it.
+    expect(netRevenueOf({ total: 100, refundedMinor: 4000, refundStatus: "manual_pending" })).toBe(100);
+  });
+
+  it("reads a queued refund as held until it settles", () => {
+    expect(netRevenueOf({ total: 100, refundedMinor: 3000, refundStatus: "pending" })).toBe(100);
+  });
+
+  it("reads a chargeback as revenue with the money at risk beside it", () => {
+    expect(netRevenueOf({ total: 100, refundedMinor: null, refundStatus: "disputed" })).toBe(100);
+    expect(atRiskOf({ total: 100, refundedMinor: null })).toBe(100);
+    // 40 recorded on a disputed row is the writer's reservation, not money back,
+    // so the bank can still take the whole 100.
+    expect(atRiskOf({ total: 100, refundedMinor: 4000 })).toBe(100);
+  });
+
+  it("reads an over-refund of 120 on a 100 order as -20", () => {
+    expect(netRevenueOf({ total: 100, refundedMinor: 12000, refundStatus: "refunded" })).toBe(-20);
+  });
+
+  it("keeps the exactly-the-total reservation reading as held", () => {
+    // The case that already worked, and the one a bare "subtract the amount" rule
+    // would break.
+    expect(netRevenueOf({ total: 100, refundedMinor: 10000, refundStatus: "manual_pending" })).toBe(100);
   });
 
   it("subtracts the same total once the refund is confirmed", () => {
@@ -116,13 +153,15 @@ it("the money predicate still asks only for paid, live orders", () => {
 describe("seller revenue chart", () => {
   it("plots net, not gross", async () => {
     db.orders.findMany.mockResolvedValue([
+      // Row 840: the 75 on this order is a queued refund that has not settled, so
+      // it is still the shop's money. The chart read 325 before this row and 400
+      // before the row that first netted it.
       { total: 300, refundedMinor: 7500, refundStatus: "pending", createdAt: new Date() },
       { total: 100, refundedMinor: null, refundStatus: null, createdAt: new Date() },
     ]);
     const series: any = await fetchShopRevenueData("seller-1", "7d");
     const total = series[0].data.reduce((sum: number, p: any) => sum + p.y, 0);
-    // 225 + 100. Before this row it was 400.
-    expect(total).toBeCloseTo(325, 6);
+    expect(total).toBeCloseTo(400, 6);
   });
 });
 
@@ -155,5 +194,32 @@ describe("what must not move", () => {
     // filter added to the where.
     expect(todayCount![0].where.refundStatus).toBeUndefined();
     expect(todayCount![0].where.refundedMinor).toBeUndefined();
+  });
+});
+
+describe("atRiskOf and refundOwedOf", () => {
+  it("at risk is the whole order, because a reservation is not money back", () => {
+    expect(atRiskOf({ total: 100, refundedMinor: null })).toBe(100);
+    // Every non-zero refundedMinor a disputed row can hold is the writer's
+    // reservation: a settled refund writes "refunded" on the order in the same
+    // transaction, the dispute stamp skips a refunded order and the chargeback
+    // handler skips a disputed one. The two states cannot share a row, so the
+    // bank can take the whole order and 40 recorded is a promise, not 40 back.
+    expect(atRiskOf({ total: 100, refundedMinor: 4000 })).toBe(100);
+    expect(atRiskOf({ total: 100, refundedMinor: 10000 })).toBe(100);
+    expect(atRiskOf({ total: 100, refundedMinor: 12000 })).toBe(100);
+    // No total is nothing at risk, and never a negative.
+    expect(atRiskOf({ total: null })).toBe(0);
+  });
+
+  it("owed is the reservation until the refund settles, and never on a dispute", () => {
+    expect(refundOwedOf({ refundStatus: "manual_pending", refundOwedMinor: 4000 })).toBe(40);
+    expect(refundOwedOf({ refundStatus: "pending", refundOwedMinor: 3000 })).toBe(30);
+    // A settled refund owes nothing, even if the column outlived it.
+    expect(refundOwedOf({ refundStatus: "refunded", refundOwedMinor: 4000 })).toBe(0);
+    // The bank is holding that money. A seller cannot send a refund into a
+    // chargeback, so it is not a debt to put in front of them as one to send.
+    expect(refundOwedOf({ refundStatus: "disputed", refundOwedMinor: 4000 })).toBe(0);
+    expect(refundOwedOf({ refundStatus: null, refundOwedMinor: null })).toBe(0);
   });
 });
