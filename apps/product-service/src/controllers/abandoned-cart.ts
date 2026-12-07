@@ -9,9 +9,20 @@ import {
   sendAbandonedCartEmail,
   trackAbandonedCart,
   optOutOfCartEmails,
-  removeAbandonedCartRecord
+  removeAbandonedCartRecord,
+  type AbandonedCartEmailResult
 } from '../services/abandoned-cart.service';
 import { pathParam } from "@packages/middleware/params";
+
+// What a send actually answered, in three words rather than two flags. The
+// service reports two facts and they are not independent: a buyer who opted out is
+// not a send whose record failed, and the response used to state the second for
+// both - so an admin was told an email went to a buyer who had asked not to be
+// written to, while nothing was sent and no reminder was coming.
+type AbandonedCartSendOutcome = 'opted_out' | 'sent_recorded' | 'sent_unrecorded';
+
+const sendOutcome = (result: AbandonedCartEmailResult): AbandonedCartSendOutcome =>
+  !result.sent ? 'opted_out' : result.stampRecorded ? 'sent_recorded' : 'sent_unrecorded';
 
 // Rate limiting store (in production, use Redis)
 const rateLimitStore = new Map<string, { count: number; resetTime: number }>();
@@ -225,11 +236,22 @@ export const sendTestAbandonedCartEmail = async (req: Request, res: Response) =>
       });
     }
 
-    await sendAbandonedCartEmail(userCart);
+    const result = sendOutcome(await sendAbandonedCartEmail(userCart));
 
     return res.status(200).json({
       success: true,
-      message: 'Test abandoned cart email sent successfully'
+      // Three answers, not two: the email went out and the record landed; it went
+      // out and the record did not; or nothing was sent because the buyer opted
+      // out. The last one used to be told as the second, so an admin read that an
+      // email had been sent to a buyer who had asked not to be written to.
+      message:
+        result === 'opted_out'
+          ? 'Test abandoned cart email was not sent: the buyer opted out of cart emails'
+          : result === 'sent_unrecorded'
+            ? 'Test abandoned cart email was sent, but the record of it could not be updated, so the buyer may be sent a second reminder'
+            : 'Test abandoned cart email sent successfully',
+      outcome: result,
+      data: { sent: result !== 'opted_out', stampRecorded: result === 'sent_recorded' }
     });
   } catch (error: any) {
     console.error('Error sending test abandoned cart email:', error);
@@ -333,19 +355,28 @@ export const triggerAbandonedCartEmailForUser = async (req: Request, res: Respon
     }
 
     // Send email with error handling
-    await sendAbandonedCartEmail(userCart);
-    
+    const result = sendOutcome(await sendAbandonedCartEmail(userCart));
+
     const processingTime = Date.now() - startTime;
     auditLog('automated_trigger_success', userId, {
       userEmail: userCart.userEmail,
       cartValue: userCart.totalAmount,
       itemCount: userCart.cartItems.length,
+      stampRecorded: result === 'sent_recorded',
+      outcome: result,
       processingTimeMs: processingTime
     }, true);
 
     return res.status(200).json({
       success: true,
-      message: `Recovery email sent successfully to ${userCart.userEmail}`,
+      message:
+        result === 'opted_out'
+          ? `No recovery email was sent to ${userCart.userEmail}: the buyer opted out of cart emails`
+          : result === 'sent_unrecorded'
+            ? `Recovery email sent to ${userCart.userEmail}, but the record of it could not be updated, so the buyer may be sent a second reminder`
+            : `Recovery email sent successfully to ${userCart.userEmail}`,
+      outcome: result,
+      stampRecorded: result === 'sent_recorded',
       data: {
         userId: userCart.userId,
         userEmail: userCart.userEmail,
@@ -498,8 +529,9 @@ export const adminForceAbandonedCartEmail = async (req: Request, res: Response) 
     }
 
     // Send email with comprehensive error handling
+    let result: AbandonedCartSendOutcome = 'sent_recorded';
     try {
-      await sendAbandonedCartEmail(userCart);
+      result = sendOutcome(await sendAbandonedCartEmail(userCart));
     } catch (emailError: any) {
       auditLog('admin_trigger_email_failed', userId, {
         adminUser,
@@ -525,12 +557,21 @@ export const adminForceAbandonedCartEmail = async (req: Request, res: Response) 
       itemCount: userCart.cartItems.length,
       foundThreshold: `${foundThreshold} hours`,
       emailHistory,
+      stampRecorded: result === 'sent_recorded',
+      outcome: result,
       processingTimeMs: processingTime
     }, true);
 
     return res.status(200).json({
       success: true,
-      message: `Admin recovery email sent successfully to ${userCart.userEmail}${warningMessage}`,
+      message:
+        result === 'opted_out'
+          ? `No recovery email was sent to ${userCart.userEmail}: the buyer opted out of cart emails${warningMessage}`
+          : result === 'sent_unrecorded'
+            ? `Admin recovery email sent to ${userCart.userEmail}, but the record of it could not be updated, so the buyer may be sent a second reminder${warningMessage}`
+            : `Admin recovery email sent successfully to ${userCart.userEmail}${warningMessage}`,
+      outcome: result,
+      stampRecorded: result === 'sent_recorded',
       data: {
         userId: userCart.userId,
         userEmail: userCart.userEmail,

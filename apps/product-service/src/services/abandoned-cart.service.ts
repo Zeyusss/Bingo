@@ -384,11 +384,26 @@ export const getAbandonedCarts = async (hoursThreshold = 24): Promise<AbandonedC
 };
 
 
-export const sendAbandonedCartEmail = async (cartData: AbandonedCartData): Promise<void> => {
+export type AbandonedCartEmailResult = {
+  /** The email went out. False only when the buyer has opted out. */
+  sent: boolean;
+  /**
+   * The send was recorded on the cart. Only meaningful when `sent`: without the
+   * stamp `emailSentAt` does not move, so the next window can send the same
+   * buyer a second reminder, and the count the recovery figures add up misses
+   * this one. The caller is told, because the caller is the person who asked
+   * for the send and the response is the only place this shows.
+   */
+  stampRecorded: boolean;
+};
+
+export const sendAbandonedCartEmail = async (
+  cartData: AbandonedCartData,
+): Promise<AbandonedCartEmailResult> => {
   try {
     if (await hasOptedOut(cartData.userId)) {
       console.log(`Skipping user ${cartData.userId} - opted out of cart emails`);
-      return;
+      return { sent: false, stampRecorded: false };
     }
 
     const cartUrl = `${process.env.FRONTEND_URL || 'http://localhost:3000'}/cart`;
@@ -410,7 +425,8 @@ export const sendAbandonedCartEmail = async (cartData: AbandonedCartData): Promi
     if (!sent) {
       throw new Error(`abandoned cart email to ${cartData.userEmail} was not sent`);
     }
-    await updateAbandonedCartEmailSent(cartData.userId);
+    const stampRecorded = await updateAbandonedCartEmailSent(cartData.userId);
+    return { sent: true, stampRecorded };
   } catch (error) {
     console.error('Error sending abandoned cart email:', error);
     throw error;
@@ -418,7 +434,7 @@ export const sendAbandonedCartEmail = async (cartData: AbandonedCartData): Promi
 };
 
 
-const updateAbandonedCartEmailSent = async (userId: string): Promise<void> => {
+const updateAbandonedCartEmailSent = async (userId: string): Promise<boolean> => {
   try {
     await prisma.abandoned_carts.upsert({
       where: { userId },
@@ -436,8 +452,17 @@ const updateAbandonedCartEmailSent = async (userId: string): Promise<void> => {
         emailCount: 1
       }
     });
+    return true;
   } catch (error) {
-    console.error('Error updating abandoned cart email status:', error);
+    // The email is already out; what failed is the record of it. This used to
+    // return void, so the caller could not tell the difference between a stamp
+    // that landed and one that did not, and the admin who triggered the send
+    // read "sent successfully" either way.
+    console.error(
+      `Abandoned cart email to user ${userId} was sent, but the record of it could not be written, so it may be sent again:`,
+      error,
+    );
+    return false;
   }
 };
 
