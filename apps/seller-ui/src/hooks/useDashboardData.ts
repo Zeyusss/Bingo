@@ -81,6 +81,10 @@ export interface ShopStatsData {
   // the shop took. Absent from an older server, which is why the card treats a
   // missing value as "no refunds to name" rather than as zero refunds.
   refundsTotal?: number;
+  // The money in open chargebacks on this shop's orders. Reported beside the
+  // revenue, never subtracted from it (row 840). Absent from an older server, so
+  // the card treats a missing value as "nothing at risk to name".
+  atRiskTotal?: number;
   conversionRate: number;
   averageRating: number;
   // Why the storefront does not show this shop - the seller is blocked, not

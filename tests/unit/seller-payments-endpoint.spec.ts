@@ -137,8 +137,8 @@ describe("the refunds behind the net figure (row 407)", () => {
       pageOrder("kept", 1000),
       // A fully refunded order: still `Paid`, worth nothing to the shop.
       { ...pageOrder("refunded", 400), refundedMinor: 40000, refundStatus: "refunded" },
-      // Partly refunded: keeps 750 of its 1000.
-      { ...pageOrder("part", 1000), refundedMinor: 25000, refundStatus: "pending" },
+      // Partly refunded and settled: keeps 750 of its 1000.
+      { ...pageOrder("part", 1000), refundedMinor: 25000, refundStatus: "refunded" },
     ];
     db.orders.findMany.mockImplementation(async (args: any) => (args?.take ? rows : rows));
 
@@ -158,6 +158,20 @@ describe("the refunds behind the net figure (row 407)", () => {
 
   it("does not count a reservation as money returned", async () => {
     const rows = [{ ...pageOrder("reserved", 500), refundedMinor: 50000, refundStatus: "manual_pending" }];
+    db.orders.findMany.mockImplementation(async (args: any) => (args?.take ? rows : rows));
+
+    const { res } = await call();
+
+    expect(res.body.summary.totalRevenue).toBe(500);
+    expect(res.body.summary.grossRevenue).toBe(500);
+    expect(res.body.summary.refundsTotal).toBe(0);
+  });
+
+  it("does not count a partial refund as returned before it settles (row 840)", async () => {
+    // A partial under "pending" has been asked for, not settled. The status
+    // table decides, so nothing is subtracted and the refunds line stays at zero
+    // until the money is actually out.
+    const rows = [{ ...pageOrder("inflight", 500), refundedMinor: 25000, refundStatus: "pending" }];
     db.orders.findMany.mockImplementation(async (args: any) => (args?.take ? rows : rows));
 
     const { res } = await call();

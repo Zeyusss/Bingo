@@ -10,6 +10,10 @@ interface MetricCardProps {
   title: string;
   value: string | number;
   description?: string;
+  // A second, conditional line under the description: the revenue card uses it
+  // for money that is at risk rather than earned, which must not read as part of
+  // the description's sentence (row 840).
+  note?: string;
   icon?: React.ReactNode;
   isLoading?: boolean;
   className?: string;
@@ -19,6 +23,7 @@ export const MetricCard: React.FC<MetricCardProps> = ({
   title,
   value,
   description,
+  note,
   icon,
   isLoading,
   className,
@@ -62,6 +67,9 @@ export const MetricCard: React.FC<MetricCardProps> = ({
           </div>
           {description && (
             <p className="text-xs text-gray-500">{description}</p>
+          )}
+          {note && (
+            <p className="text-xs font-medium text-amber-700">{note}</p>
           )}
         </div>
       </CardContent>

@@ -3,6 +3,7 @@ import { businessDayWhere, businessDaysIn } from "@packages/utils/day-window";
 import { withProductNotDeleted } from "@packages/libs/mongo/unset";
 import {
   NET_MONEY_SELECT,
+  atRiskOf,
   netRevenueOf,
   netSaleOrderWhere,
   saleOrderWhere,
@@ -321,6 +322,11 @@ export async function fetchShopStats(sellerId: string) {
   // names it rather than leaving a smaller number unexplained (row 407).
   const refundsTotal =
     revenueRows.reduce((sum, order) => sum + Number(order.total ?? 0), 0) - totalRevenue;
+  // The money in open chargebacks, reported beside the revenue rather than
+  // subtracted from it: the bank has taken nothing yet (row 840).
+  const atRiskTotal = revenueRows
+    .filter((order) => order.refundStatus === "disputed")
+    .reduce((sum, order) => sum + atRiskOf(order), 0);
 
   return {
     totalProducts,
@@ -328,6 +334,7 @@ export async function fetchShopStats(sellerId: string) {
     ordersToday,
     totalRevenue,
     refundsTotal,
+    atRiskTotal,
     conversionRate,
     averageRating: shopWithRating?.ratings || 0,
     shopHiddenReason: hiddenReason,

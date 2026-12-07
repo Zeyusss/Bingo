@@ -142,6 +142,9 @@ export const NET_MONEY_SELECT = {
   // is stated by the money select.
   paymentMethod: true,
   refundedMinor: true,
+  // What a person still owes on the order, which is the "owed, not sent" figure
+  // the payments page prints beside the net revenue (row 840).
+  refundOwedMinor: true,
   refundStatus: true,
   refundUnattributedAt: true,
 } as const;
@@ -154,28 +157,29 @@ export const NET_MONEY_SELECT = {
  * amount is `refundedMinor`, in minor units; `total` is EGP, so the conversion
  * lives here and nowhere else.
  *
- * `refundedMinor` is not always money returned. `refundRecord` writes the WHOLE
- * order total there the moment a refund is committed, with the status left
- * "pending" or "manual", because the column is also the reservation a later case
- * decision is capped against - the `refundOwedMinor` comment in schema.prisma
- * says so. Subtracting that reservation would show a full refund on an order
- * whose money has not gone back, so:
+ * The status decides whether anything is subtracted, because the amount alone
+ * cannot say it: `refundRecord` writes the WHOLE order total into `refundedMinor`
+ * the moment a refund is committed, with the status left "pending" or "manual",
+ * because the column is also the reservation a later case decision is capped
+ * against. A hand refund decision writes its amount there before anyone sends it,
+ * and case-decision.ts:830-838 says in as many words that the amount is a
+ * reservation and not money moved. So:
  *
- *   - status "refunded": what was handed back is subtracted. With no amount
- *     recorded the whole order went back, so it nets to zero.
- *   - any other status, with refundedMinor exactly the total: a reservation, not
- *     money returned. The order keeps its value. The writer rounds with the same
- *     expression this reads with, so equality is exact.
- *   - any other status, with refundedMinor below the total: a partial refund
- *     that has gone back under a status that is not "refunded" (a partial on a
- *     multi-order payment), so it is subtracted.
- *   - any other status, with refundedMinor above the total: real money out, not
- *     a reservation - the writer only goes past the total on the moneyMoved
- *     path, where the provider has already paid. Subtracted, and the answer is
- *     clamped at zero so a period cannot go negative.
+ *   - status "refunded": the provider has paid it back. What it paid is
+ *     subtracted, and with no amount recorded the whole order went back, so it
+ *     nets to zero. This is the only status that means the money is out.
+ *   - every other status, whatever `refundedMinor` holds: a reservation or a
+ *     refund still in flight. Nothing has gone back yet, so the order keeps its
+ *     value. That covers a hand refund decision, a queued refund, a partial on a
+ *     multi-order payment that has not settled, and a chargeback, which is money
+ *     at risk rather than money returned (atRiskOf is the figure for it).
  *   - refundUnattributedAt set with no amount: the money moved but this row
  *     cannot say how much, so it is not counted as revenue at all. Counting it
  *     at full value is the overstating direction.
+ *
+ * No clamp: a settled refund larger than the order is the one thing here that
+ * must not be flattened. It reads negative, because money went out that the shop
+ * never took, and that is the anomaly a person has to be able to see.
  */
 export const netRevenueOf = (order: {
   total?: number | null;
@@ -185,21 +189,59 @@ export const netRevenueOf = (order: {
 }): number => {
   const total = Number(order.total ?? 0);
   const recorded = order.refundedMinor ?? null;
-  const totalMinor = Math.round(total * 100);
 
   // The money moved but the row cannot attribute it: not revenue at full value.
   if (order.refundUnattributedAt && recorded === null) return 0;
 
   if (order.refundStatus === "refunded") {
-    return recorded === null ? 0 : Math.max(0, total - recorded / 100);
+    return recorded === null ? 0 : total - recorded / 100;
   }
 
-  // Exactly the total, under a status that is not "refunded", is the
-  // reservation the writer leaves behind - not money that went back. Above the
-  // total is money out, and is subtracted below like any other refund.
-  if (recorded !== null && recorded === totalMinor) return total;
+  // A reservation, or a refund still in flight. The money has not gone back.
+  return total;
+};
 
-  return Math.max(0, total - Number(recorded ?? 0) / 100);
+/**
+ * The money a disputed order still stands to lose, in EGP.
+ *
+ * A chargeback is not a refund: the bank has taken nothing yet and may take
+ * nothing, so this is reported beside revenue and never subtracted from it.
+ *
+ * It is the whole order, not the order less `refundedMinor`. On the only rows
+ * this is asked about - orders carrying a dispute - a non-zero `refundedMinor`
+ * is the writer's reservation, not money that went back: a case decision records
+ * the amount with `moneyMoved: false` while the money has not left, a settled
+ * refund writes "refunded" on the order in the same transaction that settles it,
+ * the dispute stamp skips an order that is already refunded, and the chargeback
+ * handler skips one that is disputed. So a settled partial and a dispute cannot
+ * both be true of one order, and 100 with a 40 reservation is 100 at risk: the
+ * bank can take the lot, and the reservation is a promise the shop made rather
+ * than money the buyer already holds.
+ */
+export const atRiskOf = (order: { total?: number | null; refundedMinor?: number | null }): number =>
+  // `refundedMinor` is deliberately not read. It is in the type because every
+  // caller hands over an order row, and a reader who sees it left out deserves the
+  // reason in one place: on a disputed row it is the reservation, not money back.
+  Math.max(0, Number(order.total ?? 0));
+
+/**
+ * What a person still owes on this order, in EGP: the amount a hand refund or a
+ * queued one recorded as a reservation, until the refund settles.
+ *
+ * It is never subtracted from revenue - the money has not gone back - but it is
+ * the figure that tells a seller what is waiting to be sent, which is the
+ * question the revenue card was answering wrongly by subtracting it.
+ */
+export const refundOwedOf = (order: {
+  refundStatus?: string | null;
+  refundOwedMinor?: number | null;
+}): number => {
+  // A settled refund owes nothing, and neither does a disputed order: the bank is
+  // holding that money, and a seller cannot send a refund into a chargeback. The
+  // reservation can stay on the row - the case may yet close as a refund - but it
+  // is not a debt to put in front of the seller as one to send.
+  if (order.refundStatus === "refunded" || order.refundStatus === "disputed") return 0;
+  return Math.max(0, Number(order.refundOwedMinor ?? 0) / 100);
 };
 
 // Every state that means a refund decision already exists on this order, so no

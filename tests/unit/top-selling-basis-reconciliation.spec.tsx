@@ -53,7 +53,7 @@ beforeEach(() => {
 
 it("answers the gross the refunds came out of, as well as the refunds", async () => {
   db.order_items.findMany.mockResolvedValue([
-    { productId: "p1", quantity: 1, price: 200, order: { id: "o1", total: 200, refundedMinor: 10000, refundStatus: "pending" } },
+    { productId: "p1", quantity: 1, price: 200, order: { id: "o1", total: 200, refundedMinor: 10000, refundStatus: "refunded" } },
     { productId: "p1", quantity: 1, price: 300, order: { id: "o2", total: 300, refundedMinor: null, refundStatus: null } },
   ]);
 

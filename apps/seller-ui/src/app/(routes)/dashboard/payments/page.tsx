@@ -72,7 +72,7 @@ const SellerPayments = () => {
 
   const payments = data?.payments || []
   const pagination = data?.pagination || { total: 0, page: 1, limit: 10, totalPages: 1, hasNext: false, hasPrev: false }
-  const summary = data?.summary || { totalRevenue: 0, grossRevenue: 0, refundsTotal: 0, totalPayments: 0, platformFeeTotal: 0, sellerEarnings: 0, unrecordedFeePayments: 0 }
+  const summary = data?.summary || { totalRevenue: 0, grossRevenue: 0, refundsTotal: 0, totalPayments: 0, platformFeeTotal: 0, sellerEarnings: 0, unrecordedFeePayments: 0, atRiskTotal: 0, owedTotal: 0 }
 
   const columns = useMemo(
     () => [
@@ -203,6 +203,23 @@ const SellerPayments = () => {
             <div className="bg-white px-4 py-2 rounded-full border border-gray-200 shadow-sm">
               <span className="text-sm text-gray-700 font-[Work Sans]">
                 Refunds: {formatEgp(summary.refundsTotal)} (before refunds {formatEgp(summary.grossRevenue)})
+              </span>
+            </div>
+          )}
+          {/* Beside the net figure, never inside it: a chargeback has taken
+              nothing yet, and a refund nobody has sent is not money returned
+              (row 840). Each only when there is an amount to name. */}
+          {(summary.atRiskTotal || 0) > 0 && (
+            <div className="bg-amber-50 px-4 py-2 rounded-full border border-amber-200 shadow-sm">
+              <span className="text-sm text-amber-800 font-[Work Sans]">
+                At risk: {formatEgp(summary.atRiskTotal)} (open chargeback)
+              </span>
+            </div>
+          )}
+          {(summary.owedTotal || 0) > 0 && (
+            <div className="bg-amber-50 px-4 py-2 rounded-full border border-amber-200 shadow-sm">
+              <span className="text-sm text-amber-800 font-[Work Sans]">
+                Owed, not sent: {formatEgp(summary.owedTotal)}
               </span>
             </div>
           )}
