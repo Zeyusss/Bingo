@@ -11,12 +11,11 @@
  */
 import { createServer, Server } from "http";
 import { AddressInfo } from "net";
-import { spawn, ChildProcess, execSync } from "child_process";
+import { spawn, spawnSync, ChildProcess, execSync } from "child_process";
 import { WebSocket } from "ws";
 import * as jwt from "jsonwebtoken";
 
 const url = process.env.MONGO_TEST_URL ?? "";
-const redisBin = process.env.REDIS_TEST_BIN ?? "";
 
 const hexId = () =>
   Array.from({ length: 24 }, () => "0123456789abcdef"[Math.floor(Math.random() * 16)]).join("");
@@ -79,14 +78,44 @@ let buyerId: string;
 let sellerId: string;
 let conversationId: string;
 
-const hasStack = /replicaSet|mongodb\+srv/.test(url) && !!redisBin;
+// The spec starts its own redis-server, because the assertion is what a real
+// Redis does when it refuses a write (maxmemory 1, noeviction), and a mock
+// cannot refuse one. So it needs a binary it can find: REDIS_TEST_BIN first, as
+// CI sets it, then PATH, then the build directory the live-bus spec uses. A
+// missing binary is a hard failure with a message that says what to do. The
+// gate here used to be `!!process.env.REDIS_TEST_BIN`, which nothing in CI set -
+// the integration step starts Redis in a container, so there is no binary on
+// disk and the variable stayed empty. The spec skipped itself on every run and
+// reported green for not running, which is how the one place a real Redis
+// refuses a write stopped being tested at all.
+const findRedis = (): string => {
+  const candidates = [
+    process.env.REDIS_TEST_BIN,
+    ...(process.env.PATH ?? "")
+      .split(":")
+      .filter(Boolean)
+      .map((dir) => `${dir}/redis-server`),
+    "/tmp/redis-7.2.5/src/redis-server",
+  ].filter(Boolean) as string[];
+  for (const candidate of candidates) {
+    const probe = spawnSync(candidate, ["--version"], { stdio: "ignore" });
+    if (!probe.error && probe.status === 0) return candidate;
+  }
+  throw new Error(
+    "No redis-server found: this spec needs a real Redis to show what a send publishes when redis refuses the badge write. Install redis-server, or set REDIS_TEST_BIN to the binary.",
+  );
+};
+
+let redisBin: string;
+const hasStack = /replicaSet|mongodb\+srv/.test(url);
 const describeLive = hasStack ? describe : describe.skip;
 if (!hasStack) {
-  console.warn("row 384 live stack skipped: needs MONGO_TEST_URL (replica set) and REDIS_TEST_BIN");
+  console.warn("row 384 live stack skipped: needs MONGO_TEST_URL (a replica set)");
 }
 
 describeLive("a redis failure at send time", () => {
   beforeAll(async () => {
+    redisBin = findRedis();
     redisPort = 6391 + Math.floor(Math.random() * 40);
     await startRedis();
 
@@ -128,7 +157,7 @@ describeLive("a redis failure at send time", () => {
     await wait(250);
   });
 
-  it("publishes 0 unread for a message it could not count, and never repairs it", async () => {
+  it("publishes no badge frame for a message it could not count, and never repairs it", async () => {
     buyerId = hexId();
     sellerId = hexId();
     for (const collection of ["users", "sellers", "conversationGroup", "participant", "message"]) {
