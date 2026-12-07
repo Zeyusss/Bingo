@@ -410,8 +410,15 @@ const incrementStats = async (
     // caller re-reads and re-plans against the row that won. Logged below error so a
     // busy new shop's normal path is not the loudest thing in the log; every other
     // refusal stays at error.
+    // `writeErrors` is absent on a writeConcernError-only answer, and this block runs
+    // for that too, so it is read defensively: an insert answered by a write concern
+    // error threw a TypeError here before the caller could retry.
     const duplicateKeyOnly =
-      create && answer.writeErrors.every((entry: any) => entry?.code === 11000) && !unacknowledged;
+      create &&
+      !unacknowledged &&
+      Array.isArray(answer?.writeErrors) &&
+      answer.writeErrors.length > 0 &&
+      answer.writeErrors.every((entry: any) => entry?.code === 11000);
     if (duplicateKeyOnly) console.warn(line);
     else console.error(line);
     return false;
