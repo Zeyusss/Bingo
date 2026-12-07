@@ -16,6 +16,50 @@
 // usedCount at checkout would put a number there the usage reconcile cannot
 // explain, and that job would set it back down.
 
+// What a buyer is told when it is their own allowance that refuses them, and the
+// read that picks between the two sentences.
+//
+// The count is their redemptions plus the claims their other checkouts hold. A
+// buyer who has redeemed the code has used it. A buyer whose only use is a claim
+// has not: the claim is a checkout still in flight, and telling them they used a
+// coupon they never used is row 828. The sentence has to be right about both ways
+// that checkout can end: a cancelled or expired checkout has its claim released
+// and the use comes back, while a completed one converts the claim into a
+// redemption (shared.ts:765-770) and the use stays spent. Promising the use back
+// on completion would let the buyer run that checkout expecting the code to
+// return.
+export const PER_USER_USED_REFUSAL = "You have already used this coupon.";
+export const PER_USER_IN_PROGRESS_REFUSAL =
+  "A checkout with this coupon is still in progress. If that checkout is cancelled or expires, the use comes back; if it completes, the coupon is used there.";
+
+/** Which of the two sentences the buyer's own rows earn. */
+export const perUserCouponRefusal = async ({
+  prisma,
+  couponId,
+  userId,
+  perUserLimit,
+}: {
+  prisma: any;
+  couponId: string;
+  userId: string;
+  perUserLimit: number | null | undefined;
+}): Promise<string> => {
+  // No caller casts this. A null limit means the refusal came from somewhere
+  // other than the per-user check, and `redeemed >= null` is true, so answering
+  // anyway would tell every buyer they had already used the coupon.
+  if (perUserLimit == null) {
+    throw new Error(
+      "perUserCouponRefusal was asked for a per-user sentence with no per-user limit",
+    );
+  }
+  // The redemption half alone: that is the difference between a use and a claim,
+  // and it is the only question the words turn on.
+  const redeemed = await prisma.coupon_redemptions.count({ where: { couponId, userId } });
+  return Number(redeemed) >= perUserLimit
+    ? PER_USER_USED_REFUSAL
+    : PER_USER_IN_PROGRESS_REFUSAL;
+};
+
 // Only a floor: a checkout passes its own expiry, which is the session's maximum
 // life. This is what a caller with no session clock falls back to.
 export const CLAIM_TTL_MS = 20 * 60 * 1000;

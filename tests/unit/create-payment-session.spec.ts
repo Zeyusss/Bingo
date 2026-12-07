@@ -455,10 +455,56 @@ describe("createPaymentSession", () => {
     expect(res.status).toHaveBeenCalledWith(409);
     expect(res.json).toHaveBeenCalledWith({
       success: false,
-      message: "You have already used this coupon.",
+      message: "A checkout with this coupon is still in progress. If that checkout is cancelled or expires, the use comes back; if it completes, the coupon is used there.",
     });
     // Seeded with the use the other session holds, so the refusal is on the
     // document rather than on a count of rows that may be stale.
+    expect((db as any).coupon_user_usage.create).toHaveBeenCalledWith({
+      data: { couponId: "code-1", userId: "user-1", count: 1 },
+    });
+    expect((db as any).coupon_claims.upsert).not.toHaveBeenCalled();
+    // Nothing was stored, so there is no session for the claim to belong to.
+    expect(mockedRedis.setex).not.toHaveBeenCalled();
+    delete (db as any).discount_codes;
+    delete (db as any).coupon_claims;
+    delete (db as any).coupon_redemptions;
+  });
+  it("keeps the used sentence when the buyer has redeemed the code themselves", async () => {
+    (resolveCouponFromDb as jest.Mock).mockResolvedValue({
+      code: "SAVE10",
+      discount: 10,
+      discountAmount: 10,
+      discountType: "fixed",
+      discountedProductId: "product-a",
+      discountedProductIds: ["product-a"],
+      discountPercent: 0,
+    });
+    (db as any).discount_codes = {
+      findUnique: jest.fn().mockResolvedValue({ id: "code-1", perUserLimit: 1, maxUses: 10, usedCount: 3 }),
+    };
+    (db as any).coupon_claims = {
+      count: jest.fn().mockResolvedValue(0),
+      upsert: jest.fn(),
+    };
+    (db as any).coupon_redemptions = { count: jest.fn().mockResolvedValue(1) };
+    // The allowance document is created before the transaction, seeded with the
+    // claim the other session is holding.
+    (db as any).coupon_user_usage = {
+      updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+      findUnique: jest.fn().mockResolvedValue(null),
+      create: jest.fn().mockResolvedValue({ id: "usage-1" }),
+    };
+
+    const { res } = await call(undefined, { coupon: { code: "SAVE10" } });
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(res.json).toHaveBeenCalledWith({
+      success: false,
+      message: "You have already used this coupon.",
+    });
+    // The buyer's own redemption is the use, so the sentence names it as one, and
+    // the allowance is seeded with it. Same refusal, same status: only the words
+    // differ between this case and a checkout still holding the use.
     expect((db as any).coupon_user_usage.create).toHaveBeenCalledWith({
       data: { couponId: "code-1", userId: "user-1", count: 1 },
     });
