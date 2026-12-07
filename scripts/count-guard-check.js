@@ -343,6 +343,51 @@ const ALLOW = [
   },
   {
     rule: "A",
+    file: "apps/order-service/src/utils/coupon-claim.ts",
+    fn: "giveBackCouponUse",
+    stmt:
+      "prisma.coupon_user_usage.updateMany({ where: { couponId, userId, count: { gt: 0 } }, data: { count: { decrement: 1 } }, })",
+    reason:
+      "Zero means there is nothing to give back, and the buyer cannot lose a use through it: a buyer with no allowance document is left alone because the next claim seeds the document from their redemption rows, so an absent document is already the truth.",
+  },
+  {
+    rule: "A",
+    file: "apps/order-service/src/utils/coupon-claim.ts",
+    fn: "retakeCouponUse",
+    stmt:
+      "prisma.coupon_user_usage.updateMany({ where: { couponId, userId }, data: { count: { increment: 1 } }, })",
+    reason:
+      "A miss self-heals on the next claim: an absent allowance document is seeded from the buyer's redemption rows, and the row this call follows is already one of them. Reading the count would give nobody anything to act on.",
+  },
+  {
+    rule: "A",
+    file: "apps/admin-service/src/controllers/admin/seller-retirement.ts",
+    fn: "retireSeller",
+    stmt:
+      "tx.products.updateMany({ where: withProductNotDeleted({ shopId: seller.shop.id, }), data: { isDeleted: true, deletedAt: opts.purgeProducts ? when : null, }, })",
+    reason:
+      "The hide is idempotent: the write hides this shop's live products, so zero matches means every product was already hidden and hiding again would change nothing. No caller can be wrong about that. The restore half of retirement is a defect and is fixed, not listed here.",
+  },
+  {
+    rule: "A",
+    file: "apps/seller-service/src/controllers/seller/shop.ts",
+    fn: "deleteShop",
+    stmt:
+      "prisma.products.updateMany({ where: withProductNotDeleted({ shopId: seller.shop.id, }), data: { isDeleted: true, deletedAt }, })",
+    reason:
+      "The hide is idempotent: zero matches means the shop's products were already hidden, and hiding them again changes nothing. The restore path in the same file was a defect and is fixed, not listed here.",
+  },
+  {
+    rule: "A",
+    file: "apps/seller-service/src/jobs/shop-deletion.job.ts",
+    fn: "runShopDeletion",
+    stmt:
+      "tx.products.updateMany({ where: withProductNotDeleted({ shopId: shop.id, }), data: { isDeleted: true, deletedAt: now }, })",
+    reason:
+      "The hide is idempotent and the job is meant to be re-runnable: zero matches means this shop has no live products left to hide, and the deletion continues either way.",
+  },
+  {
+    rule: "A",
     file: "apps/order-service/src/controllers/order/orders.ts",
     fn: "createOrder",
     stmt:
