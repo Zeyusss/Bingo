@@ -32,7 +32,7 @@ import {
 } from '../utils/recovery-email-filters';
 import { buyerRefundCopy, type BuyerRefundState, type SettleState } from '../utils/buyer-refund-copy';
 import { receiptSweepQuery } from '../utils/receipt-reminder-filters';
-import type { RefundProviderState } from '../utils/processRefund';
+import type { RefundIssuedAnswer, RefundProviderState } from '../utils/processRefund';
 import { adminRecipient } from '@packages/libs/notify/admins';
 
 const logger = createLogger('order-service');
@@ -888,7 +888,7 @@ export type SettleRefundDeps = {
     paymentMethod: string | null;
     paymentIntentId: string | null;
     total?: number;
-  }) => Promise<boolean | null>;
+  }) => Promise<RefundIssuedAnswer>;
   // The second question, asked only when the first one says a refund is live:
   // has the provider actually paid it out? "live" counts a refund that is still
   // moving, which is not money the buyer has back.
@@ -925,9 +925,12 @@ export type SettleRefundDeps = {
  * backoff, the buyer is told the truth at every state, and the seller and
  * admin notices stay.
  *
- * Only a definite "no refund" is retried. When the state is unknown - the
- * provider cannot be read, or the intent carries refunds that are not this
- * order's - a retry could pay the buyer twice, so it waits for a person.
+ * Only a definite "no refund" is retried. When the provider answers something
+ * that is not this order's to act on - a partial refund of its share, or refunds
+ * that cannot be attributed to it - a retry could pay the buyer twice, so it
+ * waits for a person. When the provider could not be read at all, nothing is
+ * decided in either direction: no attempt is counted, nobody is told, and the
+ * next sweep asks again, because an outage says nothing about the money.
  */
 export const settlePendingRefund = async (
   order: PendingRefundOrder,
@@ -1021,25 +1024,28 @@ export const settlePendingRefund = async (
   };
 
   // 1. Has the money already moved?
-  let state: boolean | null = null;
+  //
+  // A throw here is not an answer either: the check itself failed, which is the
+  // same fact as the provider being unreadable and is handled the same way.
+  let answer: RefundIssuedAnswer = 'provider-unreadable';
   try {
-    state = await deps.refundAlreadyIssued({
+    answer = await deps.refundAlreadyIssued({
       id: order.id,
       paymentMethod: order.paymentMethod,
       paymentIntentId: order.paymentIntentId,
       total: order.total,
     });
   } catch {
-    /* unknown: nothing is issued on a guess */
+    answer = 'provider-unreadable';
   }
 
-  // "true" answers "is a refund live", which counts one the provider is still
+  // "issued" answers "is a refund live", which counts one the provider is still
   // moving. Whether the money is back is a second question, and only the second
   // one may close the order: writing "refunded" on a pending or requires_action
   // refund told the buyer their money was returned, took the row out of this
   // sweep, and left nothing watching a refund that can still fail.
   let paidOut: RefundProviderState = 'unknown';
-  if (state === true) {
+  if (answer === 'issued') {
     try {
       paidOut = await deps.refundStateAtProvider({
         id: order.id,
@@ -1052,7 +1058,7 @@ export const settlePendingRefund = async (
     }
   }
 
-  if (state === true && paidOut === 'succeeded') {
+  if (answer === 'issued' && paidOut === 'succeeded') {
     // The money did move; only the status write was lost.
     const marked = await db.orders.updateMany({
       where: { id: order.id, refundStatus: 'pending' },
@@ -1067,7 +1073,7 @@ export const settlePendingRefund = async (
     return { state: 'refunded' };
   }
 
-  if (state === true) {
+  if (answer === 'issued') {
     // A refund is live at the provider but the order is not closed on it. The
     // row keeps its "pending" status so the sweep looks again, and the hand-over
     // below still takes it once a day has passed.
@@ -1124,24 +1130,47 @@ export const settlePendingRefund = async (
 
   // A live refund is never issued again, and nothing is written for it here: the
   // sweep looks again on its next run.
-  if (state === true) return { state: 'pending' };
+  if (answer === 'issued') return { state: 'pending' };
 
-  // 3. Nobody can say where the money is (provider unreadable, or the intent
-  // carries live refunds that are not this order's). Issuing anything here is
-  // how a buyer got paid twice, so the order waits for a person. The buyer is
-  // told once, on the first look, instead of being left in silence.
-  if (state === null) {
+  // 3. The provider could not be asked. That is not a fact about the refund, and
+  // treating it as one is what this answer exists to stop: an outage used to
+  // count an attempt against the order and tell the buyer the refund could not be
+  // confirmed. Nothing is counted and nobody is told; the next sweep asks again,
+  // and the day-long hand-over above still takes the row if the outage outlasts it.
+  if (answer === 'provider-unreadable') {
+    deps.logger.warning?.(
+      `[order-lifecycle] Order ${order.id} is Cancelled with a pending refund, but the payment provider could not be read; nothing was decided, no attempt was counted, and the next sweep asks again.`,
+    );
+    return { state: 'pending' };
+  }
+
+  // 4. The provider answered, and the answer is not this order's to act on: a
+  // partial refund of its share, live refunds that cannot be attributed to it,
+  // or no card provider at all. Issuing anything here is how a buyer got paid
+  // twice, so the order waits for a person. The buyer is told once, on the first
+  // look, instead of being left in silence.
+  if (answer === 'partial' || answer === 'unattributable' || answer === 'no-provider') {
     if (attempts > 0 || !(await claimAttempt())) return { state: 'pending' };
     deps.logger.error(
-      `[order-lifecycle] Order ${order.id} is Cancelled with a pending refund that cannot be confirmed; nothing is retried, a person settles it if it is not clear within 24h.`,
+      `[order-lifecycle] Order ${order.id} is Cancelled with a pending refund the provider's answer cannot settle (${answer}); nothing is retried, a person settles it if it is not clear within 24h.`,
     );
     await notifyBuyer('pending');
     return { state: 'pending' };
   }
 
-  // 4. The provider definitely has no refund for this order: retry it, spaced
+  // 5. The provider definitely has no refund for this order: retry it, spaced
   // out. The provider call keeps its own idempotency key, so a retry can only
   // return the same refund.
+  if (answer !== 'not-issued') {
+    // Unreachable while every answer above is classified, and a compile error the
+    // day one is added: an answer nobody handled must never fall through to a
+    // refund attempt.
+    const unhandled: never = answer;
+    deps.logger.error(
+      `[order-lifecycle] Order ${order.id}: unhandled refund answer ${String(unhandled)}; nothing was written and no refund was issued.`,
+    );
+    return { state: 'pending' };
+  }
   const backoff = REFUND_RETRY_BACKOFF_MS[attempts];
   const lastLook = Math.max(order.refundLastAttemptAt?.getTime() ?? 0, order.updatedAt.getTime());
   if (backoff === undefined || now - lastLook < backoff) return { state: 'pending' };

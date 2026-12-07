@@ -75,6 +75,56 @@ describe("reopening a cash case", () => {
     });
   });
 
+  it("does not reset the case when the order's refund moved out from under it", async () => {
+    // The order write is guarded on manual_pending, and the guard can miss: the
+    // webhook flips an unattributed refund to "manual", or a person settles it
+    // by hand. Resetting the case anyway dropped its manual_pending while the
+    // order kept a refund-queue row owing the whole total with no case behind it,
+    // and a new decision on the reopened case could pay that total again. The
+    // count is read, and a miss rolls the reopen back.
+    prisma.__tx.orders.updateMany.mockImplementation(async (arg: any) =>
+      arg?.data && "refundStatus" in arg.data ? { count: 0 } : { count: 1 },
+    );
+    prisma.__tx.orders.findUnique.mockImplementation(async (arg: any) =>
+      arg?.select?.refundStatus ? { refundStatus: "manual" } : { refundedMinor: 30_00 },
+    );
+
+    const r = res();
+    await reopenCase({ params: { id: "case-1" }, user: { id: "admin-1" }, body: {} } as any, r);
+
+    expect(r.status).toHaveBeenCalledWith(409);
+    expect(r.json.mock.calls[0][0].message).toContain("no longer the one this case is holding");
+    expect(r.json.mock.calls[0][0].message).toContain("manual");
+    // Nothing of the reopen stands: no reopened event, and the response is a
+    // refusal rather than a reopened case with a queue row nobody can clear.
+    expect(
+      prisma.__tx.case_events.create.mock.calls.filter(([arg]: any) => arg?.data?.kind === "reopened"),
+    ).toHaveLength(0);
+    expect(r.json.mock.calls[0][0]).not.toHaveProperty("reopened");
+  });
+
+  it("still reopens when the order carries no refund at all", async () => {
+    // A decision that refunded nothing never put a refund on the order, so the
+    // queue clear has nothing to match. That miss is not the dangerous one: the
+    // reopen proceeds and leaves the order alone.
+    prisma.order_cases.findUnique.mockResolvedValue({ ...decidedCashCase, refundStatus: null, decisionAmountMinor: null });
+    prisma.__tx.orders.updateMany.mockImplementation(async (arg: any) =>
+      arg?.data && "refundStatus" in arg.data ? { count: 0 } : { count: 1 },
+    );
+    prisma.__tx.orders.findUnique.mockImplementation(async (arg: any) =>
+      arg?.select?.refundStatus ? { refundStatus: null } : { refundedMinor: 0 },
+    );
+
+    const r = res();
+    await reopenCase({ params: { id: "case-1" }, user: { id: "admin-1" }, body: {} } as any, r);
+
+    expect(r.status).toHaveBeenCalledWith(200);
+    expect(r.json).toHaveBeenCalledWith({ reopened: true, reservationReleased: true });
+    expect(
+      prisma.__tx.case_events.create.mock.calls.filter(([arg]: any) => arg?.data?.kind === "reopened"),
+    ).toHaveLength(1);
+  });
+
   it("does not reopen when the reservation cannot be released", async () => {
     // The hold is not there to take back - a settlement recorded elsewhere, or a
     // release that already ran. Reopening anyway would clear the case's refundStatus

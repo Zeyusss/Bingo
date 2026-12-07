@@ -135,7 +135,7 @@ describe("refundAlreadyIssued keeps answering 'may I issue another'", () => {
       // A second refund on top of any of these pays the buyer twice, so this
       // question must keep counting a refund the provider is still moving.
       stripeRefunds.list.mockResolvedValue({ data: [refundAt(status)] });
-      await expect(refundAlreadyIssued(order)).resolves.toBe(true);
+      await expect(refundAlreadyIssued(order)).resolves.toBe("issued");
     },
   );
 
@@ -143,8 +143,8 @@ describe("refundAlreadyIssued keeps answering 'may I issue another'", () => {
     "does not count a %s refund, and the repair path sends one",
     async (status) => {
       stripeRefunds.list.mockResolvedValue({ data: [refundAt(status)] });
-      await expect(refundAlreadyIssued(order, { repair: false })).resolves.toBe(false);
-      await expect(refundAlreadyIssued(order)).resolves.toBe(true);
+      await expect(refundAlreadyIssued(order, { repair: false })).resolves.toBe("not-issued");
+      await expect(refundAlreadyIssued(order)).resolves.toBe("issued");
       expect(stripeRefunds.create).toHaveBeenCalledTimes(1);
     },
   );

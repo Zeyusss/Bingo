@@ -548,6 +548,80 @@ const counterIsAbsent = async (tx: any, productId: string): Promise<boolean> => 
   }
 };
 
+/**
+ * Release part of one held row and keep the rest of its hold.
+ *
+ * The same transaction as the whole-row release with one difference: the claim is
+ * the decrement rather than the state transition, so only a row that still holds
+ * at least this many units moves and it keeps the units it does not give back.
+ * Without this, a caller that named fewer units than the row held had them all
+ * given back: a cart cut from three to one released the other two while its order
+ * still needed one, and a second buyer took them.
+ *
+ * A row another writer moved so that it no longer holds this many is reported as
+ * failed rather than released: the units this call was asked to give back are
+ * still held, and the caller's next run reads the row as it now is. Reporting it
+ * as released would say units came back that did not.
+ */
+const releasePartOfRow = async (
+  row: { id: string; productId: string; quantity: number },
+  units: number,
+): Promise<ReleaseOutcome> => {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      const outcome = await prisma.$transaction(async (tx) => {
+        const claimed = await tx.stock_reservations.updateMany({
+          where: { id: row.id, state: "held", quantity: { gte: units } },
+          data: { quantity: { decrement: units } },
+        });
+        if (claimed.count !== 1) return "changed" as const;
+
+        const matched = await giveBackStock(tx, {
+          id: row.id,
+          productId: row.productId,
+          quantity: units,
+        });
+        if (matched === 0) {
+          const product = await tx.products.findUnique({
+            where: { id: row.productId },
+            select: { id: true },
+          });
+          // Present and short: the counter cannot cover what is being given back,
+          // so the row keeps it. Throwing aborts the decrement with the write.
+          if (product) throw new CounterMiss(row.id);
+          // Gone: there is nothing to give the units back to, and the decrement
+          // stands.
+          return "released-dangling" as const;
+        }
+        return (await counterIsAbsent(tx, row.productId))
+          ? ("released-absent-counter" as const)
+          : ("released" as const);
+      });
+      if (outcome === "changed") {
+        return {
+          outcome: "failed",
+          error: new Error(
+            `reservation row ${row.id} no longer holds the ${units} unit(s) this release was asked for`,
+          ),
+        };
+      }
+      return { outcome } as ReleaseOutcome;
+    } catch (error) {
+      if (error instanceof CounterMiss) {
+        return { outcome: "counter-short" };
+      }
+      if (isWriteConflict(error) && attempt < RELEASE_ATTEMPTS) {
+        await new Promise((resolve) => setTimeout(resolve, 20 * attempt));
+        logger.warning(
+          `Partial release of reservation row ${row.id} for product ${row.productId} lost a write race (attempt ${attempt} of ${RELEASE_ATTEMPTS}); retrying it rather than reporting the counter as short.`,
+        );
+        continue;
+      }
+      return { outcome: "failed", error };
+    }
+  }
+};
+
 const releaseHeldRow = async (row: {
   id: string;
   productId: string;
@@ -629,8 +703,9 @@ const releaseHeldRow = async (row: {
  * A reconciliation clear refuses an order whose session holds more than the order
  * contains, because commitReservation converts the row's whole quantity and the
  * excess would be recorded as sold. The refusal told an admin to "release the
- * surplus hold" and nothing could: releaseReservation gives back a whole row, so
- * using it there would take the order's own units along with the excess.
+ * surplus hold" and nothing could: releaseReservation works a session by product
+ * and names no row, so using it there would reach whichever rows the session
+ * holds, not the one the clear has to shrink.
  *
  * This gives back exactly the units named and leaves the row holding the rest, so
  * the clear that follows converts what the order contains and nothing more. The
@@ -707,7 +782,18 @@ export async function releaseReservation(details: {
   // held. A caller that can retry - the abandonment sweep - needs that number:
   // the row is the record, and a release that could not happen must not look
   // like one that did. `released` counts rows too, not the legacy aggregate
-  // lines, which have no row that can be stuck.
+  // lines, which have no row that can be stuck. A row that is only partly
+  // released counts once, as released: what is left of its hold is the caller's
+  // to keep, not a failure to report.
+  //
+  // `items` is what to give back, per product, and the quantities in it are
+  // honoured on both paths. They were not on the tracked path: any product named
+  // had its whole row released, so a caller asking for one unit of a hold of
+  // three got all three back while its order still needed one of them - the
+  // surplus went on sale and another buyer took it, which is the oversell
+  // releaseExcessUnits below exists to avoid. An empty list still means the
+  // whole hold: it is how the replaced-session path releases a session whose
+  // cart is gone, and it is the only way to ask for everything.
   let releasedRows = 0;
   let stuckRows = 0;
 
@@ -732,12 +818,27 @@ export async function releaseReservation(details: {
         select: { id: true, productId: true, quantity: true },
       });
 
+      // What the caller asked for, per product. Summed for the same reason as
+      // the reserve: two lines of one product are one hold, and releasing them
+      // line by line would give the second one back twice.
+      const wanted = items.length > 0 ? sumByProduct(items) : null;
+
       for (const row of held) {
+        // How many of this row's units the caller named. A product it did not
+        // name keeps its hold; a caller that named more than the row holds gets
+        // the row, which is what it meant.
+        const asked = wanted === null ? row.quantity : wanted.get(row.productId) ?? 0;
+        if (asked <= 0) continue;
+        const take = Math.min(asked, row.quantity);
         // One line failing must not skip the rest: a release that gives back
         // three of four holds is far better than one that gives back none.
-        const result = await releaseHeldRow(row);
+        const result =
+          take === row.quantity
+            ? await releaseHeldRow(row)
+            : await releasePartOfRow(row, take);
         if (result.outcome === "released") {
           releasedRows += 1;
+          if (wanted !== null) wanted.set(row.productId, asked - take);
           continue;
         }
         if (
@@ -745,6 +846,7 @@ export async function releaseReservation(details: {
           result.outcome === "released-absent-counter"
         ) {
           releasedRows += 1;
+          if (wanted !== null) wanted.set(row.productId, asked - take);
           // Both are repairs of a data anomaly, so they are counted as released
           // and named here: the row held nothing that could still be given back.
           logger.warning(

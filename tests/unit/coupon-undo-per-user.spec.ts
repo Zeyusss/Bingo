@@ -104,7 +104,7 @@ beforeEach(() => {
   ]);
   tx.coupon_redemptions.deleteMany.mockResolvedValue({ count: 1 });
   processRefund.mockRejectedValue(new Error("provider down"));
-  refundAlreadyIssued.mockResolvedValue(false);
+  refundAlreadyIssued.mockResolvedValue("not-issued");
 });
 
 it("closes the per-user reuse with the row the undo puts back", async () => {

@@ -858,12 +858,39 @@ export const reopenCase = async (req: Request, res: Response, next: NextFunction
       }
       // The order leaves the queue with the decision that put it there: a
       // reopened case has no hand refund waiting, and a row nobody can clear is
-      // a list nobody can finish. Guarded, so an order a person settled by hand
-      // in the meantime is left alone.
-      await tx.orders.updateMany({
+      // a list nobody can finish. Guarded on this case's own status, and the count
+      // is read, because the two ways the guard misses are not the same fact. A
+      // decision that refunded nothing never put a refund on the order at all, so
+      // a miss there is benign and the reopen goes ahead. But the provider moves
+      // the order too - the webhook flips an unattributed refund to "manual" - and
+      // resetting the case then would drop its manual_pending while the order kept
+      // a refund-queue row owing the whole total with no case behind it, and a new
+      // decision on the reopened case could pay that total again on top of it. So
+      // a miss with a refund still on the order rolls the whole reopen back and
+      // says which refund the order holds instead.
+      const cleared = await tx.orders.updateMany({
         where: { id: orderCase.orderId, refundStatus: "manual_pending" },
         data: { refundStatus: null, refundOwedMinor: null, refundNote: null },
       });
+      if (cleared?.count !== 1) {
+        // What the order carries instead decides this. Nothing at all is the
+        // benign miss the guard was written for: a decision that refunded nothing
+        // never put a refund on the order, and a reopen of that case must still
+        // work. Anything else is a refund this reopen cannot account for.
+        const current = await tx.orders.findUnique({
+          where: { id: orderCase.orderId },
+          select: { refundStatus: true },
+        });
+        const holds = current?.refundStatus ?? null;
+        if (holds !== null) {
+          throw Object.assign(
+            new Error(
+              `order ${orderCase.orderId} holds refund status ${holds} instead of the manual_pending this case owns`,
+            ),
+            { code: "CASE_ORDER_MOVED", orderRefundStatus: holds },
+          );
+        }
+      }
       await tx.case_events.create({
         data: {
           caseId: orderCase.id,
@@ -899,6 +926,13 @@ export const reopenCase = async (req: Request, res: Response, next: NextFunction
         res,
         409,
         "That case changed while it was being reopened. Nothing was changed; reload and try again.",
+      );
+    }
+    if (error?.code === "CASE_ORDER_MOVED") {
+      return sendApiError(
+        res,
+        409,
+        `This order's refund is no longer the one this case is holding (it reads "${error.orderRefundStatus ?? "unset"}"), so the case was not reopened and nothing was changed. Check the order's refund before trying again.`,
       );
     }
     return next(error);

@@ -60,7 +60,7 @@ beforeEach(() => {
   // compare-and-set failure cannot leak into the next one.
   tx.discount_codes.updateMany.mockResolvedValue({ count: 1 });
   processRefund.mockResolvedValue({ refunded: false, message: "ok" });
-  refundAlreadyIssued.mockResolvedValue(false);
+  refundAlreadyIssued.mockResolvedValue("not-issued");
   refundStateAtProvider.mockResolvedValue("none");
 });
 
@@ -221,7 +221,7 @@ describe("cancelOrder", () => {
 
   it("answers 502 and undoes the cancellation and stock when the refund fails and none exists at the provider", async () => {
     processRefund.mockRejectedValue(new Error("provider down"));
-    refundAlreadyIssued.mockResolvedValue(false);
+    refundAlreadyIssued.mockResolvedValue("not-issued");
     const { res } = await run({ ...baseOrder, status: "Paid", paymentMethod: "Credit Card" });
     expect(res.status).toHaveBeenCalledWith(502);
     // claim, then the undo
@@ -240,7 +240,7 @@ describe("cancelOrder", () => {
 
   it("aborts the whole undo when the stock cannot be taken back, and says the order stays cancelled", async () => {
     processRefund.mockRejectedValue(new Error("provider down"));
-    refundAlreadyIssued.mockResolvedValue(false);
+    refundAlreadyIssued.mockResolvedValue("not-issued");
     // Three lines: the undo restores the first, then finds nothing to take back
     // on the second, so the third must never be touched.
     db.order_items.findMany.mockResolvedValue([
@@ -268,7 +268,7 @@ describe("cancelOrder", () => {
 
   it("puts the coupon use back when the cancellation is undone", async () => {
     processRefund.mockRejectedValue(new Error("provider down"));
-    refundAlreadyIssued.mockResolvedValue(false);
+    refundAlreadyIssued.mockResolvedValue("not-issued");
     tx.coupon_redemptions.findMany.mockResolvedValue([{ couponId: "code-1", createdAt: new Date("2026-01-01") }]);
     tx.coupon_redemptions.deleteMany.mockResolvedValue({ count: 1 });
     tx.discount_codes.findUnique.mockResolvedValue({ usedCount: 4, maxUses: 10 });
@@ -305,7 +305,7 @@ describe("cancelOrder", () => {
 
   it("leaves the counter alone but still re-takes the redemption when the code is at its last use", async () => {
     processRefund.mockRejectedValue(new Error("provider down"));
-    refundAlreadyIssued.mockResolvedValue(false);
+    refundAlreadyIssued.mockResolvedValue("not-issued");
     tx.coupon_redemptions.findMany.mockResolvedValue([{ couponId: "code-1", createdAt: new Date("2026-01-01") }]);
     tx.coupon_redemptions.deleteMany.mockResolvedValue({ count: 1 });
     tx.discount_codes.findUnique.mockResolvedValue({ usedCount: 10, maxUses: 10 });
@@ -338,7 +338,7 @@ describe("cancelOrder", () => {
 
   it("records the drift when a use lands while the undo is taking its use back", async () => {
     processRefund.mockRejectedValue(new Error("provider down"));
-    refundAlreadyIssued.mockResolvedValue(false);
+    refundAlreadyIssued.mockResolvedValue("not-issued");
     tx.coupon_redemptions.findMany.mockResolvedValue([{ couponId: "code-1", createdAt: new Date("2026-01-01") }]);
     tx.coupon_redemptions.deleteMany.mockResolvedValue({ count: 1 });
     tx.discount_codes.findUnique.mockResolvedValue({ usedCount: 4, maxUses: 10 });
@@ -373,7 +373,7 @@ describe("cancelOrder", () => {
 
   it("re-takes the redemption when the coupon row is gone", async () => {
     processRefund.mockRejectedValue(new Error("provider down"));
-    refundAlreadyIssued.mockResolvedValue(false);
+    refundAlreadyIssued.mockResolvedValue("not-issued");
     tx.coupon_redemptions.findMany.mockResolvedValue([{ couponId: "code-1", createdAt: new Date("2026-01-01") }]);
     tx.coupon_redemptions.deleteMany.mockResolvedValue({ count: 1 });
     tx.discount_codes.findUnique.mockResolvedValue(null);
@@ -397,7 +397,7 @@ describe("cancelOrder", () => {
 
   it("creates one redemption row, not two, when the undo succeeds cleanly", async () => {
     processRefund.mockRejectedValue(new Error("provider down"));
-    refundAlreadyIssued.mockResolvedValue(false);
+    refundAlreadyIssued.mockResolvedValue("not-issued");
     tx.coupon_redemptions.findMany.mockResolvedValue([{ couponId: "code-1", createdAt: new Date("2026-01-01") }]);
     tx.coupon_redemptions.deleteMany.mockResolvedValue({ count: 1 });
     tx.discount_codes.findUnique.mockResolvedValue({ usedCount: 4, maxUses: 10 });
@@ -412,7 +412,7 @@ describe("cancelOrder", () => {
 
   it("does not claim the order was put back when the commit itself fails", async () => {
     processRefund.mockRejectedValue(new Error("provider down"));
-    refundAlreadyIssued.mockResolvedValue(false);
+    refundAlreadyIssued.mockResolvedValue("not-issued");
     // The callback runs to the end and then the commit fails: the outcome must
     // not have been recorded as reverted before the transaction returned.
     // The claim commits; the undo's commit is the one that fails.
@@ -432,7 +432,7 @@ describe("cancelOrder", () => {
 
   it("alerts an admin when the undo is blocked, instead of waiting on the retry clock", async () => {
     processRefund.mockRejectedValue(new Error("provider down"));
-    refundAlreadyIssued.mockResolvedValue(false);
+    refundAlreadyIssued.mockResolvedValue("not-issued");
     // The claim commits; the undo's commit is the one that fails.
     db.$transaction
       .mockImplementationOnce(async (fn: any) => fn(tx))
@@ -453,7 +453,7 @@ describe("cancelOrder", () => {
 
   it("keeps the cancellation when the provider already has the refund despite a lost response", async () => {
     processRefund.mockRejectedValue(new Error("timeout after refund"));
-    refundAlreadyIssued.mockResolvedValue(true);
+    refundAlreadyIssued.mockResolvedValue("issued");
     refundStateAtProvider.mockResolvedValue("succeeded");
     const { res } = await run({ ...baseOrder, status: "Paid", paymentMethod: "Credit Card" });
     expect(res.status).toHaveBeenCalledWith(200);
@@ -467,7 +467,7 @@ describe("cancelOrder", () => {
     // requires_action is not money the buyer has back. Recording it as refunded
     // closed the order with nothing watching the refund.
     processRefund.mockRejectedValue(new Error("timeout after refund"));
-    refundAlreadyIssued.mockResolvedValue(true);
+    refundAlreadyIssued.mockResolvedValue("issued");
     refundStateAtProvider.mockResolvedValue("inflight");
     const { res } = await run({ ...baseOrder, status: "Paid", paymentMethod: "Credit Card", paymentIntentId: "pi_1" });
 
@@ -499,7 +499,7 @@ describe("cancelOrder", () => {
       tx.orders.updateMany.mockResolvedValue({ count: 1 });
       tx.discount_codes.updateMany.mockResolvedValue({ count: 1 });
       processRefund.mockRejectedValue(new Error("timeout"));
-      refundAlreadyIssued.mockResolvedValue(true);
+      refundAlreadyIssued.mockResolvedValue("issued");
       refundStateAtProvider.mockResolvedValue(state);
       const { res } = await run({ ...baseOrder, status: "Paid", paymentMethod: "Credit Card", paymentIntentId: "pi_1" });
       return res.json.mock.calls[0][0].refund.message as string;
@@ -515,7 +515,7 @@ describe("cancelOrder", () => {
 
   it("keeps the cancellation with a pending refund when the refund state cannot be confirmed, and tells both sides", async () => {
     processRefund.mockRejectedValue(new Error("provider down"));
-    refundAlreadyIssued.mockResolvedValue(null);
+    refundAlreadyIssued.mockResolvedValue("unattributable");
     const { res } = await run({ ...baseOrder, status: "Paid", paymentMethod: "Credit Card" });
     // The order really is cancelled, so the buyer is not told the cancel failed.
     expect(res.status).toHaveBeenCalledWith(200);
@@ -611,14 +611,14 @@ describe("cancelOrder", () => {
       db.order_items.findMany.mockResolvedValue([{ productId: "p1", quantity: 2 }]);
       tx.orders.updateMany.mockResolvedValue({ count: 1 });
       tx.discount_codes.updateMany.mockResolvedValue({ count: 1 });
-      refundAlreadyIssued.mockResolvedValue(false);
+      refundAlreadyIssued.mockResolvedValue("not-issued");
       if (state === "refunded") {
         processRefund.mockResolvedValue({ refunded: true, message: "ok" });
         return run({ ...baseOrder, status: "Paid", paymentMethod: "Credit Card", paymentIntentId: "pi_1" });
       }
       if (state === "pending") {
         processRefund.mockRejectedValue(new Error("timeout"));
-        refundAlreadyIssued.mockResolvedValue(null);
+        refundAlreadyIssued.mockResolvedValue("unattributable");
         return run({ ...baseOrder, status: "Paid", paymentMethod: "Credit Card", paymentIntentId: "pi_1" });
       }
       if (state === "manual") {
