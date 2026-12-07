@@ -1,0 +1,15 @@
+import { scheduleJob } from "@packages/libs/lifecycle";
+
+// A fixed-hour job on a clock that moves. Every day it fires 24 hours after the
+// last one except on the spring-forward day, when it fires 23 hours after it - so
+// a claim TTL set one hour under the nominal gap sits exactly on the real one and
+// the run is skipped once a year. scheduleJob accepts this (it asks only whether
+// the process knows the zone); the scan is the half that refuses it.
+export const dstZoneJob = scheduleJob(
+  "dst-zone-job",
+  "0 3 * * *",
+  async () => {
+    return undefined;
+  },
+  { timezone: "Africa/Cairo" },
+);

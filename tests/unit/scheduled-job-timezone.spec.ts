@@ -20,6 +20,8 @@ import {
   report,
   fixedHour,
   namesAClock,
+  namesUtcClock,
+  isUtcClock,
   expression,
   splitArgs,
 } from "../../scripts/check-job-timezones";
@@ -166,5 +168,41 @@ describe("this repository", () => {
     expect(expression(found!)).toBe("0 3 * * *");
     expect(namesAClock(found!)).toBe(true);
     expect(found!.args[3]).toContain("UTC");
+  });
+});
+
+// The scan asked for a clock, not for UTC, so a fixed-hour job on a zone with
+// daylight saving passed it. That is the case the rule is for: a daily job's
+// consecutive fires are 23 hours apart on the spring-forward day, which is exactly
+// the hour a claim TTL set one hour under the nominal gap was trusting.
+describe("a fixed-hour job must name UTC, not merely a zone the process knows", () => {
+  it("counts UTC and its aliases, and nothing that moves", () => {
+    for (const zone of ["UTC", "Etc/UTC", "GMT", " UTC "]) {
+      expect({ zone, utc: isUtcClock(zone) }).toEqual({ zone, utc: true });
+    }
+    for (const zone of ["Africa/Cairo", "Europe/London", "America/New_York", "Asia/Kolkata"]) {
+      expect({ zone, utc: isUtcClock(zone) }).toEqual({ zone, utc: false });
+    }
+  });
+
+  it("reports a fixed-hour job on a zone with daylight saving", () => {
+    const result = scanJobTimezones(materialise("dstZone"));
+
+    expect(result.unresolved).toEqual([]);
+    expect(result.offenders).toHaveLength(1);
+    expect(result.offenders[0]).toContain("dstZone.job.ts");
+    expect(result.offenders[0]).toContain("Africa/Cairo");
+    expect(result.offenders[0]).toContain("daylight saving");
+  });
+
+  it("every fixed-hour job in this tree names UTC", () => {
+    const { calls } = scanJobTimezones(ROOT);
+    const fixed = calls.filter((call: any) => {
+      const cron = expression(call);
+      return typeof cron === "string" && fixedHour(cron);
+    });
+
+    expect(fixed.length).toBeGreaterThanOrEqual(5);
+    expect(fixed.filter((call: any) => !namesUtcClock(call))).toEqual([]);
   });
 });

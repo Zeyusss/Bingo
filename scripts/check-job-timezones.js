@@ -1,12 +1,22 @@
 #!/usr/bin/env node
-// A job scheduled at a fixed hour names the clock it means.
+// A job scheduled at a fixed hour names the clock it means, and the only clock it
+// may name here is UTC.
 //
 // node-cron reads an expression in the process timezone. Nothing in this repo
 // pins the container's, so "3am" is whatever the base image happens to be set to,
 // and a base-image or host change moves every fixed-hour job without anything
-// saying so. The rule the cart jobs established, by passing `{ timezone: "UTC" }`,
-// is the one this enforces: a fixed-hour job names its clock. Minute-level jobs
-// (`*/15 * * * *`, `17 * * * *`) do not care and are not asked to.
+// saying so. That is why a fixed-hour job has to name a clock at all.
+//
+// Why UTC rather than any zone the process knows: a fixed-hour job here takes its
+// claim from cron-lock and keeps it until its TTL runs out, so the TTL has to sit
+// under the shortest gap between two of that job's fires. In a zone with daylight
+// saving a daily job's consecutive fires are 23 hours apart on the spring-forward
+// day - node-cron shifts the fire rather than skipping the missing hour - so a TTL
+// set one hour under the nominal gap sits exactly on the real one and the run is
+// skipped once a year. UTC has no transitions, so the nominal gap is the real one.
+// Minute-level jobs (`*/15 * * * *`, `17 * * * *`) do not care and are not asked
+// to name a clock; a step over the hour field (`*/3`) does, because that is
+// specific hours a day.
 //
 // What counts as a fixed hour, because a matcher that only knows `3` is the
 // reason this check needed widening:
@@ -147,6 +157,51 @@ const namesAClock = (call) => {
   return typeof zone === "string" && isValidZone(zone);
 };
 
+// Zero offset at every instant of a year, asked of Intl rather than compared
+// against a list of names: "GMT" and "Etc/UTC" are UTC and "Africa/Cairo" is not,
+// and a list of names would be a second rule that drifts from the one deciding
+// when the job runs. January and July over three years covers both sides of every
+// northern and southern transition.
+const offsetMinutes = (zone, at) => {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: zone,
+    hour12: false,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  }).formatToParts(at);
+  const value = (type) => Number(parts.find((part) => part.type === type).value);
+  const wallClock = Date.UTC(
+    value("year"),
+    value("month") - 1,
+    value("day"),
+    value("hour") % 24,
+    value("minute"),
+    value("second"),
+  );
+  return Math.round((wallClock - Math.floor(at.getTime() / 1000) * 1000) / 60000);
+};
+
+const UTC_PROBES = [2026, 2027, 2028].flatMap((year) => [
+  new Date(Date.UTC(year, 0, 15, 12)),
+  new Date(Date.UTC(year, 6, 15, 12)),
+]);
+
+const isUtcClock = (zone) =>
+  isValidZone(zone) && UTC_PROBES.every((at) => offsetMinutes(zone.trim(), at) === 0);
+
+// The scan's rule, one step stricter than the registration guard's: a fixed-hour
+// job must name UTC, not merely a zone the process knows. scheduleJob accepts any
+// zone Intl knows, so a job on a moving clock boots; the scan is what stops one
+// being merged, because a clock that moves is what the claim TTL cannot survive.
+const namesUtcClock = (call) => {
+  const zone = zoneOf(call);
+  return typeof zone === "string" && isUtcClock(zone);
+};
+
 const fixedHour = (cron) => {
   const fields = cron.trim().split(/\s+/);
   if (fields.length < 5) return false;
@@ -203,11 +258,17 @@ const scanJobTimezones = (root) => {
       }
       if (typeof zone === "string" && !isValidZone(zone)) return true;
       if (typeof cron !== "string" || !fixedHour(cron)) return false;
-      return zone === null;
+      return zone === null || !isUtcClock(zone);
     })
     .map((call) => {
       const zone = zoneOf(call);
-      return `${call.file}:${call.line} ${String(expression(call))}${typeof zone === "string" ? ` (${zone})` : ""}`;
+      const where = `${call.file}:${call.line} ${String(expression(call))}`;
+      if (typeof zone !== "string") return where;
+      if (!isValidZone(zone)) return `${where} (${zone}): the process does not know this zone`;
+      return (
+        `${where} (${zone}): a zone with daylight saving moves the hour and shortens the ` +
+        'gap between two fires, which a claim TTL is measured against; use "UTC"'
+      );
     });
   return { files: files.map((f) => path.relative(root, f)), calls, offenders, unresolved };
 };
@@ -218,7 +279,7 @@ const report = (root, out = console.log, err = console.error) => {
   const { files, calls, offenders, unresolved } = scanJobTimezones(root);
   out(`job timezones: ${files.length} job files, ${calls.length} scheduled calls`);
   if (offenders.length) {
-    err(`${offenders.length} fixed-hour job(s) name no clock:`);
+    err(`${offenders.length} fixed-hour job(s) do not run on UTC:`);
     for (const o of offenders) err(`  ${o}`);
   }
   if (unresolved.length) {
@@ -226,12 +287,13 @@ const report = (root, out = console.log, err = console.error) => {
     for (const u of unresolved) err(`  ? ${u}`);
   }
   if (offenders.length || unresolved.length) return 1;
-  out("every fixed-hour job names its clock");
+  out("every fixed-hour job names UTC");
   return 0;
 };
 
 module.exports = {
-  scanJobTimezones, report, splitArgs, fixedHour, namesAClock, zoneOf, isValidZone, expression, codeOnly, UNRESOLVED,
+  scanJobTimezones, report, splitArgs, fixedHour, namesAClock, namesUtcClock, isUtcClock, offsetMinutes,
+  zoneOf, isValidZone, expression, codeOnly, UNRESOLVED,
 };
 
 if (require.main === module) {

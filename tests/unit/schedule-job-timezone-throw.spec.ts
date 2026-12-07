@@ -234,14 +234,34 @@ describe("a named clock is a clock only if the process knows it", () => {
 // meant, and a cadence call with a clock the process does not know is fatal at
 // registration even though the fixed-hour rule asks nothing of it.
 describe("the scan asks about every call the guard asks about", () => {
-  it("reads a padded literal as the zone, in the scan and at registration", () => {
+  it("reads a padded literal as the zone, then judges the trimmed value", () => {
     const result = scanJobTimezones(materialiseFixture("paddedZone"));
 
-    expect(result.offenders).toEqual([]);
+    // Padding is read, not rejected: the zone comes back without the spaces, so the
+    // literal is compared to UTC as the zone the developer meant.
+    expect(zoneOf(result.calls[0])).toBe("Africa/Cairo");
     expect(result.unresolved).toEqual([]);
+    // And it is an offender, because a padded zone is still a zone that moves. The
+    // registration guard below accepts the same literal - it asks only whether the
+    // process knows the zone - so the scan is the half that refuses a moving clock.
+    expect(result.offenders).toHaveLength(1);
+    expect(result.offenders[0]).toContain("(Africa/Cairo)");
+    expect(result.offenders[0]).toContain("UTC");
     expect(() => schedule("tz-probe-padded", "0 3 * * *", { timezone: " Africa/Cairo " })).not.toThrow();
     expect(namesARealZone(" Africa/Cairo ")).toBe(true);
     expect(namesARealZone(" local ")).toBe(false);
+  });
+
+  it("reports a fixed-hour job on a zone with daylight saving, which the guard boots", () => {
+    const result = scanJobTimezones(materialiseFixture("dstZone"));
+
+    expect(result.unresolved).toEqual([]);
+    expect(result.offenders).toHaveLength(1);
+    expect(result.offenders[0]).toContain("dstZone.job.ts");
+    expect(result.offenders[0]).toContain("daylight saving");
+    // The other half of the same input: the guard registers it, because a zone the
+    // process knows is all it asks for. The scan is the half that refuses it.
+    expect(() => schedule("tz-probe-dst-zone", "0 3 * * *", { timezone: "Africa/Cairo" })).not.toThrow();
   });
 
   it("refuses a padded literal that is not a zone", () => {
