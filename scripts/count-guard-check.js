@@ -424,16 +424,6 @@ const ALLOW = [
   {
     rule: "A",
     file: "apps/order-service/src/utils/coupon-claim.ts",
-    fn: "giveBackCouponUse",
-    stmt:
-      "prisma.coupon_user_usage.updateMany({ where: { couponId, userId, count: { gt: 0 } }, data: { count: { decrement: 1 } }, })",
-    reason:
-      "Zero means there is nothing to give back, and the buyer cannot lose a use through it: a buyer with no allowance document is left alone because the next claim seeds the document from their redemption rows, so an absent document is already the truth.",
-    fnHash: "7eec94ff92270e52",
-  },
-  {
-    rule: "A",
-    file: "apps/order-service/src/utils/coupon-claim.ts",
     fn: "retakeCouponUse",
     stmt:
       "prisma.coupon_user_usage.updateMany({ where: { couponId, userId }, data: { count: { increment: 1 } }, })",
@@ -509,7 +499,7 @@ const ALLOW = [
       "tx.products.updateMany({ where: { id: item.productId }, data: { stock: { increment: item.quantity } }, })",
     reason:
       "The fallback restock after the guarded one missed. The where is the id alone, so zero means the product row is gone, and a product that does not exist has no stock to put back - the code's own comment says restocking it is a no-op. It cannot miss on a row that exists.",
-    fnHash: "3fce240ad5f0789e",
+    fnHash: "d937538c7ad8ec70",
   },
   {
     rule: "A",
@@ -519,7 +509,7 @@ const ALLOW = [
       "tx.products.updateMany({ where: { id: item.productId }, data: { stock: { increment: item.quantity } }, })",
     reason:
       "The same fallback restock in the second claimAndRestock closure, on the cancel path. Zero means the product row is gone and there is no stock to put back; it cannot miss on a row that exists.",
-    fnHash: "fdde8bb276ac5f03",
+    fnHash: "eae9527b047f8131",
   },
   {
     rule: "A",
