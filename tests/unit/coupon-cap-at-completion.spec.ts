@@ -24,7 +24,7 @@ jest.mock("@packages/libs/prisma", () => ({
     cart_items: { findMany: jest.fn().mockResolvedValue([]), delete: jest.fn(), update: jest.fn() },
     discount_codes: { findUnique: jest.fn(), updateMany: jest.fn() },
     coupon_redemptions: { count: jest.fn(), create: jest.fn() },
-    coupon_claims: { deleteMany: jest.fn() },
+    coupon_claims: { count: jest.fn(), deleteMany: jest.fn() },
     coupon_user_usage: { updateMany: jest.fn() },
     productAnalytics: { upsert: jest.fn().mockResolvedValue({}) },
     userAnalytics: { findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(), update: jest.fn() },
@@ -82,6 +82,7 @@ beforeEach(() => {
   db.products.updateMany.mockResolvedValue({ count: 1 });
   db.coupon_redemptions.count.mockResolvedValue(0);
   db.coupon_redemptions.create.mockResolvedValue({});
+  db.coupon_claims.count.mockResolvedValue(0);
   db.coupon_claims.deleteMany.mockResolvedValue({ count: 1 });
   db.coupon_user_usage.updateMany.mockResolvedValue({ count: 1 });
   db.shops.findMany.mockResolvedValue([{ id: "shop-1", sellerId: "seller-1" }]);
@@ -255,5 +256,53 @@ describe("a claim the sweep returned before the money arrived", () => {
 
     expect(db.coupon_claims.deleteMany).not.toHaveBeenCalled();
     expect(db.coupon_user_usage.updateMany).not.toHaveBeenCalled();
+  });
+});
+
+describe("the per-user limit when the money arrives", () => {
+  // The count this transaction makes is the buyer's redemptions plus the claims
+  // their other checkouts hold, and the fake applies the exclusion the code
+  // passes, so a missing `ownSessions` shows up as a refusal rather than as a
+  // mock that never looked.
+  const claimsOf = (rows: Array<{ userId: string; sessionId: string }>) =>
+    db.coupon_claims.count.mockImplementation(async ({ where }: any) =>
+      rows.filter(
+        (row) =>
+          row.userId === where.userId &&
+          !(where.NOT?.sessionId?.in ?? []).includes(row.sessionId),
+      ).length,
+    );
+
+  it("completes the buyer's own last allowed use, because the claim it converts is not a second use", async () => {
+    const state = { usedCount: 1, maxUses: null, perUserLimit: 1 };
+    couponRow(state);
+    // The only use this buyer holds is the claim this very order is converting.
+    claimsOf([{ userId: "buyer-1", sessionId: "session-a" }]);
+
+    const completed = await complete(order({ sessionId: "session-a" }));
+
+    expect(completed.map((o: any) => o.id)).toEqual(["order-1"]);
+    expect(db.coupon_claims.deleteMany).toHaveBeenCalledWith({
+      where: { sessionId: "session-a" },
+    });
+    expect(db.coupon_redemptions.create).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses the buyer's second checkout at the limit, which a count of redemptions alone let through", async () => {
+    const state = { usedCount: 1, maxUses: null, perUserLimit: 1 };
+    couponRow(state);
+    // The last use is held by another checkout of theirs that has not paid yet.
+    claimsOf([{ userId: "buyer-1", sessionId: "session-b" }]);
+
+    await expect(complete(order({ sessionId: "session-a" }))).rejects.toMatchObject({
+      reason: "per-user",
+    });
+
+    // Nothing is redeemed and no claim is converted: the refusal is the whole
+    // transaction's to undo, and the increment above goes back with it. The fake
+    // has no rollback, so the increment itself is not asserted here; the suite's
+    // "the increment it made is the transaction's to undo" case covers that.
+    expect(db.coupon_redemptions.create).not.toHaveBeenCalled();
+    expect(db.coupon_claims.deleteMany).not.toHaveBeenCalled();
   });
 });
