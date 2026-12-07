@@ -1,4 +1,5 @@
 import prisma from "@packages/libs/prisma";
+import { recordShopVisitor } from "@packages/utils/record-shop-visitor";
 import { mergeUserAnalyticsAction } from "@packages/utils/user-analytics-actions";
 
 // The merge and the compare-and-swap that writes it live in packages/utils, so the
@@ -210,33 +211,7 @@ export const updateShopAnalytics = async (event: any) => {
   if (event.action === "shop_visit") {
     if (event.userId) {
       try {
-        const existingVisitor = await prisma.uniqueShopVisitors.findUnique({
-          where: {
-            shopId_userId: {
-              shopId: event.shopId,
-              userId: event.userId,
-            },
-          },
-        });
-
-        isNewVisitor = !existingVisitor;
-
-        await prisma.uniqueShopVisitors.upsert({
-          where: {
-            shopId_userId: {
-              shopId: event.shopId,
-              userId: event.userId,
-            },
-          },
-          update: {
-            visitedAt: new Date(),
-          },
-          create: {
-            shopId: event.shopId,
-            userId: event.userId,
-            visitedAt: new Date(),
-          },
-        });
+        isNewVisitor = await recordShopVisitor(event.shopId, event.userId);
       } catch (error) {
         console.log("Error tracking unique visitor:", error);
       }
