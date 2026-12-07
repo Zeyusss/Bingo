@@ -1,0 +1,19 @@
+// Two writes with the same variable name in the same file. The first never
+// reads its count; the second does. A reader that searched the rest of the file
+// for `written.count` would clear both.
+export const claimFirst = async (prisma: any, orderId: string) => {
+  const written = await prisma.orders.updateMany({
+    where: { id: orderId, status: "pending_payment" },
+    data: { status: "paid" },
+  });
+  return written;
+};
+
+export const claimSecond = async (prisma: any, orderId: string) => {
+  const written = await prisma.orders.updateMany({
+    where: { id: orderId, status: "pending_payment" },
+    data: { status: "paid" },
+  });
+  if (written.count !== 1) throw new Error("the order moved while it was claimed");
+  return written;
+};

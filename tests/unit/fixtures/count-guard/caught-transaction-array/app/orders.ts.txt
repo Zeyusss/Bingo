@@ -1,0 +1,11 @@
+// The array form of $transaction: no `await` sits in front of the inner calls,
+// so a reader that required one saw nothing here.
+export const settle = async (prisma: any, sessionId: string) => {
+  await prisma.$transaction([
+    prisma.orders.updateMany({
+      where: { sessionId, status: "pending_payment" },
+      data: { status: "paid" },
+    }),
+    prisma.ledger_entries.create({ data: { sessionId } }),
+  ]);
+};

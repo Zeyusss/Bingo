@@ -1,0 +1,33 @@
+// The five ways a call reaches the same write without spelling
+// `await prisma.orders.updateMany`. Each one is a separate call site and each
+// one is a finding.
+const db = prisma;
+const { orders } = prisma;
+const updateMany = prisma.orders.updateMany;
+
+export const aliases = async (prisma: any, orderId: string) => {
+  await prisma["orders"].updateMany({
+    where: { id: orderId, status: "pending" },
+    data: { status: "paid" },
+  });
+
+  await db.orders.updateMany({
+    where: { id: orderId, status: "pending" },
+    data: { status: "paid" },
+  });
+
+  await orders.updateMany({
+    where: { id: orderId, status: "pending" },
+    data: { status: "paid" },
+  });
+
+  await updateMany({
+    where: { id: orderId, status: "pending" },
+    data: { status: "paid" },
+  });
+
+  return prisma.orders.updateMany({
+    where: { id: orderId, status: "pending" },
+    data: { status: "paid" },
+  });
+};
