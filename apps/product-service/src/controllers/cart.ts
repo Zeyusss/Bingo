@@ -381,8 +381,13 @@ export const updateCartItemQuantity = async (req: Request, res: Response) => {
     // back. The reads above are not a guard: the aggregate sums the buyer's
     // other variant lines and the product read proves the product, not the line.
     if (updated.count === 0) {
-      return res.status(404).json({
+      // 400 with a code, not a 404: 404 in this file already means "Product not
+      // found" at both of its uses, and this is a request the server understood
+      // and refused. The same code string the remove path answers, so a client
+      // branches on one spelling of the refusal (row 626).
+      return res.status(400).json({
         success: false,
+        code: 'CART_LINE_NOT_FOUND',
         message: 'That line is not in your cart, so nothing was changed'
       });
     }

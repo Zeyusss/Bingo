@@ -52,8 +52,11 @@ it("refuses a quantity change that matched no line, and says nothing changed", a
   const r = res();
   await updateCartItemQuantity(req({ quantity: 2, variantKey: "" }), r);
 
-  expect(r.statusCode).toBe(404);
+  // 400 with a code rather than a 404: 404 in this file already means "Product
+  // not found", and the remove path answers the same code string (row 626).
+  expect(r.statusCode).toBe(400);
   expect(r.body.success).toBe(false);
+  expect(r.body.code).toBe("CART_LINE_NOT_FOUND");
   expect(r.body.message).toBe(
     "That line is not in your cart, so nothing was changed",
   );
