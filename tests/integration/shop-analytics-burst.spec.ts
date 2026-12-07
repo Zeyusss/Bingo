@@ -26,6 +26,7 @@ const url = process.env.MONGO_TEST_URL ?? "";
 let prisma: PrismaClient;
 let updateShopAnalytics: (event: any) => Promise<void>;
 let MAX_COUNTRIES: number;
+let MAX_DEVICES: number;
 
 const hexId = () =>
   Array.from({ length: 24 }, () => "0123456789abcdef"[Math.floor(Math.random() * 16)]).join("");
@@ -72,7 +73,7 @@ beforeAll(async () => {
   }
   process.env.DATABASE_URL = url;
   prisma = require("@packages/libs/prisma").default as PrismaClient;
-  ({ updateShopAnalytics, MAX_COUNTRIES } = require(
+  ({ updateShopAnalytics, MAX_COUNTRIES, MAX_DEVICES } = require(
     "../../apps/kafka-service/src/services/analytics.service",
   ));
 
@@ -215,4 +216,47 @@ it("holds the cap when eight new keys race for the last slot", async () => {
   // racing key would be eight keys over.
   expect(Object.keys(row.countryStats).length).toBeLessThanOrEqual(MAX_COUNTRIES + 1);
   expect(row.countryStats["Other"]).toBeGreaterThanOrEqual(names.length - 1);
+});
+
+it("caps the device map at MAX_DEVICES keys plus Other, and counts every visit", async () => {
+  // The device map is the one map a client controls the key of, so it is the one a
+  // single visitor can push past its cap by sending a new label each time. The spill
+  // key is the escape hatch: a key past the cap is filed under "Other", which must
+  // stay unconditioned or the visit would be lost.
+  const shopId = hexId();
+  const devices = Array.from({ length: MAX_DEVICES + 8 }, (_, i) => `Device ${letters(i)}`);
+
+  const results = await Promise.allSettled(
+    devices.map((device) => updateShopAnalytics(visit(shopId, { device }))),
+  );
+  expect(reasons(results)).toEqual([]);
+
+  const row = await readShop(shopId);
+  const counts = Object.values(row.deviceStats as Record<string, number>);
+  // Bounded at the cap plus the one spill key, and every event counted exactly
+  // once: a map that dropped the spill would total less than the events sent.
+  expect(Object.keys(row.deviceStats).length).toBeLessThanOrEqual(MAX_DEVICES + 1);
+  expect(counts.reduce((a, b) => a + b, 0)).toBe(devices.length);
+  expect(row.deviceStats["Other"]).toBeGreaterThanOrEqual(1);
+});
+
+it("reaches the visitor total for distinct visitors", async () => {
+  // `totalVisitors` is the field the shipped command put in two operators at once,
+  // so the server refused every new-visitor write and the total sat at zero while
+  // the maps grew. This case carries a userId, which is what makes isNewVisitor
+  // true - the burst cases without one never build the conflicting command.
+  const shopId = hexId();
+  // A userId is an ObjectID column, so these have to be real hex ids.
+  const visitors = Array.from({ length: 6 }, () => hexId());
+
+  const results = await Promise.allSettled(
+    visitors.map((userId) => updateShopAnalytics(visit(shopId, { userId, country: "Egypt" }))),
+  );
+  expect(reasons(results)).toEqual([]);
+
+  const row = await readShop(shopId);
+  expect(row.totalVisitors).toBe(visitors.length);
+  // And the maps still counted the same events.
+  const counts = Object.values(row.countryStats as Record<string, number>);
+  expect(counts.reduce((a, b) => a + b, 0)).toBe(visitors.length);
 });

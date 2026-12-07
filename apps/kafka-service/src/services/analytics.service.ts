@@ -302,6 +302,7 @@ const incrementStats = async (
   increments: Increment[],
   conditions: Record<string, any>[],
   isNewVisitor: boolean,
+  create: boolean,
 ) => {
   const inc: Record<string, number> = {};
   for (const { path, key } of increments) inc[`${path}.${key}`] = 1;
@@ -311,6 +312,30 @@ const incrementStats = async (
   // would then fail every Prisma read ("failed to convert to DateTime"), so the
   // dates go in as Extended JSON dates.
   const now = { $date: new Date().toISOString() };
+  // The document the insert writes: the same fields Prisma's defaults would have
+  // written, plus this event's keys at 1.
+  const createDocument = () => {
+    const doc: Record<string, any> = {
+      shopId: { $oid: shopId },
+      totalVisitors: isNewVisitor ? 1 : 0,
+      lastVisitedAt: now,
+      createdAt: now,
+      updatedAt: now,
+    };
+    for (const { path, key } of increments) {
+      // `geoStats` counts under a country, so its path is dotted. The document has
+      // to nest, or the visit lands under a field literally named "geoStats.Egypt"
+      // and the pair map reads back one visit short.
+      let node = doc;
+      for (const part of path.split(".")) {
+        node[part] = node[part] ?? {};
+        node = node[part];
+      }
+      node[key] = (node[key] ?? 0) + 1;
+    }
+    return doc;
+  };
+
   const update: Record<string, any> = { $set: { lastVisitedAt: now, updatedAt: now } };
   // An event with no place and no device still says when the shop was last seen.
   if (Object.keys(inc).length > 0) update.$inc = inc;
@@ -328,12 +353,36 @@ const incrementStats = async (
   // read-then-create window and no seeding write that could put a key past a cap
   // this path enforces. The two fields Prisma's defaults would have written are
   // written here, because a raw insert runs no Prisma default.
-  update.$setOnInsert = { totalVisitors: 0, createdAt: now };
+  // totalVisitors appears in exactly one operator. `$inc` creates the field at 1
+  // on the insert when this visit is a new one, and a visit that is not a new
+  // visitor still seeds it at 0. Naming it in `$setOnInsert` as well was a
+  // server-side refusal, not a preference: MongoDB answers code 40 "Updating the
+  // path 'totalVisitors' would create a conflict at 'totalVisitors'" - and it
+  // answers it with ok: 1 and a writeErrors array, so a caller reading `n` sees a
+  // cap miss while every visitor total stays at zero.
+  update.$setOnInsert = { createdAt: now, ...(isNewVisitor ? {} : { totalVisitors: 0 }) };
 
-  const answer: any = await prisma.$runCommandRaw({
-    update: "shopAnalytics",
-    updates: [{ q: filter, u: update, upsert: true }],
-  });
+  // The create path is an insert and the update path is `upsert: false`, because
+  // MongoDB refuses `$expr` in an upsert's query predicate at all - code 224, "$expr
+  // is not allowed in the query predicate for an upsert" - whether or not the
+  // predicate would match. The cap conditions are `$expr`, so an upsert could only
+  // ever carry them by leaving them off, and an upsert without them matches a row
+  // another writer created a moment earlier and increments it past its cap: eight
+  // first visits racing for a 200-key device map left 208 keys, measured.
+  // An insert has no predicate to refuse. It either creates the row with this
+  // event's keys, or loses the race on the unique shopId with E11000 and the caller
+  // re-reads and re-plans against the real row, where a plain update applies the
+  // conditions. A row deleted between the read and the update matches nothing, and
+  // the next pass creates it.
+  const answer: any = create
+    ? await prisma.$runCommandRaw({
+        insert: "shopAnalytics",
+        documents: [createDocument()],
+      })
+    : await prisma.$runCommandRaw({
+        update: "shopAnalytics",
+        updates: [{ q: filter, u: update, upsert: false }],
+      });
 
   // n > 0 is not success on its own: writeErrors carries a document the write
   // refused and writeConcernError a write that was not acknowledged as applied, so
@@ -370,12 +419,16 @@ const writeShopStats = async (event: any, isNewVisitor: boolean) => {
     // condition it could not meet. An existing row carries its cap conditions; a
     // miss there means a concurrent write filled the map between the read and the
     // increment, and the next pass re-reads, re-plans and spills the key.
-    if (await incrementStats(event.shopId, increments, row ? conditions : [], isNewVisitor)) return;
+    // A missing row takes the insert path, because its conditions are `$expr`
+    // predicates and MongoDB refuses those in an upsert's query predicate (code
+    // 224). The insert either creates the row or loses the race with E11000, and
+    // either way no write lands without its cap conditions.
+    if (await incrementStats(event.shopId, increments, conditions, isNewVisitor, row === null)) return;
   }
 
   throw new Error(
     `shopAnalytics for shop ${event.shopId} was not written after ${MAX_INCREMENT_ATTEMPTS} ` +
-      `attempts: every increment missed the row. The ${event.action} event was not counted.`,
+      `attempts: the increment did not match or was refused each time. The ${event.action} event was not counted.`,
   );
 };
 
