@@ -2807,6 +2807,14 @@ await check("backfill-product-counters: a stale snapshot cannot put an edited fi
 });
 }
 
+// ---------- a paid session held by a case ----------
+// The real handlePaidOrderCannotComplete against the real database, with the
+// Stripe stub counting refunds. Own file: see tests/e2e/paid-session-held.mjs.
+if (MODE !== "early") {
+  const { paidSessionHeldChecks } = await import("./paid-session-held.mjs");
+  await paidSessionHeldChecks({ check, expect, stripeStub, run });
+}
+
 // ---------- the refund reconcile, end to end ----------
 // settlePendingRefund against the real database and provider functions, with the
 // Stripe stub answering. Own file: see tests/e2e/refund-reconcile.mjs.
