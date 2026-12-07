@@ -323,20 +323,6 @@ export const releaseCouponClaim = async ({
   return Number(removed?.count ?? 0);
 };
 
-// The money arrived: the claim becomes the redemption the caller writes in the
-// same transaction, so there is no moment when both exist. The use is spent,
-// not given back, so the allowance is left where it is.
-export const convertCouponClaim = async ({
-  prisma,
-  sessionId,
-}: {
-  prisma: any;
-  sessionId: string;
-}): Promise<number> => {
-  const removed = await prisma.coupon_claims.deleteMany({ where: { sessionId } });
-  return Number(removed?.count ?? 0);
-};
-
 // A session whose Redis key expired without any of the paths above running
 // leaves a claim behind. Its own expiry is what clears it.
 export const sweepExpiredCouponClaims = async ({

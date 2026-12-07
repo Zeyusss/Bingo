@@ -4,7 +4,6 @@
 import {
   CLAIM_TTL_MS,
   claimCouponForCheckout,
-  convertCouponClaim,
   ensureCouponUsageDocument,
   giveBackCouponUse,
   releaseCouponClaim,
@@ -304,15 +303,6 @@ describe("release paths", () => {
     await expect(releaseCouponClaim({ prisma, sessionId: "never" })).resolves.toBe(0);
   });
 
-  it("converts the claim into the redemption on payment", async () => {
-    const { prisma, store } = makePrisma();
-    await claimWith({ ...base, prisma, perUserLimit: 1 });
-
-    await convertCouponClaim({ prisma, sessionId: "s1" });
-
-    expect(store.claims).toHaveLength(0);
-  });
-
   it("sweeps the claims whose session ended without telling anyone", async () => {
     const stale = new Date(Date.now() - 1000);
     const fresh = new Date(Date.now() + CLAIM_TTL_MS);
@@ -445,7 +435,11 @@ describe("the buyer's allowance", () => {
   it("keeps the use when the money arrives, and gives it back when the session ends", async () => {
     const paid = makePrisma();
     await claimWith({ ...base, prisma: paid.prisma, perUserLimit: 1 });
-    await convertCouponClaim({ prisma: paid.prisma, sessionId: "s1" });
+    // What completeOrders does with the claim when the money arrives: delete it
+    // and write the redemption in one transaction (shared.ts). The claim side of
+    // that pair is the whole of the allowance's part - the use is spent, so the
+    // count stays where it is.
+    await paid.prisma.coupon_claims.deleteMany({ where: { sessionId: "s1" } });
 
     // Paid: the use is spent, so a second checkout is still refused.
     expect(paid.store.usages[0].count).toBe(1);
