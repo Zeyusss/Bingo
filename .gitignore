@@ -78,3 +78,4 @@ HANDOFF.md
 eslint-report.json
 eslint-stderr.txt
 eslint-stdout.txt
+tests/tsconfig.specs.one.json
