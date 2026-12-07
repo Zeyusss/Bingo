@@ -117,15 +117,34 @@ describe("the claim a cart reminder sweep takes", () => {
   it("does not claim a buyer who opted out", async () => {
     db.abandoned_carts.updateMany.mockResolvedValue({ count: 0 });
     const claimed = await claimAbandonedCartEmail("u1");
-    expect(claimed).toBe(false);
+    expect(claimed).toBeNull();
     expect(db.abandoned_carts.updateMany.mock.calls[0][0].where.emailOptOut).toBe(false);
   });
 
-  it("has a release that clears only the lease", async () => {
-    await releaseAbandonedCartClaim("u1");
+  it("has a release that clears only the lease it set", async () => {
+    const lease = new Date("2026-12-06T18:10:00Z");
+    await releaseAbandonedCartClaim("u1", lease);
     const args = db.abandoned_carts.updateMany.mock.calls[0][0];
     expect(args.data).toEqual({ emailLeaseUntil: null });
-    expect(args.where).toEqual({ userId: "u1" });
+    // Named, not just the user: a release that outlived its own lease must not
+    // clear the claim of the run that took the row after it.
+    expect(args.where).toEqual({ userId: "u1", emailLeaseUntil: lease });
+  });
+
+  it("releases with the lease the claim returned, not a fresh one", async () => {
+    let claimedLease: Date | undefined;
+    db.abandoned_carts.updateMany.mockImplementation(async (args: any) => {
+      if (args.data.emailLeaseUntil instanceof Date) claimedLease = args.data.emailLeaseUntil;
+      return { count: 1 };
+    });
+    mail.mockRejectedValue(new Error("smtp is down"));
+
+    await run();
+
+    const release = db.abandoned_carts.updateMany.mock.calls
+      .map((c: any) => c[0])
+      .find((args: any) => args.data.emailLeaseUntil === null);
+    expect(release.where.emailLeaseUntil).toBe(claimedLease);
   });
 });
 
