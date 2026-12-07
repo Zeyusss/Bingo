@@ -66,24 +66,25 @@ it("answers the gross the refunds came out of, as well as the refunds", async ()
   expect(result.grossRevenue - result.refundsTotal).toBeCloseTo(result.totalRevenue, 10);
 });
 
-it("names the difference from the dashboard's Total Revenue, and the gross it subtracted", () => {
+// Row 721's sentence came out on 7 Dec: on this card the total is a sum of line
+// values with the refund allocated across them, so "X before Y went back" described
+// an allocation as though it were a measurement. The response still answers
+// `grossRevenue` and nothing reads it; a real gross has to be computed at order
+// level from the order's own total, not summed from line allocations.
+it("prints no refund figure and no before-refunds claim anywhere on the card", () => {
   payload = CARD;
-  const html = renderToStaticMarkup(React.createElement(TopSellingProducts));
+  const html = renderToStaticMarkup(<TopSellingProducts />);
 
-  // What this card counts, and what the other one counts, so the two numbers on one
-  // screen can be reconciled by the person reading them.
-  expect(html).toContain("before shipping and before any order discount");
-  expect(html).toContain("counts what buyers were charged");
-  expect(html).toContain("higher by the shipping and the discounts");
-  expect(html).toContain("500.00 EGP before 100.00 EGP went back");
-  expect(html).toContain("both are after refunds");
+  expect(html).not.toContain("went back");
+  expect(html).not.toContain("before refunds");
+  expect(html).not.toContain("EGP refunds");
+  expect(html).toContain("net of refunds allocated by line value");
 });
 
-it("says nothing about refunds when nothing went back", () => {
-  payload = { ...CARD, refundsTotal: 0, grossRevenue: 400 };
-  const html = renderToStaticMarkup(React.createElement(TopSellingProducts));
+it("still prints no refund figure when nothing went back", () => {
+  payload = { ...CARD, refundsTotal: 0, grossRevenue: 400, totalRevenue: 400 };
+  const html = renderToStaticMarkup(<TopSellingProducts />);
 
-  expect(html).toContain("higher by the shipping and the discounts");
   expect(html).not.toContain("went back");
-  expect(html).not.toContain("after refunds");
+  expect(html).not.toContain("refund");
 });
