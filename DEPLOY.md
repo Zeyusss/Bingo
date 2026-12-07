@@ -155,6 +155,11 @@ Four unique indexes fail to build if old data already breaks them. Run this step
        node scripts/check-open-cases-per-order.mjs      # must exit 0; otherwise it lists the orders that block it
        node scripts/create-open-case-index.mjs
 
+   Both scripts take their connection from `DATABASE_URL` in the environment. They accept no argument and no flag for a URL, so a run without it set falls back to whatever the Prisma client defaults to on that host - the wrong database, or none:
+
+       DATABASE_URL='mongodb://...' node scripts/check-open-cases-per-order.mjs
+       DATABASE_URL='mongodb://...' node scripts/create-open-case-index.mjs
+
    Each blocking order is listed with its open cases, newest last: a person decides which case is the real one and closes the other, because closing the wrong one drops a buyer's claim. A case attaches to the newest help request on the order, by `createdAt` - the request the buyer's button was shown for - and that request is the one that carries `caseOpenedAt`. The filter covers the two open statuses only, so a decided or closed case leaves the index and a legitimate reopen returns to `open` and is covered again. Running the create twice is safe.
 
 ## 2a. Backfill legacy defaults
