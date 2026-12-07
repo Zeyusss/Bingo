@@ -1,0 +1,9 @@
+// A refusal to start is a refusal: the service never comes up without it.
+const app = { listen: (_port: number) => {} };
+
+if (!process.env.CORS_ORIGINS) {
+  console.error("CORS_ORIGINS is not set. Refusing to start.");
+  process.exit(1);
+}
+
+app.listen(8080);

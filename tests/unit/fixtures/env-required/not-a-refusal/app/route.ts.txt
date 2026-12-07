@@ -1,0 +1,2 @@
+// Read with no fallback, but never used to refuse anything: a label on a page.
+export const heading = () => process.env.SITE_LABEL;
