@@ -360,6 +360,34 @@ describe("confirmCashOnDelivery", () => {
     expect(mockedRedis.del).toHaveBeenCalledWith("payment-session-user:user-1");
   });
 
+  // The writer that survives, pinned. Two writers of a product's purchases were
+  // removed (the storefront beacon and the analytics consumer) because only this
+  // one knows a sale happened; if this block is ever deleted, the counter quietly
+  // becomes zero and no other assertion notices.
+  it("counts the purchase by the quantity of each line, and records the action", async () => {
+    const { res } = await call(makeReq());
+
+    expect(res.status).toHaveBeenCalledWith(201);
+    expect(mockedPrisma.productAnalytics.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { productId: "product-1" },
+        create: expect.objectContaining({ productId: "product-1", purchases: 2 }),
+        update: expect.objectContaining({ purchases: { increment: 2 } }),
+      }),
+    );
+    // The buyer's own history, which the recommendation service reads with
+    // purchase weighted highest: the action and the product id are the two fields
+    // it looks at.
+    expect(mockedPrisma.userAnalytics.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          userId: "user-1",
+          actions: [expect.objectContaining({ action: "purchase", productId: "product-1" })],
+        }),
+      }),
+    );
+  });
+
   it("falls back to reservedStock when stock is short", async () => {
     mockedPrisma.products.updateMany
       .mockResolvedValueOnce({ count: 0 })

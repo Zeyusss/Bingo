@@ -24,7 +24,11 @@ export const updateUserAnalytics = async (event: any) => {
         timestamp: new Date(),
       });
     } else if (
-      ["add_to_cart", "add_to_wishlist", "purchase"].includes(event.action) &&
+      // No "purchase" here. The order service writes the purchase action itself
+      // when an order completes, and this consumer is fed by the storefront
+      // beacon, which no longer accepts a purchase: an event claiming one would
+      // either be forged or count the same sale twice.
+      ["add_to_cart", "add_to_wishlist"].includes(event.action) &&
       !actionExisits
     ) {
       updatedActions.push({
@@ -113,7 +117,10 @@ export const updateProductAnalytics = async (event: any) => {
       updateFields.wishListAdds = { increment: 1 };
     if (event.action === "remove_from_wishlist")
       updateFields.wishListAdds = { decrement: 1 };
-    if (event.action === "purchase") updateFields.purchases = { increment: 1 };
+    // `purchases` is not incremented from an event. The order service owns that
+    // counter: it increments it by the quantity of each line, once, from the order
+    // it just committed. A beacon event could only inflate it - the beacon knows a
+    // session, not a sale.
 
     // Removing something never takes a counter below zero.
     if (event.action === "remove_from_cart") {
@@ -143,7 +150,7 @@ export const updateProductAnalytics = async (event: any) => {
         views: event.action === "product_view" ? 1 : 0,
         cartAdds: event.action === "add_to_cart" ? 1 : 0,
         wishListAdds: event.action === "add_to_wishlist" ? 1 : 0,
-        purchases: event.action === "purchase" ? 1 : 0,
+        purchases: 0,
         lastViewedAt: new Date(),
       },
     });

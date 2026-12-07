@@ -2,6 +2,15 @@ import { Response } from "express";
 import { kafka, kafkaEnabled } from "@packages/libs/kafka";
 
 // Actions the storefront sends.
+//
+// `purchase` is deliberately not one of them. A purchase is not something a
+// browser can attest: this endpoint only knows the request carried a signed-in
+// session, so any buyer could post `{ action: "purchase", productId }` for any
+// product and move that product's purchases counter, which the seller's
+// dashboard reads and the recommendation service weighs highest. The order
+// service records a purchase when an order completes, from the order it just
+// committed (`shared.ts`, after the claim transaction), so nothing is lost by
+// refusing it here - and accepting it counted the same sale twice.
 const ALLOWED_ACTIONS = new Set([
   "add_to_cart",
   "remove_from_cart",
@@ -10,7 +19,6 @@ const ALLOWED_ACTIONS = new Set([
   "remove_from_wishlist",
   "product_view",
   "shop_visit",
-  "purchase",
   "cart",
   "wishlist",
   "liked",
