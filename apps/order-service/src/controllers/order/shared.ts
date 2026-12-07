@@ -226,10 +226,18 @@ export const handlePaidOrderCannotComplete = async (details: {
     // is acked - a 500 there would only burn retries on a session with no work in
     // it. Only a drain that answers held means another case still holds an order,
     // and its decision is the drain that will come, so that one is not acked.
-    const drainedNow = await drainRefundObligationBySession(prisma, {
-      sessionId: details.sessionId,
-      now: new Date(),
-    });
+    // In a transaction, because the drain is four statements: a claim, a close, a
+    // still-held read and a stamp. Autocommitted one at a time, a throw between the
+    // claim and the close leaves the obligation drained and the session's orders
+    // still pending_payment - no refund queued, nothing left for the settle job to
+    // select, and the next redelivery takes the drained branch and acks. That is
+    // the stranded session this guard exists to prevent, arriving through the guard.
+    const drainedNow = await prisma.$transaction((tx: any) =>
+      drainRefundObligationBySession(tx, {
+        sessionId: details.sessionId,
+        now: new Date(),
+      }),
+    );
     if (drainedNow.outcome === "held") {
       logger.info(
         `Payment captured but the order cannot complete (${refundKey}), and a refund obligation is still held for another case: ${what}, session ${details.sessionId}, payment ${details.paymentReference}, obligation ${ownsTheMoney.id}. Nothing was refunded again; that case's decision will drain it.`,

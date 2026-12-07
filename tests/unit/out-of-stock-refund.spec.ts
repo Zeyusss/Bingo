@@ -3,9 +3,12 @@
 // charged anyway. Looking only for pending_payment in the abandoned case found
 // nothing to close, so no refundStatus was written and the buyer never heard.
 jest.mock("stripe", () => class StripeMock {}, { virtual: true });
-jest.mock("@packages/libs/prisma", () => ({
-  __esModule: true,
-  default: {
+jest.mock("@packages/libs/prisma", () => {
+  // The drain runs inside prisma.$transaction, so the double needs one. By default
+  // it just runs the callback against the same mocks: most tests here are about
+  // which statements the guard issues. The rollback test below swaps in an
+  // implementation that keeps state and restores it on a throw.
+  const client: any = {
     orders: { findMany: jest.fn(), updateMany: jest.fn().mockResolvedValue({ count: 1 }), updateMany: jest.fn() },
     products: { findUnique: jest.fn(), updateMany: jest.fn() },
     stock_reservations: {
@@ -28,8 +31,10 @@ jest.mock("@packages/libs/prisma", () => ({
     },
     order_cases: { findMany: jest.fn().mockResolvedValue([]) },
     notifications: { create: jest.fn() },
-  },
-}));
+  };
+  client.$transaction = jest.fn(async (fn: any) => fn(client));
+  return { __esModule: true, default: client };
+});
 jest.mock("@packages/mail", () => ({ sendEmail: jest.fn() }));
 jest.mock("@packages/libs/logs/structured-logger", () => ({
   createLogger: () => ({ info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() }),
@@ -59,6 +64,12 @@ beforeEach(() => {
   // No obligation unless a test writes one: an obligation is what makes a
   // redelivery ack instead of refunding.
   db.refund_obligations.findUnique.mockResolvedValue(null);
+  // clearAllMocks keeps implementations, so the doubles a test replaced are put
+  // back here: the transaction runs the callback against the root client by
+  // default, and the obligation writes answer the claim and the stamp.
+  db.refund_obligations.updateMany.mockReset().mockResolvedValue({ count: 1 });
+  db.orders.updateMany.mockReset().mockResolvedValue({ count: 1 });
+  db.$transaction.mockReset().mockImplementation(async (fn: any) => fn(db));
   processRefund.mockResolvedValue({ refunded: true, message: "refunded" });
 });
 
@@ -221,6 +232,85 @@ describe("handlePaidOrderCannotComplete", () => {
     expect(result).toBe("held");
     expect(processRefund).not.toHaveBeenCalled();
     expect(db.orders.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("runs every drain statement on the transaction handle, so a throwing close leaves the obligation held", async () => {
+    // Two things this has to catch, and the second one is the reason the fake
+    // hands the callback an object of its own rather than the root client.
+    //
+    // The drain is a claim, a close, a still-held read and a stamp. Autocommitted
+    // one at a time, a throw at the close leaves the row claimed and the orders
+    // still open: the settle job selects nothing, and the next redelivery reads a
+    // drained row and acks. The session is stranded by the guard that exists to
+    // unstrand it.
+    //
+    // And a transaction wrapper that is handed the module client wraps nothing.
+    // If `tx` and `prisma` are the same object, the statements autocommit exactly
+    // as before and a suite built on it stays green while the fix is undone. So
+    // the transaction client here is a distinct set of mocks writing the same row,
+    // the root client's drain writes are spies that would strand it too, and the
+    // assertions say which object the statements arrived on.
+    const obligation: any = { id: "ob1", sessionId: "session-1", status: "held" };
+    const claim = async ({ where, data }: any) => {
+      if (where.id !== obligation.id) return { count: 0 };
+      if (where.status && obligation.status !== where.status) return { count: 0 };
+      Object.assign(obligation, data);
+      return { count: 1 };
+    };
+    // The root client keeps answering, and its writes would strand the row just
+    // the same - that is what makes "pass prisma instead of tx" fail below.
+    db.refund_obligations.findUnique.mockImplementation(async ({ where }: any) =>
+      where.sessionId === obligation.sessionId ? { ...obligation } : null,
+    );
+    db.refund_obligations.updateMany.mockImplementation(claim);
+    db.orders.findMany
+      // The guard's own read, before the drain: one order closed, one still open.
+      .mockResolvedValueOnce([
+        { id: "o1", total: 120, status: "Cancelled", refundStatus: "refunded" },
+        { id: "o2", total: 80, status: "pending_payment" },
+      ])
+      // Anything a root-client drain would read, if one ran.
+      .mockResolvedValue([{ id: "o2" }]);
+    db.orders.updateMany.mockRejectedValue(new Error("close failed"));
+
+    const tx = {
+      refund_obligations: {
+        findUnique: jest.fn(async ({ where }: any) =>
+          where.sessionId === obligation.sessionId ? { ...obligation } : null,
+        ),
+        updateMany: jest.fn(claim),
+      },
+      orders: {
+        findMany: jest.fn(async () => [{ id: "o2" }]),
+        updateMany: jest.fn(async () => {
+          throw new Error("close failed");
+        }),
+      },
+      order_cases: { findMany: jest.fn(async () => []) },
+    };
+    db.$transaction.mockImplementation(async (fn: any) => {
+      const before = JSON.stringify(obligation);
+      try {
+        return await fn(tx);
+      } catch (error) {
+        for (const key of Object.keys(obligation)) delete obligation[key];
+        Object.assign(obligation, JSON.parse(before));
+        throw error;
+      }
+    });
+
+    // The throw reaches the caller, which answers non-200 and lets Stripe redeliver.
+    await expect(handlePaidOrderCannotComplete(details)).rejects.toThrow("close failed");
+
+    // The drain's statements arrived on the transaction, not on the root client.
+    expect(tx.refund_obligations.updateMany).toHaveBeenCalled();
+    expect(tx.orders.updateMany).toHaveBeenCalledTimes(1);
+    expect(db.refund_obligations.updateMany).not.toHaveBeenCalled();
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+    // And the claim went back with the failed transaction: the row is still held,
+    // so the next drain can claim it and close the order this one could not.
+    expect(obligation.status).toBe("held");
+    expect(obligation.drainedAt).toBeUndefined();
   });
 
   it("acks when the drain finds nothing left to close and nothing held", async () => {
