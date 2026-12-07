@@ -6,6 +6,8 @@
 // SCHEDULE = "0 3 * * *"` has no literal in the scheduleJob call for a scan to
 // read. scheduleJob reads the value at the moment the job is registered, so it
 // catches that case, and this spec is what holds both halves.
+import fs from "fs";
+import os from "os";
 import path from "path";
 import { scheduleJob, fixesAnHour, registeredJobs } from "../../packages/libs/lifecycle";
 import { scanJobTimezones, fixedHour, expression, namesAClock } from "../../scripts/check-job-timezones";
@@ -59,6 +61,60 @@ describe("scheduleJob refuses a fixed hour on an unnamed clock", () => {
   it("refuses before it registers anything", () => {
     expect(() => schedule("tz-probe-not-registered", "0 4 * * *")).toThrow();
     expect(registeredJobs()).not.toContain("tz-probe-not-registered");
+  });
+});
+
+// Row 453 was closed by the throw, not by teaching the scan to read constants.
+// This pair is the pin on that decision: one fixture, both halves measured on the
+// same input. The scan reports nothing on it - not even "cannot decide" - which
+// is why the runtime line is load-bearing, and the throw refuses the very cron
+// the scan stayed quiet about. Drop either half and one of these two fails.
+describe("a cron the scan cannot read is a cron the scan does not cover", () => {
+  const FIXTURES = path.join(__dirname, "fixtures/job-timezones");
+  const JOB = path.join("apps/demo-service/src/jobs/constant.job.ts");
+
+  // The fixtures carry a .txt suffix so no other scanner reads them; they are
+  // deliberately shaped to defeat a text scan, and a finding inside one would be
+  // that scan working.
+  const materialise = () => {
+    const to = fs.mkdtempSync(path.join(os.tmpdir(), "job-timezones-constant-"));
+    const copy = (from: string, into: string) => {
+      for (const entry of fs.readdirSync(from, { withFileTypes: true })) {
+        const source = path.join(from, entry.name);
+        if (entry.isDirectory()) {
+          fs.mkdirSync(path.join(into, entry.name), { recursive: true });
+          copy(source, path.join(into, entry.name));
+        } else if (entry.name.endsWith(".ts.txt")) {
+          fs.copyFileSync(source, path.join(into, entry.name.slice(0, -4)));
+        } else {
+          fs.copyFileSync(source, path.join(into, entry.name));
+        }
+      }
+    };
+    copy(path.join(FIXTURES, "constant"), to);
+    return to;
+  };
+
+  it("the scan reports nothing on it, and does not even say it could not decide", () => {
+    const result = scanJobTimezones(materialise());
+
+    expect(result.calls).toHaveLength(1);
+    // No literal in the call for it to read: this is the hole, stated as a
+    // measurement rather than as a comment.
+    expect(expression(result.calls[0])).toBeNull();
+    expect(result.offenders).toEqual([]);
+    expect(result.unresolved).toEqual([]);
+  });
+
+  it("the throw refuses the same cron, so the fixture's hour cannot run unnamed", () => {
+    const tree = materialise();
+    const source = fs.readFileSync(path.join(tree, JOB), "utf8");
+    const cron = /const CLEANUP_SCHEDULE = "([^"]+)"/.exec(source)?.[1];
+
+    // The cron comes out of the fixture file, not out of this spec: the two
+    // halves have to be looking at the same input for the pair to mean anything.
+    expect(cron).toBe("0 3 * * *");
+    expect(() => schedule("tz-probe-fixture-constant", cron as string)).toThrow(/unnamed clock/);
   });
 });
 
