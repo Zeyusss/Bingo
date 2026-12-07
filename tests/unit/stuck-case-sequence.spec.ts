@@ -1,0 +1,296 @@
+// The stuck case, end to end, in one test.
+//
+// Three cases elsewhere cover the three steps of this sequence separately - the
+// decision that leaves the order manual_pending, the webhook's write over a row a
+// case owns, and the settle that finds the provider already paid - and each starts
+// from the state the previous one is supposed to leave behind. The seam between
+// them is assumed rather than exercised: a change to what one step leaves would
+// break the next one in production and nothing here would notice, because no test
+// begins at the start and ends at the end.
+//
+// This one does. One store, one order, one case: decide the case by hand, let the
+// provider's refund event arrive, settle the case, then assert what the buyer is
+// left with and that the ledger has exactly the rows it should. It does not
+// replace those three tests - they are worth having for their own steps - it closes
+// the join.
+
+jest.mock("stripe", () => class StripeMock {}, { virtual: true });
+
+jest.mock("@packages/libs/redis", () => ({
+  __esModule: true,
+  default: { get: jest.fn(), set: jest.fn(), del: jest.fn(), eval: jest.fn(), hset: jest.fn(), hgetall: jest.fn(), hdel: jest.fn() },
+}));
+
+// The store the three steps share. It is deliberately small: it implements the
+// operations these paths use and throws on anything else, so a path that grows a
+// new query fails loudly here instead of quietly reading undefined.
+jest.mock("@packages/libs/prisma", () => {
+  type Row = Record<string, any>;
+  const store: Record<string, Row[]> = {
+    orders: [],
+    order_cases: [],
+    case_events: [],
+    ledger_entries: [],
+    notifications: [],
+    users: [],
+    shops: [],
+  };
+
+  const eq = (row: Row, key: string, want: any): boolean => {
+    if (want && typeof want === "object" && !Array.isArray(want)) {
+      if ("in" in want) return (want.in as any[]).includes(row[key]);
+      if ("notIn" in want) return !(want.notIn as any[]).includes(row[key]);
+      if ("isSet" in want) return want.isSet ? row[key] !== undefined && row[key] !== null : row[key] === undefined || row[key] === null;
+      if ("not" in want) return row[key] !== want.not;
+      if ("equals" in want) return row[key] === want.equals;
+      throw new Error(`stuck-case store: unsupported operator ${Object.keys(want).join(",")} on ${key}`);
+    }
+    return row[key] === want;
+  };
+
+  const matches = (where: Row, row: Row): boolean => {
+    for (const [key, want] of Object.entries(where ?? {})) {
+      if (key === "AND") {
+        if (!(want as Row[]).every((w) => matches(w, row))) return false;
+        continue;
+      }
+      if (key === "OR") {
+        if (!(want as Row[]).some((w) => matches(w, row))) return false;
+        continue;
+      }
+      if (key === "NOT") {
+        if (matches(want as Row, row)) return false;
+        continue;
+      }
+      if (!eq(row, key, want)) return false;
+    }
+    return true;
+  };
+
+  const apply = (row: Row, data: Row) => {
+    for (const [key, value] of Object.entries(data)) {
+      if (value && typeof value === "object" && !Array.isArray(value) && "increment" in (value as Row)) {
+        row[key] = Number(row[key] ?? 0) + Number((value as Row).increment);
+      } else if (value && typeof value === "object" && !Array.isArray(value) && "decrement" in (value as Row)) {
+        row[key] = Number(row[key] ?? 0) - Number((value as Row).decrement);
+      } else {
+        row[key] = value;
+      }
+    }
+  };
+
+  // Only a key whose value is `true` is honoured, so a nested select -
+  // `select: { shop: { select: { sellerId: true } } }` - comes back undefined and
+  // a path reading `order.shop.sellerId` would take another branch silently.
+  // Nothing here hits it because the seed embeds shop on the order.
+  const pick = (row: Row | undefined, select?: Row) => {
+    if (!row) return null;
+    if (!select) return { ...row };
+    const out: Row = {};
+    for (const [key, wanted] of Object.entries(select)) {
+      if (wanted === true) out[key] = row[key];
+    }
+    return out;
+  };
+
+  const collection = (name: string) => ({
+    findUnique: async ({ where, select }: Row = {}) => pick(store[name].find((row) => matches(where, row)), select),
+    findFirst: async ({ where, select }: Row = {}) => pick(store[name].find((row) => matches(where, row)), select),
+    findMany: async ({ where, select }: Row = {}) => store[name].filter((row) => matches(where ?? {}, row)).map((row) => pick(row, select)),
+    create: async ({ data }: Row) => {
+      const row = { ...data };
+      store[name].push(row);
+      return { ...row };
+    },
+    update: async ({ where, data }: Row) => {
+      const row = store[name].find((candidate) => matches(where, candidate));
+      if (!row) throw new Error(`stuck-case store: ${name}.update matched nothing`);
+      apply(row, data);
+      return { ...row };
+    },
+    updateMany: async ({ where, data }: Row) => {
+      const hit = store[name].filter((row) => matches(where, row));
+      hit.forEach((row) => apply(row, data));
+      return { count: hit.length };
+    },
+  });
+
+  const prisma: any = {
+    orders: collection("orders"),
+    order_cases: collection("order_cases"),
+    case_events: collection("case_events"),
+    ledger_entries: collection("ledger_entries"),
+    notifications: collection("notifications"),
+    users: collection("users"),
+    shops: collection("shops"),
+    // No rollback: this test drives the sequence that succeeds. The rollback arm is
+    // covered by case-decision.spec.ts, against a double that only keeps what the
+    // callback resolved with.
+    $transaction: jest.fn(async (fn: any) => fn(prisma)),
+  };
+  prisma.__store = store;
+  return { __esModule: true, default: prisma };
+});
+
+jest.mock("../../apps/order-service/src/utils/payment-provider", () => ({
+  resolveProvider: jest.fn(),
+}));
+
+jest.mock("../../apps/order-service/src/utils/stock-reservation", () => ({
+  releaseReservation: jest.fn(),
+  commitReservation: jest.fn(),
+}));
+
+jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
+  stripe: {
+    webhooks: { constructEvent: jest.fn() },
+    charges: { retrieve: jest.fn() },
+    refunds: { list: jest.fn() },
+  },
+  logger: { info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() },
+  completeOrders: jest.fn(),
+  handlePaidOrderCannotComplete: jest.fn(),
+  tellBuyerAboutTheRefund: jest.fn(),
+  OutOfStockError: class OutOfStockError extends Error {},
+  CouponCapReachedError: class CouponCapReachedError extends Error {
+    couponCode = "";
+    orderId = "";
+    reason = "cap";
+  },
+}));
+
+import prisma from "@packages/libs/prisma";
+import redis from "@packages/libs/redis";
+import { stripe } from "../../apps/order-service/src/controllers/order/shared";
+import { resolveProvider } from "../../apps/order-service/src/utils/payment-provider";
+import { decideCase, settleManualRefund } from "../../apps/order-service/src/utils/case-decision";
+import { createOrder } from "../../apps/order-service/src/controllers/order/orders";
+
+const store = (prisma as any).__store;
+const cache = redis as any;
+const webhooks = (stripe as any).webhooks;
+const charges = (stripe as any).charges;
+const refundsApi = (stripe as any).refunds;
+
+const makeRes = () => {
+  const res: any = {};
+  res.status = jest.fn().mockReturnValue(res);
+  res.json = jest.fn().mockReturnValue(res);
+  res.send = jest.fn().mockReturnValue(res);
+  return res;
+};
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  for (const name of Object.keys(store)) store[name].length = 0;
+
+  // One order, paid, with the case a buyer opened on it.
+  store.orders.push({
+    id: "order-1",
+    userId: "buyer-1",
+    total: 500,
+    status: "Paid",
+    isDeleted: false,
+    paymentMethod: "card",
+    paymentIntentId: "pi_1",
+    refundStatus: null,
+    refundedMinor: null,
+    refundOwedMinor: null,
+    refundNote: null,
+    openCaseId: "case-1",
+    fundsFrozenAt: new Date("2026-12-01T00:00:00Z"),
+    shop: { sellerId: "seller-1" },
+  });
+  store.order_cases.push({
+    id: "case-1",
+    orderId: "order-1",
+    userId: "buyer-1",
+    status: "awaiting_seller",
+    decidedAt: null,
+    decisionAmountMinor: null,
+    refundStatus: null,
+    autoDecidedAt: null,
+  });
+  store.users.push({ id: "admin-1", email: "admin@example.com", role: "admin" });
+  store.shops.push({ id: "shop-1", sellerId: "seller-1" });
+
+  cache.get.mockResolvedValue(null);
+  cache.set.mockResolvedValue("OK");
+  cache.del.mockResolvedValue(1);
+  cache.eval.mockResolvedValue(1);
+
+  // The provider hands this refund to a person: a cash refund, which is the state
+  // the webhook used to write over.
+  (resolveProvider as jest.Mock).mockReturnValue({
+    ok: true,
+    provider: { name: "cod", refund: async () => ({ provider: "cod", manual: true, message: "by hand" }) },
+  });
+});
+
+describe("a case the provider paid while a person was working it", () => {
+  it("goes from the decision to the settle without a hand-placed state in between", async () => {
+    // 1. The decision. The provider has no refund to make, so the case records a
+    // hand refund and the order carries the amount a person has to send.
+    const decided = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+    expect(decided).toMatchObject({ ok: true });
+
+    const caseAfterDecision = store.order_cases.find((row: any) => row.id === "case-1");
+    expect(caseAfterDecision.refundStatus).toBe("manual_pending");
+    const orderAfterDecision = store.orders.find((row: any) => row.id === "order-1");
+    expect(orderAfterDecision.refundStatus).toBe("manual_pending");
+    expect(orderAfterDecision.refundOwedMinor).toBe(500_00);
+    expect(orderAfterDecision.refundedMinor).toBe(500_00);
+
+    // 2. The provider's own refund event arrives, for the same charge. This is the
+    // write that used to match the case's row and rewrite it, and the case then
+    // could never be settled.
+    webhooks.constructEvent.mockReturnValue({
+      id: "evt_r1",
+      type: "charge.refunded",
+      data: { object: { id: "ch_1", payment_intent: "pi_1", amount_refunded: 50000, currency: "egp" } },
+    });
+    charges.retrieve.mockResolvedValue({
+      id: "ch_1",
+      refunds: { data: [{ id: "re_1", status: "succeeded", amount: 50000 }], has_more: false },
+    });
+    refundsApi.list.mockResolvedValue({ data: [], has_more: false });
+    const res = makeRes();
+    await createOrder({ headers: { "stripe-signature": "sig" }, rawBody: Buffer.from("{}") } as any, res, jest.fn());
+
+    const orderAfterEvent = store.orders.find((row: any) => row.id === "order-1");
+    // The provider paid the money, so the order says so - and the reservation and
+    // the note that belonged to the hand refund are gone with it.
+    expect(orderAfterEvent.refundStatus).toBe("refunded");
+    expect(orderAfterEvent.refundedMinor).toBe(500_00);
+    expect(orderAfterEvent.refundOwedMinor).toBeNull();
+    expect(orderAfterEvent.refundNote).toBeNull();
+
+    // 3. The person working the case clicks settle, knowing nothing of the event.
+    const settled = await settleManualRefund({ caseId: "case-1", adminId: "admin-1" });
+    expect(settled).toMatchObject({ ok: true });
+
+    const caseAfterSettle = store.order_cases.find((row: any) => row.id === "case-1");
+    expect(caseAfterSettle.refundStatus).toBe("manual_settled");
+    expect(caseAfterSettle.refundReference).toMatch(/paid by the payment provider, not by hand/);
+    expect(store.case_events.some((row: any) => row.kind === "refund_settled")).toBe(true);
+
+    // Exactly the rows it should have: no hand payout, because nothing was paid by
+    // hand. A ledger row here is money out of the books for a refund the provider
+    // already made.
+    expect(store.ledger_entries).toHaveLength(0);
+
+    // What the buyer is left with: told once that the money is back, by the write
+    // that settled it - and the manual promise they had before that is not the last
+    // thing they heard. The case route's provider-settled arm adds no notice of its
+    // own, which is right: the buyer already has one, and a second would say the
+    // same thing again under a different title.
+    const buyerNotices = store.notifications.filter((row: any) => row.receiverId === "buyer-1");
+    expect(buyerNotices.map((row: any) => row.title)).toEqual([
+      "We still owe you this refund",
+      "Your payment was refunded",
+    ]);
+    expect(buyerNotices[1].message).toMatch(/We refunded 500\.00 EGP for order order-1/);
+    // The admins hear about it once, from the event that recorded it.
+    expect(store.notifications.filter((row: any) => row.receiverId === "admin-1")).toHaveLength(1);
+  });
+});
