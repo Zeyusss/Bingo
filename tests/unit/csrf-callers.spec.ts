@@ -91,16 +91,19 @@ describe("the caller scan", () => {
     expect(reported).toContain("urlInVariable.ts");
   });
 
-  it("does not treat a call inside a block-bodied wrapper as carrying the token", () => {
-    // The wrapper's token reaches a single-expression arrow body. Inside a block
-    // body the call's result goes wherever the block sends it, and the scan has
-    // not observed that it is the wrapper's return value.
+  it("counts a block-bodied wrapper only when the call forwards its parameter", () => {
+    // Inside a block body the call is not the wrapper's expression, so being
+    // inside the wrapper proves nothing on its own. What decides it is whether the
+    // call forwards the callback's parameter - the header object the wrapper
+    // built. Both halves matter: the forwarding call is correct code and stays
+    // clean, and the one that drops the parameter is reported.
     const result = scanCsrfCallers(tree);
     const reported = [...result.violations, ...result.undecided].map((entry) =>
       path.basename(entry.split(":")[0]),
     );
 
-    expect(reported).toContain("blockWrapped.ts");
+    expect(reported).not.toContain("blockWrapped.ts");
+    expect(reported).toContain("blockWrappedNoForward.ts");
   });
 
   it("lists a target it cannot resolve at all as undecided", () => {

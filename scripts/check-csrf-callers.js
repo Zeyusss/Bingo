@@ -213,6 +213,45 @@ const callText = (text, openIndex) => {
   return current;
 };
 
+// The nth top-level argument of a call, so a decision can read the second one
+// instead of inferring from a comma that there is one.
+const argAt = (text, openIndex, wanted) => {
+  let depth = 0;
+  let quote = null;
+  let escaped = false;
+  let current = "";
+  let index = 0;
+  for (let i = openIndex; i < text.length; i += 1) {
+    const ch = text[i];
+    if (quote) {
+      current += ch;
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === "`") {
+      quote = ch;
+      current += ch;
+      continue;
+    }
+    if (ch === "(" || ch === "[" || ch === "{") {
+      depth += 1;
+      if (depth === 1) continue;
+    } else if (ch === ")" || ch === "]" || ch === "}") {
+      depth -= 1;
+      if (depth === 0) return index === wanted ? current : "";
+    } else if (ch === "," && depth === 1) {
+      if (index === wanted) return current;
+      index += 1;
+      current = "";
+      continue;
+    }
+    current += ch;
+  }
+  return index === wanted ? current : "";
+};
+
 const firstArg = (text, openIndex) => {
   let depth = 0;
   let quote = null;
@@ -261,7 +300,7 @@ const pathSegments = (literal) => {
 // axios.post(url, body, { headers }))` is correct, and reading only the argument
 // text called three correct callers broken. Walk back to the enclosing unclosed
 // "(" and read the callee in front of it.
-const enclosingTokenSource = (text, callIndex) => {
+const enclosingTokenSource = (text, callIndex, args = "") => {
   let depth = 0;
   for (let i = callIndex - 1; i >= 0; i -= 1) {
     const ch = text[i];
@@ -270,13 +309,18 @@ const enclosingTokenSource = (text, callIndex) => {
       if (depth === 0) {
         const before = text.slice(Math.max(0, i - 40), i);
         if (!/(withCsrfRetry|csrfFetch|csrfHeadersFor)\s*$/.test(before)) return false;
-        // Only a single-expression arrow body is the wrapper's argument. Inside a
-        // block body the call's result may go anywhere, and counting it as
-        // wrapped was a check reporting on something it never observed.
         const body = text.slice(i + 1, callIndex);
         const arrow = body.lastIndexOf("=>");
         if (arrow === -1) return false;
-        return !body.slice(arrow + 2).includes("{");
+        // A single-expression arrow body is the wrapper's own expression.
+        if (!body.slice(arrow + 2).includes("{")) return true;
+        // A block body is not, on its own: the call's result may go anywhere. It
+        // does carry the token when the call forwards the callback's parameter -
+        // the parameter is the header object the wrapper builds - so the decision
+        // is whether the call's own arguments mention it.
+        const parameter = body.match(/^\s*\(\s*([A-Za-z_$][\w$]*)\s*\)\s*=>/);
+        if (!parameter) return false;
+        return new RegExp(`\\b${parameter[1]}\\b`).test(args);
       }
       depth -= 1;
     } else if (ch === ";" && depth === 0) {
@@ -350,14 +394,20 @@ const scanCsrfCallers = (root) => {
       if (member) callerMethod = member.method.toUpperCase();
       else {
         const stated = args.match(/method\s*:\s*["'`]([A-Za-z]+)["'`]/);
+        const second = argAt(source, open, 1).trim();
         if (stated) callerMethod = stated[1].toUpperCase();
-        else if (!args.trim().includes(",")) callerMethod = "GET";
+        // No second argument, or a literal options object with no method key, is a
+        // GET: fetch defaults to GET and those objects carry credentials only.
+        // Reading the comma alone as "unknown" made a read match every route
+        // method and reported a false violation on a path with a guarded write.
+        else if (!second) callerMethod = "GET";
+        else if (/^\{/.test(second) && !/method\s*:/.test(second) && !/\.\.\./.test(second)) callerMethod = "GET";
       }
       if (!isHttp || carriesToken) continue;
       // Only the call's own arguments can carry the token, or a wrapper around
       // the whole call: a mention eight lines away belongs to some other call.
       if (TOKEN_HINT.test(args)) continue;
-      if (enclosingTokenSource(source, match.index)) continue;
+      if (enclosingTokenSource(source, match.index, args)) continue;
 
       const routeHit = isLiteral ? shapes.find((shape) => matchesRoute(targetSegments, shape.segments)) : undefined;
       // The method decides a route that ends in a param: a GET to
@@ -366,7 +416,7 @@ const scanCsrfCallers = (root) => {
       const hit = routeHit && (callerMethod === null || routeHit.method === callerMethod) ? routeHit : undefined;
       if (hit) {
         violations.push(`${where} writes to a guarded path (${hit.where}) with no CSRF token`);
-      } else if (!isLiteral || (routeHit && (callerMethod === null || target.includes("${")))) {
+      } else if (!isLiteral || (routeHit && callerMethod === null)) {
         undecided.push({ where, file: path.relative(root, file), text: args });
       }
     }
@@ -438,6 +488,7 @@ const report = (root, out = console.log, err = console.error) => {
 
 module.exports = {
   scanCsrfCallers,
+  argAt,
   report,
   pathSegments,
   matchesRoute,
