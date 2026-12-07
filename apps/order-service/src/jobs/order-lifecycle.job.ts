@@ -138,6 +138,7 @@ export const abandonOrder = async (
         sessionId: string | null;
         paymentIntentId: string | null;
         items: { productId: string; quantity: number }[];
+        refundStatus?: string | null;
       }
     | undefined,
   deps: AbandonOrderDeps = { prisma, stripe, releaseReservation, logger },
@@ -172,13 +173,31 @@ export const abandonOrder = async (
       }
     }
 
-    const abandoned = await deps.prisma.orders.updateMany({
+    // A refund that is already back ends the order here instead of leaving it
+    // abandoned. The money went back, so the row's only remaining move is to stop
+    // being open, and nothing else ever closes one: the drain runs only on a
+    // session that has a held refund obligation, and the cleanup now keeps the
+    // row rather than deleting it (rows 815, 863). Every other order leaves as
+    // abandoned, which is what feeds the intent sweep.
+    const refundAlreadyBack = order?.refundStatus === 'refunded';
+    const moved = await deps.prisma.orders.updateMany({
       // Never a stamped order: abandoning it is what feeds the intent sweep,
       // which would cancel and refund it an hour later.
-      where: { id: orderId, status: 'pending_payment', AND: [notAwaitingReconciliation()] },
-      data: { status: 'abandoned' },
+      //
+      // The refund state goes on the write as well as on the page read: an order
+      // whose refund moved between the two must not be closed on the strength of
+      // a stale read, and a close is final in a way an abandon is not.
+      where: {
+        id: orderId,
+        status: 'pending_payment',
+        AND: [
+          notAwaitingReconciliation(),
+          ...(refundAlreadyBack ? [{ refundStatus: 'refunded' }] : []),
+        ],
+      },
+      data: { status: refundAlreadyBack ? 'Cancelled' : 'abandoned' },
     });
-    if (abandoned.count === 0) return false;
+    if (moved.count === 0) return false;
 
     // The coupon use this checkout held goes back with its stock. A claim whose
     // session is gone would otherwise keep the buyer's allowance spent for its
@@ -431,6 +450,9 @@ export const sweepAbandonedOrders = async () => {
         paymentIntentId: true,
         sessionId: true,
         checkoutExpiresAt: true,
+        // Which of the two ends an order gets: a refund that is already back
+        // closes it, anything else abandons it.
+        refundStatus: true,
         items: { select: { productId: true, quantity: true } },
       },
       // Most stale first: a batch of fifty is a page, and the head of an
@@ -481,14 +503,19 @@ export const sweepAbandonedOrders = async () => {
 
     const candidateById = new Map(candidates.map((order) => [order.id, order]));
     let abandonedCount = 0;
+    let closedRefundedCount = 0;
     for (const orderId of abandonIds) {
       if (await abandonOrder(orderId, candidateById.get(orderId))) {
-        abandonedCount += 1;
+        if (candidateById.get(orderId)?.refundStatus === 'refunded') closedRefundedCount += 1;
+        else abandonedCount += 1;
       }
     }
 
     if (abandonedCount > 0) {
       logger.info(`[order-lifecycle] Marked ${abandonedCount} orders as abandoned`);
+    }
+    if (closedRefundedCount > 0) {
+      logger.info(`[order-lifecycle] Closed ${closedRefundedCount} order(s) whose refund had already gone back, instead of abandoning them`);
     }
 
     // Sweep: an order abandoned in an earlier run whose intent cancel failed
@@ -558,7 +585,43 @@ export const sweepAbandonedOrders = async () => {
       }
     }
 
-    return { details: { abandoned: abandonedCount } };
+    // A refunded order that is already abandoned: the abandon above leaves the
+    // intent pointer behind, and the sweep just above clears it once the intent
+    // is dead. This runs after that sweep, so an order it cleared this run is
+    // closed in the same one, and one it could not clear waits for the run that
+    // can. The pointer has to be gone first: a live intent can still be charged,
+    // and the webhook may only claim a pending_payment or abandoned order, so
+    // closing one early would lose the charge instead of the refund.
+    const refundedClosable = await sweepPage(
+      {
+        status: 'abandoned',
+        refundStatus: 'refunded',
+        AND: [notAwaitingReconciliation(), unset('paymentIntentId'), ...noCaseHoldsTheMoney().AND],
+      },
+      { id: true },
+      'updatedAt',
+    );
+    const refundedIds = refundedClosable.map((row) => row.id);
+    const closedRefunded =
+      refundedIds.length > 0
+        ? await prisma.orders.updateMany({
+            // Every clause again on the write: the state that makes the close
+            // safe, the pointer that makes it final, the case clause every
+            // unattended close carries, and the stamp.
+            where: {
+              id: { in: refundedIds },
+              status: 'abandoned',
+              refundStatus: 'refunded',
+              AND: [notAwaitingReconciliation(), unset('paymentIntentId'), ...noCaseHoldsTheMoney().AND],
+            },
+            data: { status: 'Cancelled', updatedAt: new Date() },
+          })
+        : { count: 0 };
+    if (Number(closedRefunded?.count ?? 0) > 0) {
+      logger.info(`[order-lifecycle] Closed ${closedRefunded.count} abandoned order(s) whose refund had already gone back`);
+    }
+
+    return { details: { abandoned: abandonedCount, closedRefunded: closedRefundedCount + Number(closedRefunded?.count ?? 0) } };
   } catch (error) {
     logger.error(`[order-lifecycle] markAbandonedJob failed: ${error}`);
     throw error;

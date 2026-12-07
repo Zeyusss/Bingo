@@ -41,6 +41,7 @@ jest.mock("../../apps/order-service/src/utils/stock-reservation", () => ({
 import { abandonOrder, sweepAbandonedOrders, cleanupAbandonedOrders } from "../../apps/order-service/src/jobs/order-lifecycle.job";
 import { unset } from "@packages/libs/mongo/unset";
 import { refundDecidedAtAll } from "../../apps/order-service/src/utils/refund-obligations";
+import { noCaseHoldsTheMoney } from "../../apps/order-service/src/utils/case-rules";
 import { releaseReservation } from "../../apps/order-service/src/utils/stock-reservation";
 import prisma from "@packages/libs/prisma";
 import { stripe } from "../../apps/order-service/src/controllers/order/shared";
@@ -679,5 +680,107 @@ describe("row 815: the cleanup keeps an order that carries a refund record", () 
         abandonedRow({ id: "bank", refundStatus: "disputed" }),
       ]),
     ).toEqual([]);
+  });
+});
+
+// Row 863: a "refunded" order that no drain will ever reach.
+//
+// Row 815 stopped the cleanup deleting a row that carries a refund record. A
+// preserved row still needs something that ends it, and for "refunded" nothing
+// does: the drain's status-only close runs only from a case decision or a
+// webhook redelivery, on a session that has a held refund obligation, and these
+// orders have neither. The sweep is the one place that sees them, so it is where
+// the close goes - and it closes them with the same three pieces the abandon
+// carries (stock back, coupon use back, intent cancelled), because a close that
+// skips one of those is not the same close.
+describe("row 863: the sweep ends an order whose refund already went back", () => {
+  const orders = (prisma as any).orders;
+  const refunded = { ...order, refundStatus: "refunded" };
+
+  it("closes it instead of abandoning it, with all three pieces the abandon carries", async () => {
+    const deps = makeDeps();
+    const releaseClaim = jest.fn().mockResolvedValue(1);
+    (deps as any).releaseCouponClaim = releaseClaim;
+
+    const claimed = await abandonOrder("order-1", refunded, deps as any);
+
+    expect(claimed).toBe(true);
+    // The three pieces, in the order the abandon does them.
+    expect(deps.releaseReservation).toHaveBeenCalledWith({
+      sessionId: "session-1",
+      items: order.items,
+      reason: "order order-1 abandoned",
+    });
+    expect(releaseClaim).toHaveBeenCalledWith({ prisma: deps.prisma, sessionId: "session-1" });
+    expect(deps.stripe.paymentIntents.cancel).toHaveBeenCalledWith("pi_1");
+    // And the state that ends it. The refund state is on the write as well as on
+    // the page: a close is final in a way an abandon is not, so it may not rest
+    // on a read the row has since contradicted.
+    expect(deps.prisma.orders.updateMany).toHaveBeenCalledWith({
+      where: {
+        id: "order-1",
+        status: "pending_payment",
+        AND: [unset("needsReconciliationAt"), { refundStatus: "refunded" }],
+      },
+      data: { status: "Cancelled" },
+    });
+  });
+
+  it("still abandons an order whose refund is queued rather than back", async () => {
+    // The control: only money that has already gone back closes the order. A
+    // queued refund is the refund job's, and the order it belongs to is
+    // abandoned so the intent sweep and the queue can find it.
+    const deps = makeDeps();
+
+    await abandonOrder("order-1", { ...order, refundStatus: "pending" }, deps as any);
+
+    expect(deps.prisma.orders.updateMany).toHaveBeenCalledWith({
+      where: { id: "order-1", status: "pending_payment", AND: [unset("needsReconciliationAt")] },
+      data: { status: "abandoned" },
+    });
+  });
+
+  it("closes an abandoned order whose refund is back and whose intent is gone", async () => {
+    orders.findMany.mockResolvedValue([]);
+    // Three pages: the pending candidates, the stale intents, then this one.
+    orders.findMany
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ id: "order-7" }]);
+
+    await sweepAbandonedOrders();
+
+    expect(orders.updateMany).toHaveBeenCalledWith({
+      where: {
+        id: { in: ["order-7"] },
+        status: "abandoned",
+        refundStatus: "refunded",
+        AND: [unset("needsReconciliationAt"), unset("paymentIntentId"), ...noCaseHoldsTheMoney().AND],
+      },
+      data: { status: "Cancelled", updatedAt: expect.any(Date) },
+    });
+  });
+
+  it("does not look at an abandoned refunded order that still carries its intent", async () => {
+    // A live intent can still be charged, and the webhook may only claim a
+    // pending_payment or abandoned order: closing one early would lose the
+    // charge instead of the refund. The pointer is the evidence the intent is
+    // dead, and the stale-intent sweep above is what clears it.
+    orders.findMany.mockResolvedValue([]);
+
+    await sweepAbandonedOrders();
+
+    const refundedPage = (orders.findMany as jest.Mock).mock.calls.find(
+      ([args]: any[]) => args.where?.refundStatus === "refunded",
+    );
+    expect(refundedPage).toBeDefined();
+    expect(refundedPage[0].where).toEqual(
+      expect.objectContaining({ status: "abandoned", refundStatus: "refunded" }),
+    );
+    expect(refundedPage[0].where.AND).toEqual(
+      expect.arrayContaining([unset("paymentIntentId"), ...noCaseHoldsTheMoney().AND]),
+    );
   });
 });
