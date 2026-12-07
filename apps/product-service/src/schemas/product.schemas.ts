@@ -104,6 +104,33 @@ export const createDiscountCodesSchema = z
     }
   });
 
+/**
+ * The seller's return window, as a body value.
+ *
+ * Deliberately not `z.coerce.number()`: coercion turns `true` into 1 and so
+ * stores a one-day return window for a client that sent a boolean, which is the
+ * one input that becomes a plausible number out of something that is not a
+ * number. A number typed into a form arrives as a string, and that is the only
+ * conversion this field accepts. An empty string is "not set", because a form
+ * that leaves the field blank sends one.
+ */
+export const returnWindowDaysField = z.preprocess(
+  (val) => {
+    if (typeof val === "string") {
+      const trimmed = val.trim();
+      if (trimmed === "") return undefined;
+      return Number.isFinite(Number(trimmed)) ? Number(trimmed) : val;
+    }
+    return val;
+  },
+  z
+    .number({ invalid_type_error: "returnWindowDays must be a number" })
+    .int("returnWindowDays must be a whole number")
+    .min(1, "returnWindowDays must be at least 1 day")
+    .max(365, "returnWindowDays cannot exceed 365 days")
+    .optional(),
+);
+
 export const createProductSchema = z
   .object({
     title: z.string().trim().min(1, "title is required").max(200),
@@ -167,6 +194,11 @@ export const createProductSchema = z
       ),
     starting_date: z.coerce.date().optional().nullable(),
     ending_date: z.coerce.date().optional().nullable(),
+    // The shop's own return window, in days. Absent means the platform default,
+    // which order-service's case rules apply (RETURN_WINDOW_DEFAULT_DAYS), so a
+    // product created without one keeps exactly the behaviour it had before the
+    // field existed.
+    returnWindowDays: returnWindowDaysField,
     personalizationEnabled: z.coerce.boolean().optional().default(false),
     personalizationInstructions: z.string().optional().default(""),
     personalizationRequired: z.coerce.boolean().optional().default(false),

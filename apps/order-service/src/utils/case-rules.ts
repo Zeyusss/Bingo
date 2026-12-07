@@ -6,8 +6,13 @@
 
 import { unset } from "@packages/libs/mongo/unset";
 
-/** A product with no return window on record is a 14-day window, never "none". */
-export const RETURN_WINDOW_DEFAULT_DAYS = 14;
+// The window and its default live in packages/utils/return-window, because
+// product-service returns the same effective number to a buyer. Re-exported from
+// here so every existing import keeps working unchanged.
+export {
+  RETURN_WINDOW_DEFAULT_DAYS,
+  returnWindowDaysOf,
+} from "@packages/utils/return-window";
 
 /** The seller's answer window. Past this, the buyer may open a case. */
 export const CASE_UNLOCK_HOURS = 48;
@@ -100,20 +105,6 @@ export type CaseStatus = (typeof CASE_STATUSES)[number];
 
 const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
-
-/**
- * The return window for a product. The column's default only applies to rows
- * written after it existed, so every product that predates it is null, and null
- * has to mean the default: a missing number is not a refusal to accept returns.
- */
-export const returnWindowDaysOf = (
-  product?: { returnWindowDays?: number | null } | null,
-): number => {
-  const days = product?.returnWindowDays;
-  return typeof days === "number" && Number.isFinite(days) && days > 0
-    ? days
-    : RETURN_WINDOW_DEFAULT_DAYS;
-};
 
 /**
  * When "Open a case" unlocks for a help request.
