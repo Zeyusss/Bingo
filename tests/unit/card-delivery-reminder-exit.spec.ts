@@ -10,6 +10,12 @@
 jest.mock('@packages/libs/prisma', () => ({ __esModule: true, default: {} }));
 import { reportUndeliveredCardOrders, CARD_DELIVERY_REMINDER_TITLE } from '../../apps/order-service/src/jobs/lifecycle-alerts';
 
+// The digests take the caller's logger so a digest that was not written leaves a
+// line. These cases are not about that line, so they pass one that records
+// nothing; the seam itself is covered in admin-recipient-filter.spec.ts.
+const quietLog = () => ({ warning: jest.fn(), info: jest.fn(), error: jest.fn() });
+
+
 const DAY = 24 * 60 * 60 * 1000;
 const day0 = Date.parse('2026-12-01T10:00:00Z');
 
@@ -44,7 +50,7 @@ const build = (order: any) => {
 };
 
 const runDays = async (ctx: any, from: number, to: number) => {
-  for (let d = from; d <= to; d++) await reportUndeliveredCardOrders(ctx.db, ctx.at(day0 + d * DAY));
+  for (let d = from; d <= to; d++) await reportUndeliveredCardOrders(ctx.db, quietLog(), ctx.at(day0 + d * DAY));
 };
 const reminders = (ctx: any) => ctx.sent.filter((n: any) => n.title === CARD_DELIVERY_REMINDER_TITLE);
 

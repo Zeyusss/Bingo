@@ -1,27 +1,11 @@
 import { unset } from '@packages/libs/mongo/unset';
 
+// One definition of an active admin, shared with the recipient rule in the notify
+// package. Re-exported so this module's importers keep their import; the
+// definition moved because the package cannot import from an app.
+export { ADMIN_ROLE_WHERE, isActiveAdmin } from '@packages/libs/notify/admin-active';
+
 const DAY_MS = 24 * 60 * 60 * 1000;
-
-// Who gets an admin digest: the role, and nothing else. The two flags are
-// decided in code, by isActiveAdmin below.
-export const ADMIN_ROLE_WHERE = { role: 'admin' as const };
-
-// users.isDeleted and users.isBlocked are required booleans, and Prisma's Mongo
-// connector will not return a document that does not carry a required field,
-// whatever the operator. Measured against a real replica set with three admin
-// rows - one written before the columns existed, one with both false, one
-// isDeleted:true - role-only returns all three, while `isDeleted: false`,
-// `isDeleted: { not: true }` and `NOT: [{ isDeleted: true }]` each return the
-// same one row. A raw aggregation with `$ne: true` does match the row without
-// the flags, so the operator is not the problem: the connector is. Only a query
-// that never names the field reaches that row, which is why the query is
-// role-only and the flags are applied here. scripts/backfill-legacy-defaults.mjs
-// documents the same limit for other collections.
-//
-// A row with the flags absent reads as active, which is what the column defaults
-// would have said about it.
-export const isActiveAdmin = (user: { isDeleted?: boolean | null; isBlocked?: boolean | null }) =>
-  !user.isDeleted && !user.isBlocked;
 
 // Thirty-minute capped checkout + challenge grace is measured in minutes.
 // Forty-eight hours leaves room for provider incidents, then asks a person.

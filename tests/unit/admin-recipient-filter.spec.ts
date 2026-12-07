@@ -13,7 +13,7 @@
 // rows, so inverting the filter fails it. Neither models Prisma's semantics by
 // hand, which is how the previous version stayed green while filtering out the
 // wrong admin.
-import { ADMIN_ROLE_WHERE, isActiveAdmin } from '../../apps/order-service/src/jobs/lifecycle-alert-filters';
+import { ADMIN_ROLE_WHERE, isActiveAdmin } from '../../packages/libs/notify/admin-active';
 import {
   CARD_DELIVERY_ALERT_TITLE,
   CARD_DELIVERY_REMINDER_TITLE,
@@ -21,6 +21,12 @@ import {
   reportUnresolvedIntents,
   UNRESOLVED_INTENT_ALERT_TITLE,
 } from '../../apps/order-service/src/jobs/lifecycle-alerts';
+
+// The digests take the caller's logger so a digest that was not written leaves a
+// line. These cases are not about that line, so they pass one that records
+// nothing; the seam itself is covered in admin-recipient-filter.spec.ts.
+const quietLog = () => ({ warning: jest.fn(), info: jest.fn(), error: jest.fn() });
+
 
 const now = Date.parse('2026-12-06T03:00:00.000Z');
 
@@ -65,7 +71,7 @@ const recipientsOf = (notifications: { receiverId: string; title: string }[], ti
 describe('admin digest recipients (rows 184, 13)', () => {
   it('queries on the role alone and selects the flags instead of filtering on them', async () => {
     const { db } = makeDb();
-    await reportUnresolvedIntents(db, now);
+    await reportUnresolvedIntents(db, quietLog(), now);
     expect(ADMIN_ROLE_WHERE).toEqual({ role: 'admin' });
     expect(db.users.findMany).toHaveBeenCalledWith({
       where: { role: 'admin' },
@@ -84,10 +90,69 @@ describe('admin digest recipients (rows 184, 13)', () => {
     expect(isActiveAdmin({ isDeleted: false, isBlocked: true })).toBe(false);
   });
 
+  // The seam: findActiveAdmins answers [] both when there is no admin row and
+  // when every admin row is soft-deleted or blocked. Either way a digest that
+  // found something to report has nobody who can act on it, and returning the
+  // count as though it had been written is the silent stop the two reconcile
+  // alerts were fixed for (row 754).
+  it('says which digest it could not write when no live admin is left', async () => {
+    const { db, notifications } = makeDb();
+    db.users.findMany.mockResolvedValue([
+      { id: 'deleted-admin', role: 'admin', isDeleted: true, isBlocked: false },
+      { id: 'blocked-admin', role: 'admin', isDeleted: false, isBlocked: true },
+    ]);
+    const log = quietLog();
+
+    await reportUnresolvedIntents(db, log, now);
+
+    expect(recipientsOf(notifications, UNRESOLVED_INTENT_ALERT_TITLE)).toEqual([]);
+    expect(log.warning).toHaveBeenCalledTimes(1);
+    expect(log.warning.mock.calls[0][0]).toContain(UNRESOLVED_INTENT_ALERT_TITLE);
+    expect(log.warning.mock.calls[0][0]).toContain('was not written');
+  });
+
+  it('says which digest it could not write for the card escalation', async () => {
+    const { db, notifications } = makeDb();
+    db.users.findMany.mockResolvedValue([{ id: 'deleted-admin', role: 'admin', isDeleted: true, isBlocked: false }]);
+    const log = quietLog();
+
+    await reportUndeliveredCardOrders(db, log, now);
+
+    expect(recipientsOf(notifications, CARD_DELIVERY_ALERT_TITLE)).toEqual([]);
+    // The seller reminder still went out: only the admin escalation had nobody.
+    expect(recipientsOf(notifications, CARD_DELIVERY_REMINDER_TITLE)).toEqual(['s1']);
+    const lines = log.warning.mock.calls.map((call: any[]) => call[0]).join('\n');
+    expect(lines).toContain(CARD_DELIVERY_ALERT_TITLE);
+    expect(lines).toContain('was not written');
+  });
+
+  it('names the paid orders that have no shop to remind', async () => {
+    const { db, notifications } = makeDb();
+    db.orders.findMany.mockResolvedValue([{ id: 'o-no-shop', shop: null }]);
+    const log = quietLog();
+
+    await reportUndeliveredCardOrders(db, log, now);
+
+    expect(recipientsOf(notifications, CARD_DELIVERY_REMINDER_TITLE)).toEqual([]);
+    const lines = log.warning.mock.calls.map((call: any[]) => call[0]).join('\n');
+    expect(lines).toContain('o-no-shop');
+    expect(lines).toContain('no shop to remind');
+  });
+
+  it('says nothing when a live admin took both digests', async () => {
+    const { db } = makeDb();
+    const log = quietLog();
+
+    await reportUnresolvedIntents(db, log, now);
+    await reportUndeliveredCardOrders(db, log, now);
+
+    expect(log.warning).not.toHaveBeenCalled();
+  });
+
   it('sends both admin digests to the legacy admin as well as the explicit one, and the reminder to the seller', async () => {
     const { db, notifications } = makeDb();
-    await reportUnresolvedIntents(db, now);
-    await reportUndeliveredCardOrders(db, now);
+    await reportUnresolvedIntents(db, quietLog(), now);
+    await reportUndeliveredCardOrders(db, quietLog(), now);
     expect(recipientsOf(notifications, UNRESOLVED_INTENT_ALERT_TITLE)).toEqual(['explicit-admin', 'legacy-admin']);
     expect(recipientsOf(notifications, CARD_DELIVERY_ALERT_TITLE)).toEqual(['explicit-admin', 'legacy-admin']);
     expect(recipientsOf(notifications, CARD_DELIVERY_REMINDER_TITLE)).toEqual(['s1']);

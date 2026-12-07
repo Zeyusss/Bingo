@@ -59,7 +59,12 @@ const findActiveAdmins = async (prisma: any): Promise<{ id: string }[]> => {
 // ./lifecycle-alert-filters.ts records the same rows.
 const SOFT_DELETED_ORDER_MARKER = '[soft-deleted: not in the order list]';
 
-export const reportUnresolvedIntents = async (prisma: any, now = Date.now()) => {
+// The log is a parameter and not an import, for the same reason the two
+// reconcile alerts take one: the caller holds the service logger and the specs
+// hold a double. It is required, not optional, because the warning below is the
+// only trace of a digest that was not written - a caller that could forget it
+// would be back to a silent skip.
+export const reportUnresolvedIntents = async (prisma: any, log: any, now = Date.now()) => {
   const where = unresolvedIntentAgeWhere(now);
   const count = await prisma.orders.count({ where });
   if (!count) return 0;
@@ -72,6 +77,16 @@ export const reportUnresolvedIntents = async (prisma: any, now = Date.now()) => 
     .join(', ');
   const softDeletedNamed = orders.filter((order: any) => order.isDeleted === true).length;
   const admins = await findActiveAdmins(prisma);
+  // findActiveAdmins answers [] for two different situations - there is no admin
+  // row at all, or every admin row is soft-deleted or blocked - and both mean
+  // the same thing here: nobody who can act on this digest exists. Returning the
+  // count as if it had been reported is the silent stop the reconcile alerts
+  // were fixed for, so the line names the digest that was not written.
+  if (admins.length === 0) {
+    log.warning(
+      `[order-lifecycle] ${UNRESOLVED_INTENT_ALERT_TITLE} was not written: no live admin account exists to receive it.`,
+    );
+  }
   for (const admin of admins) {
     const recent = await prisma.notifications.findFirst({
       where: sentTodayWhere(now, admin.id, UNRESOLVED_INTENT_ALERT_TITLE),
@@ -94,10 +109,15 @@ export const CARD_DELIVERY_REMINDER_TITLE = 'Paid order awaiting delivery';
 // Remind the seller from day 5, until the order ships (at most three times),
 // and escalate from day 7. Never mark delivered,
 // refund, or cancel automatically: age alone cannot prove what happened.
-export const reportUndeliveredCardOrders = async (prisma: any, now = Date.now()) => {
+export const reportUndeliveredCardOrders = async (prisma: any, log: any, now = Date.now()) => {
   const due = awaitingShipmentCardWhere(now);
   let cursor: string | undefined;
   let reminded = 0;
+  // An order whose shop has no seller has nobody to remind. Skipping it is
+  // right - there is no inbox to write to - but a skip with no line is an order
+  // that gets no reminder and leaves no trace, so the ids are collected and
+  // reported once per run rather than once per order.
+  const unremindable: string[] = [];
   // Stable ID pagination, not a fixed oldest page which could starve new work.
   for (;;) {
     const orders = await prisma.orders.findMany({
@@ -107,7 +127,10 @@ export const reportUndeliveredCardOrders = async (prisma: any, now = Date.now())
     });
     for (const order of orders) {
       const sellerId = order.shop?.sellerId;
-      if (!sellerId) continue;
+      if (!sellerId) {
+        unremindable.push(order.id);
+        continue;
+      }
       const link = `/order/${order.id}`;
       const recent = await prisma.notifications.findFirst({
         where: sentTodayWhere(now, sellerId, CARD_DELIVERY_REMINDER_TITLE, { redirect_link: link }),
@@ -132,10 +155,22 @@ export const reportUndeliveredCardOrders = async (prisma: any, now = Date.now())
     if (orders.length < 100) break;
     cursor = orders[orders.length - 1].id;
   }
+  if (unremindable.length > 0) {
+    log.warning(
+      `[order-lifecycle] ${unremindable.length} paid order(s) awaiting delivery have no shop to remind, so no reminder could be sent for them: ${unremindable.slice(0, 20).join(', ')}${unremindable.length > 20 ? ` and ${unremindable.length - 20} more` : ''}`,
+    );
+  }
   const where = undeliveredCardWhere(now, 7);
   const overdue = await prisma.orders.count({ where });
   if (overdue) {
     const admins = await findActiveAdmins(prisma);
+    // The same seam as the intent digest: [] is no admin row or every admin
+    // soft-deleted or blocked, and either way the escalation has nobody to go to.
+    if (admins.length === 0) {
+      log.warning(
+        `[order-lifecycle] ${CARD_DELIVERY_ALERT_TITLE} was not written: no live admin account exists to receive it.`,
+      );
+    }
     for (const admin of admins) {
       const recent = await prisma.notifications.findFirst({
         where: sentTodayWhere(now, admin.id, CARD_DELIVERY_ALERT_TITLE),
@@ -202,14 +237,23 @@ export const STOCK_RECONCILE_ALERT_TITLE = 'Reserved stock reconcile stopped wit
 // the coupon alert, once an hour while it keeps stopping.
 export const alertStockReconcileStopped = async (db: any, log: any, message: string) => {
   try {
-    const adminUser = await db.users.findFirst({
-      where: { role: 'admin' },
-      select: { id: true },
-    });
-    if (!adminUser) return;
+    // The same rule as the coupon alert and the digests: the oldest admin who can
+    // still act. A bare findFirst({ role: 'admin' }) answered with whichever
+    // document Mongo returned first, which could be a soft-deleted admin whose
+    // inbox the admin list no longer unions - the alert wrote, and nobody who
+    // could act on it saw it.
+    const adminId = await adminRecipientId(db);
+    if (!adminId) {
+      // No live admin to tell is not the same as nothing to say: a stock
+      // reconcile that stopped needs someone to look, so the line is the trace.
+      log.warning(
+        `[order-lifecycle] ${STOCK_RECONCILE_ALERT_TITLE} was not written: no admin account exists to receive it.`,
+      );
+      return;
+    }
     const alreadyTold = await db.notifications.findFirst({
       where: {
-        receiverId: adminUser.id,
+        receiverId: adminId,
         title: STOCK_RECONCILE_ALERT_TITLE,
         createdAt: { gte: new Date(Date.now() - 60 * 60 * 1000) },
       },
@@ -220,8 +264,8 @@ export const alertStockReconcileStopped = async (db: any, log: any, message: str
       data: {
         title: STOCK_RECONCILE_ALERT_TITLE,
         message,
-        creatorId: adminUser.id,
-        receiverId: adminUser.id,
+        creatorId: adminId,
+        receiverId: adminId,
         redirect_link: `/dashboard/cron-jobs`,
       },
     });

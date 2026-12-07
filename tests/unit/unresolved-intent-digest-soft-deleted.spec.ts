@@ -12,6 +12,12 @@
 // halves: the soft-deleted order is still named, and it is named as one.
 import { reportUnresolvedIntents } from "../../apps/order-service/src/jobs/lifecycle-alerts";
 
+// The digests take the caller's logger so a digest that was not written leaves a
+// line. These cases are not about that line, so they pass one that records
+// nothing; the seam itself is covered in admin-recipient-filter.spec.ts.
+const quietLog = () => ({ warning: jest.fn(), info: jest.fn(), error: jest.fn() });
+
+
 // The exact text the digest must carry. Written out here rather than imported:
 // the marker is the contract this test exists to hold, and importing it from
 // the code under test would let the two drift together.
@@ -47,7 +53,7 @@ describe("unresolved intent digest names a soft-deleted order (row 240)", () => 
       { id: "deleted-order", paymentIntentId: "pi_deleted", isDeleted: true },
     ]);
 
-    await reportUnresolvedIntents(db, NOW);
+    await reportUnresolvedIntents(db, quietLog(), NOW);
 
     const message = messageOf(created);
     // Named, not dropped: the intent reference is the only handle left on a row
@@ -72,7 +78,7 @@ describe("unresolved intent digest names a soft-deleted order (row 240)", () => 
       { id: "live-order", paymentIntentId: "pi_live", isDeleted: false },
     ]);
 
-    await reportUnresolvedIntents(db, NOW);
+    await reportUnresolvedIntents(db, quietLog(), NOW);
 
     const message = messageOf(created);
     expect(message).toContain("live-order (pi_live)");

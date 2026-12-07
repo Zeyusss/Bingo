@@ -37,7 +37,7 @@ import {
 import { runCouponUsageReconcile } from "../../apps/order-service/src/jobs/order-lifecycle.job";
 
 const client = () => ({
-  users: { findFirst: jest.fn().mockResolvedValue({ id: "admin-1" }) },
+  users: { findFirst: jest.fn().mockResolvedValue({ id: "admin-1" }), findMany: jest.fn().mockResolvedValue([]) },
   notifications: { findFirst: jest.fn().mockResolvedValue(null), create: jest.fn().mockResolvedValue({}) },
 });
 const log = () => ({ info: jest.fn(), warning: jest.fn(), error: jest.fn() });
@@ -118,4 +118,60 @@ it("writes the admin notification through the job's own alert path when it is gi
   // the client the job was given.
   expect((prismaMock as any).notifications.create).not.toHaveBeenCalled();
   expect((prismaMock as any).users.findFirst).not.toHaveBeenCalled();
+});
+
+// The stock alert resolved its recipient with a bare findFirst({ role: 'admin' })
+// while the coupon alert ten lines away used the shared rule. Three shapes of one
+// decision in one file: ordered-with-flags (the coupon alert), unordered-with-no-
+// flags (this one), and the digest path that was already right.
+describe("the stock alert's recipient", () => {
+  const withAdmins = (list: any[]) => {
+    const db = client();
+    db.users.findFirst = jest.fn(async ({ orderBy }: any) =>
+      [...list].sort((a, b) =>
+        orderBy?.[0]?.createdAt === "asc"
+          ? (a.createdAt?.getTime?.() ?? 0) - (b.createdAt?.getTime?.() ?? 0)
+          : 0,
+      )[0] ?? null,
+    ) as any;
+    db.users.findMany = jest.fn(async () => list) as any;
+    return db;
+  };
+  const admin = (id: string, createdAt: string, flags: any = {}) => ({ id, createdAt: new Date(createdAt), ...flags });
+
+  it("skips a soft-deleted admin that is the oldest, and tells the live one", async () => {
+    const db = withAdmins([
+      admin("admin-deleted", "2024-01-01T00:00:00Z", { isDeleted: true, isBlocked: false }),
+      admin("admin-live", "2026-01-01T00:00:00Z", { isDeleted: false, isBlocked: false }),
+    ]);
+
+    await alertStockReconcileStopped(db, log(), "the run stopped");
+
+    expect(db.notifications.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ title: STOCK_RECONCILE_ALERT_TITLE, receiverId: "admin-live" }),
+    });
+  });
+
+  it("skips a blocked admin that is the oldest, for the same reason", async () => {
+    const db = withAdmins([
+      admin("admin-blocked", "2024-01-01T00:00:00Z", { isDeleted: false, isBlocked: true }),
+      admin("admin-live", "2026-01-01T00:00:00Z", { isDeleted: false, isBlocked: false }),
+    ]);
+
+    await alertStockReconcileStopped(db, log(), "the run stopped");
+
+    expect(db.notifications.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ title: STOCK_RECONCILE_ALERT_TITLE, receiverId: "admin-live" }),
+    });
+  });
+
+  it("says so in the log when there is no live admin, instead of going quietly nowhere", async () => {
+    const db = withAdmins([admin("admin-deleted", "2024-01-01T00:00:00Z", { isDeleted: true })]);
+    const l = log();
+
+    await alertStockReconcileStopped(db, l, "the run stopped");
+
+    expect(db.notifications.create).not.toHaveBeenCalled();
+    expect(l.warning).toHaveBeenCalledWith(expect.stringContaining("no admin account exists"));
+  });
 });
