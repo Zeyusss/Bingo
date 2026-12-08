@@ -30,11 +30,15 @@ export const unseenMessageKey = (
   createdAt: string,
 ) => `${senderType}:${senderId}:${createdAt}`;
 
+// True when the member was added. False when redis could not take it, which is
+// not the same as "nothing unseen": the caller must not read the count back and
+// publish it as if this message were in it (row 384, the other half). A read that
+// fails is handled at getUnseenCount; a write that fails is handled here.
 export const incrementUnseenCount = async (
   receiverType: "user" | "seller",
   conversationId: string,
   messageKey: string,
-) => {
+): Promise<boolean> => {
   try {
     const key = unseenKey(receiverType, conversationId);
     await redis.sadd(key, messageKey);
@@ -44,8 +48,13 @@ export const incrementUnseenCount = async (
     // expired here, from a path that already runs once per message on this
     // conversation, so it ages out with the set and no sweep has to exist.
     await redis.expire(legacyKey(receiverType, conversationId), UNSEEN_TTL_SECONDS);
+    return true;
   } catch (error) {
-    console.error("Failed to increment unseen count:", error);
+    console.error(
+      `Failed to count ${messageKey} in ${conversationId}: the badge is short one message and nothing rebuilds it:`,
+      error,
+    );
+    return false;
   }
 };
 

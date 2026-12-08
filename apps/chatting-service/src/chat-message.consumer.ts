@@ -254,11 +254,19 @@ export async function startConsumer(){
                     // of a row this consumer wrote counts it once.
                     const receiverType = msg.senderType === "user" ? "seller" : "user";
                     try {
-                        await incrementUnseenCount(
+                        const counted = await incrementUnseenCount(
                             receiverType,
                             msg.conversationId,
                             unseenMessageKey(msg.senderType, msg.senderId, msg.createdAt),
                         );
+                        if (!counted) {
+                            // Already logged with the key; the row is stored and
+                            // this consumer has nothing to publish, so the batch
+                            // moves on rather than wedging the partition.
+                            console.error(
+                                `chat-message.consumer: ${msg.conversationId} is missing the badge member for a message it stored`,
+                            );
+                        }
                     } catch (error) {
                         console.error("Failed to update unseen count:", error);
                     }

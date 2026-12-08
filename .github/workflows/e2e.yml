@@ -132,6 +132,21 @@ jobs:
       - run: npm ci --legacy-peer-deps
       - run: npx prisma generate
       - run: npx prisma db push --skip-generate
+      # The container above is not enough for a spec that starts its own server:
+      # it needs a binary on disk. tests/integration/row384-badge-member-lost.spec.ts
+      # spawns redis-server under maxmemory 1 / noeviction to show what a send
+      # publishes when Redis refuses the badge write, which is the assertion and
+      # cannot be mocked. The unit job installs Redis for the live-bus spec for the
+      # same reason. REDIS_TEST_BIN is what the spec looks for first, so it is
+      # exported here rather than left to PATH; the spec throws with a message
+      # naming it when no binary can be found, instead of skipping itself.
+      - name: Install Redis for the live-badge spec
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends redis-server
+          redis-server --version
+          echo "REDIS_TEST_BIN=$(command -v redis-server)" >> "$GITHUB_ENV"
+
 
       # All eight integration specs run here, not just the stock release one. The
       # step used to be named after that single spec, which is why a red run has
