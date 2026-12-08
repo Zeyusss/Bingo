@@ -313,6 +313,40 @@ describe("the fee is the one recorded on the order, not the current rate", () =>
     expect(res.body.payments[0].platformFee).not.toBe(1000 * PLATFORM_FEE_RATE);
   });
 
+  // The coupon comes out of the shop's share, so the fee on a coupon order is
+  // taken on what the order was worth before the code, and the shop is left
+  // exactly the discount short. Two orders of the same pre-coupon value, one of
+  // them carrying a 200 code, is the whole rule in one comparison: the coded shop
+  // earns 700 where the plain one earns 900, and the 200 between them is the
+  // discount, not a share of it.
+  it("leaves a coupon order's shop exactly the discount short", async () => {
+    // What payment.ts records on a coupon order: the rate applied to 1,000, not
+    // to the 800 the buyer paid.
+    const coded = {
+      ...pageOrder("coded", 800),
+      discountAmount: 200,
+      platformFeeMinor: platformFeeMinorUnits(800 + 200),
+    };
+    const plain = pageOrder("plain", 1000);
+    const rows = [coded, plain];
+    db.orders.findMany.mockImplementation(async (args: any) => (args?.take ? rows : rows));
+
+    const { res } = await call();
+
+    expect(res.body.payments[0].platformFee).toBe(100);
+    expect(res.body.payments[0].sellerEarning).toBe(700);
+    // The rate applied to the charge would have said 80 and left the shop 720.
+    expect(res.body.payments[0].platformFee).not.toBe(800 * PLATFORM_FEE_RATE);
+    // Same pre-coupon value, no code: 900. The gap is the whole discount.
+    expect(res.body.payments[1].sellerEarning - res.body.payments[0].sellerEarning).toBe(200);
+    // And on each order the two shares still exhaust what the buyer paid.
+    expect(res.body.payments[0].platformFee + res.body.payments[0].sellerEarning).toBe(800);
+    expect(res.body.payments[1].platformFee + res.body.payments[1].sellerEarning).toBe(1000);
+    // The summary adds the rows up rather than recomputing anything.
+    expect(res.body.summary.platformFeeTotal).toBe(200);
+    expect(res.body.summary.sellerEarnings).toBe(1600);
+  });
+
   it("splits the recorded fee with a refund the way Stripe reverses it", async () => {
     // 400 of 1,000 given back, so the fee that stays is the share of the charge
     // that stayed: 1,500 minor units * 600 / 1,000 = 900, not the rate's 60.00.
