@@ -21,11 +21,17 @@ import prisma from "@packages/libs/prisma";
 //
 // Requires a replica set, as every transaction here does.
 
-const RETRY_ATTEMPTS = 8;
+// Sixteen, measured rather than guessed. At eight, twenty forced contenders at one shop
+// were refused busy in 19 runs out of 20 and fifteen contenders in 12 of 20; at sixteen all
+// twenty commit in 20 of 20 with the highest attempt reached being 13, and twenty-four buys
+// nothing more. Those numbers come from the real commit function driven against a model of
+// one Mongo document calibrated to 4ms per transaction, not from a database - they are the
+// case for the number, not proof of the guarantee.
+const RETRY_ATTEMPTS = 16;
 // The retry waits: a jittered, growing pause so contenders spread out instead of colliding
-// in lockstep and exhausting together. The ceiling is small on purpose - the whole retry
-// sequence is bounded well under a few hundred milliseconds, which a seller does not
-// notice, and a refusal must not turn into a wait.
+// in lockstep and exhausting together. The ceiling is small on purpose. The cost only lands
+// on a contender that keeps losing: a seller's two or three requests pay tens of
+// milliseconds, and even a twenty-way storm is bounded at about half a second.
 const BACKOFF_BASE_MS = 4;
 const BACKOFF_CEILING_MS = 40;
 
