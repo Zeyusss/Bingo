@@ -78,6 +78,16 @@ it("keeps each action's explanation on the page, not in a title", async () => {
   const writeOff = screen.getByRole("button", { name: "Record chargeback loss" });
   expect(screen.getByText(/the order keeps its status, its stock and its refunded amount/)).toBeTruthy();
   expect(writeOff.getAttribute("title")).toBeNull();
+
+  // Each button names its own sentence. Without this, removing aria-describedby fails nothing.
+  const describedText = (button: HTMLElement) => {
+    const id = button.getAttribute("aria-describedby");
+    expect(id).toBeTruthy();
+    return document.getElementById(id as string)?.textContent ?? "";
+  };
+  expect(describedText(complete)).toMatch(/checks the units again, then clears the stamp/);
+  expect(describedText(close)).toMatch(/Nothing is completed and no money is moved/);
+  expect(describedText(writeOff)).toMatch(/the order keeps its status, its stock and its refunded amount/);
 });
 
 it("draws the write-off heavier than the two actions that move nothing", async () => {
