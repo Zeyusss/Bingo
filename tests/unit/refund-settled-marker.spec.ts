@@ -190,4 +190,30 @@ describe("the settled marker on an order's refund", () => {
     expect(netRevenueOf(stale)).toBe(0);
     expect(orderMoneyOf(stale).sellerEarning).toBe(0);
   });
+
+  it("adds to the marker rather than assigning the committed total, so a reservation taken after it is not read as settled", async () => {
+    // The marker says what the provider has paid back. `refundedMinor` also holds
+    // reservations, which are money that has not moved, so the two are not the same figure
+    // and cannot be written from one another. A reservation taken after the marker was set
+    // raises the committed figure and not the marker; the next settled write must therefore
+    // add what moved to the marker. Assigning the committed total instead would read that
+    // reservation as settled money and take it off revenue a second time.
+    const { state, tx } = txWith(
+      orderRow({ refundedMinor: 15_000, refundSettledMinor: 15_000, refundStatus: "manual_pending" }),
+    );
+
+    // 100.00 reserved for the same order: committed, not settled.
+    await recordRefundedMinor({ tx, orderId: state.row.id, amountMinor: 10_000, orderTotalMinor: TOTAL_MINOR, moneyMoved: false });
+    expect(state.row.refundedMinor).toBe(25_000);
+    expect(state.row.refundSettledMinor).toBe(15_000);
+
+    // Then 50.00 actually moves.
+    await recordRefundedMinor({ tx, orderId: state.row.id, amountMinor: 5_000, orderTotalMinor: TOTAL_MINOR, moneyMoved: true });
+
+    expect(state.row.refundedMinor).toBe(30_000);
+    // 150.00 already settled plus the 50.00 that just moved. Assigning the committed total
+    // would read 300.00 here, the reservation included.
+    expect(state.row.refundSettledMinor).toBe(20_000);
+    expect(netRevenueOf(state.row)).toBe(100);
+  });
 });
