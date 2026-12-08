@@ -82,7 +82,10 @@ const order = (refundedMinor: number | null, refundStatus: string | null) => ({
   cashRemittedAt: null,
 });
 
-let syncSellerLedgerForOrder: (orderId: string) => Promise<{ written: string[] }>;
+let syncSellerLedgerForOrder: (
+  orderId: string,
+  options?: { refundEventId?: string; refundSettled?: boolean },
+) => Promise<{ written: string[] }>;
 
 beforeAll(() => {
   syncSellerLedgerForOrder = require("../../apps/order-service/src/utils/seller-ledger-write")
@@ -170,5 +173,59 @@ describe("the coupon line on an order worth nothing", () => {
     probe().earningOrders = [{ id: "o0", discountAmount: 25, total: 0, refundedMinor: 0 }];
     const { discountMinorForShop } = require("../../apps/order-service/src/utils/seller-ledger-write");
     expect(await discountMinorForShop("shop-1")).toBe(0);
+  });
+});
+
+// The settled view is the function that makes a partial refund reverse anything at
+// all, and until now only one integration case measured it. These three pin it
+// where a unit run sees it: the same order, the same rows, and the option as the
+// only difference between a reversal and nothing.
+describe("the settled view a caller earns by watching the refund settle", () => {
+  const earning = () => ({
+    entryType: "sale_earning",
+    direction: "credit",
+    amountMinor: 45000,
+    idempotencyKey: "order:o1:earning",
+    orderId: "o1",
+  });
+  const reversals = () => probe().rows.filter((row: any) => row.entryType === "sale_reversal");
+
+  beforeEach(() => {
+    const state = probe();
+    state.rows = [];
+    state.findManyCalls = 0;
+    state.waiters = [];
+    state.snapshots = [];
+    state.race = false;
+  });
+
+  it("reverses the refunded share when the caller says it watched the refund settle", async () => {
+    probe().rows = [earning()];
+    probe().snapshots = [order(10000, null)];
+
+    await syncSellerLedgerForOrder("o1", { refundEventId: "re_1", refundSettled: true });
+
+    expect(reversals()).toHaveLength(1);
+    expect(reversals()[0].amountMinor).toBe(9000);
+    expect(reversals()[0].idempotencyKey).toBe("order:o1:reversal:re_1");
+  });
+
+  it("writes nothing without it, because the order still says it was not refunded", async () => {
+    probe().rows = [earning()];
+    probe().snapshots = [order(10000, null)];
+
+    await syncSellerLedgerForOrder("o1", { refundEventId: "re_1" });
+
+    expect(reversals()).toHaveLength(0);
+  });
+
+  it("writes no second row when the same settled refund is synced again", async () => {
+    probe().rows = [earning()];
+    probe().snapshots = [order(10000, null), order(10000, null)];
+
+    await syncSellerLedgerForOrder("o1", { refundEventId: "re_1", refundSettled: true });
+    await syncSellerLedgerForOrder("o1", { refundEventId: "re_1", refundSettled: true });
+
+    expect(reversals()).toHaveLength(1);
   });
 });
