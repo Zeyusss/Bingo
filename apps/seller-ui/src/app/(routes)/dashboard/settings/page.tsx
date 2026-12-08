@@ -3,6 +3,7 @@ import React, { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import axiosInstance from "apps/seller-ui/src/utils/axiosInstance";
 import { toast } from "react-hot-toast";
+import useSeller from "apps/seller-ui/src/hooks/useSeller";
 
 
 interface DeleteShopModalProps {
@@ -76,11 +77,11 @@ const DeleteShopModal: React.FC<DeleteShopModalProps> = ({
               </div>
               <div className="ml-3">
                 <h3 className="text-sm font-medium text-red-800">
-                  Warning: This action cannot be undone
+                  Warning: this closes your shop
                 </h3>
                 <div className="mt-2 text-sm text-red-700">
                   <p>
-                    Scheduling your shop for deletion will permanently remove:
+                    Scheduling your shop for deletion closes the shop. This is what it covers:
                   </p>
                   <ul className="list-disc list-inside mt-2">
                     <li>All your products and inventory</li>
@@ -105,7 +106,7 @@ const DeleteShopModal: React.FC<DeleteShopModalProps> = ({
               className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-red-500 focus:border-red-500"
             />
             <p className="text-xs text-gray-500 mt-1">
-              Your shop will be permanently deleted on this date
+              Your shop will close on this date
             </p>
           </div>
 
@@ -219,6 +220,14 @@ const RestoreShopModal: React.FC<RestoreShopModalProps> = ({
 const SettingsPage: React.FC = () => {
   const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
   const [isRestoreModalOpen, setIsRestoreModalOpen] = useState(false);
+  const { seller } = useSeller();
+  // The restore endpoint refuses when nothing is scheduled ("Shop is not
+  // scheduled for deletion. Nothing to restore."), so the control stays inert
+  // until there is a deletion to cancel instead of walking the seller into that
+  // error behind a typed confirmation.
+  const deletionScheduled = Boolean(
+    (seller as { deletedAt?: string | null } | undefined)?.deletedAt,
+  );
 
 
   const deleteShopMutation = useMutation({
@@ -299,8 +308,10 @@ const SettingsPage: React.FC = () => {
                   Danger Zone
                 </h2>
                 <p className="text-sm text-red-700 mb-4">
-                  Once you schedule your shop for deletion, there is no going back. 
-                  Please be certain before proceeding.
+                  Scheduling deletion closes your shop: it stops appearing in the storefront and
+                  its products stop being listed. You can restore it until the deletion
+                  date, which can be up to 28 days away; after that the shop stays closed
+                  and cannot be restored from here.
                 </p>
                 
                 <div className="space-y-4">
@@ -310,7 +321,7 @@ const SettingsPage: React.FC = () => {
                         Delete Shop
                       </h3>
                       <p className="text-sm text-red-600">
-                        Permanently delete your shop and all associated data
+                        Close your shop and take its products off the storefront
                       </p>
                     </div>
                     <button
@@ -328,12 +339,14 @@ const SettingsPage: React.FC = () => {
                         Restore Shop
                       </h3>
                       <p className="text-sm text-green-600">
-                        Cancel scheduled deletion and restore your shop
+                        {deletionScheduled
+                          ? "Cancel the scheduled deletion and reopen your shop"
+                          : "Available only after you schedule a deletion"}
                       </p>
                     </div>
                     <button
                       onClick={() => setIsRestoreModalOpen(true)}
-                      disabled={restoreShopMutation.isPending}
+                      disabled={!deletionScheduled || restoreShopMutation.isPending}
                       className="px-4 py-2 text-sm font-medium text-white bg-green-600 border border-transparent rounded-md hover:bg-green-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-green-500 disabled:opacity-50"
                     >
                       {restoreShopMutation.isPending ? "Restoring..." : "Restore Shop"}
