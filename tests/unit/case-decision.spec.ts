@@ -16,7 +16,14 @@ jest.mock("@packages/libs/prisma", () => {
     // The seller-ledger writer now runs inside this transaction, so the fake has to
     // answer the reads it makes there. Empty rows is the honest answer for a fixture
     // that never earned: no credit means no reversal to write.
-    ledger_entries: { create: jest.fn(), findMany: jest.fn(async () => []) },
+    // The closure path also reads whether a hand payout was already recorded, which is
+    // the same table by a different read: findFirst answers "was this order already paid
+    // by hand", findMany answers "what did this order earn".
+    ledger_entries: {
+      create: jest.fn(),
+      findMany: jest.fn(async () => []),
+      findFirst: jest.fn(),
+    },
     ledger_refusals: { create: jest.fn() },
     // The shop's money barrier: every transactional ledger write takes it, so a reversal
     // and a payout cannot commit from one snapshot.
@@ -143,6 +150,7 @@ beforeEach(() => {
   // The case write is guarded: it lands only if the row is still the one read.
   prisma.__tx.order_cases.updateMany.mockResolvedValue({ count: 1 });
   prisma.ledger_entries.findFirst.mockResolvedValue(null);
+  prisma.__tx.ledger_entries.findFirst.mockResolvedValue(null);
   redis.set.mockResolvedValue("OK");
   redis.del.mockResolvedValue(1);
   redis.eval.mockResolvedValue(1);
@@ -1373,7 +1381,7 @@ describe("a case whose refund the provider paid first", () => {
 
     const result = await settleManualRefund({ caseId: "case-1", adminId: "admin-1" });
 
-    expect(result).toEqual({ ok: true });
+    expect(result).toEqual({ ok: true, closedWithoutPayout: "provider_refund" });
     const caseWrite = prisma.__tx.order_cases.update.mock.calls[0][0];
     expect(caseWrite.data.refundStatus).toBe("manual_settled");
     expect(String(caseWrite.data.refundReference)).toMatch(/paid by the payment provider/i);
@@ -1402,6 +1410,59 @@ describe("a case whose refund the provider paid first", () => {
     expect(prisma.__tx.order_cases.update).toHaveBeenCalled();
     expect(prisma.__tx.ledger_entries.create).toHaveBeenCalled();
   });
+
+  it("refuses a second case as already paid when another case on the order was settled by hand", async () => {
+    // The ledger row names the order, not the case it paid, so with a settled case
+    // already on this order it cannot say which case that transfer paid. Closing this
+    // one as "already paid" would record one transfer against two cases; a person is
+    // asked instead. No amount comparison: a guess that balances is worse than none.
+    prisma.order_cases.findUnique.mockResolvedValue({ ...settledCase });
+    prisma.orders.findUnique.mockResolvedValue({ ...order, total: 800, refundedMinor: 80_00 });
+    prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: 80_00, refundStatus: "refunded" });
+    prisma.__tx.ledger_entries.findFirst.mockResolvedValue({ id: "ledger-earlier" });
+    prisma.__tx.order_cases.count.mockResolvedValue(1);
+
+    const result = await settleManualRefund({ caseId: "case-1", adminId: "admin-1" });
+
+    expect(result).toMatchObject({ ok: false, code: 409, reason: "hand_payout_second_case" });
+    expect(String((result as any).message)).toMatch(/already has a case settled with a hand payout/i);
+    expect(prisma.__tx.order_cases.update).not.toHaveBeenCalled();
+    expect(prisma.__tx.case_events.create).not.toHaveBeenCalled();
+    expect(prisma.__tx.ledger_entries.create).not.toHaveBeenCalled();
+    prisma.__tx.order_cases.count.mockResolvedValue(0);
+    prisma.__tx.ledger_entries.findFirst.mockResolvedValue(null);
+  });
+
+  it("says a hand payout had already been recorded when the ledger shows one", async () => {
+    // "refunded" alone does not say who paid. A hand payout writes its ledger row and
+    // moves the order to "refunded" in the same transaction, so the row is what
+    // separates "a person paid this once" from "the provider paid it". Reading the
+    // status alone told a seller the provider had paid a refund that a person paid.
+    prisma.order_cases.findUnique.mockResolvedValue({ ...settledCase });
+    prisma.orders.findUnique.mockResolvedValue({ ...order, total: 800, refundedMinor: 80_00 });
+    prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: 80_00, refundStatus: "refunded" });
+    prisma.__tx.ledger_entries.findFirst.mockResolvedValue({ id: "ledger-earlier" });
+
+    const result = await settleManualRefund({ caseId: "case-1", adminId: "admin-1" });
+
+    expect(result).toEqual({ ok: true, closedWithoutPayout: "hand_payout_recorded" });
+    // The seller's own COD settlement is on the seller account, so the read has to be
+    // the platform one or every cash order would read as paid by hand.
+    expect(prisma.__tx.ledger_entries.findFirst).toHaveBeenCalledWith({
+      where: { orderId: "order-1", account: "platform", entryType: "cod_settlement", direction: "debit" },
+      select: { id: true },
+    });
+    const caseWrite = prisma.__tx.order_cases.update.mock.calls[0][0];
+    expect(caseWrite.data.refundStatus).toBe("manual_settled");
+    expect(String(caseWrite.data.refundReference)).toMatch(/hand payout had already been recorded/i);
+    expect(String(caseWrite.data.refundReference)).not.toMatch(/payment provider/i);
+    // No second payout row: this settlement paid nothing.
+    expect(prisma.__tx.ledger_entries.create).not.toHaveBeenCalled();
+    const event = prisma.__tx.case_events.create.mock.calls[0][0];
+    expect(String(event.data.note)).toMatch(/not paid twice/i);
+    expect(String(event.data.note)).not.toMatch(/provider had already paid/i);
+    prisma.__tx.ledger_entries.findFirst.mockResolvedValue(null);
+  });
 });
 
 describe("a case whose payment a chargeback took back", () => {
@@ -1415,53 +1476,142 @@ describe("a case whose payment a chargeback took back", () => {
     reopenedAt: null,
   };
 
-  it("closes the case as settled without a payout, and says a chargeback closed it", async () => {
-    // The chargeback stamp puts "disputed" on the order because the bank pulled the
-    // money back, and the case row keeps its own "manual_pending": the two lanes
-    // hold different fields. Settling this as a hand refund would pay the buyer
-    // twice, once by the clawback and once by the person. Without this branch the
-    // settlement falls through to the payout, writes the ledger row, and then
-    // throws on the order's guarded write, so the case can never be settled at all.
+  it("refuses instead of closing, and names the dispute rather than a remainder", async () => {
+    // "disputed" is written when the dispute OPENS, not when it is lost, so at that
+    // point nobody knows whether the money is gone. Closing the case on it recorded a
+    // closure over a payment that may still be owed; this refuses instead. A won
+    // dispute clears the stamp and the refund is payable again on this path.
+    //
+    // The refusal is ordered ahead of the reservation check below it on purpose: an
+    // order in a dispute that also lost its reservation has to read the dispute,
+    // because that is the cause and the 0.00 remainder is only the effect. This case
+    // carries refundedMinor 0 for exactly that reason.
     prisma.order_cases.findUnique.mockResolvedValue({ ...disputedCase });
-    prisma.orders.findUnique.mockResolvedValue({ ...order, total: 800, refundedMinor: 80_00 });
-    prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: 80_00, refundStatus: "disputed" });
+    prisma.orders.findUnique.mockResolvedValue({ ...order, total: 800, refundedMinor: 0 });
+    prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: 0, refundStatus: "disputed" });
+
+    const result = await settleManualRefund({ caseId: "case-1", adminId: "admin-1" });
+
+    expect(result).toMatchObject({ ok: false, code: 409, reason: "chargeback_dispute" });
+    expect(String((result as any).message)).toMatch(/chargeback dispute/i);
+    expect(String((result as any).message)).not.toMatch(/reservation/i);
+    // Nothing was written and nothing was closed: the case waits for the bank.
+    expect(prisma.__tx.order_cases.update).not.toHaveBeenCalled();
+    expect(prisma.__tx.case_events.create).not.toHaveBeenCalled();
+    expect(prisma.__tx.ledger_entries.create).not.toHaveBeenCalled();
+    expect(prisma.__tx.orders.updateMany).not.toHaveBeenCalled();
+  });
+});
+
+describe("a case whose dispute the bank decided against the shop", () => {
+  const lostCase = {
+    ...openCase,
+    status: "decided",
+    decidedAt: new Date(),
+    refundStatus: "manual_pending",
+    decisionAmountMinor: 80_00,
+    refundKey: "case-refund-case-1",
+    reopenedAt: null,
+  };
+
+  it("closes as settled and releases the reservation the decision recorded", async () => {
+    // The dead end this exists for. A decision records its amount on the order as a
+    // reservation (refundedMinor) before anything is paid, and the dispute handler
+    // leaves manual_pending alone. The lost close used to refuse that order as "a
+    // refund is already recorded", so the loss was never stamped, this arm never
+    // fired, and the case sat at manual_pending with the reservation on the order for
+    // good. A lost dispute means the bank returned the buyer's money: the refund did
+    // happen, the case closes on that, and the reservation - money nobody paid out -
+    // is released rather than left claiming a payout.
+    const lostAt = new Date("2026-12-07T09:00:00Z");
+    prisma.order_cases.findUnique.mockResolvedValue({ ...lostCase });
+    prisma.orders.findUnique.mockResolvedValue({
+      ...order,
+      total: 800,
+      refundedMinor: 80_00,
+      refundStatus: "manual_pending",
+      chargebackLostAt: lostAt,
+    });
+    prisma.__tx.orders.findUnique.mockResolvedValue({
+      refundedMinor: 80_00,
+      refundStatus: "manual_pending",
+      chargebackLostAt: lostAt,
+    });
     prisma.__tx.orders.updateMany.mockResolvedValue({ count: 1 });
 
     const result = await settleManualRefund({ caseId: "case-1", adminId: "admin-1" });
 
-    expect(result).toEqual({ ok: true });
+    expect(result).toEqual({ ok: true, closedWithoutPayout: "chargeback" });
     const caseWrite = prisma.__tx.order_cases.update.mock.calls[0][0];
     expect(caseWrite.data.refundStatus).toBe("manual_settled");
-    // The note has to name the clawback: the case page reads it, and calling a
-    // chargeback a provider refund is the same wrong story this branch exists to stop.
-    expect(String(caseWrite.data.refundReference)).toMatch(/chargeback/i);
-    expect(String(caseWrite.data.refundReference)).not.toMatch(/paid by the payment provider/i);
-    // No money moved by hand, so there is no payout to record.
+    expect(String(caseWrite.data.refundReference)).toMatch(/bank returned this payment/i);
+    // The reservation is gone from the order, by the amount the decision reserved.
+    const release = prisma.__tx.orders.updateMany.mock.calls[0][0];
+    expect(release.data.refundedMinor).toBe(0);
+    expect(release.where).toMatchObject({ id: "order-1", refundedMinor: 80_00 });
+    // Nothing was paid by hand, so no payout row.
     expect(prisma.__tx.ledger_entries.create).not.toHaveBeenCalled();
-    // The only order write is the reservation's clear, never the settlement's
-    // "refunded" write: that one would erase the dispute from the row.
-    expect(prisma.__tx.orders.updateMany).toHaveBeenCalledTimes(1);
-    expect(prisma.__tx.orders.updateMany).toHaveBeenCalledWith({
-      where: { id: "order-1", refundStatus: "disputed" },
-      data: { refundOwedMinor: null, refundNote: null },
-    });
-    const event = prisma.__tx.case_events.create.mock.calls[0][0];
-    expect(String(event.data.note)).toMatch(/chargeback/i);
-    expect(String(event.data.note)).not.toMatch(/provider had already paid/i);
-    // The reference and the note say the same thing: for a seller the reference is
-    // stripped from the case, so the event is the only place they read it.
-    const sentence = "a chargeback had already taken this payment back, so the case was closed as settled without a hand payout";
-    expect(String(caseWrite.data.refundReference)).toContain(sentence);
-    expect(String(event.data.note)).toContain(sentence);
   });
 
-  it("rolls the closure back when the order moved before the reservation could be cleared", async () => {
-    // The clear is guarded on the state this branch read. A zero match means the
-    // row moved under us - a won dispute puts it back to null - so the closure is
-    // rolled back rather than closing a case over an order it no longer describes.
-    prisma.order_cases.findUnique.mockResolvedValue({ ...disputedCase });
-    prisma.orders.findUnique.mockResolvedValue({ ...order, total: 800, refundedMinor: 80_00 });
-    prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: 80_00, refundStatus: "disputed" });
+  it("refuses rather than releasing a pooled figure when another case on the order still holds money", async () => {
+    // The reviewer's example: one case holds a reservation and another case's lost
+    // chargeback is larger, so releasing "this case's amount" out of the order's
+    // running total wipes the first case's money - the field its own settle route
+    // guards on. No arithmetic can say which part of a pooled figure belongs to this
+    // case, so it refuses to a person.
+    const lostAt = new Date("2026-12-07T09:00:00Z");
+    prisma.order_cases.findUnique.mockResolvedValue({ ...lostCase });
+    prisma.orders.findUnique.mockResolvedValue({
+      ...order,
+      total: 800,
+      refundedMinor: 80_00,
+      chargebackLostAt: lostAt,
+    });
+    prisma.__tx.orders.findUnique.mockResolvedValue({
+      refundedMinor: 80_00,
+      refundStatus: "manual_pending",
+      chargebackLostAt: lostAt,
+    });
+    // Once, not for the rest of the file: an assertion that throws before a manual
+    // reset would leave this answer in place for every later case.
+    prisma.__tx.order_cases.count.mockResolvedValueOnce(1);
+
+    const result = await settleManualRefund({ caseId: "case-1", adminId: "admin-1" });
+
+    expect(result).toMatchObject({ ok: false, code: 409, reason: "reservation_not_attributable" });
+    expect(String((result as any).message)).toMatch(/more than one case open/i);
+    // The question this path asks, not only the answer it was handed: a count mock that
+    // answers whatever it is asked cannot see its where change, so emptying either arm
+    // of it left this suite green while another case's money could be released as this
+    // one's.
+    expect(prisma.__tx.order_cases.count).toHaveBeenCalledWith({
+      where: {
+        orderId: "order-1",
+        id: { not: "case-1" },
+        OR: [
+          { status: { in: ["open", "awaiting_seller"] } },
+          { refundStatus: { in: ["pending", "manual", "manual_pending"] } },
+        ],
+      },
+    });
+    expect(prisma.__tx.order_cases.update).not.toHaveBeenCalled();
+    expect(prisma.__tx.orders.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("rolls the closure back when the order moved before the reservation could be released", async () => {
+    const lostAt = new Date("2026-12-07T09:00:00Z");
+    prisma.order_cases.findUnique.mockResolvedValue({ ...lostCase });
+    prisma.orders.findUnique.mockResolvedValue({
+      ...order,
+      total: 800,
+      refundedMinor: 80_00,
+      chargebackLostAt: lostAt,
+    });
+    prisma.__tx.orders.findUnique.mockResolvedValue({
+      refundedMinor: 80_00,
+      refundStatus: "manual_pending",
+      chargebackLostAt: lostAt,
+    });
     prisma.__tx.orders.updateMany.mockResolvedValue({ count: 0 });
 
     await expect(settleManualRefund({ caseId: "case-1", adminId: "admin-1" })).rejects.toThrow(
@@ -1654,5 +1804,258 @@ describe("the seller's reversal rides the decision's transaction", () => {
     // The status write was inside the transaction the ledger failure aborted, so the order
     // is not left marked refunded.
     expect(orderRow.refundStatus).toBeUndefined();
+  });
+});
+
+describe("a chargeback outranks a hand payout", () => {
+  const { DISPUTE_RECONCILIATION_REASON, LOST_CLAIM_RECONCILIATION_REASON } = require("@packages/utils/reconciliation-reason");
+  const manualPending = () =>
+    prisma.order_cases.findUnique.mockResolvedValue({
+      ...openCase,
+      status: "decided",
+      decidedAt: new Date(),
+      refundStatus: "manual_pending",
+      decisionAmountMinor: 30_00,
+      refundKey: "case-refund-case-1",
+    });
+
+  beforeEach(() => {
+    // This file's later cases install their own transaction double; this describe
+    // wants the plain one so "reached the ledger" is readable.
+    prisma.$transaction.mockImplementation(async (fn: any) => fn(prisma.__tx));
+    prisma.__tx.orders.updateMany.mockResolvedValue({ count: 1 });
+    prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: 30_00, refundStatus: "manual_pending" });
+    prisma.__tx.order_cases.update.mockResolvedValue({});
+    prisma.__tx.case_events.create.mockResolvedValue({});
+    prisma.__tx.ledger_entries.create.mockResolvedValue({});
+  });
+
+  it("refuses to settle a cash refund while the payment is in a chargeback dispute", async () => {
+    // The dispute handler keeps a queued refund's status on purpose, so this case
+    // still reads manual_pending while the bank may have taken the money back. Paying
+    // it by hand here pays the buyer twice and the seller's wallet once.
+    manualPending();
+    prisma.orders.findUnique.mockResolvedValue({
+      ...order,
+      total: 800,
+      refundedMinor: 30_00,
+      needsReconciliationAt: new Date(),
+      reconciliationReason: DISPUTE_RECONCILIATION_REASON,
+    });
+
+    const result = await settleManualRefund({ caseId: "case-1", adminId: "admin-1" });
+
+    expect(result).toMatchObject({ ok: false, code: 409, reason: "chargeback_dispute" });
+    expect((result as any).message).toMatch(/chargeback dispute/);
+    // Nothing was written and the provider was not asked: a refusal, not a guess.
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+    expect(prisma.__tx.ledger_entries.create).not.toHaveBeenCalled();
+    expect(prisma.__tx.order_cases.update).not.toHaveBeenCalled();
+  });
+
+  it("closes the case and releases the reservation when the chargeback was already lost", async () => {
+    // A lost dispute means the bank returned the buyer's money, so refusing here was a
+    // dead end: the reservation on the order kept the loss from being stamped, the case
+    // could not be settled by hand, and nothing else could close it. The case closes on
+    // what the bank did, and the reservation - money nobody paid out - is released.
+    manualPending();
+    const lostAt = new Date();
+    prisma.orders.findUnique.mockResolvedValue({
+      ...order,
+      total: 800,
+      refundedMinor: 30_00,
+      chargebackLostAt: lostAt,
+      chargebackLostMinor: 80_000,
+    });
+    prisma.__tx.orders.findUnique.mockResolvedValue({
+      refundedMinor: 30_00,
+      refundStatus: "manual_pending",
+      chargebackLostAt: lostAt,
+    });
+    prisma.__tx.orders.updateMany.mockResolvedValue({ count: 1 });
+
+    const result = await settleManualRefund({ caseId: "case-1", adminId: "admin-1" });
+
+    expect(result).toEqual({ ok: true, closedWithoutPayout: "chargeback" });
+    // No payout row: the money went back through the bank, so nothing is settled by
+    // hand. The seller's loss is a different movement and is pinned in "the seller's
+    // loss on a lost chargeback" below - it is not visible here because this fixture's
+    // order carries no shop, so the writer has nothing to write against either way.
+    expect(prisma.__tx.ledger_entries.create).not.toHaveBeenCalled();
+    expect(prisma.__tx.orders.updateMany.mock.calls[0][0].data.refundedMinor).toBe(0);
+  });
+
+  it("refuses when a chargeback lands between the guard and the payout", async () => {
+    // The guard is a read outside the transaction. The transaction asks the same
+    // question on the row it is about to write, because the one row that matters
+    // here is the one where the bank has just taken the money.
+    manualPending();
+    prisma.orders.findUnique.mockResolvedValue({ ...order, total: 800, refundedMinor: 30_00 });
+    prisma.__tx.orders.findUnique.mockResolvedValue({
+      refundedMinor: 30_00,
+      refundStatus: "manual_pending",
+      needsReconciliationAt: new Date(),
+      reconciliationReason: DISPUTE_RECONCILIATION_REASON,
+    });
+
+    const result = await settleManualRefund({ caseId: "case-1", adminId: "admin-1" });
+
+    expect(result).toMatchObject({ ok: false, code: 409, reason: "chargeback_dispute" });
+    expect(prisma.__tx.ledger_entries.create).not.toHaveBeenCalled();
+    expect(prisma.__tx.orders.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("still settles when the stamp was written for another reason, so the guard is narrow", async () => {
+    manualPending();
+    prisma.orders.findUnique.mockResolvedValue({
+      ...order,
+      total: 800,
+      refundedMinor: 30_00,
+      needsReconciliationAt: new Date(),
+      reconciliationReason: LOST_CLAIM_RECONCILIATION_REASON,
+    });
+
+    const result = await settleManualRefund({ caseId: "case-1", adminId: "admin-1" });
+
+    expect(result).toMatchObject({ ok: true });
+    expect(prisma.__tx.ledger_entries.create).toHaveBeenCalled();
+  });
+});
+
+// The seller's side of a lost chargeback, on the path a case reservation creates.
+//
+// The dispute handler is the only thing that marks an order "disputed", and it
+// refuses to do that on an order carrying a refund state - a case reservation is one
+// of those, on purpose, so a won dispute can resume the refund. So on this path no
+// sync derives a chargeback movement from the status, and the loss was carried zero
+// times: the bank's money left, the seller kept the earning, and the order sat in the
+// refund queue for good. The writer now derives the debit from the loss the close
+// records on the order, and its key is one per order, so a dispute handler that got
+// there first still leaves exactly one row.
+describe("the seller's loss on a lost chargeback", () => {
+  const ORDER = {
+    ...order,
+    id: "order-1",
+    total: 800,
+    paymentMethod: "Credit Card",
+    shopId: "shop-1",
+    status: "Paid",
+    deliveryStatus: "Delivered",
+    deliveredAt: new Date("2026-12-01T10:00:00Z"),
+    fundsHeldBy: "platform",
+    platformFeeMinor: 20_000,
+    platformFeeRecordedAt: new Date("2026-12-01T10:00:00Z"),
+    refundStatus: "manual_pending",
+    refundedMinor: 30_00,
+    chargebackLostAt: new Date("2026-12-05T09:00:00Z"),
+    chargebackLostMinor: 80_000,
+  };
+
+  // An in-memory ledger with the unique index the real one has. The writer's
+  // idempotency is the database's, so a fake that answered every insert would let a
+  // second debit through and prove nothing about the second run.
+  let rows: any[];
+  const chargebacks = () => rows.filter((row) => row.entryType === "chargeback_loss");
+  const balance = () =>
+    rows
+      .filter((row) => row.entryType === "sale_earning" && row.direction === "credit")
+      .reduce((sum, row) => sum + row.amountMinor, 0) -
+    rows
+      .filter((row) => row.direction === "debit")
+      .reduce((sum, row) => sum + row.amountMinor, 0);
+  const installLedger = (client: any) => {
+    client.ledger_entries.findMany = jest.fn(async (args: any) =>
+      rows.filter(
+        (row) => row.orderId === args?.where?.orderId && row.account === args?.where?.account,
+      ),
+    );
+    client.ledger_entries.create = jest.fn(async (args: any) => {
+      if (rows.some((row) => row.idempotencyKey === args.data.idempotencyKey)) {
+        throw Object.assign(new Error("E11000 duplicate key"), { code: "P2002" });
+      }
+      rows.push(args.data);
+      return args.data;
+    });
+  };
+
+  beforeEach(() => {
+    rows = [
+      // The order earned at delivery, before anything went wrong: 800 charged, 200 of
+      // commission recorded, 600 the seller's.
+      {
+        orderId: "order-1",
+        account: "seller",
+        entryType: "sale_earning",
+        direction: "credit",
+        amountMinor: 60_000,
+        idempotencyKey: "order:order-1:earning",
+      },
+    ];
+    installLedger(prisma.__tx);
+    // The belt that runs after the commit writes through the plain client, so it has
+    // to see the same rows: a second debit from there would be as wrong as one from
+    // inside the transaction.
+    installLedger(prisma);
+    prisma.$transaction.mockImplementation(async (fn: any) => fn(prisma.__tx));
+    prisma.__tx.orders.updateMany.mockResolvedValue({ count: 1 });
+    prisma.__tx.order_cases.update.mockResolvedValue({});
+    prisma.__tx.case_events.create.mockResolvedValue({});
+    prisma.order_cases.findUnique.mockResolvedValue({
+      ...openCase,
+      status: "decided",
+      decidedAt: new Date(),
+      refundStatus: "manual_pending",
+      decisionAmountMinor: 30_00,
+      refundKey: "case-refund-case-1",
+    });
+    prisma.orders.findUnique.mockResolvedValue({ ...ORDER });
+    prisma.__tx.orders.findUnique.mockResolvedValue({ ...ORDER });
+  });
+
+  const close = () => settleManualRefund({ caseId: "case-1", adminId: "admin-1" });
+
+  it("takes the seller's earning when the bank took the payment", async () => {
+    expect(balance()).toBe(60_000);
+
+    const result = await close();
+
+    expect(result).toEqual({ ok: true, closedWithoutPayout: "chargeback" });
+    // One debit, of the whole earning: what the platform lost on this order is what
+    // the seller was credited for it.
+    expect(chargebacks()).toHaveLength(1);
+    expect(chargebacks()[0]).toMatchObject({
+      direction: "debit",
+      amountMinor: 60_000,
+      idempotencyKey: "order:order-1:chargeback",
+    });
+    expect(balance()).toBe(0);
+  });
+
+  it("still carries it once when the dispute handler wrote the debit first", async () => {
+    // The other order of events: the bank pulled the payment before the case decided,
+    // so the handler marked the order "disputed" and synced it. The close has to find
+    // that row and add nothing.
+    rows.push({
+      orderId: "order-1",
+      account: "seller",
+      entryType: "chargeback_loss",
+      direction: "debit",
+      amountMinor: 60_000,
+      idempotencyKey: "order:order-1:chargeback",
+    });
+
+    const result = await close();
+
+    expect(result).toEqual({ ok: true, closedWithoutPayout: "chargeback" });
+    expect(chargebacks()).toHaveLength(1);
+    expect(balance()).toBe(0);
+  });
+
+  it("adds no second debit when the same close runs again", async () => {
+    await close();
+    await close();
+
+    expect(chargebacks()).toHaveLength(1);
+    expect(balance()).toBe(0);
   });
 });

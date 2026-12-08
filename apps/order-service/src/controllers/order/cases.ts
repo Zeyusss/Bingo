@@ -5,6 +5,7 @@
 // message: the error middleware logs it with the request, answers the client a
 // generic 500, and keeps Prisma's text (a file path, a code excerpt) on the
 // server. Answering error.message here put that text on an admin's screen.
+import { handPayoutBlockedByDispute } from "@packages/utils/reconciliation-chargeback";
 import { NextFunction, Request, Response } from "express";
 import prisma from "@packages/libs/prisma";
 import { Prisma } from "@prisma/client";
@@ -709,7 +710,27 @@ export const getCase = async (req: Request, res: Response, next: NextFunction) =
     const shown = isSeller
       ? (({ refundReference, ...rest }: any) => rest)(orderCase)
       : orderCase;
-    return res.status(200).json({ case: shown, events, role: isAdmin ? "admin" : isBuyer ? "buyer" : "seller" });
+    // The admin's panel is the screen that records a hand payout, so it is the one
+    // that has to know a chargeback stands in the way. Without this it reads "pay
+    // the buyer, then record it here" and the record is refused after the money has
+    // left. The rule is the settle route's own, from one definition.
+    let handPayoutBlocked: string | null = null;
+    if (isAdmin) {
+      const order = await prisma.orders.findUnique({
+        where: { id: String(req.params.orderId) },
+        select: {
+          needsReconciliationAt: true,
+          reconciliationReason: true,
+          chargebackLostAt: true,
+          chargebackLostMinor: true,
+        },
+      });
+      const block = handPayoutBlockedByDispute(order ?? {});
+      handPayoutBlocked = block.blocked ? block.message : null;
+    }
+    return res
+      .status(200)
+      .json({ case: shown, events, handPayoutBlocked, role: isAdmin ? "admin" : isBuyer ? "buyer" : "seller" });
   } catch (error: any) {
     return next(error);
   }
@@ -1009,8 +1030,13 @@ export const settleRefund = async (req: Request, res: Response) => {
       adminId,
       reference: req.body?.reference ? String(req.body.reference).slice(0, 200) : null,
     });
-    if (!result.ok) return sendApiError(res, result.code, result.message);
-    return res.status(200).json({ settled: true });
+    // The reason travels with the sentence: the panel reads a 409 differently when
+    // the refusal is "someone else settled it" than when it is the route saying no.
+    if (!result.ok) return sendApiError(res, result.code, result.message, { reason: result.reason });
+    // An ok that paid nothing is a real outcome of this route: the money had
+    // already gone back, so the case was closed as settled. The screen has to be
+    // able to tell that apart from a hand payout it just recorded.
+    return res.status(200).json({ settled: true, closedWithoutPayout: result.closedWithoutPayout ?? null });
   } catch (error: any) {
     // The admin reads this response. A driver message carries a file path and a
     // code excerpt, so the detail goes to the log and the admin gets a sentence.

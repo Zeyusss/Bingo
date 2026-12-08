@@ -157,7 +157,32 @@ const RefundsNeedingAttentionPage = () => {
               saying "0 refunds need a person" would clear it falsely. */}
           {error
             ? "The queue could not be read, so how many refunds need a person is not known."
-            : `${total} ${total === 1 ? "refund needs" : "refunds need"} a person`}
+            : (() => {
+                // Two different counts, never one clause doing both jobs. A row a
+                // chargeback took back is not work for a person on this screen, so
+                // it is not added to "needs a person" and then qualified in the same
+                // breath - that read as two rows where there was one, and the first
+                // half still invited the action the guard refuses.
+                const blockedOnPage = rows.filter((row) => row.handPayoutBlocked).length;
+                const actionableOnPage = rows.length - blockedOnPage;
+                if (!loading && blockedOnPage > 0 && actionableOnPage === 0) {
+                  return blockedOnPage === 1
+                    ? "No refund on this page can be settled by hand. The one row here is blocked by a chargeback, and it says why."
+                    : `No refund on this page can be settled by hand. All ${blockedOnPage} rows here are blocked, and each says why.`;
+                }
+                if (blockedOnPage > 0) {
+                  // The server's total counts the blocked rows too, so pairing it
+                  // with the blocked count said a blocked row needed a person in
+                  // the same breath as saying it could not be settled. Two numbers,
+                  // two disjoint sets: what a person can act on here, and what they
+                  // cannot.
+                  return (
+                    `${actionableOnPage} on this page ${actionableOnPage === 1 ? "needs" : "need"} a person, ` +
+                    `and ${blockedOnPage} here ${blockedOnPage === 1 ? "cannot" : "cannot"} be settled by hand`
+                  );
+                }
+                return `${total} ${total === 1 ? "refund needs" : "refunds need"} a person`;
+              })()}
         </span>
         <div className="flex items-center gap-2">
           <button

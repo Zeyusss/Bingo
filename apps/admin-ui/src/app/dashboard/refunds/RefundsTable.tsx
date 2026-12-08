@@ -72,12 +72,22 @@ const RefundsTable = ({
                 ) : null}
               </div>
               <p className="mt-1.5 text-gray-900">{refundReason(row)}</p>
-              {row.refundNote && (
+              {/* Not on a blocked row: the note is the order's own "it has to be sent
+                  by hand", and a sentence inviting the transfer under the reason it
+                  cannot happen is the same defect one line down. */}
+              {row.refundNote && !row.handPayoutBlocked && (
                 <p className="mt-1 text-xs text-gray-500 break-words">{row.refundNote}</p>
               )}
             </div>
             <div className="flex shrink-0 flex-col items-end gap-1 text-right">
-              {row.settleThroughCase ? (
+              {row.handPayoutBlocked ? (
+                // The figure is the invitation. On a row the bank has already
+                // refunded there is nothing to send, so the cell says what happened
+                // instead of naming an amount to pay.
+                <div className="text-gray-600 whitespace-nowrap">
+                  {row.handPayoutBlockedLost ? "Taken back by the bank" : "In a chargeback dispute"}
+                </div>
+              ) : row.settleThroughCase ? (
                 <div className="text-gray-600 whitespace-nowrap">Paid by the provider</div>
               ) : owed === null ? (
                 <div className="text-gray-600 whitespace-nowrap">No amount recorded</div>
@@ -96,7 +106,11 @@ const RefundsTable = ({
                   ? ` \u00b7 ${row.refundAttempts} ${row.refundAttempts === 1 ? "attempt" : "attempts"}`
                   : ""}
               </div>
-              {row.settleThroughCase ? (
+              {row.handPayoutBlocked ? (
+                // No action at all: the reason above is the answer, and a button
+                // here would invite a payout the route refuses.
+                <span className="text-xs text-gray-500">Not payable by hand</span>
+              ) : row.settleThroughCase ? (
                 <Link
                   href={`/order/${row.id}`}
                   className="inline-flex items-center rounded-lg border border-gray-300 px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50"

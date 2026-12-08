@@ -601,6 +601,26 @@ export const closeLostChargeback = async (
       );
     }
 
+    // The dispute's own status goes with the stamp. This close cleared the stamp and
+    // wrote no refundStatus, so an order the dispute handler had marked "disputed"
+    // kept it: the case route went on refusing with "record what the bank decided on
+    // the reconciliation queue first" over a queue row that was gone. Scoped to
+    // "disputed", so a reservation or a real refund state is never erased here, and
+    // guarded on the value this action read: a zero match means the row moved after
+    // the loss was written, and that is thrown rather than left as an order still
+    // marked disputed with a loss on it - the same dead end in a smaller form.
+    if (String(order.refundStatus ?? "").trim() === "disputed") {
+      const unstamped = await prisma.orders.updateMany({
+        where: { id: order.id, refundStatus: "disputed" },
+        data: { refundStatus: null },
+      });
+      if (unstamped.count !== 1) {
+        throw new Error(
+          `the chargeback loss was recorded on order ${order.id} but its disputed refund status was not cleared, so the order still reads as disputed; a person has to clear it`,
+        );
+      }
+    }
+
     await writeAuditLog({
       actorType: "admin",
       actorId: req.user.id,

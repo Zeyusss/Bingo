@@ -106,19 +106,24 @@ it("records the payout against the case route, with the reference the admin type
   await waitFor(() =>
     expect(postMock).toHaveBeenCalledWith("/order/api/cases/case-1/settle-refund", { reference: "TRX-9" })
   );
-  await waitFor(() => expect(screen.getByText(/The buyer has been told the money was paid/)).toBeTruthy());
-  // Said once. The intro paragraph used to repeat this sentence over the same
-  // confirmation, so the panel said the same thing twice.
-  expect(screen.getAllByText(/buyer has been told/i).length).toBe(1);
+  // The sentence has to be true. Nothing notifies the buyer from this route, and
+  // this panel used to say they had been told.
+  await waitFor(() =>
+    expect(screen.getByText(/The ledger row and the case are written\. This screen does not notify the buyer\./)).toBeTruthy()
+  );
+  expect(screen.queryByText(/buyer has been told/i)).toBeNull();
   // And the amount cell stops being an instruction to pay: the case is paid.
   expect(screen.queryByText("Amount to pay the buyer")).toBeNull();
   expect(screen.getByText("Refund amount")).toBeTruthy();
 });
 
-it("reads a 409 as someone else settling it, not as a failure", async () => {
+it("reads the already-settled 409 as someone else settling it, not as a failure", async () => {
   getMock.mockResolvedValue({ data: { case: handCase() } });
   postMock.mockRejectedValue({
-    response: { status: 409, data: { message: "This case is not waiting for a hand refund." } },
+    response: {
+      status: 409,
+      data: { message: "This cash refund has already been settled, so nothing more was written.", details: { reason: "already_settled" } },
+    },
   });
   render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
   await waitFor(() => expect(screen.getByText("Refund by hand")).toBeTruthy());
@@ -138,4 +143,66 @@ it("reads a 409 as someone else settling it, not as a failure", async () => {
   expect(screen.getByText("paid")).toBeTruthy();
   expect(screen.queryByText(/waiting to be paid by hand/)).toBeNull();
   expect(screen.queryByText("Amount to pay the buyer")).toBeNull();
+});
+
+it("shows the route's own refusal instead of calling it a race", async () => {
+  // Every 409 used to read as "someone else settled this case", which is a false
+  // statement for a refusal that has nothing to do with a race - and it hid the
+  // sentence that says why no money was written. A chargeback that already took the
+  // payment back is the one an admin must not miss.
+  getMock.mockResolvedValue({ data: { case: handCase() } });
+  const chargeback =
+    "This payment was taken back through a chargeback, so the buyer already has the money. Recording a hand payout would pay them twice, so nothing was written. The chargeback recorded on this order is what closes it.";
+  postMock.mockRejectedValue({
+    response: { status: 409, data: { message: chargeback, details: { reason: "chargeback_dispute" } } },
+  });
+
+  render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
+  await waitFor(() => expect(screen.getByText("Refund by hand")).toBeTruthy());
+  fireEvent.click(screen.getByText("I paid this by hand"));
+  fireEvent.click(screen.getByText("Yes, record the payout"));
+
+  await waitFor(() => expect(screen.getByRole("alert")).toBeTruthy());
+  expect(screen.getByRole("alert").textContent).toBe(chargeback);
+  expect(screen.queryByText(/Someone else settled this case/)).toBeNull();
+});
+
+it("stops inviting the transfer when a chargeback stands in the way", async () => {
+  // The refusal at the record step is one step too late: this panel tells a person
+  // to pay the buyer, and money that has left is not refused by a route. So the
+  // panel must not instruct, must not present the amount as payable, and must not
+  // offer the button.
+  const blocked =
+    "This payment was taken back through a chargeback, so the buyer already has the money. Recording a hand payout would pay them twice, so nothing was written. The chargeback recorded on this order is what closes it.";
+  getMock.mockResolvedValue({ data: { case: handCase(), handPayoutBlocked: blocked } });
+
+  render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
+  // The heading stops inviting too: "Refund by hand" over a body that says nothing
+  // should be sent by hand is the same invitation in a larger font.
+  await waitFor(() => expect(screen.getByText("Refund, not payable by hand")).toBeTruthy());
+  expect(screen.queryByText("Refund by hand")).toBeNull();
+
+  expect(screen.getByText(blocked)).toBeTruthy();
+  expect(screen.queryByText(/pay the buyer, then record it here/)).toBeNull();
+  expect(screen.queryByText("Amount to pay the buyer")).toBeNull();
+  expect(screen.queryByText("I paid this by hand")).toBeNull();
+  expect(screen.queryByText("Yes, record the payout")).toBeNull();
+});
+
+it("says nothing was paid when the route closed the case without a payout", async () => {
+  // The closure returns ok rather than 409: the case IS settled, just not by this
+  // person's money. One success sentence for both told an admin a payout had been
+  // recorded that never happened.
+  getMock.mockResolvedValue({ data: { case: handCase() } });
+  postMock.mockResolvedValue({ data: { settled: true, closedWithoutPayout: "hand_payout_recorded" } });
+
+  render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
+  await waitFor(() => expect(screen.getByText("Refund by hand")).toBeTruthy());
+  fireEvent.click(screen.getByText("I paid this by hand"));
+  fireEvent.click(screen.getByText("Yes, record the payout"));
+
+  await waitFor(() =>
+    expect(screen.getByText(/A hand payout was already recorded on this order, so the case was closed as settled and nothing was paid a second time/)).toBeTruthy()
+  );
+  expect(screen.queryByText(/ledger row and the case are written/)).toBeNull();
 });

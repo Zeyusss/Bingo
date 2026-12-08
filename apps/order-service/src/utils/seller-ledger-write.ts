@@ -59,6 +59,10 @@ export const ORDER_LEDGER_SELECT = {
   refundStatus: true,
   refundUnattributedAt: true,
   fundsHeldBy: true,
+  // The loss a person recorded on the order. The chargeback debit is derived from it
+  // as well as from the disputed status, so a sync that cannot see it writes nothing.
+  chargebackLostAt: true,
+  chargebackLostMinor: true,
   deliveryStatus: true,
   deliveredAt: true,
   deliveryConfirmedAt: true,

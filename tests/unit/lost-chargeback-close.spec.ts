@@ -104,7 +104,8 @@ describe("closing a lost chargeback", () => {
 
     expect(next).not.toHaveBeenCalled();
     expect(statusOf(res)).toBe(200);
-    expect(db.orders.updateMany).toHaveBeenCalledTimes(1);
+    // Two writes now: the loss on the order, then the dispute's own status off it.
+    expect(db.orders.updateMany.mock.calls[0][0].data.chargebackLostAt).toBeInstanceOf(Date);
     const write = db.orders.updateMany.mock.calls[0][0];
     expect(write.where).toEqual({
       id: ORDER_ID,
@@ -171,14 +172,30 @@ describe("closing a lost chargeback", () => {
     expect(db.orders.updateMany).not.toHaveBeenCalled();
   });
 
-  it("refuses an order that already records a refund", async () => {
+  it("refuses an order whose refund really moved", async () => {
     // The money went back to the buyer as well as to the bank; a loss close would
-    // hide a refund that really happened.
-    const { res } = await call(undefined, lostChargebackOrder({ refundedMinor: 10000, refundStatus: "disputed" }));
+    // hide a refund that really happened. Only "refunded" says the money moved.
+    const { res } = await call(undefined, lostChargebackOrder({ refundedMinor: 10000, refundStatus: "refunded" }));
 
     expect(statusOf(res)).toBe(409);
     expect(refusal(res)).toContain("refund is already recorded");
     expect(db.orders.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("closes an order whose refund is only a reservation", async () => {
+    // The dead end: a case decision records its amount on the order as a reservation
+    // before anything is paid, and the dispute handler leaves manual_pending alone.
+    // Reading that figure as a refund that happened refused this close on the one row
+    // it exists for, so the loss was never stamped and the case had no way out. The
+    // case lane's lost arm releases the reservation once the loss is on the order.
+    const { res } = await call(
+      undefined,
+      lostChargebackOrder({ refundedMinor: 10000, refundStatus: "manual_pending" }),
+    );
+
+    expect(statusOf(res)).toBe(200);
+    // Two writes now: the loss on the order, then the dispute's own status off it.
+    expect(db.orders.updateMany.mock.calls[0][0].data.chargebackLostAt).toBeInstanceOf(Date);
   });
 
   it("refuses an order whose refund is on its way", async () => {
@@ -187,6 +204,47 @@ describe("closing a lost chargeback", () => {
     expect(statusOf(res)).toBe(409);
     expect(refusal(res)).toContain("refund path");
     expect(db.orders.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("takes the dispute's own status off the order it closes", async () => {
+    // This close cleared the stamp and wrote no refundStatus, so the order kept
+    // "disputed" and the case route went on refusing with "record what the bank
+    // decided on the reconciliation queue first" over a queue row that was gone.
+    const { res } = await call(undefined, lostChargebackOrder({ refundStatus: "disputed" }));
+
+    expect(statusOf(res)).toBe(200);
+    expect(db.orders.updateMany).toHaveBeenCalledWith({
+      where: { id: ORDER_ID, refundStatus: "disputed" },
+      data: { refundStatus: null },
+    });
+  });
+
+  it("refuses an order whose refund is marked manual, and sends it to a person", async () => {
+    // "manual" is also what the sweep writes over a pending refund it could not
+    // confirm, so the row may be a refund whose status was lost rather than a
+    // reservation. Closing it as a loss would leave the buyer holding the provider's
+    // refund and the bank's reversal, and the order reading as less refunded than the
+    // money that moved. The provider is not asked from inside this transaction.
+    const { res } = await call(undefined, lostChargebackOrder({ refundStatus: "manual", refundedMinor: 10000 }));
+
+    expect(statusOf(res)).toBe(409);
+    expect(refusal(res)).toContain("refund whose status was lost rather than a reservation");
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("throws when the disputed status cannot be cleared", async () => {
+    // The loss was written and the order still reads "disputed": that is the dead end
+    // again, so it is thrown loudly instead of returned as a success.
+    db.orders.findUnique.mockResolvedValue(lostChargebackOrder({ refundStatus: "disputed" }));
+    db.orders.updateMany
+      .mockResolvedValueOnce({ count: 1 })
+      .mockResolvedValueOnce({ count: 0 });
+
+    const { res, next } = await call();
+
+    expect(statusOf(res)).not.toBe(200);
+    expect(next).toHaveBeenCalled();
+    expect(String((next.mock.calls[0][0] as Error)?.message)).toContain("still reads as disputed");
   });
 
   it("refuses an order that is not stamped", async () => {

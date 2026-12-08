@@ -43,13 +43,25 @@ export default function CaseRefundPanel({ orderId, orderRef }: { orderId: string
   const [recorded, setRecorded] = useState(false);
   const [taken, setTaken] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
+  // The server's sentence when a chargeback stands between this payout and the
+  // money. It has to arrive before the click: the panel instructs a person to send
+  // real money, and a refusal at the record step is one step too late.
+  const [blocked, setBlocked] = useState<string | null>(null);
+  // What the route actually did. It has three ok outcomes: a hand payout recorded,
+  // and two closures where nothing was paid because the money had already gone
+  // back. One sentence for all three told an admin the payout was recorded when it
+  // was not - and told them the buyer had been told, which nothing does.
+  const [settledNote, setSettledNote] = useState<string | null>(null);
 
   useEffect(() => {
     let live = true;
     (async () => {
       try {
         const res = await axiosInstance.get(`/order/api/cases/${orderId}`);
-        if (live) setRow(res?.data?.case ?? null);
+        if (live) {
+          setRow(res?.data?.case ?? null);
+          setBlocked(res?.data?.handPayoutBlocked ?? null);
+        }
       } catch {
         // No case on this order, or it cannot be read: nothing to record here,
         // and an empty panel is better than a control that would come back 404.
@@ -65,25 +77,38 @@ export default function CaseRefundPanel({ orderId, orderRef }: { orderId: string
 
   const owedMinor = Number(row.refundOwedMinor ?? row.decisionAmountMinor ?? 0);
   const amount = formatEgp(owedMinor / 100);
-  const waiting = row.refundStatus === "manual_pending" && !recorded && !taken;
+  const waiting = row.refundStatus === "manual_pending" && !recorded && !taken && !blocked;
 
   const settle = async () => {
     setPosting(true);
     setFailure(null);
     try {
-      await axiosInstance.post(`/order/api/cases/${row.id}/settle-refund`, {
+      const res = await axiosInstance.post(`/order/api/cases/${row.id}/settle-refund`, {
         reference: reference.trim() ? reference.trim() : null,
       });
+      const closed = res?.data?.closedWithoutPayout;
+      setSettledNote(
+        closed === "chargeback"
+          ? "Recorded. The bank returned this payment to the buyer through a chargeback, so the case was closed as settled and nothing was paid by hand. This screen does not notify the buyer."
+          : closed === "hand_payout_recorded"
+          ? "Recorded. A hand payout was already recorded on this order, so the case was closed as settled and nothing was paid a second time. This screen does not notify the buyer."
+          : closed === "provider_refund"
+            ? "Recorded. The payment provider had already paid this refund, so the case was closed as settled and nothing was paid by hand. This screen does not notify the buyer."
+            : "Recorded. The ledger row and the case are written. This screen does not notify the buyer."
+      );
       setRecorded(true);
       setConfirming(false);
     } catch (err: any) {
       const status = err?.response?.status;
       const message = err?.response?.data?.message;
-      if (status === 409) {
-        // Two admins can have this page open, and the case route is the one that
-        // decides who is first. The second click is not a failure: the payout is
-        // recorded and the case is closed, so the only useful thing to say is
-        // that someone else got there first.
+      const reason = err?.response?.data?.details?.reason;
+      // One 409 means someone else got there first: two admins can have this page
+      // open, and the case route decides who is first. The others are the route's
+      // own refusals, and each has its own sentence. Reading every 409 as "someone
+      // else settled this" told the admin a false thing and hid the reason - a
+      // chargeback that already took the payment back read as a race, so the panel
+      // invited nobody to look at the money.
+      if (status === 409 && reason === "already_settled") {
         setTaken(true);
         setConfirming(false);
       } else {
@@ -97,8 +122,14 @@ export default function CaseRefundPanel({ orderId, orderRef }: { orderId: string
   return (
     <section className="mb-10" aria-labelledby="case-refund-heading">
       <div className="bg-gray-800/80 rounded-xl shadow-lg p-6 border border-amber-700/40">
-        <h2 id="case-refund-heading" className="text-lg font-bold text-gray-100 mb-1">Refund by hand</h2>
-        {waiting ? (
+        <h2 id="case-refund-heading" className="text-lg font-bold text-gray-100 mb-1">
+          {blocked && !recorded && !taken ? "Refund, not payable by hand" : "Refund by hand"}
+        </h2>
+        {blocked ? (
+          <p className="text-sm text-amber-300 mb-4" role="status">
+            {blocked}
+          </p>
+        ) : waiting ? (
           <p className="text-sm text-gray-400 mb-4">
             This order's refund was decided by hand and has not been paid out yet. The money moves outside
             this dashboard: pay the buyer, then record it here.
@@ -123,7 +154,11 @@ export default function CaseRefundPanel({ orderId, orderRef }: { orderId: string
           </div>
           <div>
             <dt className="text-xs uppercase tracking-wide text-gray-400">Case state</dt>
-            <dd className="font-semibold text-gray-200">{stateWords(recorded || taken ? "refunded" : row.refundStatus)}</dd>
+            <dd className="font-semibold text-gray-200">
+              {blocked && !recorded && !taken
+                ? "not payable by hand"
+                : stateWords(recorded || taken ? "refunded" : row.refundStatus)}
+            </dd>
           </div>
         </dl>
 
@@ -183,7 +218,7 @@ export default function CaseRefundPanel({ orderId, orderRef }: { orderId: string
 
         {recorded && (
           <p className="flex items-center gap-2 text-sm text-green-400">
-            <CheckCircle2 className="w-4 h-4" /> Recorded. The buyer has been told the money was paid.
+            <CheckCircle2 className="w-4 h-4" /> {settledNote}
           </p>
         )}
         {taken && (

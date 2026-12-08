@@ -30,6 +30,15 @@ export interface RefundQueueRow {
   refundAttempts?: number | null;
   refundLastAttemptAt?: string | null;
   refundedMinor?: number | null;
+  /**
+   * Set by the server when a chargeback stands between this row and a hand payout,
+   * with the sentence to show instead of the invitation. The screen cannot work
+   * this out: a queued refund keeps its status while the payment is disputed, so a
+   * row here can be one the bank has already refunded.
+   */
+  handPayoutBlocked?: string | null;
+  /** True when the loss is recorded; false when the dispute is still open. */
+  handPayoutBlockedLost?: boolean | null;
   createdAt?: string | null;
   updatedAt?: string | null;
   user?: { id?: string | null; name?: string | null; email?: string | null } | null;
@@ -49,6 +58,10 @@ export const settleConfirmText = (refundStatus?: string | null): string =>
 
 /** Why a refund needs a person, in words that say what has to happen. */
 export function refundReason(order: RefundQueueRow): string {
+  // First, before any invitation: a row a chargeback already took back must not
+  // read as something to send. The server's sentence says why, and it replaces the
+  // "send it by hand" line rather than sitting beside it.
+  if (order.handPayoutBlocked) return order.handPayoutBlocked;
   // The provider's event writes "refunded" on the order, so the switch below has
   // no state to read: what needs a person is the case, not the money.
   if (order.settleThroughCase) {

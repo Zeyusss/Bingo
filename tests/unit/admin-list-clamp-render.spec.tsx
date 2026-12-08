@@ -151,6 +151,37 @@ describe("refunds", () => {
     expect(requested).toContain(2);
     expect(requested[requested.length - 1]).toBe(1);
   });
+  it("does not count a blocked row as work for a person", async () => {
+    // The page holds one row, and it is the one that cannot be settled by hand.
+    // "1 refund needs a person, and 1 on this page cannot be settled by hand" read
+    // as two rows and still invited the action.
+    http.get.mockResolvedValue({
+      data: {
+        orders: [
+          {
+            id: "o1",
+            status: "Paid",
+            refundStatus: "manual",
+            refundOwedMinor: 40000,
+            total: 400,
+            canSettle: false,
+            handPayoutBlocked:
+              "This payment was taken back through a chargeback, so the buyer already has the money.",
+          },
+        ],
+        total: 1,
+        totalPages: 1,
+      },
+    });
+
+    render(React.createElement(RefundsNeedingAttentionPage));
+
+    await waitFor(() =>
+      expect(screen.getByText(/No refund on this page can be settled by hand/)).toBeTruthy()
+    );
+    expect(screen.getByText(/The one row here is blocked by a chargeback/)).toBeTruthy();
+    expect(screen.queryByText(/refund needs a person/)).toBeNull();
+  });
 });
 
 describe("cron jobs", () => {

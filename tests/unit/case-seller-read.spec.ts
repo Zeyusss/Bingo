@@ -8,6 +8,9 @@ jest.mock("@packages/libs/prisma", () => {
     order_cases: { findFirst: jest.fn() },
     case_events: { findMany: jest.fn() },
     shops: { findUnique: jest.fn() },
+    // The admin's read now asks the order whether a chargeback stands in the way of
+    // a hand payout, so the mock has to answer that query as well as the case one.
+    orders: { findUnique: jest.fn() },
   };
   return { __esModule: true, default: prisma };
 });
@@ -33,6 +36,14 @@ const theCase = {
   refundReference: "pi_3Qsecret",
 };
 
+// An order carrying no chargeback: the read must answer null, not a sentence.
+const NO_DISPUTE = {
+  needsReconciliationAt: null,
+  reconciliationReason: null,
+  chargebackLostAt: null,
+  chargebackLostMinor: null,
+};
+
 const makeRes = () => {
   const res: any = {};
   res.status = jest.fn().mockReturnValue(res);
@@ -54,6 +65,7 @@ beforeEach(() => {
   db.shops.findUnique.mockImplementation(async ({ where }: any) =>
     where.id === "shop-1" ? { id: "shop-1", sellerId: "seller-1" } : null,
   );
+  db.orders.findUnique.mockResolvedValue(NO_DISPUTE);
 });
 
 describe("who may read a case", () => {
@@ -86,5 +98,65 @@ describe("who may read a case", () => {
 
     expect(res.status).toHaveBeenCalledWith(200);
     expect(body.role).toBe("admin");
+  });
+});
+
+// The admin's panel is the screen that records a hand payout, so the read carries
+// the reason it must not: a chargeback already took the money back, and paying by
+// hand on top of it pays the buyer twice. Pinned in both directions, because a
+// field that is always null reads the same as one that is never set.
+describe("the hand payout the panel must not offer", () => {
+  it("tells an admin the bank already returned the money", async () => {
+    db.orders.findUnique.mockResolvedValue({
+      needsReconciliationAt: null,
+      reconciliationReason: null,
+      chargebackLostAt: new Date("2026-12-05T09:00:00Z"),
+      chargebackLostMinor: 25000,
+    });
+
+    const { res, body } = await read({ user: { id: "admin-1", role: "admin" } });
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(body.handPayoutBlocked).toBe(
+      "This payment was taken back through a chargeback, so the buyer already has the money. " +
+        "Recording a hand payout would pay them twice, so nothing was written and nothing " +
+        "should be sent by hand on this order.",
+    );
+  });
+
+  it("says nothing on an order with no dispute on it", async () => {
+    const { body } = await read({ user: { id: "admin-1", role: "admin" } });
+
+    expect(body.handPayoutBlocked).toBeNull();
+  });
+
+  it("does not read the order at all for a buyer", async () => {
+    // The buyer's copy never carried the field and must not start: the order read is
+    // the admin branch's, and a buyer asking for their own case pays for no query.
+    const { body } = await read({ user: { id: "buyer-1", role: "buyer" } });
+
+    expect(db.orders.findUnique).not.toHaveBeenCalled();
+    // The field is on every response and null for a buyer: the panel's sentence is
+    // an admin's, and the buyer's page has no hand payout to refuse.
+    expect(body.handPayoutBlocked).toBeNull();
+  });
+
+  it("asks the order for the four dispute columns and nothing else", async () => {
+    // The admin read is a new query on a route that already returned the case, and a
+    // mocked client answers whatever it is asked: the shape of the select is the part
+    // no assertion on the answer can see. Widening it would send fields off the order
+    // row (addresses, payment ids) through a route that never meant to carry them, so
+    // the select is pinned whole rather than by the four keys being present.
+    await read({ user: { id: "admin-1", role: "admin" } });
+
+    expect(db.orders.findUnique).toHaveBeenCalledTimes(1);
+    const [call] = db.orders.findUnique.mock.calls[0];
+    expect(call.where).toEqual({ id: "order-1" });
+    expect(call.select).toEqual({
+      needsReconciliationAt: true,
+      reconciliationReason: true,
+      chargebackLostAt: true,
+      chargebackLostMinor: true,
+    });
   });
 });
