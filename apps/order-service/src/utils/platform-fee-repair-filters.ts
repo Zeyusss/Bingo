@@ -61,7 +61,9 @@ export const orphanedFeeWriteWhere = (id: string) => ({
  * unrecorded row, including one on a different intent, and once intent A's pass has written its row,
  * that row is recorded and on another intent, so it drops out of B's denominator and B's row is split
  * over fewer rows than the checkout used. No checkout path producing two paid intents on one session
- * was found, so this is a limit and not a defect.
+ * was found, so this is a limit and not a defect. The replacement-intent case is the same limit in
+ * the order the script runs it: after the live intent's pass writes its row, the dead intent's pass
+ * no longer counts that row, so its own row is written 5000, not the 2500 it had in the first denominator.
  *
  * No status arm: the checkout filtered on `pending_payment` because it ran at mint, and this
  * repair runs after the buyer paid, so that arm selects nothing for every order it exists for.
