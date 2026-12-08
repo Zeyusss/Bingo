@@ -478,3 +478,57 @@ describe("re-deriving the ledger from the orders", () => {
     expect(balance.reversedMinor).toBe(9000);
   });
 });
+
+describe("two syncs racing on one settled refund", () => {
+  it("writes one reversal, never two and never none", async () => {
+    // The reversal's key carries how many reversals the order already has, so two
+    // runs can compute the same number. The unique index picks a winner; the loser
+    // re-reads and finds the money already taken. A loser read as "already written"
+    // would drop a real debit, and a loser that simply retried with the next number
+    // would debit the same refund twice.
+    const fresh = await makeShop();
+    const orderId = await makeOrder({ shopId: fresh.shopId, deliveredAt: "2026-11-25T10:00:00Z" });
+    await syncSellerLedgerForOrder(orderId);
+    await setOrder(orderId, { refundedMinor: 10000, refundStatus: "refunded" });
+
+    const [a, b] = await Promise.all([
+      syncSellerLedgerForOrder(orderId),
+      syncSellerLedgerForOrder(orderId),
+    ]);
+
+    const reversals = (await rowsFor(orderId)).filter((row) => row.entryType === "sale_reversal");
+    expect(reversals).toHaveLength(1);
+    expect(reversals[0].amountMinor).toBe(9000);
+    expect(a.written.concat(b.written).filter((key) => key.includes("reversal"))).toEqual([
+      `order:${orderId}:reversal:1`,
+    ]);
+  });
+});
+
+describe("a dispute before the seller earned anything", () => {
+  it("writes no chargeback, because there is no credit to take back", async () => {
+    // The platform collected this order and the bank took it back, but the seller
+    // was never paid it: no delivery, so no earning row, so nothing in the wallet
+    // to debit. `fundsHeldBy` alone would have allowed the debit - it says who
+    // collected the money, not who earned it - so the gate is the credit itself.
+    const fresh = await makeShop();
+    const orderId = await makeOrder({
+      shopId: fresh.shopId,
+      deliveredAt: null,
+      refundStatus: "disputed",
+    });
+    await syncSellerLedgerForOrder(orderId);
+    expect((await rowsFor(orderId)).filter((row) => row.entryType === "chargeback_loss")).toHaveLength(0);
+  });
+
+  it("writes the chargeback when the seller had been paid", async () => {
+    const fresh = await makeShop();
+    const orderId = await makeOrder({ shopId: fresh.shopId, deliveredAt: "2026-11-25T10:00:00Z" });
+    await syncSellerLedgerForOrder(orderId);
+    await setOrder(orderId, { refundStatus: "disputed" });
+    await syncSellerLedgerForOrder(orderId);
+    const chargebacks = (await rowsFor(orderId)).filter((row) => row.entryType === "chargeback_loss");
+    expect(chargebacks).toHaveLength(1);
+    expect(chargebacks[0].amountMinor).toBe(45000);
+  });
+});

@@ -149,38 +149,65 @@ export const syncSellerLedgerForOrder = async (orderId: string): Promise<SyncRes
   // reversal already written. A second refund compares against that and not
   // against the original credit, or it would take back the first refund's share
   // again and leave the wallet short by it.
-  const recordedRows = (await prisma.ledger_entries.findMany({
-    where: { orderId: order.id, account: SELLER_LEDGER_ACCOUNT },
-    select: { entryType: true, direction: true, amountMinor: true },
-  })) as Array<{ entryType: string; direction: string; amountMinor: number }>;
+  const recordedRowsOf = async () =>
+    (await prisma.ledger_entries.findMany({
+      where: { orderId: order.id, account: SELLER_LEDGER_ACCOUNT },
+      select: { entryType: true, direction: true, amountMinor: true },
+    })) as Array<{ entryType: string; direction: string; amountMinor: number }>;
 
-  const creditedMinor = recordedRows
-    .filter((row) => row.entryType === SELLER_ENTRY.earning && row.direction === "credit")
-    .reduce((sum, row) => sum + row.amountMinor, 0);
-  const alreadyReversedMinor = recordedRows
-    .filter((row) => row.entryType === SELLER_ENTRY.reversal && row.direction === "debit")
-    .reduce((sum, row) => sum + row.amountMinor, 0);
+  const totalsOf = (rows: Array<{ entryType: string; direction: string; amountMinor: number }>) => ({
+    credited: rows
+      .filter((row) => row.entryType === SELLER_ENTRY.earning && row.direction === "credit")
+      .reduce((sum, row) => sum + row.amountMinor, 0),
+    reversed: rows
+      .filter((row) => row.entryType === SELLER_ENTRY.reversal && row.direction === "debit")
+      .reduce((sum, row) => sum + row.amountMinor, 0),
+    reversals: rows.filter((row) => row.entryType === SELLER_ENTRY.reversal).length,
+  });
 
-  if (creditedMinor > 0) {
-    // The key carries how many reversals this order already has, not a value read
-    // off the order: the refunded amount can come back down when a case is
-    // reopened, and a key built from it would collide with a later, genuine
-    // refund and be mistaken for one already written.
-    const reversalRows = recordedRows.filter(
-      (row) => row.entryType === SELLER_ENTRY.reversal,
-    ).length;
-    const reversal = reversalEntryFor(order, creditedMinor - alreadyReversedMinor, {
-      reversalSeq: reversalRows + 1,
+  // The reversal's key carries how many reversals this order already has, not a
+  // value read off the order: the refunded amount can come back down when a case
+  // is reopened, and a key built from it would collide with a later, genuine
+  // refund and be mistaken for one already written.
+  //
+  // A count is not enough on its own. Two runs syncing the same order at the same
+  // moment both read the same count and both compute the same next number; the
+  // loser's insert hits the unique index, and if that were read as "already
+  // written" its debit would be dropped - the same silent loss the old key caused,
+  // moved from a value that decreases to a count that races. So the number is
+  // allocated by the database: on a collision the rows are read again, which both
+  // shows the winner's row and, because the amount owed is the difference against
+  // them, usually leaves nothing left to write. The loop is bounded because it can
+  // only lose to a finite number of concurrent writers.
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const rows = await recordedRowsOf();
+    const totals = totalsOf(rows);
+    if (totals.credited <= 0) break;
+    const reversal = reversalEntryFor(order, totals.credited - totals.reversed, {
+      reversalSeq: totals.reversals + 1,
     });
-    if (reversal && (await writePlanned(shopId, order.id, reversal)) === "written") {
+    if (!reversal) break;
+    const outcome = await writePlanned(shopId, order.id, reversal);
+    if (outcome === "written") {
       written.push(reversal.idempotencyKey);
+      break;
     }
+    // "already" means another run took this number first. The next pass re-reads
+    // what it wrote; if its row already covers the money owed, nothing is left to
+    // write and the loop ends with no second debit.
   }
 
   // A chargeback is not a refund and is written whether or not the order ever
   // earned: if the bank takes money the platform collected before delivery, the
   // seller's wallet still carries the loss, and it may take the balance negative.
-  const chargeback = chargebackEntryFor(order);
+  // A chargeback may only take back money this wallet credited. `fundsHeldBy`
+  // says the platform collected it, but collection is not the same as the seller
+  // having earned it: an order disputed before it was delivered has no earning row,
+  // and debiting the wallet for it would charge the seller for money that was never
+  // theirs and is not in the balance. The test is the row, not the intent.
+  const chargebackRows = await recordedRowsOf();
+  const chargebackTotals = totalsOf(chargebackRows);
+  const chargeback = chargebackTotals.credited > 0 ? chargebackEntryFor(order) : null;
   if (chargeback && (await writePlanned(shopId, order.id, chargeback)) === "written") {
     written.push(chargeback.idempotencyKey);
   }

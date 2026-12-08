@@ -479,7 +479,7 @@ const ALLOW = [
       "tx.orders.updateMany({ where: { id: orderId, OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }], }, data: { refundedMinor: owedMinor }, })",
     reason:
       "Idempotent by construction: the write sets refundedMinor only where the row has none, so zero means somebody else already set it and this settlement is the duplicate. Nothing is left owed and nothing is overwritten.",
-    fnHash: "6a43f9087d0502fe",
+    fnHash: "f4e96501bd5bd090",
   },
   {
     rule: "A",

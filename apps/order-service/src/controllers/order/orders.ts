@@ -3991,6 +3991,10 @@ export const settleManualOrderRefund = async (
             "This order's refund changed while you were looking at it, so nothing was written. Reload the queue."
           );
         }
+        // The money is back, and this is the write that knows it. The seller's
+        // wallet owes the reversal now: leaving it to a sweep would leave the
+        // seller reading a balance that still counts money the buyer has back.
+        await syncSellerLedgerQuietly(order.id, logger);
         logger.info(
           `[refund-queue] Order ${order.id}: the provider had already refunded it, so it was marked refunded instead of recording a hand payout.`
         );
