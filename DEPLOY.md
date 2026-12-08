@@ -89,7 +89,7 @@ The auth service already requires the shared `INTERNAL_SERVICE_TOKEN` on everyth
 The human-readable form works on MongoDB (`--script` is the one that does not). Put the output in the release note and read it for three shapes:
 
 - **a drop or a rename.** MongoDB sees a rename as a drop plus a create, and the data does not follow. Ship it as its own release: code that reads both fields, then the push, then a backfill, then the removal.
-- **a new unique index on a collection that already has duplicates.** It fails, and a failed index leaves the push half applied. Section 2 lists the three to check.
+- **a new unique index on a collection that already has duplicates.** It fails, and a failed index leaves the push half applied. Section 2 lists the checks to run before the push.
 - **a new required field.** Documents written before it keep it missing, and Prisma does not match an absent required field in a `where`, so those rows drop out of filters and counters without an error. Section 2a is the backfill.
 
 One release is either additive, or it is a deliberate destructive change with its own release note. Never both.
@@ -110,6 +110,8 @@ That snapshot plus the previous image is the whole rollback. An additive release
     node scripts/purge-public-verification-files.mjs --apply   # when the release needs it
 
 Additive first, code second, removal last. A release stopped halfway then still leaves the old image working.
+
+The order service does not degrade on an unpushed database, it refuses to start. It asserts the indexes its own queries depend on, at boot, and throws when one is missing or the wrong shape: the coupon usage index; the two the withdrawal cap needs, `withdrawal_holds` unique on `shopId` and `withdrawal_requests` unique on `(shopId, idempotencyKey)`; `ledger_entries (idempotencyKey)`; `ledger_refusals (orderId, movementKey, reason)`; and the orders `(shopId, refundStatus)` index the reserved-refund read needs. The list grows with the queries it guards, so it is named here rather than counted. So the push comes before the new image starts, not after, and a deploy that starts the service first takes it down at boot instead of serving without the guard.
 
 **One exception: the message index (row 383).** The unique index on `message (conversationId, clientMessageId)` cannot be built until every existing row carries a `clientMessageId`, and an old instance writes rows without one. For that release the order inverts: drain the old instances (3a), run `node scripts/backfill-message-client-ids.mjs`, then `npx prisma db push`, then start the new image. A rolling deploy that keeps old instances serving is not safe for this change. Prisma cannot create a sparse index, MongoDB indexes a missing field as null, so the first row an old instance writes in a conversation builds and the second one in the same conversation is refused with a duplicate key error - the sender is told their message could not be saved, for as long as the last old instance keeps writing. Not corrupt, but a refused send, and it lasts the length of the deploy rather than seconds.
 
