@@ -1,0 +1,93 @@
+/**
+ * @jest-environment jsdom
+ */
+// What the withdrawals page shows when the balance is under zero.
+//
+// The ledger's sum can go negative - a chargeback for more than the shop has earned - and the
+// screen must not print that. A headline of minus 200.00 above a form that offers "up to 0.00"
+// is two numbers disagreeing about the same thing, and the seller cannot tell which one the
+// request will be measured against. So the endpoint sends zero plus the shortfall on its own
+// line, and this renders the page to check the two arrive as one story.
+jest.mock("apps/seller-ui/src/utils/axiosInstance", () => ({
+  __esModule: true,
+  default: { get: jest.fn(), post: jest.fn(), patch: jest.fn(), delete: jest.fn() },
+}));
+
+jest.mock("next/navigation", () => ({
+  useRouter: () => ({ push: jest.fn(), replace: jest.fn(), refresh: jest.fn() }),
+  useSearchParams: () => new URLSearchParams(""),
+  usePathname: () => "/dashboard/withdrawals",
+}));
+
+jest.mock("react-hot-toast", () => ({
+  toast: { success: jest.fn(), error: jest.fn() },
+}));
+
+import React from "react";
+import { render, waitFor, cleanup, screen } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import axiosInstance from "apps/seller-ui/src/utils/axiosInstance";
+import WithdrawalsPage from "../../apps/seller-ui/src/app/(routes)/dashboard/withdrawals/page";
+
+const http = axiosInstance as any;
+
+const serve = (wallet: Record<string, any>) => {
+  http.get.mockImplementation((url: string) => {
+    if (url.includes("/seller/wallet")) {
+      return Promise.resolve({
+        data: {
+          success: true,
+          wallet: {
+            currency: "EGP",
+            pendingRequestMinor: 0,
+            withdrawalsOpen: true,
+            caveat: "These figures are what the platform has recorded for your shop so far.",
+            ...wallet,
+          },
+        },
+      });
+    }
+    if (url.includes("/payout-destinations")) {
+      return Promise.resolve({ data: { destinations: [] } });
+    }
+    return Promise.resolve({ data: { withdrawals: [] } });
+  });
+};
+
+const renderPage = () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(
+    React.createElement(QueryClientProvider, { client }, React.createElement(WithdrawalsPage)),
+  );
+};
+
+afterEach(() => {
+  cleanup();
+  jest.clearAllMocks();
+});
+
+it("shows nothing available and the shortfall, never a negative headline", async () => {
+  serve({ availableMinor: 0, owedMinor: 20000 });
+
+  renderPage();
+
+  // Two places say 0.00 - the headline and the form's "you can ask for up to" - and that is
+  // the point: the number the seller reads and the number the request is measured against are
+  // the same one.
+  await waitFor(() => expect(screen.getAllByText(/0\.00 EGP/).length).toBeGreaterThanOrEqual(2));
+  expect(screen.getByText(/You can ask for up to 0\.00 EGP right now/)).toBeTruthy();
+  const shortfall = screen.getByText(/200\.00 EGP short/);
+  expect(shortfall.textContent).toContain("refunds and chargebacks");
+  expect(shortfall.textContent).toContain("New orders pay that down");
+  // The minus sign never reaches the screen.
+  expect(screen.queryByText(/-200\.00 EGP/)).toBeNull();
+});
+
+it("says nothing about a shortfall when the balance is positive", async () => {
+  serve({ availableMinor: 45000, owedMinor: 0 });
+
+  renderPage();
+
+  await waitFor(() => expect(screen.getByText("450.00 EGP")).toBeTruthy());
+  expect(screen.queryByText(/short:/)).toBeNull();
+});

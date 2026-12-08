@@ -1357,13 +1357,20 @@ model withdrawal_requests {
   methodType           String
   methodIdentifierHash String
   methodMasked         String
-  // pending | approved | declined | cancelled
+  // pending | approved | declined | cancelled | paid | failed
   status String @default("pending")
   // What the channel promised when the request was approved: instant | hours |
   // working_days | cutoff. A cut-off is its own kind because Egypt Post settles by the
   // time of day the payout was submitted, not by a duration. Null until approval, because
   // before that there is nothing to promise.
   settlementExpectation String?
+  // What the rail actually paid, in minor units of `currency`: the debit the ledger
+  // records is this figure, not `amountMinor`. A rail can pay less than the request -
+  // fees taken at the destination, a partial settlement - and a ledger that debits the
+  // requested amount overstates what left the platform. Null until the pay transition
+  // reads it from the rail; the pay transition refuses to run without it rather than
+  // recording a figure nobody measured.
+  settledMinor Int?
   // When the channel said the money was final.
   settledAt     DateTime?
   requestedAt   DateTime  @default(now())

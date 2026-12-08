@@ -1,0 +1,239 @@
+// The decisions a withdrawal request can be given, without a database.
+//
+// Every case here is a state machine question: which move is legal from which state, what
+// each move must record, and what it must refuse rather than guess. The write that performs
+// them is a conditional update on the state read, so the rule below is what decides, and a
+// legal move missing here is a payout nobody can complete.
+import {
+  ACTION_SOURCE,
+  ACTION_TARGET,
+  WITHDRAWAL_ACTIONS,
+  decideWithdrawal,
+} from "@packages/utils/seller-withdrawal-decision";
+import { COUNTED_TOWARD_CAPS } from "@packages/utils/seller-withdrawal";
+
+const NOW = new Date("2026-12-08T10:00:00.000Z");
+
+const base = (over: Record<string, any> = {}) => ({
+  action: "approve" as const,
+  status: "pending",
+  now: NOW,
+  amountMinor: 50_000,
+  actor: "admin" as const,
+  decidedBy: "admin_1",
+  note: null,
+  settledMinor: null,
+  payoutReference: null,
+  settlementExpectation: "Arrives immediately",
+  customerBearsFees: false,
+  ...over,
+});
+
+describe("approve", () => {
+  it("moves a pending request to approved and records the promise and who decided", () => {
+    const decision = decideWithdrawal(base());
+    expect(decision.ok).toBe(true);
+    if (!decision.ok) return;
+    expect(decision.to).toBe("approved");
+    expect(decision.update).toMatchObject({
+      status: "approved",
+      decidedAt: NOW,
+      decidedBy: "admin_1",
+      settlementExpectation: "Arrives immediately",
+      customerBearsFees: false,
+    });
+  });
+
+  it("stores the fee answer exactly as it was given, in both directions", () => {
+    // The column means "the fee came out of what the seller received" (schema.prisma:1354),
+    // so a checked "the seller bears the fees" has to arrive as true and an unchecked one as
+    // false. Nothing reads this field to compute money yet, which is why it has to be right
+    // now: it is the record someone will trust when payouts open.
+    for (const answer of [true, false]) {
+      const decision = decideWithdrawal(base({ customerBearsFees: answer }));
+      expect(decision.ok).toBe(true);
+      if (decision.ok) expect(decision.update.customerBearsFees).toBe(answer);
+    }
+  });
+
+  it("refuses without the promise it would have to store, and without who pays the fees", () => {
+    const noPromise = decideWithdrawal(base({ settlementExpectation: "   " }));
+    expect(noPromise.ok).toBe(false);
+    if (!noPromise.ok) expect(noPromise.message).toMatch(/when the money will be final/);
+
+    const noFees = decideWithdrawal(base({ customerBearsFees: null }));
+    expect(noFees.ok).toBe(false);
+    if (!noFees.ok) expect(noFees.message).toMatch(/which side pays the rail's fees/);
+  });
+});
+
+describe("decline", () => {
+  it("moves a pending request to declined and records the reason", () => {
+    const decision = decideWithdrawal(base({ action: "decline", note: "The name does not match." }));
+    expect(decision.ok).toBe(true);
+    if (!decision.ok) return;
+    expect(decision.update).toMatchObject({
+      status: "declined",
+      decisionNote: "The name does not match.",
+      decidedAt: NOW,
+    });
+  });
+
+  it("refuses a decline with no reason", () => {
+    const decision = decideWithdrawal(base({ action: "decline", note: "  " }));
+    expect(decision.ok).toBe(false);
+    if (!decision.ok) expect(decision.message).toMatch(/has to say why/);
+  });
+});
+
+describe("cancel", () => {
+  it("moves a pending request to cancelled, for the seller only", () => {
+    const decision = decideWithdrawal(base({ action: "cancel", actor: "seller" }));
+    expect(decision.ok).toBe(true);
+    if (!decision.ok) return;
+    expect(decision.update).toMatchObject({ status: "cancelled", cancelledAt: NOW });
+  });
+
+  it("is not an admin's move", () => {
+    const decision = decideWithdrawal(base({ action: "cancel", actor: "admin" }));
+    expect(decision.ok).toBe(false);
+    if (!decision.ok) expect(decision.status).toBe(403);
+  });
+});
+
+describe("pay", () => {
+  it("records what the rail paid, not what was asked for", () => {
+    const decision = decideWithdrawal(
+      base({
+        action: "pay",
+        status: "approved",
+        settledMinor: 49_500,
+        payoutReference: "PMB-778812",
+      }),
+    );
+    expect(decision.ok).toBe(true);
+    if (!decision.ok) return;
+    expect(decision.update).toMatchObject({
+      status: "paid",
+      settledMinor: 49_500,
+      payoutReference: "PMB-778812",
+      payoutAt: NOW,
+    });
+    expect((decision.update as any).amountMinor).toBeUndefined();
+  });
+
+  it("refuses to pay without the rail's figure, rather than recording the requested amount", () => {
+    const decision = decideWithdrawal(
+      base({ action: "pay", status: "approved", payoutReference: "PMB-1" }),
+    );
+    expect(decision.ok).toBe(false);
+    if (!decision.ok) expect(decision.message).toMatch(/what the rail actually paid/);
+  });
+
+  it("refuses a figure above the request, and a payout with no reference", () => {
+    const tooMuch = decideWithdrawal(
+      base({ action: "pay", status: "approved", settledMinor: 60_000, payoutReference: "PMB-1" }),
+    );
+    expect(tooMuch.ok).toBe(false);
+    if (!tooMuch.ok) expect(tooMuch.status).toBe(409);
+
+    const noReference = decideWithdrawal(
+      base({ action: "pay", status: "approved", settledMinor: 49_500, payoutReference: "" }),
+    );
+    expect(noReference.ok).toBe(false);
+    if (!noReference.ok) expect(noReference.message).toMatch(/transaction id/);
+  });
+
+  it("refuses a figure that is not a positive whole number of minor units", () => {
+    for (const settledMinor of [0, -100, 1.5, "500" as any]) {
+      const decision = decideWithdrawal(
+        base({ action: "pay", status: "approved", settledMinor, payoutReference: "PMB-1" }),
+      );
+      expect(decision.ok).toBe(false);
+    }
+  });
+});
+
+describe("a payout the rail never completed", () => {
+  it("leaves approved for its own failed state, carrying the rail's reason, not for pending", () => {
+    // Not `declined`: the seller was told this was approved, and a refusal reads as a
+    // decision the platform made about them rather than a bank that sent the money back.
+    const decision = decideWithdrawal(
+      base({ action: "fail", status: "approved", note: "The rail rejected the destination." }),
+    );
+    expect(decision.ok).toBe(true);
+    if (!decision.ok) return;
+    expect(decision.update).toMatchObject({
+      status: "failed",
+      decisionNote: "The rail rejected the destination.",
+    });
+  });
+
+  it("refuses without the reason the seller was promised", () => {
+    const decision = decideWithdrawal(base({ action: "fail", status: "approved", note: "" }));
+    expect(decision.ok).toBe(false);
+    if (!decision.ok) expect(decision.message).toMatch(/the rail's reason/);
+  });
+});
+
+describe("the state each move may be taken from", () => {
+  const states = ["pending", "approved", "declined", "cancelled", "paid", "failed"];
+
+  it("is exactly one state per action, and every other state is refused with no update", () => {
+    for (const action of WITHDRAWAL_ACTIONS) {
+      for (const status of states) {
+        const decision = decideWithdrawal(
+          base({
+            action,
+            status,
+            actor: action === "cancel" ? "seller" : "admin",
+            note: "Because.",
+            settledMinor: 40_000,
+            payoutReference: "PMB-1",
+          }),
+        );
+        if (status === ACTION_SOURCE[action]) {
+          expect(decision.ok).toBe(true);
+          if (decision.ok) expect(decision.to).toBe(ACTION_TARGET[action]);
+        } else {
+          expect(decision.ok).toBe(false);
+          if (!decision.ok) {
+            expect(decision.status).toBe(409);
+            expect(decision.message).toMatch(/Nothing was changed/);
+          }
+        }
+      }
+    }
+  });
+
+  it("refuses a status it cannot read instead of treating it as pending", () => {
+    const decision = decideWithdrawal(base({ status: "waiting" }));
+    expect(decision.ok).toBe(false);
+    if (!decision.ok) expect(decision.status).toBe(409);
+  });
+});
+
+describe("the money a decision may not move", () => {
+  it("never writes the amount, in any transition", () => {
+    for (const action of WITHDRAWAL_ACTIONS) {
+      const decision = decideWithdrawal(
+        base({
+          action,
+          status: ACTION_SOURCE[action],
+          actor: action === "cancel" ? "seller" : "admin",
+          note: "Because.",
+          settledMinor: 40_000,
+          payoutReference: "PMB-1",
+        }),
+      );
+      expect(decision.ok).toBe(true);
+      if (decision.ok) expect(decision.update.amountMinor).toBeUndefined();
+    }
+  });
+
+  it("stops counting a paid request toward the caps, and a failed one too", () => {
+    expect(COUNTED_TOWARD_CAPS).not.toContain("paid");
+    expect(COUNTED_TOWARD_CAPS).not.toContain("failed");
+    expect(COUNTED_TOWARD_CAPS).toContain("pending");
+  });
+});

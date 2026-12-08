@@ -2,6 +2,7 @@ import { Response } from "express";
 import prisma from "@packages/libs/prisma";
 import { sendApiError } from "@packages/error-handler/send-api-error";
 import { earningKeyOf, walletBalanceOf } from "@packages/utils/seller-ledger";
+import { COUNTED_TOWARD_CAPS } from "@packages/utils/seller-withdrawal";
 import { isCashOnDelivery } from "@packages/utils/payment-method";
 import {
   heldMinorForShop,
@@ -58,14 +59,23 @@ export const getSellerWallet = async (req: any, res: Response, next: any) => {
     ]);
     const discountMinor = await discountMinorForShop(shopId);
 
+    // What the seller has asked for and nobody has decided yet. Read from the requests
+    // themselves, in the statuses the caps count, so the figure this screen offers and the
+    // figure the request route enforces are the same subtraction - and so the page never
+    // has to subtract it a second time to be right.
+    const pendingRequests = await prisma.withdrawal_requests.findMany({
+      where: { shopId, status: { in: [...COUNTED_TOWARD_CAPS] } },
+      select: { amountMinor: true },
+    });
+    const pendingRequestMinor = pendingRequests.reduce(
+      (sum: number, row: any) => sum + Math.max(0, Math.round(Number(row.amountMinor) || 0)),
+      0,
+    );
+
     const balance = walletBalanceOf(rows, {
       now: new Date(),
       heldMinor,
-      // Nothing has a request yet: the withdrawal table arrives with the request
-      // slice. Zero here is the true answer today, and the balance function takes
-      // it as an argument rather than assuming it so that adding requests cannot
-      // quietly leave the wallet overstating what a seller can take.
-      pendingRequestMinor: 0,
+      pendingRequestMinor,
     });
 
     return res.status(200).json({
@@ -75,18 +85,43 @@ export const getSellerWallet = async (req: any, res: Response, next: any) => {
         // Minor units, the unit the ledger and the provider both use. The screen
         // formats; it does not divide by a hundred and round on its own.
         //
-        // `availableMinor` is deliberately not in this response yet. Nothing
-        // writes a reversal when a refund settles or a chargeback when a dispute
-        // opens, so every figure here is an upper bound: the shop's gross
-        // earnings, with refunds and chargebacks appearing only once a delivery or
-        // a remittance happens to run the sync again. A withdrawable number built
-        // on that would be an offer to pay out money that may already be gone.
+        // These are sums over the shop's ledger rows, and the rows for refunds and
+        // chargebacks are written when the event is processed, not when some later sweep
+        // happens to run: the dispute handler syncs every order of the payment as it opens,
+        // wins or loses (orders.ts:1242), a settled refund syncs under the refunds' own key
+        // (orders.ts:1457), and the pending-refund job catches a refund whose own route did
+        // not sync (settle-pending-refund.ts:24). A refund or chargeback the platform has
+        // processed is therefore already in these figures; one it has not processed yet is
+        // not, and that is the only gap left.
+        //
+        // `availableMinor` below is what a seller may ask for, and the subtraction is done
+        // here rather than on the page: it nets out what a case holds and what the seller
+        // has already requested and nobody has decided, over the same statuses the request
+        // route enforces. A screen that subtracted either one again would offer less than
+        // the route allows; a screen that subtracted neither would offer money already
+        // spoken for. Use it as given.
         // Gross of the two figures below, not net of them: `grossEarnedMinor`
         // includes money still waiting for its release date
         // (`pendingReleaseMinor`) and money the courier still has
         // (`awaitingRemittanceMinor`). Those are subsets, not siblings, and the
         // name says so because a number called "earned" reads as money in hand.
         grossEarnedMinor: balance.grossEarnedMinor,
+        // What the seller can ask for right now: every figure above, less what a case holds,
+        // less what they have already requested and nobody has decided. The request form
+        // offers this number and nothing else, so there is one subtraction and it is here.
+        //
+        // Never below zero: refunds and chargebacks can take the sum negative, and a headline
+        // reading minus 200.00 above a form that offers "up to 0.00" is two numbers
+        // disagreeing about the same thing. What can be withdrawn is zero; the shortfall is
+        // reported on the line below, named, rather than folded into this figure or hidden.
+        availableMinor: Math.max(0, balance.availableMinor),
+        // How far the balance is under zero, in minor units: money the shop earned and then
+        // lost to a refund or a chargeback, which the next orders pay down before anything is
+        // withdrawable. Zero in the ordinary case.
+        owedMinor: Math.max(0, -balance.availableMinor),
+        // Reported so the screen can say where the difference went, not so it can do the
+        // arithmetic itself.
+        pendingRequestMinor,
         // What the shop's coupons cost it, on the orders it earned on. Its own
         // line: a discount comes out of the seller's money, and folding it into
         // the gross would hide the deduction on exactly the orders that carried it.

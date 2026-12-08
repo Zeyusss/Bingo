@@ -496,8 +496,14 @@ describe("C8: an admin can never change a destination", () => {
     const adminWithdrawalBlocks = adminBlocks.filter((block) =>
       block.includes("seller-withdrawals"),
     );
-    expect(adminWithdrawalBlocks).toHaveLength(1);
-    expect(adminWithdrawalBlocks[0].startsWith("router.get(")).toBe(true);
+    // Two now: the queue read, and the decision this branch adds. The read is a GET and the
+    // decision is a POST on a request - neither names a destination, which the next
+    // assertion still holds to.
+    expect(adminWithdrawalBlocks).toHaveLength(2);
+    expect(adminWithdrawalBlocks.filter((block) => block.startsWith("router.get("))).toHaveLength(1);
+    const decideBlock = adminWithdrawalBlocks.find((block) => !block.startsWith("router.get("));
+    expect(decideBlock).toContain("/decide");
+    expect(decideBlock).toContain("adminCsrf");
     // No admin block names a destination at all.
     expect(adminBlocks.some((block) => block.includes("payout-destinations"))).toBe(false);
 
@@ -519,13 +525,15 @@ describe("C8: an admin can never change a destination", () => {
       (entry) =>
         entry.includes("/seller/withdrawals") || entry.includes("/seller/payout-destinations"),
     );
-    expect(groupRoutes).toHaveLength(5);
+    // The five the payout and withdrawal block had, plus the cancellation this branch adds.
+    expect(groupRoutes).toHaveLength(6);
     const limiterNames = [
       "payoutDestinationsReadLimiter",
       "payoutDestinationWriteLimiter",
       "payoutDestinationArchiveLimiter",
       "withdrawalsReadLimiter",
       "withdrawalRequestLimiter",
+      "withdrawalCancelLimiter",
     ];
     const definitionOf = (name: string) =>
       routeFile.match(new RegExp(`const ${name} = rateLimit\\([\\s\\S]*?\\n\\}\\);`))?.[0] ??
@@ -536,7 +544,7 @@ describe("C8: an admin can never change a destination", () => {
     for (const name of limiterNames) {
       expect(definitionOf(name)).toContain("new RedisRateLimitStore(");
     }
-    // Five routes, five buckets: a limiter shared by two routes limits neither the way its
+    // Six routes, six buckets: a limiter shared by two routes limits neither the way its
     // name says.
     const stores = limiterNames.map(
       (name) => definitionOf(name).match(/new RedisRateLimitStore\("([^"]+)"\)/)?.[1] ?? "",

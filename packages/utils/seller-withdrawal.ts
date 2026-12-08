@@ -168,7 +168,14 @@ export const withdrawalAmountRefusal = (input: WithdrawalAmountInput): string | 
 };
 
 /** The statuses a request can be in. `approved` is money on its way, not money settled. */
-export const WITHDRAWAL_STATUSES = ["pending", "approved", "declined", "cancelled"] as const;
+export const WITHDRAWAL_STATUSES = [
+  "pending",
+  "approved",
+  "declined",
+  "cancelled",
+  "paid",
+  "failed",
+] as const;
 export type WithdrawalStatus = (typeof WITHDRAWAL_STATUSES)[number];
 
 /**

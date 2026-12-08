@@ -73,7 +73,7 @@ beforeEach(() => jest.clearAllMocks());
 describe("the seller money routes carry a re-authentication guard", () => {
   it("reads a route table big enough to police", () => {
     expect(routes.length).toBeGreaterThan(40);
-    expect(sellerMoneyWrites.length).toBe(3);
+    expect(sellerMoneyWrites.length).toBe(4);
   });
 
   it("puts requireRecentReauth on every one of them", () => {
@@ -83,11 +83,14 @@ describe("the seller money routes carry a re-authentication guard", () => {
     expect(missing).toEqual([]);
   });
 
-  it("names the withdrawal request among them, so the body's claim is the code's", () => {
+  it("names the withdrawal routes among them, so the body's claim is the code's", () => {
     const withdrawal = sellerMoneyWrites.filter((route) => route.chain.includes("/seller/withdrawals"));
-    expect(withdrawal).toHaveLength(1);
-    expect(withdrawal[0].chain).toContain("requireRecentReauth");
-    expect(withdrawal[0].chain).toContain("requestWithdrawal");
+    // The request and its cancellation: both are the seller moving a claim on their money.
+    expect(withdrawal).toHaveLength(2);
+    for (const route of withdrawal) expect(route.chain).toContain("requireRecentReauth");
+    const handlers = withdrawal.map((route) => route.chain).join("\n");
+    expect(handlers).toContain("requestWithdrawal");
+    expect(handlers).toContain("sellerCancelWithdrawal");
   });
 });
 
