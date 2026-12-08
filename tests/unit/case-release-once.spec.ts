@@ -62,7 +62,8 @@ describe("releasing an order's money when its last case closes", () => {
         id: "order-1",
         AND: [{ OR: [{ releasedMinor: null }, { releasedMinor: { isSet: false } }] }],
       },
-      data: { releasedMinor: 90_00, releaseNumber: 1 },
+      // The mark a refused attempt may have left is cleared by the release itself.
+      data: { releasedMinor: 90_00, releaseNumber: 1, releaseRefusedAt: null, releaseRefusedReason: null },
     });
     expect(tx.case_events.create).toHaveBeenCalledWith({
       data: {
@@ -192,16 +193,28 @@ describe("asking for the release again after the decision committed", () => {
 describe("the release sweep", () => {
   const { releaseClosedCaseOrders } = require("../../apps/order-service/src/utils/case-release");
 
-  it("releases each order once, asks with its newest decided case, and skips the rest", async () => {
+  it("asks about the oldest unreleased orders, newest case each, and skips the rest", async () => {
     const db = {
       order_cases: {
-        findMany: jest.fn(async () => [
-          { id: "case-b1", orderId: "order-b" },
-          { id: "case-a2", orderId: "order-a" },
-          { id: "case-a1", orderId: "order-a" },
-          { id: "case-c1", orderId: "order-c" },
-        ]),
+        findMany: jest.fn(async (args: any) =>
+          args?.where?.orderId
+            ? [
+                // Newest first, as the query asks.
+                { id: "case-b2", orderId: "order-b" },
+                { id: "case-b1", orderId: "order-b" },
+                { id: "case-c1", orderId: "order-c" },
+              ]
+            : [
+                // Oldest decided first, as the page query asks.
+                { id: "case-a1", orderId: "order-a" },
+                { id: "case-a2", orderId: "order-a" },
+                { id: "case-b1", orderId: "order-b" },
+                { id: "case-c1", orderId: "order-c" },
+              ],
+        ),
       },
+      // order-a has its release recorded, so its decided cases are not work.
+      orders: { findMany: jest.fn(async () => [{ id: "order-b" }, { id: "order-c" }]) },
     };
     const outcomes: Record<string, any> = {
       "order-b": { released: true, amountMinor: 90_00, reason: "released" },
@@ -214,22 +227,58 @@ describe("the release sweep", () => {
       return outcomes[input.orderId];
     });
 
-    const result = await releaseClosedCaseOrders({ db, now: NOW, since: new Date(0), attempt });
+    const result = await releaseClosedCaseOrders({ db, now: NOW, attempt });
 
     expect(result.released).toEqual([{ orderId: "order-b", amountMinor: 90_00 }]);
-    expect(result.skipped).toEqual([
-      { orderId: "order-a", reason: "already_released" },
-      { orderId: "order-c", reason: "cases_open" },
-    ]);
+    expect(result.skipped).toEqual([{ orderId: "order-c", reason: "cases_open" }]);
     // One attempt per order, not per case, and the case it names is the newest
     // decided one - the close whose event the release is recorded against.
     expect(asked).toEqual([
-      { orderId: "order-b", caseId: "case-b1" },
-      { orderId: "order-a", caseId: "case-a2" },
+      { orderId: "order-b", caseId: "case-b2" },
       { orderId: "order-c", caseId: "case-c1" },
     ]);
-    // The window is passed through, so a sweep cannot silently look back for ever.
-    expect(db.order_cases.findMany.mock.calls[0][0].where.decidedAt.gte).toEqual(new Date(0));
+    // Selected by whether the release happened, not by age: no lower bound on
+    // decidedAt, oldest first, and the orders query is the one that drops the
+    // released ones rather than letting them take slots in the batch.
+    const page = db.order_cases.findMany.mock.calls[0][0];
+    expect(page.where).toEqual({ status: "decided" });
+    expect(page.orderBy).toEqual([{ decidedAt: "asc" }, { id: "asc" }]);
+    expect(db.orders.findMany.mock.calls[0][0].where.releasedMinor).toBeNull();
+  });
+
+  it("reads past a page of already-released orders instead of starving the batch", async () => {
+    // The first page is entirely one released order's cases - the shape that left the
+    // ten oldest orders unreleased run after run in the first version.
+    const releasedPage = Array.from({ length: 200 }, (_, i) => ({
+      id: `case-a${String(i).padStart(3, "0")}`,
+      orderId: "order-a",
+    }));
+    const db = {
+      order_cases: {
+        findMany: jest.fn(async (args: any) => {
+          if (args?.where?.orderId) return [{ id: "case-z1", orderId: "order-z" }];
+          if (args?.cursor) return [{ id: "case-z1", orderId: "order-z" }];
+          return releasedPage;
+        }),
+      },
+      orders: {
+        findMany: jest.fn(async (args: any) =>
+          (args?.where?.id?.in ?? []).includes("order-z") ? [{ id: "order-z" }] : [],
+        ),
+      },
+    };
+    const asked: Array<{ orderId: string; caseId: string }> = [];
+    const attempt = jest.fn(async (input: any) => {
+      asked.push({ orderId: input.orderId, caseId: input.caseId });
+      return { released: true, amountMinor: 90_00, reason: "released" };
+    });
+
+    const result = await releaseClosedCaseOrders({ db, now: NOW, limit: 1, attempt });
+
+    expect(asked).toEqual([{ orderId: "order-z", caseId: "case-z1" }]);
+    expect(result.released).toEqual([{ orderId: "order-z", amountMinor: 90_00 }]);
+    // It asked the store for the next page rather than giving up on a short batch.
+    expect(db.order_cases.findMany.mock.calls[1][0].cursor).toEqual({ id: "case-a199" });
   });
 });
 
@@ -237,10 +286,13 @@ describe("the release sweep with no attempt injected", () => {
   const { releaseClosedCaseOrders } = require("../../apps/order-service/src/utils/case-release");
 
   it("runs the real attempt, in a transaction it opens itself", async () => {
-    const db = { order_cases: { findMany: jest.fn(async () => [{ id: "case-1", orderId: "order-1" }]) } };
+    const db = {
+      order_cases: { findMany: jest.fn(async () => [{ id: "case-1", orderId: "order-1" }]) },
+      orders: { findMany: jest.fn(async () => [{ id: "order-1" }]) },
+    };
     const transaction = jest.fn(async (work: any) => work(txFor({ openCases: 0, writeCount: 1 })));
 
-    const result = await releaseClosedCaseOrders({ db, now: NOW, since: new Date(0), transaction });
+    const result = await releaseClosedCaseOrders({ db, now: NOW, transaction });
 
     expect(result.released).toEqual([{ orderId: "order-1", amountMinor: 90_00 }]);
     expect(transaction).toHaveBeenCalledTimes(1);

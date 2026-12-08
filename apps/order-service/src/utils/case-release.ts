@@ -83,7 +83,9 @@ export const releaseOrderMoneyIfLastCaseClosed = async (input: {
   // closed in the same breath, matches nothing rather than writing over the first.
   const taken = await input.tx.orders.updateMany({
     where: { id: input.orderId, AND: [notYetReleasedWhere()] },
-    data: { releasedMinor: amountMinor, releaseNumber: 1 },
+    // A release clears the mark a refused attempt left, so the row does not read as
+    // stuck after the money has been recorded.
+    data: { releasedMinor: amountMinor, releaseNumber: 1, releaseRefusedAt: null, releaseRefusedReason: null },
   });
   if (taken?.count !== 1) return { released: false, amountMinor: 0, reason: "already_released" };
 
@@ -123,6 +125,14 @@ const prismaClient = (): any => require("@packages/libs/prisma").default;
 
 const logger = createLogger("order-service");
 
+// Mongo's answer to two transactions writing the same document, spelled the way
+// `order-refund-record.ts` spells it. Not imported from there on purpose: that module
+// imports the Prisma client at the top, and this one must not.
+const isWriteConflict = (error: any): boolean => {
+  const code = error?.code ?? error?.meta?.code;
+  return code === "P2034" || /write conflict|deadlock/i.test(String(error?.message ?? ""));
+};
+
 /** A transaction runner, injectable so a spec can drive these without a store. */
 export type ReleaseTransaction = (work: (tx: any) => Promise<ReleaseOutcome>) => Promise<ReleaseOutcome>;
 
@@ -134,6 +144,34 @@ export type ReleaseAttempt = {
   caseId: string;
   now: Date;
   transaction?: ReleaseTransaction;
+  /** The client the refusal mark is written with, when the caller already has one. */
+  db?: any;
+};
+
+/** The refusals a person has to settle, as opposed to the ones that resolve themselves. */
+const REFUSALS_A_PERSON_OWES = new Set(["earning_unknown", "order_missing"]);
+
+/**
+ * Put the reason a release was refused on the order, so a reader looking at a held
+ * order sees why instead of seeing the same row a release that never ran leaves.
+ *
+ * Written only for the refusals that need a person, and only when the reason changes:
+ * the sweep asks every half hour, and a mark rewritten on every pass would be a write
+ * per pass for no new information. Never throws - the refusal is already logged, and
+ * a mark that could not be written must not turn into a failed sweep.
+ */
+const markRefused = async (input: ReleaseAttempt, reason: string): Promise<void> => {
+  try {
+    const db = input.db ?? prismaClient();
+    await db.orders.updateMany({
+      where: { id: input.orderId, releaseRefusedReason: { not: reason } },
+      data: { releaseRefusedAt: input.now, releaseRefusedReason: reason },
+    });
+  } catch (error: any) {
+    logger.warning(
+      `[case-release] order ${input.orderId} case ${input.caseId}: refused (${reason}) and the mark could not be written: ${error?.message ?? error}`,
+    );
+  }
 };
 
 /**
@@ -145,6 +183,11 @@ export type ReleaseAttempt = {
  * when it did not. A refusal here is reported as `attempt_failed` rather than as
  * one of the store's own answers, so a log reader can tell the two apart, and the
  * sweep is what retries.
+ *
+ * Every answer is logged with the order and the case. A refusal used to be returned
+ * and dropped, so an order that had vanished left no line at all, while the harmless
+ * write conflict - two closes colliding, which the sweep takes again - logged at
+ * ERROR with a stack and read as the fault.
  */
 export const releaseOrderMoneyAfterCommit = async (input: ReleaseAttempt): Promise<ReleaseOutcome> => {
   try {
@@ -160,18 +203,40 @@ export const releaseOrderMoneyAfterCommit = async (input: ReleaseAttempt): Promi
       logger.info(
         `[case-release] released ${outcome.amountMinor} minor units on order ${input.orderId} after case ${input.caseId} closed`,
       );
+      return outcome;
     }
+    if (REFUSALS_A_PERSON_OWES.has(outcome.reason)) {
+      logger.warning(
+        `[case-release] order ${input.orderId} case ${input.caseId}: refused, ${outcome.reason} - a person has to settle this one`,
+      );
+      await markRefused(input, outcome.reason);
+      return outcome;
+    }
+    logger.info(
+      `[case-release] order ${input.orderId} case ${input.caseId}: ${outcome.reason}, nothing to do`,
+    );
     return outcome;
   } catch (error: any) {
+    if (isWriteConflict(error)) {
+      // Not a fault: another transaction wrote the same order at the same moment. The
+      // sweep asks again, and the guard is what stops the second write.
+      logger.info(
+        `[case-release] order ${input.orderId} case ${input.caseId}: write conflict, the sweep retries`,
+      );
+      return { released: false, amountMinor: 0, reason: "attempt_failed" };
+    }
     logger.error(
-      `[case-release] order ${input.orderId} was not released after case ${input.caseId} closed; the release sweep retries: ${error}`,
+      `[case-release] order ${input.orderId} case ${input.caseId}: attempt failed, the sweep retries: ${error?.message ?? error}`,
     );
     return { released: false, amountMinor: 0, reason: "attempt_failed" };
   }
 };
 
-/** How far back the sweep looks for a case that closed without a release. */
-export const RELEASE_SWEEP_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+/** How many decided cases one sweep run reads while it looks for work. */
+export const RELEASE_SWEEP_PAGE = 200;
+
+/** How many pages one run reads before it stops looking. */
+export const RELEASE_SWEEP_MAX_PAGES = 20;
 
 /** How many orders one sweep run will ask about. */
 export const RELEASE_SWEEP_BATCH = 50;
@@ -188,16 +253,21 @@ export type ReleaseSweepResult = {
  * released gets released by a job, not only by the request that happened to close
  * the case.
  *
- * Driven from the cases rather than from the orders, because `releasedMinor` is
- * null on every order that never had a case and sweeping those would be a mass
- * write rather than a repair. A decided case in the window is evidence that a
- * close happened; the release attempt itself decides whether anything is owed,
- * and the guard makes a second run a no-op.
+ * Selected by whether the release happened, not by age. The first version of this
+ * looked at cases decided in the last seven days and took the newest of them, which
+ * had two holes: a case decided eight days ago with no release was reachable by no
+ * code path at all, and already-released orders ate the batch - with sixty orders in
+ * the window and a batch of fifty, the ten oldest were never reached, run after run.
+ * Age is not a proxy for needing work. "The order has no release" is.
+ *
+ * So: decided cases, oldest first, paged, keeping only orders whose `releasedMinor` is
+ * still unset, until `limit` orders have been found or the cases run out. The release
+ * attempt itself decides whether anything is owed, and the guard makes a second run a
+ * no-op, so a wider selection costs reads and never a second payment.
  */
 export const releaseClosedCaseOrders = async (input: {
   db?: any;
   now?: Date;
-  since?: Date;
   limit?: number;
   transaction?: ReleaseTransaction;
   /** The attempt itself, injectable so a spec can answer per order. */
@@ -206,34 +276,60 @@ export const releaseClosedCaseOrders = async (input: {
   const attempt = input.attempt ?? releaseOrderMoneyAfterCommit;
   const db = input.db ?? prismaClient();
   const now = input.now ?? new Date();
-  const since = input.since ?? new Date(now.getTime() - RELEASE_SWEEP_WINDOW_MS);
   const limit = input.limit ?? RELEASE_SWEEP_BATCH;
 
-  const decided = await db.order_cases.findMany({
-    where: { status: "decided", decidedAt: { gte: since } },
-    orderBy: { decidedAt: "desc" },
-    take: limit * 4,
-    select: { id: true, orderId: true },
-  });
+  const orders: string[] = [];
+  let cursor: string | undefined;
+  for (let page = 0; page < RELEASE_SWEEP_MAX_PAGES && orders.length < limit; page += 1) {
+    const decided = await db.order_cases.findMany({
+      where: { status: "decided" },
+      orderBy: [{ decidedAt: "asc" }, { id: "asc" }],
+      take: RELEASE_SWEEP_PAGE,
+      ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+      select: { id: true, orderId: true },
+    });
+    if (!decided?.length) break;
+    cursor = decided[decided.length - 1].id;
 
-  // The newest decided case per order, because that is the close whose event the
-  // release is recorded against.
-  const newestPerOrder = new Map<string, string>();
-  for (const row of decided ?? []) {
-    if (!row?.orderId || !row?.id) continue;
-    if (newestPerOrder.has(row.orderId)) continue;
-    newestPerOrder.set(row.orderId, row.id);
-    if (newestPerOrder.size >= limit) break;
+    const ids = Array.from(new Set(decided.map((row: any) => row.orderId))) as string[];
+    const unreleased = await db.orders.findMany({
+      where: { id: { in: ids }, releasedMinor: null },
+      select: { id: true },
+    });
+    const wanted = new Set((unreleased ?? []).map((row: any) => row.id));
+    for (const row of decided) {
+      if (!wanted.has(row.orderId)) continue;
+      if (orders.includes(row.orderId)) continue;
+      orders.push(row.orderId);
+      if (orders.length >= limit) break;
+    }
+    if (decided.length < RELEASE_SWEEP_PAGE) break;
+  }
+
+  // The newest decided case per order is the close whose event the release is recorded
+  // against, so it is read once for the whole batch rather than per order.
+  const newestByOrder = new Map<string, string>();
+  if (orders.length) {
+    const newest = await db.order_cases.findMany({
+      where: { orderId: { in: orders }, status: "decided" },
+      orderBy: { decidedAt: "desc" },
+      select: { id: true, orderId: true },
+    });
+    for (const row of newest ?? []) {
+      if (!row?.orderId || !row?.id) continue;
+      if (newestByOrder.has(row.orderId)) continue;
+      newestByOrder.set(row.orderId, row.id);
+    }
   }
 
   const result: ReleaseSweepResult = { released: [], skipped: [] };
-  for (const [orderId, caseId] of newestPerOrder) {
-    const outcome = await attempt({
-      orderId,
-      caseId,
-      now,
-      transaction: input.transaction,
-    });
+  for (const orderId of orders) {
+    const caseId = newestByOrder.get(orderId);
+    if (!caseId) {
+      result.skipped.push({ orderId, reason: "no_decided_case" });
+      continue;
+    }
+    const outcome = await attempt({ orderId, caseId, now, transaction: input.transaction, db });
     if (outcome.released) result.released.push({ orderId, amountMinor: outcome.amountMinor });
     else result.skipped.push({ orderId, reason: outcome.reason });
   }

@@ -26,6 +26,7 @@ let prisma: any;
 let releaseOrderMoneyIfLastCaseClosed: any;
 let releaseClosedCaseOrders: any;
 let releaseOrderMoneyAfterCommit: any;
+let decideCase: any;
 
 // A fresh ObjectId for every row this spec writes. The ids are only ever used to
 // keep rows apart: nothing here joins to a shop or a user, and the order_cases
@@ -40,6 +41,7 @@ beforeAll(async () => {
   releaseOrderMoneyIfLastCaseClosed = caseRelease.releaseOrderMoneyIfLastCaseClosed;
   releaseClosedCaseOrders = caseRelease.releaseClosedCaseOrders;
   releaseOrderMoneyAfterCommit = caseRelease.releaseOrderMoneyAfterCommit;
+  decideCase = require("../../apps/order-service/src/utils/case-decision").decideCase;
 });
 
 afterAll(async () => {
@@ -241,6 +243,94 @@ it("measures what two closes of two different cases on one order leave behind", 
   expect(events).toBe(1);
 });
 
+it("leaves the release to the later attempt when two transactions close at once", async () => {
+  const order = await makeOrder();
+  const first = await makeCase(order, "open");
+  const second = await makeCase(order, "open");
+
+  const closer = (caseId: string) =>
+    settled(() =>
+      prisma.$transaction(async (tx: any) => {
+        await closeCase(tx, caseId);
+        return release(tx, order.id, caseId);
+      }),
+    );
+  const outcomes = await Promise.all([closer(first), closer(second)]);
+
+  // The truth of this layer, pinned on its own: each transaction counts the other's
+  // case as still open on its own snapshot, so neither releases. Mongo may refuse one
+  // of the two writes instead; both are "no", and neither is a release.
+  for (const outcome of outcomes) {
+    expect(outcome.released).toBe(false);
+    if (outcome.reason !== undefined) expect(outcome.reason).toBe("cases_open");
+  }
+  expect((await readOrder(order.id)).releasedMinor ?? null).toBeNull();
+  expect(await releaseEvents([first, second])).toBe(0);
+});
+
+it("releases once when the two closes go through the decision itself", async () => {
+  const order = await makeOrder();
+  const first = await makeCase(order, "open");
+  const second = await makeCase(order, "open");
+
+  // The merge gate: the production path, not the two functions called in sequence.
+  // decideCase takes the in-transaction attempt inside the transaction that closes the
+  // case and asks again once it commits, which is where the second close becomes
+  // visible. no_refund closes the case without moving money, so this measures the
+  // release and nothing else.
+  const decide = (caseId: string) =>
+    settled(() => decideCase({ caseId, actorId: oid(), outcome: "no_refund", now: NOW }));
+  const outcomes = await Promise.all([decide(first), decide(second)]);
+  for (const outcome of outcomes) {
+    expect(outcome.ok).toBe(true);
+  }
+
+  const after = await readOrder(order.id);
+  expect(after.releasedMinor).toBe(EARNING_MINOR);
+  expect(after.releaseNumber).toBe(1);
+  expect(await releaseEvents([first, second])).toBe(1);
+});
+
+it("reaches a case decided long before any window, because its order has no release", async () => {
+  const order = await makeOrder();
+  const only = await makeCase(order, "decided");
+  // Eight days ago: outside the seven-day window the first version of the sweep had, so
+  // no code path could have reached this order.
+  await prisma.order_cases.update({
+    where: { id: only },
+    data: { decidedAt: new Date(NOW.getTime() - 8 * 24 * 60 * 60 * 1000) },
+  });
+
+  await releaseClosedCaseOrders({ now: NOW, limit: 500 });
+
+  const after = await readOrder(order.id);
+  expect(after.releasedMinor).toBe(EARNING_MINOR);
+  expect(after.releaseNumber).toBe(1);
+  expect(await releaseEvents([only])).toBe(1);
+});
+
+it("keeps reaching older orders when the batch is smaller than the backlog", async () => {
+  const orders: Array<{ id: string }> = [];
+  for (let i = 0; i < 4; i += 1) {
+    const order = await makeOrder();
+    await makeCase(order, "decided");
+    orders.push(order);
+  }
+
+  // A batch of two cannot hold four orders, so the first run must leave work behind and
+  // the next runs must find it. The first version took the newest cases and let
+  // released orders eat the batch, so the oldest were never reached at all.
+  for (let run = 0; run < 4; run += 1) {
+    await releaseClosedCaseOrders({ now: NOW, limit: 2 });
+  }
+
+  for (const order of orders) {
+    const after = await readOrder(order.id);
+    expect(after.releasedMinor).toBe(EARNING_MINOR);
+    expect(after.releaseNumber).toBe(1);
+  }
+});
+
 it("releases an order whose decision committed and whose release attempt never ran", async () => {
   const order = await makeOrder();
   const only = await makeCase(order, "open");
@@ -256,7 +346,6 @@ it("releases an order whose decision committed and whose release attempt never r
   const swept = await releaseClosedCaseOrders({
     db: prisma,
     now: NOW,
-    since: new Date(NOW.getTime() - 60 * 60 * 1000),
   });
 
   expect(swept.released.map((row: any) => row.orderId)).toContain(order.id);
@@ -269,7 +358,6 @@ it("releases an order whose decision committed and whose release attempt never r
   const again = await releaseClosedCaseOrders({
     db: prisma,
     now: NOW,
-    since: new Date(NOW.getTime() - 60 * 60 * 1000),
   });
   expect(again.released.map((row: any) => row.orderId)).not.toContain(order.id);
   expect(await releaseEvents([only])).toBe(1);

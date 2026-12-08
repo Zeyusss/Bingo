@@ -667,6 +667,14 @@ model orders {
   // the guard above refuses. Kept beside the amount so a reader can tell "released
   // nothing yet" from "released a zero".
   releaseNumber           Int?
+  // When the last case closed and the release was refused, and why. Written only for
+  // the refusals a person has to settle - an order whose fee was never recorded, so its
+  // earning is unknown - because that is the state where the seller's money is held and
+  // the reason is nowhere else on the row. Cleared by the release itself. Nothing reads
+  // it yet: it is what a reader looking at a held order needs, and the sweep keeps
+  // asking either way because it selects by releasedMinor, not by this.
+  releaseRefusedAt        DateTime?
+  releaseRefusedReason    String?
 
   @@index([shopId, createdAt])
   @@index([userId, createdAt])
