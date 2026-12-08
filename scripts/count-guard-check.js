@@ -539,7 +539,7 @@ const ALLOW = [
       "prisma.orders.updateMany({ where: { id: share.id, status: \"pending_payment\" }, data: { platformFeeMinor: share.feeMinor }, })",
     reason:
       "Writes the per-order fee share. A miss means the order completed or vanished between read and write; the intent-level fee is still recorded by recordPlatformFee and the admin list prints feeRecorded:false, so the gap is visible rather than silent.",
-    fnHash: "2ea31bf1fc56af81",
+    fnHash: "bf31e8f7f5890e6e",
   },
   {
     rule: "A",
@@ -549,7 +549,7 @@ const ALLOW = [
       "prisma.orders.updateMany({ where: { sessionId, status: \"pending_payment\", AND: [unset(\"paymentIntentId\")] }, data: { paymentIntentId: paymentIntent.id }, })",
     reason:
       "The attach lands once per session, so a miss means the orders already carry an intent or are no longer pending_payment. It can also mean a cancellation closed the orders between the Stripe mint and this write, which is why the live-order re-check after the mint counts pending and abandoned orders again and, when none is left to pay for, cancels the intent and answers 409 with checkout_closed, logging a cancel that fails because the intent is then payable and somebody has to know. Without that re-check the miss leaves a payable intent attached to nothing while the handler hands the buyer a client secret. The case is pinned by the spec case named \"cancels an intent it minted after the orders closed underneath it\" in tests/unit/create-payment-intent.spec.ts, which asserts paymentIntents.cancel with pi_1 and a 409; the name, not a line number, because the number drifts.",
-    fnHash: "4689392037510c9f",
+    fnHash: "e1f8f2775e9696a9",
   },
   {
     rule: "A",

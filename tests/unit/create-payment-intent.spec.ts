@@ -96,6 +96,8 @@ import { createPaymentIntent, verifyingPaymentSession } from "../../apps/order-s
 import { logger } from "../../apps/order-service/src/controllers/order/shared";
 import { revalidateSessionTotal, PriceChangedError, PersonalizationRequiredAtConfirmError } from "../../apps/order-service/src/utils/resolve-cart-pricing";
 import { RESERVATION_MINUTES } from "../../apps/order-service/src/utils/stock-reservation";
+import { platformFeeMinorUnits } from "@packages/utils/platform-fee";
+import { orderMoneyOf } from "@packages/utils/order-money";
 
 const mockedRedis = redis as any;
 const db = prisma as any;
@@ -841,6 +843,113 @@ describe("createPaymentIntent", () => {
     );
     expect(res.status).not.toHaveBeenCalledWith(503);
     expect(res.send).toHaveBeenCalledWith({ clientSecret: "secret_123" });
+  });
+
+  // The code comes out of the seller's share, because the seller is the one who
+  // creates it. So the platform's cut is taken on what the order was worth before
+  // the code, and the shop is left exactly the discount short of what the same
+  // order would have earned without one.
+  it("takes the platform's cut before the coupon, so the shop carries the whole discount", async () => {
+    mockedRedis.get.mockResolvedValue(
+      JSON.stringify({
+        ...session,
+        totalAmount: 800,
+        coupon: { code: "SAVE20", discountAmount: 200 },
+      }),
+    );
+    db.orders.findMany.mockResolvedValue([
+      { id: "order-1", total: 800, discountAmount: 200 },
+    ]);
+
+    const { res } = await call({ ...validBody, amount: 800 });
+
+    const create = (globalThis as any).__stripe.paymentIntents.create.mock.calls[0][0];
+    expect(create.amount).toBe(80000);
+    // 10% of the 1,000 the order was worth, not of the 800 the buyer paid.
+    expect(create.application_fee_amount).toBe(10000);
+    expect(db.orders.updateMany).toHaveBeenCalledWith({
+      where: { id: "order-1", status: "pending_payment" },
+      data: { platformFeeMinor: 10000 },
+    });
+    const paid = create.amount / 100;
+    const fee = create.application_fee_amount / 100;
+    const withNoCode = 1000 - platformFeeMinorUnits(1000) / 100;
+    // 900 with no code, 700 with it: the whole 200 is the shop's.
+    expect(withNoCode - (paid - fee)).toBe(200);
+    // The load-bearing numbers are the ones above: the 10000 recorded as the fee,
+    // the 100 the platform keeps and the 700 the shop keeps. Those are what the
+    // old base got wrong. The block below cannot fail - orderMoneyOf defines the
+    // earning as netRevenue minus the fee, so the two shares always add up to the
+    // charge - and it is here only to read the ledger's answer beside the
+    // intent's, not to prove anything about the split.
+    const money = orderMoneyOf({
+      total: 800,
+      paymentMethod: "card",
+      platformFeeMinor: create.application_fee_amount,
+    });
+    expect(money.platformFee).toBe(100);
+    expect(money.sellerEarning).toBe(700);
+    expect((money.platformFee as number) + (money.sellerEarning as number)).toBe(paid);
+    expect(res.send).toHaveBeenCalledWith({ clientSecret: "secret_123" });
+  });
+
+  // A cart can hold two shops and a code reaches one seller's lines only, so a
+  // coupon session has one order that carried the code and one that did not. The
+  // fee is split on what each shop was worth before the code: weighted on what
+  // the buyer paid, the shop that carried the code would be charged less than its
+  // own value took, and the other shop would fund part of the discount.
+  it("splits a coupon session's fee by what each shop was worth before the code", async () => {
+    mockedRedis.get.mockResolvedValue(
+      JSON.stringify({
+        ...session,
+        totalAmount: 800,
+        coupon: { code: "SAVE20", discountAmount: 200 },
+      }),
+    );
+    db.orders.findMany.mockResolvedValue([
+      { id: "order-coded", total: 400, discountAmount: 200 },
+      { id: "order-plain", total: 400, discountAmount: 0 },
+    ]);
+
+    await call({ ...validBody, amount: 800 });
+
+    const create = (globalThis as any).__stripe.paymentIntents.create.mock.calls[0][0];
+    expect(create.application_fee_amount).toBe(10000);
+    // 600 of 1,000 and 400 of 1,000, not 400 and 400.
+    expect(db.orders.updateMany).toHaveBeenCalledWith({
+      where: { id: "order-coded", status: "pending_payment" },
+      data: { platformFeeMinor: 6000 },
+    });
+    expect(db.orders.updateMany).toHaveBeenCalledWith({
+      where: { id: "order-plain", status: "pending_payment" },
+      data: { platformFeeMinor: 4000 },
+    });
+  });
+
+  it("never takes a fee larger than the charge, however deep the code", async () => {
+    // 1,000 before a 950 code leaves the buyer paying 50, which is this
+    // checkout's floor. Ten percent of 1,000 is 100, more than the whole charge,
+    // and an application fee cannot exceed the amount it is taken from.
+    mockedRedis.get.mockResolvedValue(
+      JSON.stringify({
+        ...session,
+        totalAmount: 50,
+        coupon: { code: "DEEP", discountAmount: 950 },
+      }),
+    );
+    db.orders.findMany.mockResolvedValue([
+      { id: "order-1", total: 50, discountAmount: 950 },
+    ]);
+
+    await call({ ...validBody, amount: 50 });
+
+    const create = (globalThis as any).__stripe.paymentIntents.create.mock.calls[0][0];
+    expect(create.amount).toBe(5000);
+    expect(create.application_fee_amount).toBe(5000);
+    // And the shop earns nothing: ten percent of 1,000 is more than the whole
+    // charge, which is a negative entitlement for the shop, and the cap turns it
+    // into zero rather than asking the provider for a fee bigger than the charge.
+    expect(5000 - create.application_fee_amount).toBe(0);
   });
 
   // Row 15's ledger half. The fee on the intent is also written onto the order,
