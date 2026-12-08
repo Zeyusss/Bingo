@@ -20,6 +20,14 @@ import EditProductModal from "apps/seller-ui/src/shared/components/modals/EditPr
 import { formatEgp } from "@packages/utils/currency";
 import { SELLER_STATUS_FILTERS } from "@packages/utils/product-status";
 
+const PRODUCT_SORT_OPTIONS = [
+  { value: "createdAt", label: "Date Created" },
+  { value: "updatedAt", label: "Last Updated" },
+  { value: "name", label: "Name" },
+  { value: "stock", label: "Stock" },
+];
+
+
 const fetchProducts = async (queryString: string) => {
   const res = await axiosInstance.get(
     `/product/api/get-shop-products?${queryString}`
@@ -294,11 +302,23 @@ const AllProducts = () => {
         },
       },
       {
-        accessorKey: "price",
+        // The number a buyer pays: the sale price when there is one, the regular
+        // price otherwise. It was keyed on "price" and printed only the sale
+        // price, so a product with a regular price and no sale price showed a
+        // dash where every other row shows a number (row 1036).
+        //
+        // No header sorts here at all - the table is built with getCoreRowModel
+        // only, with no sorting model and no sorting state - so the accessor key
+        // was never the mechanism. The mis-sort came from the toolbar: its Price
+        // option sent sortBy=sale_price, the products handler has no such key, and
+        // it fell through to createdAt, so choosing Price re-sorted by date. There
+        // is no price sort in the toolbar now, because the only field the endpoint
+        // can order by (regular_price) is not the number this cell prints.
+        id: "price",
         header: "Price",
         cell: ({ row }: any) => (
           <span className="block text-center text-slate-700 font-semibold">
-            {formatEgp(row.original.sale_price)}
+            {formatEgp(row.original.sale_price ?? row.original.regular_price)}
           </span>
         ),
       },
@@ -408,6 +428,7 @@ const AllProducts = () => {
         searchValue={search}
         onSearchChange={setSearch}
         sortBy={sortBy}
+          sortOptions={PRODUCT_SORT_OPTIONS}
         onSortChange={setSortBy}
         sortOrder={sortOrder}
         onSortOrderChange={setSortOrder}
