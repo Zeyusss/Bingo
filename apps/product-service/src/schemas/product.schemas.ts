@@ -90,6 +90,18 @@ export const createDiscountCodesSchema = z
         message: "Percentage discount cannot exceed 100",
       });
     }
+    // A flat code is money the seller gives away, so its value is a piaster amount
+    // like a price: 3.333 is a third of a piaster nobody can pay, and it reaches
+    // the buyer's total and the order's discount as a fraction. A percentage is
+    // not money - 12.5% is a real discount - so the rule belongs to the type and
+    // not to the field, which is why it is checked here beside the cap above.
+    if (data.discountType === "flat" && !isPiasterAmount(data.discountValue)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["discountValue"],
+        message: `discountValue ${PIASTER_AMOUNT_MESSAGE} for a flat code`,
+      });
+    }
   });
 
 export const createProductSchema = z
