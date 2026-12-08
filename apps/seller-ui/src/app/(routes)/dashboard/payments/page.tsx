@@ -14,6 +14,7 @@ import FilterControls from 'apps/seller-ui/src/shared/components/filters/FilterC
 import { usePaginationAndFilters } from 'apps/seller-ui/src/hooks/usePaginationAndFilters'
 import { formatEgp } from "@packages/utils/currency";
 import { isCashOnDelivery } from "@packages/utils/payment-method";
+import { shortOrderId } from "apps/seller-ui/src/shared/utils/short-order-id";
 
 const fetchPayments = async (queryString: string) => {
   // The totals come from the server, over every order the filter matches. This
@@ -82,7 +83,7 @@ const SellerPayments = () => {
         header: 'Order ID',
         cell: ({ row }: any) => (
           <span className="text-gray-800 text-sm font-medium">
-            #{row.original.id.slice(-6).toUpperCase()}
+            #{shortOrderId(row.original.id)}
           </span>
         ),
       },

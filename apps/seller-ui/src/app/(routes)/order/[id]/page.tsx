@@ -6,6 +6,7 @@ import { useParams, useRouter } from "next/navigation";
 import { formatEgp } from "@packages/utils/currency";
 import { orderStatusLabel } from "@packages/utils/order-status";
 import { updateStatusMessage } from "apps/seller-ui/src/shared/utils/update-status-message";
+import { shortOrderId } from "apps/seller-ui/src/shared/utils/short-order-id";
 
 interface OrderItem {
   productId: string;
@@ -260,7 +261,7 @@ const Page = () => {
           <span className="hidden sm:inline">Back to Orders</span>
         </button>
         <span className="text-gray-800 font-bold text-lg font-[Poppins]">
-          Order #{order.id.slice(-6)}
+          Order #{shortOrderId(order.id)}
         </span>
         <span className="text-xs text-gray-600 font-[Work Sans]">
           {new Date(order.createdAt).toLocaleString()}
