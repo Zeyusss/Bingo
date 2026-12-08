@@ -51,7 +51,15 @@ export const releaseOrderMoneyIfLastCaseClosed = async (input: {
   const stillOpen = await input.tx.order_cases.count({
     where: { orderId: input.orderId, status: { in: [...HOLDING_CASE_STATUSES] } },
   });
-  if (Number(stillOpen) > 0) return { released: false, amountMinor: 0, reason: "cases_open" };
+  if (Number(stillOpen) > 0) {
+    // Not a refusal: the order is held, not stuck. A mark an earlier attempt left is
+    // cleared here, because the row would otherwise go on saying why it was refused
+    // after the answer moved on - measured: mark earning_unknown, open a new case,
+    // ask again, and the row still read earning_unknown while the answer was
+    // cases_open, with nothing on it saying the reason was stale.
+    await writeReleaseMark(input.tx, { orderId: input.orderId, caseId: input.caseId, now: input.now, reason: null });
+    return { released: false, amountMinor: 0, reason: "cases_open" };
+  }
 
   const order = await input.tx.orders.findUnique({
     where: { id: input.orderId },
@@ -73,9 +81,27 @@ export const releaseOrderMoneyIfLastCaseClosed = async (input: {
   }
 
   const money = orderMoneyOf(order as any);
-  if (money.sellerEarning === null) return { released: false, amountMinor: 0, reason: "earning_unknown" };
+  // The mark is written from here rather than only from the post-commit path: this
+  // function is what the decision's own transaction runs, so a refusal on the request
+  // path used to leave the row unmarked until the next sweep got round to it, and a
+  // deploy that never swept left it unmarked for good.
+  if (money.sellerEarning === null) {
+    await writeReleaseMark(input.tx, {
+      orderId: input.orderId,
+      caseId: input.caseId,
+      now: input.now,
+      reason: "earning_unknown",
+    });
+    return { released: false, amountMinor: 0, reason: "earning_unknown" };
+  }
   const amountMinor = Math.round(money.sellerEarning * 100);
   if (!Number.isFinite(amountMinor) || amountMinor < 0) {
+    await writeReleaseMark(input.tx, {
+      orderId: input.orderId,
+      caseId: input.caseId,
+      now: input.now,
+      reason: "earning_unknown",
+    });
     return { released: false, amountMinor: 0, reason: "earning_unknown" };
   }
 
@@ -85,7 +111,13 @@ export const releaseOrderMoneyIfLastCaseClosed = async (input: {
     where: { id: input.orderId, AND: [notYetReleasedWhere()] },
     // A release clears the mark a refused attempt left, so the row does not read as
     // stuck after the money has been recorded.
-    data: { releasedMinor: amountMinor, releaseNumber: 1, releaseRefusedAt: null, releaseRefusedReason: null },
+    data: {
+      releasedMinor: amountMinor,
+      releaseNumber: 1,
+      releaseRefusedAt: null,
+      releaseRefusedReason: null,
+      releaseRefusedCaseId: null,
+    },
   });
   if (taken?.count !== 1) return { released: false, amountMinor: 0, reason: "already_released" };
 
@@ -144,32 +176,54 @@ export type ReleaseAttempt = {
   caseId: string;
   now: Date;
   transaction?: ReleaseTransaction;
-  /** The client the refusal mark is written with, when the caller already has one. */
-  db?: any;
 };
 
 /** The refusals a person has to settle, as opposed to the ones that resolve themselves. */
 const REFUSALS_A_PERSON_OWES = new Set(["earning_unknown", "order_missing"]);
 
 /**
- * Put the reason a release was refused on the order, so a reader looking at a held
- * order sees why instead of seeing the same row a release that never ran leaves.
+ * The refusal mark on the order: why a person owes this one, which case's close
+ * asked, and when it asked. `reason: null` clears it.
  *
- * Written only for the refusals that need a person, and only when the reason changes:
- * the sweep asks every half hour, and a mark rewritten on every pass would be a write
- * per pass for no new information. Never throws - the refusal is already logged, and
- * a mark that could not be written must not turn into a failed sweep.
+ * Written with the caller's own client, so the request path writes it inside the
+ * transaction that closed the case - a mark that survived a rolled-back decision
+ * would describe a close that never happened. Never throws: the refusal is already
+ * logged, and a mark that could not be written must not turn into a failed sweep or
+ * a failed decision.
+ *
+ * The first shape of this write was `where: { id, releaseRefusedReason: { not:
+ * reason } }`, so that a reason already on the row was not rewritten. On Mongo a
+ * filter on an optional field matches nothing for a row that has never carried it,
+ * and every order starts unmarked: measured on a replica set, the mark never landed
+ * once - earning_unknown, null/null on the row, a second attempt, still null, and
+ * still null with the fee recorded and the money released. The condition was there to
+ * save a write, and it cost the whole feature. The where is the id and nothing else.
  */
-const markRefused = async (input: ReleaseAttempt, reason: string): Promise<void> => {
+const writeReleaseMark = async (
+  db: any,
+  input: { orderId: string; caseId: string; now: Date; reason: string | null },
+): Promise<void> => {
   try {
-    const db = input.db ?? prismaClient();
     await db.orders.updateMany({
-      where: { id: input.orderId, releaseRefusedReason: { not: reason } },
-      data: { releaseRefusedAt: input.now, releaseRefusedReason: reason },
+      // Clearing only touches a row that carries a mark, so a sweep over orders that
+      // were never refused does not write to them. A stamp always writes: the row is
+      // the one just read, and it is the write that puts the mark there.
+      where:
+        input.reason === null
+          ? { id: input.orderId, AND: [{ releaseRefusedReason: { isSet: true } }] }
+          : { id: input.orderId },
+      data:
+        input.reason === null
+          ? { releaseRefusedAt: null, releaseRefusedReason: null, releaseRefusedCaseId: null }
+          : {
+              releaseRefusedAt: input.now,
+              releaseRefusedReason: input.reason,
+              releaseRefusedCaseId: input.caseId,
+            },
     });
   } catch (error: any) {
     logger.warning(
-      `[case-release] order ${input.orderId} case ${input.caseId}: refused (${reason}) and the mark could not be written: ${error?.message ?? error}`,
+      `[case-release] order ${input.orderId} case ${input.caseId}: the refusal mark could not be written (${input.reason ?? "cleared"}): ${error?.message ?? error}`,
     );
   }
 };
@@ -209,7 +263,6 @@ export const releaseOrderMoneyAfterCommit = async (input: ReleaseAttempt): Promi
       logger.warning(
         `[case-release] order ${input.orderId} case ${input.caseId}: refused, ${outcome.reason} - a person has to settle this one`,
       );
-      await markRefused(input, outcome.reason);
       return outcome;
     }
     logger.info(
@@ -252,6 +305,19 @@ export const releaseSweepStart = (raw: string | undefined = process.env.CASE_REL
   return Number.isNaN(parsed.getTime()) ? null : parsed;
 };
 
+/**
+ * Why the bound is missing, when it is: "unset" is a deploy that has not gone live,
+ * "unparseable" is a deploy with a typo in it. Both take nothing, and they are not
+ * the same fact - one is a mechanism that is off, the other is a mechanism that is
+ * on and misconfigured - so the run records which it was instead of one warning.
+ */
+export const releaseSweepStartProblem = (
+  raw: string | undefined = process.env.CASE_RELEASE_SWEEP_START,
+): "unset" | "unparseable" | null => {
+  if (!raw) return "unset";
+  return Number.isNaN(new Date(raw).getTime()) ? "unparseable" : null;
+};
+
 /** How many decided cases one sweep run reads while it looks for work. */
 export const RELEASE_SWEEP_PAGE = 200;
 
@@ -266,6 +332,15 @@ export type ReleaseSweepResult = {
   released: Array<{ orderId: string; amountMinor: number }>;
   /** Orders the run asked about and did not release, with the store's own answer. */
   skipped: Array<{ orderId: string; reason: string }>;
+  /**
+   * Why the run took nothing, when it took nothing for want of a bound: the deploy
+   * instant is missing or unreadable. null on a run that actually looked. A run that
+   * reports zero released with a null problem means it looked and found no work, which
+   * is a different thing from a run that could not look at all.
+   */
+  problem: "unset" | "unparseable" | null;
+  /** The instant the selection was bounded on, when the run looked. */
+  start: Date | null;
 };
 
 /**
@@ -301,10 +376,17 @@ export const releaseClosedCaseOrders = async (input: {
   const limit = input.limit ?? RELEASE_SWEEP_BATCH;
   const start = input.start === undefined ? releaseSweepStart() : input.start;
   if (!start) {
-    logger.warning(
-      "[case-release-sweep] CASE_RELEASE_SWEEP_START is not set, so this run took nothing: a case decided before this mechanism existed must not be stamped released by a cron",
-    );
-    return { released: [], skipped: [] };
+    const problem = (input.start === undefined ? releaseSweepStartProblem() : null) ?? "unset";
+    if (problem === "unparseable") {
+      logger.error(
+        `[case-release-sweep] CASE_RELEASE_SWEEP_START is set to "${String(process.env.CASE_RELEASE_SWEEP_START)}", which is not a date, so this run took nothing: a typo in the deploy is not the same as a deploy that has not gone live, and no order is released while it stands`,
+      );
+    } else {
+      logger.error(
+        "[case-release-sweep] CASE_RELEASE_SWEEP_START is not set, so this run took nothing: a case decided before this mechanism existed must not be stamped released by a cron, and no order can be released until a deploy sets the instant the mechanism went live",
+      );
+    }
+    return { released: [], skipped: [], problem, start: null };
   }
 
   const orders: string[] = [];
@@ -357,18 +439,48 @@ export const releaseClosedCaseOrders = async (input: {
     }
   }
 
-  const result: ReleaseSweepResult = { released: [], skipped: [] };
+  const result: ReleaseSweepResult = { released: [], skipped: [], problem: null, start };
   for (const orderId of orders) {
     const caseId = newestByOrder.get(orderId);
     if (!caseId) {
       result.skipped.push({ orderId, reason: "no_decided_case" });
       continue;
     }
-    const outcome = await attempt({ orderId, caseId, now, transaction: input.transaction, db });
+    const outcome = await attempt({ orderId, caseId, now, transaction: input.transaction });
     if (outcome.released) result.released.push({ orderId, amountMinor: outcome.amountMinor });
     else result.skipped.push({ orderId, reason: outcome.reason });
   }
   return result;
+};
+
+/**
+ * How a sweep run should be recorded, given what it did.
+ *
+ * A run that could not look is not a run that found nothing: the job record used to
+ * say Success with a warning line beside it whenever the bound was missing, which is
+ * the "zero reads as fine" shape the fee-repair guard was built to close - a green
+ * sweep every half hour while no order could be released at all. The two ways the
+ * bound can be missing are named apart, because one is a deploy that has not gone
+ * live and the other is a deploy with a typo in it.
+ */
+export const releaseSweepRunOutcome = (
+  result: ReleaseSweepResult,
+  raw: string | undefined = process.env.CASE_RELEASE_SWEEP_START,
+): { status: "Success" | "Failed"; error?: string } => {
+  if (result.problem === "unparseable") {
+    return {
+      status: "Failed",
+      error: `CASE_RELEASE_SWEEP_START is set to ${JSON.stringify(raw)}, which is not a date: this run took nothing and no order is released while it stands`,
+    };
+  }
+  if (result.problem === "unset") {
+    return {
+      status: "Failed",
+      error:
+        "CASE_RELEASE_SWEEP_START is not set: this run took nothing and no order can be released until a deploy sets the instant the mechanism went live",
+    };
+  }
+  return { status: "Success" };
 };
 
 /**
@@ -377,8 +489,13 @@ export const releaseClosedCaseOrders = async (input: {
  * Read-only on purpose: it lists the orders whose last case closed before this
  * mechanism existed and whose money was never released by it, with the three facts a
  * person needs to judge them - when the order was delivered, whether it is still
- * frozen, and whether the ledger already carries its earning row. Nothing here
- * writes, and the sweep will not take these orders because its own bound stops it.
+ * frozen, and whether the ledger already pays the seller. Nothing here writes, and
+ * the sweep will not take these orders because its own bound stops it.
+ *
+ * It has to be able to size the debt, so it returns a count over the whole set beside
+ * one page of rows, and the page carries a cursor. The first version returned a capped
+ * first fifty with no cursor and no total, which cannot answer the only question it
+ * exists to answer.
  */
 export type ReleaseBacklogRow = {
   orderId: string;
@@ -386,57 +503,139 @@ export type ReleaseBacklogRow = {
   decidedAt: Date | null;
   deliveredAt: Date | null;
   frozen: boolean;
-  /** "recorded" when the ledger already carries the order's earning row. */
+  /** "recorded" when the ledger already carries a row that pays the seller. */
   earning: "recorded" | "missing" | "unknown";
+  /** Which row that was, when there is one. */
+  earningEntryType: "sale_earning" | "cod_settlement" | null;
+};
+
+/**
+ * The ledger entry types that pay a seller for an order.
+ *
+ * A card order's money becomes the seller's as `sale_earning` - the wallet's own name
+ * for it, at packages/utils/seller-ledger.ts:45 - and a cash order's as `cod_settlement`
+ * (case-decision.ts:461, orders.ts:4253). Both spellings matter: reading only
+ * "cod_settlement" reports every card order as missing, and reading a type nothing
+ * writes reports every order as missing. "Missing" is the answer that invites paying
+ * someone twice, so this list is read off the writers rather than guessed - an earlier
+ * draft of this report asked for "earning", which no writer in the tree emits.
+ */
+export const SELLER_PAYMENT_ENTRY_TYPES = ["sale_earning", "cod_settlement"] as const;
+
+/** How many decided cases the report reads per batch. */
+export const RELEASE_BACKLOG_PAGE = 200;
+
+/**
+ * How many batches one report reads. A cap rather than no cap, because this walks a
+ * whole historical set; when it is reached the report says so and its total is a
+ * floor, not a count.
+ */
+export const RELEASE_BACKLOG_MAX_PAGES = 500;
+
+export type ReleaseBacklog = {
+  /** Every order in the set, counted over all of it. A floor when `truncated`. */
+  total: number;
+  /** One page of it, from `cursor`. */
+  rows: ReleaseBacklogRow[];
+  /** Pass back to read the next page; null when this page reached the end. */
+  nextCursor: string | null;
+  /** True when the scan hit its batch cap, so `total` is a floor. */
+  truncated: boolean;
 };
 
 export const releaseSweepBacklog = async (input: {
   db?: any;
   before?: Date | null;
   limit?: number;
-} = {}): Promise<ReleaseBacklogRow[]> => {
+  cursor?: string | null;
+} = {}): Promise<ReleaseBacklog> => {
   const db = input.db ?? prismaClient();
   const before = input.before === undefined ? releaseSweepStart() : input.before;
   const limit = input.limit ?? RELEASE_SWEEP_BATCH;
-  if (!before) return [];
-
-  const decided = await db.order_cases.findMany({
-    where: { status: "decided", decidedAt: { lt: before } },
-    orderBy: [{ decidedAt: "asc" }, { id: "asc" }],
-    take: limit,
-    select: { id: true, orderId: true, decidedAt: true },
-  });
+  if (!before) return { total: 0, rows: [], nextCursor: null, truncated: false };
 
   const rows: ReleaseBacklogRow[] = [];
-  for (const row of decided ?? []) {
-    if (!row?.orderId || !row?.id) continue;
-    const order = await db.orders.findUnique({
-      where: { id: row.orderId },
+  let total = 0;
+  let more = false;
+  let lastIncluded: string | null = null;
+  let pageCursor: string | undefined;
+  let passedCursor = !input.cursor;
+  let exhausted = false;
+
+  for (let page = 0; page < RELEASE_BACKLOG_MAX_PAGES; page += 1) {
+    const decided = await db.order_cases.findMany({
+      where: { status: "decided", decidedAt: { lt: before } },
+      orderBy: [{ decidedAt: "asc" }, { id: "asc" }],
+      take: RELEASE_BACKLOG_PAGE,
+      ...(pageCursor ? { cursor: { id: pageCursor }, skip: 1 } : {}),
+      select: { id: true, orderId: true, decidedAt: true },
+    });
+    if (!decided?.length) {
+      exhausted = true;
+      break;
+    }
+    pageCursor = decided[decided.length - 1].id;
+
+    // One read for the batch's orders and one for its ledger rows. The first version
+    // asked per row, two round trips each, over a set whose size nobody knows yet.
+    const ids = Array.from(new Set(decided.map((row: any) => row.orderId).filter(Boolean))) as string[];
+    const orders = await db.orders.findMany({
+      where: { id: { in: ids } },
       select: { id: true, deliveredAt: true, fundsFrozenAt: true, releasedMinor: true },
     });
-    if (!order) {
-      rows.push({ orderId: row.orderId, caseId: row.id, decidedAt: row.decidedAt ?? null, deliveredAt: null, frozen: false, earning: "unknown" });
-      continue;
-    }
-    if (order.releasedMinor !== null && order.releasedMinor !== undefined) continue;
-    let earning: ReleaseBacklogRow["earning"] = "unknown";
+    const byId = new Map((orders ?? []).map((order: any) => [order.id, order]));
+    const paidBy = new Map<string, "sale_earning" | "cod_settlement">();
+    let ledgerUnreadable = false;
     try {
-      const entry = await db.ledger_entries.findFirst({
-        where: { orderId: row.orderId, entryType: "earning" },
-        select: { id: true },
+      const payments = await db.ledger_entries.findMany({
+        where: { orderId: { in: ids }, entryType: { in: [...SELLER_PAYMENT_ENTRY_TYPES] } },
+        select: { orderId: true, entryType: true },
       });
-      earning = entry ? "recorded" : "missing";
+      for (const payment of payments ?? []) {
+        if (!payment?.orderId) continue;
+        if (payment.entryType === "sale_earning" || payment.entryType === "cod_settlement") {
+          paidBy.set(payment.orderId, payment.entryType);
+        }
+      }
     } catch (error: any) {
-      earning = "unknown";
+      ledgerUnreadable = true;
     }
-    rows.push({
-      orderId: row.orderId,
-      caseId: row.id,
-      decidedAt: row.decidedAt ?? null,
-      deliveredAt: order.deliveredAt ?? null,
-      frozen: order.fundsFrozenAt !== null && order.fundsFrozenAt !== undefined,
-      earning,
-    });
+
+    for (const row of decided) {
+      if (!row?.orderId || !row?.id) continue;
+      const order: any = byId.get(row.orderId);
+      if (order && order.releasedMinor !== null && order.releasedMinor !== undefined) continue;
+      total += 1;
+      if (!passedCursor) {
+        if (row.id === input.cursor) passedCursor = true;
+        continue;
+      }
+      if (rows.length >= limit) {
+        more = true;
+        continue;
+      }
+      const entryType = paidBy.get(row.orderId) ?? null;
+      rows.push({
+        orderId: row.orderId,
+        caseId: row.id,
+        decidedAt: row.decidedAt ?? null,
+        deliveredAt: order?.deliveredAt ?? null,
+        frozen: order ? order.fundsFrozenAt !== null && order.fundsFrozenAt !== undefined : false,
+        earning: entryType ? "recorded" : ledgerUnreadable ? "unknown" : order ? "missing" : "unknown",
+        earningEntryType: entryType,
+      });
+      lastIncluded = row.id;
+    }
+    if (decided.length < RELEASE_BACKLOG_PAGE) {
+      exhausted = true;
+      break;
+    }
   }
-  return rows;
+
+  return {
+    total,
+    rows,
+    nextCursor: more ? lastIncluded : null,
+    truncated: !exhausted,
+  };
 };

@@ -43,7 +43,13 @@ describe("releasing an order's money when its last case closes", () => {
     const outcome = await release(tx);
 
     expect(outcome).toEqual({ released: false, amountMinor: 0, reason: "cases_open" });
-    expect(tx.orders.updateMany).not.toHaveBeenCalled();
+    // Nothing is stamped - this is not a refusal - but a mark an earlier attempt left
+    // is cleared, or the row keeps saying why it was refused after the answer moved on.
+    expect(tx.orders.updateMany).toHaveBeenCalledTimes(1);
+    expect(tx.orders.updateMany).toHaveBeenCalledWith({
+      where: { id: "order-1", AND: [{ releaseRefusedReason: { isSet: true } }] },
+      data: { releaseRefusedAt: null, releaseRefusedReason: null, releaseRefusedCaseId: null },
+    });
     expect(tx.case_events.create).not.toHaveBeenCalled();
   });
 
@@ -63,7 +69,13 @@ describe("releasing an order's money when its last case closes", () => {
         AND: [{ OR: [{ releasedMinor: null }, { releasedMinor: { isSet: false } }] }],
       },
       // The mark a refused attempt may have left is cleared by the release itself.
-      data: { releasedMinor: 90_00, releaseNumber: 1, releaseRefusedAt: null, releaseRefusedReason: null },
+      data: {
+        releasedMinor: 90_00,
+        releaseNumber: 1,
+        releaseRefusedAt: null,
+        releaseRefusedReason: null,
+        releaseRefusedCaseId: null,
+      },
     });
     expect(tx.case_events.create).toHaveBeenCalledWith({
       data: {
@@ -100,6 +112,9 @@ describe("releasing an order's money when its last case closes", () => {
         // accepts an unguarded one - which is what makes this case fail if the
         // guard ever leaves the where clause.
         updateMany: jest.fn(async (args: any) => {
+          // Only the release carries an amount; every other write here is the refusal
+          // mark being cleared.
+          if (args?.data?.releasedMinor === undefined) return { count: 0 };
           const guarded = JSON.stringify(args?.where ?? {}).includes("isSet");
           if (!guarded) {
             releasedMinor = 90_00;
@@ -125,7 +140,9 @@ describe("releasing an order's money when its last case closes", () => {
     const second = await release(tx, "case-1");
 
     expect(second).toEqual({ released: false, amountMinor: 0, reason: "already_released" });
-    expect(tx.orders.updateMany).toHaveBeenCalledTimes(1);
+    // Two writes: the release, and the clear the reopen's cases_open answer asked for.
+    // A third release never happens, and that is what this case is for.
+    expect(tx.orders.updateMany).toHaveBeenCalledTimes(2);
     expect(tx.case_events.create).toHaveBeenCalledTimes(1);
   });
 
@@ -148,8 +165,40 @@ describe("releasing an order's money when its last case closes", () => {
     const outcome = await release(tx);
 
     expect(outcome).toEqual({ released: false, amountMinor: 0, reason: "earning_unknown" });
-    expect(tx.orders.updateMany).not.toHaveBeenCalled();
+    // The mark lands here, in the transaction that closed the case, rather than only
+    // from the post-commit path: a refusal on the request path used to leave the row
+    // unmarked until the next sweep, and a deploy that never swept left it for good.
+    // The where is the id alone - the first shape filtered on `releaseRefusedReason:
+    // { not: reason }`, which on Mongo matches nothing for a row that has never been
+    // marked, so the mark never landed at all.
+    expect(tx.orders.updateMany).toHaveBeenCalledTimes(1);
+    expect(tx.orders.updateMany).toHaveBeenCalledWith({
+      where: { id: "order-1" },
+      data: { releaseRefusedAt: NOW, releaseRefusedReason: "earning_unknown", releaseRefusedCaseId: "case-1" },
+    });
     expect(tx.case_events.create).not.toHaveBeenCalled();
+  });
+
+  it("says on the row which case asked and when, and clears it when the answer is not a refusal", async () => {
+    const tx = txFor({ openCases: 0, order: order({ platformFeeMinor: 0, platformFeeRecordedAt: null }) });
+    await release(tx, "case-7");
+
+    expect(tx.orders.updateMany).toHaveBeenCalledWith({
+      where: { id: "order-1" },
+      data: { releaseRefusedAt: NOW, releaseRefusedReason: "earning_unknown", releaseRefusedCaseId: "case-7" },
+    });
+
+    // The same order, a case reopened and then closed while another is open: the
+    // answer is cases_open, and the stale reason must not stand. Measured by the
+    // reviewer: mark earning_unknown, open a case, ask again, and the row still read
+    // earning_unknown with nothing saying it was stale.
+    const reopened = txFor({ openCases: 1 });
+    await release(reopened, "case-8");
+
+    expect(reopened.orders.updateMany).toHaveBeenCalledWith({
+      where: { id: "order-1", AND: [{ releaseRefusedReason: { isSet: true } }] },
+      data: { releaseRefusedAt: null, releaseRefusedReason: null, releaseRefusedCaseId: null },
+    });
   });
 });
 
@@ -307,9 +356,28 @@ describe("the release sweep's start bound", () => {
 
     // A case decided before this mechanism existed must not be stamped released by a
     // cron, so an unconfigured deploy records nothing rather than rewriting history.
-    expect(result).toEqual({ released: [], skipped: [] });
+    expect(result).toEqual({ released: [], skipped: [], problem: "unset", start: null });
     expect(attempt).not.toHaveBeenCalled();
     expect(db.order_cases.findMany).not.toHaveBeenCalled();
+  });
+
+  it("tells an unreadable deploy instant apart from an unset one, and takes nothing either way", async () => {
+    const attempt = jest.fn();
+    const db = {
+      order_cases: { findMany: jest.fn(async () => [{ id: "case-1", orderId: "order-1" }]) },
+      orders: { findMany: jest.fn(async () => [{ id: "order-1" }]) },
+    };
+
+    const saved = process.env.CASE_RELEASE_SWEEP_START;
+    process.env.CASE_RELEASE_SWEEP_START = "yesterday-ish";
+    const result = await releaseClosedCaseOrders({ db, now: NOW, attempt });
+    if (saved !== undefined) process.env.CASE_RELEASE_SWEEP_START = saved;
+    else delete process.env.CASE_RELEASE_SWEEP_START;
+
+    // Both take nothing, and they are not the same fact: one deploy has not gone live,
+    // the other has a typo in it. The run says which, and the job record follows it.
+    expect(result).toEqual({ released: [], skipped: [], problem: "unparseable", start: null });
+    expect(attempt).not.toHaveBeenCalled();
   });
 
   it("bounds the selection on the deploy instant rather than on age", async () => {
@@ -340,5 +408,94 @@ describe("the release sweep with no attempt injected", () => {
 
     expect(result.released).toEqual([{ orderId: "order-1", amountMinor: 90_00 }]);
     expect(transaction).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("the historical set, as a report", () => {
+  const { releaseSweepBacklog } = require("../../apps/order-service/src/utils/case-release");
+
+  const decidedCase = (id: string, orderId: string, decidedAt: Date) => ({ id, orderId, decidedAt });
+
+  it("counts the whole set, pages it with a cursor, and reads it a batch at a time", async () => {
+    const before = new Date("2026-12-01T00:00:00Z");
+    const db = {
+      order_cases: {
+        findMany: jest.fn(async () => [
+          decidedCase("case-1", "order-1", new Date("2026-11-01T00:00:00Z")),
+          decidedCase("case-2", "order-2", new Date("2026-11-02T00:00:00Z")),
+          decidedCase("case-3", "order-3", new Date("2026-11-03T00:00:00Z")),
+        ]),
+      },
+      orders: {
+        findMany: jest.fn(async () => [
+          { id: "order-1", deliveredAt: new Date("2026-10-30T00:00:00Z"), fundsFrozenAt: null, releasedMinor: null },
+          { id: "order-2", deliveredAt: new Date("2026-10-31T00:00:00Z"), fundsFrozenAt: new Date("2026-11-02T00:00:00Z"), releasedMinor: 90_00 },
+          { id: "order-3", deliveredAt: null, fundsFrozenAt: new Date("2026-11-03T00:00:00Z"), releasedMinor: null },
+        ]),
+      },
+      ledger_entries: {
+        findMany: jest.fn(async () => [
+          { orderId: "order-1", entryType: "sale_earning" },
+          { orderId: "order-3", entryType: "cod_settlement" },
+        ]),
+      },
+    };
+
+    const first = await releaseSweepBacklog({ db, before, limit: 1 });
+
+    // order-2 carries a release, so the set is order-1 and order-3 - and the total is
+    // counted over the whole set, not over the page, because sizing the debt is the
+    // one thing this report exists for.
+    expect(first.total).toBe(2);
+    expect(first.truncated).toBe(false);
+    expect(first.rows.map((row: any) => row.orderId)).toEqual(["order-1"]);
+    expect(first.rows[0].earning).toBe("recorded");
+    expect(first.rows[0].earningEntryType).toBe("sale_earning");
+    expect(first.nextCursor).toBe("case-1");
+    // One read for the batch's orders and one for its ledger rows, not two per row.
+    expect(db.orders.findMany).toHaveBeenCalledTimes(1);
+    expect(db.ledger_entries.findMany).toHaveBeenCalledTimes(1);
+    // The two types are read off the writers: a card earning is `sale_earning`
+    // (packages/utils/seller-ledger.ts:45) and a COD settlement is `cod_settlement`
+    // (case-decision.ts:461). A list of "earning" matches nothing in this tree, and
+    // "missing" is the answer that invites paying someone twice.
+    expect(db.ledger_entries.findMany.mock.calls[0][0].where.entryType).toEqual({ in: ["sale_earning", "cod_settlement"] });
+
+    const second = await releaseSweepBacklog({ db, before, limit: 1, cursor: first.nextCursor });
+
+    expect(second.rows.map((row: any) => row.orderId)).toEqual(["order-3"]);
+    expect(second.rows[0].earningEntryType).toBe("cod_settlement");
+    expect(second.rows[0].frozen).toBe(true);
+    expect(second.nextCursor).toBeNull();
+    expect(second.total).toBe(2);
+  });
+
+  it("reads nothing when there is no bound to report against", async () => {
+    const db = { order_cases: { findMany: jest.fn() }, orders: { findMany: jest.fn() }, ledger_entries: { findMany: jest.fn() } };
+
+    const report = await releaseSweepBacklog({ db, before: null });
+
+    expect(report).toEqual({ total: 0, rows: [], nextCursor: null, truncated: false });
+    expect(db.order_cases.findMany).not.toHaveBeenCalled();
+  });
+});
+
+describe("how a sweep run is recorded", () => {
+  const { releaseSweepRunOutcome } = require("../../apps/order-service/src/utils/case-release");
+
+  it("records a run that could not look as failed, and says which bound problem it was", () => {
+    const looked = { released: [], skipped: [], problem: null, start: new Date(0) };
+
+    expect(releaseSweepRunOutcome(looked as any)).toEqual({ status: "Success" });
+
+    const unset = releaseSweepRunOutcome({ ...looked, problem: "unset", start: null } as any);
+    expect(unset.status).toBe("Failed");
+    expect(unset.error).toContain("is not set");
+
+    const unreadable = releaseSweepRunOutcome({ ...looked, problem: "unparseable", start: null } as any, "yesterday-ish");
+    expect(unreadable.status).toBe("Failed");
+    // Not the same fact as unset: this deploy went live with a typo in it.
+    expect(unreadable.error).toContain("yesterday-ish");
+    expect(unreadable.error).not.toContain("is not set");
   });
 });

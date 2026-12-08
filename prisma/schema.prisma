@@ -675,6 +675,7 @@ model orders {
   // asking either way because it selects by releasedMinor, not by this.
   releaseRefusedAt        DateTime?
   releaseRefusedReason    String?
+  releaseRefusedCaseId    String?
 
   @@index([shopId, createdAt])
   @@index([userId, createdAt])

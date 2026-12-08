@@ -31,6 +31,8 @@ let releaseOrderMoneyIfLastCaseClosed: any;
 let releaseClosedCaseOrders: any;
 let releaseOrderMoneyAfterCommit: any;
 let decideCase: any;
+let releaseSweepBacklog: any;
+let savedSweepStart: string | undefined;
 
 // A fresh ObjectId for every row this spec writes. The ids are only ever used to
 // keep rows apart: nothing here joins to a shop or a user, and the order_cases
@@ -45,10 +47,18 @@ beforeAll(async () => {
   releaseOrderMoneyIfLastCaseClosed = caseRelease.releaseOrderMoneyIfLastCaseClosed;
   releaseClosedCaseOrders = caseRelease.releaseClosedCaseOrders;
   releaseOrderMoneyAfterCommit = caseRelease.releaseOrderMoneyAfterCommit;
+  releaseSweepBacklog = caseRelease.releaseSweepBacklog;
   decideCase = require("../../apps/order-service/src/utils/case-decision").decideCase;
+  // The sweep reads its bound from the environment in production, so the cases that
+  // drive it set the same variable rather than relying on a runner that happens to
+  // have it - without this every sweep case here would take nothing and pass anyway.
+  savedSweepStart = process.env.CASE_RELEASE_SWEEP_START;
+  process.env.CASE_RELEASE_SWEEP_START = SWEEP_START.toISOString();
 });
 
 afterAll(async () => {
+  if (savedSweepStart === undefined) delete process.env.CASE_RELEASE_SWEEP_START;
+  else process.env.CASE_RELEASE_SWEEP_START = savedSweepStart;
   if (prisma) await prisma.$disconnect();
 });
 
@@ -317,7 +327,14 @@ it("keeps reaching older orders when the batch is smaller than the backlog", asy
   const orders: Array<{ id: string }> = [];
   for (let i = 0; i < 4; i += 1) {
     const order = await makeOrder();
-    await makeCase(order, "decided");
+    const decidedCase = await makeCase(order, "decided");
+    // The bound reads decidedAt. A decided row without one is outside every window by
+    // construction, so the first version of this case built four rows the sweep could
+    // not see and passed only because there was no bound to miss them.
+    await prisma.order_cases.update({
+      where: { id: decidedCase },
+      data: { decidedAt: new Date(NOW.getTime() - 60 * 60 * 1000) },
+    });
     orders.push(order);
   }
 
@@ -365,4 +382,42 @@ it("releases an order whose decision committed and whose release attempt never r
   });
   expect(again.released.map((row: any) => row.orderId)).not.toContain(order.id);
   expect(await releaseEvents([only])).toBe(1);
+});
+
+it("sizes the historical set against the real client, and reads the ledger's own entry types", async () => {
+  const before = SWEEP_START;
+  const paid = await makeOrder();
+  const unpaid = await makeOrder();
+  for (const order of [paid, unpaid]) {
+    const decidedCase = await makeCase(order, "decided");
+    await prisma.order_cases.update({
+      where: { id: decidedCase },
+      data: { decidedAt: new Date(SWEEP_START.getTime() - 24 * 60 * 60 * 1000) },
+    });
+  }
+  // The wallet's own name for a card earning. The report asked for "earning" in an
+  // earlier draft, which no writer in this tree emits, so every order would have read
+  // "missing" - the one answer that invites paying someone twice.
+  await prisma.ledger_entries.create({
+    data: {
+      orderId: paid.id,
+      shopId: paid.shopId,
+      account: "seller",
+      entryType: "sale_earning",
+      amountMinor: EARNING_MINOR,
+      direction: "credit",
+      idempotencyKey: `backlog-${oid()}`,
+    },
+  });
+
+  const report = await releaseSweepBacklog({ db: prisma, before, limit: 50 });
+  const byOrder = new Map(report.rows.map((row: any) => [row.orderId, row]));
+
+  expect(report.total).toBeGreaterThanOrEqual(2);
+  expect((byOrder.get(paid.id) as any).earning).toBe("recorded");
+  expect((byOrder.get(paid.id) as any).earningEntryType).toBe("sale_earning");
+  expect((byOrder.get(unpaid.id) as any).earning).toBe("missing");
+  // Read-only: the report must not have released anything.
+  const still = await readOrder(unpaid.id);
+  expect(still.releasedMinor ?? null).toBeNull();
 });

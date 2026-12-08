@@ -14,7 +14,7 @@ import { scheduleJob } from "@packages/libs/lifecycle";
 import { acquireCronLock } from "@packages/libs/cron-lock";
 import { recordJobRun } from "@packages/libs/job-runs";
 import { createLogger } from "@packages/libs/logs/structured-logger";
-import { releaseClosedCaseOrders } from "../utils/case-release";
+import { releaseClosedCaseOrders, releaseSweepRunOutcome } from "../utils/case-release";
 
 const logger = createLogger("order-service");
 const LOCK_MS = 15 * 60 * 1000;
@@ -27,6 +27,22 @@ export const caseReleaseSweepJob = scheduleJob("case-release-sweep", "*/30 * * *
   const started = Date.now();
   try {
     const result = await releaseClosedCaseOrders();
+    // A run that could not look is not a run that found nothing. It used to record
+    // Success with a warning line beside it, which is the same "zero reads as fine"
+    // shape the fee-repair guard was built to close: the dashboard showed a green
+    // sweep every half hour while no order could be released at all.
+    const outcome = releaseSweepRunOutcome(result);
+    if (outcome.status === "Failed") {
+      logger.error(`[case-release-sweep] ${outcome.error}`);
+      await recordJobRun("case_release_sweep", {
+        status: "Failed",
+        startedAt,
+        durationMs: Date.now() - started,
+        error: outcome.error,
+        details: result,
+      });
+      return;
+    }
     if (result.released.length) {
       // The ids, because a release is money: a count alone does not let anyone check
       // that the right orders moved.
