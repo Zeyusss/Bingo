@@ -388,12 +388,13 @@ describe("the balance the seller reads", () => {
     });
 
     expect(res.statusCode).toBe(200);
-    expect(res.body.wallet.earnedMinor).toBe(45000);
+    expect(res.body.wallet.grossEarnedMinor).toBe(45000);
+    expect(res.body.wallet.discountMinor).toBe(0);
     // No withdrawable number is published: nothing writes the refund and chargeback
     // debits yet, so the figure would be an upper bound offered as spendable money.
     expect(res.body.wallet.availableMinor).toBeUndefined();
     expect(res.body.wallet.withdrawalsOpen).toBe(false);
-    expect(res.body.wallet.earnedMinor).toBe(45000);
+    expect(res.body.wallet.grossEarnedMinor).toBe(45000);
     expect(res.body.wallet.currency).toBe("EGP");
     expect(res.body.statement[0].memo).toContain(orderId);
   });

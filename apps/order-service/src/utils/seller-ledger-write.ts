@@ -353,11 +353,62 @@ export const paidDirectlyToSellerMinor = async (shopId: string): Promise<number>
  * excludes it from both figures and reports it here as a gap, with the orders
  * named so somebody can go and look.
  */
+/** When this shop's ledger began: the oldest row it has. */
+export const ledgerStartOf = async (shopId: string): Promise<Date | null> => {
+  const first = (await prisma.ledger_entries.findFirst({
+    where: { account: SELLER_LEDGER_ACCOUNT, shopId },
+    orderBy: { createdAt: "asc" },
+    select: { createdAt: true },
+  })) as { createdAt: Date } | null;
+  return first?.createdAt ? new Date(first.createdAt) : null;
+};
+
+/**
+ * What the shop's discounts cost it, in piastres, over the orders it earned on.
+ *
+ * A coupon comes out of the seller's money, not the platform's: the buyer pays the
+ * discounted total, the commission is taken from that, and the seller's earning is
+ * what is left. So the discount belongs in the wallet as its own line. Folding it
+ * into a figure called "earned" would hide the seller's largest deduction on the
+ * orders where it happened, and a seller reading only the net has no way to see
+ * whether a coupon campaign paid for itself.
+ */
+export const discountMinorForShop = async (shopId: string): Promise<number> => {
+  const earningOrderIds = (await prisma.ledger_entries.findMany({
+    where: { account: SELLER_LEDGER_ACCOUNT, shopId, entryType: SELLER_ENTRY.earning },
+    select: { orderId: true },
+  })) as Array<{ orderId: string | null }>;
+  const ids = earningOrderIds
+    .map((row) => row.orderId)
+    .filter((id): id is string => typeof id === "string" && id.length > 0);
+  if (ids.length === 0) return 0;
+
+  const orders = (await prisma.orders.findMany({
+    where: { id: { in: ids } },
+    select: { discountAmount: true },
+  })) as Array<{ discountAmount: number | null }>;
+  return orders.reduce(
+    (sum, order) => sum + Math.round(Number(order.discountAmount ?? 0) * 100),
+    0,
+  );
+};
+
 export const unattributedMinorForShop = async (
   shopId: string,
-): Promise<{ minor: number; orderIds: string[] }> => {
+): Promise<{ minor: number; count: number; orderIds: string[] }> => {
+  // Scoped to the ledger's own start. The ledger begins when the platform started
+  // collecting the money, so an order paid before that is out of scope by
+  // definition rather than a gap - and without this bound every pre-switch card
+  // order in the shop's history would land in the report on day one, which would
+  // make the figure useless and the read unbounded.
+  const since = await ledgerStartOf(shopId);
   const orders = (await prisma.orders.findMany({
-    where: { shopId, status: "Paid", isDeleted: false },
+    where: {
+      shopId,
+      status: "Paid",
+      isDeleted: false,
+      ...(since ? { createdAt: { gte: since } } : {}),
+    },
     select: ORDER_LEDGER_SELECT,
   })) as OrderForLedger[];
 
@@ -369,7 +420,10 @@ export const unattributedMinorForShop = async (
     const earning = sellerEarningMinorOf(order);
     if (!earning || earning <= 0) continue;
     minor += earning;
-    orderIds.push(order.id);
+    // The count is the whole figure; the ids are a sample an admin can act on.
+    // Capping the list keeps one shop with a bad week from turning a response into
+    // thousands of ids while the count still says how many there are.
+    if (orderIds.length < 20) orderIds.push(order.id);
   }
-  return { minor, orderIds };
+  return { minor, count: orderIds.length, orderIds };
 };

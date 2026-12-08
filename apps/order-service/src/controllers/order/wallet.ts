@@ -8,6 +8,7 @@ import {
   paidDirectlyToSellerMinor,
   readShopLedger,
   unattributedMinorForShop,
+  discountMinorForShop,
   syncSellerLedgerForOrder,
 } from "../../utils/seller-ledger-write";
 import { logger } from "./shared";
@@ -53,6 +54,7 @@ export const getSellerWallet = async (req: any, res: Response, next: any) => {
       paidDirectlyToSellerMinor(shopId),
       unattributedMinorForShop(shopId),
     ]);
+    const discountMinor = await discountMinorForShop(shopId);
 
     const balance = walletBalanceOf(rows, {
       now: new Date(),
@@ -77,7 +79,16 @@ export const getSellerWallet = async (req: any, res: Response, next: any) => {
         // earnings, with refunds and chargebacks appearing only once a delivery or
         // a remittance happens to run the sync again. A withdrawable number built
         // on that would be an offer to pay out money that may already be gone.
-        earnedMinor: balance.earnedMinor,
+        // Gross of the two figures below, not net of them: `grossEarnedMinor`
+        // includes money still waiting for its release date
+        // (`pendingReleaseMinor`) and money the courier still has
+        // (`awaitingRemittanceMinor`). Those are subsets, not siblings, and the
+        // name says so because a number called "earned" reads as money in hand.
+        grossEarnedMinor: balance.earnedMinor,
+        // What the shop's coupons cost it, on the orders it earned on. Its own
+        // line: a discount comes out of the seller's money, and folding it into
+        // the gross would hide the deduction on exactly the orders that carried it.
+        discountMinor,
         pendingReleaseMinor: balance.pendingReleaseMinor,
         awaitingRemittanceMinor: balance.awaitingRemittanceMinor,
         withdrawnMinor: balance.withdrawnMinor,
