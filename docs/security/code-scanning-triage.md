@@ -6,10 +6,13 @@ through the open alerts.
 ## Missing rate limiting is expected
 
 On 2026-12-07 the CSRF rule has 8 open alerts and the rate limiting rule has 27,
-all 27 in apps/order-service/src/routes/order.routes.ts. The rate limiting ones
-are the design, not a backlog. Rate limiting here is applied at the edge, on the
-gateway mounts, not per route: scripts/check-route-guards.js counts 60
-state-changing routes with no limiter of their own and 16 limited mounts at the
+all 27 in apps/order-service/src/routes/order.routes.ts. Both figures are from
+that date, the day before the recommendation route became a POST (f5444f0f), so a
+later scan may report one fewer CSRF alert; that difference is that conversion,
+not a finding that needs rediscovering. The rate limiting ones are the design, not
+a backlog. Rate limiting here is applied at the edge, on the gateway mounts, not
+per route: scripts/check-route-guards.js, run on 2026-12-09, counts 53
+state-changing routes with no limiter of their own and 27 limited mounts at the
 edge, and that split is deliberate. CodeQL asks whether the handler in front of it
 has a limiter in its own chain, so it fires on every route that relies on the
 mount and the number grows with the route table. Expect it to grow, and do not
