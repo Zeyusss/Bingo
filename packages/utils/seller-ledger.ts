@@ -502,7 +502,13 @@ export const walletBalanceOf = (
   for (const row of rows) {
     const amount = Math.round(Number(row.amountMinor) || 0);
     const orderId = row.orderId ? String(row.orderId) : null;
-    if (row.direction === "credit") {
+    // A row with no direction is a credit, not a debit. Rows written before the column
+    // existed carry none, and before it existed every row was a credit. Reading them as
+    // debits subtracts money the seller has: the wallet then under-reports what is
+    // available, and a guard that asks whether a re-hold would create a debt answers
+    // yes when nothing is owed. The default has to be the safe side of that mistake, and
+    // for a balance the safe side is counting the money.
+    if (row.direction !== "debit") {
       credits += amount;
       const at = asDate(row.availableAt);
       // An undated credit is cash the platform has not received yet, and it is

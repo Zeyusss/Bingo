@@ -114,8 +114,17 @@ const prisma: any = {
   conversationGroup: { findFirst: jest.fn(async () => ({ id: "conv-1" })), create: jest.fn(async () => ({ id: "conv-1" })) },
   participant: { createMany: jest.fn(), deleteMany: jest.fn() },
   message: { create: jest.fn(async () => ({ id: "msg-1" })) },
+  ledger_entries: { findFirst: jest.fn(async () => null) },
+  withdrawal_requests: { findFirst: jest.fn(async () => null), findMany: jest.fn(async () => []) },
   $transaction: jest.fn(async (fn: any) => fn(prisma)),
 };
+
+jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
+  readShopLedger: jest.fn(async () => []),
+  heldMinorForShop: jest.fn(async () => 0),
+  reservedRefundHoldMinorForShop: jest.fn(async () => 0),
+  syncSellerLedgerQuietly: jest.fn(async () => {}),
+}));
 
 jest.mock("@packages/libs/prisma", () => ({ __esModule: true, default: prisma }));
 

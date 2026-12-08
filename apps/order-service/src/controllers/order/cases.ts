@@ -17,7 +17,9 @@ import {
   caseUnlockAt,
   canTransition,
   buyerReasonSentence,
+  BUYER_REASON_SENTENCES,
 } from "../../utils/case-rules";
+import { isDisputeReconciliationReason } from "@packages/utils/reconciliation-reason";
 import { createLogger } from "@packages/libs/logs/structured-logger";
 import { unset } from "@packages/libs/mongo/unset";
 import { findOrCreatePairConversation } from "@packages/utils/pair-conversation";
@@ -35,6 +37,10 @@ import { decideCase, setFundsFrozen, settleManualRefund } from "../../utils/case
 import { escalateCaseToAdmin, refusalFollowUp } from "../../utils/case-escalation";
 import { pickCaseOwner } from "../../utils/case-owner";
 import { orderTotalMinor, refundedMinorRefusal, releaseRefundedMinor, withRefundedMinor } from "../../utils/order-refund-record";
+import { SELLER_ENTRY, walletBalanceOf } from "@packages/utils/seller-ledger";
+import { COUNTED_TOWARD_CAPS } from "@packages/utils/seller-withdrawal";
+import { formatEgp } from "@packages/utils/currency";
+import { heldMinorForShop, readShopLedger, reservedRefundHoldMinorForShop } from "../../utils/seller-ledger-write";
 
 const logger = createLogger("order-service");
 
@@ -57,7 +63,17 @@ const ownedOrder = async (orderId: string, userId: string) => {
 
 const refusedOrder = (order: any): string | null => {
   if (order?.status === "Cancelled") return "This order was cancelled, so there is nothing to claim for.";
-  if (order?.refundStatus) return "This order was already refunded.";
+  // Both sentences come from case-rules, which is where the reason that produces
+  // them lives: this handler used to carry its own copy of "already refunded", so a
+  // disputed order was told the same thing here as on the case-open path and neither
+  // place could be fixed on its own (row 1104).
+  if (order?.refundStatus === "disputed") return BUYER_REASON_SENTENCES.order_disputed;
+  // A chargeback on an order that kept its own refund state carries the stamp instead
+  // (row 1104), and it is the same event for the buyer.
+  if (order?.needsReconciliationAt && isDisputeReconciliationReason(order?.reconciliationReason)) {
+    return BUYER_REASON_SENTENCES.order_disputed;
+  }
+  if (order?.refundStatus) return BUYER_REASON_SENTENCES.order_refunded;
   return null;
 };
 
@@ -525,13 +541,21 @@ export const openCase = async (req: Request, res: Response, next: NextFunction) 
         locked: "This case unlocks 48 hours after your first message, or once the parcel was due.",
         past_window: "A case can be opened up to 30 days after the estimated delivery date.",
         order_cancelled: "This order was cancelled, so there is nothing to claim for.",
-        order_refunded: "This order was already refunded.",
         case_already_open: "This order already has a case open.",
         funds_frozen: "This order already has money held for a case.",
         no_estimate: "This order has no delivery date to check against yet, so a not-received case cannot open. Message the seller, and contact support if the parcel is late.",
         in_transit: "The carrier still has this parcel. A not-received case opens once the carrier marks it delivered, or stops updating it.",
       };
-      return sendApiError(res, 409, messages[eligibility.reason as string] || "A case cannot be opened for this order.");
+      // The two refund refusals are not repeated here: their sentences live in
+      // case-rules beside the reason that produces them, and a second copy is how a
+      // disputed order kept reading as a refunded one (row 1104).
+      return sendApiError(
+        res,
+        409,
+        messages[eligibility.reason as string] ||
+          buyerReasonSentence(eligibility.reason) ||
+          "A case cannot be opened for this order.",
+      );
     }
 
     const now = new Date();
@@ -857,6 +881,95 @@ export const reopenCase = async (req: Request, res: Response, next: NextFunction
           { code: "CASE_MONEY_OUT" },
         );
       }
+      // The seller's side of the same question, which this handler never asked.
+      //
+      // A reopen re-freezes the order, and a frozen order's matured earning is held out
+      // of the seller's available balance again. If the money is still in the wallet the
+      // hold is legitimate and nothing is owed; if it is not, the hold turns the balance
+      // negative - a debt for a refund the platform then pays out of its own pocket. So
+      // the question is not "was a payout made" (a payout belongs to the shop and to no
+      // order, so it cannot answer that) but "would re-holding this order put the wallet
+      // into debt", which is the figure the pay path already asks for.
+      //
+      // Read through the transaction's own client, the way withdrawal-decide.ts reads it
+      // before it pays, so the answer cannot come from outside the transaction.
+      const shopId = order?.shopId ? String(order.shopId) : null;
+      if (shopId) {
+        const [ledgerRows, heldMinor, refundReservedMinor, pendingRows] = await Promise.all([
+          readShopLedger(shopId, {}, tx),
+          heldMinorForShop(shopId, tx),
+          reservedRefundHoldMinorForShop(shopId, tx),
+          tx.withdrawal_requests.findMany({
+            where: { shopId, status: { in: [...COUNTED_TOWARD_CAPS] } },
+            select: { id: true, amountMinor: true },
+          }),
+        ]);
+        const pendingRequestMinor = (pendingRows as any[]).reduce(
+          (sum, other) => sum + Math.max(0, Math.round(Number(other.amountMinor) || 0)),
+          0,
+        );
+        const availableMinor = walletBalanceOf(ledgerRows as any[], {
+          now,
+          heldMinor,
+          pendingRequestMinor,
+          refundReservedMinor,
+        }).availableMinor;
+        // What the re-hold would take back: this order's matured credit, less the
+        // reversals and chargebacks already written against it. The same arithmetic
+        // heldMinorForShop does per order once the row is frozen, applied here before it
+        // is.
+        let takeBackMinor = 0;
+        for (const row of ledgerRows as any[]) {
+          if (String(row?.orderId ?? "") !== String(orderCase.orderId)) continue;
+          const amount = Math.round(Number(row?.amountMinor) || 0);
+          // Signed by direction, the way walletBalanceOf signs every row. Reading the
+          // amount alone treats a debit as a credit: a debit earning - the shape row
+          // 1053's writer produces when the fee share comes out negative - would be
+          // added here and the reopen refused for money the order never had.
+          // Anything that is not a debit is a credit: rows written before the
+          // direction column existed carry none, and every row was a credit then. A
+          // legacy credit read as a debit nets the take-back to zero and lets the reopen
+          // through, which is the unsafe direction.
+          const signed = row?.direction === "debit" ? -amount : amount;
+          if (row?.entryType === SELLER_ENTRY.reversal || row?.entryType === SELLER_ENTRY.chargeback) {
+            // Money already gone, so it nets whether or not the credit matured, which is
+            // the rule heldMinorForShop follows once the row is frozen.
+            takeBackMinor += signed;
+            continue;
+          }
+          if (row?.entryType !== SELLER_ENTRY.earning) continue;
+          if (signed > 0) {
+            // Only a credit waits for its maturity: money the platform has not handed
+            // over yet cannot be taken back.
+            const at = row?.availableAt ? new Date(row.availableAt).getTime() : null;
+            if (at === null || Number.isNaN(at) || at > now.getTime()) continue;
+          }
+          takeBackMinor += signed;
+        }
+        takeBackMinor = Math.max(0, takeBackMinor);
+        // No earning row at all is not zero: it is an order whose money the wallet never
+        // recorded, so nothing here can say what a re-hold would take. case-release
+        // refuses the same state as earning_unknown rather than writing a zero, and this
+        // mirrors it - the platform has already decided that an unknown earning is not
+        // something to treat as nothing.
+        const hasEarning = (ledgerRows as any[]).some(
+          (row) => String(row?.orderId ?? "") === String(orderCase.orderId) && row?.entryType === SELLER_ENTRY.earning,
+        );
+        if (!hasEarning) {
+          throw Object.assign(
+            new Error(`order ${orderCase.orderId}: the wallet holds no earning row for it, so a re-hold cannot be weighed`),
+            { code: "CASE_EARNING_UNKNOWN" },
+          );
+        }
+        if (takeBackMinor > 0 && availableMinor < takeBackMinor) {
+          throw Object.assign(
+            new Error(
+              `order ${orderCase.orderId}: re-holding it would take back ${takeBackMinor} minor units the shop does not hold (available ${availableMinor})`,
+            ),
+            { code: "CASE_SELLER_DEBT", availableMinor, takeBackMinor },
+          );
+        }
+      }
       if (orderCase.refundStatus === "manual_pending" && Number(orderCase.decisionAmountMinor ?? 0) > 0) {
         const released = await releaseRefundedMinor({
           tx,
@@ -987,6 +1100,22 @@ export const reopenCase = async (req: Request, res: Response, next: NextFunction
         res,
         409,
         "Money has already gone back on this order, so this case cannot be reopened. A reversal has to happen first.",
+      );
+    }
+    if (error?.code === "CASE_EARNING_UNKNOWN") {
+      return sendApiError(
+        res,
+        409,
+        "The seller's earning for this order could not be found, so there is no way to tell what re-holding it would take back. The case was not reopened and nothing was changed.",
+      );
+    }
+    if (error?.code === "CASE_SELLER_DEBT") {
+      const available = Math.max(0, Math.round(Number(error.availableMinor) || 0));
+      const takeBack = Math.max(0, Math.round(Number(error.takeBackMinor) || 0));
+      return sendApiError(
+        res,
+        409,
+        `The seller's wallet holds ${formatEgp(available / 100)} of the ${formatEgp(takeBack / 100)} this order's earning would take back if it were held again, short by ${formatEgp(Math.max(0, takeBack - available) / 100)}. Reopening would put the wallet into debt for money the seller no longer holds, so the case was not reopened and nothing was changed.`,
       );
     }
     if (error?.code === "CASE_RESERVATION_HELD") {

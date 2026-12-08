@@ -369,6 +369,7 @@ it("gives every eligibility reason a buyer sentence, and points at no support ro
     "past_window",
     "order_cancelled",
     "order_refunded",
+    "order_disputed",
     "case_already_open",
     "funds_frozen",
     "no_estimate",

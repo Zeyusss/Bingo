@@ -111,6 +111,8 @@ export type { NoRefundReason } from "@packages/utils/refund-copy";
 export const CASE_STATUSES = ["open", "awaiting_seller", "decided", "closed"] as const;
 export type CaseStatus = (typeof CASE_STATUSES)[number];
 
+import { isDisputeReconciliationReason } from "@packages/utils/reconciliation-reason";
+
 const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
 
@@ -140,6 +142,7 @@ export type EligibilityReason =
   | "past_window"
   | "order_cancelled"
   | "order_refunded"
+  | "order_disputed"
   | "case_already_open"
   | "funds_frozen"
   | "no_estimate"
@@ -161,6 +164,11 @@ export const BUYER_REASON_SENTENCES: Record<EligibilityReason, string> = {
   past_window: "The window for opening a case on this order has closed.",
   order_cancelled: "This order was cancelled, so there is nothing to claim for.",
   order_refunded: "This order was already refunded.",
+  // A disputed order is not a refunded one: the buyer's bank is taking the payment
+  // back, so there is nothing here for a case to claim and nothing of ours to wait
+  // for. Saying "already refunded" over a chargeback told the buyer the opposite of
+  // what is happening to their money (row 1104).
+  order_disputed: "Your bank has taken this payment back through a chargeback, so a case cannot be opened for it.",
   case_already_open: "This order already has a case open.",
   funds_frozen: "This order already has money held for a case.",
   no_estimate:
@@ -196,6 +204,14 @@ export const caseEligibility = (input: {
   order?: {
     status?: string | null;
     refundStatus?: string | null;
+    /**
+     * The dispute stamp. The chargeback handler writes "disputed" only on an order that
+     * carries no other refund state; an order already at pending, manual or
+     * manual_pending keeps its status and gets this stamp instead, so the gate has to
+     * read both or it describes a clawback as a refund (row 1104).
+     */
+    needsReconciliationAt?: Date | null;
+    reconciliationReason?: string | null;
     fundsFrozenAt?: Date | null;
     estimatedDeliveryAt?: Date | null;
     deliveryStatus?: string | null;
@@ -217,6 +233,18 @@ export const caseEligibility = (input: {
   const { order, helpRequest, now } = input;
   if (!helpRequest) return { allowed: false, reason: "no_help_request" };
   if (order?.status === "Cancelled") return { allowed: false, reason: "order_cancelled" };
+  // The refusal is the same for every refund state - a case cannot open on an order
+  // whose refund is already decided, owed, in flight or taken back - but the words
+  // cannot be. "Disputed" is the bank pulling the money out, which is the one state
+  // where "already refunded" says the opposite of what is happening, so it carries
+  // its own reason and its own sentence.
+  if (order?.refundStatus === "disputed") return { allowed: false, reason: "order_disputed" };
+  // The bank taking the payment back, on an order that kept its own refund state: the
+  // dispute handler stamps those rather than overwriting them, and the stamp is the only
+  // record that a chargeback is running.
+  if (order?.needsReconciliationAt && isDisputeReconciliationReason(order?.reconciliationReason)) {
+    return { allowed: false, reason: "order_disputed" };
+  }
   if (order?.refundStatus) return { allowed: false, reason: "order_refunded" };
   if (helpRequest.caseOpenedAt) return { allowed: false, reason: "case_already_open" };
   if (input.openCase) return { allowed: false, reason: "case_already_open" };

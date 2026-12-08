@@ -512,9 +512,14 @@ model orders {
   shop                    shops         @relation(fields: [shopId], references: [id])
   isDeleted               Boolean       @default(false)
   deletedAt               DateTime?
-  // Set when an order is cancelled or a case decision refunds it: pending,
-  // refunded, manual, manual_pending. Read by the cancel guard and the reconcile
-  // job.
+  // Set when an order is cancelled, a case decision refunds it, or the buyer's bank
+  // takes the payment back: pending, refunded, manual, manual_pending, disputed.
+  // Read by the cancel guard, the reconcile job, the case gate that refuses a case on
+  // any value set here (caseEligibility in order-service utils/case-rules.ts, and
+  // refusedOrder in its controllers/order/cases.ts), and written by the dispute
+  // handler in controllers/order/orders.ts. "disputed" is the bank's clawback, not a
+  // refund: a reader that treats the two alike tells the buyer the opposite of what
+  // is happening to their money (row 1104).
   refundStatus            String?
   // Set when a refund at the payment provider could not be attributed to this
   // order: a partial refund on a payment that covers several orders, with no
