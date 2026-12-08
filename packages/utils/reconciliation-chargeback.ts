@@ -81,3 +81,26 @@ export const chargebackLossStampWhere = (paymentIntentId: string) => ({
   isDeleted: false,
   AND: [unset("needsReconciliationAt"), unset("chargebackLostAt")],
 });
+
+/**
+ * What a won dispute clears on the orders of its payment.
+ *
+ * The stamp comes off by reason, as before. The loss record comes off too, and that is the
+ * part a reader needs the reason for: `chargebackLostMinor` and `chargebackLostAt` mean the
+ * loss *currently* recorded for this payment, not a history of every loss ever recorded. A
+ * permanent marker would keep a later, distinct chargeback out of the queue for good - the
+ * loss stamp excludes a row that carries the marker, so the second dispute would never
+ * reach the admin whose job is to close it - while the row still said the bank had taken
+ * money on a dispute the bank gave back.
+ *
+ * Nothing is lost by clearing it: the close writes an audit row naming the amount, the
+ * operator and the time, and the audit log is where history lives. A column that means
+ * "the loss currently recorded" and an audit trail that means "every loss recorded" are two
+ * different questions, and conflating them is how a queue loses a chargeback.
+ */
+export const chargebackWinClearData = () => ({
+  needsReconciliationAt: null,
+  reconciliationReason: null,
+  chargebackLostMinor: null,
+  chargebackLostAt: null,
+});

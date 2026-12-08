@@ -37,7 +37,10 @@ jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
 import prisma from "@packages/libs/prisma";
 import { DISPUTE_RECONCILIATION_REASON } from "@packages/utils/reconciliation-reason";
 import { closeLostChargeback } from "../../apps/order-service/src/controllers/order/reconciliation";
-import { chargebackLossStampWhere } from "@packages/utils/reconciliation-chargeback";
+import {
+  chargebackLossStampWhere,
+  chargebackWinClearData,
+} from "@packages/utils/reconciliation-chargeback";
 
 const db = prisma as any;
 const ORDER_ID = "507f1f77bcf86cd799439011";
@@ -323,6 +326,24 @@ describe("a chargeback loss that is delivered twice", () => {
 
     expect(matchesWhere(chargebackLossStampWhere("pi_1"), closed)).toBe(false);
     expect(closed.chargebackLostMinor).toBe(20_000);
+  });
+
+  it("comes back to the queue once the dispute is won, so a later chargeback is not lost", () => {
+    // The marker is permanent unless a win clears it. Measured: after the won event clears
+    // the stamp by reason, a second, distinct chargeback on the same payment matched zero
+    // rows - it never reached the admin whose job is to close it - while the order still
+    // carried the earlier loss's figure. So the win clears the loss record too, and the
+    // audit row the close wrote is where that earlier loss is remembered.
+    const closed = {
+      ...lostChargebackOrder(),
+      needsReconciliationAt: null,
+      chargebackLostMinor: 20_000,
+      chargebackLostAt: new Date("2026-12-06T09:00:00.000Z"),
+    };
+    const won = { ...closed, ...chargebackWinClearData() };
+
+    expect(won.chargebackLostMinor).toBeNull();
+    expect(matchesWhere(chargebackLossStampWhere("pi_1"), won)).toBe(true);
   });
 
   it("still stamps an order the close has not touched", () => {

@@ -20,7 +20,10 @@ import { heldUnitsByProduct, releaseReservation } from "../../utils/stock-reserv
 import { giveBackCouponUse, retakeCouponUse } from "../../utils/coupon-claim";
 import { recordReconciliation, refundIsUnsettled } from "../../utils/reconciliation-queue";
 import { unset } from "@packages/libs/mongo/unset";
-import { chargebackLossStampWhere } from "@packages/utils/reconciliation-chargeback";
+import {
+  chargebackLossStampWhere,
+  chargebackWinClearData,
+} from "@packages/utils/reconciliation-chargeback";
 import { pathParam } from "@packages/middleware/params";
 import { isCashOnDelivery as isCashOnDeliveryOrder } from "../../utils/payment-method";
 import { escapeRegex } from "@packages/libs/validation/escape-regex";
@@ -1218,8 +1221,16 @@ export const createOrder = async (
             // instead of being re-stamped and closed again over it.
             chargebackLossStampWhere(intentId),
         data: {
-          needsReconciliationAt: won ? null : now,
-          reconciliationReason: won ? null : DISPUTE_RECONCILIATION_REASON,
+          // A win clears the loss the close recorded, not only the stamp: the marker means
+          // "the loss currently recorded for this payment", and leaving it behind would keep
+          // a later chargeback on the same payment out of the queue for good. The history of
+          // the earlier loss is the audit row the close wrote.
+          ...(won
+            ? chargebackWinClearData()
+            : {
+                needsReconciliationAt: now,
+                reconciliationReason: DISPUTE_RECONCILIATION_REASON,
+              }),
           updatedAt: now,
         },
       });
