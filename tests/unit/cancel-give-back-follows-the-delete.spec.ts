@@ -1,0 +1,121 @@
+// Cancelling an order deletes its redemption rows and gives the buyer's coupon
+// use back. The give-back has to follow the rows this call deleted, not the rows
+// it read: a redemption row can be removed by another writer between the read
+// and the delete, and the allowance is the number the buyer's next checkout
+// reads. This is the same invariant as the dispute path, pinned here because
+// cancelling is the path that runs most often.
+//
+// What this spec does not claim: that a row pushed into the undo's released
+// list without being deleted becomes a duplicate row. The undo re-reads
+// coupon_redemptions by (orderId, userId, couponId) and skips the insert, the
+// counter and the allowance when the row is there, so a stale name cannot
+// duplicate one. The harm pinned here is the allowance drifting looser.
+jest.mock("stripe", () => class StripeMock {}, { virtual: true });
+jest.mock("@packages/libs/redis", () => ({
+  __esModule: true,
+  default: { get: jest.fn(), del: jest.fn(), set: jest.fn() },
+}));
+
+const tx = {
+  orders: { updateMany: jest.fn() },
+  products: { update: jest.fn(), updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+  coupon_redemptions: {
+    findMany: jest.fn().mockResolvedValue([]),
+    findFirst: jest.fn().mockResolvedValue(null),
+    deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
+    create: jest.fn().mockResolvedValue({}),
+  },
+  discount_codes: { updateMany: jest.fn().mockResolvedValue({ count: 1 }), findUnique: jest.fn() },
+  coupon_user_usage: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+};
+jest.mock("@packages/libs/prisma", () => ({
+  __esModule: true,
+  default: {
+    $transaction: jest.fn((fn: any) => fn(tx)),
+    orders: { findUnique: jest.fn(), update: jest.fn().mockResolvedValue({}) },
+    order_items: { findMany: jest.fn() },
+    shops: { findUnique: jest.fn().mockResolvedValue({ sellerId: "seller-1", name: "shop" }) },
+    users: { findFirst: jest.fn().mockResolvedValue({ id: "admin-1" }) },
+    notifications: { create: jest.fn().mockResolvedValue({}) },
+  },
+}));
+jest.mock("@packages/mail", () => ({ sendEmail: jest.fn() }));
+jest.mock("@packages/libs/logs/structured-logger", () => {
+  const logger = { info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() };
+  (globalThis as any).__logger = logger;
+  return { createLogger: () => logger };
+});
+const processRefund = jest.fn();
+jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
+  processRefund: (...a: any[]) => processRefund(...a),
+  refundAlreadyIssued: jest.fn().mockResolvedValue("not-issued"),
+  refundStateAtProvider: jest.fn().mockResolvedValue("none"),
+}));
+
+import prisma from "@packages/libs/prisma";
+import { cancelOrder } from "../../apps/order-service/src/controllers/order";
+
+const db = prisma as any;
+const oid = "64b7f0f0f0f0f0f0f0f0f0f0";
+
+const makeRes = () => {
+  const res: any = {};
+  res.status = jest.fn().mockReturnValue(res);
+  res.json = jest.fn().mockReturnValue(res);
+  return res;
+};
+
+const run = async (order: any) => {
+  db.orders.findUnique.mockResolvedValue(order);
+  const res = makeRes();
+  await cancelOrder({ params: { orderId: oid }, user: { id: "user-1" } } as any, res, jest.fn());
+  return { res };
+};
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  db.order_items.findMany.mockResolvedValue([{ productId: "p1", quantity: 2 }]);
+  tx.orders.updateMany.mockResolvedValue({ count: 1 });
+  tx.discount_codes.updateMany.mockResolvedValue({ count: 1 });
+  tx.coupon_user_usage.updateMany.mockResolvedValue({ count: 1 });
+  processRefund.mockResolvedValue({ refunded: false, message: "ok" });
+});
+
+describe("cancelOrder gives the coupon use back for the rows it deleted", () => {
+  it("hands back one use when one of the two rows it read is gone by the time it deletes", async () => {
+    tx.coupon_redemptions.findMany.mockResolvedValue([
+      { id: "redemption-1", couponId: "code-1", createdAt: new Date("2026-01-01") },
+      { id: "redemption-2", couponId: "code-1", createdAt: new Date("2026-01-01") },
+    ]);
+    // This fake models a second writer deleting redemption-2 between this
+    // call's read and its delete. Both ids and the row are what the schema
+    // holds; nothing here invents a field. The first delete removes a row and
+    // the second finds it gone - the race is the subject of the test, so
+    // modelling it in the fake is the point rather than a convenience.
+    tx.coupon_redemptions.deleteMany
+      .mockResolvedValueOnce({ count: 1 })
+      .mockResolvedValueOnce({ count: 0 });
+
+    await run({
+      id: oid,
+      userId: "user-1",
+      isDeleted: false,
+      total: 100,
+      status: "Paid",
+      paymentMethod: "Credit Card",
+      paymentIntentId: "pi_1",
+      couponCode: "SAVE10",
+    });
+
+    const giveBacks = tx.coupon_user_usage.updateMany.mock.calls.filter(
+      (c: any) => c[0]?.data?.count?.decrement,
+    );
+    // One row was deleted, so exactly one use goes back.
+    expect(giveBacks).toHaveLength(1);
+    // The code's counter follows the same count.
+    expect(tx.discount_codes.updateMany).toHaveBeenCalledWith({
+      where: { discountCode: "SAVE10", usedCount: { gte: 1 } },
+      data: { usedCount: { decrement: 1 } },
+    });
+  });
+});
