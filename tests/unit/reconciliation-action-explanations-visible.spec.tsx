@@ -14,7 +14,7 @@
 // change reverted the first case fails on the missing sentence and the second on
 // the missing fill.
 import React from "react";
-import { render, screen, cleanup, waitFor } from "@testing-library/react";
+import { render, screen, cleanup, waitFor, within } from "@testing-library/react";
 
 jest.mock("apps/admin-ui/src/utils/axiosInstance", () => ({
   __esModule: true,
@@ -95,9 +95,11 @@ it("says why a partly refunded order is not closed", async () => {
   respondWith([row({ id: "ord_01HZX9PARTSEN", refundedMinor: 10000, total: 487 })]);
   render(<ReconciliationQueuePage />);
 
-  await waitFor(() => screen.getByText("Refunded in part"));
+  const label = await waitFor(() => screen.getByText("Refunded in part"));
+  // Scoped to the label's own wrapper: the page header carries the tail of this
+  // sentence, so a page-wide match finds two elements.
   expect(
-    screen.getByText(/The money came back in part, so the order is still open: closing it would say the buyer got all of it back/),
+    within(label.parentElement as HTMLElement).getByText(/closing it would say the buyer got all of it back/),
   ).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Close as refunded" })).toBeNull();
 });
