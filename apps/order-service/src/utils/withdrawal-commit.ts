@@ -31,7 +31,12 @@ const RETRY_ATTEMPTS = 16;
 // The retry waits: a jittered, growing pause so contenders spread out instead of colliding
 // in lockstep and exhausting together. The ceiling is small on purpose. The cost only lands
 // on a contender that keeps losing: a seller's two or three requests pay tens of
-// milliseconds, and even a twenty-way storm is bounded at about half a second.
+// milliseconds, and the twenty-way storm measured 577-676ms end to end on mongod 7.0.14.
+//
+// What carries a storm is the attempt count, not this ceiling: on that run the twenty
+// contenders sorted into a clean ladder of attempts 1 through 13, so the work is spread
+// across rounds instead of piling up behind one longer pause. Reading a storm as a case for
+// a bigger ceiling is the mistake to avoid here - the extra rounds are what absorb it.
 const BACKOFF_BASE_MS = 4;
 const BACKOFF_CEILING_MS = 40;
 
