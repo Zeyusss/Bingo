@@ -162,6 +162,12 @@
       "why": "The integration suite's green floor: jest.integration.config.js loads it as a reporter, so it runs with every integration run and fails that run when it executed no test or skipped one. It cannot be a ci.yml step because it is a reporter rather than a command, and it is not a manual gate because nothing about it is manual.",
       "covers": "An integration run that executed zero tests, and a run that skipped any: onRunComplete makes both exit non-zero, so the only green run is one that ran.",
       "doesNotCover": "The unit suite, which has no equivalent reporter and can still skip a case and report green, and a spec that runs and passes while asserting nothing."
+    },
+    "jest-integration-close-handles.js": {
+      "kind": "library",
+      "why": "jest.integration.config.js loads it through setupFilesAfterEnv, so it runs inside every integration spec's own module registry after that file's last test and closes the shared lazyConnect Redis client and the Prisma client that file opened. It cannot be a ci.yml step because it is a jest setup file rather than a command: outside a test run it has nothing to do.",
+      "covers": "The two handles a live spec leaves open without noticing - the shared @packages/libs/redis client, which lazyConnect dials on the first case that touches Redis, and the Prisma client - closed after that file's last test, waiting for the client's own close event. On 2026-12-08 a fully green run of 17 suites and 139 tests hung the job to its 40-minute timeout because that Redis connection had no owner.",
+      "doesNotCover": "Any handle other than those two: a spec that opens a server, a socket or a timer of its own still has to close it, as row493 does with closeChatSockets. It cannot tell a client this file opened from one an earlier file in the same process left, and it leaves a never-dialled client alone on purpose."
     }
   }
 }
