@@ -29,6 +29,11 @@ type QueueRow = {
   decidedAt?: string | null;
   decisionNote?: string | null;
   payoutReference?: string | null;
+  shopName?: string | null;
+  sellerName?: string | null;
+  availableMinor?: number | null;
+  owedMinor?: number | null;
+  settlementExpectation?: string | null;
 };
 
 type Action = "approve" | "decline" | "pay" | "fail";
@@ -95,7 +100,11 @@ const WithdrawalsQueuePage = () => {
     queryKey: ["admin-withdrawal-queue"],
     queryFn: async () => {
       const res = await axiosInstance.get("/order/api/admin/seller-withdrawals");
-      return (res.data?.withdrawals ?? []) as QueueRow[];
+      return {
+        rows: (res.data?.withdrawals ?? []) as QueueRow[],
+        asOf: (res.data?.figuresAsOf ?? null) as string | null,
+        hasMore: res.data?.hasMore === true,
+      };
     },
   });
 
@@ -145,7 +154,23 @@ const WithdrawalsQueuePage = () => {
     setOpen({ row, action });
   };
 
-  const rows = queue.data ?? [];
+  const rows = queue.data?.rows ?? [];
+  // When the figures beside each row were read. They are computed at page load and nothing
+  // re-reads them, so the screen says when - a stale figure that looks current is worse than
+  // one that is marked as old.
+  const figuresAsOf = queue.data?.asOf ?? null;
+  // A bare time reads as today's on a tab left open overnight, which is the wrong impression
+  // on a money screen, so the date appears whenever the read was not today.
+  const figuresAsOfLabel = figuresAsOf
+    ? (() => {
+        const at = new Date(figuresAsOf);
+        const time = at.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+        const sameDay = at.toDateString() === new Date().toDateString();
+        return sameDay
+          ? time
+          : `${at.toLocaleDateString("en-GB", { day: "2-digit", month: "short" })} ${time}`;
+      })()
+    : null;
   const pending = rows.filter((row) => row.status === "pending");
   const approved = rows.filter((row) => row.status === "approved");
 
@@ -155,8 +180,8 @@ const WithdrawalsQueuePage = () => {
         <div>
           <h1 className="text-2xl font-semibold text-gray-900">Seller withdrawals</h1>
           <p className="mt-1 text-sm text-gray-500">
-            Every request waiting on a decision, oldest first. Approve it, decline it with a
-            reason, or record what the rail paid.
+            The oldest requests waiting on a decision, up to a hundred at a time. Approve one,
+            decline it with a reason, or record what the rail paid.
           </p>
         </div>
         <div className="flex gap-3">
@@ -176,7 +201,18 @@ const WithdrawalsQueuePage = () => {
           <TableHeader>
             <TableRow>
               <TableHead>Asked</TableHead>
-              <TableHead>Amount</TableHead>
+              <TableHead className="w-[128px] whitespace-nowrap text-right">Amount</TableHead>
+              {/* The read time sits under the column name rather than beside it: beside it, it
+                  widened this column and took the room from Amount, which then broke
+                  "250.00 EGP" across two lines on the figure an admin pays against. */}
+              <TableHead className="w-[168px]">
+                <div>After this request</div>
+                {figuresAsOfLabel ? (
+                  <div className="text-xs font-normal whitespace-nowrap text-gray-400">
+                    as of {figuresAsOfLabel}
+                  </div>
+                ) : null}
+              </TableHead>
               <TableHead>Destination</TableHead>
               <TableHead>Status</TableHead>
               <TableHead className="text-right">Decision</TableHead>
@@ -185,14 +221,14 @@ const WithdrawalsQueuePage = () => {
           <TableBody>
             {queue.isLoading ? (
               <TableRow>
-                <TableCell colSpan={5} className="py-6 text-gray-500">
+                <TableCell colSpan={6} className="py-6 text-gray-500">
                   Loading the queue…
                 </TableCell>
               </TableRow>
             ) : null}
             {!queue.isLoading && rows.length === 0 ? (
               <TableRow>
-                <TableCell colSpan={5} className="py-10 text-center text-gray-500">
+                <TableCell colSpan={6} className="py-10 text-center text-gray-500">
                   Nothing is waiting. Requests appear here the moment a seller asks.
                 </TableCell>
               </TableRow>
@@ -204,10 +240,49 @@ const WithdrawalsQueuePage = () => {
                     <Clock3 className="h-3.5 w-3.5 text-gray-400" />
                     {when(row.requestedAt)}
                   </div>
-                  <div className="mt-0.5 text-xs text-gray-400">shop {row.shopId.slice(-6)}</div>
+                  {/* Whose money this is. The queue used to print the last six characters of
+                      the shop id, which told an admin nothing they could act on. The id
+                      fragment stays as the fallback for a shop or seller that is gone. */}
+                  <div className="mt-0.5 text-xs text-gray-600">
+                    {row.shopName ?? `shop ${row.shopId.slice(-6)}`}
+                  </div>
+                  {row.sellerName ? (
+                    <div className="text-xs text-gray-400">{row.sellerName}</div>
+                  ) : null}
                 </TableCell>
-                <TableCell className="font-medium text-gray-900">
+                <TableCell className="whitespace-nowrap text-right font-medium tabular-nums text-gray-900">
                   {egp(row.amountMinor, row.currency)}
+                </TableCell>
+                <TableCell className="text-gray-600">
+                  {/* What the shop can be paid right now, from the same derivation the
+                      seller's own screen uses. A dash means the figure could not be read,
+                      which is not the same as zero. Whether the button refuses, warns or pays
+                      anyway is a decision that is not made on this screen. */}
+                  {typeof row.availableMinor === "number" ? (
+                    // A wallet under zero means availableMinor is 0, so printing the figure and
+                    // then the shortfall under it says one fact twice, and the "0.00 EGP" above
+                    // the reason invites reading it as "nothing to pay with". The reason
+                    // replaces the figure instead, so each row carries one number about the
+                    // shop and, when it applies, the sentence that explains it.
+                    typeof row.owedMinor === "number" && row.owedMinor > 0 ? (
+                      <div className="text-amber-700">
+                        wallet is {egp(row.owedMinor, row.currency)} under zero
+                      </div>
+                    ) : (
+                      <>
+                        <div className="whitespace-nowrap">
+                          {egp(row.availableMinor, row.currency)}
+                        </div>
+                        {row.availableMinor === 0 ? (
+                          <div className="mt-0.5 text-xs text-gray-500">
+                            nothing left after this request
+                          </div>
+                        ) : null}
+                      </>
+                    )
+                  ) : (
+                    <span className="text-gray-400">—</span>
+                  )}
                 </TableCell>
                 <TableCell className="text-gray-600">
                   <div className="capitalize">{(row.methodType ?? "—").replace(/_/g, " ")}</div>
@@ -257,6 +332,15 @@ const WithdrawalsQueuePage = () => {
             ))}
           </TableBody>
         </Table>
+        <p className="mt-3 px-4 text-xs text-gray-500">
+          Each figure already has the shop&apos;s waiting requests taken off it, including the
+          one on its own row.
+        </p>
+        {queue.data?.hasMore ? (
+          <p className="mt-3 px-4 text-xs text-gray-500">
+            Showing the 100 oldest waiting requests. The rest appear here as these are decided.
+          </p>
+        ) : null}
       </div>
 
       <Modal
@@ -270,6 +354,11 @@ const WithdrawalsQueuePage = () => {
             <div className="rounded-xl bg-gray-50 px-4 py-3 text-sm text-gray-700">
               {egp(open.row.amountMinor, open.row.currency)} to {open.row.methodMasked ?? "the destination"}
             </div>
+            {open.row.settlementExpectation ? (
+              <p className="text-xs text-gray-600">
+                Promised to the seller at approval: {open.row.settlementExpectation}
+              </p>
+            ) : null}
 
             {ACTIONS[open.action].needs === "promise" ? (
               <>

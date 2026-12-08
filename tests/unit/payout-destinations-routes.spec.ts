@@ -9,7 +9,8 @@
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
-    shops: { findUnique: jest.fn() },
+    shops: { findUnique: jest.fn(), findMany: jest.fn(async () => []) },
+    sellers: { findMany: jest.fn(async () => []) },
     seller_payout_methods: {
       create: jest.fn(),
       findMany: jest.fn(),
