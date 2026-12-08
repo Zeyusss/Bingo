@@ -101,4 +101,28 @@ describe("a paid row on the seller's withdrawals page", () => {
     expect(text).not.toContain("was not paid out");
     expect(text).not.toContain("stayed in your balance");
   });
+
+  it("says the difference in the direction it happened when the rail paid more than was asked", async () => {
+    serve([paid({ id: "r4", amountMinor: 30000, settledMinor: 30500 })]);
+    const { container } = renderPage();
+    await waitFor(() => expect(container.textContent).toContain("Paid"));
+    const text = container.textContent ?? "";
+    // What arrived is what the row leads with, and the request sits beside it: a row that
+    // printed the requested figure for a larger settlement would understate the payout on the
+    // page the seller reconciles their bank against.
+    expect(text).toContain("305.00 EGP");
+    expect(text).toContain("of 300.00 EGP requested");
+    // The property: the shortfall sentence does not appear for a settlement above the request,
+    // and no negative figure is printed. The old predicate was `!==`, which subtracted the
+    // settled figure from the requested one in both directions and printed "-5.00 EGP was not
+    // paid out" here. The pay action refuses a figure above the request today, so this row is the
+    // shape a manual correction, a future writer or a restored backup would produce; the render
+    // must still not say a negative amount was withheld. This case is red against the old code and green against the
+    // direction split.
+    expect(text).not.toContain("was not paid out");
+    expect(text).not.toContain("-5.00 EGP");
+    // What it says instead is the same arithmetic, stated in the direction it happened.
+    expect(text).toContain("5.00 EGP more than you asked for");
+  });
+
 });
