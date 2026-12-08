@@ -30,6 +30,14 @@ jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
   CouponCapReachedError: class CouponCapReachedError extends Error { couponCode = ""; orderId = ""; reason = "cap"; },
 }));
 
+// The ledger writer, stubbed the way the other sync sites are: the case here is
+// that the route reaches it with the event id that makes a retry settle instead
+// of writing a second reversal.
+const mockSyncLedger = jest.fn();
+jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
+  syncSellerLedgerQuietly: (...a: any[]) => mockSyncLedger(...a),
+}));
+
 const mockProcessRefund = jest.fn();
 const mockRefundAlreadyIssued = jest.fn();
 const mockRefundState = jest.fn();
@@ -285,6 +293,47 @@ describe("a card order cancelled for the buyer", () => {
     expect(db.orders.update).toHaveBeenCalledWith({ where: { id: "o1" }, data: { refundStatus: "refunded", refundedMinor: 250_00, refundNote: null, refundOwedMinor: null } });
     expect(messageOf()).toContain("the payment was refunded");
     expect(res.json.mock.calls[0][0]).toMatchObject({ resolution: "cancel-refund", refundStatus: "refunded" });
+  });
+
+  it("hands the settled refund to the wallet's writer, so the seller's earning comes back out", async () => {
+    await run("cancel-refund", card);
+
+    expect(mockSyncLedger).toHaveBeenCalledWith("o1", expect.anything(), {
+      refundEventId: "delivery-dispute",
+    });
+  });
+
+  it("does not hand a refund that has not settled to the writer", async () => {
+    mockProcessRefund.mockRejectedValue(new Error("stripe down"));
+    await run("cancel-refund", card);
+
+    expect(mockSyncLedger).not.toHaveBeenCalled();
+  });
+
+  it("never reverses a manual refund the provider did not send", async () => {
+    // "manual" is written when the provider answered that it has no refund for
+    // this order. No money went back, so no money may come out of the wallet.
+    // This holds today only because the writer's gate asks for the status to be
+    // exactly "refunded"; the day that widens to read refundedMinor instead, the
+    // manual arm starts reversing money nobody sent, and this case is what says so.
+    mockProcessRefund.mockResolvedValue({ refunded: false, message: "no payment intent" });
+    const { res } = await run("cancel-refund", { ...card, paymentIntentId: null });
+
+    expect(res.json.mock.calls[0][0]).toMatchObject({ refundStatus: "manual" });
+    expect(db.orders.update).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ refundStatus: "manual" }) }),
+    );
+    expect(mockSyncLedger).not.toHaveBeenCalled();
+  });
+
+  it("does not hand it over when the order could not say the refund happened", async () => {
+    // The writer reads the reversal out of the order's own status, so with the
+    // record write failed there is nothing for it to read. The admin alert that
+    // already fires for this is the record until a person writes it down.
+    db.orders.update.mockRejectedValue(new Error("mongo down"));
+    await run("cancel-refund", card);
+
+    expect(mockSyncLedger).not.toHaveBeenCalled();
   });
 
   it("does not claim a refund when the provider call fails, and leaves it pending for the reconciliation job", async () => {

@@ -14,6 +14,17 @@ const REFUND_MANUAL_AFTER_MS = 24 * 60 * 60 * 1000;
 // ago. After the last value the order waits for the 24h manual cutoff.
 const REFUND_RETRY_BACKOFF_MS = [0, 30 * 60 * 1000, 2 * 60 * 60 * 1000, 6 * 60 * 60 * 1000];
 
+// The seller's side of a refund this job settles. A delivered order refunded
+// through the delivery-dispute route is left Cancelled with refundStatus
+// "pending" (orders.ts:3129), so that route's own sync did not run: it only fires
+// when the refund settled at the moment the operator decided. The order now says
+// "refunded", so the writer takes the earning back out of the wallet, under this
+// job's own key so a repeat settles instead of writing a second reversal.
+const syncSellerWallet = async (orderId: string, logger: any): Promise<void> => {
+  const { syncSellerLedgerQuietly } = require("./seller-ledger-write");
+  await syncSellerLedgerQuietly(orderId, logger, { refundEventId: "reconciled" });
+};
+
 export type PendingRefundOrder = {
   id: string;
   userId?: string | null;
@@ -228,6 +239,7 @@ export const settlePendingRefund = async (
       },
     });
     if (marked.count === 1) {
+      await syncSellerWallet(order.id, deps.logger);
       // The buyer was told we would say when it clears, so say it. Only the run
       // that actually flips the order writes, so this lands once.
       await notifyBuyer('refunded');
@@ -391,6 +403,7 @@ export const settlePendingRefund = async (
         return { state: 'skipped' };
       }
       deps.logger.info(`[order-lifecycle] Retried the refund for order ${order.id}: issued.`);
+      await syncSellerWallet(order.id, deps.logger);
       await notifyBuyer('refunded');
       return { state: 'refunded' };
     }

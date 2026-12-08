@@ -521,7 +521,11 @@ export const createPaymentIntent = async (
 
     // The fee is a record, not a gate: the intent carries it whatever happens
     // here, so a failed write is logged and the checkout goes on.
-    const recordPlatformFee = async (intentId: string, feeMinor: number) => {
+    const recordPlatformFee = async (
+      intentId: string,
+      feeMinor: number,
+      fundsHeldBy: "platform" | "seller",
+    ) => {
       try {
         // Read first: the share is a function of this order's total against the
         // session's, so one blind updateMany cannot write it.
@@ -535,7 +539,11 @@ export const createPaymentIntent = async (
             // The status is in the filter as well, so an order that completed
             // between the read and the write keeps the fee its intent carried.
             where: { id: share.id, status: "pending_payment" },
-            data: { platformFeeMinor: share.feeMinor },
+            // `fundsHeldBy` is written with the fee and from the same answer: who
+            // is holding this money is a fact about the intent, and the wallet
+            // reads it to decide whether an order may ever earn. Written in this
+            // update rather than a second one so the two can never disagree.
+            data: { platformFeeMinor: share.feeMinor, fundsHeldBy },
           });
         }
       } catch (feeError: any) {
@@ -617,7 +625,18 @@ export const createPaymentIntent = async (
               : Number(existing.metadata?.platformFeeMinor ?? platformFee));
           await recordPlatformFee(
             existing.id,
-            Number.isFinite(heldFee) ? heldFee : platformFee
+            Number.isFinite(heldFee) ? heldFee : platformFee,
+            // An intent minted before the charge moved onto the platform's account
+            // still transfers the sale to the seller's connected account when it
+            // is paid, so the money is the seller's and the wallet must not count
+            // it. Stripe has no update that removes a transfer or an application
+            // fee, so this follows the intent rather than the deploy.
+            // The fact is the transfer itself, not the fee: an intent minted
+            // before the switch whose fee floored to zero still carries a
+            // destination and still pays the seller at capture, so reading the fee
+            // as a proxy would record "platform" for money the platform never
+            // holds.
+            existing.transfer_data?.destination ? "seller" : "platform"
           );
           return res.send({ clientSecret: existing.client_secret });
         }
@@ -767,7 +786,10 @@ export const createPaymentIntent = async (
       where: { sessionId, status: "pending_payment", AND: [unset("paymentIntentId")] },
       data: { paymentIntentId: paymentIntent.id },
     });
-    await recordPlatformFee(paymentIntent.id, platformFee);
+    // A freshly minted intent carries no transfer and no application fee: the
+    // charge lands on the platform's account, so the platform holds this money and
+    // the seller's wallet is where it is owed from.
+    await recordPlatformFee(paymentIntent.id, platformFee, "platform");
 
     res.send({
       clientSecret: paymentIntent.client_secret,

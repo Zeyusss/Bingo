@@ -7,6 +7,7 @@ export { verifyCouponCode } from "./checkout";
 export { createOrder } from "./orders";
 export { getSellerOrders } from "./orders";
 export { getSellerPayments, buildSellerPaymentsWhere } from "./seller-payments";
+export { getSellerWallet, recordCashRemittance } from "./wallet";
 export { getOrderDetails } from "./orders";
 export { updateDeliveryStatus } from "./orders";
 export { confirmDeliveryReceived, disputeDelivery, resolveDeliveryDispute } from "./orders";

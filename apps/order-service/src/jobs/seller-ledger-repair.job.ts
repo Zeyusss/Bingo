@@ -1,0 +1,242 @@
+// The repair pass for the seller ledger, and the schedule that runs it.
+//
+// Two states need it. A run that recorded a remittance and then failed to write the
+// earning row leaves the seller owed money the wallet does not count; a run that
+// flipped an order to refunded and then failed to write the reversal leaves the
+// wallet counting money the buyer already has back. Both are derivable from the
+// order record alone, which is what makes a sweep possible: the writer is idempotent
+// by key, so writing a row a second time is a no-op rather than a double payment.
+//
+// The pass walks the whole window every run. An earlier version ordered by
+// cashRemittedAt and took the oldest N, so the same N were examined forever and a
+// missing row on the 201st-oldest remitted order was never found. Paging on the id
+// with a cursor examines every order eventually and never re-examines a fixed N,
+// and the cursor moves forward within the run rather than restarting at the same
+// place. It costs a full walk per run; a sweep that quietly skips rows is not a
+// repair pass.
+//
+// What the pass cannot derive it reports and does not invent. An earning row for a
+// cash order whose remittance is not recorded is the mirror state - money credited
+// for cash the platform has no record of receiving - and the route cannot produce
+// it, because the claim is written first. It is logged, not repaired: taking a
+// seller's money back because a row looks odd is a decision for a person.
+import prisma from "@packages/libs/prisma";
+import { createLogger } from "@packages/libs/logs/structured-logger";
+import {
+  SELLER_ENTRY,
+  sellerEarningMinorOf,
+  type OrderForLedger,
+} from "@packages/utils/seller-ledger";
+import { isCashOnDelivery } from "@packages/utils/payment-method";
+import { ORDER_LEDGER_SELECT, syncSellerLedgerForOrder } from "../utils/seller-ledger-write";
+import { sellerLedgerReversalWhere } from "../utils/seller-ledger-repair-filters";
+
+const logger = createLogger("order-service");
+const PAGE_SIZE = 200;
+
+export type RepairResult = {
+  /** Orders the pass read, both arms. */
+  examined: number;
+  /** Earning rows it actually wrote, counted by reading the row back. */
+  earningRowsWritten: number;
+  /** Reversal rows it actually wrote, counted the same way. */
+  reversalRowsWritten: number;
+  /** Earning rows on cash orders with no remittance recorded: reported, never rewritten. */
+  unremittedEarnings: number;
+  /** Orders whose read or write threw. One bad order no longer stops the pass. */
+  errors: number;
+};
+
+type LedgerTotals = { credited: number; reversed: number; hasEarning: boolean };
+
+const totalsFor = async (orderId: string): Promise<LedgerTotals> => {
+  const rows = await prisma.ledger_entries.findMany({
+    where: { orderId },
+    select: { entryType: true, direction: true, amountMinor: true },
+  });
+  let credited = 0;
+  let reversed = 0;
+  let hasEarning = false;
+  for (const row of rows as any[]) {
+    if (row.entryType === SELLER_ENTRY.earning) {
+      hasEarning = true;
+      if (row.direction === "credit") credited += Number(row.amountMinor ?? 0);
+    }
+    if (row.entryType === SELLER_ENTRY.reversal && row.direction === "debit") {
+      reversed += Number(row.amountMinor ?? 0);
+    }
+  }
+  return { credited, reversed, hasEarning };
+};
+
+/** Every order in the window, paged by id so nothing starves behind a fixed page. */
+const eachOrder = async (
+  where: Record<string, unknown>,
+  visit: (order: { id: string }) => Promise<void>,
+): Promise<number> => {
+  let cursor: string | null = null;
+  let seen = 0;
+  for (;;) {
+    const page = (await prisma.orders.findMany({
+      where: cursor ? { ...where, id: { gt: cursor } } : where,
+      select: { id: true },
+      orderBy: { id: "asc" },
+      take: PAGE_SIZE,
+    })) as any[];
+    if (page.length === 0) break;
+    cursor = page[page.length - 1].id;
+    for (const order of page) {
+      seen += 1;
+      await visit(order);
+    }
+    if (page.length < PAGE_SIZE) break;
+  }
+  return seen;
+};
+
+const guarded = async (label: string, orderId: string, run: () => Promise<void>, counters: { errors: number }) => {
+  try {
+    await run();
+  } catch (error: any) {
+    counters.errors += 1;
+    logger.error(`[seller-ledger] repair could not ${label} for order ${orderId}: ${error?.message}`);
+  }
+};
+
+export const repairSellerLedger = async (): Promise<RepairResult> => {
+  const result: RepairResult = {
+    examined: 0,
+    earningRowsWritten: 0,
+    reversalRowsWritten: 0,
+    unremittedEarnings: 0,
+    errors: 0,
+  };
+  const counters = { errors: 0 };
+
+  // 1. Remitted cash orders whose earning row is missing.
+  result.examined += await eachOrder(
+    { isDeleted: false, cashRemittedAt: { isSet: true } },
+    async (order) => {
+      let before: LedgerTotals | null = null;
+      await guarded(
+        "write the earning",
+        order.id,
+        async () => {
+          const cash = (await prisma.orders.findUnique({
+            where: { id: order.id },
+            select: { paymentMethod: true },
+          })) as any;
+          // The repo's own helper, not a string: "COD", "Cash-on-Delivery" and
+          // "cash_on_delivery" all earn through the writer, and an exact match left
+          // them invisible to this pass.
+          if (!cash || !isCashOnDelivery(cash.paymentMethod)) return;
+          before = await totalsFor(order.id);
+          if (before.hasEarning) return;
+          await syncSellerLedgerForOrder(order.id);
+          const after = await totalsFor(order.id);
+          // Counted from the row, not from the call: a writer that answered and wrote
+          // nothing is not a repair, and an order that cannot earn yet (a cash order
+          // the buyer has not confirmed) is reported as found and not as fixed.
+          if (after.hasEarning && !before.hasEarning) result.earningRowsWritten += 1;
+        },
+        counters,
+      );
+    },
+  );
+
+  // 2. Orders that say refunded while the wallet still holds the earning. The test is
+  // the movement, not the presence of any reversal: an order can have one reversal for
+  // a first partial refund and still owe a second, and skipping on "a reversal exists"
+  // hid exactly that.
+  // The selection is per-refund, not per-status: a partial refund leaves the order's
+  // status where it was, so selecting only refundStatus "refunded" never looked at
+  // one. `refundedMinor` above the reversal total is the order record's own evidence
+  // that money went back beyond what the wallet has debited.
+  // The safety of this arm is the selection, not the writer. `refundedMinor` counts a
+  // refund the moment the provider creates it, and it is ALSO the reservation a manual
+  // refund writes before anybody is paid (recordRefundedMinor with moneyMoved: false).
+  // Handing the writer `refundSettled: true` for one of those is the caller lying to a
+  // correct gate: `settledViewOf` rewrites the status for any caller that passes the
+  // flag, so the writer has nothing left to refuse with. A manual_pending order with a
+  // 50000 reservation and a 45000 earning was debited 45000 that way, the buyer was
+  // never paid, and nothing reverses it - the settle finds nothing left owed and a
+  // reopen releases the reservation while the debit stays.
+  //
+  // So the selection excludes the reservation states, and it keeps an order whose
+  // `refundStatus` was never written, which is the settled-partial-refund population
+  // this arm exists for. It lives in seller-ledger-repair-filters.ts because the
+  // absence has to go through unset() to match at all.
+  result.examined += await eachOrder(sellerLedgerReversalWhere(), async (order) => {
+    await guarded(
+      "write the reversal",
+      order.id,
+      async () => {
+        const full = (await prisma.orders.findUnique({
+          where: { id: order.id },
+          select: ORDER_LEDGER_SELECT,
+        })) as any;
+        if (!full) return;
+        const totals = await totalsFor(order.id);
+        if (!totals.hasEarning) return;
+        const settledView = { ...full, refundStatus: "refunded" } as OrderForLedger;
+        const stillOwed = sellerEarningMinorOf(settledView);
+        if (stillOwed === null) return;
+        const owed = totals.credited - totals.reversed - stillOwed;
+        if (owed <= 0) return;
+        // The order record proves the money went back, so the writer is handed the
+        // view its refund has earned: a partial refund never sets the order's status,
+        // and without this the writer would refuse the row it exists to write.
+        await syncSellerLedgerForOrder(order.id, { refundSettled: true });
+        const after = await totalsFor(order.id);
+        if (after.reversed > totals.reversed) result.reversalRowsWritten += 1;
+      },
+      counters,
+    );
+  });
+
+  // 3. The mirror: an earning row on a cash order with no remittance recorded. Read
+  // from the ledger side, because the set of cash orders that never earned is the
+  // whole catalogue and the set of earning rows is not.
+  let cursor: string | null = null;
+  for (;;) {
+    const page = (await prisma.ledger_entries.findMany({
+      where: cursor ? { entryType: SELLER_ENTRY.earning, id: { gt: cursor } } : { entryType: SELLER_ENTRY.earning },
+      select: { id: true, orderId: true },
+      orderBy: { id: "asc" },
+      take: PAGE_SIZE,
+    })) as any[];
+    if (page.length === 0) break;
+    cursor = page[page.length - 1].id;
+    for (const row of page) {
+      await guarded(
+        "read the remittance",
+        row.orderId,
+        async () => {
+          const order = (await prisma.orders.findUnique({
+            where: { id: row.orderId },
+            select: { paymentMethod: true, cashRemittedAt: true },
+          })) as any;
+          if (!order || !isCashOnDelivery(order.paymentMethod)) return;
+          if (order.cashRemittedAt) return;
+          result.unremittedEarnings += 1;
+          logger.error(
+            `[seller-ledger] INCONSISTENT: order ${row.orderId} has an earning row but no cash remittance recorded. Not rewritten: this needs a person.`,
+          );
+        },
+        counters,
+      );
+    }
+    if (page.length < PAGE_SIZE) break;
+  }
+
+  result.errors = counters.errors;
+  if (
+    result.earningRowsWritten ||
+    result.reversalRowsWritten ||
+    result.unremittedEarnings ||
+    result.errors
+  ) {
+    logger.info(`[seller-ledger] repair pass: ${JSON.stringify(result)}`);
+  }
+  return result;
+};

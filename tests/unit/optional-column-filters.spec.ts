@@ -46,6 +46,10 @@ import { refundDecidedAtAll } from "../../apps/order-service/src/utils/refund-ob
 import { autoDecideWhere, sweepAttemptClaimWhere } from "../../apps/order-service/src/jobs/case-sweep.job";
 import { claimableCartWhere } from "../../apps/product-service/src/utils/cart-claim-filters";
 import { providerRefundWrite } from "../../apps/order-service/src/utils/reconciliation-refund-write";
+import {
+  RESERVATION_REFUND_STATES,
+  sellerLedgerReversalWhere,
+} from "../../apps/order-service/src/utils/seller-ledger-repair-filters";
 
 // Every `{ field: null }` arm has to be paired with `{ field: { isSet: false } }`
 // in the same OR, which is the shape unset() emits. Walking the built where
@@ -445,5 +449,39 @@ describe("the refund the reconciliation clear records on the order", () => {
     expect(write.recordsMoney).toBe(false);
     expect(write.where).toBeNull();
     expect(write.data).toEqual({ refundStatus: 'refunded', refundOwedMinor: null });
+  });
+});
+
+// The seller-ledger repair pass reads the orders whose refund settled while the wallet
+// still holds the earning. A settled partial refund leaves the order's status where it
+// was, and on an order checkout never gave one that is no field at all - so the absence
+// has to come from unset() and not from a negation, which matches nothing on it. The
+// first version of this clause negated the reservation states and dropped every such
+// order: measured, NOT-in 0 matches, notIn 0, `refundStatus: null` 0, `isSet: false` 1.
+describe("the seller ledger repair selection", () => {
+  const partialArm = (where: any) => where.OR.find((arm: any) => arm.refundedMinor);
+
+  it("keeps an order whose refundStatus was never written", () => {
+    const where: any = sellerLedgerReversalWhere();
+    expect(partialArm(where).OR).toEqual([
+      { refundStatus: { notIn: [...RESERVATION_REFUND_STATES] } },
+      ...unset("refundStatus").OR,
+    ]);
+    // Every absence in the where is the unset() pair, never a bare null on its own.
+    expect(bareNullArms(where)).toEqual([]);
+  });
+
+  it("excludes the reservation states without negating the column as a whole", () => {
+    const where: any = sellerLedgerReversalWhere();
+    expect(partialArm(where).OR).toContainEqual({
+      refundStatus: { notIn: ["manual_pending", "pending", "manual"] },
+    });
+    // `NOT: { refundStatus: { in: [...] } }` matches no row when the field is absent.
+    expect(JSON.stringify(where)).not.toContain('"NOT"');
+  });
+
+  it("still reads a full refund, whose amount can be absent", () => {
+    const where: any = sellerLedgerReversalWhere();
+    expect(where.OR[0]).toEqual({ refundStatus: "refunded" });
   });
 });

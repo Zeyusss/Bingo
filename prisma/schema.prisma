@@ -147,6 +147,13 @@ model sellers {
   password     String
   stripeId     String?
   shop         shops?
+  // How long this seller's money waits after a delivery before it can be
+  // withdrawn, in days. Null reads as the platform default
+  // (DEFAULT_RELEASE_DELAY_DAYS in packages/utils/seller-ledger.ts): the hold is
+  // the buyer's window to open a case, so a new seller may be given a longer one
+  // without a deploy. Recorded on the earning row when the money matures, so
+  // changing this later never restates a release that already happened.
+  releaseDelayDays Int?
 
   isVerified              Boolean             @default(false)
   verificationStatus      VerificationStatus  @default(None)
@@ -515,13 +522,36 @@ model orders {
   // decision is capped at what is left rather than at the order total.
   refundedMinor           Int?
   // The platform's cut of this order's card payment, in minor units, as it was
-  // put on the Stripe intent (application_fee_amount) - the number, not the
-  // rule. Zero is the true value for an order with no fee: cash on delivery
-  // takes none, and a card order holds zero only until its intent is created,
-  // which is where the fee is computed and written. A card checkout has one
-  // order (multi-shop card carts are refused), so the intent's fee is this
-  // order's fee.
+  // recorded when the payment intent was minted (application_fee_amount while the
+  // charge carried one; the platform's own commission on the order after the
+  // charge moved onto the platform's account, where Stripe no longer takes it
+  // separately). The number, not the rule. Zero is the true value for an order
+  // with no fee: cash on delivery takes none, and a card order holds zero only
+  // until its intent is created, which is where the fee is computed and written.
+  // A card checkout has one order (multi-shop card carts are refused), so the
+  // intent's fee is this order's fee.
   platformFeeMinor        Int           @default(0)
+  // Who is holding the buyer's money for this order.
+  //
+  // platform  the charge landed on the platform's own Stripe account, so the
+  //           money is the platform's to keep until it pays the seller - which
+  //           is what the seller wallet is a record of.
+  // seller    the charge was a destination charge: Stripe transferred the sale
+  //           to the seller's connected account at capture. The seller already
+  //           has this money, so the wallet must never count it. Absent reads as
+  //           this, because every order paid before the switch is one.
+  // Written in the same update as platformFeeMinor, from the intent's own shape,
+  // so a reuse of an intent minted before the switch records what that intent
+  // does rather than what this deploy wishes it did.
+  fundsHeldBy             String?
+  // When the courier's cash for this order reached the platform, and who
+  // recorded it. Cash on delivery is the one rail where the platform does not
+  // hold the money when the order completes: the seller's money only becomes
+  // theirs when the cash it was paid in is in hand, and this is the record of
+  // that. Nullable: a card order never carries it, and a cash order carries it
+  // only once somebody has counted the money.
+  cashRemittedAt          DateTime?
+  cashRemittedBy          String?       @db.ObjectId
   // Set when a paid order could not be completed because the units it was
   // holding had already been given back - the sweep released them when it
   // abandoned the order. The stamp records that; it does not change the status
@@ -1132,7 +1162,9 @@ model case_events {
   @@index([caseId, at])
 }
 
-// One row per movement of money, written by the code that moves it.
+// One row per movement of money, written by the code that moves it. Append-only:
+// nothing here is ever updated or deleted, so the record of what happened cannot
+// be edited into a different story afterwards.
 //
 // What it covers today: every case decision that moves money, and every cash
 // settlement an admin confirms. What it does not cover yet: the cancel route, the
@@ -1142,13 +1174,43 @@ model case_events {
 // is not a complete record of the platform's refunds, and the seller_debit entry
 // type has no writer. Naming that here rather than promising more than the code
 // does.
+//
+// The seller wallet is the second reader and the second writer (seller-ledger.ts,
+// seller-ledger-write.ts). A seller's rows are the sale_earning credit written
+// when an order's money becomes theirs, a sale_reversal debit when a refund takes
+// part of it back, and a chargeback_loss debit when the bank takes it. A
+// withdrawal_paid debit is what the balance reads for a payout that left, and
+// nothing in this tree writes one yet. The wallet's balance is a sum over
+// those rows; no column anywhere holds a balance, so a second write of the same
+// movement cannot inflate it and a lost write cannot hide in a stored total.
+// The amount on an earning row is not a second opinion about what an order is
+// worth: it is orderMoneyOf(order) at the moment the money became the seller's,
+// and tests/integration/seller-wallet-ledger.spec.ts re-derives every row from the
+// orders and fails when the two disagree.
 model ledger_entries {
   id             String   @id @default(auto()) @map("_id") @db.ObjectId
-  orderId        String   @db.ObjectId
+  // Nullable since the seller wallet: a withdrawal's debit belongs to a shop and
+  // to no order, and a field a movement does not have must be absent rather than
+  // pointing at an order that had nothing to do with it.
+  orderId        String?  @db.ObjectId
   caseId         String?  @db.ObjectId
+  // The shop whose money this row is, on the rows that belong to a seller. The
+  // balance is a sum over the rows of one shop, so the account alone cannot
+  // answer it: "seller" is every shop on the platform.
+  shopId         String?  @db.ObjectId
   // platform | seller | buyer
   account        String
-  // refund | seller_debit | fee_reversal | cod_settlement
+  // What wrote this row. Every value named here has a writer in the tree:
+  //   sale_earning     the seller ledger sync, when an order's money becomes the
+  //                    seller's (seller-ledger.ts, seller-ledger-write.ts)
+  //   sale_reversal    the same sync, when a settled refund takes part of an
+  //                    earning back
+  //   chargeback_loss  the same sync, when the bank took the order's money
+  //   refund           a case decision, or a manual refund (case-decision.ts)
+  //   cod_settlement   a cash order settled: the decision, or the admin's confirm
+  //                    (case-decision.ts, orders.ts)
+  // withdrawal_paid is read by the wallet's balance and written by nothing in this
+  // tree yet. seller_debit and fee_reversal are written by nothing at all.
   entryType      String
   // Minor units, the way the provider charges, so a float never rounds a refund.
   amountMinor    Int
@@ -1156,6 +1218,16 @@ model ledger_entries {
   // debit | credit
   direction      String
   reference      String?
+  // When a credit becomes withdrawable. Availability is a property of the entry
+  // and not of the balance, so nothing has to be edited when the money matures:
+  // a row dated in the future is a pending release, a row dated in the past is
+  // available, and a row with no date is money the platform does not hold yet (a
+  // cash order the courier has not remitted). Debits carry no date: they take
+  // effect when they are written.
+  availableAt    DateTime?
+  // Why this row exists, in the words a seller reads on the statement. The
+  // order id says which sale; this says what happened to it.
+  memo           String?
   // Unique: the second write of the same movement is refused by the database,
   // not only by the code that meant to write it once.
   idempotencyKey String   @unique
@@ -1163,6 +1235,8 @@ model ledger_entries {
 
   @@index([orderId, createdAt])
   @@index([caseId])
+  // The wallet's read: one shop's rows, newest first.
+  @@index([shopId, createdAt])
 }
 
 // A paid session whose completion was refused while a case held the money. That

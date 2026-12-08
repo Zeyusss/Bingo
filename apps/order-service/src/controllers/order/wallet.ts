@@ -1,0 +1,256 @@
+import { Response } from "express";
+import prisma from "@packages/libs/prisma";
+import { sendApiError } from "@packages/error-handler/send-api-error";
+import { earningKeyOf, walletBalanceOf } from "@packages/utils/seller-ledger";
+import { isCashOnDelivery } from "@packages/utils/payment-method";
+import {
+  heldMinorForShop,
+  paidDirectlyToSellerMinor,
+  readShopLedger,
+  feeUnknownForShop,
+  unattributedMinorForShop,
+  discountMinorForShop,
+  syncSellerLedgerForOrder,
+} from "../../utils/seller-ledger-write";
+import { logger } from "./shared";
+
+// The seller's wallet: what the platform is holding for them, and why.
+//
+// Every figure here is a sum over the shop's ledger rows. Nothing on this screen
+// computes money and nothing reads a stored balance, because there is no stored
+// balance to read: a column that gets incremented is a column that can be
+// incremented twice, and the seller is the one who finds out.
+//
+// Two figures are not sums over the ledger and both are named as such:
+//
+//   heldMinor            what a case is holding. A hold is a state, not a
+//                        movement: the money has not gone anywhere yet, so
+//                        writing it as a ledger row would be inventing a movement
+//                        and later inventing its opposite. It is read from the
+//                        orders a case has frozen, and only for money the wallet
+//                        already counts.
+//   paidDirectlyToSeller what the wallet deliberately excludes. Orders paid as a
+//                        destination charge sent the money to the seller's own
+//                        Stripe account at capture; counting them here would let a
+//                        seller withdraw money they already have. The figure is
+//                        reported so the wallet can say why it is smaller than
+//                        the seller expects, and it goes to zero as those orders
+//                        age out.
+export const getSellerWallet = async (req: any, res: Response, next: any) => {
+  try {
+    const shop = await prisma.shops.findUnique({
+      where: { sellerId: req.seller.id },
+      select: { id: true },
+    });
+    if (!shop) return sendApiError(res, 404, "Shop not found");
+
+    const shopId = shop.id;
+    // The statement is the last page of the same rows the balance sums, so the
+    // number at the top and the list under it cannot come from two reads that
+    // disagree.
+    const rows = await readShopLedger(shopId);
+
+    const [heldMinor, paidDirectly, unattributed, feeUnknown] = await Promise.all([
+      heldMinorForShop(shopId),
+      paidDirectlyToSellerMinor(shopId),
+      unattributedMinorForShop(shopId),
+      feeUnknownForShop(shopId),
+    ]);
+    const discountMinor = await discountMinorForShop(shopId);
+
+    const balance = walletBalanceOf(rows, {
+      now: new Date(),
+      heldMinor,
+      // Nothing has a request yet: the withdrawal table arrives with the request
+      // slice. Zero here is the true answer today, and the balance function takes
+      // it as an argument rather than assuming it so that adding requests cannot
+      // quietly leave the wallet overstating what a seller can take.
+      pendingRequestMinor: 0,
+    });
+
+    return res.status(200).json({
+      success: true,
+      wallet: {
+        currency: "EGP",
+        // Minor units, the unit the ledger and the provider both use. The screen
+        // formats; it does not divide by a hundred and round on its own.
+        //
+        // `availableMinor` is deliberately not in this response yet. Nothing
+        // writes a reversal when a refund settles or a chargeback when a dispute
+        // opens, so every figure here is an upper bound: the shop's gross
+        // earnings, with refunds and chargebacks appearing only once a delivery or
+        // a remittance happens to run the sync again. A withdrawable number built
+        // on that would be an offer to pay out money that may already be gone.
+        // Gross of the two figures below, not net of them: `grossEarnedMinor`
+        // includes money still waiting for its release date
+        // (`pendingReleaseMinor`) and money the courier still has
+        // (`awaitingRemittanceMinor`). Those are subsets, not siblings, and the
+        // name says so because a number called "earned" reads as money in hand.
+        grossEarnedMinor: balance.grossEarnedMinor,
+        // What the shop's coupons cost it, on the orders it earned on. Its own
+        // line: a discount comes out of the seller's money, and folding it into
+        // the gross would hide the deduction on exactly the orders that carried it.
+        discountMinor,
+        pendingReleaseMinor: balance.pendingReleaseMinor,
+        awaitingRemittanceMinor: balance.awaitingRemittanceMinor,
+        withdrawnMinor: balance.withdrawnMinor,
+        reversedMinor: balance.reversedMinor,
+        chargedBackMinor: balance.chargedBackMinor,
+        // Money a case is holding, reported so the seller can see where it went.
+        // A frozen order whose release has not matured contributes nothing: the
+        // hold is read from the ledger rows that exist, so it cannot take off
+        // money the wallet has not counted - and that also means the figure can
+        // show a case holding money with no marker on the release itself.
+        heldMinor: balance.heldMinor,
+        // Money Stripe paid to the seller's own account at capture. Not the
+        // wallet's, and reported so a smaller figure is explainable.
+        paidDirectlyToSellerMinor: paidDirectly,
+        // Orders whose destination was never recorded. Excluded from every figure
+        // above rather than guessed into one, and named so they can be chased.
+        unattributedMinor: unattributed.minor,
+        // Every match, not the length of the capped list below.
+        unattributedCount: unattributed.count,
+        unattributedOrderIds: unattributed.orderIds,
+        // Orders the platform's cut was never recorded on. They earn nothing, so they
+        // are not in any figure above and were named nowhere before this: a count and
+        // a sample, read-only, so the gap is visible rather than silent.
+        feeUnknownCount: feeUnknown.count,
+        feeUnknownOrderIds: feeUnknown.orderIds,
+        // The wallet is a record, not an offer: withdrawals do not open until the
+        // debits that this balance is built from are written.
+        withdrawalsOpen: false,
+        caveat:
+          "These figures are what the platform has recorded for your shop so far. Refunds and chargebacks appear once they are recorded against the order, so treat what is shown as the most you could be owed, not an amount you can withdraw yet. Orders the platform's cut was never recorded on are counted separately and left out of every figure here.",
+      },
+      statement: rows.slice(0, 50).map((row) => ({
+        at: row.createdAt,
+        type: row.entryType,
+        direction: row.direction,
+        amountMinor: row.amountMinor,
+        availableAt: row.availableAt,
+        memo: row.memo,
+        orderId: row.orderId,
+      })),
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+// Cash that reached the platform. This is the one money movement the platform
+// records by hand, because the courier is the party holding it in between, and a
+// cash order earns its seller nothing until somebody has counted the money.
+//
+// The claim is guarded on `cashRemittedAt` being absent, so a double click, a
+// retried request and two admins at once all land on one remittance: the second
+// one matches no row and is told so instead of moving the seller's money twice.
+export const recordCashRemittance = async (req: any, res: Response, next: any) => {
+  try {
+    const orderId = String(req.params.orderId ?? "");
+    if (!/^[0-9a-fA-F]{24}$/.test(orderId)) {
+      return sendApiError(res, 400, "Invalid order ID format");
+    }
+
+    const order = await prisma.orders.findUnique({
+      where: { id: orderId },
+      select: {
+        id: true,
+        status: true,
+        paymentMethod: true,
+        deliveryStatus: true,
+        cashRemittedAt: true,
+      },
+    });
+    if (!order) return sendApiError(res, 404, "Order not found");
+
+    if (!isCashOnDelivery(order.paymentMethod)) {
+      return sendApiError(
+        res,
+        400,
+        "Only a cash on delivery order has cash to remit. A card payment is collected by the platform when it is charged.",
+      );
+    }
+    if (order.deliveryStatus !== "Delivered") {
+      return sendApiError(
+        res,
+        400,
+        "The courier cannot have remitted cash for an order that has not been delivered.",
+      );
+    }
+    // The invariant, in one sentence: the remittance is recorded before the earning
+    // it creates, so an earning row exists only for cash the platform has recorded
+    // receiving, and a remittance with no earning row is an incomplete state that
+    // this route finishes when it is called again and the repair sweep finishes on
+    // its own.
+    //
+    // The claim stays guarded on `cashRemittedAt` being absent, so a double click,
+    // a retried request and two admins at once all land on one remittance. What
+    // changed is what a zero match means. It used to be refused outright, which made
+    // a first call whose ledger write failed unrecoverable: the remittance was
+    // recorded, the earning row was not, and every later call answered "already
+    // recorded" while the seller's money was missing. A zero match with the earning
+    // row absent is exactly that state, and finishing it is the point of the retry.
+    const claimed = await prisma.orders.updateMany({
+      where: { id: orderId, cashRemittedAt: { isSet: false } },
+      data: {
+        cashRemittedAt: new Date(),
+        cashRemittedBy: req.user?.id ?? req.admin?.id ?? null,
+        updatedAt: new Date(),
+      },
+    });
+    const earningRow = async () =>
+      prisma.ledger_entries.findFirst({
+        where: { idempotencyKey: earningKeyOf(orderId) },
+        select: { id: true },
+      });
+    if (claimed.count === 0 && (await earningRow())) {
+      return sendApiError(res, 409, "This order's cash was already recorded as remitted.");
+    }
+
+    // Whether the order can earn at all yet. The courier hands the cash back before
+    // the buyer taps anything, so the normal order of events is a remittance on an
+    // order that is still Pending; the earning gate wants Paid and Delivered, so the
+    // writer writes nothing and that is correct rather than a failure. Answering 502
+    // there told an admin a person was needed on a routine order, which is how the
+    // message that does matter gets ignored.
+    const canEarn = order.status === "Paid" && order.deliveryStatus === "Delivered";
+    const earningDue = {
+      success: true,
+      orderId,
+      earningDue: "the seller's earning is written when the order is Paid and Delivered",
+    };
+
+    // The earning row is written here rather than left to a job: the money became
+    // the seller's at this moment, and a wallet that lags the record by a sweep is
+    // a wallet a seller will not trust. A failure is reported, not swallowed: the
+    // remittance is recorded and the row is missing, and the response says both, so
+    // an admin is never told a remittance succeeded while the seller has nothing.
+    try {
+      await syncSellerLedgerForOrder(orderId);
+    } catch (error: any) {
+      logger.error(
+        `[seller-ledger] cash remittance recorded for order ${orderId} but its ledger row failed: ${error?.message}`,
+      );
+      if (!canEarn) return res.status(200).json(earningDue);
+      return sendApiError(
+        res,
+        502,
+        "The cash was recorded as remitted, but the seller's earning could not be written. Call this again: it writes the earning and changes nothing else.",
+      );
+    }
+    if (!(await earningRow())) {
+      if (!canEarn) return res.status(200).json(earningDue);
+      logger.error(
+        `[seller-ledger] cash remittance recorded for order ${orderId} and the ledger write reported success but wrote no earning row`,
+      );
+      return sendApiError(
+        res,
+        502,
+        "The cash was recorded as remitted, but no earning row was written for it. Call this again, and if it answers the same way the order needs a person.",
+      );
+    }
+    return res.status(200).json({ success: true, orderId, repaired: claimed.count === 0 });
+  } catch (error) {
+    return next(error);
+  }
+};

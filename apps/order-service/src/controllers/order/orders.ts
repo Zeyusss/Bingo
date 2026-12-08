@@ -46,6 +46,8 @@ import {
   refundMethodFor,
 } from "../../utils/buyer-refund-copy";
 import { writeAuditLog } from "@packages/libs/audit/audit-log";
+import { syncSellerLedgerQuietly } from "../../utils/seller-ledger-write";
+import { refundEventIdOf } from "@packages/utils/seller-ledger";
 
 // A charge's refunds, each with its own amount and the order it names.
 //
@@ -1211,6 +1213,18 @@ export const createOrder = async (
       // Only the orders this actually blocked: a refunded order, and one whose
       // refund is still owed, are skipped above.
       const settledOrOwed = new Set(["refunded", "pending", "manual", "manual_pending"]);
+
+      // The bank took the money, so the seller's wallet carries the loss now. Only
+      // on a dispute that opened or was lost: a won dispute hands the money back,
+      // and nothing here writes a credit for that yet (named in the PR body). The
+      // writer refuses on its own when the order has no earning row, so an order
+      // disputed before delivery is skipped by the rule and not by this loop.
+      if (!won) {
+        for (const disputed of disputedOrders) {
+          if (settledOrOwed.has(disputed.refundStatus ?? "")) continue;
+          await syncSellerLedgerQuietly(disputed.id, logger);
+        }
+      }
       const total = disputedOrders
         .filter((order) => !settledOrOwed.has(order.refundStatus ?? ""))
         .reduce((sum, order) => sum + Number(order.total ?? 0), 0);
@@ -1320,6 +1334,10 @@ export const createOrder = async (
       // Which orders a partial refund was recorded on, for the sentence below:
       // "no order was marked" is only true when nothing could place the money.
       let placedOn: string[] = [];
+      // The identity of the refunds a partial refund was placed from, kept out
+      // here because the list is read inside the branch that plans the allocation
+      // and the sync below runs after it.
+      let partialRefundEventId: string | undefined;
       // True when the plan placed money that every order already records, so
       // there is nothing to write and nothing to tell anyone.
       let planAddedNothing = false;
@@ -1414,6 +1432,17 @@ export const createOrder = async (
             });
           });
           changed.count += result.count;
+          if (result.count > 0) {
+            // The money is back on this order, so the seller's ledger owes the
+            // reversal now. The key is the provider refunds themselves: one
+            // identity per refund, sorted and joined, so a second partial refund of
+            // the same payment produces a different set and its own row, while a
+            // replay of the same webhook produces the same set and writes nothing.
+            await syncSellerLedgerQuietly(order.id, logger, {
+              refundEventId: refundEventIdOf(refundsNow),
+              refundSettled: true,
+            });
+          }
         }
       } else if (fullyRefunded) {
         // The charge says the whole amount came back, but the refunds say it has
@@ -1508,6 +1537,7 @@ export const createOrder = async (
         // different list. keepRefunds narrows the same objects for the plan.
         const rawRefundsForPlan = await readChargeRefundList(charge);
         const refundsForPlan = rawRefundsForPlan === null ? null : keepRefunds(rawRefundsForPlan);
+        partialRefundEventId = refundEventIdOf(rawRefundsForPlan);
         // A refund whose status is neither succeeded, failed nor canceled has not
         // settled: Stripe counts it in amount_refunded as soon as it is created, so a
         // figure it contributed is money on its way, not money back.
@@ -1829,6 +1859,20 @@ export const createOrder = async (
             `[stripe] could not read the cases waiting on a settle for payment ${intentId}: ${readError?.message}`
           );
         }
+      }
+
+      // A partial refund still has to reach the seller's wallet. The
+      // settled-in-full branch syncs inside its own loop; this is the only place
+      // the partial path knows which orders it wrote, and without it a partial
+      // refund - including two partial refunds of one payment, the case the
+      // reversal key exists for - would write no reversal at all.
+      for (const placedOrderId of placedOn) {
+        await syncSellerLedgerQuietly(placedOrderId, logger, {
+          refundEventId: partialRefundEventId,
+          // This branch only runs on refunds the provider reports as settled, so the
+          // money is back even though the order's status stays where it was.
+          refundSettled: true,
+        });
       }
 
       // Admin only: a seller cannot settle a case, so telling them one is open
@@ -2901,6 +2945,15 @@ export const updateDeliveryStatus = async (
       logger.error(`Delivery notification failed for order ${orderId}: ${(notifyError as Error)?.message}`);
     }
 
+    // The delivery is what starts a seller's money on its way into the wallet: a
+    // delivered order earns a ledger row dated by the seller's release delay. It
+    // is written here, after the claim, and it may not fail the response - the
+    // delivery happened, and a row that could not be written is the reconcile
+    // pass's repair rather than a reason to tell the seller their update failed.
+    if (isDelivered) {
+      await syncSellerLedgerQuietly(orderId, logger);
+    }
+
     const updatedOrder = await prisma.orders.findUnique({ where: { id: orderId } });
 
     return res.status(200).json({
@@ -2945,6 +2998,12 @@ export const confirmDeliveryReceived = async (
     if (claimed.count === 0) {
       return sendApiError(res, 409, "The order changed. Reload and try again.");
     }
+
+    // A confirmed cash order is Paid, but its money is not the seller's yet: the
+    // courier holds the cash until it is remitted, so this writes no earning row.
+    // The call is here anyway, because the confirmation is the moment the order
+    // can first have one - and it writes nothing until the remittance exists.
+    await syncSellerLedgerQuietly(orderId, logger);
 
     return res.status(200).json({
       success: true,
@@ -3261,6 +3320,22 @@ export const resolveDeliveryDispute = async (
       }
       if (!refundRecorded) {
         await alertAdminsRefundNotRecorded(order, refundOutcome);
+      }
+      // The seller's side of this refund. The order is written "refunded" above, so
+      // the writer's ordinary gate takes the money back out of the wallet: a
+      // delivered order earned there at delivery, and this is the route a delivered
+      // order reaches, because the buyer's cancel route refuses anything already
+      // Packed, Shipped, Out for Delivery or Delivered and sends them here.
+      //
+      // The event id is the route's own, so a retry or a re-entered request answers
+      // already-settled instead of writing a second reversal. A reversal applied
+      // twice would make the balance low, and nobody looks for that direction.
+      //
+      // Only when the order could say the refund happened: the writer derives the
+      // reversal from the order's own status, and a record write that failed leaves
+      // it unwritten rather than guessed. That failure already alerts an admin.
+      if (refundOutcome === "refunded" && refundRecorded) {
+        await syncSellerLedgerQuietly(orderId, logger, { refundEventId: "delivery-dispute" });
       }
     }
 
@@ -3975,6 +4050,10 @@ export const settleManualOrderRefund = async (
             "This order's refund changed while you were looking at it, so nothing was written. Reload the queue."
           );
         }
+        // The money is back, and this is the write that knows it. The seller's
+        // wallet owes the reversal now: leaving it to a sweep would leave the
+        // seller reading a balance that still counts money the buyer has back.
+        await syncSellerLedgerQuietly(order.id, logger);
         logger.info(
           `[refund-queue] Order ${order.id}: the provider had already refunded it, so it was marked refunded instead of recording a hand payout.`
         );
@@ -4127,6 +4206,11 @@ export const settleManualOrderRefund = async (
         "This order's refund changed while you were looking at it, so nothing was written. Reload the queue."
       );
     }
+    // The money went out by hand, so the seller's wallet owes the reversal now.
+    // This arm used to write the status and return without it, which left the one
+    // path with a coarse key also being the one path with no reversal at all.
+    await syncSellerLedgerQuietly(orderId, logger, { refundSettled: true });
+
     if (owedMinor === 0) {
       // Nothing was owed, so there is no payout to record. Said out loud rather
       // than left as a silent zero-amount ledger row.

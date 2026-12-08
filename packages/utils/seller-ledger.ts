@@ -1,0 +1,401 @@
+// The seller wallet's arithmetic, as pure functions.
+//
+// The wallet answers one question - what can this seller be paid, and why - and
+// it answers it from the ledger and nothing else. That only holds if the rules
+// that turn an order into ledger rows live in one place that can be read without
+// a database, so this file holds them and the writer (order-service
+// utils/seller-ledger-write.ts) only does the writing. The integration spec
+// re-derives every row from the orders and compares, which is the only way a
+// ledger stays believable.
+//
+// Three rules carry the whole design:
+//
+//   1. An order earns into the wallet only when the platform is holding its
+//      money. `orders.fundsHeldBy` says who is: "platform" after the charge moved
+//      onto the platform's account, and absent (or "seller") for a destination
+//      charge, where Stripe paid the seller at capture. A wallet that counted
+//      those would let a seller withdraw money they already have.
+//   2. Money becomes withdrawable when its entry's `availableAt` says so, never
+//      when the balance is read. A delivery holds the money for the seller's
+//      release delay, because that is the buyer's window to open a case.
+//   3. Cash on delivery earns when the cash reaches the platform, not when the
+//      order completes: the courier holds the buyer's money in between, so a
+//      cash order earns its row at the remittance and not before.
+//
+// What an order is worth is not decided here. `orderMoneyOf` already answers that
+// - net revenue after refunds, less the fee the order recorded - and this file
+// converts that answer to piastres so a float cannot round a wallet.
+import { orderMoneyOf } from "./order-money";
+import { isCashOnDelivery } from "./payment-method";
+
+/** Days a delivery is held before its money can be withdrawn, when the seller has no override. */
+export const DEFAULT_RELEASE_DELAY_DAYS = 7;
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** The account column every seller row carries. */
+export const SELLER_LEDGER_ACCOUNT = "seller";
+
+/**
+ * The row types the wallet writes. Each one answers "why did this money move",
+ * which is what makes a statement readable a year later without joining anything.
+ */
+export const SELLER_ENTRY = {
+  /** An order's money became the seller's: a credit, dated when it can be withdrawn. */
+  earning: "sale_earning",
+  /** A refund took part of an earning back: a debit. */
+  reversal: "sale_reversal",
+  /** The bank took the order's money: a debit, and the seller may go negative. */
+  chargeback: "chargeback_loss",
+  /** A payout left the platform for the seller: a debit. */
+  withdrawal: "withdrawal_paid",
+} as const;
+
+export type SellerEntryType = (typeof SELLER_ENTRY)[keyof typeof SELLER_ENTRY];
+
+/** The columns of an order this file reads. A narrower row is a wrong answer, not a smaller one. */
+export type OrderForLedger = {
+  id: string;
+  shopId?: string | null;
+  status?: string | null;
+  isDeleted?: boolean | null;
+  paymentMethod?: string | null;
+  total?: number | null;
+  platformFeeMinor?: number | null;
+  refundedMinor?: number | null;
+  refundStatus?: string | null;
+  refundUnattributedAt?: Date | string | null;
+  fundsHeldBy?: string | null;
+  deliveryStatus?: string | null;
+  deliveredAt?: Date | string | null;
+  deliveryConfirmedAt?: Date | string | null;
+  cashRemittedAt?: Date | string | null;
+};
+
+/** One row this file says should exist. The writer adds `shopId` and writes it. */
+export type PlannedEntry = {
+  entryType: SellerEntryType;
+  direction: "credit" | "debit";
+  amountMinor: number;
+  availableAt: Date | null;
+  memo: string;
+  idempotencyKey: string;
+};
+
+const toDate = (value: Date | string | null | undefined): Date | null => {
+  if (!value) return null;
+  const date = value instanceof Date ? value : new Date(value);
+  return Number.isNaN(date.getTime()) ? null : date;
+};
+
+/**
+ * What this order is worth to its seller, in piastres, or null when the order
+ * cannot say.
+ *
+ * Null is not zero. `orderMoneyOf` answers null for a card order whose fee was
+ * never recorded, and that order's earning is unknown rather than nothing: writing
+ * a zero would hand the platform's cut to the shop on the one screen that decides
+ * what the shop is paid, which is the direction the money module exists to stop.
+ */
+export const sellerEarningMinorOf = (order: OrderForLedger): number | null => {
+  const money = orderMoneyOf(order);
+  if (money.sellerEarning === null) return null;
+  const minor = Math.round(money.sellerEarning * 100);
+  return Number.isFinite(minor) ? minor : null;
+};
+
+/**
+ * When a delivered order's money can be withdrawn: the delivery, held for the
+ * seller's release delay.
+ *
+ * The clock starts at the delivery, and the buyer's confirmation when there is
+ * one, because a confirmation is the buyer agreeing the delivery happened. A row
+ * with neither date cannot be dated, so it is not yet available: guessing "now"
+ * would release money on the strength of a status someone typed.
+ */
+export const releaseAtOf = (
+  order: OrderForLedger,
+  releaseDelayDays: number = DEFAULT_RELEASE_DELAY_DAYS,
+): Date | null => {
+  if (order.deliveryStatus !== "Delivered") return null;
+  const from = toDate(order.deliveryConfirmedAt) ?? toDate(order.deliveredAt);
+  if (!from) return null;
+  const days = Number.isFinite(releaseDelayDays) ? Math.max(0, releaseDelayDays) : DEFAULT_RELEASE_DELAY_DAYS;
+  return new Date(from.getTime() + days * DAY_MS);
+};
+
+export const earningKeyOf = (orderId: string): string => `order:${orderId}:earning`;
+
+/**
+ * The earning row this order should have, or null when it has none.
+ *
+ * Null covers every reason an order does not pay its seller: it is not paid, it
+ * is soft-deleted, the platform is not holding its money, it has not been
+ * delivered, the cash for it has not been remitted, or its fee was never
+ * recorded so its earning is unknown.
+ */
+export const earningEntryFor = (
+  order: OrderForLedger,
+  options: { releaseDelayDays?: number } = {},
+): PlannedEntry | null => {
+  if (order.status !== "Paid") return null;
+  if (order.isDeleted === true) return null;
+
+  const cash = isCashOnDelivery(order.paymentMethod);
+  let availableAt: Date | null;
+  if (cash) {
+    // The courier held the buyer's money until the remittance. No remittance, no
+    // earning row at all - an entry with no date would sit in the balance
+    // pretending to be a promise.
+    const remittedAt = toDate(order.cashRemittedAt);
+    if (!remittedAt) return null;
+    availableAt = remittedAt;
+  } else {
+    // Card money is the platform's from capture, but only when the platform was
+    // the one charged. A destination charge paid the seller directly.
+    if (order.fundsHeldBy !== "platform") return null;
+    availableAt = releaseAtOf(order, options.releaseDelayDays);
+    if (!availableAt) return null;
+  }
+
+  const amountMinor = sellerEarningMinorOf(order);
+  if (amountMinor === null || amountMinor <= 0) return null;
+
+  return {
+    entryType: SELLER_ENTRY.earning,
+    direction: "credit",
+    amountMinor,
+    availableAt,
+    memo: cash
+      ? `Cash remitted for order ${order.id}`
+      : `Order ${order.id} delivered, released ${availableAt.toISOString().slice(0, 10)}`,
+    idempotencyKey: earningKeyOf(order.id),
+  };
+};
+
+/**
+ * The reversal row a refund on an earning needs, or null when none is owed.
+ *
+ * `recordedNetMinor` is what the order's rows say the seller has kept so far -
+ * the earning credit less every reversal already written for it - and the
+ * difference against what the order is worth now is the money this refund took.
+ * It is the net and not the original credit because an order can be refunded
+ * twice: comparing a second refund against the credit would take the first
+ * refund's share back a second time.
+ *
+ * Two things gate the row, and both are about the money having actually moved:
+ *
+ *   the settled state   `refundStatus === "refunded"`. `refundedMinor` is also a
+ *                       cap written before the payout - recordRefundedMinor
+ *                       reserves the amount a decision is about to refund, and
+ *                       releaseRefundedMinor takes that reservation back when the
+ *                       payout fails. An append-only debit fired on a reservation
+ *                       could not be taken back, so the row waits for the settled
+ *                       status instead.
+ *
+ *   a key that cannot come down
+ *                       `reversalSeq` counts the reversals this order already has.
+ *                       The key used to carry the order's cumulative refunded
+ *                       amount, which is not monotonic: a case reopened through
+ *                       releaseRefundedMinor brings it back down, a second genuine
+ *                       refund of the same size then rebuilt the same key, and the
+ *                       write was read as already done - the seller silently kept
+ *                       money the buyer got back. A count of the movements already
+ *                       written only ever grows.
+ */
+export const reversalEntryFor = (
+  order: OrderForLedger,
+  recordedNetMinor: number,
+  options: { reversalSeq: number; refundEventId?: string | null },
+): PlannedEntry | null => {
+  // The reversal is gated on the order's status saying the refund happened, and on
+  // nothing else. A partial refund leaves that status untouched, so the caller that
+  // watched the money move hands this function a view of the order whose status its
+  // refund has earned (`settledViewOf` in seller-ledger-write). Keeping a second
+  // switch here - an option that opened the same gate - meant two places decided the
+  // same question, and the one inside this function could not be observed by any
+  // case: turning it off changed no outcome, which is the definition of dead code in
+  // a money path.
+  //
+  // `refundedMinor` above zero is NOT the test on its own: it is also a reservation
+  // written before the payout, and a reservation that fails is released. A debit
+  // fired on it could not be taken back.
+  if (order.refundStatus !== "refunded") return null;
+  const current = sellerEarningMinorOf(order);
+  if (current === null) return null;
+  const owed = Math.round(recordedNetMinor) - current;
+  if (owed <= 0) return null;
+  // The event's own identity when the caller has one: two partial refunds of the
+  // same payment are two provider refunds with two ids, so they write two rows, and
+  // a replay of one carries the same id and writes nothing. The sequence is the
+  // fallback for the one path with no event behind it - a hand payout, where the
+  // admin queue is a filtered read over orders and has no row of its own.
+  const eventId = String(options.refundEventId ?? "").trim();
+  const marker = eventId
+    ? eventId
+    : String(Math.max(1, Math.round(Number(options.reversalSeq) || 1)));
+  return {
+    entryType: SELLER_ENTRY.reversal,
+    direction: "debit",
+    amountMinor: owed,
+    availableAt: null,
+    memo: `Refund on order ${order.id}`,
+    idempotencyKey: `order:${order.id}:reversal:${marker}`,
+  };
+};
+
+/** A chargeback takes the whole order: the bank does not refund a part of it. */
+export const chargebackEntryFor = (order: OrderForLedger): PlannedEntry | null => {
+  if (order.refundStatus !== "disputed") return null;
+  // Only money the wallet credited may be taken back out of it. A destination
+  // charge paid the seller's own connected account at capture and never entered
+  // this wallet; the bank took that money from the seller directly, and debiting
+  // the wallet for it would charge the seller twice for one dispute. Absent means
+  // unknown, and an unknown destination is not a licence to debit either.
+  if (order.fundsHeldBy !== "platform") return null;
+  const money = orderMoneyOf(order);
+  if (money.sellerEarning === null) return null;
+  const amountMinor = Math.round(money.sellerEarning * 100);
+  if (amountMinor <= 0) return null;
+  return {
+    entryType: SELLER_ENTRY.chargeback,
+    direction: "debit",
+    amountMinor,
+    availableAt: null,
+    memo: `Chargeback on order ${order.id}`,
+    idempotencyKey: `order:${order.id}:chargeback`,
+  };
+};
+
+/**
+ * The identity of the refunds that settled a charge: their provider ids, sorted
+ * and joined.
+ *
+ * Sorted so the same set of refunds always produces the same key whatever order
+ * Stripe lists them in - a replay of the same webhook must write nothing - and
+ * joined so a second partial refund of the same payment, which adds an id to the
+ * set, produces a different key and its own ledger row.
+ */
+export const refundEventIdOf = (
+  refunds: ReadonlyArray<{ id?: string | null }> | null | undefined,
+): string | undefined => {
+  const ids = (refunds ?? [])
+    .map((refund) => String(refund?.id ?? "").trim())
+    .filter((id) => id.length > 0)
+    .sort();
+  return ids.length > 0 ? ids.join("+") : undefined;
+};
+
+/** One ledger row as the balance reads it. */
+export type LedgerRow = {
+  entryType: string;
+  direction: string;
+  amountMinor: number;
+  availableAt?: Date | string | null;
+};
+
+export type WalletBalance = {
+  /**
+   * Everything the shop has earned, gross: every credit, less the reversals and
+   * chargebacks that took part of it back. It still CONTAINS what has not been
+   * released yet and what the courier still holds - see the two figures below -
+   * so it is a ceiling, not money in hand, and the name says gross.
+   */
+  grossEarnedMinor: number;
+  /**
+   * What the shop can be paid right now: dated credits that have matured, less
+   * every debit, less what a case is holding and what a pending request has
+   * already claimed. It may be negative - a seller who was paid and then refunded
+   * owes the difference, and hiding that would be the one number a seller most
+   * needs to see.
+   */
+  availableMinor: number;
+  /** Earned and dated, but the release has not come round yet. Part of grossEarnedMinor. */
+  pendingReleaseMinor: number;
+  /** Earned but not a promise yet - a cash order waiting on its remittance. Part of grossEarnedMinor. */
+  awaitingRemittanceMinor: number;
+  /** Already paid out. */
+  withdrawnMinor: number;
+  /** Taken back by refunds. */
+  reversedMinor: number;
+  /** Taken by the bank. */
+  chargedBackMinor: number;
+  /** Held back while a case decides the order's money. */
+  heldMinor: number;
+  /** Requested and not yet decided: it cannot be spent twice. */
+  pendingRequestMinor: number;
+};
+
+const asDate = (value: Date | string | null | undefined): Date | null => toDate(value);
+
+/**
+ * The balance, from the rows.
+ *
+ * `availableAt` decides availability and nothing else does: a credit dated in the
+ * future is pending, a credit dated in the past or now is available. Debits are
+ * never dated - a refund, a chargeback and a payout all take effect when they are
+ * written - so every debit comes off the available figure.
+ *
+ * `heldMinor` and `pendingRequestMinor` are passed in because they are states and
+ * not movements: a case that is open has not moved money, and a request nobody
+ * has decided has not moved money either. Neither is a ledger row, and neither
+ * may be folded into a stored total.
+ */
+export const walletBalanceOf = (
+  rows: readonly LedgerRow[],
+  options: { now: Date; heldMinor?: number; pendingRequestMinor?: number },
+): WalletBalance => {
+  const now = options.now.getTime();
+  let credits = 0;
+  let availableCredits = 0;
+  let pendingRelease = 0;
+  let awaitingRemittance = 0;
+  let debits = 0;
+  let withdrawn = 0;
+  let reversed = 0;
+  let chargedBack = 0;
+
+  for (const row of rows) {
+    const amount = Math.round(Number(row.amountMinor) || 0);
+    if (row.direction === "credit") {
+      credits += amount;
+      const at = asDate(row.availableAt);
+      if (!at) awaitingRemittance += amount;
+      else if (at.getTime() <= now) availableCredits += amount;
+      else pendingRelease += amount;
+      continue;
+    }
+    debits += amount;
+    if (row.entryType === SELLER_ENTRY.withdrawal) withdrawn += amount;
+    else if (row.entryType === SELLER_ENTRY.reversal) reversed += amount;
+    else if (row.entryType === SELLER_ENTRY.chargeback) chargedBack += amount;
+  }
+
+  const heldMinor = Math.max(0, Math.round(options.heldMinor ?? 0));
+  const pendingRequestMinor = Math.max(0, Math.round(options.pendingRequestMinor ?? 0));
+
+  // A refund can land on a credit that has not been released yet: the seller was
+  // refunded before the release date, so the money was never theirs to withdraw.
+  // That debit is already expressed by a smaller pending release, and charging it
+  // to the available figure as well would take it off twice - a wallet reading
+  // "9,000.00 coming on the 12th" beside "-9,000.00 available" nets to zero and
+  // tells the seller nothing true. The reversal and the chargeback come off the
+  // pending release first, and only what is left of them comes off available.
+  // Withdrawals are never netted: that money has already left.
+  const takenBack = reversed + chargedBack;
+  const againstPending = Math.min(pendingRelease, takenBack);
+  const pendingReleaseNet = pendingRelease - againstPending;
+  const availableDebits = debits - againstPending;
+
+  return {
+    grossEarnedMinor: credits - reversed - chargedBack,
+    availableMinor: availableCredits - availableDebits - heldMinor - pendingRequestMinor,
+    pendingReleaseMinor: pendingReleaseNet,
+    awaitingRemittanceMinor: awaitingRemittance,
+    withdrawnMinor: withdrawn,
+    reversedMinor: reversed,
+    chargedBackMinor: chargedBack,
+    heldMinor,
+    pendingRequestMinor,
+  };
+};
