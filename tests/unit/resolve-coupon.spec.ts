@@ -6,16 +6,21 @@ const countClaims = jest.fn();
 const findClaims = jest.fn();
 const deleteClaims = jest.fn();
 const updateUsage = jest.fn();
-jest.mock("@packages/libs/prisma", () => ({
-  __esModule: true,
-  default: {
+jest.mock("@packages/libs/prisma", () => {
+  const client: any = {
     discount_codes: { findUnique },
     shops: { findMany },
     coupon_redemptions: { count: countRedemptions },
     coupon_claims: { count: countClaims, findMany: findClaims, deleteMany: deleteClaims },
     coupon_user_usage: { updateMany: updateUsage },
-  },
-}));
+  };
+  // The claim sweep releases an expired claim inside a transaction when the caller
+  // is not already in one, so the mock hands the same client back as the
+  // transaction, the way tests/unit/coupon-claim.spec.ts does. Without it the
+  // sweep dies on a mock that has no $transaction at all.
+  client.$transaction = async (fn: any) => fn(client);
+  return { __esModule: true, default: client };
+});
 
 import { resolveCouponFromDb } from "../../apps/order-service/src/utils/resolve-coupon";
 
