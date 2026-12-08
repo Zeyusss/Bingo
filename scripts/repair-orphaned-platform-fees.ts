@@ -52,6 +52,12 @@ type Row = {
 const main = async () => {
   const rows = (await prisma.orders.findMany({
     where: {
+      // Zero AND unmarked, not unmarked alone. The marker is nullable with no default and
+      // was added after the fee column, so every order paid before it shipped carries a
+      // real fee with no marker - already recorded, and the one thing this repair must
+      // never touch. A stored fee is the platform's own answer whether or not the marker
+      // exists; zero with no marker is the only pair that means "nobody knows".
+      platformFeeMinor: 0,
       platformFeeRecordedAt: null,
       paymentIntentId: { not: null },
       isDeleted: false,
@@ -137,10 +143,12 @@ const main = async () => {
 
     if (!apply) continue;
     for (const share of shares) {
-      // Guarded on the marker, so this never overwrites a fee the checkout wrote and never
-      // prices an order that a later run already repaired.
+      // Guarded on both halves of the same fact the candidate query reads: still unmarked,
+      // still zero. A fee the checkout wrote between the read and the write keeps its
+      // number, a row written before the marker column shipped is never overwritten, and a
+      // row a later run already repaired is left alone.
       const result = await prisma.orders.updateMany({
-        where: { id: share.id, platformFeeRecordedAt: null },
+        where: { id: share.id, platformFeeRecordedAt: null, platformFeeMinor: 0 },
         data: {
           platformFeeMinor: share.feeMinor,
           platformFeeRecordedAt: new Date(),
