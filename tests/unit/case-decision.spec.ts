@@ -13,7 +13,15 @@ jest.mock("@packages/libs/prisma", () => {
     order_cases: { update: jest.fn(), updateMany: jest.fn(), count: jest.fn(async () => 0) },
     orders: { update: jest.fn(), findUnique: jest.fn(), updateMany: jest.fn() },
     case_events: { create: jest.fn() },
-    ledger_entries: { create: jest.fn() },
+    // The seller-ledger writer now runs inside this transaction, so the fake has to
+    // answer the reads it makes there. Empty rows is the honest answer for a fixture
+    // that never earned: no credit means no reversal to write.
+    ledger_entries: { create: jest.fn(), findMany: jest.fn(async () => []) },
+    ledger_refusals: { create: jest.fn() },
+    // The seller's release delay: the one read the ledger writer makes that nothing else
+    // in this transaction makes, which is what makes it the marker for "the writer ran
+    // through the transaction" rather than through the plain client.
+    shops: { findUnique: jest.fn(async () => null) },
   };
   const prisma: any = {
     order_cases: { findUnique: jest.fn(), findMany: jest.fn(), update: jest.fn() },
@@ -318,7 +326,7 @@ describe("cash writes no ledger row until an admin settles it", () => {
       reopenedAt: null,
     });
     // the decision already held the amount on the order
-    prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: 80_00 });
+    prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: 80_00, shopId: "shop-1" });
     const result = await settleManualRefund({ caseId: "case-1", adminId: "admin-1", reference: "vodafone-1" });
     expect(result).toEqual({ ok: true });
     // Settling does not add to refundedMinor: the decision already held it. It
@@ -332,6 +340,18 @@ describe("cash writes no ledger row until an admin settles it", () => {
       data: { refundStatus: "refunded", refundOwedMinor: null, refundNote: null },
     });
     expect(prisma.__tx.orders.updateMany.mock.calls[0][0].data).not.toHaveProperty("refundedMinor");
+    // The reversal commits with the status: the writer reads this order's rows through
+    // the transaction, not through the plain client. Swapping tx for prisma at the call
+    // site leaves the plain client as the only reader and turns this red.
+    // The reversal commits with the status: the writer's own read of the order (its
+    // ORDER_LEDGER_SELECT projection, which nothing else in this transaction asks for) goes
+    // through the transaction. Swapping tx for prisma at the call site leaves this
+    // unasked and turns the case red.
+    expect(prisma.__tx.orders.findUnique).toHaveBeenCalledWith(
+      expect.objectContaining({
+        select: expect.objectContaining({ cashRemittedAt: true, fundsHeldBy: true }),
+      }),
+    );
     expect(prisma.__tx.ledger_entries.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
         entryType: "cod_settlement",

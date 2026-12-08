@@ -38,8 +38,12 @@ jest.mock("@packages/libs/logs/structured-logger", () => {
 // spec: this file proves the settle route reaches it, and the writer's arithmetic is
 // proved against a real database elsewhere. Removing the call fails this case.
 const mockSyncQuietly = jest.fn();
+const mockSyncInTransaction = jest.fn(async () => ({ written: [], skipped: "", refusals: [] }));
 jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
   syncSellerLedgerQuietly: (...args: any[]) => mockSyncQuietly(...args),
+  // The reversal now commits inside the route's own transaction, so the route asks the
+  // writer by the name that says so and hands it the transaction client.
+  syncSellerLedgerInTransaction: (...args: any[]) => mockSyncInTransaction(...(args as [])),
   syncSellerLedgerForOrder: jest.fn(),
   readShopLedger: jest.fn(),
   heldMinorForShop: jest.fn(),
@@ -608,6 +612,12 @@ describe("settleManualOrderRefund", () => {
       refundSettled: true,
     });
     expect((globalThis as any).__txDone).toBe(true);
+    // The seller's reversal is written by the writer, inside this route's transaction.
+    // Removing the in-transaction call - or handing it the plain client instead of the
+    // transaction - leaves the reservation hold and the debit in two commits, which is the
+    // window the gate exists to close.
+    expect(mockSyncInTransaction).toHaveBeenCalled();
+    expect(mockSyncInTransaction.mock.calls[0][1]).toBe(db);
     mockSyncQuietly.mockReset();
   });
 

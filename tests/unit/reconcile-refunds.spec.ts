@@ -98,18 +98,38 @@ const makeOrder = (overrides: any = {}) => ({
   ...overrides,
 });
 
-const makeDeps = (overrides: any = {}) => ({
-  prisma: {
+jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
+  // The status write and the reversal are one commit now, so this client must be able to
+  // open a transaction. The writer's own arithmetic is proved against a real database
+  // (tests/integration/seller-wallet-ledger.spec.ts); this file is about the states.
+  syncSellerLedgerInTransaction: jest.fn(async () => ({ written: [], skipped: "", refusals: [] })),
+  syncSellerLedgerQuietly: jest.fn(async () => {}),
+  syncSellerLedgerForOrder: jest.fn(async () => ({ written: [], skipped: "", refusals: [] })),
+  readShopLedger: jest.fn(async () => []),
+  heldMinorForShop: jest.fn(async () => 0),
+  reservedRefundHoldMinorForShop: jest.fn(async () => 0),
+  releaseDelayDaysForShop: jest.fn(async () => 7),
+  ORDER_LEDGER_SELECT: {},
+}));
+
+const makeDeps = (overrides: any = {}) => {
+  const prisma: any = {
     orders: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
     users: { findFirst: jest.fn().mockResolvedValue({ id: "admin-1" }) },
     notifications: { create: jest.fn().mockResolvedValue({}) },
-  },
-  refundAlreadyIssued: jest.fn().mockResolvedValue("not-issued"),
-  refundStateAtProvider: jest.fn().mockResolvedValue("none"),
-  processRefund: jest.fn().mockResolvedValue({ refunded: true, message: "Stripe refund issued successfully." }),
-  logger: { info: jest.fn(), warning: jest.fn(), error: jest.fn() },
-  ...overrides,
-});
+  };
+  // One commit for the status and the reversal: the transaction hands the same tables
+  // back, so what the callback writes is what these assertions read.
+  prisma.$transaction = jest.fn(async (fn: any) => fn(prisma));
+  return {
+    prisma,
+    refundAlreadyIssued: jest.fn().mockResolvedValue("not-issued"),
+    refundStateAtProvider: jest.fn().mockResolvedValue("none"),
+    processRefund: jest.fn().mockResolvedValue({ refunded: true, message: "Stripe refund issued successfully." }),
+    logger: { info: jest.fn(), warning: jest.fn(), error: jest.fn() },
+    ...overrides,
+  };
+};
 
 const titles = (deps: any) =>
   deps.prisma.notifications.create.mock.calls.map((call: any[]) => call[0].data.title);

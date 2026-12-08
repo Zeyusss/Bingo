@@ -49,6 +49,18 @@ jest.mock("@packages/libs/prisma", () => {
   return { __esModule: true, default: client };
 });
 
+jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
+  // The refund sweep records the status and the seller's reversal in one commit now; this
+  // file counts guarded writes, not ledger rows.
+  syncSellerLedgerInTransaction: jest.fn(async () => ({ written: [], skipped: "", refusals: [] })),
+  syncSellerLedgerQuietly: jest.fn(async () => {}),
+  syncSellerLedgerForOrder: jest.fn(async () => ({ written: [], skipped: "", refusals: [] })),
+  readShopLedger: jest.fn(async () => []),
+  heldMinorForShop: jest.fn(async () => 0),
+  reservedRefundHoldMinorForShop: jest.fn(async () => 0),
+  releaseDelayDaysForShop: jest.fn(async () => 7),
+  ORDER_LEDGER_SELECT: {},
+}));
 jest.mock("@packages/libs/cron-lock", () => ({ acquireCronLock: jest.fn() }));
 jest.mock("@packages/libs/job-runs", () => ({ recordJobRun: jest.fn() }));
 jest.mock("@packages/mail", () => ({ sendEmail: jest.fn() }));
@@ -168,18 +180,24 @@ const refundOrder = (overrides: any = {}) => ({
   ...overrides,
 });
 
-const settleDeps = (overrides: any = {}) => ({
-  prisma: {
+const settleDeps = (overrides: any = {}) => {
+  const prisma: any = {
     orders: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
     users: { findFirst: jest.fn().mockResolvedValue({ id: "admin-1" }) },
     notifications: { create: jest.fn().mockResolvedValue({}) },
-  },
-  refundAlreadyIssued: jest.fn().mockResolvedValue("not-issued"),
-  refundStateAtProvider: jest.fn().mockResolvedValue("none"),
-  processRefund: jest.fn().mockResolvedValue({ refunded: true, message: "issued" }),
-  logger: { info: jest.fn(), warning: jest.fn(), error: jest.fn() },
-  ...overrides,
-});
+  };
+  // The status write and the seller's reversal are one commit now, so the injected client
+  // must be able to open a transaction and hand its own tables back to it.
+  prisma.$transaction = jest.fn(async (fn: any) => fn(prisma));
+  return {
+    prisma,
+    refundAlreadyIssued: jest.fn().mockResolvedValue("not-issued"),
+    refundStateAtProvider: jest.fn().mockResolvedValue("none"),
+    processRefund: jest.fn().mockResolvedValue({ refunded: true, message: "issued" }),
+    logger: { info: jest.fn(), warning: jest.fn(), error: jest.fn() },
+    ...overrides,
+  };
+};
 
 describe("row 596: settlePendingRefund reads the count of the write that records the refund", () => {
   it("does not tell the buyer a refund was issued when the order was not the one that recorded it", async () => {
@@ -245,6 +263,11 @@ describe("row 596, second half: the reconciled-refund log follows the same count
     expect(deps.logger.info).toHaveBeenCalledWith(
       expect.stringContaining("Reconciled refund for order order-1"),
     );
+    // The status and the seller's reversal are one commit, so the writer is handed the
+    // transaction rather than the plain client.
+    const writer = require("../../apps/order-service/src/utils/seller-ledger-write");
+    expect(writer.syncSellerLedgerInTransaction).toHaveBeenCalled();
+    expect(writer.syncSellerLedgerInTransaction.mock.calls[0][1]).toBe(deps.prisma);
     expect(deps.prisma.notifications.create).toHaveBeenCalledTimes(1);
   });
 });

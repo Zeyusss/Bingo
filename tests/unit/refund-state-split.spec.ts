@@ -96,12 +96,25 @@ const refundAt = (status: string) => ({
   metadata: { orderId },
 });
 
+jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
+  // One commit for the status and the reversal: see the note in reconcile-refunds.spec.ts.
+  syncSellerLedgerInTransaction: jest.fn(async () => ({ written: [], skipped: "", refusals: [] })),
+  syncSellerLedgerQuietly: jest.fn(async () => {}),
+  syncSellerLedgerForOrder: jest.fn(async () => ({ written: [], skipped: "", refusals: [] })),
+  readShopLedger: jest.fn(async () => []),
+  heldMinorForShop: jest.fn(async () => 0),
+  reservedRefundHoldMinorForShop: jest.fn(async () => 0),
+  releaseDelayDaysForShop: jest.fn(async () => 7),
+  ORDER_LEDGER_SELECT: {},
+}));
+
 const makeDeps = (overrides: any = {}) => {
-  const prisma = {
+  const prisma: any = {
     orders: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
     users: { findFirst: jest.fn().mockResolvedValue({ id: "admin-1" }) },
     notifications: { create: jest.fn().mockResolvedValue({}) },
   };
+  prisma.$transaction = jest.fn(async (fn: any) => fn(prisma));
   return {
     prisma,
     // The real checks, not mocks: the bug was in how the two answers were

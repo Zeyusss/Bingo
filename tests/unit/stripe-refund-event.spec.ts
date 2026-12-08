@@ -21,8 +21,10 @@ jest.mock("@packages/libs/prisma", () => {
 // covered against a real database in the integration spec. A case that stubs the
 // call still fails the moment the call is removed, which is the defect this guards.
 const mockSyncQuietly = jest.fn();
+const mockSyncInTransaction = jest.fn();
 jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
   syncSellerLedgerQuietly: (...args: any[]) => mockSyncQuietly(...args),
+  syncSellerLedgerInTransaction: (...args: any[]) => mockSyncInTransaction(...args),
   syncSellerLedgerForOrder: jest.fn(),
   readShopLedger: jest.fn(),
   heldMinorForShop: jest.fn(),
