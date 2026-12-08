@@ -4,6 +4,7 @@ import { ArrowLeft, Loader2, CheckCircle2, XCircle } from "lucide-react";
 import axiosInstance from 'apps/admin-ui/src/utils/axiosInstance';
 import { useParams, useRouter } from 'next/navigation';
 import { formatEgp } from "@/utils/format-currency";
+import CaseRefundPanel from "./CaseRefundPanel";
 
 
 interface OrderItem {
@@ -295,6 +296,12 @@ const Page = () => {
             )}
           </div>
         </section>
+
+        {/* A hand refund is settled here, on the order it belongs to: the queue
+            refuses these rows on purpose and sends a person to the order. */}
+        {order.refundStatus === "manual_pending" && (
+          <CaseRefundPanel orderId={order.id} orderRef={`Order #${order.id.slice(-6)}`} />
+        )}
 
         <div className="border-t border-gray-800 my-10" />
         <section>
