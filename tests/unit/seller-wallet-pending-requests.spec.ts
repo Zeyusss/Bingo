@@ -15,6 +15,7 @@ jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
   __esModule: true,
   readShopLedger: jest.fn(),
   heldMinorForShop: jest.fn(),
+  reservedRefundHoldMinorForShop: jest.fn(),
   paidDirectlyToSellerMinor: jest.fn(),
   unattributedMinorForShop: jest.fn(),
   feeUnknownForShop: jest.fn(),
@@ -33,6 +34,7 @@ import {
   heldMinorForShop,
   paidDirectlyToSellerMinor,
   readShopLedger,
+  reservedRefundHoldMinorForShop,
   unattributedMinorForShop,
 } from "../../apps/order-service/src/utils/seller-ledger-write";
 import { getSellerWallet } from "../../apps/order-service/src/controllers/order/wallet";
@@ -65,6 +67,9 @@ beforeEach(() => {
     },
   ]);
   (heldMinorForShop as jest.Mock).mockResolvedValue(0);
+  // Nothing reserved in these cases: they are about the pending-request subtraction, and a
+  // hold here would move the figure they pin.
+  (reservedRefundHoldMinorForShop as jest.Mock).mockResolvedValue(0);
   (paidDirectlyToSellerMinor as jest.Mock).mockResolvedValue(0);
   (unattributedMinorForShop as jest.Mock).mockResolvedValue({ minor: 0, count: 0, orderIds: [] });
   (feeUnknownForShop as jest.Mock).mockResolvedValue({ count: 0, orderIds: [] });
