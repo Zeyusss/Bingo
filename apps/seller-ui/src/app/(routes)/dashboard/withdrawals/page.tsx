@@ -13,6 +13,7 @@ import {
   X,
 } from "lucide-react";
 import axiosInstance from "../../../../utils/axiosInstance";
+import { formatEgp } from "@packages/utils/currency";
 import { destinationVerificationWait } from "@packages/utils/seller-payout-destinations";
 
 /**
@@ -75,7 +76,7 @@ export const statementLabelOf = (type?: string | null): string => {
 /** Signed the way the balance moved: a credit adds, a debit takes. */
 export const statementAmountOf = (row: StatementRow, currency: string): string => {
   const minor = Math.abs(Math.round(Number(row.amountMinor ?? 0)));
-  return `${String(row.direction ?? "") === "debit" ? "-" : "+"}${egp(minor, currency)}`;
+  return `${String(row.direction ?? "") === "debit" ? "-" : "+"}${formatEgp((minor) / 100)}`;
 };
 
 /** The second line under a movement: what it was, or when the money lands. */
@@ -187,12 +188,6 @@ const availableClauseOf = (
       return `${amount} has already been paid out to you.`;
   }
 };
-
-const egp = (minor: number, currency = "EGP") =>
-  `${(Number(minor || 0) / 100).toLocaleString("en-EG", {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  })} ${currency}`;
 
 const when = (value?: string) =>
   value
@@ -349,11 +344,11 @@ const WithdrawalsPage = () => {
             Available to withdraw
           </div>
           <div className="mt-2 text-3xl font-semibold tracking-tight text-gray-900">
-            {wallet.isLoading ? "—" : egp(availableMinor, currency)}
+            {wallet.isLoading ? "—" : formatEgp((availableMinor) / 100)}
           </div>
           {owedMinor > 0 ? (
             <p className="mt-2 text-sm leading-relaxed text-amber-700">
-              You are {egp(owedMinor, currency)} short: refunds and chargebacks on your orders
+              You are {formatEgp((owedMinor) / 100)} short: refunds and chargebacks on your orders
               came to more than you have earned. New orders pay that down before anything can be
               withdrawn.
             </p>
@@ -361,12 +356,12 @@ const WithdrawalsPage = () => {
           {owedMinor > 0 ? null : refundReservedMinor > 0 ? (
             <p className="mt-2 text-sm leading-relaxed text-gray-600">
               {heldMinor > 0
-                ? `${egp(refundReservedMinor, currency)} of your earnings is going back to buyers in refunds that have not finished processing, and ${egp(heldMinor, currency)} is on hold for an open case on one of your orders. Neither is part of the figure above.`
-                : `${egp(refundReservedMinor, currency)} of your earnings is going back to buyers in refunds that have not finished processing. It is not part of the figure above.`}
+                ? `${formatEgp((refundReservedMinor) / 100)} of your earnings is going back to buyers in refunds that have not finished processing, and ${formatEgp((heldMinor) / 100)} is on hold for an open case on one of your orders. Neither is part of the figure above.`
+                : `${formatEgp((refundReservedMinor) / 100)} of your earnings is going back to buyers in refunds that have not finished processing. It is not part of the figure above.`}
             </p>
           ) : availableClause ? (
             <p className="mt-2 text-sm leading-relaxed text-gray-600">
-              {availableClauseOf(availableClause.bucket, egp(availableClause.amountMinor, currency))}
+              {availableClauseOf(availableClause.bucket, formatEgp((availableClause.amountMinor) / 100))}
             </p>
           ) : null}
           {wallet.data?.caveat ? (
@@ -382,7 +377,7 @@ const WithdrawalsPage = () => {
             Waiting on us
           </div>
           <div className="mt-2 text-3xl font-semibold tracking-tight text-gray-900">
-            {wallet.isLoading ? "—" : egp(Number(wallet.data?.pendingRequestMinor ?? 0), currency)}
+            {wallet.isLoading ? "—" : formatEgp((Number(wallet.data?.pendingRequestMinor ?? 0)) / 100)}
           </div>
           <p className="mt-3 text-xs text-gray-500">Requests we have not decided yet.</p>
         </div>
@@ -498,8 +493,8 @@ const WithdrawalsPage = () => {
               {!open
                 ? "Withdrawals are not open yet. This is the balance they will open on, and nothing is lost by waiting."
                 : tooMuch
-                  ? `More than your available ${egp(availableMinor, currency)}.`
-                  : `You can withdraw up to ${egp(availableMinor, currency)} right now.`}
+                  ? `More than your available ${formatEgp((availableMinor) / 100)}.`
+                  : `You can withdraw up to ${formatEgp((availableMinor) / 100)} right now.`}
             </span>
           </label>
         </div>
@@ -584,7 +579,7 @@ const WithdrawalsPage = () => {
                       row.settledMinor != null &&
                       row.settledMinor !== row.amountMinor ? (
                         <>
-                          {egp(row.settledMinor, row.currency ?? currency)}
+                          {formatEgp((row.settledMinor) / 100)}
                           <span className="mt-0.5 block text-xs font-normal text-gray-500">
                             {/* "requested", not "paid": with the verb on the larger figure the
                                 fast read is that 450 was paid, and the number above says 400.
@@ -592,13 +587,13 @@ const WithdrawalsPage = () => {
                                 see only its own two amounts, so it says that and no more - the
                                 balance is the card above's to state, because that card is the
                                 only thing here that can read it. */}
-                            of {egp(row.amountMinor, row.currency ?? currency)} requested ·{" "}
-                            {egp(row.amountMinor - row.settledMinor, row.currency ?? currency)}{" "}
+                            of {formatEgp((row.amountMinor) / 100)} requested ·{" "}
+                            {formatEgp((row.amountMinor - row.settledMinor) / 100)}{" "}
                             was not paid out
                           </span>
                         </>
                       ) : (
-                        egp(row.amountMinor, row.currency ?? currency)
+                        formatEgp((row.amountMinor) / 100)
                       )}
                     </td>
                     <td className="block px-0 py-1 text-gray-600 md:table-cell md:px-6 md:py-4">

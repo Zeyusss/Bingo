@@ -70,11 +70,11 @@ describe("the lost-chargeback close that cancels a queued refund", () => {
 
   it("tells the operator what it cancelled and for how much on the pending path", () => {
     const receipt = chargebackCloseReceipt({
-      lost: "EGP 487.00",
-      total: "EGP 487.00",
-      cancelledRefund: "EGP 250.00",
+      lost: "487.00 EGP",
+      total: "487.00 EGP",
+      cancelledRefund: "250.00 EGP",
     });
-    expect(receipt).toContain("EGP 250.00");
+    expect(receipt).toContain("250.00 EGP");
     expect(receipt).toContain("cancelled and will not be sent");
     // The sentence that was the only confirmation of a cancelled refund and said the
     // opposite of what happened.
@@ -82,7 +82,7 @@ describe("the lost-chargeback close that cancels a queued refund", () => {
   });
 
   it("keeps the sentence it had on the path that moves nothing", () => {
-    const receipt = chargebackCloseReceipt({ lost: "EGP 487.00", total: "EGP 487.00" });
+    const receipt = chargebackCloseReceipt({ lost: "487.00 EGP", total: "487.00 EGP" });
     expect(receipt).toContain("nothing was moved");
     expect(receipt).not.toMatch(/cancel/i);
   });

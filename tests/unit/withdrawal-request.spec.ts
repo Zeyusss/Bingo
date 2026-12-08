@@ -520,7 +520,7 @@ describe("what is refused, in the order it is refused", () => {
   it("an amount the wallet does not have", () => {
     const refusal = refusalOf({ amountMinor: 300_000, availableMinor: 250_000 });
     expect(refusal).toMatchObject({ status: 409 });
-    expect(refusal?.message).toBe("You can request up to 2500.00 EGP right now.");
+    expect(refusal?.message).toBe("You can request up to 2,500.00 EGP right now.");
   });
 
   it("everything when withdrawals are not open, and that is the shared constant", () => {

@@ -147,7 +147,7 @@ describe("the cap the request route enforces", () => {
 
     expect(res.statusCode).toBe(409);
     // 5000.00 earned, 4000.00 already approved: 1000.00 is what is left.
-    expect(res.body.message).toBe("You can request up to 1000.00 EGP right now.");
+    expect(res.body.message).toBe("You can request up to 1,000.00 EGP right now.");
     expect(commitWithdrawalRequest).not.toHaveBeenCalled();
   });
 

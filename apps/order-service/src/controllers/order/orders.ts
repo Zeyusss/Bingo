@@ -1672,7 +1672,8 @@ export const createOrder = async (
           // order's total is all this handler can compute, and writing it over an
           // amount something else recorded - a case's agreed figure, or the price
           // the queue put on the row - turns a decided number into the whole order.
-          const recordedOwed = (order as any).refundOwedMinor;
+          // No cast: the read above selects this field, so the generated type carries it.
+          const recordedOwed = order.refundOwedMinor;
           const owesNothingYet = recordedOwed === null || recordedOwed === undefined;
           const result = await prisma.orders.updateMany({
             where: {
