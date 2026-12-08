@@ -103,6 +103,39 @@ it("refuses the request once the allowance is spent, in its own words", async ()
   expect(body.message).not.toMatch(/case actions|refund queue|resend requests/);
 });
 
+// The lost-chargeback close: the route code scanning reports as
+// "authorization but not rate-limited" even though it mounts a limiter identical in every
+// field to the clear's above. Same answer as the clear - drive it and show the bucket, so the
+// claim in the comment is a measurement rather than a reading of the registration.
+const closeLost = () =>
+  fetch(`${base}/order/admin-close-lost-chargeback/507f1f77bcf86cd799439011`, {
+    method: "POST",
+    headers: sessionFor("admin").headers,
+  });
+
+it("counts the lost-chargeback close on its own bucket, keyed by the admin", async () => {
+  const res = await closeLost();
+
+  expect(res.status).toBe(200);
+  expect(r.incr).toHaveBeenCalled();
+  expect(r.incr.mock.calls[0][0]).toBe(
+    "ratelimit:order-admin-close-lost-chargeback:user-admin-1",
+  );
+  // Its own bucket: closing a loss must not spend the allowance that completes orders.
+  expect(r.incr.mock.calls[0][0]).not.toContain(ADMIN_CASE_LIMIT.prefix);
+});
+
+it("refuses the lost-chargeback close once its allowance is spent, in its own words", async () => {
+  r.incr.mockResolvedValue(ADMIN_CASE_LIMIT.max + 1);
+
+  const res = await closeLost();
+
+  expect(res.status).toBe(429);
+  const body = await res.json();
+  expect(body.message).toMatch(/Too many chargeback closes/);
+  expect(body.message).not.toMatch(/reconciliation clears|refund queue|resend requests/);
+});
+
 // The queue's own limiter, on the route that code scanning reports as
 // "authorization but not rate-limited". Nothing drove this one: the clear above
 // has its cases, the read had none, so the bucket it counts on was a claim in a
