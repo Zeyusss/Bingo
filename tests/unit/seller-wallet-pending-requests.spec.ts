@@ -94,7 +94,30 @@ describe("the wallet's available figure", () => {
     const res = response();
     await getSellerWallet({ seller: { id: "seller_1" } }, res, jest.fn());
     expect(res.body.wallet.availableMinor).toBe(500_000);
+    expect(res.body.wallet.owedMinor).toBe(0);
     expect(res.body.wallet.pendingRequestMinor).toBe(0);
+  });
+
+  it("reports a balance under zero as nothing available plus the shortfall", async () => {
+    // A chargeback for more than the shop has earned. The ledger's sum is negative and the
+    // page must not print it: what can be withdrawn is zero, and the shortfall gets its own
+    // line so the headline and the form still agree.
+    (readShopLedger as jest.Mock).mockResolvedValue([
+      {
+        direction: "credit",
+        entryType: "sale_earning",
+        amountMinor: 100_000,
+        availableAt: new Date("2026-12-01T00:00:00.000Z"),
+      },
+      { direction: "debit", entryType: "chargeback_loss", amountMinor: 300_000 },
+    ]);
+
+    const res = response();
+    await getSellerWallet({ seller: { id: "seller_1" } }, res, jest.fn());
+
+    expect(res.body.wallet.availableMinor).toBe(0);
+    expect(res.body.wallet.owedMinor).toBe(200_000);
+    expect(res.body.wallet.availableMinor).toBeGreaterThanOrEqual(0);
   });
 
   it("adds up several pending requests rather than reading the first", async () => {

@@ -109,7 +109,16 @@ export const getSellerWallet = async (req: any, res: Response, next: any) => {
         // What the seller can ask for right now: every figure above, less what a case holds,
         // less what they have already requested and nobody has decided. The request form
         // offers this number and nothing else, so there is one subtraction and it is here.
-        availableMinor: balance.availableMinor,
+        //
+        // Never below zero: refunds and chargebacks can take the sum negative, and a headline
+        // reading minus 200.00 above a form that offers "up to 0.00" is two numbers
+        // disagreeing about the same thing. What can be withdrawn is zero; the shortfall is
+        // reported on the line below, named, rather than folded into this figure or hidden.
+        availableMinor: Math.max(0, balance.availableMinor),
+        // How far the balance is under zero, in minor units: money the shop earned and then
+        // lost to a refund or a chargeback, which the next orders pay down before anything is
+        // withdrawable. Zero in the ordinary case.
+        owedMinor: Math.max(0, -balance.availableMinor),
         // Reported so the screen can say where the difference went, not so it can do the
         // arithmetic itself.
         pendingRequestMinor,

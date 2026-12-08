@@ -458,9 +458,11 @@ describe("the balance the seller reads", () => {
     expect(res.statusCode).toBe(200);
     expect(res.body.wallet.grossEarnedMinor).toBe(45000);
     expect(res.body.wallet.discountMinor).toBe(0);
-    // No withdrawable number is published: nothing writes the refund and chargeback
-    // debits yet, so the figure would be an upper bound offered as spendable money.
-    expect(res.body.wallet.availableMinor).toBeUndefined();
+    // The withdrawable figure is published now, and it is the same subtraction the request
+    // route enforces: this shop has earned 450.00, holds nothing and has asked for nothing,
+    // so all of it is available and nothing is owed.
+    expect(res.body.wallet.availableMinor).toBe(45000);
+    expect(res.body.wallet.owedMinor).toBe(0);
     expect(res.body.wallet.withdrawalsOpen).toBe(false);
     expect(res.body.wallet.grossEarnedMinor).toBe(45000);
     expect(res.body.wallet.currency).toBe("EGP");

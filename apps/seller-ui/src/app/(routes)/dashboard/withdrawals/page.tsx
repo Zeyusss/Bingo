@@ -88,6 +88,10 @@ const WithdrawalsPage = () => {
   // that subtraction once. Subtracting the pending sum again here would offer less than the
   // request route allows, which is the same bug pointing the other way.
   const availableMinor = Number(wallet.data?.availableMinor ?? 0);
+  // How far the balance is under zero, in minor units. The endpoint never sends a negative
+  // available figure; it sends the shortfall on its own line so the two numbers cannot
+  // disagree with the form that offers zero.
+  const owedMinor = Number(wallet.data?.owedMinor ?? 0);
   const currency = wallet.data?.currency ?? "EGP";
 
   const liveDestinations = useMemo(
@@ -156,6 +160,13 @@ const WithdrawalsPage = () => {
           <div className="mt-2 text-3xl font-semibold tracking-tight text-gray-900">
             {wallet.isLoading ? "—" : egp(availableMinor, currency)}
           </div>
+          {owedMinor > 0 ? (
+            <p className="mt-2 text-sm leading-relaxed text-amber-700">
+              You are {egp(owedMinor, currency)} short: refunds and chargebacks on your orders
+              came to more than you have earned. New orders pay that down before anything can be
+              withdrawn.
+            </p>
+          ) : null}
           {wallet.data?.caveat ? (
             <p className="mt-3 flex gap-2 text-xs leading-relaxed text-gray-500">
               <Info className="mt-0.5 h-4 w-4 flex-none text-gray-400" />
