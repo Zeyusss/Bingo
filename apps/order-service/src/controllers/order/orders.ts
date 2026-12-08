@@ -3320,14 +3320,24 @@ export const resolveDeliveryDispute = async (
             // for.
             const rows = await tx.coupon_redemptions.findMany({
               where: { orderId: order.id, userId: order.userId },
-              select: { couponId: true },
+              select: { id: true, couponId: true },
             });
-            const removed = await tx.coupon_redemptions.deleteMany({
-              where: { orderId: order.id, userId: order.userId },
-            });
-            if (removed.count > 0) {
+            // One row at a time, so the set given back is the set removed.
+            // deleteMany over the whole read set answers with a count, and a
+            // count cannot say which of the rows went: a row another writer
+            // removed between the read and the delete would still be given back
+            // below, handing the buyer an allowance the code still holds. A
+            // delete by one id removes at most one row, so a call that reports a
+            // row is one row this order gave back.
+            const removedRows: { id: string; couponId: string }[] = [];
+            for (const row of rows) {
+              const gone = await tx.coupon_redemptions.deleteMany({ where: { id: row.id } });
+              if (Number(gone?.count ?? 0) > 0) removedRows.push(row);
+            }
+            const removedCount = removedRows.length;
+            if (removedCount > 0) {
               // usedCount is the number the code's usage limit reads, and
-              // removed.count is how many redemption rows this order held. They
+              // removedCount is how many redemption rows this call removed. They
               // disagree when one order carries more than one row for the same
               // code, which the schema allows: coupon_redemptions has no unique
               // key on (orderId, userId), so a legacy duplicate is a row the
@@ -3336,8 +3346,8 @@ export const resolveDeliveryDispute = async (
               // used again. The guard is a floor, not a fix: the duplicate row is
               // the root cause.
               const givenBack = await tx.discount_codes.updateMany({
-                where: { discountCode: order.couponCode, usedCount: { gte: removed.count } },
-                data: { usedCount: { decrement: removed.count } },
+                where: { discountCode: order.couponCode, usedCount: { gte: removedCount } },
+                data: { usedCount: { decrement: removedCount } },
               });
               if (givenBack.count === 0) {
                 // The counter held less than this order's rows, so it cannot pay
@@ -3346,19 +3356,19 @@ export const resolveDeliveryDispute = async (
                 // already at zero or a code row that is gone, and both are worth
                 // saying rather than assuming.
                 const floored = await tx.discount_codes.updateMany({
-                  where: { discountCode: order.couponCode, usedCount: { lt: removed.count } },
+                  where: { discountCode: order.couponCode, usedCount: { lt: removedCount } },
                   data: { usedCount: 0 },
                 });
                 if (floored.count === 0) {
                   logger.warning(
-                    `Cancelling order ${order.id}: ${removed.count} redemption row(s) for coupon ${order.couponCode} were given back, but the counter matched nothing to floor, so it was already zero or the code row is gone.`,
+                    `Cancelling order ${order.id}: ${removedCount} redemption row(s) for coupon ${order.couponCode} were given back, but the counter matched nothing to floor, so it was already zero or the code row is gone.`,
                   );
                 }
               }
               // The row is the coupon's record; the allowance is what the
               // per-user limit reads. Giving back one and not the other left the
               // buyer holding a code their next checkout could not use.
-              for (const row of rows) {
+              for (const row of removedRows) {
                 await giveBackCouponUse({
                   prisma: tx,
                   couponId: row.couponId,
@@ -4802,34 +4812,43 @@ export const cancelOrder = async (
         if (order.couponCode) {
           const rows = await tx.coupon_redemptions.findMany({
             where: { orderId: order.id, userId: order.userId },
-            select: { couponId: true, createdAt: true },
+            select: { id: true, couponId: true, createdAt: true },
           });
-          const removed = await tx.coupon_redemptions.deleteMany({
-            where: { orderId: order.id, userId: order.userId },
-          });
-          if (removed.count > 0) {
+          // One row at a time, so the set given back and released for the undo
+          // is the set removed. deleteMany over the whole read set answers with
+          // a count, and a count cannot say which of the rows went: a row another
+          // writer removed between the read and the delete would still be given
+          // back and released below. A delete by one id removes at most one row,
+          // so a call that reports a row is one row this order gave back.
+          const removedRows: { id: string; couponId: string; createdAt: Date }[] = [];
+          for (const row of rows) {
+            const gone = await tx.coupon_redemptions.deleteMany({ where: { id: row.id } });
+            if (Number(gone?.count ?? 0) > 0) removedRows.push(row);
+          }
+          const removedCount = removedRows.length;
+          if (removedCount > 0) {
             // Same floor as claimAndRestock, for the same reason: the rows an
             // order holds and the counter it decrements disagree when a legacy
             // duplicate redemption row exists, and a counter below zero stops
             // limiting the code. A floor, not a fix - the duplicate row is.
             const givenBack = await tx.discount_codes.updateMany({
-              where: { discountCode: order.couponCode, usedCount: { gte: removed.count } },
-              data: { usedCount: { decrement: removed.count } },
+              where: { discountCode: order.couponCode, usedCount: { gte: removedCount } },
+              data: { usedCount: { decrement: removedCount } },
             });
             if (givenBack.count === 0) {
               const floored = await tx.discount_codes.updateMany({
-                where: { discountCode: order.couponCode, usedCount: { lt: removed.count } },
+                where: { discountCode: order.couponCode, usedCount: { lt: removedCount } },
                 data: { usedCount: 0 },
               });
               if (floored.count === 0) {
                 logger.warning(
-                  `Cancelling order ${order.id}: ${removed.count} redemption row(s) for coupon ${order.couponCode} were given back, but the counter matched nothing to floor, so it was already zero or the code row is gone.`,
+                  `Cancelling order ${order.id}: ${removedCount} redemption row(s) for coupon ${order.couponCode} were given back, but the counter matched nothing to floor, so it was already zero or the code row is gone.`,
                 );
               }
             }
             // The allowance gives the use back with the row, or the buyer keeps
             // a code their next checkout is refused on.
-            for (const row of rows) {
+            for (const row of removedRows) {
               await giveBackCouponUse({
                 prisma: tx,
                 couponId: row.couponId,
@@ -4838,7 +4857,7 @@ export const cancelOrder = async (
                 claimRef: order.id,
               });
             }
-            releasedRedemptions.push(...rows);
+            releasedRedemptions.push(...removedRows);
           }
         }
         return { salesRestored, releasedRedemptions };
