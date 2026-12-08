@@ -13,6 +13,7 @@ import { countHeldCouponUses, releaseCouponClaim, retakeCouponUse } from "../../
 import { caseHoldsTheMoney } from "../../utils/case-rules";
 import { drainRefundObligationBySession } from "../../utils/refund-obligations";
 import { refundRecord } from "../../utils/order-refund-record";
+import { syncSellerLedgerQuietly } from "../../utils/seller-ledger-write";
 import { claimableOrderWhere } from "../../utils/order-claim-filters";
 import { mergeUserAnalyticsAction } from "@packages/utils/user-analytics-actions";
 
@@ -356,6 +357,10 @@ export const handlePaidOrderCannotComplete = async (details: {
   // then landed a second time on another buyer's reservation.
   const releasedItems: Array<{ productId: string; quantity: number }> = [];
   let closedCount = 0;
+  // The orders whose refund record this run wrote. A refund that settles here is
+  // money that left the shop, so the seller's ledger is synced from the order's own
+  // record in this same run instead of waiting for an unrelated event.
+  const closedIds: string[] = [];
   for (const order of cancelled) {
     // A row with no status cannot be claimed safely: Prisma drops an undefined
     // field from a where clause, so the query would match on id alone and claim
@@ -372,12 +377,17 @@ export const handlePaidOrderCannotComplete = async (details: {
     });
     if (closed.count !== 1) continue;
     closedCount += closed.count;
+    closedIds.push(order.id);
     // The stock was reserved when the session was created and the commit is
     // what just failed, so a pending_payment order still holds its units. An
     // abandoned one gave them back when the cron closed it.
     if (order.status === "pending_payment") {
       releasedItems.push(...(order.items ?? []));
     }
+  }
+
+  for (const orderId of closedIds) {
+    await syncSellerLedgerQuietly(orderId, logger);
   }
 
   // A repeated webhook finds nothing left to close, so it does not write a

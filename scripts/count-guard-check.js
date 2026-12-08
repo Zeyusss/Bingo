@@ -523,16 +523,6 @@ const ALLOW = [
   },
   {
     rule: "A",
-    file: "apps/order-service/src/controllers/order/orders.ts",
-    fn: "createOrder",
-    stmt:
-      "prisma.orders.updateMany({ where: { id: order.id, status: \"abandoned\", AND: [unset(\"needsReconciliationAt\")], }, data: { status: \"Cancelled\", ...refundRecord(refunded, order.total), paymentIntentId: paymentIntent.id, }, })",
-    reason:
-      "Deliberate: a stamped order belongs to the person reconciling it, not to this handler, and the comment says so. The refund did happen; the order's books are the person's to close.",
-    fnHash: "ae48ffab1468cb0d",
-  },
-  {
-    rule: "A",
     file: "apps/order-service/src/controllers/order/payment.ts",
     fn: "recordPlatformFee",
     stmt:

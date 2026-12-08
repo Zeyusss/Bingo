@@ -47,6 +47,13 @@ export const SELLER_ENTRY = {
   reversal: "sale_reversal",
   /** The bank took the order's money: a debit, and the seller may go negative. */
   chargeback: "chargeback_loss",
+  /**
+   * The bank gave the order's money back: a credit that reverses the debit above
+   * when a dispute is won or closes in the seller's favour. Its own type rather
+   * than a credit wearing chargeback_loss, because the statement has to read as
+   * two different things happening.
+   */
+  chargebackReversal: "chargeback_won",
   /** A payout left the platform for the seller: a debit. */
   withdrawal: "withdrawal_paid",
 } as const;
@@ -264,6 +271,43 @@ export const chargebackEntryFor = (order: OrderForLedger): PlannedEntry | null =
     availableAt: null,
     memo: `Chargeback on order ${order.id}`,
     idempotencyKey: `order:${order.id}:chargeback`,
+  };
+};
+
+/**
+ * The credit a won chargeback needs, or null when none is owed.
+ *
+ * A chargeback is debited when the bank opens it, and that debit is right at the
+ * time: the money was gone. When the dispute is won, or closes in the seller's
+ * favour, the money comes back to the platform and it is the seller's again - so
+ * the debit has to be reversed, or the wallet carries a loss that no longer exists
+ * and the seller is short by it forever.
+ *
+ * `recordedChargebackDebitMinor` is what the ledger actually holds as a chargeback
+ * debit on this order, read back rather than assumed, and the credit is that amount
+ * and not the order's earning: a second debit cannot appear (one key), but a credit
+ * larger than the debit would be money the wallet never lost.
+ *
+ * The gate is the order's own state saying the dispute is over: `disputed` means it
+ * is still open and the debit stands. Anything else - a null cleared by the won
+ * branch of the webhook, or a refunded status - is a resolved dispute.
+ */
+export const chargebackWonEntryFor = (
+  order: OrderForLedger,
+  recordedChargebackDebitMinor: number,
+): PlannedEntry | null => {
+  if (order.refundStatus === "disputed") return null;
+  const debit = Math.round(Number(recordedChargebackDebitMinor ?? 0));
+  if (!Number.isFinite(debit) || debit <= 0) return null;
+  // Dated now, not undated: the money is the seller's the moment the dispute is
+  // won, and an undated credit is money the platform does not hold yet.
+  return {
+    entryType: SELLER_ENTRY.chargebackReversal,
+    direction: "credit",
+    amountMinor: debit,
+    availableAt: new Date(),
+    memo: `Chargeback reversed on order ${order.id}`,
+    idempotencyKey: `order:${order.id}:chargeback:won`,
   };
 };
 

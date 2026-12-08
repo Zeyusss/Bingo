@@ -26,6 +26,7 @@ import {
   SELLER_ENTRY,
   SELLER_LEDGER_ACCOUNT,
   chargebackEntryFor,
+  chargebackWonEntryFor,
   earningEntryFor,
   reversalEntryFor,
   sellerEarningMinorOf,
@@ -102,9 +103,44 @@ export const releaseDelayDaysForShop = async (shopId: string): Promise<number> =
     : DEFAULT_RELEASE_DELAY_DAYS;
 };
 
+/**
+ * A movement the ledger owes and could not write or compute.
+ *
+ * The row is the record: it names the order, the key the movement would have
+ * carried, the amount when there is one, and why. It is append-only and unique per
+ * order, movement and reason, so a sync that runs every few minutes records the gap
+ * once rather than on every pass, and a person can find it without reading logs.
+ */
+export type LedgerRefusal = {
+  orderId: string;
+  shopId: string;
+  movementKey: string;
+  entryType: string;
+  amountMinor: number;
+  reason: "earning-unknown" | "reversal-unwritable" | "chargeback-unknown";
+  detail: string;
+};
+
+const recordRefusal = async (refusal: LedgerRefusal): Promise<LedgerRefusal> => {
+  try {
+    await prisma.ledger_refusals.create({ data: { ...refusal, at: new Date() } });
+  } catch (error: any) {
+    // Already recorded: the movement is still refused, and the caller still reports
+    // it. Only the second row is what the key prevents.
+    if (!isDuplicateKey(error)) throw error;
+  }
+  return refusal;
+};
+
 export type SyncResult = {
   written: string[];
   skipped: string;
+  /**
+   * Movements this order owes that the ledger could not compute or write, each one
+   * also written to `ledger_refusals`. Never a silent skip: the whole reason the
+   * wallet's number went wrong before was a movement nobody could see was missing.
+   */
+  refusals: LedgerRefusal[];
   /**
    * A debit the ledger owes and could not write, in words. Null when everything
    * owed is written. The loop gives up after three attempts because it can only
@@ -133,8 +169,8 @@ export const syncSellerLedgerForOrder = async (
     select: ORDER_LEDGER_SELECT,
   })) as OrderForLedger | null;
 
-  if (!order) return { written: [], skipped: "order-not-found", dropped: null };
-  if (!order.shopId) return { written: [], skipped: "order-has-no-shop", dropped: null };
+  if (!order) return { written: [], skipped: "order-not-found", dropped: null, refusals: [] };
+  if (!order.shopId) return { written: [], skipped: "order-has-no-shop", dropped: null, refusals: [] };
 
   const written: string[] = [];
   const shopId = String(order.shopId);
@@ -179,6 +215,15 @@ export const syncSellerLedgerForOrder = async (
       .filter((row) => row.entryType === SELLER_ENTRY.reversal && row.direction === "debit")
       .reduce((sum, row) => sum + row.amountMinor, 0),
     reversals: rows.filter((row) => row.entryType === SELLER_ENTRY.reversal).length,
+    chargedBack: rows
+      .filter((row) => row.entryType === SELLER_ENTRY.chargeback && row.direction === "debit")
+      .reduce((sum, row) => sum + row.amountMinor, 0),
+    chargebackReversed: rows
+      .filter(
+        (row) =>
+          row.entryType === SELLER_ENTRY.chargebackReversal && row.direction === "credit",
+      )
+      .reduce((sum, row) => sum + row.amountMinor, 0),
   });
 
   // What the order is worth now. `netRevenueOf` only takes a refund off the
@@ -253,7 +298,77 @@ export const syncSellerLedgerForOrder = async (
     written.push(chargeback.idempotencyKey);
   }
 
-  return { written, skipped: "", dropped };
+  // A won dispute gives the money back. The debit above is right when the bank takes
+  // it; once the order is no longer disputed the seller is owed that money again, and
+  // nothing else in the tree writes that credit - so without this the wallet carries
+  // a loss that no longer exists and the seller stays short by it for good.
+  const afterChargeback = totalsOf(await recordedRowsOf());
+  const wonCredit = chargebackWonEntryFor(
+    order,
+    afterChargeback.chargedBack - afterChargeback.chargebackReversed,
+  );
+  if (wonCredit && (await writePlanned(shopId, order.id, wonCredit)) === "written") {
+    written.push(wonCredit.idempotencyKey);
+  }
+
+  // What is still owed and cannot be computed. Each of these is recorded rather than
+  // skipped: a refund or a chargeback whose seller share cannot be sized is money
+  // that moved with nothing in the wallet to show it, which is exactly the shape the
+  // balance went wrong in before.
+  const refusals: LedgerRefusal[] = [];
+  const settledOrder = settledViewOf(order);
+  // Not gated on a credit having been written: an order whose fee was never
+  // recorded wrote no earning row at all, and that is the case this exists for. A
+  // refund settled on it moved the buyer's money back and the wallet cannot say what
+  // share of it was the seller's, so the gap is recorded whether or not anything was
+  // credited.
+  if (settledOrder.refundStatus === "refunded" && sellerEarningMinorOf(settledOrder) === null) {
+    refusals.push(
+      await recordRefusal({
+        orderId: order.id,
+        shopId,
+        movementKey: `order:${order.id}:reversal`,
+        entryType: SELLER_ENTRY.reversal,
+        amountMinor: 0,
+        reason: "earning-unknown",
+        detail:
+          "the platform fee was never recorded on this order, so neither the earning nor a settled refund's share can be computed",
+      }),
+    );
+  }
+  if (
+    order.refundStatus === "disputed" &&
+    order.fundsHeldBy === "platform" &&
+    orderMoneyOf(order).sellerEarning === null
+  ) {
+    refusals.push(
+      await recordRefusal({
+        orderId: order.id,
+        shopId,
+        movementKey: `order:${order.id}:chargeback`,
+        entryType: SELLER_ENTRY.chargeback,
+        amountMinor: 0,
+        reason: "chargeback-unknown",
+        detail:
+          "the platform fee was never recorded on this order, so the chargeback's debit cannot be computed",
+      }),
+    );
+  }
+  if (dropped) {
+    refusals.push(
+      await recordRefusal({
+        orderId: order.id,
+        shopId,
+        movementKey: `order:${order.id}:reversal`,
+        entryType: SELLER_ENTRY.reversal,
+        amountMinor: Math.max(0, stillOwed),
+        reason: "reversal-unwritable",
+        detail: dropped,
+      }),
+    );
+  }
+
+  return { written, skipped: "", dropped, refusals };
 };
 
 /**
@@ -272,6 +387,11 @@ export const syncSellerLedgerQuietly = async (
 ): Promise<void> => {
   try {
     const result = await syncSellerLedgerForOrder(orderId, options);
+    for (const refusal of result.refusals) {
+      log.error(
+        `[seller-ledger] REFUSED MOVEMENT: order ${orderId} owes ${refusal.entryType} under ${refusal.movementKey} and it cannot be written: ${refusal.reason} - ${refusal.detail}. Recorded in ledger_refusals; a person has to settle it.`,
+      );
+    }
     if (result.dropped) {
       log.error(
         `[seller-ledger] LOST MOVEMENT: ${result.dropped}. The repair sweep (jobs/seller-ledger-repair.job.ts) rewrites the rows it can derive from the order record; a movement it cannot derive still needs a person.`,
