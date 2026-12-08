@@ -249,7 +249,13 @@ describe("cash writes no ledger row until an admin settles it", () => {
     const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
 
     const orderRow: Record<string, any> = { id: "order-1", status: "pending_payment", refundOwedMinor: null };
-    const write = prisma.__tx.orders.updateMany.mock.calls.at(-1)![0];
+    // The decision's own order write, chosen by the obligation it carries rather than
+    // by position: the release attempt that runs in this same transaction writes the
+    // order too, so the last updateMany is not always the decision's.
+    const write = prisma.__tx.orders.updateMany.mock.calls
+      .map((call: any[]) => call[0])
+      .filter((args: any) => args?.data && Object.prototype.hasOwnProperty.call(args.data, "refundOwedMinor"))
+      .at(-1)!;
     // No status in the decision's write at all: the order keeps the one it has.
     expect(write.data).not.toHaveProperty("status");
     Object.assign(orderRow, write.data);
