@@ -79,9 +79,13 @@ it("holds the payout reference together, so it cannot break at its own hyphen", 
   const paidCard = await screen.findByRole("button", { name: /paid/i });
   paidCard.click();
 
-  // The reference is the string an admin matches against a bank line: unbreakable, and one
-  // selection rather than three.
-  const reference = await screen.findByText("TRX-7710");
+  // The label and the value have to be one piece of text, not a label with an unbreakable
+  // value after it: with the separator outside the span, a long row broke after "ref" and
+  // left the reference alone on the next line, and a case that only asked the span for its
+  // classes passed that. This asks for an element whose whole text is the label and the
+  // value, so splitting them again fails here.
+  const reference = await screen.findByText(/^ref TRX-7710$/);
+  expect(reference.textContent).toBe("ref TRX-7710");
   expect(reference.className).toContain("whitespace-nowrap");
   expect(reference.className).toContain("select-all");
 });
