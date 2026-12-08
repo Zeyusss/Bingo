@@ -144,10 +144,19 @@ export const releaseAtOf = (
  * payout. `refundedMinor` is written for every one of them, which is why it cannot be the
  * test on its own.
  *
- * This is a rule about money, not a filter detail: the repair sweep excludes these states
- * because a reserved refund is neither a hold nor a debit, and the wallet holds the seller's
- * share of them for the same reason. It lives here so that widening the sweep's list cannot
- * silently move the wallet's figure.
+ * It is a rule about money rather than a filter detail, and it has two consumers with two
+ * different jobs:
+ *
+ *   the repair sweep's exclusion   `seller-ledger-repair-filters.ts:45` and `:123` - a
+ *                                  reserved refund is neither a hold nor a debit, so neither
+ *                                  arm may treat the order as settled money.
+ *   the wallet's hold population   `seller-ledger-write.ts:527`, explained at `:505` - the
+ *                                  seller's share of a reservation is held out of
+ *                                  `availableMinor` until the reversal is written.
+ *
+ * It lives here so that widening the sweep's list cannot silently move the wallet's figure:
+ * with one list in the money module, a change to it is a change to both, and it has to be
+ * argued as one.
  */
 export const RESERVATION_REFUND_STATES = ["manual_pending", "pending", "manual"] as const;
 

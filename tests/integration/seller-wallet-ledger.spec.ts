@@ -1665,4 +1665,38 @@ describe("a refund that is committed but has not settled", () => {
     expect(refused.status).toBe(409);
     expect(refused.body.message).toBe("You can request up to 0.00 EGP right now.");
   }, 30000);
+
+  it("splits a shortfall into what is settled and what is only reserved", async () => {
+    // The harder shape, and the one a single max(0, -available) slips back into unnoticed:
+    // the shop is 70.00 under on settled money and 180.00 is reserved on top. The seller owes
+    // 70.00 - the amber line claims only that - and the 180.00 is money still going back to a
+    // buyer, which the grey line carries. Neither line presents the 250.00 as one shortfall.
+    const fresh = await makeShop(0);
+    const orderId = await makeReservedRefundOrder(fresh.shopId);
+    await syncSellerLedgerForOrder(orderId);
+    const now = new Date();
+    // 450.00 earned, 520.00 already paid out: 70.00 short before the reservation is counted.
+    await insert("ledger_entries", {
+      _id: { $oid: hexId() },
+      orderId: { $oid: orderId },
+      shopId: { $oid: fresh.shopId },
+      account: "seller",
+      entryType: "withdrawal_paid",
+      direction: "debit",
+      amountMinor: 52000,
+      currency: "EGP",
+      idempotencyKey: `withdrawal:${hexId()}`,
+      availableAt: null,
+      createdAt: { $date: now.toISOString() },
+    });
+
+    const wallet = await readWallet(fresh);
+    expect(wallet.wallet.availableMinor).toBe(0);
+    expect(wallet.wallet.owedMinor).toBe(7000);
+    expect(wallet.wallet.refundReservedMinor).toBe(18000);
+
+    // The two figures the page prints are not one sum: 70.00 short, 180.00 reserved.
+    expect(wallet.wallet.owedMinor + wallet.wallet.refundReservedMinor).toBe(25000);
+    expect(wallet.wallet.owedMinor).not.toBe(25000);
+  }, 30000);
 });
