@@ -115,6 +115,25 @@ describe("the page counts with the shared rule", () => {
     expect(source()).not.toMatch(/disabled=\{totalCodes\s*>=\s*8\}/);
   });
 
+  it("asks the submit guard the same question as the button (row 925)", () => {
+    // The page had a second copy of the cap in its submit handler, counting
+    // `discountCodes.length` - so eight codes with three expired opened the form
+    // and then refused the save, while the button beside it was enabled.
+    expect(source()).toContain("canCreateDiscountCode(discountCodes)");
+    expect(source()).toContain("discountCodeCapMessage()");
+  });
+
+  it("no longer caps the save on the raw number of codes", () => {
+    expect(source()).not.toMatch(/discountCodes\.length\s*>=\s*8/);
+    expect(source()).not.toMatch(/You can only create up to 8 discount codes/);
+  });
+
+  it("says whether the cap is real", () => {
+    // The server counts the same codes with the same rule when a code is saved
+    // (row 447), so the page can say the limit is enforced rather than implied.
+    expect(source()).toContain("Checked when a code is saved");
+  });
+
   it("no longer calls every code active", () => {
     // The heading and the line both claimed the whole list was active.
     expect(source()).not.toMatch(/Active Discount Codes/);

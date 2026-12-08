@@ -78,3 +78,13 @@ export const canCreateDiscountCode = (
   codes: DiscountCodeLiveness[],
   now: number = Date.now(),
 ): boolean => summarizeDiscountCodes(codes, now).activeCodes < MAX_ACTIVE_DISCOUNT_CODES;
+
+/**
+ * What a seller is told when the cap refuses them, in one place.
+ *
+ * The page's toast and the server's 400 are the same sentence because they call
+ * this, which is what makes the number on the screen and the number enforced the
+ * same number (rows 447, 925).
+ */
+export const discountCodeCapMessage = (): string =>
+  `You can only create up to ${MAX_ACTIVE_DISCOUNT_CODES} discount codes.`;
