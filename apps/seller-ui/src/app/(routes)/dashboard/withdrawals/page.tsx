@@ -8,10 +8,87 @@ import {
   Clock3,
   Info,
   Lock,
+  Receipt,
   Wallet,
   X,
 } from "lucide-react";
 import axiosInstance from "../../../../utils/axiosInstance";
+
+/**
+ * The rows behind the figures. `getSellerWallet` already sends the last page of the same
+ * ledger rows the balance sums - `statement`, a sibling of `wallet` in the body - and nothing
+ * rendered them, so a seller could see two numbers and no way to check either one.
+ *
+ * The type strings mirror SELLER_ENTRY in packages/utils/seller-ledger.ts, which this app
+ * cannot import (that file reaches the Prisma client). A unit spec asserts this map covers
+ * every value of SELLER_ENTRY, so a new entry type fails a test instead of reaching a seller
+ * as a raw snake_case word; the fallback still shows something readable rather than nothing.
+ */
+export type StatementRow = {
+  at?: string | null;
+  type?: string | null;
+  direction?: string | null;
+  amountMinor?: number | null;
+  availableAt?: string | null;
+  memo?: string | null;
+  orderId?: string | null;
+};
+
+const MONTHS = [
+  "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+  "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
+/**
+ * The calendar day a stored timestamp names, read off the string itself.
+ *
+ * Deliberately not `new Date(...).toLocaleDateString()`: that shifts the day by the reader's
+ * zone, so one ledger row would read as two different days for two sellers looking at it.
+ */
+export const dayLabelOf = (value?: string | null): string => {
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(value ?? ""));
+  if (!match) return "";
+  const month = MONTHS[Number(match[2]) - 1];
+  return month ? `${Number(match[3])} ${month} ${match[1]}` : "";
+};
+
+export const statementLabelOf = (type?: string | null): string => {
+  switch (String(type ?? "")) {
+    case "sale_earning":
+      return "Order earned";
+    case "sale_reversal":
+      return "Refund taken back";
+    case "chargeback_loss":
+      return "Chargeback";
+    case "chargeback_won":
+      return "Chargeback won";
+    case "withdrawal_paid":
+      return "Paid out to you";
+    default: {
+      const raw = String(type ?? "").trim();
+      return raw ? raw.replace(/_/g, " ") : "Movement";
+    }
+  }
+};
+
+/** Signed the way the balance moved: a credit adds, a debit takes. */
+export const statementAmountOf = (row: StatementRow, currency: string): string => {
+  const minor = Math.abs(Math.round(Number(row.amountMinor ?? 0)));
+  return `${String(row.direction ?? "") === "debit" ? "-" : "+"}${egp(minor, currency)}`;
+};
+
+/** The second line under a movement: what it was, or when the money lands. */
+export const statementNoteOf = (
+  row: StatementRow,
+  now: number = Date.now(),
+): string | null => {
+  const memo = String(row.memo ?? "").trim();
+  if (memo) return memo;
+  const lands = String(row.availableAt ?? "");
+  const when = Date.parse(lands);
+  if (Number.isFinite(when) && when > now) return `Available from ${dayLabelOf(lands)}`;
+  return null;
+};
 
 type Destination = {
   id: string;
@@ -118,7 +195,10 @@ const WithdrawalsPage = () => {
     queryKey: ["seller-wallet"],
     queryFn: async () => {
       const res = await axiosInstance.get("/order/api/seller/wallet");
-      return res.data?.wallet ?? res.data ?? {};
+      const body = res.data ?? {};
+      // `statement` sits beside `wallet` in the body, not inside it, so unwrapping `.wallet`
+      // alone threw the rows away - which is why the list under the figures stayed empty.
+      return { ...(body.wallet ?? body), statement: body.statement ?? body.wallet?.statement ?? [] };
     },
   });
 
@@ -166,6 +246,13 @@ const WithdrawalsPage = () => {
   // other: two paragraphs of the same class about one number read as two explanations of it,
   // and the seller has to work out which one matters. The clause is the third shape, for when
   // neither of those is on screen.
+  // The endpoint's own page of rows - the same rows the balance above sums, so the list and
+  // the figures cannot disagree about what happened.
+  const statementRows: StatementRow[] = Array.isArray(wallet.data?.statement)
+    ? (wallet.data.statement as StatementRow[])
+    : [];
+  // Only when there is no shortfall: with one, the amber sentence is the explanation, and a
+  // second one beside it competes with the sentence a seller most needs to read.
   const availableClause =
     owedMinor > 0 || refundReservedMinor > 0
       ? null
@@ -277,6 +364,51 @@ const WithdrawalsPage = () => {
           </div>
           <p className="mt-3 text-xs text-gray-500">Requests we have not decided yet.</p>
         </div>
+      </div>
+
+      <div className="mt-4 rounded-2xl border border-gray-200 bg-white p-5 shadow-sm">
+        <div className="flex items-center gap-2 text-sm text-gray-500">
+          <Receipt className="h-4 w-4" />
+          Money movements
+        </div>
+        {statementRows.length === 0 ? (
+          <p className="mt-3 text-sm leading-relaxed text-gray-600">
+            Nothing has moved yet. An order shows up here once its money is yours, and a payout
+            once it has left.
+          </p>
+        ) : (
+          <ul className="mt-2 divide-y divide-gray-100">
+            {statementRows.map((row, index) => {
+              const note = statementNoteOf(row);
+              return (
+                <li
+                  key={`${String(row.at ?? "")}-${String(row.orderId ?? "")}-${index}`}
+                  className="flex items-baseline justify-between gap-4 py-2.5"
+                >
+                  <div className="min-w-0">
+                    <p className="truncate text-sm text-gray-900">{statementLabelOf(row.type)}</p>
+                    <p className="mt-0.5 text-xs text-gray-500">
+                      {dayLabelOf(row.at)}
+                      {note ? ` · ${note}` : ""}
+                    </p>
+                  </div>
+                  <span
+                    className={
+                      String(row.direction ?? "") === "debit"
+                        ? "flex-none text-sm font-medium text-gray-900"
+                        : "flex-none text-sm font-medium text-emerald-700"
+                    }
+                  >
+                    {statementAmountOf(row, currency)}
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+        <p className="mt-3 text-xs text-gray-500">
+          The last 50 movements behind the figures above, newest first.
+        </p>
       </div>
 
       <div className="mt-6 rounded-2xl border border-gray-200 bg-white p-6 shadow-sm">
