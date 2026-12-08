@@ -6,7 +6,12 @@ import { escapeRegex } from "@packages/libs/validation/escape-regex";
 import { visibleShopIds } from "../../utils/shop-visibility";
 import { topShopWhere } from "../../utils/shop-visibility-filters";
 import { notDeletedOptional, withProductNotDeleted } from "@packages/libs/mongo/unset";
-import { netRevenueOf, netSaleOrderWhere, saleOrderWhere } from "@packages/utils/order-status";
+import {
+  NET_MONEY_SELECT,
+  netRevenueOf,
+  netSaleOrderWhere,
+  saleOrderWhere,
+} from "@packages/utils/order-status";
 import { orderedImages } from "@packages/libs/mongo/images-order";
 
 // top shops
@@ -215,6 +220,17 @@ export const getTrendingProducts = async (
     last30Days.setDate(now.getDate() - 30);
     last30Days.setHours(0, 0, 0, 0);
 
+    // What sold this week, so the badge on a product says the same thing the money
+    // figures say: a unit that came back did not sell (row 940).
+    //
+    // `saleOrderWhere` matches the status money arrives under, and a refunded order
+    // keeps that status - the constant says so itself (order-status.ts:64-70: any
+    // figure filtered by it still includes money that was given back, and the
+    // question is open). A badge is the smallest version of that figure, so the
+    // question is answered here instead of being left standing: an order that kept
+    // nothing contributes no units. An order that kept something still counts all of
+    // its units, because the badge answers "did people buy this" and a partial
+    // refund says they did.
     const salesData = await prisma.order_items.findMany({
       where: {
         createdAt: {
@@ -227,6 +243,9 @@ export const getTrendingProducts = async (
           select: {
             status: true,
             createdAt: true,
+            // The money columns netRevenueOf reads, so a fully refunded order's
+            // units can be told apart from a kept one's.
+            ...NET_MONEY_SELECT,
           },
         },
       },
@@ -234,6 +253,9 @@ export const getTrendingProducts = async (
 
     const salesMap = new Map();
     salesData.forEach((item) => {
+      // A line the query returned without its order cannot be placed on one, and an
+      // order that kept nothing sold nothing. Either way the unit does not count.
+      if (!item.order || netRevenueOf(item.order) <= 0) return;
       const productId = item.productId;
       const currentQuantity = salesMap.get(productId) || 0;
       salesMap.set(productId, currentQuantity + item.quantity);
@@ -416,6 +438,10 @@ export const getTrendingProducts = async (
     const trendingCount = matchingIds.filter(
       (p) => (salesMap.get(p.id) || 0) > 0,
     ).length;
+    // A unit count and not money, whatever the field name says: it sums the
+    // quantities above. Nothing in the tree reads it, so the name is a trap for the
+    // next reader rather than a wrong number on a screen; renaming a response field
+    // is a separate change from this one.
     const totalWeeklySales = Array.from(salesMap.values()).reduce(
       (sum, sales) => sum + sales,
       0,
