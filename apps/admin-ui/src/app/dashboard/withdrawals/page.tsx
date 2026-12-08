@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "react-hot-toast";
 import { CheckCircle2, Clock3, Send, XCircle } from "lucide-react";
 import axiosInstance from "apps/admin-ui/src/utils/axiosInstance";
+import { formatEgp } from "@packages/utils/currency";
 import {
   settlementChoiceHelper,
   settlementChoicePrompt,
@@ -55,12 +56,6 @@ type QueueRow = {
 };
 
 type Action = "approve" | "decline" | "pay" | "fail";
-
-const egp = (minor: number, currency = "EGP") =>
-  `${(Number(minor || 0) / 100).toLocaleString("en-EG", {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  })} ${currency}`;
 
 /**
  * How old a destination is, said in the unit that matters to the decision.
@@ -377,7 +372,7 @@ const WithdrawalsQueuePage = () => {
                   ) : null}
                 </TableCell>
                 <TableCell className="whitespace-nowrap text-right font-medium tabular-nums text-gray-900">
-                  {egp(row.amountMinor, row.currency)}
+                  {formatEgp((row.amountMinor) / 100)}
                 </TableCell>
                 <TableCell className="text-gray-600">
                   {/* What the shop can be paid right now, from the same derivation the
@@ -392,12 +387,12 @@ const WithdrawalsQueuePage = () => {
                     // shop and, when it applies, the sentence that explains it.
                     typeof row.owedMinor === "number" && row.owedMinor > 0 ? (
                       <div className="text-amber-700">
-                        wallet is {egp(row.owedMinor, row.currency)} under zero
+                        wallet is {formatEgp((row.owedMinor) / 100)} under zero
                       </div>
                     ) : (
                       <>
                         <div className="whitespace-nowrap">
-                          {egp(row.availableMinor, row.currency)}
+                          {formatEgp((row.availableMinor) / 100)}
                         </div>
                         {row.availableMinor === 0 ? (
                           <div className="mt-0.5 text-xs text-gray-500">
@@ -462,11 +457,8 @@ const WithdrawalsQueuePage = () => {
                   {row.payRefusedAt ? (
                     <div className="mt-1 text-xs text-amber-700">
                       The wallet held{" "}
-                      {egp(row.payRefusedAvailableMinor ?? 0, row.currency)} of the{" "}
-                      {egp(
-                        row.payRefusedSettledMinor ?? row.settledMinor ?? row.amountMinor,
-                        row.currency,
-                      )}{" "}
+                      {formatEgp((row.payRefusedAvailableMinor ?? 0) / 100)} of the{" "}
+                      {formatEgp((row.payRefusedSettledMinor ?? row.settledMinor ?? row.amountMinor) / 100)}{" "}
                       it tried to pay.
                     </div>
                   ) : null}
@@ -530,7 +522,7 @@ const WithdrawalsQueuePage = () => {
             </p>
             <div className="rounded-xl bg-gray-50 px-4 py-3 text-sm text-gray-700">
               <div>
-                {egp(open.row.amountMinor, open.row.currency)} to{" "}
+                {formatEgp((open.row.amountMinor) / 100)} to{" "}
                 {open.row.methodMasked ?? "the destination"}
               </div>
               {/* Who owns that account, and whose money it is. A name that does not match the
@@ -639,7 +631,7 @@ const WithdrawalsQueuePage = () => {
                   />
                   <span className="mt-1 block text-xs text-gray-500">
                     From the rail&apos;s confirmation, not from the request. The request asked for{" "}
-                    {egp(open.row.amountMinor, open.row.currency)}.
+                    {formatEgp((open.row.amountMinor) / 100)}.
                   </span>
                 </label>
                 <label className="block text-sm">
