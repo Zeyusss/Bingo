@@ -16,6 +16,23 @@ jest.mock("@packages/libs/prisma", () => {
   client.$transaction = jest.fn((fn: any) => fn(client));
   return { __esModule: true, default: client };
 });
+// The wallet's writer is stubbed here, deliberately: this file is about whether the
+// event reaches it with the right arguments, and the writer's own arithmetic is
+// covered against a real database in the integration spec. A case that stubs the
+// call still fails the moment the call is removed, which is the defect this guards.
+const mockSyncQuietly = jest.fn();
+jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
+  syncSellerLedgerQuietly: (...args: any[]) => mockSyncQuietly(...args),
+  syncSellerLedgerForOrder: jest.fn(),
+  readShopLedger: jest.fn(),
+  heldMinorForShop: jest.fn(),
+  paidDirectlyToSellerMinor: jest.fn(),
+  unattributedMinorForShop: jest.fn(),
+  discountMinorForShop: jest.fn(),
+  ledgerStartOf: jest.fn(),
+  releaseDelayDaysForShop: jest.fn(),
+  ORDER_LEDGER_SELECT: {},
+}));
 jest.mock("../../apps/order-service/src/utils/stock-reservation", () => ({
   releaseReservation: jest.fn(),
   commitReservation: jest.fn(),
@@ -438,6 +455,20 @@ describe("charge.refunded", () => {
       },
     ]);
     expect(writes.some((w: any) => w.data.refundUnattributedAt)).toBe(false);
+  });
+
+  it("hands a partial refund to the wallet's writer, with the refund's own id as the key", async () => {
+    // The partial branch is the one the reviewer found writing no reversal at all:
+    // the sync used to sit inside the settled-in-full branch, which a partial refund
+    // never reaches. This case bites the moment the call moves or disappears.
+    mockSyncQuietly.mockClear();
+    charges.retrieve.mockResolvedValue({
+      id: "ch_1",
+      refunds: { data: [{ id: "re_1", amount: 1000, metadata: {} }] },
+    });
+    await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 1000, currency: "egp" });
+
+    expect(mockSyncQuietly).toHaveBeenCalledWith("o1", expect.anything(), { refundEventId: "re_1" });
   });
 
   it("attributes a partial refund that names its order, on a payment covering several", async () => {
