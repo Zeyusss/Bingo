@@ -782,6 +782,58 @@ describe("a partial refund on an order that is not marked refunded", () => {
     expect(balance.grossEarnedMinor).toBe(0);
   });
 
+  it("reverses the earning when the job issues the refund itself and it settles", async () => {
+    // The arm the other case cannot reach. The dispute route writes
+    // refundStatus "pending" at claim time, before it asks the provider for
+    // anything, so an order whose refund attempt never got issued sits at
+    // Cancelled/pending with no refund at the provider. The job issues it, and when
+    // the provider says it settled, this is the write that takes the earning back.
+    const fresh = await makeShop();
+    const orderId = await makeOrder({
+      shopId: fresh.shopId,
+      deliveredAt: "2026-11-25T10:00:00Z",
+      paymentMethod: "Card",
+    });
+    await setOrder(orderId, { paymentIntentId: "pi_issued", fundsHeldBy: "platform" });
+    await syncSellerLedgerForOrder(orderId);
+    await setOrder(orderId, {
+      status: "Cancelled",
+      deliveryStatus: "Cancelled",
+      refundStatus: "pending",
+    });
+
+    const { settlePendingRefund } = require("../../apps/order-service/src/utils/settle-pending-refund");
+    const logger = { info: jest.fn(), error: jest.fn(), warning: jest.fn() };
+    // The job hands settlePendingRefund the order document it selected, so the case
+    // hands it the real one too: the not-issued arm reads updatedAt to decide whether
+    // this is still a provider problem or a person's.
+    const orderDoc = await prisma.orders.findUnique({ where: { id: orderId } });
+    const result = await settlePendingRefund(
+      orderDoc,
+      {
+        prisma,
+        refundAlreadyIssued: async () => "not-issued",
+        refundStateAtProvider: async () => "none",
+        processRefund: async () => ({ refunded: true, message: "ok" }),
+        logger,
+      } as any,
+    );
+
+    expect(result.state).toBe("refunded");
+    const reversals = (await rowsFor(orderId)).filter((row) => row.entryType === "sale_reversal");
+    expect(reversals).toHaveLength(1);
+    expect(reversals[0].idempotencyKey).toBe(`order:${orderId}:reversal:reconciled`);
+    // A card order earns the total less the platform fee, so the earning this takes
+    // back is 45000, not the 50000 the buyer paid.
+    expect(reversals[0].amountMinor).toBe(45000);
+    const balance = walletBalanceOf(await readShopLedger(fresh.shopId), {
+      now: new Date("2026-12-20T00:00:00Z"),
+      heldMinor: 0,
+      pendingRequestMinor: 0,
+    });
+    expect(balance.grossEarnedMinor).toBe(0);
+  });
+
   it("writes no reversal for a manual refund the provider never sent", async () => {
     // "manual" means the provider answered that it has no refund for this order.
     // No money went back, so no money may come out of the wallet. This holds only
