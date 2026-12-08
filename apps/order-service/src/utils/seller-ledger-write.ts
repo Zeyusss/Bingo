@@ -20,6 +20,7 @@
 // the orders to prove it.
 import prisma from "@packages/libs/prisma";
 import { isCashOnDelivery } from "@packages/utils/payment-method";
+import { RESERVATION_REFUND_STATES } from "./seller-ledger-repair-filters";
 import { orderMoneyOf } from "@packages/utils/order-money";
 import {
   DEFAULT_RELEASE_DELAY_DAYS,
@@ -494,6 +495,82 @@ export const heldMinorForShop = async (shopId: string): Promise<number> => {
     const at = row.availableAt ? new Date(row.availableAt).getTime() : null;
     if (at === null || Number.isNaN(at) || at > now) return sum;
     return sum + Math.round(Number(row.amountMinor) || 0);
+  }, 0);
+};
+
+/**
+ * The seller's share of every refund that is committed but has not settled.
+ *
+ * A reservation is not a movement: `refundStatus` sits in one of
+ * `RESERVATION_REFUND_STATES` and `refundedMinor` already carries the amount, but the
+ * buyer does not have the money back yet and the reversal row is not written. The order
+ * is still worth its full amount to the seller, so that share is in `availableMinor` and
+ * a seller can ask for it - and when the refund settles the reversal takes it back, out
+ * of money that may already be on its way out of the platform.
+ *
+ * So the share the reversal will take is held from the moment the reservation exists.
+ * The figure is not a second formula for that share: it is `reversalEntryFor`'s own
+ * answer for the order, asked with the status its refund has earned (the same
+ * `refundStatus: "refunded"` view `settledViewOf` builds when a caller has watched the
+ * money move), against the rows the order has already put in the wallet. When the refund
+ * settles, the hold leaves the sum in the same read that the reversal row joins it, so
+ * the seller's available figure does not move: the money was held, then it was taken.
+ *
+ * Only money the wallet counts can be held - the same rule `heldMinorForShop` follows.
+ * The rows counted here are the order's matured earning credits less every reversal
+ * already written, so an order whose earning is still inside its release delay
+ * contributes nothing: its share is not in `availableMinor` yet, and holding it would
+ * take the seller's other money instead.
+ */
+export const reservedRefundHoldMinorForShop = async (shopId: string): Promise<number> => {
+  const orders = (await prisma.orders.findMany({
+    where: { shopId, refundStatus: { in: [...RESERVATION_REFUND_STATES] } },
+    select: ORDER_LEDGER_SELECT,
+  })) as OrderForLedger[];
+  if (orders.length === 0) return 0;
+
+  const rows = (await prisma.ledger_entries.findMany({
+    where: {
+      account: SELLER_LEDGER_ACCOUNT,
+      shopId,
+      orderId: { in: orders.map((order) => order.id) },
+    },
+    select: { orderId: true, entryType: true, direction: true, amountMinor: true, availableAt: true },
+  })) as Array<{
+    orderId: string;
+    entryType: string;
+    direction: string;
+    amountMinor: number;
+    availableAt: Date | null;
+  }>;
+
+  const now = Date.now();
+  return orders.reduce((sum, order) => {
+    const mine = rows.filter((row) => String(row.orderId) === String(order.id));
+    // What this order has already put in the wallet, which is what a reversal could take
+    // back: its earning credits once their release has matured, less the reversals it
+    // already carries. A credit still waiting for its release is not available money and
+    // is not held here - when it matures it enters this sum, and by then the reservation
+    // is either settled or still standing.
+    const credited = mine
+      .filter((row) => row.entryType === SELLER_ENTRY.earning && row.direction === "credit")
+      .reduce((total, row) => {
+        const at = row.availableAt ? new Date(row.availableAt).getTime() : null;
+        if (at === null || Number.isNaN(at) || at > now) return total;
+        return total + Math.round(Number(row.amountMinor) || 0);
+      }, 0);
+    const reversed = mine
+      .filter((row) => row.entryType === SELLER_ENTRY.reversal && row.direction === "debit")
+      .reduce((total, row) => total + Math.round(Number(row.amountMinor) || 0), 0);
+    const recordedNet = credited - reversed;
+    if (recordedNet <= 0) return sum;
+
+    const reversal = reversalEntryFor(
+      { ...order, refundStatus: "refunded" },
+      recordedNet,
+      { reversalSeq: mine.filter((row) => row.entryType === SELLER_ENTRY.reversal).length + 1 },
+    );
+    return sum + (reversal ? reversal.amountMinor : 0);
   }, 0);
 };
 

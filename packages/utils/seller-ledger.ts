@@ -375,6 +375,13 @@ export type WalletBalance = {
   heldMinor: number;
   /** Requested and not yet decided: it cannot be spent twice. */
   pendingRequestMinor: number;
+  /**
+   * The seller's share of refunds that are committed but not settled. Part of
+   * grossEarnedMinor and still inside the order's value, so it is not a debit and
+   * not a movement - it is held, like a case's hold, because the reversal that will
+   * take it has not been written yet.
+   */
+  reservedRefundMinor: number;
 };
 
 const asDate = (value: Date | string | null | undefined): Date | null => toDate(value);
@@ -394,7 +401,12 @@ const asDate = (value: Date | string | null | undefined): Date | null => toDate(
  */
 export const walletBalanceOf = (
   rows: readonly LedgerRow[],
-  options: { now: Date; heldMinor?: number; pendingRequestMinor?: number },
+  options: {
+    now: Date;
+    heldMinor?: number;
+    pendingRequestMinor?: number;
+    reservedRefundMinor?: number;
+  },
 ): WalletBalance => {
   const now = options.now.getTime();
   let credits = 0;
@@ -424,6 +436,7 @@ export const walletBalanceOf = (
 
   const heldMinor = Math.max(0, Math.round(options.heldMinor ?? 0));
   const pendingRequestMinor = Math.max(0, Math.round(options.pendingRequestMinor ?? 0));
+  const reservedRefundMinor = Math.max(0, Math.round(options.reservedRefundMinor ?? 0));
 
   // A refund can land on a credit that has not been released yet: the seller was
   // refunded before the release date, so the money was never theirs to withdraw.
@@ -440,7 +453,8 @@ export const walletBalanceOf = (
 
   return {
     grossEarnedMinor: credits - reversed - chargedBack,
-    availableMinor: availableCredits - availableDebits - heldMinor - pendingRequestMinor,
+    availableMinor:
+      availableCredits - availableDebits - heldMinor - pendingRequestMinor - reservedRefundMinor,
     pendingReleaseMinor: pendingReleaseNet,
     awaitingRemittanceMinor: awaitingRemittance,
     withdrawnMinor: withdrawn,
@@ -448,5 +462,6 @@ export const walletBalanceOf = (
     chargedBackMinor: chargedBack,
     heldMinor,
     pendingRequestMinor,
+    reservedRefundMinor,
   };
 };

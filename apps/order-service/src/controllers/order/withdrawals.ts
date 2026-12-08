@@ -16,6 +16,7 @@ import {
 } from "@packages/utils/seller-payout-destinations";
 import {
   heldMinorForShop,
+  reservedRefundHoldMinorForShop,
   readShopLedger,
 } from "../../utils/seller-ledger-write";
 import { commitWithdrawalRequest } from "../../utils/withdrawal-commit";
@@ -272,8 +273,12 @@ export const requestWithdrawal = async (req: any, res: Response, next: any) => {
       : null;
 
     const rows = await readShopLedger(shopId);
-    const [heldMinor, pendingRows] = await Promise.all([
+    const [heldMinor, reservedRefundMinor, pendingRows] = await Promise.all([
       heldMinorForShop(shopId),
+      // The same hold the wallet screen subtracts, read the same way: the request route
+      // must offer exactly the figure the screen shows, or a seller can be allowed to ask
+      // for the share of a refund the platform has already committed to give back.
+      reservedRefundHoldMinorForShop(shopId),
       prisma.withdrawal_requests.findMany({
         // The same set the wallet's available figure subtracts (wallet.ts reads
         // COUNTED_TOWARD_CAPS): approval writes no ledger debit, so an approved request is
@@ -287,7 +292,12 @@ export const requestWithdrawal = async (req: any, res: Response, next: any) => {
       (total: number, row: any) => total + Math.round(Number(row.amountMinor) || 0),
       0,
     );
-    const balance = walletBalanceOf(rows, { now, heldMinor, pendingRequestMinor });
+    const balance = walletBalanceOf(rows, {
+      now,
+      heldMinor,
+      pendingRequestMinor,
+      reservedRefundMinor,
+    });
 
     const [sentTodayMinor, sentThisMonthMinor] = destinationRow
       ? await Promise.all([

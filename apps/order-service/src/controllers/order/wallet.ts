@@ -6,6 +6,7 @@ import { COUNTED_TOWARD_CAPS } from "@packages/utils/seller-withdrawal";
 import { isCashOnDelivery } from "@packages/utils/payment-method";
 import {
   heldMinorForShop,
+  reservedRefundHoldMinorForShop,
   paidDirectlyToSellerMinor,
   readShopLedger,
   feeUnknownForShop,
@@ -51,8 +52,9 @@ export const getSellerWallet = async (req: any, res: Response, next: any) => {
     // disagree.
     const rows = await readShopLedger(shopId);
 
-    const [heldMinor, paidDirectly, unattributed, feeUnknown] = await Promise.all([
+    const [heldMinor, reservedRefundMinor, paidDirectly, unattributed, feeUnknown] = await Promise.all([
       heldMinorForShop(shopId),
+      reservedRefundHoldMinorForShop(shopId),
       paidDirectlyToSellerMinor(shopId),
       unattributedMinorForShop(shopId),
       feeUnknownForShop(shopId),
@@ -76,6 +78,7 @@ export const getSellerWallet = async (req: any, res: Response, next: any) => {
       now: new Date(),
       heldMinor,
       pendingRequestMinor,
+      reservedRefundMinor,
     });
 
     return res.status(200).json({
@@ -137,6 +140,13 @@ export const getSellerWallet = async (req: any, res: Response, next: any) => {
         // money the wallet has not counted - and that also means the figure can
         // show a case holding money with no marker on the release itself.
         heldMinor: balance.heldMinor,
+        // The seller's share of refunds that are committed but have not settled. Held out
+        // of `availableMinor` above, in the same subtraction as a case's hold, because the
+        // reversal that will take it is written when the refund settles - and a seller who
+        // withdrew it before then would be paid money the platform has already promised
+        // back. Named on its own so the screen can say where that part of the balance went
+        // rather than leaving a seller to wonder why the figure is lower than the earnings.
+        refundReservedMinor: balance.reservedRefundMinor,
         // Money Stripe paid to the seller's own account at capture. Not the
         // wallet's, and reported so a smaller figure is explainable.
         paidDirectlyToSellerMinor: paidDirectly,
