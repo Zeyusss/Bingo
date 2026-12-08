@@ -14,6 +14,17 @@ import FilterControls from 'apps/seller-ui/src/shared/components/filters/FilterC
 import { usePaginationAndFilters } from 'apps/seller-ui/src/hooks/usePaginationAndFilters'
 import { formatEgp } from "@packages/utils/currency";
 
+const PAYMENT_SORT_OPTIONS = [
+  { value: "createdAt", label: "Date Created" },
+  { value: "total", label: "Total" },
+  // Same reason as the orders list: the handler orders by the stored status
+  // string, so the groups sort by that value rather than by lifecycle order, and
+  // the rows of one status still land together.
+  { value: "status", label: "Status" },
+  { value: "deliveryStatus", label: "Delivery Status" },
+];
+
+
 const fetchPayments = async (queryString: string) => {
   // The totals come from the server, over every order the filter matches. This
   // page used to add up the ten rows it had been handed and call that Total
@@ -251,6 +262,7 @@ const SellerPayments = () => {
         searchValue={search}
         onSearchChange={setSearch}
         sortBy={sortBy}
+          sortOptions={PAYMENT_SORT_OPTIONS}
         onSortChange={setSortBy}
         sortOrder={sortOrder}
         onSortOrderChange={setSortOrder}

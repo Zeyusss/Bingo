@@ -20,6 +20,12 @@ import EditProductModal from 'apps/seller-ui/src/shared/components/modals/EditPr
 import DeleteConfirmationModal from 'apps/seller-ui/src/shared/components/modals/delete.confirmation.modal'
 import { formatEgp } from "@packages/utils/currency";
 
+const EVENT_SORT_OPTIONS = [
+  { value: "createdAt", label: "Date Created" },
+  { value: "stock", label: "Stock" },
+];
+
+
 const fetchEvents = async (queryString: string, shopId: string) => {
   if (!shopId) throw new Error('Shop ID is required');
   
@@ -317,6 +323,7 @@ const SellerEvents = () => {
         searchValue={search}
         onSearchChange={setSearch}
         sortBy={sortBy}
+          sortOptions={EVENT_SORT_OPTIONS}
         onSortChange={setSortBy}
         sortOrder={sortOrder}
         onSortOrderChange={setSortOrder}
