@@ -328,6 +328,30 @@ describe("the commit that enforces the cap", () => {
     expect(committed).toEqual({ ok: false, reason: "key-conflict", attempts: 1 });
   });
 
+  it("rethrows a vanished row's collision instead of answering it as a replay", async () => {
+    // Both reads come back empty: the (shop, key) pair found nothing of this shop's, and
+    // the bare key found nothing at all. The row the write collided with is gone, so
+    // nothing of this shop's was written - and answering as a replay would tell the seller
+    // their request landed and hand back a row that is not there. The failure is the
+    // caller's to see.
+    const { client, tx } = commitClient();
+    (tx.withdrawal_requests.create as jest.Mock).mockRejectedValueOnce(
+      Object.assign(new Error("duplicate key"), { code: "P2002" }),
+    );
+    (client.withdrawal_requests.findUnique as jest.Mock).mockResolvedValue(null);
+    (client.withdrawal_requests.findFirst as jest.Mock).mockResolvedValue(null);
+
+    await expect(
+      commitWithdrawalRequest(request(10_000, "wd-key-0004"), "wd-key-0004", {
+        shopId: "shop_1",
+        capMinor: 10_000,
+      }, client as any),
+    ).rejects.toThrow("duplicate key");
+    expect((client.withdrawal_requests.findFirst as jest.Mock)).toHaveBeenCalledWith({
+      where: { idempotencyKey: "wd-key-0004" },
+    });
+  });
+
   it("lets a real write failure through instead of reporting a replay", async () => {
     const { client, tx } = commitClient();
     (tx.withdrawal_requests.create as jest.Mock).mockRejectedValueOnce(new Error("write failed"));
