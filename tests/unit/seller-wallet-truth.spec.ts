@@ -284,6 +284,13 @@ describe("a recorded loss on an order a case had reserved", () => {
     // the debit inside the same call.
     expect(balance().availableMinor).toBe(0);
     expect(balance().chargedBackMinor).toBe(72_000);
+    // And the earning row is still there, at its full amount: the debit took the money,
+    // the credit was not removed. Both states leave available at 0, so the balance alone
+    // cannot tell them apart and only one of them is the design.
+    const earnings = mockDb.ledger.filter((row) => row.entryType === "sale_earning");
+    expect(earnings).toHaveLength(1);
+    expect(earnings[0].amountMinor).toBe(72_000);
+    expect(earnings[0].idempotencyKey).toBe("order:order_1:earning");
   });
 
   it("writes nothing on a second sync, so the state is stable rather than a race", async () => {
