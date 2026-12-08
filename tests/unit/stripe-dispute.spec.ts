@@ -141,7 +141,7 @@ describe("charge.dispute.created", () => {
       isDeleted: false,
       // And a row that already waits keeps its stamp: re-stamping would move its
       // timestamp to now, and the queue sorts oldest first.
-      AND: [unset("needsReconciliationAt")],
+      AND: [unset("needsReconciliationAt"), unset("chargebackLostAt")],
     });
     expect(stampWrite().data.needsReconciliationAt).toBeInstanceOf(Date);
     // The stamp carries why it was written: that is what a won dispute reads to
