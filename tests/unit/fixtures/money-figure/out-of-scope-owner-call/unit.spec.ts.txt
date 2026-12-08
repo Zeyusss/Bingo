@@ -1,0 +1,6 @@
+// The figure comes from the function that owns it.
+it("asks the wallet", async () => {
+  const rows = await loadRows();
+  expect(walletBalanceOf(rows, { now: new Date() }).availableMinor).toBe(5);
+  expect(sumLineAmounts(lines)).toBe(10);
+});

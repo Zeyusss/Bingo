@@ -1,0 +1,15 @@
+// A helper that sums one entry type on the credit side and every debit on the other,
+// which is the case-decision shape exactly.
+const rows: any[] = [];
+
+const balance = () =>
+  rows
+    .filter((row) => row.entryType === "sale_earning" && row.direction === "credit")
+    .reduce((sum, row) => sum + row.amountMinor, 0) -
+  rows
+    .filter((row) => row.direction === "debit")
+    .reduce((sum, row) => sum + row.amountMinor, 0);
+
+it("reads the balance", () => {
+  expect(balance()).toBe(0);
+});

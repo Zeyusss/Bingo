@@ -1,0 +1,6 @@
+// A selection with no figure: the row set is the assertion, so a new entry type shows
+// up as a second row rather than disappearing into a total.
+it("writes one reversal", async () => {
+  const rows = await loadRows();
+  expect(rows.filter((row) => row.entryType === "sale_reversal")).toHaveLength(1);
+});

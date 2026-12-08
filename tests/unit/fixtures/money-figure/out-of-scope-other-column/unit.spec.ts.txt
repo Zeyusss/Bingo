@@ -1,0 +1,7 @@
+// currency is not a closed set in the sense the rule reads: the rule's column list is
+// what decides, and a column outside it is out of scope until someone adds it.
+it("sums one currency", async () => {
+  const rows = await loadRows();
+  const total = rows.filter((row) => row.currency === "EGP").reduce((sum, row) => sum + row.amountMinor, 0);
+  expect(total).toBe(500);
+});

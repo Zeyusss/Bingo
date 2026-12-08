@@ -1,0 +1,9 @@
+it("sums the first order", async () => {
+  const rows = await loadRows();
+  expect(rows.filter((row) => row.entryType === "sale_reversal").reduce((sum, row) => sum + row.amountMinor, 0)).toBe(9000);
+});
+
+it("sums the second order", async () => {
+  const rows = await loadRows();
+  expect(rows.filter((row) => row.entryType === "sale_reversal").reduce((sum, row) => sum + row.amountMinor, 0)).toBe(27000);
+});

@@ -1,0 +1,7 @@
+it("reports both figures", () => {
+  const rows: any[] = [];
+  const soldUnits = rows.filter((row) => row.status === "Paid").reduce((sum, row) => sum + row.quantity, 0);
+  const revenue = rows.filter((row) => row.status === "Paid").reduce((sum, row) => sum + row.quantity * row.price, 0);
+  expect(soldUnits).toBe(2);
+  expect(revenue).toBe(200);
+});

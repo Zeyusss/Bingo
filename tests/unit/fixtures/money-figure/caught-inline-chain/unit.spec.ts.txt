@@ -1,0 +1,6 @@
+it("sums the reversals", async () => {
+  const rows = await loadRows();
+  expect(
+    rows.filter((row) => row.entryType === "sale_reversal").reduce((sum, row) => sum + row.amountMinor, 0)
+  ).toBe(36000);
+});

@@ -256,6 +256,38 @@ jobs:
       - name: Guarded writes read their count
         run: node scripts/count-guard-check.js --strict
 
+      # Money figures a test derives for itself instead of asking the code that owns
+      # them. Twice in two days a money defect merged green this way; the shape is
+      # tests/unit/case-decision.spec.ts, whose balance() counted a credit only
+      # where entryType was sale_earning, so it could not see the chargeback_won
+      # credit the case sync writes (seller-ledger-write.ts:340).
+      #
+      # The rule is the selection, not the arithmetic: a plain sum over every row
+      # fails loudly when a row nobody expected appears, while a sum over rows
+      # picked by an equality on an enumerated column ignores it. A finding needs
+      # all three of a reduction, a selection and an assertion against a literal.
+      # Without the third the comparison is against the code's own output, which is
+      # loud as well.
+      #
+      # What had to be true before --strict went on the line:
+      #   - the allow-list holds each entry to a reason that names either the
+      #     function owning the figure or the rows the selection cannot see, and to
+      #     the hash of the derivation, so an edit makes the entry stale;
+      #   - no dead entries, and no entry a second site can inherit: each is keyed on
+      #     the file, the function and the whole derivation, and
+      #     tests/unit/money-figure-check.spec.ts proves both along with the shapes
+      #     it must not report;
+      #   - a known defect cannot hide among the argued entries: case-decision's
+      #     balance() is listed as knownDefect with the function it should call, and
+      #     every run prints that count on its own line;
+      #   - the unlisted count at zero. The run on 5f4e2aac: 6 found, 5 argued, 1
+      #     known defect, 0 unlisted. Those are that day's numbers, not today's.
+      # What it does not read is named in the script's header rather than left
+      # implied: the *100 family, the major-to-minor conversion, and accumulation
+      # outside reduce.
+      - name: Money figures in tests come from the function that owns them
+        run: node scripts/money-figure-check.js --strict
+
       # Required, not advisory. The defect this catches is exactly the one that
       # bit us with CONTACT_INBOX_EMAIL: the code refuses to run without the
       # variable and neither .env.example nor DEPLOY.md mentions it, so a fresh
