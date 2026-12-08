@@ -43,6 +43,61 @@ const STATUS: Record<string, { label: string; className: string }> = {
   failed: { label: "Payout failed", className: "bg-orange-50 text-orange-700 ring-orange-200" },
 };
 
+/**
+ * The one bucket that explains an available figure lower than the seller expected.
+ *
+ * The endpoint already carries every bucket separately, and the page prints two figures and
+ * two sentences - the shortfall and the reserved refunds. Neither of those answers "why is
+ * this number smaller than what I earned", so this names the bucket that took the most out of
+ * it, and names exactly one: two explanations for one number hand the seller the job of
+ * working out which one matters.
+ *
+ * Order is by amount, and a tie is broken by the order a seller can act on. A case's hold
+ * wins a tie because nothing else on this page mentions it - the money is frozen by a case
+ * the seller cannot see from here - and a payout already made is last because a seller who
+ * has been paid is the least likely to be asking where the money went.
+ */
+export type AvailableBucket = "held" | "awaitingRemittance" | "pendingRelease" | "withdrawn";
+
+export const explainAvailable = (input: {
+  heldMinor: number;
+  awaitingRemittanceMinor: number;
+  pendingReleaseMinor: number;
+  withdrawnMinor: number;
+}): { bucket: AvailableBucket; amountMinor: number } | null => {
+  const candidates = ([
+    { bucket: "held", amountMinor: Math.max(0, Math.round(Number(input.heldMinor ?? 0))) },
+    {
+      bucket: "awaitingRemittance",
+      amountMinor: Math.max(0, Math.round(Number(input.awaitingRemittanceMinor ?? 0))),
+    },
+    {
+      bucket: "pendingRelease",
+      amountMinor: Math.max(0, Math.round(Number(input.pendingReleaseMinor ?? 0))),
+    },
+    { bucket: "withdrawn", amountMinor: Math.max(0, Math.round(Number(input.withdrawnMinor ?? 0))) },
+  ] as Array<{ bucket: AvailableBucket; amountMinor: number }>).filter((row) => row.amountMinor > 0);
+  if (candidates.length === 0) return null;
+  // `>` rather than `>=` so the first of two equal amounts wins, which is the order above.
+  return candidates.reduce((best, row) => (row.amountMinor > best.amountMinor ? row : best));
+};
+
+const availableClauseOf = (
+  bucket: AvailableBucket,
+  amount: string,
+): string => {
+  switch (bucket) {
+    case "held":
+      return `${amount} is on hold while we settle a case on one of your orders. If the case goes your way it comes back into this figure.`;
+    case "awaitingRemittance":
+      return `${amount} is cash a courier has not handed over yet. It becomes available once we record the remittance.`;
+    case "pendingRelease":
+      return `${amount} is earned but not released yet, so it is not part of what you can request today.`;
+    case "withdrawn":
+      return `${amount} has already been paid out to you.`;
+  }
+};
+
 const egp = (minor: number, currency = "EGP") =>
   `${(Number(minor || 0) / 100).toLocaleString("en-EG", {
     minimumFractionDigits: 2,
@@ -102,6 +157,17 @@ const WithdrawalsPage = () => {
   // subtract again.
   const refundReservedMinor = Number(wallet.data?.refundReservedMinor ?? 0);
   const currency = wallet.data?.currency ?? "EGP";
+  // Only when there is no shortfall: with one, the amber sentence is the explanation, and a
+  // second one beside it competes with the sentence a seller most needs to read.
+  const availableClause =
+    owedMinor > 0
+      ? null
+      : explainAvailable({
+          heldMinor: Number(wallet.data?.heldMinor ?? 0),
+          awaitingRemittanceMinor: Number(wallet.data?.awaitingRemittanceMinor ?? 0),
+          pendingReleaseMinor: Number(wallet.data?.pendingReleaseMinor ?? 0),
+          withdrawnMinor: Number(wallet.data?.withdrawnMinor ?? 0),
+        });
 
   const liveDestinations = useMemo(
     () => (destinations.data ?? []).filter((row) => row && row.id),
@@ -180,6 +246,11 @@ const WithdrawalsPage = () => {
             <p className="mt-2 text-sm leading-relaxed text-gray-600">
               {egp(refundReservedMinor, currency)} of your earnings is going back to buyers in
               refunds that have not finished processing. It is not part of the figure above.
+            </p>
+          ) : null}
+          {availableClause ? (
+            <p className="mt-2 text-sm leading-relaxed text-gray-600">
+              {availableClauseOf(availableClause.bucket, egp(availableClause.amountMinor, currency))}
             </p>
           ) : null}
           {wallet.data?.caveat ? (
