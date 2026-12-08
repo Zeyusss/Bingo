@@ -26,11 +26,25 @@ describe("planFeeRepair", () => {
 
   it("refuses to invent a fee an intent does not carry", () => {
     expect(planFeeRepair({}, rows, 200)).toEqual({ ok: false, reason: "no_fee_on_intent" });
-    // Zero is a rate an admin can choose, but a zero on the intent is not a fee a repair
-    // can tell apart from "never written", so it is not repairable either.
-    expect(planFeeRepair({ metadata: { platformFeeMinor: "0" } }, rows, 200)).toEqual({
+    expect(planFeeRepair({ metadata: {} }, rows, 200)).toEqual({
       ok: false,
       reason: "no_fee_on_intent",
+    });
+  });
+
+  it("records a fee of zero the intent carries, because a waived commission is a real fee", () => {
+    // A rate an admin can set to 0, and Stripe reports the fee it took as 0. Reading that
+    // zero as "missing" would leave a waived order unknown for good: feeUnknownForShop keeps
+    // listing it and the shop never earns it, for a fee that was never owed.
+    expect(planFeeRepair({ application_fee_amount: 0 }, rows, 200)).toMatchObject({
+      ok: true,
+      feeMinor: 0,
+      source: "application_fee_amount",
+    });
+    expect(planFeeRepair({ metadata: { platformFeeMinor: "0" } }, rows, 200)).toMatchObject({
+      ok: true,
+      feeMinor: 0,
+      source: "metadata",
     });
   });
 
@@ -70,6 +84,44 @@ describe("splitSessionFee", () => {
     expect(shares).toEqual([
       { id: "a", feeMinor: 1000 },
       { id: "b", feeMinor: 2000 },
+    ]);
+  });
+
+  it("weights a coupon row even when the last row's remainder would hide the mistake", () => {
+    // Two rows cannot tell a correct weight from a wrong one: whatever the weights are, the
+    // remainder lands on the last row and the array comes out plausible. Three rows with the
+    // coupon in the middle can, and the middle row's share is the weight doing the work.
+    const shares = splitSessionFee(
+      [
+        { id: "a", total: 100, discountAmount: 0 },
+        { id: "b", total: 100, discountAmount: 100 },
+        { id: "c", total: 100, discountAmount: 0 },
+      ],
+      4000,
+      300,
+    );
+    expect(shares).toEqual([
+      { id: "a", feeMinor: 1333 },
+      { id: "b", feeMinor: 2667 },
+      { id: "c", feeMinor: 0 },
+    ]);
+  });
+
+  it("puts the remainder on the last row when the session total exceeds its rows", () => {
+    // With the rows summing to the session total the remainder is exactly zero, so "on the
+    // last row" and "on the first row" produce the same array. A session total larger than
+    // its rows leaves a remainder that says which one the code does.
+    const shares = splitSessionFee(
+      [
+        { id: "a", total: 100, discountAmount: 0 },
+        { id: "b", total: 100, discountAmount: 0 },
+      ],
+      2000,
+      300,
+    );
+    expect(shares).toEqual([
+      { id: "a", feeMinor: 666 },
+      { id: "b", feeMinor: 1334 },
     ]);
   });
 

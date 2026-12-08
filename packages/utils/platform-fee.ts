@@ -117,12 +117,17 @@ export const planFeeRepair = (
   rows: Array<{ id: string; total?: number | null; discountAmount?: number | null }>,
   preCouponTotal: number,
 ): FeeRepairPlan => {
+  // Present is not the same as positive. A zero fee is a rate an admin can set, and Stripe
+  // reports application_fee_amount 0 for an intent whose fee really was zero, so a repair
+  // that reads "zero" as "missing" leaves a waived order unknown forever. Only an absent
+  // (or non-numeric) field means the intent carries no fee at all.
   const minted =
-    typeof intent.application_fee_amount === "number" && intent.application_fee_amount > 0
+    typeof intent.application_fee_amount === "number" && Number.isFinite(intent.application_fee_amount)
       ? intent.application_fee_amount
       : null;
-  const stamped = Number(intent.metadata?.platformFeeMinor);
-  const fromMetadata = Number.isFinite(stamped) && stamped > 0 ? stamped : null;
+  const rawStamped = intent.metadata?.platformFeeMinor;
+  const stamped = rawStamped === undefined || rawStamped === null ? NaN : Number(rawStamped);
+  const fromMetadata = Number.isFinite(stamped) ? stamped : null;
   const feeMinor = minted ?? fromMetadata;
   if (feeMinor === null) return { ok: false, reason: "no_fee_on_intent" };
   return {

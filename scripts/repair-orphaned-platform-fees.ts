@@ -23,22 +23,38 @@
 //   npx ts-node scripts/repair-orphaned-platform-fees.ts --session <id> --apply
 //
 // Report-only is the default: a script that writes a money column does not write because
-// someone ran it to look. Every write is guarded on the marker still being null, so a row
-// repaired, completed or written by the checkout between the read and the write is left
-// alone, and a second run writes nothing.
+// someone ran it to look. Every write is guarded on the marker still being null and the stored fee
+// still being zero, so a row repaired, completed or written by the checkout between the read
+// and the write is left alone, a row written before the marker column shipped is never
+// overwritten, and a second run writes nothing.
 
 import { PrismaClient } from "@prisma/client";
 import { planFeeRepair } from "../packages/utils/platform-fee";
+// The one test for "is this cash on delivery", shared with the paths that decide whether
+// money moved. The order service writes "Cash on Delivery", and a row from an older build
+// can say "COD", so a local list of two lowercase rails would match neither and filter
+// nothing - which is a fee and a permanent marker written onto an order that never paid one.
+import { isCashOnDelivery } from "../packages/utils/payment-method";
 import { stripe } from "../apps/order-service/src/controllers/order/shared";
 
 const prisma = new PrismaClient();
 const argv = process.argv.slice(2);
 const apply = argv.includes("--apply");
-const sessionArg = argv.includes("--session") ? argv[argv.indexOf("--session") + 1] : null;
 
-// The rails that take no platform fee at all: cash never reaches a card intent, so a cash
-// order with no marker is not orphaned, it is a cash order.
-const CASH_RAILS = ["cod", "cash_on_delivery"];
+const readSessionArg = (): string | null => {
+  const index = argv.indexOf("--session");
+  if (index === -1) return null;
+  const value = argv[index + 1];
+  // A money script that loses its filter runs on every order in the database. --session
+  // with no id after it, or with another flag there instead, is a mistake to refuse rather
+  // than a reason to widen.
+  if (!value || value.startsWith("--")) {
+    console.error("--session needs a session id. Refusing to run without the filter you asked for.");
+    process.exit(1);
+  }
+  return value;
+};
+const sessionArg = readSessionArg();
 
 type Row = {
   id: string;
@@ -74,9 +90,7 @@ const main = async () => {
     orderBy: { id: "asc" },
   })) as Row[];
 
-  const candidates = rows.filter(
-    (row) => !CASH_RAILS.includes(String(row.paymentMethod ?? "").toLowerCase()),
-  );
+  const candidates = rows.filter((row) => !isCashOnDelivery(row.paymentMethod));
 
   const byIntent = new Map<string, Row[]>();
   for (const row of candidates) {
