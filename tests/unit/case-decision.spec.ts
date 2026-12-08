@@ -2162,3 +2162,39 @@ describe("a chargeback outranks a refunding decision", () => {
     expectClaimReleased();
   });
 });
+
+describe("the lost-chargeback close reads the count of every write it guards", () => {
+  it("rolls the whole close back when the refund status is not the one the transaction read", async () => {
+    // The status clear is a compare-and-set on the value the transaction read. A zero
+    // count there means the order is not the row this decision read, and carrying on
+    // would record the loss and the debit over an order still asking for a refund that
+    // is never sent.
+    prisma.order_cases.findUnique.mockResolvedValue({
+      ...openCase,
+      status: "open",
+      refundStatus: "manual_pending",
+      decisionAmountMinor: 30_00,
+    });
+    prisma.orders.findUnique.mockResolvedValue({
+      ...order,
+      refundedMinor: 30_00,
+      chargebackLostAt: new Date(),
+      chargebackLostMinor: 80_00,
+    });
+    prisma.__tx.orders.findUnique.mockResolvedValue({
+      refundedMinor: 30_00,
+      refundStatus: "manual_pending",
+    });
+    prisma.__tx.orders.updateMany.mockImplementation(async (args: any) =>
+      args?.where?.refundStatus === "manual_pending" ? { count: 0 } : { count: 1 },
+    );
+
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+    expect(result).toMatchObject({ ok: false, code: 409, reason: "decision_not_recorded" });
+    expect(String((result as any).message)).toContain("No refund was sent");
+    expect(prisma.__tx.order_cases.updateMany).not.toHaveBeenCalled();
+    expect(prisma.__tx.ledger_entries.create).not.toHaveBeenCalled();
+    expectClaimReleased();
+  });
+});

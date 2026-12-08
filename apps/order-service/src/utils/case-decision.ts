@@ -1273,13 +1273,26 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
                 );
               }
             }
-            // The order stops asking for a refund that will never be sent. Scoped to
-            // the status this read, so a refund that settled in between keeps its own.
-            if (String(freshOrder?.refundStatus ?? "").trim() === "manual_pending") {
-              await tx.orders.updateMany({
-                where: { id: existing.orderId, refundStatus: "manual_pending" },
+            // The order stops asking for a refund that will never be sent. Matched on
+            // the value this transaction read rather than on the literal the gate trims
+            // to: a stored "manual_pending " passes a trim and misses a literal, and the
+            // transaction would then carry on to record the loss and the debit over an
+            // order still sitting in the refund queue asking for money that is never
+            // coming - the dead end this arm exists to close, in a second place. With
+            // the value in the clause this is a compare-and-set, so a zero count means
+            // the row is not the one this transaction read, and the whole close rolls
+            // back rather than half-committing.
+            const refundStatusRead = freshOrder?.refundStatus ?? null;
+            if (String(refundStatusRead ?? "").trim() === "manual_pending") {
+              const cleared = await tx.orders.updateMany({
+                where: { id: existing.orderId, refundStatus: refundStatusRead },
                 data: { refundStatus: null },
               });
+              if (cleared.count !== 1) {
+                throw new Error(
+                  `the refund status on order ${existing.orderId} was not the one this transaction read, so nothing was written`,
+                );
+              }
             }
             // The seller's side of the loss. The debit is derived from the loss the
             // reconciliation close recorded on the order, its key is one per order, so
@@ -1660,9 +1673,11 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
       // settles it.
       message: !check.refunds
         ? `The decision could not be recorded. Nothing changed and no money moved. The case is still open; retrying is safe.`
-        : refundStatus === "manual_pending"
-          ? `The decision could not be recorded. No money has been paid out: a cash refund moves when an admin settles it. Retrying records the decision, and the payout is settled by hand afterwards.`
-          : `The refund was issued, but the decision could not be recorded. The case is still open. Retrying is safe: the same decision reuses the same refund key, so nothing is refunded twice. Check the provider before paying this out by hand.`,
+        : lostChargeback
+          ? `The decision could not be recorded. No refund was sent and no money moved: the bank had already returned the payment. The case is still open; retrying is safe.`
+          : refundStatus === "manual_pending"
+            ? `The decision could not be recorded. No money has been paid out: a cash refund moves when an admin settles it. Retrying records the decision, and the payout is settled by hand afterwards.`
+            : `The refund was issued, but the decision could not be recorded. The case is still open. Retrying is safe: the same decision reuses the same refund key, so nothing is refunded twice. Check the provider before paying this out by hand.`,
     };
   }
 
