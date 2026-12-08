@@ -29,7 +29,11 @@ const tx = {
       rows.push({ ...args.data });
       return {};
     }),
+    // The take-back reads the rows that justify a use: this answers from the same
+    // store the create above writes, so it sees the row the undo just put back.
+    count: jest.fn(async () => rows.length),
   },
+  coupon_claims: { count: jest.fn().mockResolvedValue(0) },
   coupon_user_usage: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
   discount_codes: {
     findUnique: jest.fn(),
@@ -144,10 +148,14 @@ it("closes the per-user reuse with the row the undo puts back", async () => {
   });
   // The row is back, so the allowance holds the use again: the next claim reads
   // the allowance, not the rows.
-  expect(tx.coupon_user_usage.updateMany).toHaveBeenCalledWith({
-    where: { couponId: "code-1", userId: "user-1" },
-    data: { count: { increment: 1 } },
-  });
+  // Asserted as "the increment landed on this buyer's row" rather than as an exact
+  // object: the take-back carries a ceiling now, and a literal here would go red on
+  // any future guard while the increment still landed. The ceiling has its own case.
+  const tookBack = tx.coupon_user_usage.updateMany.mock.calls.filter(
+    (call: any[]) => call[0]?.data?.count?.increment === 1,
+  );
+  expect(tookBack).toHaveLength(1);
+  expect(tookBack[0][0].where).toMatchObject({ couponId: "code-1", userId: "user-1" });
   // With the row back, the per-user limit sees the use and refuses this buyer
   // on the order that was just restored.
   await expect(resolveCouponFromDb("SAVE10", [], "user-1")).rejects.toThrow(

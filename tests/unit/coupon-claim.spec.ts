@@ -825,6 +825,52 @@ describe("a coupon use with no buyer attached", () => {
   });
 });
 
+describe("taking a use back with no claim in hand", () => {
+  // Row 750: the increment had no ceiling, and it is on the money path now that
+  // completion calls it for a claim the sweep already removed. The ceiling is the
+  // number of rows that justify a use - one redemption or one claim each - so the
+  // count can never be pushed above the rows behind it, however many times the
+  // call runs for the same use.
+  const usage = (count: number) => ({ couponId: "c1", userId: "u1", count });
+
+  it("takes the use back when the rows say the allowance is one short", async () => {
+    const { prisma, store } = makePrisma({ redemptions: [{ couponId: "c1", userId: "u1" }] });
+    store.usages.push(usage(0));
+
+    await retakeCouponUse({ prisma, couponId: "c1", userId: "u1" });
+
+    // One redemption row, one use: the count lands on the row that justifies it.
+    expect(store.usages).toEqual([usage(1)]);
+  });
+
+  it("adds nothing the second time, because the rows did not change", async () => {
+    const { prisma, store } = makePrisma({ redemptions: [{ couponId: "c1", userId: "u1" }] });
+    store.usages.push(usage(0));
+
+    await retakeCouponUse({ prisma, couponId: "c1", userId: "u1" });
+    await retakeCouponUse({ prisma, couponId: "c1", userId: "u1" });
+
+    // Two calls for one use: the allowance is the rows, not the calls. Without the
+    // ceiling this reads 2 and the buyer loses a use of the code for good.
+    expect(store.usages).toEqual([usage(1)]);
+  });
+
+  it("counts a claim the buyer still holds as a use this call may add", async () => {
+    const { prisma, store } = makePrisma({
+      redemptions: [{ couponId: "c1", userId: "u1" }],
+      claims: [
+        { id: "claim-1", couponId: "c1", userId: "u1", sessionId: "s2", expiresAt: new Date(Date.now() + 60000) },
+      ],
+    });
+    store.usages.push(usage(1));
+
+    await retakeCouponUse({ prisma, couponId: "c1", userId: "u1" });
+
+    // Two rows, two uses: the ceiling is the rows, not the redemptions alone.
+    expect(store.usages).toEqual([usage(2)]);
+  });
+});
+
 describe("a per-user limit switched on while a claim is in flight", () => {
   // A code can go from no per-user limit to a limit while checkouts are already
   // holding claims. Those buyers hold a claim row and no allowance document,
