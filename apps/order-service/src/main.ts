@@ -36,6 +36,7 @@ import {
   assertLedgerRefusalIndex,
   assertWithdrawalIndexes,
 } from "./utils/withdrawal-index";
+import { assertShopRefundIndex } from "./utils/shop-refund-index";
 import { createOrderLimiter } from './utils/create-order-limiter';
 import { parseTrustProxy } from '@packages/utils/trust-proxy';
 
@@ -130,6 +131,12 @@ const start = async () => {
   // answering "what is stuck" and starts answering "how often it was noticed".
   const refusalIndex = await assertLedgerRefusalIndex(prisma);
   console.log(`ledger_refusals unique index in place: ${refusalIndex}`);
+  // The one index here that guards a read rather than a write: the wallet's reserved-refund
+  // figure asks orders for one shop in a refund state, and without this pair it walks the
+  // shop's orders and filters each row. The number stays right and the page gets slower every
+  // month the shop sells, which is the kind of gap a deploy never hears about.
+  const shopRefundIndex = await assertShopRefundIndex(prisma);
+  console.log(`orders (shopId, refundStatus) index in place: ${shopRefundIndex}`);
   const server = app.listen(port, () => {
     console.log(`Order ServiceListening at http://localhost:${port}/api`);
   });
