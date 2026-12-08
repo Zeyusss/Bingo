@@ -200,3 +200,77 @@ it("the repair pass writes the reversal for an order that says refunded while th
   await repairSellerLedger();
   expect((await rowsFor(orderId)).filter((r) => r.entryType === "sale_reversal")).toHaveLength(1);
 }, 30000);
+
+it("finds a missing row past the size of any single page, and does not re-examine one fixed page", async () => {
+  const { shop } = await makeShop();
+  const old = await makeCashOrder(shop, { cashRemittedAt: { $date: "2026-11-01T09:00:00Z" } });
+  const middle = await makeCashOrder(shop, { cashRemittedAt: { $date: "2026-11-02T09:00:00Z" } });
+  const newest = await makeCashOrder(shop, { cashRemittedAt: { $date: "2026-11-03T09:00:00Z" } });
+  await repairSellerLedger();
+  for (const id of [old, middle]) {
+    expect((await rowsFor(id)).length).toBe(1);
+  }
+  // The newest loses its row: a pass that reads a fixed page of the oldest orders and
+  // stops would never come back to it.
+  await prisma.ledger_entries.deleteMany({ where: { orderId: newest } });
+  expect((await rowsFor(newest)).length).toBe(0);
+
+  await repairSellerLedger();
+  expect((await rowsFor(newest)).length).toBe(1);
+  expect((await rowsFor(old)).length).toBe(1);
+}, 30000);
+
+it("writes the second reversal when a first partial refund is already recorded", async () => {
+  const { shop } = await makeShop();
+  const orderId = await makeCashOrder(shop, { cashRemittedAt: { $date: "2026-12-06T09:00:00Z" } });
+  await repairSellerLedger();
+  expect((await rowsFor(orderId))[0].amountMinor).toBe(50000);
+
+  // A first partial refund of 9000, then a second refund taking the rest: the order
+  // says refunded with 20000 refunded in total, so the wallet may hold 30000 and not a
+  // piaster more. "A reversal exists" is true here and is exactly why the skip was wrong.
+  const now = new Date();
+  await insert("ledger_entries", {
+    _id: { $oid: hexId() }, orderId: { $oid: orderId }, shopId: { $oid: shop },
+    account: "seller", entryType: "sale_reversal", direction: "debit", amountMinor: 9000,
+    currency: "EGP", idempotencyKey: `order:${orderId}:reversal:1`,
+    availableAt: null, createdAt: { $date: now.toISOString() },
+  });
+  await prisma.orders.update({
+    where: { id: orderId },
+    data: { refundStatus: "refunded", refundedMinor: 20000 },
+  });
+
+  const result = await repairSellerLedger();
+  expect(result.reversalRowsWritten).toBeGreaterThanOrEqual(1);
+  const reversed = (await rowsFor(orderId))
+    .filter((r) => r.entryType === "sale_reversal")
+    .reduce((sum, r) => sum + r.amountMinor, 0);
+  expect(reversed).toBe(20000);
+}, 30000);
+
+it("counts a repair only when a row was written, not when the writer was called", async () => {
+  const { shop } = await makeShop();
+  const orderId = await makeCashOrder(shop, {
+    status: "Pending",
+    cashRemittedAt: { $date: "2026-12-06T09:00:00Z" },
+  });
+  const first = await repairSellerLedger();
+  expect(first.earningRowsWritten).toBe(0);
+  expect((await rowsFor(orderId)).length).toBe(0);
+}, 30000);
+
+it("answers the remittance of an order that cannot earn yet without calling it a failure", async () => {
+  const { shop } = await makeShop();
+  const orderId = await makeCashOrder(shop, { status: "Pending" });
+  const first = await callRoute(orderId);
+  expect(first.status).toBe(200);
+  expect(first.body).toMatchObject({ success: true, orderId });
+  expect(first.body.earningDue).toBeTruthy();
+  expect((await rowsFor(orderId)).length).toBe(0);
+
+  await prisma.orders.update({ where: { id: orderId }, data: { status: "Paid" } });
+  const second = await callRoute(orderId);
+  expect(second.status).toBe(200);
+  expect((await rowsFor(orderId)).length).toBe(1);
+}, 30000);
