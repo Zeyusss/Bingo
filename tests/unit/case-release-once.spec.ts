@@ -263,7 +263,7 @@ describe("the release sweep", () => {
         ),
       },
       // order-a has its release recorded, so its decided cases are not work.
-      orders: { findMany: jest.fn(async () => [{ id: "order-b" }, { id: "order-c" }]) },
+      orders: { findMany: jest.fn(async (args?: any) => [{ id: "order-b" }, { id: "order-c" }]) },
     };
     const outcomes: Record<string, any> = {
       "order-b": { released: true, amountMinor: 90_00, reason: "released" },
@@ -296,7 +296,7 @@ describe("the release sweep", () => {
     // release yet": the column set to null, and the field absent on a row written
     // before the column existed. A bare `releasedMinor: null` here would compile,
     // pass a mock and match nothing in production.
-    const orderQuery = db.orders.findMany.mock.calls[0][0];
+    const orderQuery: any = (db.orders.findMany as any).mock.calls[0][0];
     expect(Array.isArray(orderQuery.where.id.in)).toBe(true);
     expect(orderQuery.where.AND).toEqual([{ OR: [{ releasedMinor: null }, { releasedMinor: { isSet: false } }] }]);
     expect(orderQuery.where.releasedMinor).toBeUndefined();
@@ -384,13 +384,14 @@ describe("the release sweep's start bound", () => {
     const start = new Date("2026-12-01T00:00:00Z");
     const attempt = jest.fn(async () => ({ released: true, amountMinor: 90_00, reason: "released" }));
     const db = {
-      order_cases: { findMany: jest.fn(async () => [{ id: "case-1", orderId: "order-1" }]) },
-      orders: { findMany: jest.fn(async () => [{ id: "order-1" }]) },
+      order_cases: { findMany: jest.fn(async (args?: any) => [{ id: "case-1", orderId: "order-1" }]) },
+      orders: { findMany: jest.fn(async (args?: any) => [{ id: "order-1" }]) },
     };
 
     await releaseClosedCaseOrders({ db, now: NOW, start, attempt });
 
-    expect(db.order_cases.findMany.mock.calls[0][0].where.decidedAt).toEqual({ gte: start });
+    const pageQuery: any = (db.order_cases.findMany as any).mock.calls[0][0];
+    expect(pageQuery.where.decidedAt).toEqual({ gte: start });
   });
 });
 
@@ -420,21 +421,21 @@ describe("the historical set, as a report", () => {
     const before = new Date("2026-12-01T00:00:00Z");
     const db = {
       order_cases: {
-        findMany: jest.fn(async () => [
+        findMany: jest.fn(async (args?: any) => [
           decidedCase("case-1", "order-1", new Date("2026-11-01T00:00:00Z")),
           decidedCase("case-2", "order-2", new Date("2026-11-02T00:00:00Z")),
           decidedCase("case-3", "order-3", new Date("2026-11-03T00:00:00Z")),
         ]),
       },
       orders: {
-        findMany: jest.fn(async () => [
+        findMany: jest.fn(async (args?: any) => [
           { id: "order-1", deliveredAt: new Date("2026-10-30T00:00:00Z"), fundsFrozenAt: null, releasedMinor: null },
           { id: "order-2", deliveredAt: new Date("2026-10-31T00:00:00Z"), fundsFrozenAt: new Date("2026-11-02T00:00:00Z"), releasedMinor: 90_00 },
           { id: "order-3", deliveredAt: null, fundsFrozenAt: new Date("2026-11-03T00:00:00Z"), releasedMinor: null },
         ]),
       },
       ledger_entries: {
-        findMany: jest.fn(async () => [
+        findMany: jest.fn(async (args?: any) => [
           { orderId: "order-1", entryType: "sale_earning" },
           { orderId: "order-3", entryType: "cod_settlement" },
         ]),
@@ -459,7 +460,8 @@ describe("the historical set, as a report", () => {
     // (packages/utils/seller-ledger.ts:45) and a COD settlement is `cod_settlement`
     // (case-decision.ts:461). A list of "earning" matches nothing in this tree, and
     // "missing" is the answer that invites paying someone twice.
-    expect(db.ledger_entries.findMany.mock.calls[0][0].where.entryType).toEqual({ in: ["sale_earning", "cod_settlement"] });
+    const ledgerQuery: any = (db.ledger_entries.findMany as any).mock.calls[0][0];
+    expect(ledgerQuery.where.entryType).toEqual({ in: ["sale_earning", "cod_settlement"] });
 
     const second = await releaseSweepBacklog({ db, before, limit: 1, cursor: first.nextCursor });
 
