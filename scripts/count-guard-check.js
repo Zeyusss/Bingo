@@ -523,6 +523,16 @@ const ALLOW = [
   },
   {
     rule: "A",
+    file: "apps/order-service/src/controllers/order/payout-destinations.ts",
+    fn: "createPayoutDestination",
+    stmt:
+      "prisma.seller_payout_methods.updateMany({ where: { shopId, isDefault: true }, data: { isDefault: false }, })",
+    reason:
+      "Clearing the default flag on whichever destination currently holds it. Zero matches is the ordinary case - a shop adding its first destination has no default to clear - and the caller reads the row the create below returns, not this count. A miss cannot hide a second default either: the flag is set on the row this handler creates, so a shop with two defaults would have to be written by something else, and the read the seller sees lists every row it holds.",
+    fnHash: "ba5a6573953832b1",
+  },
+  {
+    rule: "A",
     file: "apps/order-service/src/controllers/order/payment.ts",
     fn: "recordPlatformFee",
     stmt:
