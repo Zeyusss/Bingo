@@ -224,4 +224,18 @@ describe("destinationAgeLabel", () => {
     expect(destinationAgeLabel(null, now)).toBe("");
     expect(destinationAgeLabel("nonsense", now)).toBe("");
   });
+
+it("promises only what the query delivers: the oldest hundred, not every request", async () => {
+  serve([{ ...baseRow, availableMinor: 12000, owedMinor: 0 }]);
+
+  const { container } = renderPage();
+
+  await waitFor(() =>
+    expect(container.textContent).toContain("The oldest requests waiting on a decision"),
+  );
+  // The endpoint is take: 100 with no cursor, so "Every request" claimed a completeness the
+  // query cannot deliver - and the rows it drops are the newest, the ones a seller is waiting
+  // on now.
+  expect(container.textContent).not.toContain("Every request waiting");
+  expect(container.textContent).toContain("up to a hundred at a time");
 });

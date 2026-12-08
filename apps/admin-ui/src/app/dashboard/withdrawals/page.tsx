@@ -199,8 +199,8 @@ const WithdrawalsQueuePage = () => {
         <div>
           <h1 className="text-2xl font-semibold text-gray-900">Seller withdrawals</h1>
           <p className="mt-1 text-sm text-gray-500">
-            Every request waiting on a decision, oldest first. Approve it, decline it with a
-            reason, or record what the rail paid.
+            The oldest requests waiting on a decision, up to a hundred at a time. Approve one,
+            decline it with a reason, or record what the rail paid.
           </p>
         </div>
         <div className="flex gap-3">
