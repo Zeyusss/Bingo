@@ -17,11 +17,17 @@
 const url = process.env.MONGO_TEST_URL ?? "";
 
 let prisma: any;
-let syncSellerLedgerForOrder: (orderId: string) => Promise<{ written: string[]; skipped: string }>;
+let syncSellerLedgerForOrder: (
+  orderId: string,
+  options?: { refundEventId?: string; refundSettled?: boolean },
+) => Promise<{ written: string[]; skipped: string; dropped?: string | null }>;
 let readShopLedger: (shopId: string, options?: { limit?: number }) => Promise<any[]>;
 let heldMinorForShop: (shopId: string) => Promise<number>;
 let paidDirectlyToSellerMinor: (shopId: string) => Promise<number>;
-let unattributedMinorForShop: (shopId: string) => Promise<{ minor: number; orderIds: string[] }>;
+let unattributedMinorForShop: (
+  shopId: string,
+) => Promise<{ minor: number; count: number; orderIds: string[] }>;
+let discountMinorForShop: (shopId: string) => Promise<number>;
 let getSellerWallet: (req: any, res: any, next: any) => Promise<any>;
 let walletBalanceOf: any;
 
@@ -633,5 +639,51 @@ describe("the coupon discount line", () => {
 
     // 50.00 fully refunded -> 0; 100.00 half refunded -> 50.00; 20.00 kept -> 20.00.
     expect(await discountMinorForShop(fresh.shopId)).toBe(0 + 5000 + 2000);
+  });
+});
+
+describe("a partial refund on an order that is not marked refunded", () => {
+  it("never turns a change in what the order is worth into a reversal", async () => {
+    // The gate has to be observable, or it is a comment. A settled refund is one
+    // way the money owed can open up; an order edited down after the seller was
+    // credited is another, and nobody paid the buyer anything back for it. The
+    // reversal is gated on a refund, not on the arithmetic disagreeing.
+    const fresh = await makeShop();
+    const orderId = await makeOrder({ shopId: fresh.shopId, deliveredAt: "2026-11-25T10:00:00Z" });
+    await syncSellerLedgerForOrder(orderId);
+    await setOrder(orderId, { total: 400 });
+    await syncSellerLedgerForOrder(orderId, { refundEventId: "re_edit" });
+    expect((await rowsFor(orderId)).filter((row) => row.entryType === "sale_reversal")).toHaveLength(0);
+  });
+
+  it("reverses the money the buyer got back, and only when the caller saw it settle", async () => {
+    // The reviewer's measurement, turned into a case: a partial refund leaves the
+    // order's status untouched, so a reversal gated on refundStatus === "refunded"
+    // never fired and the wallet counted the whole earning while the buyer had part
+    // of it back.
+    const fresh = await makeShop();
+    const orderId = await makeOrder({ shopId: fresh.shopId, deliveredAt: "2026-11-25T10:00:00Z" });
+    await syncSellerLedgerForOrder(orderId);
+
+    // The same order, twice: first as a reservation nobody has confirmed, then as
+    // money the caller watched move.
+    await setOrder(orderId, { refundedMinor: 10000 });
+    await syncSellerLedgerForOrder(orderId, { refundEventId: "re_reserved" });
+    expect((await rowsFor(orderId)).filter((row) => row.entryType === "sale_reversal")).toHaveLength(0);
+
+    await syncSellerLedgerForOrder(orderId, { refundEventId: "re_partial", refundSettled: true });
+    const reversals = (await rowsFor(orderId)).filter((row) => row.entryType === "sale_reversal");
+    expect(reversals).toHaveLength(1);
+    expect(reversals[0].amountMinor).toBe(9000);
+    expect(reversals[0].idempotencyKey).toBe(`order:${orderId}:reversal:re_partial`);
+
+    // And the balance follows: the order is worth 400.00 kept, less its fee share.
+    const balance = walletBalanceOf(await readShopLedger(fresh.shopId), {
+      now: new Date("2026-12-20T00:00:00Z"),
+      heldMinor: 0,
+      pendingRequestMinor: 0,
+    });
+    expect(balance.grossEarnedMinor).toBe(36000);
+    expect(balance.reversedMinor).toBe(9000);
   });
 });

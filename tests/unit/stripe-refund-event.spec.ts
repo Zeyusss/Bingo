@@ -468,7 +468,12 @@ describe("charge.refunded", () => {
     });
     await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 1000, currency: "egp" });
 
-    expect(mockSyncQuietly).toHaveBeenCalledWith("o1", expect.anything(), { refundEventId: "re_1" });
+    // The flag is the point: a partial refund leaves the order's status alone, so the
+    // writer only reverses it because the caller says it watched this refund settle.
+    expect(mockSyncQuietly).toHaveBeenCalledWith("o1", expect.anything(), {
+      refundEventId: "re_1",
+      refundSettled: true,
+    });
   });
 
   it("attributes a partial refund that names its order, on a payment covering several", async () => {

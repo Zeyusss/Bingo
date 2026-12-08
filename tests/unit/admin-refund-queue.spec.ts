@@ -604,7 +604,9 @@ describe("settleManualOrderRefund", () => {
     // lands, sees "manual" and writes nothing - so it must throw here and fail.
     expect(next).not.toHaveBeenCalled();
     expect(res.status).toHaveBeenCalledWith(200);
-    expect(mockSyncQuietly).toHaveBeenCalledWith("o1", expect.anything());
+    expect(mockSyncQuietly).toHaveBeenCalledWith("o1", expect.anything(), {
+      refundSettled: true,
+    });
     expect((globalThis as any).__txDone).toBe(true);
     mockSyncQuietly.mockReset();
   });

@@ -15,10 +15,20 @@ jest.mock("@packages/libs/prisma", () => {
   const api = {
     // One snapshot per sync, in call order: the two racers deliberately disagree
     // about how much has been refunded, which is what makes a dropped debit visible.
-    orders: { findUnique: async () => state.snapshots.shift() ?? null },
+    orders: {
+      findUnique: async () => state.snapshots.shift() ?? null,
+      // The coupon read asks by id; the unattributed read asks for the shop's paid
+      // orders. Answering the wrong one made the zero-total case pass for nothing.
+      findMany: async (args: any) =>
+        args?.where?.id ? (state.earningOrders ?? []) : (state.paidOrders ?? []),
+    },
     shops: { findUnique: async () => ({ sellers: { releaseDelayDays: null } }) },
     ledger_entries: {
-      findMany: async () => {
+      // The unattributed read asks for the shop's oldest row first.
+      findFirst: async () => (state.rows.length > 0 ? { createdAt: new Date("2026-11-01T00:00:00Z") } : null),
+      findMany: async (args: any) => {
+        // The coupon read asks for orders by id; the ledger reads ask for rows.
+        if (args?.where?.id) return state.earningOrders ?? [];
         state.findManyCalls += 1;
         // The barrier: hold each racer's read until both have arrived, so both see
         // the same rows and compute the same next sequence number. Without it the
@@ -33,6 +43,7 @@ jest.mock("@packages/libs/prisma", () => {
           entryType: r.entryType,
           direction: r.direction,
           amountMinor: r.amountMinor,
+          orderId: r.orderId ?? "o1",
         }));
       },
       create: async ({ data }: any) => {
@@ -129,5 +140,35 @@ describe("two syncs racing on one order", () => {
     await Promise.all([syncSellerLedgerForOrder("o1"), syncSellerLedgerForOrder("o1")]);
 
     expect(reversals()).toEqual([9000]);
+  });
+});
+
+describe("the unattributed guard", () => {
+  it("reports nothing when the shop has no ledger row, instead of reading every order", async () => {
+    // Without this guard the read is unbounded over every Paid order the shop ever
+    // had, which is exactly the day-one case: the wallet starts empty and the shop
+    // may have years of orders behind it. Deleting the guard must fail here, not
+    // only in the integration run that needs a mongod.
+    reset();
+    probe().paidOrders = [
+      { ...order(null, null), id: "o9", fundsHeldBy: null, total: 500, platformFeeMinor: 5000 },
+    ];
+    const { unattributedMinorForShop } = require("../../apps/order-service/src/utils/seller-ledger-write");
+    expect(await unattributedMinorForShop("shop-1")).toEqual({ minor: 0, count: 0, orderIds: [] });
+  });
+});
+
+describe("the coupon line on an order worth nothing", () => {
+  it("contributes nothing and does not throw", async () => {
+    reset();
+    // A zero-total order with a discount above zero is the branch that used to read
+    // a fraction defined below it. It earns the seller nothing, so it costs them
+    // nothing on the coupon line either.
+    probe().rows = [
+      { entryType: "sale_earning", direction: "credit", amountMinor: 0, idempotencyKey: "order:o0:earning", orderId: "o0" },
+    ];
+    probe().earningOrders = [{ id: "o0", discountAmount: 25, total: 0, refundedMinor: 0 }];
+    const { discountMinorForShop } = require("../../apps/order-service/src/utils/seller-ledger-write");
+    expect(await discountMinorForShop("shop-1")).toBe(0);
   });
 });

@@ -1440,6 +1440,7 @@ export const createOrder = async (
             // replay of the same webhook produces the same set and writes nothing.
             await syncSellerLedgerQuietly(order.id, logger, {
               refundEventId: refundEventIdOf(refundsNow),
+              refundSettled: true,
             });
           }
         }
@@ -1868,6 +1869,9 @@ export const createOrder = async (
       for (const placedOrderId of placedOn) {
         await syncSellerLedgerQuietly(placedOrderId, logger, {
           refundEventId: partialRefundEventId,
+          // This branch only runs on refunds the provider reports as settled, so the
+          // money is back even though the order's status stays where it was.
+          refundSettled: true,
         });
       }
 
@@ -4189,7 +4193,7 @@ export const settleManualOrderRefund = async (
     // The money went out by hand, so the seller's wallet owes the reversal now.
     // This arm used to write the status and return without it, which left the one
     // path with a coarse key also being the one path with no reversal at all.
-    await syncSellerLedgerQuietly(orderId, logger);
+    await syncSellerLedgerQuietly(orderId, logger, { refundSettled: true });
 
     if (owedMinor === 0) {
       // Nothing was owed, so there is no payout to record. Said out loud rather

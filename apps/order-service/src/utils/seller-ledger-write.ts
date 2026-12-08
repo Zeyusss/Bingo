@@ -101,7 +101,19 @@ export const releaseDelayDaysForShop = async (shopId: string): Promise<number> =
     : DEFAULT_RELEASE_DELAY_DAYS;
 };
 
-export type SyncResult = { written: string[]; skipped: string };
+export type SyncResult = {
+  written: string[];
+  skipped: string;
+  /**
+   * A debit the ledger owes and could not write, in words. Null when everything
+   * owed is written. The loop gives up after three attempts because it can only
+   * lose to a finite number of writers - but "gave up" must not look like "nothing
+   * to do": the same refund event seen again with a larger amount builds the same
+   * key, is refused every time, and would otherwise leave the difference silently
+   * unrecorded.
+   */
+  dropped?: string | null;
+};
 
 /**
  * Bring one order's ledger rows up to date. Safe to call on every transition and
@@ -113,15 +125,15 @@ export type SyncResult = { written: string[]; skipped: string };
  */
 export const syncSellerLedgerForOrder = async (
   orderId: string,
-  options: { refundEventId?: string } = {},
+  options: { refundEventId?: string; refundSettled?: boolean } = {},
 ): Promise<SyncResult> => {
   const order = (await prisma.orders.findUnique({
     where: { id: orderId },
     select: ORDER_LEDGER_SELECT,
   })) as OrderForLedger | null;
 
-  if (!order) return { written: [], skipped: "order-not-found" };
-  if (!order.shopId) return { written: [], skipped: "order-has-no-shop" };
+  if (!order) return { written: [], skipped: "order-not-found", dropped: null };
+  if (!order.shopId) return { written: [], skipped: "order-has-no-shop", dropped: null };
 
   const written: string[] = [];
   const shopId = String(order.shopId);
@@ -168,6 +180,19 @@ export const syncSellerLedgerForOrder = async (
     reversals: rows.filter((row) => row.entryType === SELLER_ENTRY.reversal).length,
   });
 
+  // What the order is worth now. `netRevenueOf` only takes a refund off the
+  // order's worth when its status says "refunded", and a partial refund leaves the
+  // status where it was - so a settled partial refund would read as money the
+  // seller still has, and the difference against the ledger would be zero. When the
+  // caller has watched the money move, the order is viewed with the status its
+  // refund has earned: the same rule a full refund uses, not a second one.
+  const settledViewOf = (subject: OrderForLedger): OrderForLedger =>
+    options.refundSettled === true &&
+    subject.refundStatus !== "refunded" &&
+    Math.round(Number(subject.refundedMinor ?? 0)) > 0
+      ? { ...subject, refundStatus: "refunded" }
+      : subject;
+
   // The reversal's key carries how many reversals this order already has, not a
   // value read off the order: the refunded amount can come back down when a case
   // is reopened, and a key built from it would collide with a later, genuine
@@ -186,7 +211,7 @@ export const syncSellerLedgerForOrder = async (
     const rows = await recordedRowsOf();
     const totals = totalsOf(rows);
     if (totals.credited <= 0) break;
-    const reversal = reversalEntryFor(order, totals.credited - totals.reversed, {
+    const reversal = reversalEntryFor(settledViewOf(order), totals.credited - totals.reversed, {
       reversalSeq: totals.reversals + 1,
       refundEventId: options.refundEventId,
     });
@@ -200,6 +225,17 @@ export const syncSellerLedgerForOrder = async (
     // what it wrote; if its row already covers the money owed, nothing is left to
     // write and the loop ends with no second debit.
   }
+
+  // Whatever is still owed after the attempts is a movement this run could not
+  // write: named with the key and the amount so it can be repaired by hand.
+  const afterTotals = totalsOf(await recordedRowsOf());
+  const stillOwed =
+    afterTotals.credited - afterTotals.reversed - (sellerEarningMinorOf(settledViewOf(order)) ?? 0);
+  const dropped =
+    afterTotals.credited > 0 && stillOwed > 0
+      ? `reversal of ${stillOwed} minor units on order ${order.id} could not be written` +
+        `${options.refundEventId ? ` under order:${order.id}:reversal:${options.refundEventId}` : ""}`
+      : null;
 
   // A chargeback is not a refund and is written whether or not the order ever
   // earned: if the bank takes money the platform collected before delivery, the
@@ -216,26 +252,39 @@ export const syncSellerLedgerForOrder = async (
     written.push(chargeback.idempotencyKey);
   }
 
-  return { written, skipped: "" };
+  return { written, skipped: "", dropped };
 };
 
 /**
  * Sync without ever failing the caller. Every caller of this is a request or a
- * job that has already done the thing the money is about: a delivery is marked,
- * a refund has settled. Losing the ledger row is a repair for the reconcile pass,
- * while a 500 on the delivery would leave the seller unable to mark anything
- * delivered because the books were briefly unreachable.
+ * job that has already done the thing the money is about: a delivery is marked, a
+ * refund has settled. A 500 there would leave the seller unable to mark anything
+ * delivered because the books were briefly unreachable, so the failure is logged
+ * instead - and logged loudly, naming the order and the movement, because there is
+ * no scheduled writer that will come back for it. The only job touching this ledger
+ * is the lifecycle job, which syncs one order on a delivery transition.
  */
 export const syncSellerLedgerQuietly = async (
   orderId: string,
   log: { error: (message: string) => void },
-  options: { refundEventId?: string } = {},
+  options: { refundEventId?: string; refundSettled?: boolean } = {},
 ): Promise<void> => {
   try {
-    await syncSellerLedgerForOrder(orderId, options);
+    const result = await syncSellerLedgerForOrder(orderId, options);
+    if (result.dropped) {
+      log.error(
+        `[seller-ledger] LOST MOVEMENT: ${result.dropped}. No repair pass exists yet - this needs a person or the reconcile slice.`,
+      );
+    }
   } catch (error: any) {
+    // Loud, and specific enough to repair by hand: there is no sweep that walks
+    // orders into this ledger yet, and for a refunded order nothing transitions
+    // again, so a lost reversal stays lost until somebody acts on this line. The
+    // order id and the refund event are the two things needed to find it.
     log.error(
-      `[seller-ledger] could not write the ledger for order ${orderId}: ${error?.message}. The reconcile pass will write it.`,
+      `[seller-ledger] LOST MOVEMENT: could not write the ledger for order ${orderId}` +
+        `${options.refundEventId ? ` (refund event ${options.refundEventId})` : ""}: ${error?.message}. ` +
+        `No repair pass exists yet - this needs a person or the reconcile slice.`,
     );
   }
 };
@@ -403,7 +452,12 @@ export const discountMinorForShop = async (shopId: string): Promise<number> => {
     if (discount <= 0) return sum;
     const totalMinor = Math.round(Number(order.total ?? 0) * 100);
     const refunded = Math.max(0, Math.round(Number(order.refundedMinor ?? 0)));
-    if (totalMinor <= 0) return sum + Math.round(discount * keptFraction);
+    // An order worth nothing contributes nothing. The coupon line exists to show the
+    // discount the seller carried on orders it earned on; a zero-total order earned
+    // nothing - the whole entitlement was clamped to zero, and that clamp is the
+    // platform's cost, not the seller's. The kept fraction is 0 here by definition,
+    // which is also why this branch cannot use the const below it.
+    if (totalMinor <= 0) return sum;
     const keptFraction = Math.max(0, Math.min(1, 1 - refunded / totalMinor));
     return sum + Math.round(discount * keptFraction);
   }, 0);

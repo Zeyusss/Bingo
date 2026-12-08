@@ -208,6 +208,18 @@ export const reversalEntryFor = (
   recordedNetMinor: number,
   options: { reversalSeq: number; refundEventId?: string | null },
 ): PlannedEntry | null => {
+  // The reversal is gated on the order's status saying the refund happened, and on
+  // nothing else. A partial refund leaves that status untouched, so the caller that
+  // watched the money move hands this function a view of the order whose status its
+  // refund has earned (`settledViewOf` in seller-ledger-write). Keeping a second
+  // switch here - an option that opened the same gate - meant two places decided the
+  // same question, and the one inside this function could not be observed by any
+  // case: turning it off changed no outcome, which is the definition of dead code in
+  // a money path.
+  //
+  // `refundedMinor` above zero is NOT the test on its own: it is also a reservation
+  // written before the payout, and a reservation that fails is released. A debit
+  // fired on it could not be taken back.
   if (order.refundStatus !== "refunded") return null;
   const current = sellerEarningMinorOf(order);
   if (current === null) return null;
