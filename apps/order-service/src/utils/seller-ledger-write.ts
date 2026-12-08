@@ -22,6 +22,7 @@ import prisma from "@packages/libs/prisma";
 import { isCashOnDelivery } from "@packages/utils/payment-method";
 import { bumpWalletLock } from "./wallet-lock";
 import { orderMoneyOf } from "@packages/utils/order-money";
+import { netRevenueOf } from "@packages/utils/order-status";
 import {
   DEFAULT_RELEASE_DELAY_DAYS,
   RESERVATION_REFUND_STATES,
@@ -765,26 +766,45 @@ export const discountMinorForShop = async (shopId: string): Promise<number> => {
 
   const orders = (await prisma.orders.findMany({
     where: { id: { in: ids } },
-    select: { discountAmount: true, total: true, refundedMinor: true },
-  })) as Array<{ discountAmount: number | null; total: number | null; refundedMinor: number | null }>;
+    // Every field `netRevenueOf` reads, because the kept fraction below is that function's
+    // answer rather than a second opinion about the same order.
+    select: {
+      discountAmount: true,
+      total: true,
+      refundedMinor: true,
+      refundStatus: true,
+      refundSettledMinor: true,
+      refundUnattributedAt: true,
+    },
+  })) as Array<{
+    discountAmount: number | null;
+    total: number | null;
+    refundedMinor: number | null;
+    refundStatus: string | null;
+    refundSettledMinor: number | null;
+    refundUnattributedAt: Date | null;
+  }>;
 
-  // Prorated by what the seller kept. A refund takes the order's money back in
-  // proportion, and the coupon is part of that money: a half-refunded order still
-  // cost the seller half its discount, and dropping the whole line for it would
-  // understate a cost the seller is still carrying. A fully refunded order
-  // contributes nothing, because nothing stayed with them.
+  // Prorated by what the seller kept, and the kept fraction is `netRevenueOf`'s answer -
+  // the same function the revenue line is built from, read the same way
+  // `product-line-totals.ts` reads it. `refundedMinor` alone cannot say what the seller
+  // kept: it is the commitment column, written at the full total the moment a refund is
+  // committed or reserved, so prorating on it cut the coupon line for a refund nobody had
+  // sent yet - and on a full reservation it dropped the line to zero while the order still
+  // counted at full value on the revenue line beside it. A settled partial now cuts the
+  // line in proportion, a reservation leaves it at full, and a fully refunded order
+  // contributes nothing because nothing stayed with them.
   return orders.reduce((sum, order) => {
     const discount = Math.round(Number(order.discountAmount ?? 0) * 100);
     if (discount <= 0) return sum;
     const totalMinor = Math.round(Number(order.total ?? 0) * 100);
-    const refunded = Math.max(0, Math.round(Number(order.refundedMinor ?? 0)));
     // An order worth nothing contributes nothing. The coupon line exists to show the
     // discount the seller carried on orders it earned on; a zero-total order earned
     // nothing - the whole entitlement was clamped to zero, and that clamp is the
     // platform's cost, not the seller's. The kept fraction is 0 here by definition,
     // which is also why this branch cannot use the const below it.
     if (totalMinor <= 0) return sum;
-    const keptFraction = Math.max(0, Math.min(1, 1 - refunded / totalMinor));
+    const keptFraction = Math.max(0, Math.min(1, netRevenueOf(order) / (totalMinor / 100)));
     return sum + Math.round(discount * keptFraction);
   }, 0);
 };
