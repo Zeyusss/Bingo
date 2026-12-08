@@ -58,6 +58,20 @@ jest.mock("../../apps/order-service/src/utils/payment-provider", () => ({
 // The completion a keep-the-money decision re-runs (row 729). Mocked because
 // what it does is proved in its own specs; what is asserted here is that the
 // decision asks for it, with the claim that makes the sale stand.
+// The writer, wrapped so a case can see the client it was handed. It delegates to the real
+// one, because the rest of this file depends on what the writer actually does with this
+// fixture; only the call itself is observed. Same shape as guarded-write-counts and
+// stripe-refund-event, and for the same reason: the in-transaction writer is the contract,
+// and the quiet belt writes the same key afterwards, so nothing else distinguishes them.
+jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => {
+  const actual = jest.requireActual("../../apps/order-service/src/utils/seller-ledger-write");
+  return {
+    ...actual,
+    syncSellerLedgerInTransaction: jest.fn(actual.syncSellerLedgerInTransaction),
+    syncSellerLedgerQuietly: jest.fn(actual.syncSellerLedgerQuietly),
+  };
+});
+
 jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
   __esModule: true,
   completeOrders: jest.fn(),
@@ -1578,5 +1592,67 @@ describe("row 729: a case decided with the money kept completes the order it lea
         note: expect.stringContaining("no payment intent"),
       }),
     });
+  });
+});
+
+describe("the seller's reversal rides the decision's transaction", () => {
+  const writer = require("../../apps/order-service/src/utils/seller-ledger-write");
+  const decide = () =>
+    decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" } as any);
+
+  it("hands the writer the decision's own transaction", async () => {
+    writer.syncSellerLedgerInTransaction.mockClear();
+
+    const result = await decide();
+
+    expect(result.ok).toBe(true);
+    expect(result.refundStatus).toBe("refunded");
+    expect(writer.syncSellerLedgerInTransaction).toHaveBeenCalled();
+    // (orderId, client, options): the second argument is what the reversal is written
+    // through. The plain client here would put the status and the reversal in two commits,
+    // which is the defect this site is pinned against.
+    expect(writer.syncSellerLedgerInTransaction.mock.calls[0][1]).toBe(prisma.__tx);
+  });
+
+  it("leaves the order where it was when the ledger write throws, and keeps Prisma's text off the screen", async () => {
+    // The order row, and a transaction that reverts it when the callback throws - which is
+    // what the database does. The control runs first, without the failure, so "not marked
+    // refunded" cannot pass on a fake that never applied the status write at all.
+    const orderRow: Record<string, any> = {};
+    prisma.$transaction.mockImplementation(async (fn: any) => {
+      const before = { ...orderRow };
+      prisma.__tx.orders.updateMany.mockImplementation(async (args: any) => {
+        Object.assign(orderRow, args?.data ?? {});
+        return { count: 1 };
+      });
+      try {
+        return await fn(prisma.__tx);
+      } catch (error) {
+        for (const key of Object.keys(orderRow)) delete orderRow[key];
+        Object.assign(orderRow, before);
+        throw error;
+      }
+    });
+
+    const control = await decide();
+    expect(control.ok).toBe(true);
+    expect(orderRow.refundStatus).toBe("refunded");
+
+    delete orderRow.refundStatus;
+    writer.syncSellerLedgerInTransaction.mockImplementationOnce(async () => {
+      throw new Error(
+        "ledger_entries: unique index shopId_key_1 at /app/packages/utils/seller-ledger.ts:88",
+      );
+    });
+    const result = await decide();
+
+    expect(result).toMatchObject({ ok: false, code: 409, reason: "decision_not_recorded" });
+    // The admin's sentence, and Prisma's text only in the log.
+    expect(result.message).not.toContain("ledger_entries");
+    expect(result.message).not.toContain("seller-ledger.ts");
+    expect(prisma.__tx.orders.updateMany).toHaveBeenCalled();
+    // The status write was inside the transaction the ledger failure aborted, so the order
+    // is not left marked refunded.
+    expect(orderRow.refundStatus).toBeUndefined();
   });
 });

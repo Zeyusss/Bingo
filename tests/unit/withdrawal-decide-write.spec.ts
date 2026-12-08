@@ -431,3 +431,21 @@ describe("the shop barrier, and the retry that makes it usable", () => {
     expect((outcome as any).message).toContain("nothing was written");
   }, 20000);
 });
+
+describe("the balance the payout reads is the transaction's", () => {
+  it("reads the shop ledger through the transaction client, not the plain one", async () => {
+    const { client, tx } = fakeClient(approvedRow());
+    const outcome = await decideWithdrawalById(
+      { id: "wd_1", action: "pay", actor: "admin", settledMinor: 50_000, payoutReference: "PMB-1", now: NOW },
+      client as any,
+    );
+    expect(outcome.ok).toBe(true);
+    // The refusal is only worth what its read is worth. Swapping tx for prisma at the
+    // readShopLedger call turns this red.
+    expect(tx.ledger_entries.findMany).toHaveBeenCalled();
+    // The module-level client is the one a read outside the transaction would use, and it
+    // is not read at all on this path.
+    const prismaMock = require("@packages/libs/prisma").default;
+    expect(prismaMock.ledger_entries.findMany).not.toHaveBeenCalled();
+  });
+});
