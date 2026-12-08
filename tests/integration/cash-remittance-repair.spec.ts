@@ -19,12 +19,17 @@ jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => {
   return {
     ...actual,
     __ledgerState: state,
-    syncSellerLedgerForOrder: jest.fn(async (orderId: string) => {
+    // The second argument travels through. The pass hands the writer
+    // `{ refundSettled: true }` for every row it selected, and a wrapper that dropped
+    // the options made the writer refuse every reversal the pass asked for - so the
+    // reservation cases below passed with the selection clause removed. The harness,
+    // not the code, was answering "no debit".
+    syncSellerLedgerForOrder: jest.fn(async (orderId: string, options?: Record<string, unknown>) => {
       if (state.failNext > 0) {
         state.failNext -= 1;
         throw new Error("the ledger write failed");
       }
-      return actual.syncSellerLedgerForOrder(orderId);
+      return actual.syncSellerLedgerForOrder(orderId, options);
     }),
   };
 });
@@ -293,17 +298,33 @@ it("does not debit a refund that is still pending at the provider", async () => 
   expect(reversals).toHaveLength(0);
 }, 30000);
 
-it("does not debit a refund that failed", async () => {
+it("does not debit the reservation a refund the provider refused leaves", async () => {
   const { shop } = await makeShop();
   const orderId = await makeCashOrder(shop, { cashRemittedAt: { $date: "2026-12-06T09:00:00Z" } });
   await repairSellerLedger();
+  expect((await rowsFor(orderId))[0].amountMinor).toBe(50000);
 
-  // A failed refund never moves money back, and nothing lowers refundedMinor for it
-  // because there is no charge.refund.updated handler. The status never says
-  // "refunded", and that is the only settled evidence the order record carries.
+  // A refund the provider refused leaves the money where it was, and what it leaves
+  // behind is a reservation plus the status that asks for a person: "manual", with the
+  // reason in refundNote. The status never says "refunded", and that is the only
+  // settled evidence the order record carries.
+  //
+  // The state this case used to build - refundStatus null with refundedMinor above the
+  // reversal total - is byte for byte the state a settled partial card refund leaves,
+  // because the webhook writes the amount and leaves the status where it was. That is
+  // the state this arm exists to repair, so a fixture cannot be both and this one is
+  // the failure the code actually writes.
+  const { recordRefundedMinor } = require("../../apps/order-service/src/utils/order-refund-record");
+  await recordRefundedMinor({
+    tx: prisma,
+    orderId,
+    amountMinor: 10000,
+    orderTotalMinor: 50000,
+    moneyMoved: false,
+  });
   await prisma.orders.update({
     where: { id: orderId },
-    data: { refundStatus: null, refundedMinor: 10000 },
+    data: { refundStatus: "manual", refundNote: "the provider refused the refund" },
   });
   await repairSellerLedger();
   const reversals = (await rowsFor(orderId)).filter((r) => r.entryType === "sale_reversal");

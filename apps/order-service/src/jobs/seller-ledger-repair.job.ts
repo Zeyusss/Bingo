@@ -29,6 +29,7 @@ import {
 } from "@packages/utils/seller-ledger";
 import { isCashOnDelivery } from "@packages/utils/payment-method";
 import { ORDER_LEDGER_SELECT, syncSellerLedgerForOrder } from "../utils/seller-ledger-write";
+import { sellerLedgerReversalWhere } from "../utils/seller-ledger-repair-filters";
 
 const logger = createLogger("order-service");
 const PAGE_SIZE = 200;
@@ -151,60 +152,47 @@ export const repairSellerLedger = async (): Promise<RepairResult> => {
   // status where it was, so selecting only refundStatus "refunded" never looked at
   // one. `refundedMinor` above the reversal total is the order record's own evidence
   // that money went back beyond what the wallet has debited.
-  result.examined += await eachOrder(
-    {
-      isDeleted: false,
-      // Either the status says the refund happened (a full refund, where refundedMinor
-      // can still be null because the whole order went back) or the refunded total is
-      // above zero and the order is not sitting in a reservation state.
-      //
-      // That second clause is the whole safety of this arm. `refundedMinor` counts a
-      // refund the moment the provider creates it, and it is ALSO the reservation a
-      // manual cash refund writes before anybody is paid (recordRefundedMinor with
-      // moneyMoved: false). A reservation is not money the buyer has back, and the
-      // writer's own gate says so - reversalEntryFor refuses to fire on refundedMinor
-      // alone because "a debit fired on it could not be taken back". This pass was
-      // handing the writer `refundSettled: true` for every one of those rows, which is
-      // the caller lying to a correct gate: a manual_pending order with a 50000
-      // reservation and a 45000 earning was debited 45000, the buyer was never paid,
-      // and nothing reverses it - the settle finds nothing left owed and a reopen
-      // releases the reservation while the debit stays.
-      OR: [
-        { refundStatus: "refunded" },
-        {
-          refundedMinor: { gt: 0 },
-          NOT: { refundStatus: { in: ["manual_pending", "pending", "manual"] } },
-        },
-      ],
-    },
-    async (order) => {
-      await guarded(
-        "write the reversal",
-        order.id,
-        async () => {
-          const full = (await prisma.orders.findUnique({
-            where: { id: order.id },
-            select: ORDER_LEDGER_SELECT,
-          })) as any;
-          if (!full) return;
-          const totals = await totalsFor(order.id);
-          if (!totals.hasEarning) return;
-          const settledView = { ...full, refundStatus: "refunded" } as OrderForLedger;
-          const stillOwed = sellerEarningMinorOf(settledView);
-          if (stillOwed === null) return;
-          const owed = totals.credited - totals.reversed - stillOwed;
-          if (owed <= 0) return;
-          // The order record proves the money went back, so the writer is handed the
-          // view its refund has earned: a partial refund never sets the order's status,
-          // and without this the writer would refuse the row it exists to write.
-          await syncSellerLedgerForOrder(order.id, { refundSettled: true });
-          const after = await totalsFor(order.id);
-          if (after.reversed > totals.reversed) result.reversalRowsWritten += 1;
-        },
-        counters,
-      );
-    },
-  );
+  // The safety of this arm is the selection, not the writer. `refundedMinor` counts a
+  // refund the moment the provider creates it, and it is ALSO the reservation a manual
+  // refund writes before anybody is paid (recordRefundedMinor with moneyMoved: false).
+  // Handing the writer `refundSettled: true` for one of those is the caller lying to a
+  // correct gate: `settledViewOf` rewrites the status for any caller that passes the
+  // flag, so the writer has nothing left to refuse with. A manual_pending order with a
+  // 50000 reservation and a 45000 earning was debited 45000 that way, the buyer was
+  // never paid, and nothing reverses it - the settle finds nothing left owed and a
+  // reopen releases the reservation while the debit stays.
+  //
+  // So the selection excludes the reservation states, and it keeps an order whose
+  // `refundStatus` was never written, which is the settled-partial-refund population
+  // this arm exists for. It lives in seller-ledger-repair-filters.ts because the
+  // absence has to go through unset() to match at all.
+  result.examined += await eachOrder(sellerLedgerReversalWhere(), async (order) => {
+    await guarded(
+      "write the reversal",
+      order.id,
+      async () => {
+        const full = (await prisma.orders.findUnique({
+          where: { id: order.id },
+          select: ORDER_LEDGER_SELECT,
+        })) as any;
+        if (!full) return;
+        const totals = await totalsFor(order.id);
+        if (!totals.hasEarning) return;
+        const settledView = { ...full, refundStatus: "refunded" } as OrderForLedger;
+        const stillOwed = sellerEarningMinorOf(settledView);
+        if (stillOwed === null) return;
+        const owed = totals.credited - totals.reversed - stillOwed;
+        if (owed <= 0) return;
+        // The order record proves the money went back, so the writer is handed the
+        // view its refund has earned: a partial refund never sets the order's status,
+        // and without this the writer would refuse the row it exists to write.
+        await syncSellerLedgerForOrder(order.id, { refundSettled: true });
+        const after = await totalsFor(order.id);
+        if (after.reversed > totals.reversed) result.reversalRowsWritten += 1;
+      },
+      counters,
+    );
+  });
 
   // 3. The mirror: an earning row on a cash order with no remittance recorded. Read
   // from the ledger side, because the set of cash orders that never earned is the
