@@ -464,6 +464,56 @@ describe("a refund names the lines it gives back (row 804)", () => {
     });
   });
 
+  it("refunds a coupon order in full even when each line's share rounds down", () => {
+    // Three lines that add up to 100.00 on an order worth 80.00 after a coupon.
+    // Each share of 80.00 rounds to 26.66, 26.66 and 26.67 - 79.99 in total - and a
+    // full refund of 80.00 was then refused for being a piaster above what the
+    // lines were worth. The shares are built by the splitter now, so they add up to
+    // the order's own total exactly.
+    const three = [
+      { id: "line-a", productId: "product-a", quantity: 1, price: 33.33 },
+      { id: "line-b", productId: "product-b", quantity: 1, price: 33.33 },
+      { id: "line-c", productId: "product-c", quantity: 1, price: 33.34 },
+    ];
+    const result = allocateDecisionLines({
+      outcome: "full_refund",
+      refunds: true,
+      amountMinor: 80_00,
+      lines: three,
+      orderTotalMinor: 80_00,
+    });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const parts = result.allocations.map((allocation) => allocation.amountMinor);
+    expect(parts.reduce((sum, part) => sum + part, 0)).toBe(80_00);
+    // and no line gives back more than it was charged
+    expect(parts).toEqual([26_67, 26_66, 26_67]);
+  });
+
+  it("refunds a full order in full when the line prices round to less than the total", () => {
+    // The other direction: the order's total is rounded once and the line prices
+    // one by one, so the lines can add up to a piaster less than the total. A full
+    // refund is the order's whole remaining amount, and the piaster has to land on
+    // a line rather than be dropped.
+    const lines = [
+      { id: "line-a", productId: "product-a", quantity: 1, price: 33.334 },
+      { id: "line-b", productId: "product-b", quantity: 1, price: 33.334 },
+    ];
+    const result = allocateDecisionLines({
+      outcome: "full_refund",
+      refunds: true,
+      amountMinor: 66_67,
+      lines,
+      orderTotalMinor: 66_67,
+    });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const parts = result.allocations.map((allocation) => allocation.amountMinor);
+    expect(parts.reduce((sum, part) => sum + part, 0)).toBe(66_67);
+  });
+
   it("records no lines for a decision that moves no money", () => {
     // no_refund and replacement are decisions about the order. Recording lines
     // would tell a later reader money went back for a product it never did.

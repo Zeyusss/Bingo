@@ -165,6 +165,32 @@ describe("what a decision records about the lines it refunded", () => {
     ]);
   });
 
+  it("refunds a coupon order in full instead of refusing it a piaster short", async () => {
+    // Three lines worth 100.00 on an order worth 80.00 after a coupon. The line
+    // shares of 80.00 round to 26.66, 26.66 and 26.67, and a cap built from those
+    // rounded shares read 79.99 - so a full refund was refused as above what the
+    // lines held. The shares come from the splitter now and add up to the total.
+    prisma.orders.findUnique.mockResolvedValue({ ...order, total: 80 });
+    prisma.order_items.findMany.mockResolvedValue([
+      { id: "line-a", productId: "product-a", quantity: 1, price: 33.33 },
+      { id: "line-b", productId: "product-b", quantity: 1, price: 33.33 },
+      { id: "line-c", productId: "product-c", quantity: 1, price: 33.34 },
+    ]);
+
+    const result = await decideCase({
+      caseId: "case-1",
+      actorId: "admin-1",
+      outcome: "full_refund",
+    });
+
+    expect(result).toMatchObject({ ok: true, amountMinor: 80_00 });
+    const allocations = decidedData().decisionLines;
+    expect(allocations.map((row: any) => row.amountMinor)).toEqual([26_67, 26_66, 26_67]);
+    expect(
+      allocations.reduce((sum: number, row: any) => sum + row.amountMinor, 0),
+    ).toBe(80_00);
+  });
+
   it("records no lines when the decision moves no money", async () => {
     const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "no_refund" });
 

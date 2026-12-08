@@ -803,7 +803,7 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
             caseId: { in: cases.map((row) => row.id) },
             kind: { in: ["decision", "auto_decision"] },
           },
-          select: { metadata: true },
+          select: { caseId: true, metadata: true },
         })
       : [];
     const resolved = allocateDecisionLines({

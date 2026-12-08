@@ -367,23 +367,20 @@ export const linePaidMinor = (
   lines: DecisionLine[],
   orderTotalMinor: number,
 ): Map<string, number> => {
-  const grossMinor = new Map<string, number>();
-  let subtotalMinor = 0;
-  for (const line of lines) {
-    const lineMinor = Math.round(line.price * line.quantity * 100);
-    grossMinor.set(line.id, lineMinor);
-    subtotalMinor += lineMinor;
-  }
-  const paid = new Map<string, number>();
-  for (const [lineId, lineMinor] of grossMinor) {
-    // A free order (every line at zero) has nothing to allocate: every line paid
-    // zero, and a refund of it can only be zero.
-    paid.set(
-      lineId,
-      subtotalMinor > 0 ? Math.round((lineMinor * orderTotalMinor) / subtotalMinor) : 0,
-    );
-  }
-  return paid;
+  // The shares come from the same splitter the refund itself uses, and that is the
+  // point of routing it through here rather than rounding each line on its own: a
+  // line's share rounded alone can leave the shares a piaster under the order
+  // total, and a full refund - which is the order's whole remaining total - would
+  // then be refused for being a piaster above what its own lines are worth. Three
+  // lines at 33.33, 33.33 and 33.34 on an order worth 80.00 are that case: each
+  // share rounds to 26.66, 26.66 and 26.67, and the cap reads 79.99.
+  //
+  // A free order (every line at zero) has nothing to allocate: every line paid
+  // zero, and a refund of it can only be zero.
+  return splitByWeightMinor(
+    orderTotalMinor,
+    lines.map((line) => ({ id: line.id, weight: Math.round(line.price * line.quantity * 100) })),
+  );
 };
 
 /**
@@ -397,23 +394,22 @@ export const linePaidMinor = (
  * fractional parts; ties go to the lower line id, so the same decision always
  * splits the same way and a replayed one cannot land differently.
  */
-const splitByWeightMinor = (
+const splitProportionallyMinor = (
   amountMinor: number,
   weights: Array<{ id: string; weight: number }>,
 ): Map<string, number> => {
   const split = new Map<string, number>();
   for (const row of weights) split.set(row.id, 0);
-  const totalWeight = weights.reduce((sum, row) => sum + Math.max(0, row.weight), 0);
   const amount = Math.max(0, Math.round(amountMinor));
+  const totalWeight = weights.reduce((sum, row) => sum + Math.max(0, row.weight), 0);
   if (amount === 0 || totalWeight <= 0) return split;
 
-  const capped = Math.min(amount, totalWeight);
   const parts = weights.map((row) => {
-    const raw = (capped * Math.max(0, row.weight)) / totalWeight;
+    const raw = (amount * Math.max(0, row.weight)) / totalWeight;
     const floor = Math.floor(raw);
     return { id: row.id, floor, fraction: raw - floor };
   });
-  let left = capped - parts.reduce((sum, part) => sum + part.floor, 0);
+  let left = amount - parts.reduce((sum, part) => sum + part.floor, 0);
   const byFraction = [...parts].sort(
     (a, b) => b.fraction - a.fraction || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
   );
@@ -426,15 +422,54 @@ const splitByWeightMinor = (
   return split;
 };
 
+/**
+ * Splits an amount over lines in whole piasters, by weight.
+ *
+ * Up to what the weights are worth, this is a proportional split. Past that, every
+ * line first takes its own weight and the rest is split by the same rule on top.
+ *
+ * The second arm is not decoration. A refund can be a piaster above the lines it
+ * names - the order's total is rounded once and the line prices are rounded one by
+ * one - and a full refund is the order's whole remaining total. Dropping that
+ * piaster left a full refund refused for being more than its own lines held, which
+ * is exactly the defect this whole function exists to prevent.
+ */
+const splitByWeightMinor = (
+  amountMinor: number,
+  weights: Array<{ id: string; weight: number }>,
+): Map<string, number> => {
+  const totalWeight = weights.reduce((sum, row) => sum + Math.max(0, row.weight), 0);
+  const amount = Math.max(0, Math.round(amountMinor));
+  if (amount === 0 || totalWeight <= 0) {
+    const zeros = new Map<string, number>();
+    for (const row of weights) zeros.set(row.id, 0);
+    return zeros;
+  }
+  if (amount <= totalWeight) return splitProportionallyMinor(amount, weights);
+
+  const split = new Map<string, number>();
+  for (const row of weights) split.set(row.id, Math.max(0, row.weight));
+  for (const [id, extra] of splitProportionallyMinor(amount - totalWeight, weights)) {
+    split.set(id, (split.get(id) ?? 0) + extra);
+  }
+  return split;
+};
+
 /** The allocations a case row or a case event stores, read back as written. */
-export const storedAllocations = (value: unknown): DecisionLineAllocation[] => {
+export const storedAllocations = (
+  value: unknown,
+  /** Where this row came from, so a row that cannot be read can be found again. */
+  context = "a recorded refund allocation",
+): DecisionLineAllocation[] => {
   if (value === null || value === undefined) return [];
   // The stored shape is this code's own write, so anything else is a row that
   // cannot be read rather than a row with nothing in it. Skipping it would take
   // less money off a product than the refund actually took, which on a revenue
-  // card is indistinguishable from a product that earned it.
+  // card is indistinguishable from a product that earned it. The throw names the
+  // case it came from, because the failure surfaces on a card the seller is
+  // looking at and the row has to be findable from there.
   if (!Array.isArray(value)) {
-    throw new Error(`a recorded refund allocation is not a list: ${JSON.stringify(value)}`);
+    throw new Error(`${context} is not a list: ${JSON.stringify(value)}`);
   }
   return value.map((row) => {
     const candidate = row as Partial<DecisionLineAllocation> | null;
@@ -442,7 +477,7 @@ export const storedAllocations = (value: unknown): DecisionLineAllocation[] => {
     const productId = typeof candidate?.productId === "string" ? candidate.productId : "";
     const amountMinor = Number(candidate?.amountMinor);
     if (!lineId || !productId || !Number.isFinite(amountMinor)) {
-      throw new Error(`a recorded refund allocation cannot be read: ${JSON.stringify(row)}`);
+      throw new Error(`${context} cannot be read: ${JSON.stringify(row)}`);
     }
     return { lineId, productId, amountMinor: Math.round(amountMinor) };
   });
@@ -456,12 +491,15 @@ export const storedAllocations = (value: unknown): DecisionLineAllocation[] => {
  * would move an old decision every time a total is corrected.
  */
 export const takenMinorFromDecisions = (
-  decisions: Array<{ metadata?: unknown }>,
+  decisions: Array<{ caseId?: string; metadata?: unknown }>,
 ): Map<string, number> => {
   const taken = new Map<string, number>();
   for (const decision of decisions) {
     const lines = (decision.metadata as { lines?: unknown } | null)?.lines;
-    for (const allocation of storedAllocations(lines)) {
+    const where = decision.caseId
+      ? `the refund allocation on case ${decision.caseId}`
+      : "a recorded refund allocation";
+    for (const allocation of storedAllocations(lines, where)) {
       taken.set(allocation.lineId, (taken.get(allocation.lineId) ?? 0) + allocation.amountMinor);
     }
   }
