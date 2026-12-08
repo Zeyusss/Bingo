@@ -395,7 +395,10 @@ const ReconciliationQueuePage = () => {
                         <div className="mt-0.5 text-xs text-gray-500">
                           {orderDate(row.createdAt)}
                         </div>
-                        {ownReason(row.reconciliationReason) && (
+                        {/* A lost-chargeback row says the same thing in the action cell,
+                            in a column wide enough to read. Printing it here too put a
+                            13-line sliver beside the sentence that repeats it. */}
+                        {ownReason(row.reconciliationReason) && !lostChargebackCloseable(row).ok && (
                           <div className="mt-1 max-w-xs text-xs text-gray-500">
                             {ownReason(row.reconciliationReason)}
                           </div>
@@ -488,7 +491,7 @@ const ReconciliationQueuePage = () => {
                           </div>
                         ) : rowMoney(row) === "partial" ? (
                           <div className="flex flex-col items-end gap-1">
-                            <span className="whitespace-nowrap text-xs text-gray-500">Refunded in part</span>
+                            <span className="whitespace-nowrap text-xs font-semibold text-gray-900">Refunded in part</span>
                             <p className="max-w-[18rem] text-[11px] leading-snug text-gray-500">
                               The money came back in part, so the order is still open: closing it
                               would say the buyer got all of it back.
@@ -496,7 +499,7 @@ const ReconciliationQueuePage = () => {
                           </div>
                         ) : rowMoney(row) === "onRecord" ? (
                           <div className="flex flex-col items-end gap-1">
-                            <span className="whitespace-nowrap text-xs text-gray-500">
+                            <span className="whitespace-nowrap text-xs font-semibold text-gray-900">
                               {onRecordLabel(row)}
                             </span>
                             <p className="max-w-[18rem] text-[11px] leading-snug text-gray-500">

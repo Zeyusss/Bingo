@@ -110,3 +110,49 @@ it("draws the write-off heavier than the two actions that move nothing", async (
   expect(complete.className).not.toContain("bg-red-600");
   expect(complete.className).toContain("border-gray-300");
 });
+
+it("says a lost-chargeback row's reason once, in the action cell, not also in the Order column", async () => {
+  respondWith([
+    row({
+      id: "ord_01HZX9DISPUT",
+      status: "Paid",
+      refundStatus: "disputed",
+      reconciliationReason: DISPUTE_RECONCILIATION_REASON,
+    }),
+  ]);
+  render(<ReconciliationQueuePage />);
+
+  await waitFor(() => screen.getByRole("button", { name: "Record chargeback loss" }));
+  expect(screen.queryByText(DISPUTE_RECONCILIATION_REASON)).toBeNull();
+  expect(screen.getAllByText(/the order keeps its status, its stock and its refunded amount/)).toHaveLength(1);
+});
+
+it("keeps a dispute stamp's own reason on a row the loss action does not apply to", async () => {
+  respondWith([
+    row({
+      id: "ord_01HZX9NOTPAID",
+      status: "Cancelled",
+      refundStatus: "disputed",
+      reconciliationReason: DISPUTE_RECONCILIATION_REASON,
+    }),
+  ]);
+  render(<ReconciliationQueuePage />);
+
+  await waitFor(() => screen.getByText(DISPUTE_RECONCILIATION_REASON));
+  expect(screen.queryByRole("button", { name: "Record chargeback loss" })).toBeNull();
+});
+
+it("draws the state label heavier than the sentence it introduces", async () => {
+  respondWith([
+    row({ id: "ord_01HZX9PARTIAL", refundedMinor: 10000 }),
+    row({ id: "ord_01HZX9ONREC1", refundStatus: "manual_pending" }),
+  ]);
+  render(<ReconciliationQueuePage />);
+
+  const partial = await waitFor(() => screen.getByText("Refunded in part"));
+  const onRecord = screen.getByText("Refund on record");
+  for (const label of [partial, onRecord]) {
+    expect(label.className).toContain("font-semibold");
+    expect(label.className).toContain("text-gray-900");
+  }
+});
