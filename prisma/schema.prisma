@@ -1416,6 +1416,19 @@ model withdrawal_requests {
   // value: a global key makes two shops collide, and the row a collision returns would be
   // the other shop's - its amount, its destination, its status, answered as a success.
   idempotencyKey String
+  // Set when an approved payout reached the pay transition and the wallet did not hold
+  // enough to cover what the rail would settle. It records the state, not a cause: a
+  // chargeback, a second payout, a new hold or a reservation all leave the wallet short,
+  // and nothing here can tell them apart. The request keeps its approved status - the
+  // platform still owes the money and it still counts toward the cap - so these fields are
+  // what tell a person the approval already failed to pay. Without them the row is
+  // indistinguishable from an ordinary approval. Nothing re-attempts it: a person pays it
+  // again, which is why the copy says "can be paid" rather than "will pay".
+  payRefusedAt             DateTime?
+  payRefusedAvailableMinor Int?
+  /// What the rail would have settled when the pay was refused. The decision is made on
+  /// this figure and not on the request amount, so the sentence prints this one.
+  payRefusedSettledMinor   Int?
   updatedAt      DateTime @updatedAt
 
   // The idempotency guard, per shop.

@@ -468,6 +468,15 @@ export const adminWithdrawalQueue = async (_req: any, res: Response, next: any) 
         // The promise stored at approval. The seller reads it; the admin paying had no way to
         // see it again, so the one screen that has to honour it could not read it.
         settlementExpectation: true,
+        // What the rail actually paid. The refusal is decided on this figure, so a row that
+        // settled below the request must print the same number the decision used.
+        settledMinor: true,
+        // Set when the pay transition refused because the wallet no longer covered it. The
+        // request keeps its approved status, so this is the only thing on the row that says
+        // the approval already failed to pay.
+        payRefusedAt: true,
+        payRefusedAvailableMinor: true,
+        payRefusedSettledMinor: true,
       },
     });
     const page = rows.length > 100 ? rows.slice(0, 100) : rows;
@@ -547,6 +556,10 @@ const withdrawalView = (row: any) =>
         requestedAt: row.requestedAt ?? null,
         decidedAt: row.decidedAt ?? null,
         decisionNote: row.decisionNote ?? null,
+        settledMinor: row.settledMinor ?? null,
+        payRefusedAt: row.payRefusedAt ?? null,
+        payRefusedAvailableMinor: row.payRefusedAvailableMinor ?? null,
+        payRefusedSettledMinor: row.payRefusedSettledMinor ?? null,
         settlementExpectation: row.settlementExpectation ?? null,
         payoutReference: row.payoutReference ?? null,
         settledAt: row.settledAt ?? null,

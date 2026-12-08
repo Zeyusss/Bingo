@@ -365,6 +365,17 @@ export type LedgerRow = {
   direction: string;
   amountMinor: number;
   availableAt?: Date | string | null;
+  /**
+   * The order this movement belongs to. Needed because a reversal must be charged to the
+   * order whose credit it took back: without it, a refund on one order absorbs another
+   * order's unreleased credit and the seller is shown money they cannot draw. A row with
+   * no orderId cannot be attributed, so its debit comes off available rather than pending.
+   *
+   * Never feed this function a row set that was limited per order. An order's credit and
+   * its reversal have to arrive together, or the reversal looks unattributed and the
+   * figure it produces is wrong in the direction that pays money out.
+   */
+  orderId?: string | null;
 };
 
 export type WalletBalance = {
@@ -440,20 +451,43 @@ export const walletBalanceOf = (
   let reversed = 0;
   let chargedBack = 0;
 
+  // Kept per order, because a reversal belongs to the order whose credit it took back.
+  // Summing them across the shop lets one order's refund absorb another order's unreleased
+  // credit, and the seller is then offered money that is not theirs to withdraw.
+  const pendingByOrder = new Map<string, number>();
+  const takenBackByOrder = new Map<string, number>();
+
   for (const row of rows) {
     const amount = Math.round(Number(row.amountMinor) || 0);
+    const orderId = row.orderId ? String(row.orderId) : null;
     if (row.direction === "credit") {
       credits += amount;
       const at = asDate(row.availableAt);
+      // An undated credit is cash the platform has not received yet, and it is
+      // deliberately not in `pendingByOrder`: if a reversal could be absorbed by it, the
+      // debit would be consumed before the platform ever held the money, and the
+      // remittance would then date the credit into available with nothing left to charge
+      // it to - so a refunded order's money would become withdrawable. Not absorbing it
+      // means a refunded unremitted cash order shows available -9000 beside
+      // awaitingRemittance 9000, which nets to zero and clears when the remittance dates
+      // the credit. That is what master does today; this function does not change it.
       if (!at) awaitingRemittance += amount;
       else if (at.getTime() <= now) availableCredits += amount;
-      else pendingRelease += amount;
+      else {
+        pendingRelease += amount;
+        if (orderId) pendingByOrder.set(orderId, (pendingByOrder.get(orderId) ?? 0) + amount);
+      }
       continue;
     }
     debits += amount;
     if (row.entryType === SELLER_ENTRY.withdrawal) withdrawn += amount;
-    else if (row.entryType === SELLER_ENTRY.reversal) reversed += amount;
-    else if (row.entryType === SELLER_ENTRY.chargeback) chargedBack += amount;
+    else if (row.entryType === SELLER_ENTRY.reversal) {
+      reversed += amount;
+      if (orderId) takenBackByOrder.set(orderId, (takenBackByOrder.get(orderId) ?? 0) + amount);
+    } else if (row.entryType === SELLER_ENTRY.chargeback) {
+      chargedBack += amount;
+      if (orderId) takenBackByOrder.set(orderId, (takenBackByOrder.get(orderId) ?? 0) + amount);
+    }
   }
 
   const heldMinor = Math.max(0, Math.round(options.heldMinor ?? 0));
@@ -468,8 +502,16 @@ export const walletBalanceOf = (
   // tells the seller nothing true. The reversal and the chargeback come off the
   // pending release first, and only what is left of them comes off available.
   // Withdrawals are never netted: that money has already left.
-  const takenBack = reversed + chargedBack;
-  const againstPending = Math.min(pendingRelease, takenBack);
+  //
+  // Per order, not per shop: each order's own reversal comes off that order's own pending
+  // credit, and only what is left of it comes off available. A debit on a row with no
+  // orderId cannot be matched to anything, so it is not netted against pending at all - it
+  // comes off available, which understates the balance rather than overstating it.
+  let againstPending = 0;
+  for (const [orderId, takenBack] of takenBackByOrder) {
+    const pending = pendingByOrder.get(orderId) ?? 0;
+    againstPending += Math.min(pending, takenBack);
+  }
   const pendingReleaseNet = pendingRelease - againstPending;
   const availableDebits = debits - againstPending;
 

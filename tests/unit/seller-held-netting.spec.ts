@@ -1,0 +1,167 @@
+// The hold a case puts on a shop's money, netted against what has already been taken back.
+//
+// Measured on a real store: an order earns 9000, it matures, a case is opened and
+// released, then the refund settles as a 9000 reversal under
+// order:<id>:reversal:1. The credits alone read held 9000 on a credit whose net is
+// zero, so the seller showed as holding money they no longer had and the withdrawal
+// cap inherited it. These cases hand the reader a client of their own: the module
+// client knows nothing about these orders, so a figure that came from anywhere but
+// the client passed in reads 0 and fails here.
+
+jest.mock("@packages/libs/prisma", () => {
+  const client = {
+    ledger_entries: { findMany: jest.fn(async () => []) },
+    orders: { findMany: jest.fn(async () => []) },
+  };
+  return { __esModule: true, default: client, prisma: client };
+});
+
+import { walletBalanceOf } from "@packages/utils/seller-ledger";
+import { heldMinorForShop } from "../../apps/order-service/src/utils/seller-ledger-write";
+
+const PAST = new Date(Date.now() - 60 * 60 * 1000);
+
+const clientOf = (
+  orders: Array<{ id: string }>,
+  rows: Array<Record<string, unknown>>,
+) => ({
+  orders: { findMany: jest.fn(async () => orders) },
+  ledger_entries: { findMany: jest.fn(async () => rows) },
+});
+
+const earning = (orderId: string, amountMinor: number) => ({
+  orderId,
+  entryType: "sale_earning",
+  amountMinor,
+  availableAt: PAST,
+});
+
+const reversal = (orderId: string, amountMinor: number) => ({
+  orderId,
+  entryType: "sale_reversal",
+  amountMinor,
+  availableAt: PAST,
+});
+
+describe("heldMinorForShop nets a reversal on the same order", () => {
+  it("holds nothing on a credit the refund has already taken back", async () => {
+    const client = clientOf([{ id: "o1" }], [earning("o1", 9000), reversal("o1", 9000)]);
+    await expect(heldMinorForShop("shop1", client)).resolves.toBe(0);
+    expect(client.ledger_entries.findMany).toHaveBeenCalledTimes(1);
+  });
+
+  it("still holds the credit when nothing was taken back", async () => {
+    const client = clientOf([{ id: "o1" }], [earning("o1", 9000)]);
+    await expect(heldMinorForShop("shop1", client)).resolves.toBe(9000);
+  });
+
+  it("holds what is left of a partly refunded credit", async () => {
+    const client = clientOf([{ id: "o1" }], [earning("o1", 9000), reversal("o1", 4000)]);
+    await expect(heldMinorForShop("shop1", client)).resolves.toBe(5000);
+  });
+
+  it("floors a reversal larger than the credit at zero and does not hold the excess", async () => {
+    const client = clientOf(
+      [{ id: "o1" }],
+      [earning("o1", 9000), reversal("o1", 9000), reversal("o1", 4000)],
+    );
+    await expect(heldMinorForShop("shop1", client)).resolves.toBe(0);
+  });
+
+  it("keeps each order's hold to its own rows", async () => {
+    const client = clientOf(
+      [{ id: "o1" }, { id: "o2" }],
+      [earning("o1", 9000), reversal("o1", 9000), earning("o2", 3000)],
+    );
+    await expect(heldMinorForShop("shop1", client)).resolves.toBe(3000);
+  });
+
+  // Where the excess goes, measured rather than assumed: the hold floors at zero, so a
+  // reversal larger than the credit is not held against anything - but it is still a
+  // debit on the shop's wallet, so it lands in the shop's overall negative instead of
+  // disappearing. Same rows the reviewer measured, with a second reversal row. The
+  // object this returns carries no owedMinor: wallet.ts:133 derives that from
+  // availableMinor, so the -4000 below is the 4000 the seller reads as owed.
+  it("leaves an excess reversal in the shop's overall negative, not in the hold", async () => {
+    const rows = [
+      { entryType: "sale_earning", direction: "credit", amountMinor: 9000, availableAt: PAST },
+      { entryType: "sale_reversal", direction: "debit", amountMinor: 9000, availableAt: PAST },
+      { entryType: "sale_reversal", direction: "debit", amountMinor: 4000, availableAt: PAST },
+    ] as any;
+    const client = clientOf(
+      [{ id: "o1" }],
+      [earning("o1", 9000), reversal("o1", 9000), reversal("o1", 4000)],
+    );
+    const held = await heldMinorForShop("shop1", client);
+    const balance = walletBalanceOf(rows, { now: new Date(), heldMinor: held });
+    expect(held).toBe(0);
+    expect(balance.availableMinor).toBe(-4000);
+  });
+
+  // The dangerous direction: an excess reversal on one order must not wipe another frozen
+  // order's hold, or the seller draws money a case is holding. Two mutants passed every
+  // case above without this one - flooring the sum instead of each order, and keying every
+  // order under one key - because in those cases the order with the reversal netted to
+  // exactly zero, which hides both.
+  it("does not let one order's excess reversal wipe another order's hold", async () => {
+    const client = clientOf(
+      [{ id: "o1" }, { id: "o2" }],
+      [
+        earning("o1", 9000),
+        reversal("o1", 9000),
+        reversal("o1", 4000),
+        earning("o2", 3000),
+      ],
+    );
+    await expect(heldMinorForShop("shop1", client)).resolves.toBe(3000);
+  });
+
+  // The bank taking the money is the same shape as a refund taking it back. Without this,
+  // a frozen order whose earning the bank took reads held 9000 and the wallet tells the
+  // seller they owe 9000 - a debt on an order whose net is zero.
+  it("nets a chargeback on the same order", async () => {
+    const client = clientOf(
+      [{ id: "o1" }],
+      [
+        earning("o1", 9000),
+        { orderId: "o1", entryType: "chargeback_loss", amountMinor: 9000, availableAt: PAST },
+      ],
+    );
+    await expect(heldMinorForShop("shop1", client)).resolves.toBe(0);
+  });
+
+  // Two mechanisms meeting, so one can hide the other: the hold can read correct while the
+  // available figure is too high. Measured on X frozen (earning 9000 matured, chargeback
+  // 9000) beside Y pending 6000: the shop-wide balance reads available 6000 / pending 0,
+  // the truth is available 0 / pending 6000.
+  it("holds nothing and leaves the other order's pending credit alone", async () => {
+    const future = new Date(Date.now() + 10 * 24 * 3600 * 1000);
+    const rows = [
+      { orderId: "X", entryType: "sale_earning", direction: "credit", amountMinor: 9000, availableAt: PAST },
+      { orderId: "X", entryType: "chargeback_loss", direction: "debit", amountMinor: 9000, availableAt: PAST },
+      { orderId: "Y", entryType: "sale_earning", direction: "credit", amountMinor: 6000, availableAt: future },
+    ];
+    const client = clientOf(
+      [{ id: "X" }],
+      [
+        earning("X", 9000),
+        { orderId: "X", entryType: "chargeback_loss", amountMinor: 9000, availableAt: PAST },
+        { orderId: "Y", entryType: "sale_earning", amountMinor: 6000, availableAt: future },
+      ],
+    );
+    const held = await heldMinorForShop("shop1", client);
+    const balance = walletBalanceOf(rows as any, {
+      now: new Date(),
+      heldMinor: held,
+      pendingRequestMinor: 0,
+      refundReservedMinor: 0,
+    });
+    // owedMinor is derived at wallet.ts:133 as the shortfall below zero, so it follows
+    // available rather than being its own number.
+    const owed = Math.max(0, -(balance.availableMinor + balance.refundReservedMinor));
+    expect(held).toBe(0);
+    expect(balance.availableMinor).toBe(0);
+    expect(balance.pendingReleaseMinor).toBe(6000);
+    expect(owed).toBe(0);
+  });
+});

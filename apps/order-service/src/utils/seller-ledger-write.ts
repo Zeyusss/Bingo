@@ -439,8 +439,13 @@ export type LedgerRowForBalance = {
 export const readShopLedger = async (
   shopId: string,
   options: { limit?: number } = {},
+  // The client is a parameter, not the module's, because a caller inside a transaction
+  // must read what that transaction sees. A defaulted parameter that the body ignored
+  // would look transactional and read outside it, which is the read-decide-write shape
+  // this exists to avoid.
+  client: any = prisma,
 ): Promise<LedgerRowForBalance[]> => {
-  const rows = (await prisma.ledger_entries.findMany({
+  const rows = (await client.ledger_entries.findMany({
     where: { account: SELLER_LEDGER_ACCOUNT, shopId },
     select: {
       orderId: true,
@@ -467,8 +472,11 @@ export const readShopLedger = async (
  * already counts: holding a release that has not happened yet would take the same
  * money off twice.
  */
-export const heldMinorForShop = async (shopId: string): Promise<number> => {
-  const frozen = (await prisma.orders.findMany({
+export const heldMinorForShop = async (
+  shopId: string,
+  client: any = prisma,
+): Promise<number> => {
+  const frozen = (await client.orders.findMany({
     // `not: null`, not `isSet: true`: Prisma's isSet matches a field that holds an
     // explicit null, and the release writes exactly that (case-decision.ts sets
     // fundsFrozenAt: null). A released case kept its earning in this figure for the
@@ -480,22 +488,50 @@ export const heldMinorForShop = async (shopId: string): Promise<number> => {
   })) as Array<{ id: string }>;
   if (frozen.length === 0) return 0;
 
-  const rows = (await prisma.ledger_entries.findMany({
+  // Both sides of each frozen order's credit, because a hold is money the wallet still
+  // counts: a reversal already written on the same order took that money back, and
+  // holding it as well would show a seller holding what they no longer have. Measured on
+  // a real store: earning 9000 matured, release, reopen, refund settles as a 9000
+  // reversal - the raw credits alone read held 9000 on a credit whose net is 0.
+  const rows = (await client.ledger_entries.findMany({
     where: {
       account: SELLER_LEDGER_ACCOUNT,
       shopId,
-      entryType: SELLER_ENTRY.earning,
+      entryType: {
+        in: [SELLER_ENTRY.earning, SELLER_ENTRY.reversal, SELLER_ENTRY.chargeback],
+      },
       orderId: { in: frozen.map((order) => order.id) },
     },
-    select: { amountMinor: true, availableAt: true },
-  })) as Array<{ amountMinor: number; availableAt: Date | null }>;
+    select: { orderId: true, entryType: true, amountMinor: true, availableAt: true },
+  })) as Array<{
+    orderId: string | null;
+    entryType: string;
+    amountMinor: number;
+    availableAt: Date | null;
+  }>;
 
   const now = Date.now();
-  return rows.reduce((sum, row) => {
+  const held = new Map<string, number>();
+  for (const row of rows) {
+    const orderId = String(row.orderId ?? "");
+    if (!orderId) continue;
+    const amount = Math.round(Number(row.amountMinor) || 0);
+    // The bank taking the order's money is the same shape as a refund taking it back:
+    // both are money the order no longer has, so a hold that ignored the chargeback would
+    // report a debt on an order whose net is zero - the mirror of the over-release.
+    if (row.entryType === SELLER_ENTRY.reversal || row.entryType === SELLER_ENTRY.chargeback) {
+      // A reversal is money already gone, so it nets whether or not the credit matured.
+      held.set(orderId, (held.get(orderId) ?? 0) - amount);
+      continue;
+    }
     const at = row.availableAt ? new Date(row.availableAt).getTime() : null;
-    if (at === null || Number.isNaN(at) || at > now) return sum;
-    return sum + Math.round(Number(row.amountMinor) || 0);
-  }, 0);
+    if (at === null || Number.isNaN(at) || at > now) continue;
+    held.set(orderId, (held.get(orderId) ?? 0) + amount);
+  }
+
+  let total = 0;
+  for (const amount of held.values()) total += Math.max(0, amount);
+  return total;
 };
 
 /**
@@ -522,14 +558,17 @@ export const heldMinorForShop = async (shopId: string): Promise<number> => {
  * contributes nothing: its share is not in `availableMinor` yet, and holding it would
  * take the seller's other money instead.
  */
-export const reservedRefundHoldMinorForShop = async (shopId: string): Promise<number> => {
-  const orders = (await prisma.orders.findMany({
+export const reservedRefundHoldMinorForShop = async (
+  shopId: string,
+  client: any = prisma,
+): Promise<number> => {
+  const orders = (await client.orders.findMany({
     where: { shopId, refundStatus: { in: [...RESERVATION_REFUND_STATES] } },
     select: ORDER_LEDGER_SELECT,
   })) as OrderForLedger[];
   if (orders.length === 0) return 0;
 
-  const rows = (await prisma.ledger_entries.findMany({
+  const rows = (await client.ledger_entries.findMany({
     where: {
       account: SELLER_LEDGER_ACCOUNT,
       shopId,
