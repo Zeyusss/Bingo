@@ -80,6 +80,14 @@ export type OrderForLedger = {
   refundStatus?: string | null;
   refundUnattributedAt?: Date | string | null;
   fundsHeldBy?: string | null;
+  /**
+   * What a person recorded the bank took on this order, written by the
+   * reconciliation close. It is the loss the order itself carries, and the second
+   * thing that says a chargeback happened: the dispute handler's status is the
+   * first, and it cannot be written on an order whose refund is in a case lane.
+   */
+  chargebackLostAt?: Date | string | null;
+  chargebackLostMinor?: number | null;
   deliveryStatus?: string | null;
   deliveredAt?: Date | string | null;
   deliveryConfirmedAt?: Date | string | null;
@@ -282,7 +290,17 @@ export const reversalEntryFor = (
 
 /** A chargeback takes the whole order: the bank does not refund a part of it. */
 export const chargebackEntryFor = (order: OrderForLedger): PlannedEntry | null => {
-  if (order.refundStatus !== "disputed") return null;
+  // Two things say the bank took this order's money, and either is enough. The
+  // status is the dispute handler's: it marks an order "disputed" when the payment
+  // is pulled back. The loss marker is a person's: the reconciliation close records
+  // what the bank took. They are not alternatives for the same row, because the
+  // handler deliberately refuses to stamp "disputed" over a refund that is still
+  // owed - a won dispute has to resume it - and a case's reservation is exactly that.
+  // Without this arm the seller kept the earning on every order a case had decided
+  // and the platform ate the loss. The key below is one per order, so an order the
+  // handler did mark writes one row either way, not two.
+  const lostMinor = Math.max(0, Math.round(Number(order.chargebackLostMinor ?? 0)));
+  if (order.refundStatus !== "disputed" && !order.chargebackLostAt && lostMinor <= 0) return null;
   // Only money the wallet credited may be taken back out of it. A destination
   // charge paid the seller's own connected account at capture and never entered
   // this wallet; the bank took that money from the seller directly, and debiting

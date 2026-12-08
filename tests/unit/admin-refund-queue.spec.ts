@@ -112,9 +112,20 @@ describe("getRefundsNeedingAttention", () => {
     // document that has no isDeleted. The backfill repairs those in raw Mongo.
     expect(where.isDeleted).toBe(false);
     expect(where).not.toHaveProperty("AND");
-    expect(JSON.stringify(where)).not.toContain("isSet");
+    // The only absent-column pair in the filter is the chargeback's. isDeleted is
+    // required, where Prisma refuses `isSet` outright, so it stays a plain false.
+    const isSetFields = [...JSON.stringify(where).matchAll(/"([A-Za-z]+)":\{"isSet"/g)].map(
+      (match) => match[1],
+    );
+    expect(isSetFields).toEqual(["chargebackLostAt"]);
+    // The owed-refund statuses, minus the orders the bank already took the money
+    // back on: a lost chargeback is recorded on the order and carried in the ledger,
+    // so a row here would ask a person to send money that is not owed.
     expect(where.OR).toContainEqual({
-      refundStatus: { in: [...REFUND_QUEUE_STATUSES] },
+      AND: [
+        { refundStatus: { in: [...REFUND_QUEUE_STATUSES] } },
+        { OR: [{ chargebackLostAt: null }, { chargebackLostAt: { isSet: false } }] },
+      ],
     });
     // A "pending" refund that the job has retried this many times is not still
     // in flight; it belongs in the same queue.
@@ -1389,5 +1400,182 @@ describe("the dashboard frame and the settle failure", () => {
     // The read error is the only thing that sets `error` now.
     const settleCatch = page.slice(page.indexOf("const settle = async"));
     expect(settleCatch.slice(0, 1200)).not.toContain("setError(");
+  });
+});
+
+// The other route that records a hand payout. It asked the provider and never asked
+// whether the payment had been charged back, so a disputed row was a row it settled:
+// the buyer kept the bank's reversal and was paid again by hand.
+describe("settleManualOrderRefund on a payment with a chargeback", () => {
+  const { DISPUTE_RECONCILIATION_REASON } = require("@packages/utils/reconciliation-reason");
+
+  const settle = async (orderId = "o1") => {
+    const req: any = { params: { orderId }, user: { id: "admin-1" } };
+    const res = makeRes();
+    const next = jest.fn();
+    await settleManualOrderRefund(req, res, next);
+    return { res, next };
+  };
+
+  it("refuses a row whose payment is in a chargeback dispute, and names it", async () => {
+    db.orders.findUnique.mockResolvedValue({
+      id: "o1",
+      refundStatus: "manual",
+      refundOwedMinor: 40000,
+      total: 400,
+      refundedMinor: 40000,
+      needsReconciliationAt: new Date(),
+      reconciliationReason: DISPUTE_RECONCILIATION_REASON,
+    });
+
+    const { res } = await settle();
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(String(body(res).message)).toMatch(/chargeback dispute/);
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+    expect(db.ledger_entries.create).not.toHaveBeenCalled();
+  });
+
+  it("refuses a row whose chargeback loss is recorded, even when the status looks settleable", async () => {
+    db.orders.findUnique.mockResolvedValue({
+      id: "o1",
+      refundStatus: "manual",
+      refundOwedMinor: 40000,
+      total: 400,
+      refundedMinor: 40000,
+      chargebackLostAt: new Date(),
+      chargebackLostMinor: 40000,
+    });
+
+    const { res } = await settle();
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(String(body(res).message)).toMatch(/already has the money/);
+    expect(db.ledger_entries.create).not.toHaveBeenCalled();
+  });
+
+  it("refuses when a chargeback lands between the guard and the payout", async () => {
+    const clean = {
+      id: "o1",
+      refundStatus: "manual",
+      refundOwedMinor: 40000,
+      total: 400,
+      refundedMinor: 40000,
+      needsReconciliationAt: null,
+      reconciliationReason: null,
+    };
+    db.orders.findUnique
+      .mockResolvedValueOnce(clean)
+      .mockResolvedValue({
+        ...clean,
+        needsReconciliationAt: new Date(),
+        reconciliationReason: DISPUTE_RECONCILIATION_REASON,
+      });
+    db.orders.updateMany.mockResolvedValue({ count: 1 });
+
+    const { res } = await settle();
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(String(body(res).message)).toMatch(/chargeback dispute/);
+    expect(db.ledger_entries.create).not.toHaveBeenCalled();
+  });
+
+  it("refuses when a chargeback lands between the guard and the provider-probe settle", async () => {
+    // The route asks the dispute question inside two transactions. This is the arm
+    // that settles after asking the provider, and deleting its re-check used to
+    // leave every suite green while the body claimed the question was asked inside
+    // the payout transaction.
+    const clean = {
+      id: "o1",
+      refundStatus: "manual",
+      refundOwedMinor: 40000,
+      total: 400,
+      refundedMinor: 40000,
+      refundAttempts: 0,
+      paymentIntentId: "pi_1",
+      paymentMethod: "Card",
+      needsReconciliationAt: null,
+      reconciliationReason: null,
+    };
+    db.orders.findUnique
+      .mockResolvedValueOnce(clean)
+      .mockResolvedValue({ ...clean, chargebackLostAt: new Date(), chargebackLostMinor: 40000 });
+    (refundStateAtProvider as jest.Mock).mockResolvedValue("succeeded");
+    db.orders.updateMany.mockResolvedValue({ count: 1 });
+
+    const { res } = await settle();
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(String(body(res).message)).toMatch(/already has the money/);
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+    expect(db.ledger_entries.create).not.toHaveBeenCalled();
+  });
+
+  it("still settles a row with no dispute on it", async () => {
+    db.orders.findUnique.mockResolvedValue({
+      id: "o1",
+      refundStatus: "manual",
+      refundOwedMinor: 40000,
+      total: 400,
+      refundedMinor: 40000,
+      needsReconciliationAt: null,
+      reconciliationReason: null,
+    });
+    db.orders.updateMany.mockResolvedValue({ count: 1 });
+
+    const { res } = await settle();
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(db.ledger_entries.create).toHaveBeenCalled();
+  });
+});
+
+// The row has to stop inviting the transfer, not only refuse to record it. A queued
+// refund keeps its status while its payment is disputed, so this screen cannot tell
+// on its own that the bank has already refunded the buyer.
+describe("a row a chargeback took back", () => {
+  const { DISPUTE_RECONCILIATION_REASON } = require("@packages/utils/reconciliation-reason");
+
+  const disputedRow = {
+    id: "o1",
+    status: "Paid",
+    refundStatus: "manual",
+    refundOwedMinor: 40000,
+    total: 400,
+    refundedMinor: 40000,
+    refundAttempts: 0,
+    needsReconciliationAt: new Date(),
+    reconciliationReason: DISPUTE_RECONCILIATION_REASON,
+  };
+
+  it("carries the refusal sentence and offers no settle action", async () => {
+    db.order_cases.findMany.mockResolvedValue([]);
+    db.orders.findMany.mockResolvedValue([disputedRow]);
+    db.orders.count.mockResolvedValue(1);
+
+    const res = await call();
+    const row = body(res).orders[0];
+
+    expect(row.canSettle).toBe(false);
+    expect(row.handPayoutBlocked).toMatch(/chargeback dispute/);
+  });
+
+  it("still offers the action on an ordinary queued row", async () => {
+    db.order_cases.findMany.mockResolvedValue([]);
+    db.orders.findMany.mockResolvedValue([{ ...disputedRow, needsReconciliationAt: null, reconciliationReason: null }]);
+    db.orders.count.mockResolvedValue(1);
+
+    const res = await call();
+    const row = body(res).orders[0];
+
+    expect(row.canSettle).toBe(true);
+    expect(row.handPayoutBlocked).toBeNull();
+  });
+
+  it("says it in the row's own sentence, ahead of the invitation", () => {
+    const reason = refundReason({ ...disputedRow, handPayoutBlocked: "This payment was taken back through a chargeback." });
+    expect(reason).toBe("This payment was taken back through a chargeback.");
+    // And the old invitation is not also on the row.
+    expect(reason).not.toMatch(/sent by hand/);
   });
 });

@@ -11,13 +11,9 @@
 // out - the clear action completes one whose units are back, and closes one whose
 // money already went back in full - and this must never be the way around either.
 import { unset } from "../libs/mongo/unset";
-import { REFUND_DECIDED_STATES } from "./order-status";
 import { isDisputeReconciliationReason } from "./reconciliation-reason";
 
 export type LostChargebackCheck = { ok: true } | { ok: false; reason: string };
-
-/** The refund state a chargeback itself writes, which is not a refund in progress. */
-const DISPUTED = "disputed";
 
 export const lostChargebackCloseable = (order: {
   status?: string | null;
@@ -43,22 +39,100 @@ export const lostChargebackCloseable = (order: {
       reason: `This order is ${status || "in no status"}, not Paid, so a lost chargeback is not what it is waiting for: a stamped order still waiting for its payment is completed by the clear action. Nothing was changed.`,
     };
   }
+  // A recorded refund is only money that moved when the status says so. A case
+  // decision writes its amount on the order as a reservation before anything is
+  // paid, and that figure sits in the same field: reading it as a refund that
+  // happened refused this close on exactly the row it exists for, so the loss was
+  // never recorded, the case lane's lost arm could never fire, and the case sat at
+  // manual_pending with the reservation on the order for good. The reservation is
+  // released by that arm once the loss is on the order.
   const refunded = Math.max(0, Math.round(Number(order.refundedMinor ?? 0)));
-  if (refunded > 0) {
+  const refundStatus = String(order.refundStatus ?? "").trim();
+  if (refunded > 0 && refundStatus === "refunded") {
     return {
       ok: false,
       reason:
         "A refund is already recorded on this order, so the money did not only go to the bank: closing it as a chargeback loss would hide a refund that really happened. Nothing was changed.",
     };
   }
-  const refundStatus = String(order.refundStatus ?? "").trim();
-  if (refundStatus && refundStatus !== DISPUTED && REFUND_DECIDED_STATES.includes(refundStatus)) {
+  // "manual" is not a reservation. The sweep flips an unconfirmed pending refund to
+  // "manual" after a day without asking the provider again (orders.ts:4226), so a
+  // manual row can be exactly the refund the earlier read could not see: the status
+  // write was lost, the money moved anyway, and closing this as a loss would leave
+  // the buyer holding the provider's refund and the bank's reversal while the order
+  // reads as less refunded than the money that actually moved. A person checks the
+  // provider; this transaction does not.
+  if (refundStatus === "manual") {
+    return {
+      ok: false,
+      reason:
+        "This order's refund is marked manual, and that status is also what the sweep writes over a pending refund it could not confirm: the row may be a refund whose status was lost rather than a reservation. Nothing was changed. Check the payment provider before closing this as a chargeback loss.",
+    };
+  }
+  // "manual_pending" is the cash decision's own status and the provider is never asked
+  // for it, so it is a reservation and the arm that closes the case releases it. What
+  // still refuses is money the provider is moving right now.
+  if (refundStatus === "pending") {
     return {
       ok: false,
       reason: `This order's refund is in the refund path (${refundStatus}), so the money is owed back to the buyer as well as disputed: settle that first. Nothing was changed.`,
     };
   }
   return { ok: true };
+};
+
+/**
+ * Whether a chargeback stands between an order and a hand payout.
+ *
+ * Two routes record a hand payout - the case route (settleManualRefund) and the
+ * refund queue's route (settleManualOrderRefund) - and neither can tell from
+ * `refundStatus` alone that the bank has the money. The dispute handler keeps a
+ * queued refund's status ("pending", "manual", "manual_pending") instead of
+ * overwriting it with "disputed", on purpose: a won dispute has to resume that
+ * refund, and overwriting it would lose it. So an order can sit in the refund
+ * queue, asking a person to send money, at the same time as its payment is
+ * disputed - and once the bank takes the payment back, paying it by hand pays the
+ * buyer twice while the seller's wallet carries the refund once.
+ *
+ * Two facts stop it, and they read differently to the person holding the queue:
+ * a loss already recorded on the order (the bank took the money), and a dispute
+ * still open (the bank may take it, and its outcome decides whether the refund is
+ * owed at all). A refusal that names the dispute is better than a route that
+ * assumes it knows which way the bank will go.
+ */
+export type HandPayoutBlock =
+  | { blocked: false }
+  | { blocked: true; lost: boolean; message: string };
+
+export const handPayoutBlockedByDispute = (order: {
+  needsReconciliationAt?: Date | string | null;
+  reconciliationReason?: string | null;
+  chargebackLostAt?: Date | string | null;
+  chargebackLostMinor?: number | null;
+}): HandPayoutBlock => {
+  const lostMinor = Math.max(0, Math.round(Number(order.chargebackLostMinor ?? 0)));
+  if (Boolean(order.chargebackLostAt) || lostMinor > 0) {
+    return {
+      blocked: true,
+      lost: true,
+      // It does not say "the chargeback record closes this": on a row whose refund
+      // is already in the refund path, the lost-chargeback close refuses it ("settle
+      // that first"), so pointing there would send a person to a 409. What is true on
+      // every one of these rows is that the bank returned the money, so nothing should
+      // be sent by hand.
+      message:
+        "This payment was taken back through a chargeback, so the buyer already has the money. Recording a hand payout would pay them twice, so nothing was written and nothing should be sent by hand on this order.",
+    };
+  }
+  if (order.needsReconciliationAt && isDisputeReconciliationReason(order.reconciliationReason)) {
+    return {
+      blocked: true,
+      lost: false,
+      message:
+        "This order's payment is in a chargeback dispute: the bank may have taken the money back, so nothing was written. Record what the bank decided on the reconciliation queue first. If the dispute is won the refund is owed again, and this can be settled then.",
+    };
+  }
+  return { blocked: false };
 };
 
 /**

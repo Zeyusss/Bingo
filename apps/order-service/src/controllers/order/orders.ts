@@ -24,6 +24,7 @@ import { unset } from "@packages/libs/mongo/unset";
 import {
   chargebackLossStampWhere,
   chargebackWinClearData,
+  handPayoutBlockedByDispute,
 } from "@packages/utils/reconciliation-chargeback";
 import { pathParam } from "@packages/middleware/params";
 import { isCashOnDelivery as isCashOnDeliveryOrder } from "../../utils/payment-method";
@@ -4070,7 +4071,18 @@ export const getRefundsNeedingAttention = async (
       // documents in raw Mongo, which is what brings them into this read.
       isDeleted: false,
       OR: [
-        { refundStatus: { in: [...REFUND_QUEUE_STATUSES] } },
+        {
+          AND: [
+            { refundStatus: { in: [...REFUND_QUEUE_STATUSES] } },
+            // Not an order the bank already took the money back on. A display rule,
+            // not money: the loss is recorded on the order and the seller's side of it
+            // is the ledger's, so a row here would ask a person to send a refund that
+            // is not owed. The absent-or-null pair rather than `chargebackLostAt:
+            // null`, because the column is optional and a field never written is
+            // absent on Mongo, which a plain null does not match.
+            unset("chargebackLostAt"),
+          ],
+        },
         {
           refundStatus: "pending",
           refundAttempts: { gte: REFUND_QUEUE_STUCK_ATTEMPTS },
@@ -4102,6 +4114,13 @@ export const getRefundsNeedingAttention = async (
           refundAttempts: true,
           refundLastAttemptAt: true,
           refundedMinor: true,
+          // Whether a chargeback stands between this row and a hand payout. The
+          // screen cannot answer it: a queued refund keeps its status while the
+          // payment is disputed, on purpose.
+          needsReconciliationAt: true,
+          reconciliationReason: true,
+          chargebackLostAt: true,
+          chargebackLostMinor: true,
           createdAt: true,
           updatedAt: true,
           user: { select: { id: true, name: true, email: true } },
@@ -4119,18 +4138,29 @@ export const getRefundsNeedingAttention = async (
       // screen: "manual" always, and "pending" once the reconciliation job has
       // retried it past its last backoff - nothing else will ever send that one.
       // "manual_pending" is a case's, and the case route settles it.
-      orders: orders.map((order: any) => ({
+      orders: orders.map((order: any) => {
+        // The same rule the settle route refuses on, so the row cannot offer an
+        // action the route will not take - and cannot tell a person to send money
+        // the bank already took back.
+        const disputeBlock = handPayoutBlockedByDispute(order);
+        return {
         ...order,
+        handPayoutBlocked: disputeBlock.blocked ? disputeBlock.message : null,
+        // Lost or merely open: the row says which, because only one of the two
+        // means the money has actually gone back.
+        handPayoutBlockedLost: disputeBlock.blocked ? disputeBlock.lost : null,
         canSettle:
-          order.refundStatus === "manual" ||
-          (order.refundStatus === "pending" &&
-            Number(order.refundAttempts ?? 0) >= REFUND_QUEUE_STUCK_ATTEMPTS),
+          !disputeBlock.blocked &&
+          (order.refundStatus === "manual" ||
+            (order.refundStatus === "pending" &&
+              Number(order.refundAttempts ?? 0) >= REFUND_QUEUE_STUCK_ATTEMPTS)),
         // True when the row is here because a case owns the refund rather than
         // because of what the order says. A row that reads "refunded" and is
         // still owed money is exactly that case: the provider paid, the case was
         // decided by hand, and only the case route can close it.
         settleThroughCase: caseOrderIds.includes(order.id),
-      })),
+        };
+      }),
       currentPage: page,
       totalPages: Math.ceil(total / limit),
       total,
@@ -4165,6 +4195,12 @@ export const getRefundsNeedingAttention = async (
 // pending refund it cannot confirm to "manual" without asking again. Recording a
 // hand payout over a refund the provider sent, or may still send, pays the buyer
 // twice.
+//
+// A payment the bank has taken back through a chargeback is the same answer from
+// the other direction: the money is already with the buyer, so settling here pays
+// them twice while the seller's wallet carries it once. That question is asked
+// before any of the above, from handPayoutBlockedByDispute, and its refusal names
+// the dispute instead of guessing what the bank decided.
 export const settleManualOrderRefund = async (
   req: any,
   res: Response,
@@ -4186,6 +4222,11 @@ export const settleManualOrderRefund = async (
         // What the provider question needs: which rail, and which payment.
         paymentMethod: true,
         paymentIntentId: true,
+        // Whether a chargeback stands between this order and a hand payout.
+        needsReconciliationAt: true,
+        reconciliationReason: true,
+        chargebackLostAt: true,
+        chargebackLostMinor: true,
       },
     });
     if (!order) return sendApiError(res, 404, "That order does not exist.");
@@ -4212,9 +4253,37 @@ export const settleManualOrderRefund = async (
       );
     }
 
+    // The same question the case route asks, from one definition: a payment the bank
+    // has taken back, or may still take back, must not also be paid by hand. Nothing
+    // here reads the dispute, so without this a row whose payment is disputed is a
+    // row this route settles - the buyer keeps the bank's reversal and is paid again.
+    const disputeBlock = handPayoutBlockedByDispute(order as any);
+    if (disputeBlock.blocked) {
+      return sendApiError(res, 409, disputeBlock.message);
+    }
+
     // What the provider said, for the log line that records the hand payout: a
     // cash refund never asked, and the answer is what allowed or refused this one.
     let probeAnswer = "";
+    // Set when a chargeback appears between the guard above and the payout
+    // transaction. The guard is a read outside; this is the same question asked
+    // again on the row inside, where a conflicting write aborts the commit.
+    let disputeInside: string | null = null;
+    const disputeAtCommit = async (tx: any): Promise<boolean> => {
+      const fresh = await tx.orders.findUnique({
+        where: { id: orderId },
+        select: {
+          needsReconciliationAt: true,
+          reconciliationReason: true,
+          chargebackLostAt: true,
+          chargebackLostMinor: true,
+        },
+      });
+      const blocked = handPayoutBlockedByDispute(fresh ?? {});
+      if (!blocked.blocked) return false;
+      disputeInside = blocked.message;
+      return true;
+    };
     // Any row that could have a refund at the provider, not only a pending one.
     // The sweep flips an unconfirmed pending refund to "manual" after a day
     // (REFUND_MANUAL_AFTER_MS) without asking the provider again, so a manual row
@@ -4257,6 +4326,7 @@ export const settleManualOrderRefund = async (
         // money that moved. raiseRefundedMinorToTotal re-reads inside the
         // transaction and adds only the difference; the status keeps its guard.
         const settled = await prisma.$transaction(async (tx: any) => {
+          if (await disputeAtCommit(tx)) return false;
           const raised = await raiseRefundedMinorToTotal({
             tx,
             orderId,
@@ -4280,6 +4350,7 @@ export const settleManualOrderRefund = async (
           await syncSellerLedgerInTransaction(orderId, tx);
           return true;
         });
+        if (disputeInside) return sendApiError(res, 409, disputeInside);
         if (!settled) {
           // Someone else settled or moved the row between the read and the write.
           // Nothing was written and nothing is announced: the row's new state is
@@ -4367,6 +4438,7 @@ export const settleManualOrderRefund = async (
     let wrote = false;
     try {
       await prisma.$transaction(async (tx: any) => {
+        if (await disputeAtCommit(tx)) return;
         // The status read above is the guard: two admins clicking at once both see
         // "manual", and only the first write finds it still there.
         const settled = await tx.orders.updateMany({
@@ -4443,6 +4515,7 @@ export const settleManualOrderRefund = async (
       throw error;
     }
 
+    if (disputeInside) return sendApiError(res, 409, disputeInside);
     if (!wrote) {
       return sendApiError(
         res,

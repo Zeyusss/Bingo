@@ -13,6 +13,7 @@
 // A provider that fails, or answers that no money moved, leaves the case exactly
 // where it was, with the failure recorded, so the same decision can be retried
 // under the same key.
+import { handPayoutBlockedByDispute } from "@packages/utils/reconciliation-chargeback";
 import prisma from "@packages/libs/prisma";
 import { buyerRefundCopy, refundMethodFor } from "./buyer-refund-copy";
 import redis from "@packages/libs/redis";
@@ -40,7 +41,11 @@ import {
   refundedMinorRefusal,
 } from "./order-refund-record";
 import { drainRefundObligation } from "./refund-obligations";
-import { releaseOrderMoneyAfterCommit, releaseOrderMoneyIfLastCaseClosed } from "./case-release";
+import {
+  HOLDING_CASE_STATUSES,
+  releaseOrderMoneyAfterCommit,
+  releaseOrderMoneyIfLastCaseClosed,
+} from "./case-release";
 
 const logger = createLogger("order-service");
 
@@ -323,7 +328,10 @@ export const settleManualRefund = async (input: {
   adminId: string;
   reference?: string | null;
   now?: Date;
-}): Promise<{ ok: true } | { ok: false; code: 400 | 404 | 409; reason: string; message: string }> => {
+}): Promise<
+  | { ok: true; closedWithoutPayout?: "chargeback" | "provider_refund" | "hand_payout_recorded" }
+  | { ok: false; code: 400 | 404 | 409; reason: string; message: string }
+> => {
   const now = input.now ?? new Date();
   const orderCase = await prisma.order_cases.findUnique({ where: { id: input.caseId } });
   if (!orderCase) return { ok: false, code: 404, reason: "not_found", message: "That case does not exist." };
@@ -352,7 +360,26 @@ export const settleManualRefund = async (input: {
   // recorded twice for one payout.
   const order = await prisma.orders.findUnique({ where: { id: orderCase.orderId } });
   if (!order) return { ok: false, code: 404, reason: "order_missing", message: "The order this case is about no longer exists." };
+  // A chargeback outranks this payout. The dispute handler leaves a queued refund's
+  // status alone so a won dispute can resume it, which means this case can still read
+  // "manual_pending" while the payment is disputed - and once the bank has taken the
+  // money, a hand payout here pays the buyer twice and the seller's wallet once. The
+  // refusal names the dispute rather than guessing its outcome: won, the refund is
+  // owed again and this settles; lost, the bank already returned the money and no
+  // hand payout is owed on it.
+  // A lost dispute is not a refusal: the bank returned the buyer's money, so the
+  // refund did happen and the case can close on that. What it must not leave behind
+  // is the reservation, which claims money this order never paid out. The refusal is
+  // for the open dispute, where nobody knows yet.
+  const disputeBlock = handPayoutBlockedByDispute(order as any);
+  if (disputeBlock.blocked && !disputeBlock.lost) {
+    return { ok: false, code: 409, reason: "chargeback_dispute", message: disputeBlock.message };
+  }
   let refusal: any = null;
+  // Which arm closed the case without paying, so the screen can say what happened.
+  // The two are different stories to a person and to a seller: the provider paid
+  // the refund, or a person had already paid it by hand and this is a second try.
+  let closedWithoutPayout: "chargeback" | "provider_refund" | "hand_payout_recorded" | undefined;
   // Two admins settling the same refund at the same time both find the hold and
   // both insert the ledger row. Mongo does not report the loser as a duplicate
   // key: both transactions see the row absent, the first to commit wins, and the
@@ -372,43 +399,75 @@ export const settleManualRefund = async (input: {
     await prisma.$transaction(async (tx: any) => {
     const fresh = await tx.orders.findUnique({
       where: { id: orderCase.orderId },
-      select: { refundedMinor: true, refundStatus: true },
+      select: {
+        refundedMinor: true,
+        refundStatus: true,
+        // Read inside the transaction as well as before it. The guard above is a
+        // read outside, and a chargeback landing between the two would settle a
+        // payment the bank had just taken back - on the one row where the money is
+        // already gone. A conflicting write to this document aborts the commit and
+        // the retry re-reads it here.
+        needsReconciliationAt: true,
+        reconciliationReason: true,
+        chargebackLostAt: true,
+        chargebackLostMinor: true,
+      },
     });
-    if (fresh?.refundStatus === "refunded" || fresh?.refundStatus === "disputed") {
-      // The money is already back with the buyer, so a hand payout here would pay
-      // them twice. Two states say so. "refunded": the provider paid the refund.
-      // The charge.refunded webhook closes a fully settled refund over a case's row
-      // on purpose - the money is back, and leaving the row to the case would invite
-      // a hand payout on top of a provider refund - so a person opening the case
-      // afterwards finds the row moved. "disputed": a chargeback took the payment
-      // back. The case lane keeps its own "manual_pending" while the order carries
-      // "disputed", so nothing else stops this queue from asking a person to send
-      // money the bank has already reversed.
-      // In both, the guarded write below would match nothing, and throwing there
-      // would leave a case that can never be settled: the row will not be
-      // "manual_pending" again, so every retry fails the same way. The case is
-      // closed as settled instead, and no ledger row is written, because nothing
-      // was paid by hand. The case row says which of the two closed it: the case
-      // page reads that line, and a clawback described as a provider refund is the
-      // wrong story.
-      const chargeback = fresh.refundStatus === "disputed";
-      // One sentence for the reference and the event, because for a seller the
-      // reference is stripped out of the case while the events are not: the note is
-      // the only place they read what closed it. A settled case also leaves the open
-      // list, so that note is what a person finds months later.
-      const chargebackClosed =
-        "a chargeback had already taken this payment back, so the case was closed as settled without a hand payout";
+    const disputeInside = handPayoutBlockedByDispute(fresh as any);
+    if (disputeInside.blocked && !disputeInside.lost) {
+      refusal = { reason: "chargeback_dispute", message: disputeInside.message };
+      return;
+    }
+    if (disputeInside.blocked && disputeInside.lost) {
+      // The dispute was lost: the bank took the money back to the buyer, so the
+      // refund did happen and this closes on that sentence. The reservation is what
+      // cannot survive - decideCase wrote the case's amount on the order as money
+      // refunded before anything was paid, and nothing was paid by us. Left there it
+      // claims a payout nobody made and poisons the arithmetic of every later case
+      // on this order. Released by the amount the decision reserved, floored at what
+      // the order records - the floor is not a comparison against the total and is
+      // unreachable in the states this path accepts; it is the answer to an order that
+      // records less than the decision reserved, so the field can never go negative.
+      // Releasing a pooled figure is only honest when this case is the order's only
+      // one still holding money. refundedMinor is the order's running total: with a
+      // second case holding a reservation, releasing "this case's amount" takes it
+      // out of a figure that also holds the other case's money, and that case's
+      // refund then disappears from the field its own settle route guards on. No
+      // formula can say which part of a pooled number belongs to this case, so the
+      // state is refused to a person instead of guessed at.
+      const otherHolding = await tx.order_cases.count({
+        where: {
+          orderId: orderCase.orderId,
+          id: { not: input.caseId },
+          OR: [
+            { status: { in: [...HOLDING_CASE_STATUSES] } },
+            { refundStatus: { in: ["pending", "manual", "manual_pending"] } },
+          ],
+        },
+      });
+      if (Number(otherHolding) > 0) {
+        refusal = {
+          reason: "reservation_not_attributable",
+          message:
+            "This order has more than one case open, so the amount it records as refunded cannot be attributed to this one. Nothing was written: releasing it here could take another case's reservation with it. Settle or close the other case first, then close this one.",
+        };
+        return;
+      }
+      closedWithoutPayout = "chargeback";
+      const reserved = Math.max(0, Math.round(Number(fresh?.refundedMinor ?? 0)));
+      // A floor, not a comparison: with the guard above, reserved is this case's own
+      // reservation, so the min only answers an order that records less than the
+      // decision reserved. It never reads the order's total.
+      const release = Math.min(reserved, amountMinor);
+      const bankClosed =
+        "the bank returned this payment to the buyer through a chargeback, so the case was closed as settled without a hand payout";
       await tx.order_cases.update({
         where: { id: input.caseId },
         data: {
           refundStatus: "manual_settled",
-          refundReference: chargeback
-            ? input.reference
-              ? `not paid by hand: ${chargebackClosed} (${input.reference})`
-              : `not paid by hand: ${chargebackClosed}`
-            : input.reference
-              ? `paid by the payment provider, not by hand (${input.reference})`
-              : "paid by the payment provider, not by hand",
+          refundReference: input.reference
+            ? `not paid by hand: ${bankClosed} (${input.reference})`
+            : `not paid by hand: ${bankClosed}`,
         },
       });
       await tx.case_events.create({
@@ -419,31 +478,128 @@ export const settleManualRefund = async (input: {
           actorId: input.adminId,
           kind: "refund_settled",
           amountMinor,
-          note: chargeback
-            ? `Not paid by hand: ${chargebackClosed}.`
+          note: `Not paid by hand: ${bankClosed}. The reservation this decision recorded is released, so the order no longer counts it as refunded.`,
+        },
+      });
+      const released = await tx.orders.updateMany({
+        where: { id: orderCase.orderId, refundedMinor: reserved },
+        data: { refundedMinor: reserved - release, refundOwedMinor: null, refundNote: null },
+      });
+      if (released.count !== 1) {
+        throw new Error(
+          "the order this cash refund belongs to is no longer in the state the case recorded, so nothing was settled",
+        );
+      }
+      // The seller's loss, and this close is the only thing that can carry it. The
+      // dispute handler leaves a queued refund's status alone, so it never marks this
+      // order "disputed" and its own sync derives no chargeback movement from it; the
+      // writer derives the debit from the loss this close has just recorded on the
+      // order, and its key is one per order, so an order the handler did sync already
+      // has the row and this writes nothing. In the transaction, like every other
+      // movement here: the reservation stops at this commit and the debit lands at it.
+      await syncSellerLedgerInTransaction(orderCase.orderId, tx, { refundEventId: "chargeback-lost" });
+      return;
+    }
+    if (fresh?.refundStatus === "disputed") {
+      // The dispute outranks this payout, and it outranks the reservation refusal
+      // below: the cause is the bank taking the payment back, and a sentence about a
+      // 0.00 remainder would name the effect instead. The guard above covers a
+      // dispute that left its reconciliation stamp; this covers an order carrying
+      // "disputed" without one, so the refusal does not depend on two writes having
+      // landed together. A case in an open dispute is not closable by hand on
+      // purpose: its way out is the bank's decision, and a win clears the stamp so
+      // the refund is payable again on this path.
+      refusal = {
+        reason: "chargeback_dispute",
+        message:
+          "This order's payment is in a chargeback dispute, so the money may already be back with the buyer. Nothing was written. The case settles when the bank decides: if the dispute is won the refund is payable again on this path.",
+      };
+      return;
+    }
+    if (fresh?.refundStatus === "refunded") {
+      // The money is already back with the buyer, so a hand payout here would pay
+      // them twice. The charge.refunded webhook closes a fully settled refund over a
+      // case's row on purpose - the money is back, and leaving the row to the case
+      // would invite a hand payout on top of a provider refund - so a person opening
+      // the case afterwards finds the row moved. In both cases the guarded write
+      // below would match nothing, and throwing there would leave a case that can
+      // never be settled: the row will not be "manual_pending" again.
+      //
+      // Two different things leave an order "refunded", and the note has to say
+      // which, because to a seller they are different stories. A hand payout writes
+      // a cod_settlement row on the platform account for this order in the same
+      // transaction that moves the order to "refunded", so a row carrying one was
+      // paid by a person and this second settlement would be a double payout. The
+      // seller's own COD settlement is written on the seller account, which is what
+      // keeps the two apart. With no such row, the provider paid.
+      const paidByHand = Boolean(
+        await tx.ledger_entries.findFirst({
+          where: {
+            orderId: orderCase.orderId,
+            account: "platform",
+            entryType: "cod_settlement",
+            direction: "debit",
+          },
+          select: { id: true },
+        }),
+      );
+      if (paidByHand) {
+        // The ledger row names the order, not the case it paid, so it can only speak
+        // for the first case on it. With a settled case already there, this one
+        // cannot be closed as "already paid" without asserting which case that
+        // transfer paid, and the row cannot tell. A person is asked instead, and the
+        // amounts are deliberately not compared: a guess that balances on the day the
+        // figures line up is worse than no check.
+        const settledElsewhere = await tx.order_cases.count({
+          where: {
+            orderId: orderCase.orderId,
+            id: { not: input.caseId },
+            refundStatus: "manual_settled",
+          },
+        });
+        if (settledElsewhere > 0) {
+          refusal = {
+            reason: "hand_payout_second_case",
+            message:
+              "This order already has a case settled with a hand payout, and the ledger cannot say which case that money paid. Closing this one as already paid would record one transfer against two cases. Nothing was written: read the other case on this order before paying anything.",
+          };
+          return;
+        }
+      }
+      closedWithoutPayout = paidByHand ? "hand_payout_recorded" : "provider_refund";
+      // One sentence for the reference and the event, because for a seller the
+      // reference is stripped out of the case while the events are not: the note is
+      // the only place they read what closed it. A settled case also leaves the open
+      // list, so that note is what a person finds months later.
+      const handPaidClosed =
+        "a hand payout had already been recorded on this order, so the case was closed as settled without a second payout";
+      const providerPaidClosed = "paid by the payment provider, not by hand";
+      await tx.order_cases.update({
+        where: { id: input.caseId },
+        data: {
+          refundStatus: "manual_settled",
+          refundReference: paidByHand
+            ? input.reference
+              ? `not paid twice: ${handPaidClosed} (${input.reference})`
+              : `not paid twice: ${handPaidClosed}`
+            : input.reference
+              ? `${providerPaidClosed} (${input.reference})`
+              : providerPaidClosed,
+        },
+      });
+      await tx.case_events.create({
+        data: {
+          caseId: input.caseId,
+          at: now,
+          actorType: "admin",
+          actorId: input.adminId,
+          kind: "refund_settled",
+          amountMinor,
+          note: paidByHand
+            ? `Not paid twice: ${handPaidClosed}.`
             : "The payment provider had already paid this refund, so the case was closed as settled without a hand payout.",
         },
       });
-      if (chargeback) {
-        // The order still holds the hand refund's reservation, and nothing will ever
-        // pay it: the refund queue selects manual and manual_pending only, so a
-        // disputed order is never in it, and a won dispute puts refundStatus back to
-        // null, which would leave the reservation as the only refund state on the
-        // row. So the amount a person was meant to send, and the note that says why,
-        // are cleared here. refundedMinor stays: it is the cap reservation, and the
-        // money did go back to the buyer. The guard is the state this branch read: a
-        // zero match means the row moved under us, and throwing rolls the closure
-        // back rather than closing a case over an order it no longer describes.
-        const cleared = await tx.orders.updateMany({
-          where: { id: orderCase.orderId, refundStatus: "disputed" },
-          data: { refundOwedMinor: null, refundNote: null },
-        });
-        if (cleared.count !== 1) {
-          throw new Error(
-            "the order this cash refund belongs to is no longer in the state the case recorded, so nothing was settled",
-          );
-        }
-      }
       return;
     }
     const reserved = Math.max(0, Math.round(Number(fresh?.refundedMinor ?? 0)));
@@ -527,10 +683,15 @@ export const settleManualRefund = async (input: {
   break;
   }
   if (refusal) {
+    // A refusal that wrote its own sentence keeps it. The shared formatter has no
+    // arm for the dispute, so it falls back to "this order already has 0.00 EGP
+    // recorded as refunded" - which names a remainder and hides the bank's reversal,
+    // the cause, behind it.
     const message =
-      refusal.reason === "not_reserved"
+      refusal.message ??
+      (refusal.reason === "not_reserved"
         ? "This order no longer holds a reservation for this cash refund, so paying it out would move money the order has no record of. Check the case before settling."
-        : refundedMinorRefusal(refusal);
+        : refundedMinorRefusal(refusal));
     return { ok: false, code: 409, reason: refusal.reason, message };
   }
   // The seller's side of a refund settled by hand. A cash order earns at the
@@ -540,7 +701,7 @@ export const settleManualRefund = async (input: {
   // the seller's balance. Its own key, so a repeat settles instead of writing a
   // second reversal.
   await syncSellerLedgerQuietly(orderCase.orderId, logger, { refundEventId: "case-settled" });
-  return { ok: true };
+  return { ok: true, ...(closedWithoutPayout ? { closedWithoutPayout } : {}) };
 };
 
 /**
