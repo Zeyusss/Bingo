@@ -1443,3 +1443,62 @@ describe("a hold that is released", () => {
     expect(await heldMinorForShop(fresh.shopId)).toBe(0);
   });
 });
+
+describe("a manual refund through the dispute route", () => {
+  it("writes no reversal when the provider has no refund to give", async () => {
+    // The route's own path, not the writer's: resolveDeliveryDispute records what the
+    // provider answered, and "manual" means no money went back. The order carries
+    // refundedMinor at the full total anyway - that is the record of what the buyer is
+    // owed - and the wallet must not read it as money that moved. Only the status
+    // "refunded" reaches the sync, so the reservation is left alone here and the sweep's
+    // reversal arm refuses it for the same reason.
+    const fresh = await makeShop();
+    const orderId = await makeOrder({
+      shopId: fresh.shopId,
+      deliveredAt: "2026-11-25T10:00:00Z",
+      paymentMethod: "Card",
+    });
+    await setOrder(orderId, {
+      paymentIntentId: "pi_manual",
+      fundsHeldBy: "platform",
+      deliveryDisputedAt: new Date(),
+      status: "Paid",
+      deliveryStatus: "Delivered",
+    });
+    await syncSellerLedgerForOrder(orderId);
+    expect((await rowsFor(orderId)).filter((row) => row.entryType === "sale_earning")).toHaveLength(1);
+
+    const processRefundModule = require("../../apps/order-service/src/utils/processRefund");
+    processRefundModule.processRefund.mockImplementationOnce(async () => ({
+      refunded: false,
+      pending: false,
+      manual: true,
+      message: "the provider has no refund for this order",
+    }));
+
+    const { resolveDeliveryDispute } = require("../../apps/order-service/src/controllers/order/orders");
+    const res: any = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() };
+    const next = jest.fn();
+    await resolveDeliveryDispute(
+      { params: { orderId }, body: { resolution: "cancel-refund" }, user: { id: "admin-1" } } as any,
+      res,
+      next,
+    );
+    expect(next).not.toHaveBeenCalled();
+
+    expect((await rowsFor(orderId)).filter((row) => row.entryType === "sale_reversal")).toHaveLength(0);
+    const order: any = await prisma.orders.findUnique({
+      where: { id: orderId },
+      select: { refundStatus: true, refundedMinor: true },
+    });
+    expect(order.refundStatus).toBe("manual");
+    expect(order.refundedMinor).toBe(50000);
+
+    const balance = walletBalanceOf(await readShopLedger(fresh.shopId), {
+      now: new Date("2026-12-20T00:00:00Z"),
+      heldMinor: 0,
+      pendingRequestMinor: 0,
+    });
+    expect(balance.grossEarnedMinor).toBe(45000);
+  });
+});

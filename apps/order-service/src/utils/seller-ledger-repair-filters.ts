@@ -48,3 +48,79 @@ export const sellerLedgerReversalWhere = () => ({
     },
   ],
 });
+
+/**
+ * How long the pass waits after an order last moved before an earning arm touches it.
+ *
+ * One schedule interval, which is the cadence the pass runs at. A live writer writes the
+ * order and then calls the ledger, and an order whose `updatedAt` is newer than this may
+ * be sitting in exactly that gap: the record says the money moved, the row is not written
+ * yet, and a sweep that arrives between the two is racing the writer rather than repairing
+ * after it. The ledger's keys make the race harmless to the money - the second write is a
+ * no-op - but the pass would report a repair it did not make, and would re-read the same
+ * order on every run for as long as the writer stayed down. Skipping the recent touch
+ * costs one interval of latency on a repair nothing else is competing for.
+ */
+export const REPAIR_SETTLE_MS = 30 * 60 * 1000;
+
+/** The oldest delivery the card arm still re-derives. */
+export const CARD_EARNING_WINDOW_DAYS = 30;
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** The newest `updatedAt` an earning arm will touch: anything later is still moving. */
+export const repairSettleCutoff = (now: Date = new Date()): Date =>
+  new Date(now.getTime() - REPAIR_SETTLE_MS);
+
+/** The oldest delivery the card arm reads. */
+export const cardEarningWindowStart = (now: Date = new Date()): Date =>
+  new Date(now.getTime() - CARD_EARNING_WINDOW_DAYS * DAY_MS);
+
+/**
+ * The cash arm's selection: a remitted order, whatever its age, that nothing has touched
+ * for one interval.
+ *
+ * The remittance is the evidence that the money is the seller's, and nothing else will
+ * ever write that row - the route writes it once, at the claim - so this arm has no outer
+ * bound on purpose. An old hole here is still a hole, and a cap would only stop the pass
+ * from repairing it.
+ */
+export const sellerLedgerCashEarningWhere = (now: Date = new Date()) => ({
+  isDeleted: false,
+  cashRemittedAt: { isSet: true },
+  updatedAt: { lte: repairSettleCutoff(now) },
+});
+
+/**
+ * The card arm's selection: a delivered card order from the last 30 days that nothing has
+ * touched for one interval.
+ *
+ * `fundsHeldBy: "platform"` is the condition the writer itself uses for a card order. A
+ * destination charge paid the seller directly, and it never had an earning to write.
+ *
+ * The delivery date is the bound rather than the order's age: a card order earns on the
+ * delivery transition, so a delivery older than the window is a hole the sweep can no
+ * longer tell apart from an order the platform never owed. An order with no delivery date
+ * is out of scope here and cannot earn anyway - `releaseAtOf` refuses a row it cannot date
+ * - so the window does not need a second arm for the undated ones.
+ */
+export const sellerLedgerCardEarningWhere = (now: Date = new Date()) => ({
+  isDeleted: false,
+  status: "Paid",
+  deliveryStatus: "Delivered",
+  fundsHeldBy: "platform",
+  deliveredAt: { gte: cardEarningWindowStart(now) },
+  updatedAt: { lte: repairSettleCutoff(now) },
+  // The same reservation states the reversal arm excludes, excluded here for the opposite
+  // reason: a reserved refund is neither a hold nor a debit. `heldMinorForShop` holds only
+  // orders with `fundsFrozenAt` set and `availableMinor` has no refund term at all, so an
+  // order sitting in `manual_pending`, `pending` or `manual` would be credited by this arm
+  // and the seller could withdraw the share the platform is about to refund. The writer
+  // does not refuse it - that is the point of the exclusion rather than a `refundSettled`
+  // flag on the call. Once the reservation settles the order reads `refunded`, this filter
+  // selects it again, and the reversal arm finds nothing owed.
+  OR: [
+    { refundStatus: { notIn: [...RESERVATION_REFUND_STATES] } },
+    ...unset("refundStatus").OR,
+  ],
+});

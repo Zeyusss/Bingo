@@ -15,7 +15,12 @@ process.env.STRIPE_SECRET_KEY = process.env.STRIPE_SECRET_KEY ?? "sk_test_probe"
 
 jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => {
   const actual = jest.requireActual("../../apps/order-service/src/utils/seller-ledger-write");
-  const state = { failNext: 0 };
+  const state: { failNext: number; pretendEmpty: number; pretendFor: string; prisma: any } = {
+    failNext: 0,
+    pretendEmpty: 0,
+    pretendFor: "",
+    prisma: null,
+  };
   return {
     ...actual,
     __ledgerState: state,
@@ -29,6 +34,30 @@ jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => {
         state.failNext -= 1;
         throw new Error("the ledger write failed");
       }
+      if (state.pretendEmpty > 0 && orderId === state.pretendFor) {
+        state.pretendEmpty -= 1;
+        // A concurrent writer lands the row between this run's read and its call, and this
+        // call writes nothing. The totals move while `written` stays empty: that is the
+        // input that tells counting from the returned keys apart from comparing two reads.
+        const order = await state.prisma.orders.findUnique({
+          where: { id: orderId },
+          select: { shopId: true },
+        });
+        await state.prisma.ledger_entries.create({
+          data: {
+            orderId,
+            shopId: order.shopId,
+            account: "seller",
+            entryType: "sale_reversal",
+            direction: "debit",
+            amountMinor: 50000,
+            currency: "EGP",
+            idempotencyKey: `order:${orderId}:reversal:concurrent`,
+            availableAt: null,
+          },
+        });
+        return { written: [], skipped: "", dropped: null };
+      }
       return actual.syncSellerLedgerForOrder(orderId, options);
     }),
   };
@@ -37,7 +66,7 @@ jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => {
 let prisma: any;
 let recordCashRemittance: any;
 let repairSellerLedger: any;
-let ledgerState: { failNext: number };
+let ledgerState: { failNext: number; pretendEmpty: number; pretendFor: string; prisma: any };
 
 const hexId = () =>
   Array.from({ length: 24 }, () => "0123456789abcdef"[Math.floor(Math.random() * 16)]).join("");
@@ -64,6 +93,11 @@ const makeShop = async () => {
   return { seller, shop };
 };
 
+// Two hours: longer than the pass's settle skip, so a case that wants an order the sweep
+// will look at does not have to know the interval. A case that tests the skip overrides
+// `updatedAt` itself.
+const settled = (ms = 2 * 60 * 60 * 1000) => new Date(Date.now() - ms).toISOString();
+
 const makeCashOrder = async (shopId: string, extra: Record<string, unknown> = {}) => {
   const orderId = hexId();
   const now = new Date();
@@ -72,10 +106,34 @@ const makeCashOrder = async (shopId: string, extra: Record<string, unknown> = {}
     total: 500, status: "Paid", paymentMethod: "Cash on Delivery", platformFeeMinor: 5000,
     deliveryStatus: "Delivered", isDeleted: false,
     deliveredAt: { $date: "2026-11-25T10:00:00Z" },
-    createdAt: { $date: now.toISOString() }, updatedAt: { $date: now.toISOString() },
+    createdAt: { $date: now.toISOString() }, updatedAt: { $date: settled() },
     ...extra,
   });
   return orderId;
+};
+
+/** A delivered card order, which is the population the card arm exists for. */
+const makeCardOrder = async (shopId: string, extra: Record<string, unknown> = {}) => {
+  const orderId = hexId();
+  const now = new Date();
+  await insert("orders", {
+    _id: { $oid: orderId }, shopId: { $oid: shopId }, userId: { $oid: hexId() }, products: [],
+    total: 500, status: "Paid", paymentMethod: "Card", platformFeeMinor: 5000,
+    fundsHeldBy: "platform", deliveryStatus: "Delivered", isDeleted: false,
+    deliveredAt: { $date: settled(5 * 24 * 60 * 60 * 1000) },
+    createdAt: { $date: now.toISOString() }, updatedAt: { $date: settled() },
+    ...extra,
+  });
+  return orderId;
+};
+
+/** Set a field the way a live writer would, without Prisma's @updatedAt rewriting it. */
+const rawUpdate = async (orderId: string, set: Record<string, unknown>) => {
+  const res: any = await prisma.$runCommandRaw({
+    update: "orders",
+    updates: [{ q: { _id: { $oid: orderId } }, u: { $set: set } }],
+  });
+  if (res.nModified !== 1 && res.n !== 1) throw new Error(`update failed: ${JSON.stringify(res)}`);
 };
 
 const callRoute = async (orderId: string) => {
@@ -208,9 +266,12 @@ it("the repair pass writes the reversal for an order that says refunded while th
 
 it("finds a missing row past the size of any single page, and does not re-examine one fixed page", async () => {
   const { shop } = await makeShop();
-  const old = await makeCashOrder(shop, { cashRemittedAt: { $date: "2026-11-01T09:00:00Z" } });
-  const middle = await makeCashOrder(shop, { cashRemittedAt: { $date: "2026-11-02T09:00:00Z" } });
-  const newest = await makeCashOrder(shop, { cashRemittedAt: { $date: "2026-11-03T09:00:00Z" } });
+  // A distinct session per order: the schema carries @@unique([sessionId, shopId]), so three
+  // orders on one shop with no session would collide on the second insert and this case
+  // could only ever set up on a database pushed without the index.
+  const old = await makeCashOrder(shop, { sessionId: "page-old", cashRemittedAt: { $date: "2026-11-01T09:00:00Z" } });
+  const middle = await makeCashOrder(shop, { sessionId: "page-middle", cashRemittedAt: { $date: "2026-11-02T09:00:00Z" } });
+  const newest = await makeCashOrder(shop, { sessionId: "page-newest", cashRemittedAt: { $date: "2026-11-03T09:00:00Z" } });
   await repairSellerLedger();
   for (const id of [old, middle]) {
     expect((await rowsFor(id)).length).toBe(1);
@@ -356,4 +417,221 @@ it("does not debit the reservation a manual cash refund writes before anybody is
   });
   expect(order.refundStatus).toBe("manual_pending");
   expect(order.refundedMinor).toBe(50000);
+}, 30000);
+
+it("writes the earning for a delivered card order that never earned one", async () => {
+  // The hole the cash arm cannot see: a card order earns on the delivery transition, so a
+  // sync that threw there leaves no row and no later transition to come back for it.
+  const { shop } = await makeShop();
+  const orderId = await makeCardOrder(shop);
+  expect(await rowsFor(orderId)).toHaveLength(0);
+
+  const result = await repairSellerLedger();
+  expect(result.earningRowsWritten).toBeGreaterThanOrEqual(1);
+  const rows = await rowsFor(orderId);
+  expect(rows).toHaveLength(1);
+  expect(rows[0]).toMatchObject({
+    entryType: "sale_earning",
+    direction: "credit",
+    amountMinor: 45000,
+    idempotencyKey: `order:${orderId}:earning`,
+  });
+
+  await repairSellerLedger();
+  expect(await rowsFor(orderId)).toHaveLength(1);
+}, 30000);
+
+it("does not re-derive a card delivery older than the 30-day window", async () => {
+  const { shop } = await makeShop();
+  const orderId = await makeCardOrder(shop, {
+    deliveredAt: { $date: settled(40 * 24 * 60 * 60 * 1000) },
+  });
+  await repairSellerLedger();
+  // Asserted on this order's own rows rather than on the global counter: `earningRowsWritten`
+  // is a total over the collection and the integration config runs files in parallel workers
+  // against one database, so a 0 there could come from another worker or from this arm being
+  // dead. This order having no row is the fact the case is about.
+  expect(await rowsFor(orderId)).toHaveLength(0);
+}, 30000);
+
+it("skips an order that moved inside the interval, and repairs it once it has settled", async () => {
+  // The guard is a skip, not a cap: the same order is repaired on a later run. It exists
+  // so the sweep cannot arrive between a live writer's record write and its sync.
+  const { shop } = await makeShop();
+  const orderId = await makeCardOrder(shop, { updatedAt: { $date: settled(60 * 1000) } });
+  await repairSellerLedger();
+  expect(await rowsFor(orderId)).toHaveLength(0);
+
+  await rawUpdate(orderId, { updatedAt: { $date: settled() } });
+  await repairSellerLedger();
+  expect(await rowsFor(orderId)).toHaveLength(1);
+}, 30000);
+
+it("applies the same skip to the cash arm", async () => {
+  const { shop } = await makeShop();
+  const orderId = await makeCashOrder(shop, {
+    cashRemittedAt: { $date: "2026-12-06T09:00:00Z" },
+    updatedAt: { $date: settled(60 * 1000) },
+  });
+  await repairSellerLedger();
+  expect(await rowsFor(orderId)).toHaveLength(0);
+
+  await rawUpdate(orderId, { updatedAt: { $date: settled() } });
+  await repairSellerLedger();
+  expect(await rowsFor(orderId)).toHaveLength(1);
+}, 30000);
+
+it("keeps repairing a remitted cash order of any age", async () => {
+  // The cash arm has no outer bound: the remittance is the evidence, and nothing else
+  // will ever write that row. A window here would stop repairing an old hole.
+  const { shop } = await makeShop();
+  const orderId = await makeCashOrder(shop, { cashRemittedAt: { $date: "2026-09-01T09:00:00Z" } });
+  await repairSellerLedger();
+  expect(await rowsFor(orderId)).toHaveLength(1);
+}, 30000);
+
+it("earns nothing for cash the platform has no record of receiving, and earns it when the remittance lands", async () => {
+  // The cash delivery gate, driven through the writer itself: a delivered COD order earns
+  // only once the money is in. The sweep cannot reach one of these at all - its cash arm
+  // selects on the remittance - so a case that only swept would pass with the gate removed.
+  const { shop } = await makeShop();
+  const orderId = await makeCashOrder(shop);
+  const writer = require("../../apps/order-service/src/utils/seller-ledger-write").syncSellerLedgerForOrder;
+  const refused = await writer(orderId);
+  expect(refused.written).toEqual([]);
+  expect(await rowsFor(orderId)).toHaveLength(0);
+  await repairSellerLedger();
+  expect(await rowsFor(orderId)).toHaveLength(0);
+  const before: any = await prisma.orders.findUnique({
+    where: { id: orderId },
+    select: { cashRemittedAt: true },
+  });
+  expect(before.cashRemittedAt).toBeNull();
+
+  const remitted = await callRoute(orderId);
+  expect(remitted.status).toBe(200);
+  const rows = await rowsFor(orderId);
+  expect(rows).toHaveLength(1);
+  expect(rows[0]).toMatchObject({ entryType: "sale_earning", amountMinor: 50000 });
+
+  await repairSellerLedger();
+  expect(await rowsFor(orderId)).toHaveLength(1);
+}, 30000);
+
+it("counts a reversal only when this run wrote it, not when the total moved between two reads", async () => {
+  const { shop } = await makeShop();
+  const orderId = await makeCashOrder(shop, { cashRemittedAt: { $date: "2026-12-06T09:00:00Z" } });
+  await repairSellerLedger();
+  expect((await rowsFor(orderId))[0].amountMinor).toBe(50000);
+  await prisma.orders.update({ where: { id: orderId }, data: { refundStatus: "refunded" } });
+
+  // The writer is stubbed to answer `written: []` while a concurrent writer's row lands, so
+  // the reversed total rises across this run without this run writing anything. Counting
+  // from the returned keys reports 0; comparing the two reads reported 1, which is how two
+  // sweeps racing each claimed the other's repair.
+  ledgerState.prisma = prisma;
+  ledgerState.pretendFor = orderId;
+  ledgerState.pretendEmpty = 1;
+  const result = await repairSellerLedger();
+
+  expect((await rowsFor(orderId)).filter((r) => r.entryType === "sale_reversal")).toHaveLength(1);
+  expect(result.reversalRowsWritten).toBe(0);
+}, 30000);
+it("leaves a movement another writer already wrote alone, and repairs it when it is missing", async () => {
+  const { shop } = await makeShop();
+  const orderId = await makeCashOrder(shop, { cashRemittedAt: { $date: "2026-12-06T09:00:00Z" } });
+  await repairSellerLedger();
+  expect((await rowsFor(orderId))[0].amountMinor).toBe(50000);
+
+  const now = new Date();
+  await insert("ledger_entries", {
+    _id: { $oid: hexId() }, orderId: { $oid: orderId }, shopId: { $oid: shop },
+    account: "seller", entryType: "sale_reversal", direction: "debit", amountMinor: 50000,
+    currency: "EGP", idempotencyKey: `order:${orderId}:reversal:reconciled`,
+    availableAt: null, createdAt: { $date: now.toISOString() },
+  });
+  // The order says a partial refund of 10000 while the wallet already holds a 50000
+  // reversal, which is the shape two writers on one movement leaves. No index ties
+  // `:reversal:reconciled` to `:reversal:<n>`, so the amount check is the only thing that
+  // can stop a second debit here.
+  await prisma.orders.update({ where: { id: orderId }, data: { refundedMinor: 10000 } });
+
+  const first = await repairSellerLedger();
+  const afterFirst = (await rowsFor(orderId)).filter((r) => r.entryType === "sale_reversal");
+  expect(afterFirst).toHaveLength(1);
+  expect(afterFirst[0].idempotencyKey).toBe(`order:${orderId}:reversal:reconciled`);
+  expect(first.reversalRowsWritten).toBe(0);
+
+  // And a movement that is genuinely missing is repaired, under this pass's own key: the
+  // guard must not turn into a wall that leaves a lost debit lost.
+  await prisma.ledger_entries.deleteMany({
+    where: { orderId, idempotencyKey: `order:${orderId}:reversal:reconciled` },
+  });
+  await repairSellerLedger();
+  const repaired = (await rowsFor(orderId)).filter((r) => r.entryType === "sale_reversal");
+  expect(repaired).toHaveLength(1);
+  expect(repaired[0].idempotencyKey).toBe(`order:${orderId}:reversal:1`);
+}, 30000);
+
+it("reverses the refunded share of a card order whose earning row was missing, because the card arm runs before the reversal arm", async () => {
+  // The one shape where the order of the two arms decides the money. The order was delivered
+  // with a partial refund recorded on it and no `refundStatus` written - the shape a partial
+  // refund leaves - and its earning row was never written, so the card arm has to credit it.
+  // The card arm reads the order as it stands, where a refund that is not marked settled is a
+  // reservation and the order is still worth its full 45000. The reversal arm runs after it and
+  // asks what the seller may keep, which is 27000 once the 20000 refund is counted. So the two
+  // rows are a 45000 credit and an 18000 debit, and the wallet nets to the kept share.
+  //
+  // Swap the arms and the reversal arm runs first, reads an empty ledger, computes what is owed
+  // as 0 - 0 - 27000 and declines for want of anything to take back; the credit then lands on
+  // its own and the seller keeps the 18000 the buyer was given. That is the failure this case
+  // exists to catch, and it is invisible unless both arms run in one pass over one order.
+  const { shop } = await makeShop();
+  const orderId = await makeCardOrder(shop, { refundedMinor: 20000 });
+  expect(await rowsFor(orderId)).toHaveLength(0);
+
+  await repairSellerLedger();
+
+  const rows = await rowsFor(orderId);
+  const credits = rows.filter((row) => row.entryType === "sale_earning");
+  const debits = rows.filter((row) => row.entryType === "sale_reversal");
+  expect(credits).toHaveLength(1);
+  expect(credits[0].amountMinor).toBe(45000);
+  expect(debits).toHaveLength(1);
+  expect(debits[0].amountMinor).toBe(18000);
+  expect(credits[0].amountMinor - debits[0].amountMinor).toBe(27000);
+}, 30000);
+
+it("leaves a card order in a refund reservation alone, and credits one already refunded with only the share the seller keeps", async () => {
+  // The card arm selects delivered card orders, and a refund that is committed but not settled
+  // is not a reason to skip one - except for the three states the reversal arm calls a
+  // reservation. Crediting one of those would put the platform's soon-to-be-refunded share in
+  // the seller's withdrawable balance, and the reversal arm would later find nothing owed
+  // because the order reads refunded by then. The exclusion is the only thing standing between
+  // the seller and that share, and the three values come from one constant both arms share, so
+  // this case drives all three rather than the two that happened to be named.
+  const { shop } = await makeShop();
+  const pending = await makeCardOrder(shop, { refundStatus: "pending", refundedMinor: 20000 });
+  const manualPending = await makeCardOrder(shop, { refundStatus: "manual_pending", refundedMinor: 20000 });
+  const manual = await makeCardOrder(shop, { refundStatus: "manual", refundedMinor: 20000 });
+  const refunded = await makeCardOrder(shop, { refundStatus: "refunded", refundedMinor: 20000 });
+
+  await repairSellerLedger();
+
+  for (const [label, orderId] of [
+    ["pending", pending],
+    ["manual_pending", manualPending],
+    ["manual", manual],
+  ] as const) {
+    expect({ label, rows: await rowsFor(orderId) }).toEqual({ label, rows: [] });
+  }
+
+  // The refunded one is not a reservation: the writer reads the order as already net of the
+  // refund, so the credit is the kept share (45000 less the fee share of the 20000 that went
+  // back) and there is nothing left for the reversal arm to take.
+  const rows = await rowsFor(refunded);
+  const credits = rows.filter((row) => row.entryType === "sale_earning");
+  expect(credits).toHaveLength(1);
+  expect(credits[0].amountMinor).toBe(27000);
+  expect(rows.filter((row) => row.entryType === "sale_reversal")).toHaveLength(0);
 }, 30000);
