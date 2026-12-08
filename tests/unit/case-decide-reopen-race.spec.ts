@@ -24,7 +24,15 @@ jest.mock("@packages/libs/prisma", () => {
     case_events: { create: jest.fn() },
     ledger_entries: { create: jest.fn() },
     refund_obligations: { findUnique: jest.fn(), updateMany: jest.fn() },
-    order_cases: { update: jest.fn(), updateMany: jest.fn(), findMany: jest.fn(async () => []) },
+    // Row 693: the decision counts the order's holding cases before it releases.
+    // Zero here, and an order this double returns without a fee, leaves the release
+    // refused as an unknown earning, writing nothing.
+    order_cases: {
+      update: jest.fn(),
+      updateMany: jest.fn(),
+      findMany: jest.fn(async () => []),
+      count: jest.fn(async () => 0),
+    },
   };
   const prisma: any = {
     order_cases: {

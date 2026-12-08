@@ -110,6 +110,12 @@ jest.mock("@packages/libs/prisma", () => {
       apply(row, data);
       return { ...row };
     },
+    // The decision counts the order's holding cases inside its own transaction
+    // before it releases anything, so this store has to answer a count as the rows
+    // stand. The seeded order carries no recorded fee, so the release that follows
+    // is refused as an unknown earning and writes nothing: the case stays about the
+    // sequence, not about the release.
+    count: async ({ where }: Row = {}) => store[name].filter((row) => matches(where ?? {}, row)).length,
     updateMany: async ({ where, data }: Row) => {
       const hit = store[name].filter((row) => matches(where, row));
       hit.forEach((row) => apply(row, data));

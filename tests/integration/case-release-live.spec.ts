@@ -25,6 +25,7 @@ const EARNING_MINOR = 90_00;
 let prisma: any;
 let releaseOrderMoneyIfLastCaseClosed: any;
 let releaseClosedCaseOrders: any;
+let releaseOrderMoneyAfterCommit: any;
 
 // A fresh ObjectId for every row this spec writes. The ids are only ever used to
 // keep rows apart: nothing here joins to a shop or a user, and the order_cases
@@ -38,6 +39,7 @@ beforeAll(async () => {
   const caseRelease = require("../../apps/order-service/src/utils/case-release");
   releaseOrderMoneyIfLastCaseClosed = caseRelease.releaseOrderMoneyIfLastCaseClosed;
   releaseClosedCaseOrders = caseRelease.releaseClosedCaseOrders;
+  releaseOrderMoneyAfterCommit = caseRelease.releaseOrderMoneyAfterCommit;
 });
 
 afterAll(async () => {
@@ -208,13 +210,20 @@ it("measures what two closes of two different cases on one order leave behind", 
   const first = await makeCase(order, "open");
   const second = await makeCase(order, "open");
 
+  // The production path, in the order the decision takes it: the attempt inside the
+  // transaction that closed the case, then the same attempt again once that
+  // transaction has committed. Driving only the first - which is what this case did
+  // before - cannot produce a release here, because each transaction counts the
+  // other's case as still open on its own snapshot.
   const closer = (caseId: string) =>
-    settled(() =>
-      prisma.$transaction(async (tx: any) => {
+    settled(async () => {
+      const inside = await prisma.$transaction(async (tx: any) => {
         await closeCase(tx, caseId);
         return release(tx, order.id, caseId);
-      }),
-    );
+      });
+      if (inside && inside.released === true) return inside;
+      return releaseOrderMoneyAfterCommit({ orderId: order.id, caseId, now: NOW });
+    });
   const outcomes = await Promise.all([closer(first), closer(second)]);
   const releases = outcomes.filter((outcome: any) => outcome && outcome.released === true);
   const after = await readOrder(order.id);
