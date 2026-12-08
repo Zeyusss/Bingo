@@ -14,6 +14,7 @@ import { usePaginationAndFilters } from 'apps/seller-ui/src/hooks/usePaginationA
 import { formatEgp } from "@packages/utils/currency";
 import { DELIVERY_STATUSES } from "@packages/utils/delivery-status";
 import { ORDER_STATUSES, orderStatusLabel } from "@packages/utils/order-status";
+import { shortOrderId } from "apps/seller-ui/src/shared/utils/short-order-id";
 
 const fetchOrders = async (queryString: string) => {
   const res = await axiosInstance.get(`/order/api/get-seller-orders?${queryString}`)
@@ -65,7 +66,7 @@ const OrdersTable = () => {
       header: "Order ID",
       cell: ({ row }: any) => (
         <span className="text-gray-900 text-sm truncate">
-          #{row.original.id.slice(-6).toUpperCase()}
+          #{shortOrderId(row.original.id)}
         </span>
       ),
     },
