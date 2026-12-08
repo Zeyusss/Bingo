@@ -735,6 +735,11 @@ export const createOrder = async (
           // Each order is claimed on its own current status; only the run that
           // wins releases stock, and only for an order still holding it.
           const releasedItems: Array<{ productId: string; quantity: number }> = [];
+          // The orders whose refund record this run actually wrote. Their seller
+          // ledger entries are written below, from the order's own record rather
+          // than from the refund result, so a refund that settled here cannot sit
+          // unaccounted until some unrelated event syncs the order.
+          const claimedIds: string[] = [];
           for (const order of orders) {
             const claimed = await prisma.orders.updateMany({
               where: { id: order.id, status: order.status },
@@ -745,6 +750,7 @@ export const createOrder = async (
               },
             });
             if (claimed.count !== 1) continue;
+            claimedIds.push(order.id);
             // An abandoned order gave its stock back when the cron closed it
             // (the cron releases on that transition), so only a pending_payment
             // order is still holding units here.
@@ -763,7 +769,7 @@ export const createOrder = async (
           // One order at a time, because what the order records about its own
           // refund is per order: refundedMinor is that order's amount.
           for (const order of orders) {
-            await prisma.orders.updateMany({
+            const reclaimed = await prisma.orders.updateMany({
               // A stamped order is one a person is reconciling: the refund of
               // this replaced session has already gone back at Stripe, so the
               // order is theirs to settle and not this handler's to close. A
@@ -782,6 +788,10 @@ export const createOrder = async (
                 paymentIntentId: paymentIntent.id,
               },
             });
+            if (reclaimed.count === 1) claimedIds.push(order.id);
+          }
+          for (const orderId of claimedIds) {
+            await syncSellerLedgerQuietly(orderId, logger);
           }
           if (releasedItems.length > 0) {
             await releaseReservation({
@@ -841,6 +851,9 @@ export const createOrder = async (
         // can claim and release an order in between, and a release here would
         // then land a second time on whatever reservation exists by then.
         const releasedItems: Array<{ productId: string; quantity: number }> = [];
+        // Same as the replaced-session arm: what this run recorded is synced here,
+        // so the seller's reversal is written by the refund that settled it.
+        const claimedIds: string[] = [];
         for (const order of orders) {
           const claimedOrder = await prisma.orders.updateMany({
             where: { id: order.id, status: order.status },
@@ -851,6 +864,7 @@ export const createOrder = async (
             },
           });
           if (claimedOrder.count !== 1) continue;
+          claimedIds.push(order.id);
           // An abandoned order gave its stock back when the cron closed it;
           // only a pending_payment one is still holding units.
           if (order.status === "pending_payment") {
@@ -863,6 +877,9 @@ export const createOrder = async (
           }
         }
 
+        for (const orderId of claimedIds) {
+          await syncSellerLedgerQuietly(orderId, logger);
+        }
         if (releasedItems.length > 0) {
           await releaseReservation({
             sessionId,
@@ -1273,16 +1290,16 @@ export const createOrder = async (
       // refund is still owed, are skipped above.
       const settledOrOwed = new Set(["refunded", "pending", "manual", "manual_pending"]);
 
-      // The bank took the money, so the seller's wallet carries the loss now. Only
-      // on a dispute that opened or was lost: a won dispute hands the money back,
-      // and nothing here writes a credit for that yet (named in the PR body). The
-      // writer refuses on its own when the order has no earning row, so an order
-      // disputed before delivery is skipped by the rule and not by this loop.
-      if (!won) {
-        for (const disputed of disputedOrders) {
-          if (settledOrOwed.has(disputed.refundStatus ?? "")) continue;
-          await syncSellerLedgerQuietly(disputed.id, logger);
-        }
+      // The bank took the money, so the seller's wallet carries the loss now; a won
+      // dispute hands it back, and the same sync writes the credit that reverses the
+      // loss because the order is no longer "disputed". Every arm syncs: opening and
+      // losing debit, winning credits, and a closed-without-a-win leaves the debit
+      // standing, which is what a sync finds already written. The writer refuses on
+      // its own when the order has no earning row, so an order disputed before
+      // delivery is skipped by the rule and not by this loop.
+      for (const disputed of disputedOrders) {
+        if (settledOrOwed.has(disputed.refundStatus ?? "")) continue;
+        await syncSellerLedgerQuietly(disputed.id, logger);
       }
       const total = disputedOrders
         .filter((order) => !settledOrOwed.has(order.refundStatus ?? ""))

@@ -1230,6 +1230,8 @@ model ledger_entries {
   //   sale_reversal    the same sync, when a settled refund takes part of an
   //                    earning back
   //   chargeback_loss  the same sync, when the bank took the order's money
+  //   chargeback_won   the same sync, when a dispute was won and the money came
+  //                    back: the credit that reverses chargeback_loss
   //   refund           a case decision, or a manual refund (case-decision.ts)
   //   cod_settlement   a cash order settled: the decision, or the admin's confirm
   //                    (case-decision.ts, orders.ts)
@@ -1412,6 +1414,38 @@ model seller_payout_audit {
 
   @@index([shopId, at])
   @@index([methodId, at])
+}
+
+// A movement the ledger owes and could not write or compute, append-only.
+//
+// Every row here is a hole in the seller's balance that a person has to close: a
+// refund that settled on an order whose platform fee was never recorded, a
+// chargeback on the same, or a reversal the writer could not land. The rule is that
+// nothing is skipped silently - a movement that cannot be written is recorded here
+// and logged, because a balance that is wrong without saying so is the failure this
+// whole ledger exists to prevent.
+//
+// Unique per order, movement and reason: the sync runs on every transition and on a
+// schedule, so the same gap must record once rather than on every pass.
+model ledger_refusals {
+  id          String   @id @default(auto()) @map("_id") @db.ObjectId
+  orderId     String   @db.ObjectId
+  shopId      String?  @db.ObjectId
+  // The idempotency key the movement would have carried, such as order:<id>:reversal.
+  movementKey String
+  // The row type the wallet is missing: sale_reversal, chargeback_loss.
+  entryType   String
+  // What the movement is worth when that is known, in minor units. Zero when the
+  // amount itself is what cannot be computed.
+  amountMinor Int      @default(0)
+  // earning-unknown | reversal-unwritable | chargeback-unknown
+  reason      String
+  // Why, in words a person can act on.
+  detail      String
+  at          DateTime @default(now())
+
+  @@unique([orderId, movementKey, reason])
+  @@index([reason, at])
 }
 
 // A paid session whose completion was refused while a case held the money. That
