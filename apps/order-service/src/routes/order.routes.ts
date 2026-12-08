@@ -10,6 +10,12 @@ import {
   getSellerOrders,
   getSellerPayments,
   getSellerWallet,
+  createPayoutDestination,
+  listPayoutDestinations,
+  archivePayoutDestination,
+  requestWithdrawal,
+  listShopWithdrawals,
+  adminWithdrawalQueue,
   recordCashRemittance,
   getOrderDetails,
   updateDeliveryStatus,
@@ -46,6 +52,8 @@ import {
   clearReconciliation,
 } from "../controllers/order";
 import { hasUserAccount, isAdmin, isSeller } from "@packages/middleware/authorizeRoles";
+import { requireRecentReauth } from "@packages/middleware/requireRecentReauth";
+import { createRateLimiter } from "../middleware/rateLimiter";
 import { rateLimit, ipKeyGenerator } from "express-rate-limit";
 import { RedisRateLimitStore } from "@packages/libs/redis/rate-limit-store";
 import {
@@ -278,6 +286,114 @@ router.get(
     },
   }),
   getSellerWallet
+);
+
+// Where a seller's money is paid to, and asking to be paid.
+//
+// The two writes that change a destination carry requireRecentReauth on top of the session:
+// a password re-entry inside the last fifteen minutes, recorded per session by
+// packages/libs/auth/recent-reauth.ts. Without one they refuse with REAUTH_REQUIRED, which
+// is the code the seller screen acts on by asking for the password. The check is a guard,
+// not a flag in a body, so a route added later cannot forget to look at it and pass.
+//
+// Every route here carries the existing limiter helper (middleware/rateLimiter.ts), keyed on
+// the seller account rather than the address: two shops behind one office share an address,
+// and a seller who changes network must not get a fresh allowance. The writes get the
+// tighter ceiling because each costs an encryption and an audit row, and the withdrawal
+// request the tightest, because it is the one that asks for money.
+const sellerPayoutKey = (req: any) =>
+  req.seller?.id
+    ? `seller-${req.seller.id}`
+    : `ip-${ipKeyGenerator(String(req.ip ?? ""), 56)}`;
+
+router.get(
+  "/seller/payout-destinations",
+  isAuthenticated,
+  isSeller,
+  createRateLimiter({
+    windowMs: 60 * 1000,
+    maxRequests: 60,
+    prefix: "order-seller-payout-read",
+    message: "Too many payout detail refreshes. Please wait a minute and try again.",
+    keyGenerator: sellerPayoutKey,
+  }),
+  listPayoutDestinations
+);
+router.post(
+  "/seller/payout-destinations",
+  isAuthenticated,
+  isSeller,
+  createRateLimiter({
+    windowMs: 60 * 1000,
+    maxRequests: 10,
+    prefix: "order-seller-payout-write",
+    message: "Too many payout detail changes. Please wait a minute and try again.",
+    keyGenerator: sellerPayoutKey,
+  }),
+  sellerCsrf,
+  requireRecentReauth,
+  createPayoutDestination
+);
+router.delete(
+  "/seller/payout-destinations/:id",
+  isAuthenticated,
+  isSeller,
+  createRateLimiter({
+    windowMs: 60 * 1000,
+    maxRequests: 10,
+    prefix: "order-seller-payout-write",
+    message: "Too many payout detail changes. Please wait a minute and try again.",
+    keyGenerator: sellerPayoutKey,
+  }),
+  sellerCsrf,
+  requireRecentReauth,
+  archivePayoutDestination
+);
+router.get(
+  "/seller/withdrawals",
+  isAuthenticated,
+  isSeller,
+  createRateLimiter({
+    windowMs: 60 * 1000,
+    maxRequests: 60,
+    prefix: "order-seller-withdrawal-read",
+    message: "Too many withdrawal refreshes. Please wait a minute and try again.",
+    keyGenerator: sellerPayoutKey,
+  }),
+  listShopWithdrawals
+);
+router.post(
+  "/seller/withdrawals",
+  isAuthenticated,
+  isSeller,
+  createRateLimiter({
+    windowMs: 60 * 60 * 1000,
+    maxRequests: 10,
+    prefix: "order-seller-withdrawal-write",
+    message: "Too many withdrawal requests. Please wait an hour before trying again.",
+    keyGenerator: sellerPayoutKey,
+  }),
+  sellerCsrf,
+  requestWithdrawal
+);
+// The queue of what is waiting to be paid. Read-only and masked: an admin cannot edit a
+// destination anywhere in this service, and this read cannot hand them an identifier to
+// edit because it never selects one.
+router.get(
+  "/admin/seller-withdrawals",
+  isAuthenticated,
+  isAdmin,
+  createRateLimiter({
+    windowMs: 60 * 1000,
+    maxRequests: 30,
+    prefix: "order-admin-withdrawals",
+    message: "Too many withdrawal queue reads. Please wait a minute and try again.",
+    keyGenerator: (req: any) =>
+      req.admin?.id || req.user?.id
+        ? `admin-${req.admin?.id ?? req.user?.id}`
+        : `ip-${ipKeyGenerator(String(req.ip ?? ""), 56)}`,
+  }),
+  adminWithdrawalQueue
 );
 // The one order the list links to. getOrderDetails already refuses an order whose
 // userId is not the caller's, so a closed account reads its own and nothing else.

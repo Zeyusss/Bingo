@@ -9,6 +9,11 @@
  */
 import {
   DESTINATION_AUDIT_ACTIONS,
+  DESTINATION_CURRENCIES,
+  WITHDRAWALS_CLOSED_REASON,
+  WITHDRAWALS_OPEN,
+  currencyRefusal,
+  withdrawalAvailabilityRefusal,
   DESTINATION_COOLING_MINUTES,
   DESTINATION_TYPES,
   REAUTH_WINDOW_MINUTES,
@@ -438,5 +443,41 @@ describe("the audit trail", () => {
     // Nothing in the row carries a plaintext identifier.
     expect(JSON.stringify(entry)).not.toContain("01012345678");
     expect(JSON.stringify(entry)).not.toContain("01099998888");
+  });
+});
+
+describe("the currency a rail can pay", () => {
+  it("is EGP for the seven Paymob channels and a hand transfer, and unsettled elsewhere", () => {
+    for (const type of ["vodafone", "etisalat", "orange", "bank_wallet", "bank_card", "instant_bank", "post", "manual_bank_transfer"] as const) {
+      expect(DESTINATION_CURRENCIES[type]).toEqual(["EGP"]);
+    }
+    for (const type of ["paypal", "payoneer", "wise", "stripe_connect", "western_union", "moneygram", "swift_wire"] as const) {
+      expect(DESTINATION_CURRENCIES[type]).toBeNull();
+    }
+  });
+
+  it("is refused rather than converted when the rail cannot pay it", () => {
+    expect(currencyRefusal("vodafone", "EGP")).toBeNull();
+    expect(currencyRefusal("vodafone", "egp")).toBeNull();
+    expect(currencyRefusal("vodafone", "USD")).toBe(
+      "Vodafone Cash is paid in EGP. A USD withdrawal cannot be sent to this destination.",
+    );
+    expect(currencyRefusal("paypal", "USD")).toBe(
+      "We have not settled which currencies PayPal can pay, so a USD withdrawal cannot be checked against it.",
+    );
+    expect(currencyRefusal("vodafone", "pounds")).toBe(
+      "Choose the currency the money should be sent in.",
+    );
+    expect(currencyRefusal("instapay", "EGP")).toBe("Choose where the money should go.");
+  });
+});
+
+describe("whether withdrawals are open", () => {
+  it("is one constant, closed today, with the reason the wallet gives", () => {
+    expect(WITHDRAWALS_OPEN).toBe(false);
+    expect(withdrawalAvailabilityRefusal()).toBe(WITHDRAWALS_CLOSED_REASON);
+    expect(WITHDRAWALS_CLOSED_REASON).toMatch(/refunds and chargebacks/);
+    // The same call opens them the day the debits are written.
+    expect(withdrawalAvailabilityRefusal(true)).toBeNull();
   });
 });

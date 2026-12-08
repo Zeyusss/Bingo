@@ -374,6 +374,120 @@ export const settlementForDestination = (type: unknown): DestinationSettlement |
   };
 };
 
+/**
+ * Which currencies each rail can pay.
+ *
+ * Paymob disburses Egyptian pounds, so its seven channels are EGP and nothing else, and a
+ * hand transfer is EGP because the person sending it moves EGP. Every rail we have no
+ * account on answers null instead of a guessed list: which currencies a PayPal or a Wise
+ * payout can carry is the provider's answer, and inventing one here would let the
+ * withdrawal request accept a currency the rail would refuse. A withdrawal in a currency
+ * the rail cannot pay is refused rather than converted, because converting is a rate
+ * nobody in this repository can quote.
+ */
+export const DESTINATION_CURRENCIES: Record<DestinationType, readonly string[] | null> = {
+  vodafone: ["EGP"],
+  etisalat: ["EGP"],
+  orange: ["EGP"],
+  bank_wallet: ["EGP"],
+  bank_card: ["EGP"],
+  instant_bank: ["EGP"],
+  post: ["EGP"],
+  paypal: null,
+  payoneer: null,
+  wise: null,
+  stripe_connect: null,
+  western_union: null,
+  moneygram: null,
+  swift_wire: null,
+  manual_bank_transfer: ["EGP"],
+};
+
+const CURRENCY_CODE = /^[A-Z]{3}$/;
+
+export const isCurrencyCode = (value: unknown): boolean =>
+  typeof value === "string" && CURRENCY_CODE.test(value.trim().toUpperCase());
+
+/** Why this rail cannot pay a withdrawal in this currency, or null when it can. */
+export const currencyRefusal = (type: unknown, currency: unknown): string | null => {
+  if (!isDestinationType(type)) return "Choose where the money should go.";
+  if (!isCurrencyCode(currency)) return "Choose the currency the money should be sent in.";
+  const code = String(currency).trim().toUpperCase();
+  const payable = DESTINATION_CURRENCIES[type];
+  const name = DESTINATION_TYPE_INFO[type].name;
+  if (payable === null) {
+    return `We have not settled which currencies ${name} can pay, so a ${code} withdrawal cannot be checked against it.`;
+  }
+  if (payable.includes(code)) return null;
+  return `${name} is paid in ${payable.join(" or ")}. A ${code} withdrawal cannot be sent to this destination.`;
+};
+
+/**
+ * Whether a seller can request a withdrawal at all.
+ *
+ * False until the wallet's debits are written when a refund settles or a chargeback
+ * opens: every figure the wallet reports is an upper bound today, so a withdrawable
+ * amount built on it would offer money that may already be gone, and a pending
+ * withdrawal row is a promise that the money is being held. One constant, read by the
+ * wallet read and by the withdrawal request, so the two cannot disagree about whether
+ * withdrawals exist.
+ */
+export const WITHDRAWALS_OPEN = false;
+
+export const WITHDRAWALS_CLOSED_REASON =
+  "Withdrawals are not open yet. The wallet still has to record refunds and chargebacks as they happen, so the amount it shows is the most you could be owed rather than money you can take out. Nothing has been requested and nothing has been held.";
+
+export const withdrawalAvailabilityRefusal = (
+  open: boolean = WITHDRAWALS_OPEN,
+): string | null => (open ? null : WITHDRAWALS_CLOSED_REASON);
+
+/** The columns a destination read needs. A row carries more; a read returns less. */
+export type DestinationRow = {
+  id: string;
+  type: string;
+  holderName?: string | null;
+  label?: string | null;
+  identifierLast4?: string | null;
+  bankCode?: string | null;
+  bankTransactionType?: string | null;
+  verifiedStatus?: string | null;
+  verifiedAt?: Date | string | null;
+  payableAfter?: Date | string | null;
+  isDefault?: boolean | null;
+  archivedAt?: Date | string | null;
+  createdAt?: Date | string | null;
+};
+
+/**
+ * A destination as any read path may show it: the masked identifier, the rail, and the
+ * state of the row. Never the ciphertext, never the hash, never the plaintext - the same
+ * object the seller's list and the admin queue both return, so there is no second read
+ * path that could forget.
+ */
+export const destinationSummaryOf = (row: DestinationRow) => {
+  const capability = destinationCapability(row.type);
+  return {
+    id: String(row.id),
+    type: String(row.type),
+    name: capability?.name ?? null,
+    holderName: row.holderName ?? null,
+    label: row.label ?? null,
+    masked: maskStoredIdentifier(row.type, row.identifierLast4),
+    bankCode: row.bankCode ?? null,
+    bankTransactionType: row.bankTransactionType ?? null,
+    verifiedStatus: row.verifiedStatus ?? "unverified",
+    verifiedAt: row.verifiedAt ?? null,
+    payableAfter: row.payableAfter ?? null,
+    isDefault: Boolean(row.isDefault),
+    archivedAt: row.archivedAt ?? null,
+    createdAt: row.createdAt ?? null,
+    capability: capability
+      ? { state: capability.state, payable: capability.payable, reason: capability.reason }
+      : null,
+    settlement: settlementForDestination(row.type),
+  };
+};
+
 const clean = (value?: string | null): string => String(value ?? "").trim();
 
 const MSISDN = /^0\d{10}$/;

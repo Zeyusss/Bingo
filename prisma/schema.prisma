@@ -1252,7 +1252,7 @@ model seller_payout_methods {
   id         String   @id @default(auto()) @map("_id") @db.ObjectId
   shopId     String   @db.ObjectId
   sellerId   String   @db.ObjectId
-  // One of the sixteen rails in packages/utils/seller-payout-destinations.ts: Paymob
+  // One of the fifteen rails in packages/utils/seller-payout-destinations.ts: Paymob
   // (vodafone, etisalat, orange, bank_wallet, bank_card, instant_bank, post), global
   // (paypal, payoneer, wise, stripe_connect), cash and agent (western_union, moneygram),
   // swift_wire, and manual_bank_transfer. A string and not an enum, so a new rail is an
@@ -1305,7 +1305,14 @@ model withdrawal_requests {
   id          String @id @default(auto()) @map("_id") @db.ObjectId
   shopId      String @db.ObjectId
   sellerId    String @db.ObjectId
+  // The amount in minor units of `currency` below, never of a currency assumed from the
+  // rail: the same number means different money in EGP and USD.
   amountMinor Int
+  // The currency the amount is stated in. EGP by default because every Paymob channel pays
+  // Egyptian pounds, and a rail that pays something else sets this when it goes live. The
+  // request route refuses a currency the destination's rail cannot pay rather than
+  // converting: a conversion is a rate nothing in this repository can quote.
+  currency String @default("EGP")
   // The destination as it read at request time: the row, its type, the hash the caps sum
   // over, and the masked line a person reads before sending it. This snapshot is the only
   // thing the send path may read, so editing a destination after the request cannot

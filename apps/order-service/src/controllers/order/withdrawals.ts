@@ -1,0 +1,446 @@
+import { Response } from "express";
+import prisma from "@packages/libs/prisma";
+import { sendApiError } from "@packages/error-handler/send-api-error";
+import { walletBalanceOf } from "@packages/utils/seller-ledger";
+import {
+  COUNTED_TOWARD_CAPS,
+  isPayoutIssuer,
+  withdrawalAmountRefusal,
+} from "@packages/utils/seller-withdrawal";
+import {
+  coolingRefusal,
+  currencyRefusal,
+  destinationSummaryOf,
+  payoutCapabilityRefusal,
+  withdrawalAvailabilityRefusal,
+} from "@packages/utils/seller-payout-destinations";
+import {
+  heldMinorForShop,
+  readShopLedger,
+} from "../../utils/seller-ledger-write";
+
+// The seller asking to be paid.
+//
+// What this route will not do is decide on its own how much the seller can take. The amount
+// is checked against the wallet's own sum (packages/utils/seller-ledger.ts, the one place a
+// balance is derived), against the rail's minimum and the recipient wallet's caps, and
+// against the destination's cooling period - and the row it writes carries the destination
+// as it read at that moment, so a later edit cannot redirect money that is already moving.
+//
+// The decision itself is a pure function (`decideWithdrawalRequest`) so every refusal can be
+// read and tested in order without a database. The route gathers the facts and performs the
+// write it is told to perform.
+
+export type WithdrawalRecord = {
+  id: string;
+  shopId: string;
+  sellerId: string;
+  amountMinor: number;
+  currency: string;
+  methodId: string;
+  methodType: string;
+  methodIdentifierHash: string;
+  methodMasked: string;
+  status: string;
+  requestedAt: Date;
+  idempotencyKey: string;
+};
+
+export type WithdrawalDecision =
+  | { ok: false; status: number; message: string }
+  | { ok: true; status: 200 | 201; replay: boolean; create?: Record<string, unknown> };
+
+export type WithdrawalRequestInput = {
+  now?: Date;
+  shopId: string;
+  sellerId: string;
+  idempotencyKey: string;
+  currency?: string | null;
+  amountMinor: number;
+  destination:
+    | {
+        id: string;
+        type: string;
+        masked: string;
+        identifierHash: string;
+        payableAfter?: Date | string | null;
+        archivedAt?: Date | string | null;
+      }
+    | null;
+  /** The request this idempotency key already names, when it names one. */
+  existingForKey: Pick<
+    WithdrawalRecord,
+    "id" | "shopId" | "amountMinor" | "currency" | "methodId"
+  > | null;
+  /** What the wallet says is available, from walletBalanceOf with the same pending requests. */
+  availableMinor: number;
+  /** What this recipient has already taken today and this month, for the wallet caps. */
+  sentTodayMinor?: number;
+  sentThisMonthMinor?: number;
+  /** Whether withdrawals are open at all. Defaults to the one shared constant. */
+  withdrawalsOpen?: boolean;
+};
+
+const EGP = 100;
+const egp = (minor: number): string => (minor / EGP).toFixed(2);
+
+export const IDEMPOTENCY_KEY_MIN = 8;
+export const IDEMPOTENCY_KEY_MAX = 128;
+
+const keyRefusal = (key: unknown): string | null => {
+  const value = typeof key === "string" ? key.trim() : "";
+  if (value.length < IDEMPOTENCY_KEY_MIN || value.length > IDEMPOTENCY_KEY_MAX) {
+    return "This request needs an idempotency key: a value the form makes once and reuses when it retries.";
+  }
+  if (!/^[A-Za-z0-9._:-]+$/.test(value)) {
+    return "The idempotency key can only use letters, digits, dots, dashes, underscores and colons.";
+  }
+  return null;
+};
+
+/**
+ * Every refusal, in the order a seller would meet them.
+ *
+ * The idempotency key comes first because a retry of a request that already exists must be
+ * answered as a retry - with the same row, unchanged - rather than re-validated against a
+ * destination that may have changed since. A key reused for a *different* amount or
+ * destination is not a retry: it is a client bug or a second request wearing the first one's
+ * name, so it is refused instead of silently swallowed.
+ */
+export const decideWithdrawalRequest = (
+  input: WithdrawalRequestInput,
+): WithdrawalDecision => {
+  const now = input.now ?? new Date();
+
+  const badKey = keyRefusal(input.idempotencyKey);
+  if (badKey) return { ok: false, status: 400, message: badKey };
+
+  const currency = String(input.currency ?? "EGP").trim().toUpperCase();
+  const amount = Math.round(Number(input.amountMinor ?? 0));
+
+  if (input.existingForKey) {
+    const existing = input.existingForKey;
+    if (String(existing.shopId) !== String(input.shopId)) {
+      return { ok: false, status: 409, message: "That request id is already used." };
+    }
+    const same =
+      Math.round(Number(existing.amountMinor)) === amount &&
+      String(existing.currency) === currency &&
+      String(existing.methodId) === String(input.destination?.id ?? "");
+    if (!same) {
+      return {
+        ok: false,
+        status: 409,
+        message:
+          "That request id was already used for a different withdrawal. Start a new request.",
+      };
+    }
+    return { ok: true, status: 200, replay: true };
+  }
+
+  const destination = input.destination;
+  if (!destination || destination.archivedAt) {
+    return { ok: false, status: 404, message: "That payout destination was not found." };
+  }
+
+  const capabilityRefusal = payoutCapabilityRefusal(destination.type);
+  if (capabilityRefusal) return { ok: false, status: 409, message: capabilityRefusal };
+
+  const wrongCurrency = currencyRefusal(destination.type, currency);
+  if (wrongCurrency) return { ok: false, status: 400, message: wrongCurrency };
+
+  const cooling = coolingRefusal({ payableAfter: destination.payableAfter, now });
+  if (cooling) return { ok: false, status: 409, message: cooling };
+
+  if (!Number.isFinite(amount) || amount <= 0) {
+    return { ok: false, status: 400, message: "Enter an amount greater than zero." };
+  }
+
+  // The EGP minimum and the recipient wallet's caps are stated per Paymob channel; a rail
+  // that is not one of them has no figure here to check against, and is refused above for
+  // being unpayable anyway.
+  if (isPayoutIssuer(destination.type)) {
+    const amountRefusal = withdrawalAmountRefusal({
+      issuer: destination.type,
+      amountMinor: amount,
+      sentTodayMinor: input.sentTodayMinor,
+      sentThisMonthMinor: input.sentThisMonthMinor,
+      currency,
+    });
+    if (amountRefusal) return { ok: false, status: 400, message: amountRefusal };
+  }
+
+  const available = Math.round(Number(input.availableMinor ?? 0));
+  if (amount > available) {
+    return {
+      ok: false,
+      status: 409,
+      message: `You can request up to ${egp(Math.max(0, available))} ${currency} right now.`,
+    };
+  }
+
+  const closed = withdrawalAvailabilityRefusal(input.withdrawalsOpen);
+  if (closed) return { ok: false, status: 409, message: closed };
+
+  return {
+    ok: true,
+    status: 201,
+    replay: false,
+    create: {
+      shopId: String(input.shopId),
+      sellerId: String(input.sellerId),
+      amountMinor: amount,
+      currency,
+      // The snapshot: these four fields are the only thing the send path may read.
+      methodId: String(destination.id),
+      methodType: String(destination.type),
+      methodIdentifierHash: String(destination.identifierHash),
+      methodMasked: String(destination.masked),
+      status: "pending",
+      requestedAt: now,
+      idempotencyKey: String(input.idempotencyKey).trim(),
+    },
+  };
+};
+
+const shopIdFor = async (sellerId: string): Promise<string | null> => {
+  const shop = await prisma.shops.findUnique({
+    where: { sellerId },
+    select: { id: true },
+  });
+  return shop?.id ?? null;
+};
+
+const startOfDay = (now: Date): Date =>
+  new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+const startOfMonth = (now: Date): Date =>
+  new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+
+const sumApproved = async (
+  methodIdentifierHash: string,
+  since: Date,
+): Promise<number> => {
+  const rows = await prisma.withdrawal_requests.findMany({
+    where: {
+      methodIdentifierHash,
+      status: { in: [...COUNTED_TOWARD_CAPS] },
+      requestedAt: { gte: since },
+    },
+    select: { amountMinor: true },
+  });
+  return rows.reduce((total: number, row: any) => total + Math.round(Number(row.amountMinor) || 0), 0);
+};
+
+/** Ask to be paid. */
+export const requestWithdrawal = async (req: any, res: Response, next: any) => {
+  try {
+    const sellerId = String(req.seller.id);
+    const shopId = await shopIdFor(sellerId);
+    if (!shopId) return sendApiError(res, 404, "Shop not found");
+
+    const now = new Date();
+    const body = req.body ?? {};
+    const idempotencyKey = typeof body.idempotencyKey === "string" ? body.idempotencyKey.trim() : "";
+    const amountMinor = Math.round(Number(body.amountMinor));
+    const currency = String(body.currency ?? "EGP").trim().toUpperCase();
+    const methodId = typeof body.methodId === "string" ? body.methodId : "";
+
+    const existing = idempotencyKey
+      ? await prisma.withdrawal_requests.findUnique({ where: { idempotencyKey } })
+      : null;
+
+    const destinationRow = methodId
+      ? await prisma.seller_payout_methods.findFirst({ where: { id: methodId, shopId } })
+      : null;
+
+    const rows = await readShopLedger(shopId);
+    const [heldMinor, pendingRows] = await Promise.all([
+      heldMinorForShop(shopId),
+      prisma.withdrawal_requests.findMany({
+        where: { shopId, status: "pending" },
+        select: { amountMinor: true },
+      }),
+    ]);
+    const pendingRequestMinor = pendingRows.reduce(
+      (total: number, row: any) => total + Math.round(Number(row.amountMinor) || 0),
+      0,
+    );
+    const balance = walletBalanceOf(rows, { now, heldMinor, pendingRequestMinor });
+
+    const [sentTodayMinor, sentThisMonthMinor] = destinationRow
+      ? await Promise.all([
+          sumApproved(String((destinationRow as any).identifierHash), startOfDay(now)),
+          sumApproved(String((destinationRow as any).identifierHash), startOfMonth(now)),
+        ])
+      : [0, 0];
+
+    const decision = decideWithdrawalRequest({
+      now,
+      shopId,
+      sellerId,
+      idempotencyKey,
+      currency,
+      amountMinor,
+      destination: destinationRow
+        ? {
+            id: String((destinationRow as any).id),
+            type: String((destinationRow as any).type),
+            masked: requireMasked(destinationRow as any),
+            identifierHash: String((destinationRow as any).identifierHash),
+            payableAfter: (destinationRow as any).payableAfter ?? null,
+            archivedAt: (destinationRow as any).archivedAt ?? null,
+          }
+        : null,
+      existingForKey: existing
+        ? {
+            id: String((existing as any).id),
+            shopId: String((existing as any).shopId),
+            amountMinor: Number((existing as any).amountMinor),
+            currency: String((existing as any).currency ?? "EGP"),
+            methodId: String((existing as any).methodId),
+          }
+        : null,
+      availableMinor: balance.availableMinor,
+      sentTodayMinor,
+      sentThisMonthMinor,
+    });
+
+    if (!decision.ok) return sendApiError(res, decision.status, decision.message);
+    if (decision.replay) {
+      return res.status(200).json({
+        success: true,
+        replay: true,
+        withdrawal: withdrawalView(existing as any),
+      });
+    }
+
+    const written = await writeWithdrawalRequest(
+      decision.create as Record<string, unknown>,
+      idempotencyKey,
+    );
+    if (written.replay) {
+      return res.status(200).json({
+        success: true,
+        replay: true,
+        withdrawal: withdrawalView(written.row as any),
+      });
+    }
+    return res.status(201).json({
+      success: true,
+      replay: false,
+      withdrawal: withdrawalView(written.row as any),
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+/**
+ * Write the request, once.
+ *
+ * The unique idempotency key is the real guard: two requests that pass the decision above at
+ * the same moment both reach the database, and the second is refused there. A retry is then
+ * answered with the row the first one wrote - the same row, not a second one - because that
+ * is what the key means. The caller's own check catches the ordinary retry before this; this
+ * is the one the database decides.
+ */
+export const writeWithdrawalRequest = async (
+  data: Record<string, unknown>,
+  idempotencyKey: string,
+  client: any = prisma,
+): Promise<{ row: unknown; replay: boolean }> => {
+  try {
+    const row = await client.withdrawal_requests.create({ data });
+    return { row, replay: false };
+  } catch (error: any) {
+    if (error?.code === "P2002") {
+      const raced = await client.withdrawal_requests.findUnique({
+        where: { idempotencyKey },
+      });
+      if (raced) return { row: raced, replay: true };
+    }
+    throw error;
+  }
+};
+
+/** The seller's own requests, newest first. Masked snapshot only. */
+export const listShopWithdrawals = async (req: any, res: Response, next: any) => {
+  try {
+    const shopId = await shopIdFor(String(req.seller.id));
+    if (!shopId) return sendApiError(res, 404, "Shop not found");
+
+    const rows = await prisma.withdrawal_requests.findMany({
+      where: { shopId },
+      orderBy: { requestedAt: "desc" },
+      take: 50,
+    });
+    return res.status(200).json({
+      success: true,
+      withdrawals: rows.map((row: any) => withdrawalView(row)),
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+/**
+ * The admin queue: what is waiting to be paid.
+ *
+ * Read-only and masked. An admin cannot edit a destination anywhere in this service, and
+ * this read cannot hand them an identifier to edit: the row's hash and ciphertext are not
+ * selected at all, and the only identifier-shaped field it returns is the masked snapshot
+ * the request wrote.
+ */
+export const adminWithdrawalQueue = async (_req: any, res: Response, next: any) => {
+  try {
+    const rows = await prisma.withdrawal_requests.findMany({
+      where: { status: { in: ["pending", "approved"] } },
+      orderBy: { requestedAt: "asc" },
+      take: 100,
+      select: {
+        id: true,
+        shopId: true,
+        sellerId: true,
+        amountMinor: true,
+        currency: true,
+        methodType: true,
+        methodMasked: true,
+        status: true,
+        requestedAt: true,
+        decidedAt: true,
+        decidedBy: true,
+        decisionNote: true,
+        payoutReference: true,
+      },
+    });
+    return res.status(200).json({
+      success: true,
+      withdrawals: rows,
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+// The masked line comes from the destination module, never recomputed here from the last
+// four, so a type that masks whole (the national ID) cannot be shown as a last four by a
+// second implementation.
+const requireMasked = (row: any): string => destinationSummaryOf(row).masked;
+
+const withdrawalView = (row: any) =>
+  row
+    ? {
+        id: String(row.id),
+        amountMinor: Number(row.amountMinor),
+        currency: String(row.currency ?? "EGP"),
+        methodType: String(row.methodType),
+        methodMasked: String(row.methodMasked),
+        status: String(row.status),
+        requestedAt: row.requestedAt ?? null,
+        decidedAt: row.decidedAt ?? null,
+        decisionNote: row.decisionNote ?? null,
+        settlementExpectation: row.settlementExpectation ?? null,
+        payoutReference: row.payoutReference ?? null,
+        settledAt: row.settledAt ?? null,
+      }
+    : null;
