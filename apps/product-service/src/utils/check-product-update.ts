@@ -1,4 +1,5 @@
 import { isPiasterAmount, PIASTER_AMOUNT_MESSAGE } from "./piaster-amount";
+import { salePriceIsCleared } from "./sale-price";
 
 // Checks for a product edit that need the stored product as well as the request.
 // A request can send only one of the two prices, so each is compared with the
@@ -33,11 +34,17 @@ export function checkProductUpdate(
   const storedSale = existing.sale_price;
   const hasNoDiscount =
     storedSale === null || storedSale === undefined || storedSale === existing.regular_price;
-  const sale = sale_price
-    ? parseFloat(sale_price)
-    : hasNoDiscount
-      ? regular
-      : storedSale;
+  // Row 928: an emptied field ends the sale, so what will be stored is the regular
+  // price. Reading the cleared field as "keep the stored discount" would refuse the
+  // edit the moment the seller also lowered the regular price below it, which is a
+  // request that ends the sale and lowers the price in one save.
+  const sale = salePriceIsCleared(sale_price)
+    ? regular
+    : sale_price
+      ? parseFloat(sale_price)
+      : hasNoDiscount
+        ? regular
+        : storedSale;
   if (sale !== null && sale !== undefined && Number.isFinite(sale) && sale > regular) {
     return "sale_price cannot exceed regular_price";
   }

@@ -12,14 +12,34 @@ const positive = (value: unknown): number | null => {
   return parsed;
 };
 
+// An empty sale price the seller sent, as distinct from one the request left out.
+//
+// The seller's form has always sent `sale_price: ""` when the field is emptied,
+// and the two requests mean different things: an edit that never mentions the
+// sale price must not touch it, while an emptied field is the seller asking to
+// end the discount (row 928). Only the first can be silence, so `undefined` is
+// not a clear here - it is the absence of a request.
+export const salePriceIsCleared = (value: unknown): boolean =>
+  value === null ||
+  (typeof value === "string" && value.trim() === "") ||
+  (typeof value === "number" && Number.isNaN(value));
+
 export const resolveSalePrice = (input: {
   salePrice?: unknown;
   regularPrice?: unknown;
   existingSalePrice?: number | null;
 }): number | null => {
-  const requested = positive(input.salePrice);
   const regular = positive(input.regularPrice);
   const stored = positive(input.existingSalePrice);
+
+  // The seller emptied the field: the discount ends, and the price to pay is the
+  // regular one. Before row 928 this fell through to the stored sale price, so
+  // clearing the field kept the discount - and sending the empty string at all
+  // was refused with a 400, which left typing the regular price into the sale
+  // box as the only way to end a sale.
+  if (salePriceIsCleared(input.salePrice)) return regular ?? stored ?? null;
+
+  const requested = positive(input.salePrice);
 
   // A sale price is only a discount while it sits at or below the regular
   // price. When the seller lowers the regular price of a product that has no

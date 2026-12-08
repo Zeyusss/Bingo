@@ -390,7 +390,9 @@ const EditProductModal: React.FC<EditProductModalProps> = ({
                         <AlertCircle className="h-3 w-3 mr-1" />{errors.sale_price}
                       </p>
                     )}
-                    <p className="text-xs text-gray-500 mt-1">Optional - Leave empty if no sale price</p>
+                    <p className="text-xs text-gray-500 mt-1">
+                      Optional - leave it empty to end the sale: the product goes back to its regular price
+                    </p>
                   </div>
                   
                   <div>
