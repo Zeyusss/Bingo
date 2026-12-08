@@ -89,7 +89,7 @@ const makeStore = () => {
   let sequence = 0;
   const nextId = () => hex(++sequence);
   const rows = (table: string, where: Row = {}) => tables[table].filter((row) => matches(row, where));
-  const insert = (table: string, data: Row) => {
+  const insert = (table: string, data: Row): Row => {
     const row = { id: data.id ?? nextId(), ...data };
     tables[table].push(row);
     return row;
