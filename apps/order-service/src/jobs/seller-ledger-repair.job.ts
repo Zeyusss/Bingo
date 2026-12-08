@@ -1,19 +1,29 @@
 // The repair pass for the seller ledger, and the schedule that runs it.
 //
-// Two states need it. A run that recorded a remittance and then failed to write the
-// earning row leaves the seller owed money the wallet does not count; a run that
-// flipped an order to refunded and then failed to write the reversal leaves the
-// wallet counting money the buyer already has back. Both are derivable from the
-// order record alone, which is what makes a sweep possible: the writer is idempotent
-// by key, so writing a row a second time is a no-op rather than a double payment.
+// Three states need it. A run that recorded a remittance and then failed to write the
+// earning row leaves the seller owed money the wallet does not count; a card order that
+// was delivered and never earned leaves the same hole with no remittance to point at; a
+// run that flipped an order to refunded and then failed to write the reversal leaves the
+// wallet counting money the buyer already has back. All three are derivable from the
+// order record alone, which is what makes a sweep possible: the writer is idempotent by
+// key, so writing a row a second time is a no-op rather than a double payment.
 //
-// The pass walks the whole window every run. An earlier version ordered by
-// cashRemittedAt and took the oldest N, so the same N were examined forever and a
-// missing row on the 201st-oldest remitted order was never found. Paging on the id
-// with a cursor examines every order eventually and never re-examines a fixed N,
-// and the cursor moves forward within the run rather than restarting at the same
-// place. It costs a full walk per run; a sweep that quietly skips rows is not a
-// repair pass.
+// Two bounds, and neither of them caps the cash arm. The card arm reads deliveries from
+// the last CARD_EARNING_WINDOW_DAYS days and no older: a card order earns on the delivery
+// transition, so a hole older than that is one the sweep can no longer tell apart from an
+// order the platform never owed. Both earning arms skip an order whose updatedAt is newer
+// than REPAIR_SETTLE_MS - one schedule interval - because an order that moved that
+// recently may be sitting between its record write and its sync, and a sweep that arrives
+// in that gap is racing the live writer rather than repairing after it. The cash arm's
+// selection has no age bound at all: the remittance is the evidence that the money is the
+// seller's and nothing else will ever write that row, so an old hole there is still a hole.
+//
+// Paging, not a fixed page. An earlier version ordered by cashRemittedAt and took the
+// oldest N, so the same N were examined forever and a missing row on the 201st-oldest
+// remitted order was never found. Paging on the id with a cursor examines every order each
+// arm's selection names, eventually, and never re-examines a fixed N; the cursor moves
+// forward within the run rather than restarting at the same place. A sweep that quietly
+// skips rows is not a repair pass.
 //
 // What the pass cannot derive it reports and does not invent. An earning row for a
 // cash order whose remittance is not recorded is the mirror state - money credited
@@ -29,7 +39,11 @@ import {
 } from "@packages/utils/seller-ledger";
 import { isCashOnDelivery } from "@packages/utils/payment-method";
 import { ORDER_LEDGER_SELECT, syncSellerLedgerForOrder } from "../utils/seller-ledger-write";
-import { sellerLedgerReversalWhere } from "../utils/seller-ledger-repair-filters";
+import {
+  sellerLedgerCardEarningWhere,
+  sellerLedgerCashEarningWhere,
+  sellerLedgerReversalWhere,
+} from "../utils/seller-ledger-repair-filters";
 
 const logger = createLogger("order-service");
 const PAGE_SIZE = 200;
@@ -37,7 +51,7 @@ const PAGE_SIZE = 200;
 export type RepairResult = {
   /** Orders the pass read, both arms. */
   examined: number;
-  /** Earning rows it actually wrote, counted by reading the row back. */
+  /** Earning rows it actually wrote, on either earning arm, counted by reading the row back. */
   earningRowsWritten: number;
   /** Reversal rows it actually wrote, counted the same way. */
   reversalRowsWritten: number;
@@ -69,7 +83,7 @@ const totalsFor = async (orderId: string): Promise<LedgerTotals> => {
   return { credited, reversed, hasEarning };
 };
 
-/** Every order in the window, paged by id so nothing starves behind a fixed page. */
+/** Every order an arm's selection names, paged by id so nothing starves behind a fixed page. */
 const eachOrder = async (
   where: Record<string, unknown>,
   visit: (order: { id: string }) => Promise<void>,
@@ -113,9 +127,10 @@ export const repairSellerLedger = async (): Promise<RepairResult> => {
   };
   const counters = { errors: 0 };
 
-  // 1. Remitted cash orders whose earning row is missing.
+  // 1. Remitted cash orders whose earning row is missing, of any age. The bounds this
+  // arm does have - the settle skip - live in the filter module with the reason.
   result.examined += await eachOrder(
-    { isDeleted: false, cashRemittedAt: { isSet: true } },
+    sellerLedgerCashEarningWhere(),
     async (order) => {
       let before: LedgerTotals | null = null;
       await guarded(
@@ -144,7 +159,40 @@ export const repairSellerLedger = async (): Promise<RepairResult> => {
     },
   );
 
-  // 2. Orders that say refunded while the wallet still holds the earning. The test is
+  // 2. Delivered card orders whose earning row is missing. A card order earns on the
+  // delivery transition, so a sync that threw there leaves nothing behind and no later
+  // transition comes back for it - the same hole the cash arm repairs, with no remittance
+  // to key on. `fundsHeldBy: "platform"` is the condition the writer itself uses: a
+  // destination charge paid the seller directly and never had an earning to write. The
+  // delivery window and the settle skip are in the filter module, which is where the two
+  // bounds are stated and pinned.
+  //
+  // The writer is called without `refundSettled`, so an order sitting in a refund
+  // reservation is refused by the writer's own gate rather than debited by the sweep.
+  result.examined += await eachOrder(sellerLedgerCardEarningWhere(), async (order) => {
+    await guarded(
+      "write the card earning",
+      order.id,
+      async () => {
+        const card = (await prisma.orders.findUnique({
+          where: { id: order.id },
+          select: { paymentMethod: true },
+        })) as any;
+        // The cash arm owns every cash order. A COD order that also carries fundsHeldBy
+        // "platform" would be earned here off a delivery the platform never collected
+        // for, and the remittance is the only evidence that it did collect.
+        if (!card || isCashOnDelivery(card.paymentMethod)) return;
+        const before = await totalsFor(order.id);
+        if (before.hasEarning) return;
+        await syncSellerLedgerForOrder(order.id);
+        const after = await totalsFor(order.id);
+        if (after.hasEarning && !before.hasEarning) result.earningRowsWritten += 1;
+      },
+      counters,
+    );
+  });
+
+  // 3. Orders that say refunded while the wallet still holds the earning. The test is
   // the movement, not the presence of any reversal: an order can have one reversal for
   // a first partial refund and still owe a second, and skipping on "a reversal exists"
   // hid exactly that.
@@ -194,7 +242,7 @@ export const repairSellerLedger = async (): Promise<RepairResult> => {
     );
   });
 
-  // 3. The mirror: an earning row on a cash order with no remittance recorded. Read
+  // 4. The mirror: an earning row on a cash order with no remittance recorded. Read
   // from the ledger side, because the set of cash orders that never earned is the
   // whole catalogue and the set of earning rows is not.
   let cursor: string | null = null;

@@ -64,6 +64,11 @@ const makeShop = async () => {
   return { seller, shop };
 };
 
+// Two hours: longer than the pass's settle skip, so a case that wants an order the sweep
+// will look at does not have to know the interval. A case that tests the skip overrides
+// `updatedAt` itself.
+const settled = (ms = 2 * 60 * 60 * 1000) => new Date(Date.now() - ms).toISOString();
+
 const makeCashOrder = async (shopId: string, extra: Record<string, unknown> = {}) => {
   const orderId = hexId();
   const now = new Date();
@@ -72,10 +77,34 @@ const makeCashOrder = async (shopId: string, extra: Record<string, unknown> = {}
     total: 500, status: "Paid", paymentMethod: "Cash on Delivery", platformFeeMinor: 5000,
     deliveryStatus: "Delivered", isDeleted: false,
     deliveredAt: { $date: "2026-11-25T10:00:00Z" },
-    createdAt: { $date: now.toISOString() }, updatedAt: { $date: now.toISOString() },
+    createdAt: { $date: now.toISOString() }, updatedAt: { $date: settled() },
     ...extra,
   });
   return orderId;
+};
+
+/** A delivered card order, which is the population the card arm exists for. */
+const makeCardOrder = async (shopId: string, extra: Record<string, unknown> = {}) => {
+  const orderId = hexId();
+  const now = new Date();
+  await insert("orders", {
+    _id: { $oid: orderId }, shopId: { $oid: shopId }, userId: { $oid: hexId() }, products: [],
+    total: 500, status: "Paid", paymentMethod: "Card", platformFeeMinor: 5000,
+    fundsHeldBy: "platform", deliveryStatus: "Delivered", isDeleted: false,
+    deliveredAt: { $date: settled(5 * 24 * 60 * 60 * 1000) },
+    createdAt: { $date: now.toISOString() }, updatedAt: { $date: settled() },
+    ...extra,
+  });
+  return orderId;
+};
+
+/** Set a field the way a live writer would, without Prisma's @updatedAt rewriting it. */
+const rawUpdate = async (orderId: string, set: Record<string, unknown>) => {
+  const res: any = await prisma.$runCommandRaw({
+    update: "orders",
+    updates: [{ q: { _id: { $oid: orderId } }, u: { $set: set } }],
+  });
+  if (res.nModified !== 1 && res.n !== 1) throw new Error(`update failed: ${JSON.stringify(res)}`);
 };
 
 const callRoute = async (orderId: string) => {
@@ -356,4 +385,100 @@ it("does not debit the reservation a manual cash refund writes before anybody is
   });
   expect(order.refundStatus).toBe("manual_pending");
   expect(order.refundedMinor).toBe(50000);
+}, 30000);
+
+it("writes the earning for a delivered card order that never earned one", async () => {
+  // The hole the cash arm cannot see: a card order earns on the delivery transition, so a
+  // sync that threw there leaves no row and no later transition to come back for it.
+  const { shop } = await makeShop();
+  const orderId = await makeCardOrder(shop);
+  expect(await rowsFor(orderId)).toHaveLength(0);
+
+  const result = await repairSellerLedger();
+  expect(result.earningRowsWritten).toBeGreaterThanOrEqual(1);
+  const rows = await rowsFor(orderId);
+  expect(rows).toHaveLength(1);
+  expect(rows[0]).toMatchObject({
+    entryType: "sale_earning",
+    direction: "credit",
+    amountMinor: 45000,
+    idempotencyKey: `order:${orderId}:earning`,
+  });
+
+  await repairSellerLedger();
+  expect(await rowsFor(orderId)).toHaveLength(1);
+}, 30000);
+
+it("does not re-derive a card delivery older than the 30-day window", async () => {
+  const { shop } = await makeShop();
+  const orderId = await makeCardOrder(shop, {
+    deliveredAt: { $date: settled(40 * 24 * 60 * 60 * 1000) },
+  });
+  const result = await repairSellerLedger();
+  expect(await rowsFor(orderId)).toHaveLength(0);
+  expect(result.earningRowsWritten).toBe(0);
+}, 30000);
+
+it("skips an order that moved inside the interval, and repairs it once it has settled", async () => {
+  // The guard is a skip, not a cap: the same order is repaired on a later run. It exists
+  // so the sweep cannot arrive between a live writer's record write and its sync.
+  const { shop } = await makeShop();
+  const orderId = await makeCardOrder(shop, { updatedAt: { $date: settled(60 * 1000) } });
+  await repairSellerLedger();
+  expect(await rowsFor(orderId)).toHaveLength(0);
+
+  await rawUpdate(orderId, { updatedAt: { $date: settled() } });
+  await repairSellerLedger();
+  expect(await rowsFor(orderId)).toHaveLength(1);
+}, 30000);
+
+it("applies the same skip to the cash arm", async () => {
+  const { shop } = await makeShop();
+  const orderId = await makeCashOrder(shop, {
+    cashRemittedAt: { $date: "2026-12-06T09:00:00Z" },
+    updatedAt: { $date: settled(60 * 1000) },
+  });
+  await repairSellerLedger();
+  expect(await rowsFor(orderId)).toHaveLength(0);
+
+  await rawUpdate(orderId, { updatedAt: { $date: settled() } });
+  await repairSellerLedger();
+  expect(await rowsFor(orderId)).toHaveLength(1);
+}, 30000);
+
+it("keeps repairing a remitted cash order of any age", async () => {
+  // The cash arm has no outer bound: the remittance is the evidence, and nothing else
+  // will ever write that row. A window here would stop repairing an old hole.
+  const { shop } = await makeShop();
+  const orderId = await makeCashOrder(shop, { cashRemittedAt: { $date: "2026-09-01T09:00:00Z" } });
+  await repairSellerLedger();
+  expect(await rowsFor(orderId)).toHaveLength(1);
+}, 30000);
+
+it("earns nothing for cash the platform has no record of receiving, and earns it when the remittance lands", async () => {
+  // The cash delivery gate, driven through the writer itself: a delivered COD order earns
+  // only once the money is in. The sweep cannot reach one of these at all - its cash arm
+  // selects on the remittance - so a case that only swept would pass with the gate removed.
+  const { shop } = await makeShop();
+  const orderId = await makeCashOrder(shop);
+  const writer = require("../../apps/order-service/src/utils/seller-ledger-write").syncSellerLedgerForOrder;
+  const refused = await writer(orderId);
+  expect(refused.written).toEqual([]);
+  expect(await rowsFor(orderId)).toHaveLength(0);
+  await repairSellerLedger();
+  expect(await rowsFor(orderId)).toHaveLength(0);
+  const before: any = await prisma.orders.findUnique({
+    where: { id: orderId },
+    select: { cashRemittedAt: true },
+  });
+  expect(before.cashRemittedAt).toBeNull();
+
+  const remitted = await callRoute(orderId);
+  expect(remitted.status).toBe(200);
+  const rows = await rowsFor(orderId);
+  expect(rows).toHaveLength(1);
+  expect(rows[0]).toMatchObject({ entryType: "sale_earning", amountMinor: 50000 });
+
+  await repairSellerLedger();
+  expect(await rowsFor(orderId)).toHaveLength(1);
 }, 30000);

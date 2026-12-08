@@ -1,0 +1,80 @@
+// The two bounds the earning arms select with, and the selection neither may lose.
+//
+// These are pure where clauses, so a wrong shape does not throw: it matches no rows and
+// the arm silently does nothing, which is the failure mode the unset() rule in
+// packages/libs/mongo/unset.ts exists for. What is pinned here is the scope, because each
+// bound is a decision rather than a detail: the card arm's 30-day delivery window, the
+// recent-touch skip on both earning arms, and the cash arm keeping the remittance test
+// with no outer bound at all. Changing any of them changes what the sweep repairs, and
+// the change should have to break a test that says so.
+import {
+  CARD_EARNING_WINDOW_DAYS,
+  REPAIR_SETTLE_MS,
+  cardEarningWindowStart,
+  repairSettleCutoff,
+  sellerLedgerCardEarningWhere,
+  sellerLedgerCashEarningWhere,
+  sellerLedgerReversalWhere,
+} from "../../apps/order-service/src/utils/seller-ledger-repair-filters";
+
+const NOW = new Date("2026-12-08T12:00:00Z");
+
+describe("the recent-touch skip", () => {
+  it("is one schedule interval, measured back from the run's own clock", () => {
+    expect(REPAIR_SETTLE_MS).toBe(30 * 60 * 1000);
+    expect(repairSettleCutoff(NOW).toISOString()).toBe("2026-12-08T11:30:00.000Z");
+  });
+});
+
+describe("the card arm's selection", () => {
+  it("bounds the delivery at 30 days and skips anything touched inside the interval", () => {
+    expect(CARD_EARNING_WINDOW_DAYS).toBe(30);
+    expect(cardEarningWindowStart(NOW).toISOString()).toBe("2026-11-08T12:00:00.000Z");
+    expect(sellerLedgerCardEarningWhere(NOW)).toEqual({
+      isDeleted: false,
+      status: "Paid",
+      deliveryStatus: "Delivered",
+      fundsHeldBy: "platform",
+      deliveredAt: { gte: new Date("2026-11-08T12:00:00.000Z") },
+      updatedAt: { lte: new Date("2026-12-08T11:30:00.000Z") },
+    });
+  });
+
+  it("asks for the platform's money, which is the only card money that earns", () => {
+    // A destination charge paid the seller directly. The writer refuses it, so an arm
+    // that selected it would report a repair on every run and write nothing.
+    expect(sellerLedgerCardEarningWhere(NOW).fundsHeldBy).toBe("platform");
+  });
+});
+
+describe("the cash arm's selection", () => {
+  it("keeps the remittance test and gains only the settle skip", () => {
+    expect(sellerLedgerCashEarningWhere(NOW)).toEqual({
+      isDeleted: false,
+      cashRemittedAt: { isSet: true },
+      updatedAt: { lte: new Date("2026-12-08T11:30:00.000Z") },
+    });
+  });
+
+  it("carries no outer bound on the order's age", () => {
+    // The remittance is the evidence that the money is the seller's and nothing else
+    // will ever write that row, so an old hole here is still a hole. A window would only
+    // stop the pass from repairing it, silently.
+    const where = sellerLedgerCashEarningWhere(NOW);
+    expect(Object.keys(where)).not.toContain("deliveredAt");
+    expect(Object.keys(where)).not.toContain("createdAt");
+    expect(Object.keys(where)).not.toContain("cashRemittedAt_gte");
+  });
+});
+
+describe("the reversal arm's selection", () => {
+  it("is unchanged: the settled refund and the absent status, with no date term", () => {
+    // The reversal arm repairs a refund the order record already proves, and a refund is
+    // not aged out of the wallet: a debit nobody wrote is still a debit the seller owes.
+    const where = sellerLedgerReversalWhere();
+    expect(where.isDeleted).toBe(false);
+    expect(where).not.toHaveProperty("updatedAt");
+    expect(JSON.stringify(where)).toContain('"refundStatus":"refunded"');
+    expect(JSON.stringify(where)).toContain('"refundedMinor":{"gt":0}');
+  });
+});
