@@ -26,6 +26,12 @@ jest.mock("apps/user-ui/src/hooks/useRequiredAuth", () => ({ __esModule: true, d
 jest.mock("apps/seller-ui/src/hooks/useSeller", () => ({ __esModule: true, default: () => seller }));
 jest.mock("apps/user-ui/src/context/web-socket-context", () => ({ useWebSocket: () => context }));
 jest.mock("apps/seller-ui/src/context/web-socket-context", () => ({ useWebSocket: () => context }));
+// jsdom does not implement scrollIntoView, and the buyer page calls it from an
+// animation frame after a send. Without this the frame can land while the ref is
+// still mounted and throw into whichever case is running - which is what the two
+// delete cases changed the timing of, not the send path itself.
+(HTMLElement.prototype as any).scrollIntoView = jest.fn();
+
 jest.mock("apps/user-ui/src/utils/axiosInstance", () => ({ __esModule: true, default: { delete: jest.fn() } }));
 jest.mock("apps/seller-ui/src/utils/axiosInstance", () => ({ __esModule: true, default: { delete: jest.fn() } }));
 
