@@ -140,9 +140,21 @@ describe("charge.dispute.created", () => {
       // A soft-deleted order is stamped into a queue it can never appear in.
       isDeleted: false,
       // And a row that already waits keeps its stamp: re-stamping would move its
-      // timestamp to now, and the queue sorts oldest first.
-      AND: [unset("needsReconciliationAt"), unset("chargebackLostAt")],
+      // timestamp to now, and the queue sorts oldest first. The loss record answers
+      // the other question - an order whose recorded loss belongs to another dispute
+      // is stamped again, one already stamped for this dispute is not.
+      AND: [
+        unset("needsReconciliationAt"),
+        {
+          OR: [
+            unset("chargebackLostAt"),
+            { chargebackDisputeId: { isSet: true, not: "dp_1" } },
+          ],
+        },
+      ],
     });
+    // The stamp carries the dispute it is for, which is what the arm above matches on.
+    expect(stampWrite().data.chargebackDisputeId).toBe("dp_1");
     expect(stampWrite().data.needsReconciliationAt).toBeInstanceOf(Date);
     // The stamp carries why it was written: that is what a won dispute reads to
     // decide which stamps are its to take off, so a stamp for another reason
@@ -285,6 +297,22 @@ describe("charge.dispute.created", () => {
 });
 
 describe("charge.dispute.closed", () => {
+  it("records the dispute that lost, and matches on it, so the same event cannot stamp twice", async () => {
+    await run("charge.dispute.closed", {
+      id: "dp_1",
+      payment_intent: "pi_1",
+      status: "lost",
+      amount: 25000,
+    });
+
+    const write = stampWrite();
+    // The identity is written with the stamp...
+    expect(write.data.chargebackDisputeId).toBe("dp_1");
+    // ...and the stamp matches on it, which is what separates this dispute's
+    // re-delivery from a second, distinct chargeback on the same payment.
+    expect(JSON.stringify(write.where)).toContain("dp_1");
+  });
+
   it("unblocks shipping when the dispute is won", async () => {
     await run("charge.dispute.closed", {
       id: "dp_1",

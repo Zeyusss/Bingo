@@ -596,6 +596,7 @@ model orders {
   // Nullable: every order that is not a lost chargeback leaves both unset.
   chargebackLostMinor         Int?
   chargebackLostAt            DateTime?
+  chargebackDisputeId         String?
 
   // How many times the reconciliation job has tried to settle a pending refund,
   // and when it last tried. Together they space the retries out instead of
