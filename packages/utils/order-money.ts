@@ -13,11 +13,16 @@
 //                function the dashboards already use, including its rule that a
 //                refund committed but not settled is a reservation and not money
 //                returned.
-//   fee          the platform's cut, read off the order: `orders.platformFeeMinor`
-//                is written when the payment intent is minted (payment.ts, from
-//                `platformFeeMinorUnits`) and it is the same number the intent
-//                carries as `application_fee_amount`. A cash order carries no fee
-//                because nothing was taken online for it.
+//   fee          the platform's own commission on the order, recorded for
+//                reconciliation: `orders.platformFeeMinor` is written when the
+//                payment intent is minted (payment.ts, from
+//                `platformFeeMinorUnits`). Stripe does not collect it - the whole
+//                charge lands on the platform's balance and Stripe takes only its
+//                processing fee - so this is the platform's cut of the sale, not
+//                an amount taken off the top of a transfer. An order paid before
+//                the charge stopped carrying an application fee records the
+//                number that charge minted. A cash order carries no fee because
+//                nothing was taken online for it.
 //   earning      what is left for the shop.
 //
 // The fee used to be the shared rate applied to the amount kept. That was right

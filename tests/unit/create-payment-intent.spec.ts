@@ -961,10 +961,14 @@ describe("createPaymentIntent", () => {
     const { res } = await call(validBody);
 
     const create = (globalThis as any).__stripe.paymentIntents.create.mock.calls[0][0];
-    expect(create.application_fee_amount).toBe(2000);
+    // The intent no longer carries an application fee: the number it is charged
+    // with now travels in metadata, so the order records the same fee the charge
+    // was minted with.
+    expect(create.application_fee_amount).toBeUndefined();
+    expect(create.metadata.platformFeeMinor).toBe("2000");
     expect(db.orders.updateMany).toHaveBeenCalledWith({
       where: { id: "order-1", status: "pending_payment" },
-      data: { platformFeeMinor: create.application_fee_amount },
+      data: { platformFeeMinor: Number(create.metadata.platformFeeMinor) },
     });
     expect(res.send).toHaveBeenCalledWith({ clientSecret: "secret_123" });
   });
@@ -983,7 +987,7 @@ describe("createPaymentIntent", () => {
     await call({ ...validBody, amount: 2000 });
 
     const create = (globalThis as any).__stripe.paymentIntents.create.mock.calls[0][0];
-    expect(create.application_fee_amount).toBe(20000);
+    expect(create.metadata.platformFeeMinor).toBe("20000");
     expect(db.orders.updateMany).toHaveBeenCalledWith({
       where: { id: "order-a", status: "pending_payment" },
       data: { platformFeeMinor: 10000 },
@@ -1058,7 +1062,7 @@ describe("createPaymentIntent", () => {
       id: "pi_existing",
       status: "requires_confirmation",
       amount: 20000,
-      application_fee_amount: 1500,
+      metadata: { platformFeeMinor: "1500" },
       client_secret: "secret_existing",
     });
 
@@ -1076,7 +1080,112 @@ describe("createPaymentIntent", () => {
     expect(res.send).toHaveBeenCalledWith({ clientSecret: "secret_existing" });
   });
 
-  it("records the new fee when the reused intent's amount changed and it was updated", async () => {
+  it("records the application fee a reused intent still carries, not the one the rate computes", async () => {
+    // An intent minted before this change keeps its application fee: the fee is
+    // a property of the mint and Stripe still collects it on reuse, and this
+    // change does not clear it. Recording the recomputed number would disagree
+    // with the money taken.
+    mockedRedis.get.mockResolvedValue(
+      JSON.stringify({ ...session, paymentIntentId: "pi_existing" }),
+    );
+    (globalThis as any).__stripe.paymentIntents.retrieve.mockResolvedValue({
+      id: "pi_existing",
+      status: "requires_confirmation",
+      amount: 20000,
+      application_fee_amount: 1500,
+      client_secret: "secret_existing",
+    });
+
+    db.orders.findMany.mockResolvedValue([{ id: "order-1", total: 200 }]);
+    await call(validBody);
+
+    expect((globalThis as any).__stripe.paymentIntents.update).not.toHaveBeenCalled();
+    expect(db.orders.updateMany).toHaveBeenCalledWith({
+      where: { id: "order-1", status: "pending_payment" },
+      data: { platformFeeMinor: 1500 },
+    });
+  });
+
+  it("records the fee computed now when a reused intent carries none of its own", async () => {
+    // An intent minted before the fee moved into metadata has no number to copy
+    // and no application fee Stripe would take, so the computed one is the only
+    // one there is. It must not record 0: that would read as a fee-free sale.
+    mockedRedis.get.mockResolvedValue(
+      JSON.stringify({ ...session, paymentIntentId: "pi_existing" }),
+    );
+    (globalThis as any).__stripe.paymentIntents.retrieve.mockResolvedValue({
+      id: "pi_existing",
+      status: "requires_confirmation",
+      amount: 20000,
+      client_secret: "secret_existing",
+    });
+
+    db.orders.findMany.mockResolvedValue([{ id: "order-1", total: 200 }]);
+    await call(validBody);
+
+    expect(db.orders.updateMany).toHaveBeenCalledWith({
+      where: { id: "order-1", status: "pending_payment" },
+      data: { platformFeeMinor: 2000 },
+    });
+  });
+
+  it("records the new fee when a reused intent minted after this change has its amount updated", async () => {
+    // No application_fee_amount: this intent was minted by the code below, so
+    // the only fee it carries is the metadata the update rewrites.
+    mockedRedis.get.mockResolvedValue(
+      JSON.stringify({ ...session, paymentIntentId: "pi_existing" }),
+    );
+    (globalThis as any).__stripe.paymentIntents.retrieve.mockResolvedValue({
+      id: "pi_existing",
+      status: "requires_confirmation",
+      amount: 15000,
+      metadata: { platformFeeMinor: "1500" },
+      client_secret: "secret_existing",
+    });
+
+    db.orders.findMany.mockResolvedValue([{ id: "order-1", total: 200 }]);
+    await call(validBody);
+
+    expect((globalThis as any).__stripe.paymentIntents.update).toHaveBeenCalledWith(
+      "pi_existing",
+      { amount: 20000, metadata: { platformFeeMinor: "2000" } },
+    );
+    expect(db.orders.updateMany).toHaveBeenCalledWith({
+      where: { id: "order-1", status: "pending_payment" },
+      data: { platformFeeMinor: 2000 },
+    });
+  });
+
+  it("records the mint fee, not a stale metadata stamp, on an unchanged reuse", async () => {
+    // Probe B: the intent carries both an application fee (what Stripe takes)
+    // and a metadata stamp (what this code would write for a fresh intent). The
+    // mint fee wins, or a stale stamp outranks the money.
+    mockedRedis.get.mockResolvedValue(
+      JSON.stringify({ ...session, paymentIntentId: "pi_existing" }),
+    );
+    (globalThis as any).__stripe.paymentIntents.retrieve.mockResolvedValue({
+      id: "pi_existing",
+      status: "requires_confirmation",
+      amount: 20000,
+      application_fee_amount: 1500,
+      metadata: { platformFeeMinor: "2000" },
+      client_secret: "secret_existing",
+    });
+
+    db.orders.findMany.mockResolvedValue([{ id: "order-1", total: 200 }]);
+    await call(validBody);
+
+    expect((globalThis as any).__stripe.paymentIntents.update).not.toHaveBeenCalled();
+    expect(db.orders.updateMany).toHaveBeenCalledWith({
+      where: { id: "order-1", status: "pending_payment" },
+      data: { platformFeeMinor: 1500 },
+    });
+  });
+
+  it("does not stamp a recomputed fee onto an intent that carries a mint fee", async () => {
+    // Probe A, and the poisoning it prevents: the amount moved, so the intent is
+    // updated, but the update must not write a metadata stamp the intent's own
+    // application fee disagrees with.
     mockedRedis.get.mockResolvedValue(
       JSON.stringify({ ...session, paymentIntentId: "pi_existing" }),
     );
@@ -1093,11 +1202,38 @@ describe("createPaymentIntent", () => {
 
     expect((globalThis as any).__stripe.paymentIntents.update).toHaveBeenCalledWith(
       "pi_existing",
-      { amount: 20000, application_fee_amount: 2000 },
+      { amount: 20000 },
+    );
+  });
+
+  it("records the application fee a changed-amount reuse still carries", async () => {
+    // The straddle case on the other path: the intent was minted with an
+    // application fee, the cart total moved, and the update rewrites the amount
+    // and the metadata. Stripe still takes the minted fee on that intent, so
+    // that is what the books record - not the number the new amount computes.
+    mockedRedis.get.mockResolvedValue(
+      JSON.stringify({ ...session, paymentIntentId: "pi_existing" }),
+    );
+    (globalThis as any).__stripe.paymentIntents.retrieve.mockResolvedValue({
+      id: "pi_existing",
+      status: "requires_confirmation",
+      amount: 15000,
+      application_fee_amount: 1500,
+      client_secret: "secret_existing",
+    });
+
+    db.orders.findMany.mockResolvedValue([{ id: "order-1", total: 200 }]);
+    await call(validBody);
+
+    // The amount moves, and only the amount: a metadata stamp here would carry
+    // the recomputed fee onto an intent whose own fee is what Stripe takes.
+    expect((globalThis as any).__stripe.paymentIntents.update).toHaveBeenCalledWith(
+      "pi_existing",
+      { amount: 20000 },
     );
     expect(db.orders.updateMany).toHaveBeenCalledWith({
       where: { id: "order-1", status: "pending_payment" },
-      data: { platformFeeMinor: 2000 },
+      data: { platformFeeMinor: 1500 },
     });
   });
 
@@ -1108,11 +1244,15 @@ describe("createPaymentIntent", () => {
     expect(mockedRedis.get).not.toHaveBeenCalled();
   });
 
-  it("asks the seller to finish Stripe onboarding first", async () => {
+  it("starts a card payment for a shop that never connected a Stripe account", async () => {
+    // The onboarding guard is gone with the destination charge. A page that
+    // sends no seller account id at all - which is what an unonboarded seller's
+    // checkout looks like - still gets an intent, and the buyer is not sent to
+    // cash on delivery for it.
     const { res } = await call({ amount: 200, sessionId: "session-1" });
 
-    expect(res.status).toHaveBeenCalledWith(400);
-    expect(mockedRedis.get).not.toHaveBeenCalled();
+    expect(res.send).toHaveBeenCalledWith({ clientSecret: "secret_123" });
+    expect((globalThis as any).__stripe.accounts.retrieve).not.toHaveBeenCalled();
   });
 
   it("rejects a session that does not exist", async () => {
@@ -1137,10 +1277,14 @@ describe("createPaymentIntent", () => {
     expect(res.status).toHaveBeenCalledWith(403);
   });
 
-  it("rejects a seller that is not part of this checkout", async () => {
+  it("ignores a seller account id that is not part of this checkout", async () => {
+    // The id is no longer a destination and no longer a permission, so a stale
+    // one - a page cached before this change - cannot block the payment.
     const { res } = await call({ ...validBody, sellerStripeAccountId: "acct_other" });
 
-    expect(res.status).toHaveBeenCalledWith(403);
+    expect(res.send).toHaveBeenCalledWith({ clientSecret: "secret_123" });
+    const create = (globalThis as any).__stripe.paymentIntents.create.mock.calls[0][0];
+    expect(create.transfer_data).toBeUndefined();
   });
 
   it("refuses a card payment for a cart from several shops", async () => {
@@ -1209,17 +1353,13 @@ describe("createPaymentIntent", () => {
   });
 
 
-  it("400s before creating an intent when the seller cannot take card payments", async () => {
-    (globalThis as any).__stripe.accounts.retrieve.mockResolvedValueOnce({
-      id: "acct_1",
-      charges_enabled: false,
-      payouts_enabled: false,
-    });
-
+  it("never asks Stripe about the seller's account, so a disabled account cannot block a card order", async () => {
+    // Bingo collects the payment; the seller's Connect state is not part of the
+    // charge any more. Reading it here would be a gate with nothing behind it.
     const { res } = await call(validBody);
 
-    expect(res.status).toHaveBeenCalledWith(400);
-    expect((globalThis as any).__stripe.paymentIntents.create).not.toHaveBeenCalled();
+    expect((globalThis as any).__stripe.accounts.retrieve).not.toHaveBeenCalled();
+    expect(res.send).toHaveBeenCalledWith({ clientSecret: "secret_123" });
   });
 
   it("counts only Stripe's own invalid-request error as proof a resource is missing", () => {
@@ -1237,27 +1377,6 @@ describe("createPaymentIntent", () => {
     expect(isStripeResourceMissing(wrapped)).toBe(false);
     expect(isStripeResourceMissing({ code: "resource_missing" })).toBe(false);
     expect(isStripeResourceMissing(null)).toBe(false);
-  });
-
-  it("treats Stripe's own resource_missing as the seller's account being gone", async () => {
-    // Stripe said the account does not exist: that is a fact about this seller,
-    // and the buyer is told to use cash on delivery.
-    (globalThis as any).__stripe.accounts.retrieve.mockRejectedValueOnce(
-      new realStripeErrors.StripeInvalidRequestError(
-        { code: "resource_missing", statusCode: 404 },
-        "No such account",
-      ),
-    );
-
-    const { res } = await call(validBody);
-
-    expect(res.status).toHaveBeenCalledWith(400);
-    expect(res.json).toHaveBeenCalledWith({
-      status: "error",
-      message:
-        "This seller cannot receive card payments yet. Please choose cash on delivery.",
-    });
-    expect((globalThis as any).__stripe.paymentIntents.create).not.toHaveBeenCalled();
   });
 
   it("does not mint a replacement when the stored intent's read only looks like Stripe's", async () => {
@@ -1291,39 +1410,22 @@ describe("createPaymentIntent", () => {
     expect(res.send).toHaveBeenCalledWith({ clientSecret: "secret_123" });
   });
 
-  it("does not read a plain object's code as proof the seller's account is gone", async () => {
-    // A wrapped error carrying the same code is not Stripe's answer. Treating it
-    // as proof told the buyer this seller cannot take cards - a fact about the
-    // seller that an outage cannot establish - and sent them to cash on delivery
-    // for a checkout that would work a moment later.
-    const wrapped: any = new Error("socket hang up");
-    wrapped.code = "resource_missing";
-    wrapped.statusCode = 404;
-    (globalThis as any).__stripe.accounts.retrieve.mockRejectedValueOnce(wrapped);
-
-    const { res } = await call(validBody);
-
-    expect(res.status).toHaveBeenCalledWith(503);
-    expect(res.json).toHaveBeenCalledWith({
-      status: "error",
-      message:
-        "We could not check this seller's payment setup just now, so nothing was charged. Try again in a moment.",
-    });
-    expect((globalThis as any).__stripe.paymentIntents.create).not.toHaveBeenCalled();
-  });
-
   it("creates the intent for the session total with the platform fee", async () => {
     const { res } = await call(validBody);
 
     expect(res.send).toHaveBeenCalledWith({ clientSecret: "secret_123" });
+    // No destination and no application fee: the payment lands on Bingo's own
+    // account, and the fee the orders record travels in metadata.
     expect((globalThis as any).__stripe.paymentIntents.create).toHaveBeenCalledWith(
       {
         amount: 20000,
         currency: "EGP",
         allowed_payment_method_types: ["card"],
-        application_fee_amount: 2000,
-        transfer_data: { destination: "acct_1" },
-        metadata: { sessionId: "session-1", userId: "user-1" },
+        metadata: {
+          sessionId: "session-1",
+          userId: "user-1",
+          platformFeeMinor: "2000",
+        },
       },
       { idempotencyKey: "pi-session-1-20000" },
     );
@@ -1423,7 +1525,7 @@ describe("createPaymentIntent", () => {
 
     expect((globalThis as any).__stripe.paymentIntents.update).toHaveBeenCalledWith(
       "pi_existing",
-      { amount: 20000, application_fee_amount: 2000 },
+      { amount: 20000, metadata: { platformFeeMinor: "2000" } },
     );
     expect((globalThis as any).__stripe.paymentIntents.create).not.toHaveBeenCalled();
     expect(res.send).toHaveBeenCalledWith({ clientSecret: "secret_existing" });
