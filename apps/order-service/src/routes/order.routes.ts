@@ -16,6 +16,8 @@ import {
   requestWithdrawal,
   listShopWithdrawals,
   adminWithdrawalQueue,
+  adminDecideWithdrawal,
+  sellerCancelWithdrawal,
   recordCashRemittance,
   getOrderDetails,
   updateDeliveryStatus,
@@ -385,6 +387,40 @@ const withdrawalRequestLimiter = rateLimit({
     retryAfter: 3600,
   },
 });
+// The two routes the decide path adds get their own buckets, built the way the withdrawal
+// routes above are: a named express-rate-limit instance with its own store, because that is
+// the shape static analysis counts and because a bucket shared between two routes limits
+// neither of them the way its name says.
+const adminWithdrawalDecideLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 30,
+  store: new RedisRateLimitStore("order-admin-withdrawal-decide"),
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req: any) =>
+    req.admin?.id || req.user?.id
+      ? `admin-${req.admin?.id ?? req.user?.id}`
+      : `ip-${ipKeyGenerator(String(req.ip ?? ""), 56)}`,
+  message: {
+    success: false,
+    message: "Too many withdrawal decisions. Please wait a minute and try again.",
+    retryAfter: 60,
+  },
+});
+const withdrawalCancelLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  max: 10,
+  store: new RedisRateLimitStore("order-seller-withdrawal-cancel"),
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: sellerPayoutKey,
+  message: {
+    success: false,
+    message:
+      "You have cancelled ten requests this hour. Wait an hour before cancelling another, or let this one stand and the platform will decide it.",
+    retryAfter: 3600,
+  },
+});
 const adminWithdrawalsQueueLimiter = rateLimit({
   windowMs: 60 * 1000,
   max: 30,
@@ -452,6 +488,30 @@ router.get(
   isAdmin,
   adminWithdrawalsQueueLimiter,
   adminWithdrawalQueue
+);
+// The platform's decision on one request. Every action is legal from exactly one state and
+// the write is a conditional update on it, so two admins working the queue at once produce
+// one transition and the second is told the request already moved.
+router.post(
+  "/admin/seller-withdrawals/:id/decide",
+  isAuthenticatedFresh,
+  isAdmin,
+  adminWithdrawalDecideLimiter,
+  adminCsrf,
+  adminDecideWithdrawal
+);
+// The seller's own way out of a request they no longer want. Only their own, only pending,
+// and the row stops counting toward the caps the moment it lands.
+router.post(
+  "/seller/withdrawals/:id/cancel",
+  isAuthenticated,
+  isSeller,
+  withdrawalCancelLimiter,
+  sellerCsrf,
+  // Cancelling is a money decision too: it is the seller taking a claim off the queue, and
+  // the same guard the request route carries applies to it.
+  requireRecentReauth,
+  sellerCancelWithdrawal
 );
 // The one order the list links to. getOrderDetails already refuses an order whose
 // userId is not the caller's, so a closed account reads its own and nothing else.
