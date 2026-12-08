@@ -40,8 +40,17 @@ const listIndexes = async (
 // pushed database carries `withdrawal_requests_shopId_idempotencyKey_key`.
 const isUniqueOn = (fields: string[]) => (index: any) => {
   if (index?.unique !== true || !index?.key) return false;
+  // A partial or sparse index does not cover every document, so it is not the key this
+  // asserts. `partialFilterExpression` skips whatever the filter excludes, and `sparse: true`
+  // skips every document missing the field - which on a unique key means the duplicates the
+  // guard exists to refuse are exactly the ones it stops seeing. Both are shapes only a hand
+  // can create, since `db push` cannot, which is how one reaches a boot check at all.
+  if (index?.partialFilterExpression || index?.sparse === true) return false;
   const keyed = Object.keys(index.key);
-  return keyed.length === fields.length && fields.every((field) => index.key[field] === 1);
+  // The direction is not the column. `-1` is the same field in the other order, and a
+  // hand-made descending index is a correct database: failing closed on one would stop the
+  // service for a reason that is not true, which is the worse direction to be wrong in.
+  return keyed.length === fields.length && fields.every((field) => Math.abs(index.key[field]) === 1);
 };
 
 /**
@@ -113,6 +122,42 @@ export const assertLedgerEntryIndex = async (prisma: RawClient): Promise<string>
     const names = indexes.map((index: any) => index?.name).filter(Boolean).join(", ");
     throw new Error(
       `ledger_entries has no unique index on (idempotencyKey) - found ${names || "none"}. Without it the second write of the same movement is inserted instead of refused, so the retry that follows a lost status update pays the shop a second time. Run \`npx prisma db push\` before starting the service.`,
+    );
+  }
+  return String(unique.name ?? "");
+};
+
+/**
+ * Throws unless `ledger_refusals` carries a unique index on exactly
+ * `(orderId, movementKey, reason)`. Returns the index name it found.
+ *
+ * A refusal is the ledger saying it owes a movement and could not write it, and
+ * `recordRefusal` answers a duplicate-key error by carrying on: the row is written once per
+ * movement per reason, and every later pass that meets the same gap is absorbed by the key.
+ * Without the index nothing absorbs it, so a sync that runs every few minutes appends the
+ * same refusal on every pass. A shop with one stuck movement then fills the collection with
+ * rows about it, a count of refusals stops meaning "movements that are stuck", and the list a
+ * person works through keeps growing while they work through it.
+ *
+ * `reason` belongs in the key for the same reason: one movement can be refused for a second
+ * reason later (the earning was unknown, then the chargeback amount was), and a key without
+ * it would swallow the second one as a duplicate.
+ *
+ * The deploy creates the index (`npx prisma db push`), not the image, so a database never
+ * pushed since the line existed boots healthy and serves with the guard absent - the same gap
+ * the two assertions above close for the withdrawal cap and the ledger key.
+ */
+export const assertLedgerRefusalIndex = async (prisma: RawClient): Promise<string> => {
+  const indexes = await listIndexes(
+    prisma,
+    "ledger_refusals",
+    "The ledger's refusal record needs the collection and its unique index",
+  );
+  const unique = indexes.find(isUniqueOn(["orderId", "movementKey", "reason"]));
+  if (!unique) {
+    const names = indexes.map((index: any) => index?.name).filter(Boolean).join(", ");
+    throw new Error(
+      `ledger_refusals has no unique index on (orderId, movementKey, reason) - found ${names || "none"}. Without it one refused movement is recorded on every sync pass instead of once, so the collection stops being a list of what is stuck and becomes a log of how often it was noticed. Run \`npx prisma db push\` before starting the service.`,
     );
   }
   return String(unique.name ?? "");
