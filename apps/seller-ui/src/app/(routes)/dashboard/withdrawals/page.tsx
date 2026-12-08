@@ -43,6 +43,61 @@ const STATUS: Record<string, { label: string; className: string }> = {
   failed: { label: "Payout failed", className: "bg-orange-50 text-orange-700 ring-orange-200" },
 };
 
+/**
+ * The one bucket that explains an available figure lower than the seller expected.
+ *
+ * The endpoint already carries every bucket separately, and the page prints two figures and
+ * two sentences - the shortfall and the reserved refunds. Neither of those answers "why is
+ * this number smaller than what I earned", so this names the bucket that took the most out of
+ * it, and names exactly one: two explanations for one number hand the seller the job of
+ * working out which one matters.
+ *
+ * Order is by amount, and a tie is broken by the order a seller can act on. A case's hold
+ * wins a tie because nothing else on this page mentions it - the money is frozen by a case
+ * the seller cannot see from here - and a payout already made is last because a seller who
+ * has been paid is the least likely to be asking where the money went.
+ */
+export type AvailableBucket = "held" | "awaitingRemittance" | "pendingRelease" | "withdrawn";
+
+export const explainAvailable = (input: {
+  heldMinor: number;
+  awaitingRemittanceMinor: number;
+  pendingReleaseMinor: number;
+  withdrawnMinor: number;
+}): { bucket: AvailableBucket; amountMinor: number } | null => {
+  const candidates = ([
+    { bucket: "held", amountMinor: Math.max(0, Math.round(Number(input.heldMinor ?? 0))) },
+    {
+      bucket: "awaitingRemittance",
+      amountMinor: Math.max(0, Math.round(Number(input.awaitingRemittanceMinor ?? 0))),
+    },
+    {
+      bucket: "pendingRelease",
+      amountMinor: Math.max(0, Math.round(Number(input.pendingReleaseMinor ?? 0))),
+    },
+    { bucket: "withdrawn", amountMinor: Math.max(0, Math.round(Number(input.withdrawnMinor ?? 0))) },
+  ] as Array<{ bucket: AvailableBucket; amountMinor: number }>).filter((row) => row.amountMinor > 0);
+  if (candidates.length === 0) return null;
+  // `>` rather than `>=` so the first of two equal amounts wins, which is the order above.
+  return candidates.reduce((best, row) => (row.amountMinor > best.amountMinor ? row : best));
+};
+
+const availableClauseOf = (
+  bucket: AvailableBucket,
+  amount: string,
+): string => {
+  switch (bucket) {
+    case "held":
+      return `${amount} is on hold while we settle a case on one of your orders. If the case goes your way, it stops being held.`;
+    case "awaitingRemittance":
+      return `${amount} is cash a courier has not handed over yet. It becomes available once we record the remittance.`;
+    case "pendingRelease":
+      return `${amount} is earned but not released yet, so it is not part of what you can withdraw today.`;
+    case "withdrawn":
+      return `${amount} has already been paid out to you.`;
+  }
+};
+
 const egp = (minor: number, currency = "EGP") =>
   `${(Number(minor || 0) / 100).toLocaleString("en-EG", {
     minimumFractionDigits: 2,
@@ -102,6 +157,24 @@ const WithdrawalsPage = () => {
   // subtract again.
   const refundReservedMinor = Number(wallet.data?.refundReservedMinor ?? 0);
   const currency = wallet.data?.currency ?? "EGP";
+  // Money a case is holding, which is a bucket of its own rather than a reserved refund: the
+  // two are named together below when both are present.
+  const heldMinor = Number(wallet.data?.heldMinor ?? 0);
+  // One paragraph explains the figure, whatever is in it. A shortfall has the amber sentence,
+  // and that is the whole explanation. A reserved refund has the grey one, and when a hold is
+  // there as well the two amounts share a single sentence instead of standing beside each
+  // other: two paragraphs of the same class about one number read as two explanations of it,
+  // and the seller has to work out which one matters. The clause is the third shape, for when
+  // neither of those is on screen.
+  const availableClause =
+    owedMinor > 0 || refundReservedMinor > 0
+      ? null
+      : explainAvailable({
+          heldMinor,
+          awaitingRemittanceMinor: Number(wallet.data?.awaitingRemittanceMinor ?? 0),
+          pendingReleaseMinor: Number(wallet.data?.pendingReleaseMinor ?? 0),
+          withdrawnMinor: Number(wallet.data?.withdrawnMinor ?? 0),
+        });
 
   const liveDestinations = useMemo(
     () => (destinations.data ?? []).filter((row) => row && row.id),
@@ -176,10 +249,15 @@ const WithdrawalsPage = () => {
               withdrawn.
             </p>
           ) : null}
-          {refundReservedMinor > 0 ? (
+          {owedMinor > 0 ? null : refundReservedMinor > 0 ? (
             <p className="mt-2 text-sm leading-relaxed text-gray-600">
-              {egp(refundReservedMinor, currency)} of your earnings is going back to buyers in
-              refunds that have not finished processing. It is not part of the figure above.
+              {heldMinor > 0
+                ? `${egp(refundReservedMinor, currency)} of your earnings is going back to buyers in refunds that have not finished processing, and ${egp(heldMinor, currency)} is on hold for an open case on one of your orders. Neither is part of the figure above.`
+                : `${egp(refundReservedMinor, currency)} of your earnings is going back to buyers in refunds that have not finished processing. It is not part of the figure above.`}
+            </p>
+          ) : availableClause ? (
+            <p className="mt-2 text-sm leading-relaxed text-gray-600">
+              {availableClauseOf(availableClause.bucket, egp(availableClause.amountMinor, currency))}
             </p>
           ) : null}
           {wallet.data?.caveat ? (
@@ -255,7 +333,7 @@ const WithdrawalsPage = () => {
                 ? "Withdrawals are not open yet. This is the balance they will open on, and nothing is lost by waiting."
                 : tooMuch
                   ? `More than your available ${egp(availableMinor, currency)}.`
-                  : `You can ask for up to ${egp(availableMinor, currency)} right now.`}
+                  : `You can withdraw up to ${egp(availableMinor, currency)} right now.`}
             </span>
           </label>
         </div>
