@@ -128,7 +128,7 @@ New indexes added (created automatically by the push, no data change): `orders.s
 
 One new column arrives with the same push: `orders.sweepAttemptedAt`, a nullable date the abandoned-order sweep selects and orders on to rotate its page. It is additive, so the push writes no existing row. Do not skip this push: the sweep queries that column, and a database without it throws inside the scheduled job rather than on a page, so the abandoned-order cleanup stops and the site looks fine.
 
-Four unique indexes fail to build if old data already breaks them. Run this step **before** `prisma db push` and fix any rows it returns first: a failed index leaves the push half applied.
+The unique indexes below fail to build if old data already breaks them. Run this step **before** `prisma db push` and fix any rows it returns first: a failed index leaves the push half applied. The count is deliberately not in this sentence: it said four while the list held five, and a number here is one more thing to keep true.
 
 1. Check for duplicate seller phone numbers. The unique index on `sellers.phone_number` fails if two sellers share one. Fix the duplicates first.
 2. Check for duplicate orders per shop and session. Nothing in the code creates such a row today - the only `orders.create` always sets `sessionId` - so anything this finds is from an earlier version. Run:
@@ -168,6 +168,12 @@ Four unique indexes fail to build if old data already breaks them. Run this step
        DATABASE_URL='mongodb://...' node scripts/create-open-case-index.mjs
 
    Each blocking order is listed with its open cases, newest last: a person decides which case is the real one and closes the other, because closing the wrong one drops a buyer's claim. A case attaches to the newest help request on the order, by `createdAt` - the request the buyer's button was shown for - and that request is the one that carries `caseOpenedAt`. The filter covers the two open statuses only, so a decided or closed case leaves the index and a legitimate reopen returns to `open` and is covered again. Running the create twice is safe.
+
+6. The ledger's idempotency key, `ledger_entries (idempotencyKey)`. Every money movement writes its ledger row under a key that names the movement, and the unique index is what refuses the second write of it. A database that predates the line fails the push on a duplicate key. The check first:
+
+       node scripts/check-ledger-idempotency-duplicates.mjs      # must exit 0; otherwise it lists the keys and their rows
+
+   A duplicate here is money, not a formatting problem: either one movement was recorded twice or two movements were given one key, and which of those it is decides whether the shop was paid once or twice. Read the rows it prints - the key, the entry type and direction, the amount, the order, the shop and when each row was written - and keep the row that matches the payment. Deleting a row to make the check pass can remove the record of money that really moved. Run the check again before the push: an empty answer means the index will build. A database written before the field existed is the other state it reports: those rows carry no key at all, MongoDB indexes a missing field as null, so every one of them collides with all the others rather than in pairs, and none of them is the duplicate to keep - they need keys or removal, all of them, before the push.
 
 ## 2a. Backfill legacy defaults
 
