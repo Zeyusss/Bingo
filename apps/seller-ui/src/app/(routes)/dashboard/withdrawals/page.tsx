@@ -67,6 +67,11 @@ const WithdrawalsPage = () => {
     },
   });
 
+  // Read-only: nothing on this screen saves a destination. Whoever builds the create form has
+  // to invalidate this key after a successful save rather than render the row from the 201
+  // body. A create that asks to be the default can be cleared by a concurrent one a moment
+  // later - the later request wins, deliberately - so that body is true when it is sent and
+  // stale immediately after.
   const destinations = useQuery({
     queryKey: ["seller-payout-destinations"],
     queryFn: async () => {
