@@ -10,6 +10,7 @@
 // state that was already handled cannot be excluded by an absence. Approved was handled
 // once, so anything asking "does this still need a decision" excludes it by the status the
 // decision wrote - never by a timestamp or a reference that a retry could leave unset.
+import { settlementChoicesFor } from "./seller-withdrawal";
 import type { WithdrawalStatus } from "./seller-withdrawal";
 
 export const WITHDRAWAL_ACTIONS = ["approve", "decline", "cancel", "pay", "fail"] as const;
@@ -67,6 +68,14 @@ export type WithdrawalDecisionInput = {
   payoutReference?: string | null;
   /** What the channel promised at approval, from settlementForIssuer. */
   settlementExpectation?: string | null;
+  /**
+   * The channel the request was made to, which decides which promises it can keep.
+   *
+   * The approve screen builds its list from this, but the screen is not the guard: a scripted
+   * call with a valid admin session could store a window the destination's channel does not
+   * publish, and the seller would read it on their own row.
+   */
+  methodType?: string | null;
   /**
    * Which side pays the rail's fees, in the direction the column defines: `true` means the fee
    * came out of what the seller received, so the seller bears it; `false` means the platform
@@ -152,8 +161,36 @@ export const decideWithdrawal = (input: WithdrawalDecisionInput): WithdrawalDeci
         return {
           ok: false,
           status: 400,
+          // What the approval has to answer is what the seller can expect, not a date: an
+          // honest answer may be that nothing is scheduled yet, and a refusal that asked for
+          // "when the money will be final" would be telling an admin to invent a time.
           message:
-            "Approving a request has to say when the money will be final, because that promise is stored on the request. Nothing was changed.",
+            "Approving a request has to say what the seller can expect - the channel's own time, or that the transfer has not been scheduled yet - because that sentence is stored on the request and the seller reads it. Nothing was changed.",
+        };
+      }
+      // The answer has to be one this request's own channel can give. The list is the same one
+      // the approve screen renders, and it is read from the request's methodType rather than
+      // from the four windows a destination might have had: an admin could otherwise promise
+      // "Arrives immediately" on a post destination and the seller would read it on their row.
+      const allowed = settlementChoicesFor(input.methodType ?? null);
+      if (!allowed.includes(expectation)) {
+        // The sentence is composed, so it has to survive the labels it quotes: two of them end
+        // with a full stop of their own, and appending one after the list printed ".." on a
+        // post destination while a bank card read cleanly. Stripping the trailing stops here
+        // means one full stop at the end of the sentence for every channel in the table,
+        // including one added next month with a period of its own.
+        const channel = String(input.methodType ?? "").trim().replace(/_/g, " ") || "unknown";
+        const labels = allowed.map((answer) => String(answer).trim().replace(/\.+$/, ""));
+        return {
+          ok: false,
+          status: 400,
+          // The realistic route to this refusal is a screen that is out of date - a tab opened
+          // before the request changed channel - so it says so, and says what to do instead of
+          // leaving the admin to press the same button again.
+          message:
+            `This ${channel} request cannot promise that. What its channel offers is: ` +
+            `${labels.join(" / ")}. The screen is showing an out-of-date list - reload it to ` +
+            `see this request's current channel, then choose again. Nothing was changed.`,
         };
       }
       if (typeof input.customerBearsFees !== "boolean") {

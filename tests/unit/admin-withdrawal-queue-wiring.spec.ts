@@ -72,10 +72,18 @@ it("returns a row with a real available figure and the date its destination was 
   expect(JSON.stringify(body)).not.toContain("identifierHash");
 });
 
-it("reads only the id and the creation date of each destination", async () => {
+it("reads only the id, the creation date, the account name and the check state", async () => {
   const prismaMock: any = jest.requireMock("@packages/libs/prisma").default;
   const res: any = { status: jest.fn().mockReturnThis(), json: jest.fn() };
   await adminWithdrawalQueue({}, res, jest.fn());
   const args = prismaMock.seller_payout_methods.findMany.mock.calls.at(-1)[0];
-  expect(args.select).toEqual({ id: true, createdAt: true });
+  // The four facts the queue needs about a destination, and nothing that opens a value: the
+  // name on the account is what the admin compares the seller's identity against, the check
+  // state is whether that has been done, and the identifier itself is never selected.
+  expect(args.select).toEqual({
+    id: true,
+    createdAt: true,
+    holderName: true,
+    verifiedStatus: true,
+  });
 });

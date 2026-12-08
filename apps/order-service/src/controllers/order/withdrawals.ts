@@ -8,9 +8,13 @@ import {
   withdrawalAmountRefusal,
 } from "@packages/utils/seller-withdrawal";
 import {
+  accountCheckRefusal,
   coolingRefusal,
   currencyRefusal,
+  destinationAuditEntry,
+  destinationDecisionRefusal,
   destinationSummaryOf,
+  destinationVerificationWait,
   payoutCapabilityRefusal,
   withdrawalAvailabilityRefusal,
 } from "@packages/utils/seller-payout-destinations";
@@ -28,7 +32,17 @@ import {
 import { decideWithdrawalById } from "../../utils/withdrawal-decide";
 import { withShopAndSellerNames } from "../../utils/withdrawal-queue-names";
 import { shopWalletFigures } from "../../utils/shop-wallet-figures";
-import { attachDestinationAge, attachShopFigures } from "../../utils/withdrawal-queue-figures";
+import { attachDestinationFacts, attachShopFigures } from "../../utils/withdrawal-queue-figures";
+import {
+  notifyAdminsOfWithdrawalRequest,
+  notifySellerOfWithdrawalDecision,
+} from "../../utils/withdrawal-notify";
+import { ACTION_SOURCE } from "@packages/utils/seller-withdrawal-decision";
+import { createLogger } from "@packages/libs/logs/structured-logger";
+
+// The service's own logger, taken from the module that owns it rather than from ./shared: that
+// module builds a Stripe client at import time, and a withdrawal handler has no use for one.
+const logger = createLogger("order-service");
 
 // The seller asking to be paid.
 //
@@ -351,6 +365,9 @@ export const requestWithdrawal = async (req: any, res: Response, next: any) => {
       return res.status(200).json({
         success: true,
         replay: true,
+        // The state of the account, not a refusal: the seller cannot check it themselves, so
+        // the only useful thing to say is that the payout waits until the platform has.
+        notice: destinationVerificationWait((destinationRow as any)?.verifiedStatus ?? null),
         withdrawal: withdrawalView(existing as any),
       });
     }
@@ -400,12 +417,19 @@ export const requestWithdrawal = async (req: any, res: Response, next: any) => {
       return res.status(200).json({
         success: true,
         replay: true,
+        notice: destinationVerificationWait((destinationRow as any)?.verifiedStatus ?? null),
         withdrawal: withdrawalView(committed.row as any),
       });
     }
+    // The admin hears about a new request, once: a replay is the same request arriving twice,
+    // and the notice for it went with the write that created the row. Best effort inside the
+    // helper, so a notice that cannot be written never turns a committed request into an
+    // error the seller would retry.
+    await notifyAdminsOfWithdrawalRequest(committed.row as any, logger);
     return res.status(201).json({
       success: true,
       replay: false,
+      notice: destinationVerificationWait((destinationRow as any)?.verifiedStatus ?? null),
       withdrawal: withdrawalView(committed.row as any),
     });
   } catch (error) {
@@ -440,6 +464,12 @@ export const listShopWithdrawals = async (req: any, res: Response, next: any) =>
  * this read cannot hand them an identifier to edit: the row's hash and ciphertext are not
  * selected at all, and the only identifier-shaped field it returns is the masked snapshot
  * the request wrote.
+ *
+ * What it does return about the destination is what the person releasing the money has to
+ * read: how old it is, the name on the account, and whether that account has been checked.
+ * The name is the whole point of the check - the admin compares it against the seller's
+ * reviewed identity documents - and a screen that shows a masked number without it asks
+ * someone to send money to an account they cannot see the owner of.
  */
 export const adminWithdrawalQueue = async (_req: any, res: Response, next: any) => {
   try {
@@ -493,7 +523,11 @@ export const adminWithdrawalQueue = async (_req: any, res: Response, next: any) 
       }),
       prisma.seller_payout_methods.findMany({
         where: { id: { in: methodIds } },
-        select: { id: true, createdAt: true },
+        // The name on the account and the check state, beside the age. holderName is what the
+        // admin compares against the seller's identity documents before the account check can
+        // be recorded; verifiedStatus is whether that has been done. Neither opens a value:
+        // the identifier itself is not selected here and never leaves the database.
+        select: { id: true, createdAt: true, holderName: true, verifiedStatus: true },
       }),
     ]);
     // What each shop holds, read once per distinct shop on the page rather than once per row,
@@ -521,7 +555,7 @@ export const adminWithdrawalQueue = async (_req: any, res: Response, next: any) 
     }
     return res.status(200).json({
       success: true,
-      withdrawals: attachDestinationAge(
+      withdrawals: attachDestinationFacts(
         attachShopFigures(withShopAndSellerNames(page, shops, sellers), figuresByShop),
         methods,
       ),
@@ -577,9 +611,44 @@ export const adminDecideWithdrawal = async (req: any, res: Response, next: any) 
     const id = String(req.params.id ?? "").trim();
     if (!id) return sendApiError(res, 400, "Which request? Nothing was changed.");
     const body = req.body ?? {};
+    const action = String(body.action ?? "").trim();
+
+    // The verification promise, enforced on the two actions that commit money.
+    //
+    // The schema says a payout to an unchecked destination waits until it is verified, and
+    // until now nothing read the state at all. It is read here, before the decision, so the
+    // refusal is the admin's to act on: they check the name on the account against the
+    // seller's identity documents and record that on the request, and the same button then
+    // works. Only when the request is in the state this action moves from, so a request that
+    // is already paid still answers "already paid" rather than a true but useless sentence
+    // about an account that is no longer going to receive anything.
+    if (action === "approve" || action === "pay") {
+      const request = await prisma.withdrawal_requests.findUnique({
+        where: { id },
+        select: { methodId: true, status: true },
+      });
+      const from = ACTION_SOURCE[action as keyof typeof ACTION_SOURCE];
+      if (request && String(request.status) === from) {
+        const destination = await prisma.seller_payout_methods.findUnique({
+          where: { id: String(request.methodId) },
+          select: { verifiedStatus: true, archivedAt: true },
+        });
+        // An account that was checked and has since been archived still gets the money: the
+        // request was made against the account the seller named while it was live, and a
+        // refusal here would leave an approved request that can be neither paid nor declined.
+        // What archiving does block is the check itself, so an account nobody checked and that
+        // has since been removed is refused with the one action left - a decline.
+        const unchecked = destinationDecisionRefusal({
+          verifiedStatus: destination?.verifiedStatus ?? null,
+          gone: !destination || Boolean((destination as any).archivedAt),
+        });
+        if (unchecked) return sendApiError(res, 409, unchecked);
+      }
+    }
+
     const outcome = await decideWithdrawalById({
       id,
-      action: String(body.action ?? "").trim() as any,
+      action: action as any,
       actor: "admin",
       actorId: req.admin?.id ? String(req.admin.id) : null,
       note: body.note ?? null,
@@ -599,6 +668,11 @@ export const adminDecideWithdrawal = async (req: any, res: Response, next: any) 
       }
       return sendApiError(res, outcome.status, outcome.message);
     }
+    // The seller hears every decision about their own request, and only the decisions an
+    // admin makes: a cancel is the seller's own act and the page already says what happened.
+    // Best effort inside the helper, because the row is already written and a notice that
+    // fails must not turn a recorded decision into an error an admin would retry.
+    await notifySellerOfWithdrawalDecision(outcome.withdrawal, action as any, logger);
     return res.status(200).json({ success: true, withdrawal: withdrawalView(outcome.withdrawal) });
   } catch (error) {
     return next(error);
@@ -638,6 +712,115 @@ export const sellerCancelWithdrawal = async (req: any, res: Response, next: any)
       return sendApiError(res, outcome.status, outcome.message);
     }
     return res.status(200).json({ success: true, withdrawal: withdrawalView(outcome.withdrawal) });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+/**
+ * Record that a person checked the account a payout is going to.
+ *
+ * This is the action that satisfies the promise on seller_payout_methods - a payout to an
+ * unchecked destination waits - and the only thing in the product that sets the state. What
+ * the person is asserting, said plainly because a button that means nothing is a rubber stamp
+ * within a week: that the name on the account (holderName, which the queue now prints beside
+ * the masked number) matches the seller's own name as reviewed on the verifications screen -
+ * the ID front and back, the personal photo, the signed contract. With no reviewed identity
+ * there is nothing to compare the name against, so this refuses rather than accepting a click
+ * that checked nothing.
+ *
+ * Keyed on the request and not on a destination id, on purpose: no route acts on a destination
+ * id handed to an admin - the queue strips it - and a request is the only thing that puts a
+ * destination in front of a person at all.
+ */
+export const adminVerifyWithdrawalDestination = async (req: any, res: Response, next: any) => {
+  try {
+    const id = String(req.params.id ?? "").trim();
+    if (!id) return sendApiError(res, 400, "Which request? Nothing was checked.");
+
+    const request = await prisma.withdrawal_requests.findUnique({
+      where: { id },
+      select: {
+        id: true,
+        shopId: true,
+        sellerId: true,
+        methodId: true,
+        methodType: true,
+        status: true,
+      },
+    });
+    if (!request) return sendApiError(res, 404, "That request does not exist.");
+    // Only while the payout is still going somewhere: a decided request has nothing left to
+    // check, and recording a check against it would say the money was sent to an account
+    // somebody looked at when the row is already closed.
+    const status = String(request.status ?? "");
+    if (status !== "pending" && status !== "approved") {
+      return sendApiError(
+        res,
+        409,
+        "This request is already decided, so there is nothing left to check. Nothing was changed.",
+      );
+    }
+
+    const method = await prisma.seller_payout_methods.findUnique({
+      where: { id: String(request.methodId) },
+    });
+    if (!method || (method as any).archivedAt) {
+      return sendApiError(
+        res,
+        409,
+        "The account this request was made to is gone, so there is nothing to check. Decline the request instead.",
+      );
+    }
+    const before = destinationSummaryOf(method as any);
+    if (before.verifiedStatus === "verified") {
+      // Recording the same check twice is not an error: two admins working the queue, or a
+      // click that was retried, both mean the account is checked and the payout may go.
+      return res.status(200).json({
+        success: true,
+        alreadyVerified: true,
+        destination: before,
+      });
+    }
+
+    const seller = await prisma.sellers.findUnique({
+      where: { id: String(request.sellerId) },
+      select: { verificationStatus: true },
+    });
+    const refusal = accountCheckRefusal({
+      verificationStatus: (seller as any)?.verificationStatus ?? null,
+    });
+    if (refusal) return sendApiError(res, 409, refusal);
+
+    const at = new Date();
+    const updated = await prisma.seller_payout_methods.update({
+      where: { id: String(request.methodId) },
+      data: { verifiedStatus: "verified", verifiedAt: at },
+    });
+
+    // The trail, because the whole value of the check is that a person can be asked about it
+    // afterwards: who said the account was checked, when, and which account.
+    await prisma.seller_payout_audit.create({
+      data: destinationAuditEntry({
+        action: "verified",
+        shopId: String(request.shopId),
+        sellerId: String(request.sellerId),
+        actorId: String(req.admin?.id ?? ""),
+        actorRole: "admin",
+        methodId: String(request.methodId),
+        type: String((method as any).type ?? request.methodType ?? ""),
+        changedFields: ["verifiedStatus"],
+        beforeMasked: before.masked,
+        afterMasked: before.masked,
+        at,
+      }),
+    });
+
+    return res.status(200).json({
+      success: true,
+      alreadyVerified: false,
+      destination: destinationSummaryOf(updated as any),
+    });
   } catch (error) {
     return next(error);
   }

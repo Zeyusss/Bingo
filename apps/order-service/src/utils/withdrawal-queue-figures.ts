@@ -30,25 +30,39 @@ export const attachShopFigures = (
   });
 
 /**
- * The queue rows with the age of the destination they would pay.
+ * The queue rows with the destination they would pay: how old it is, the name on the account,
+ * and whether that account has been checked.
  *
  * A destination added minutes before a request is the shape an account takeover takes, and the
- * admin releasing the money is the last person who can notice it. Pure and given the rows it
- * already fetched: the read that produces the dates lives in the controller, batched by the
- * distinct method ids on the page.
+ * admin releasing the money is the last person who can notice it. The age is that signal. The
+ * holder name is what the admin compares against the seller's identity documents before the
+ * account check can be recorded, and the verification state is what says whether it already
+ * has been - the two facts that turn "verified" from a button into an assertion.
  *
- * A destination whose row is gone carries null, and the screen says nothing rather than
- * inventing an age.
+ * Pure and given the rows it already fetched: the read that produces the destination lives in
+ * the controller, batched by the distinct method ids on the page. A destination whose row is
+ * gone carries null for all three, and the screen says nothing rather than inventing an age, a
+ * name, or a state.
  */
-export const attachDestinationAge = (
+export const attachDestinationFacts = (
   rows: ReadonlyArray<Record<string, any>>,
-  methods: ReadonlyArray<{ id: unknown; createdAt?: Date | string | null }>,
+  methods: ReadonlyArray<{
+    id: unknown;
+    createdAt?: Date | string | null;
+    holderName?: string | null;
+    verifiedStatus?: string | null;
+  }>,
 ): Array<Record<string, any>> => {
-  const addedAt = new Map(methods.map((row) => [String(row.id), row.createdAt ?? null]));
+  const byId = new Map(methods.map((row) => [String(row.id), row]));
   // methodId is the key this join needs and nothing the browser needs: it is taken off the
-  // row here, so the queue answers with the age and not with the id of the destination.
-  return rows.map(({ methodId, ...row }) => ({
-    ...row,
-    destinationAddedAt: addedAt.get(String(methodId)) ?? null,
-  }));
+  // row here, so the queue answers with the destination's facts and not with its id.
+  return rows.map(({ methodId, ...row }) => {
+    const method = byId.get(String(methodId));
+    return {
+      ...row,
+      destinationAddedAt: method?.createdAt ?? null,
+      holderName: method?.holderName ?? null,
+      destinationVerifiedStatus: method?.verifiedStatus ?? null,
+    };
+  });
 };

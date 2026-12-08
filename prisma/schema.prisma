@@ -1332,9 +1332,13 @@ model seller_payout_methods {
   // person sending the money has to read them.
   bankCode            String?
   bankTransactionType String?
-  // unverified | verified | rejected. A destination nobody has checked can still be saved;
-  // a payout to it waits for this to be verified, and that wait is stated rather than
-  // discovered.
+  // unverified | verified | rejected. A destination nobody has checked can still be saved; a
+  // payout to it waits for this to be verified, and that wait is stated rather than discovered.
+  // What "verified" records is one person's assertion, made on the request that is about to be
+  // paid: that the name on the account matches the seller's own name as reviewed in the
+  // identity documents on the verifications screen. An admin records it from the withdrawal
+  // queue (adminVerifyWithdrawalDestination), the audit row says who and when, and approve and
+  // pay are refused until it is recorded - see destinationVerificationRefusal.
   verifiedStatus String    @default("unverified")
   verifiedAt     DateTime?
   // When a new or changed identifier becomes payable: the destination-swap cooling
@@ -1458,7 +1462,7 @@ model seller_payout_audit {
   id            String   @id @default(auto()) @map("_id") @db.ObjectId
   shopId        String   @db.ObjectId
   sellerId      String   @db.ObjectId
-  // added | edited | archived | reauth | payout_refused
+  // added | edited | archived | reauth | payout_refused | verified
   action        String
   methodId      String?  @db.ObjectId
   // The destination type at the time of the action.
