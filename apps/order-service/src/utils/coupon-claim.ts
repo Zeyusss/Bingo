@@ -477,11 +477,17 @@ export const sweepExpiredCouponClaimsForBuyer = async ({
   couponId,
   userId,
   now = Date.now(),
+  inTransaction = false,
 }: {
   prisma: any;
   couponId: string;
   userId: string;
   now?: number;
+  // Whether `prisma` is already a transaction client. It is the caller's fact, not
+  // this function's, so the caller states it: the claim path runs on the checkout's
+  // transaction and passes true, and the coupon-validation path holds the root
+  // client and passes false, which gets one transaction per claim from here.
+  inTransaction?: boolean;
 }): Promise<number> => {
   // Same reason as everywhere else here: without a buyer the filter would widen
   // to the coupon and hand back uses on other buyers' allowances.
@@ -491,10 +497,13 @@ export const sweepExpiredCouponClaimsForBuyer = async ({
     select: { sessionId: true, couponId: true, userId: true },
   });
   if (expired.length === 0) return 0;
-  // The caller is the checkout, and prisma is its transaction: opening another
-  // one here is not allowed and is not needed - the delete and the give-back are
-  // already atomic with the count this sweep exists to make honest.
-  return releaseExpiredClaims({ prisma, expired, inTransaction: true });
+  // Whatever the caller said about its client. On the checkout's transaction the
+  // delete and the give-back are already atomic with everything else that checkout
+  // does, and opening a second transaction there is not allowed. On the root client
+  // - the coupon-validation path, whose three callers all reach it that way - each
+  // claim gets its own transaction here, or the two writes land separately and a
+  // buyer who loses the give-back is left one use short.
+  return releaseExpiredClaims({ prisma, expired, inTransaction });
 };
 
 export const claimCouponForCheckout = async ({
@@ -542,7 +551,7 @@ export const claimCouponForCheckout = async ({
     // decides below is the stored one. Waiting for the cron sweep would let a
     // stalled job refuse them, so this checkout hands back what has expired for
     // this buyer and this code before it counts anything.
-    await sweepExpiredCouponClaimsForBuyer({ prisma, couponId, userId, now });
+    await sweepExpiredCouponClaimsForBuyer({ prisma, couponId, userId, now, inTransaction: true });
 
     // Neither this session's own claim nor the replaced one's counts against the
     // buyer: the first is the use being refreshed, the second is a checkout they

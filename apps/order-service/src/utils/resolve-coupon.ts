@@ -114,10 +114,14 @@ export async function resolveCouponFromDb(
       // Same at the buyer's end: the row that refuses them may have expired, and
       // the checkout they would place next hands it back before it counts. Do it
       // here too, or the cart refuses a checkout that would succeed.
+      // This client is the root one, not a transaction: resolveCouponFromDb is
+      // called by the cart, the payment step and the checkout, all of them before
+      // any transaction of theirs. Say so, and the sweep opens one per claim.
       const swept = await sweepExpiredCouponClaimsForBuyer({
         prisma,
         couponId: discount.id,
         userId,
+        inTransaction: false,
       });
       if (swept > 0) {
         mine = await countHeldCouponUses({
