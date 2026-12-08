@@ -268,14 +268,17 @@ describe("the split population (clause E): the session's unrecorded rows, or row
     expect(out.written).toEqual([{ id: "orphan", feeMinor: 2500 }]);
   });
 
-  it("the replacement path: a pending row on the dead intent plus an orphan on this one, both in the denominator at 2500", () => {
-    const dead = order("pending", { paymentIntentId: "pi_dead" });
-    const out = repair([dead, order("orphan")], "pi_1", 5000);
-    expect(out.denominator).toEqual(["pending", "orphan"]);
-    expect(out.shares).toEqual([{ id: "pending", feeMinor: 2500 }, { id: "orphan", feeMinor: 2500 }]);
-    // The row on the dead intent is not this intent's to write: it belongs to its own intent's
-    // pass, which reads the dead intent. Only the orphan on this one is written here.
-    expect(out.written).toEqual([{ id: "orphan", feeMinor: 2500 }]);
+  it("the replacement path, over the whole run: the dead-intent row and the orphan both end up written, 2500 each, each in its own intent's pass", () => {
+    const db = [order("pending", { paymentIntentId: "pi_dead" }), order("orphan")];
+    const live = repair(db, "pi_1", 5000);
+    const dead = repair(db, "pi_dead", 5000);
+    // Both rows are in both denominators at 2500.
+    expect(live.denominator).toEqual(["pending", "orphan"]);
+    expect(dead.denominator).toEqual(["pending", "orphan"]);
+    expect(live.shares).toEqual([{ id: "pending", feeMinor: 2500 }, { id: "orphan", feeMinor: 2500 }]);
+    // A pass writes only its own intent's group.
+    expect(live.written).toEqual([{ id: "orphan", feeMinor: 2500 }]);
+    expect(dead.written).toEqual([{ id: "pending", feeMinor: 2500 }]);
   });
 
   // The case the clause exists for. The checkout's recordPlatformFee writes the shares one
