@@ -255,9 +255,12 @@ router.get(
 // is holding it from. Read-only, and it reads every row the shop has (a sum, not a
 // page), so it gets a bucket of its own on the payments page's terms: sixty a
 // minute per seller account, far past a person working the page and still a bound
-// on a loop. Written inline where the route is registered for the reason the
-// payments read above records.
-router.get(
+// on a loop. The limiter is registered for the path, above the route, instead of
+// as an element of the route's own argument list. The order of evaluation is the
+// same as it was - the guards run first because the bucket is keyed on the seller
+// they put on the request, then the limiter counts, then the handler answers -
+// and no request reaches the handler without passing through the limiter.
+router.use(
   "/seller/wallet",
   isAuthenticated,
   isSeller,
@@ -277,8 +280,8 @@ router.get(
       retryAfter: 60,
     },
   }),
-  getSellerWallet
 );
+router.get("/seller/wallet", getSellerWallet);
 // The one order the list links to. getOrderDetails already refuses an order whose
 // userId is not the caller's, so a closed account reads its own and nothing else.
 // The two reads a buyer's own order pages make, and the two a closed account can
