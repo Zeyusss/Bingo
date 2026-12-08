@@ -735,6 +735,53 @@ describe("a partial refund on an order that is not marked refunded", () => {
     expect(balance.reversedMinor).toBe(45000);
   });
 
+  it("reverses the earning when the refund job settles a dispute-cancelled order", async () => {
+    // The recovery path. A delivered order refunded through the dispute route while
+    // the provider's refund is still moving is left Cancelled with refundStatus
+    // "pending", which is exactly what the job selects; the route's own sync did
+    // not run, because nothing had settled yet. The job settles it later, and
+    // without its sync the seller keeps an earning the buyer already has back.
+    const fresh = await makeShop();
+    const orderId = await makeOrder({
+      shopId: fresh.shopId,
+      deliveredAt: "2026-11-25T10:00:00Z",
+      paymentMethod: "Card",
+    });
+    await setOrder(orderId, { paymentIntentId: "pi_job", fundsHeldBy: "platform" });
+    await syncSellerLedgerForOrder(orderId);
+    await setOrder(orderId, {
+      status: "Cancelled",
+      deliveryStatus: "Cancelled",
+      refundStatus: "pending",
+    });
+
+    const { settlePendingRefund } = require("../../apps/order-service/src/utils/settle-pending-refund");
+    const logger = { info: jest.fn(), error: jest.fn(), warning: jest.fn() };
+    const result = await settlePendingRefund(
+      { id: orderId, paymentMethod: "Card", paymentIntentId: "pi_job", total: 500 },
+      {
+        prisma,
+        refundAlreadyIssued: async () => "issued",
+        refundStateAtProvider: async () => "succeeded",
+        processRefund: async () => ({ refunded: true, message: "ok" }),
+        logger,
+      } as any,
+    );
+
+    expect(result.state).toBe("refunded");
+    const reversals = (await rowsFor(orderId)).filter((row) => row.entryType === "sale_reversal");
+    expect(reversals).toHaveLength(1);
+    expect(reversals[0].amountMinor).toBe(45000);
+    expect(reversals[0].idempotencyKey).toBe(`order:${orderId}:reversal:reconciled`);
+
+    const balance = walletBalanceOf(await readShopLedger(fresh.shopId), {
+      now: new Date("2026-12-20T00:00:00Z"),
+      heldMinor: 0,
+      pendingRequestMinor: 0,
+    });
+    expect(balance.grossEarnedMinor).toBe(0);
+  });
+
   it("writes no reversal for a manual refund the provider never sent", async () => {
     // "manual" means the provider answered that it has no refund for this order.
     // No money went back, so no money may come out of the wallet. This holds only
