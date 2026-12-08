@@ -134,7 +134,7 @@ const OrdersPage = () => {
     }, 300);
     return () => clearTimeout(timer);
   }, [searchInput]);
-  const { data, isLoading } = useQuery<
+  const { data, isLoading, isError, refetch } = useQuery<
     OrdersApiResponse,
     Error,
     OrdersApiResponse
@@ -262,6 +262,20 @@ const OrdersPage = () => {
           </select>
         </div>
       </div>
+      {/* Above the table for the same reason as the payments list: a failed read printed
+          "No orders found", which reads as a fact about the day's orders rather than about
+          the request, and inside the table it is clipped at narrow widths. */}
+      {isError ? (
+        <div
+          className="mb-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700"
+          role="alert"
+        >
+          Could not load orders.{" "}
+          <button type="button" className="underline" onClick={() => refetch()}>
+            Try again
+          </button>
+        </div>
+      ) : null}
       <div className="bg-white rounded-lg border border-gray-200 overflow-hidden">
         <Table>
           <TableHeader>
@@ -286,7 +300,7 @@ const OrdersPage = () => {
                   </div>
                 </TableCell>
               </TableRow>
-            ) : filteredOrders.length === 0 ? (
+            ) : !isError && filteredOrders.length === 0 ? (
               <TableRow>
                 <TableCell
                   colSpan={8}

@@ -226,21 +226,36 @@ const WithdrawalsQueuePage = () => {
         <div className="flex gap-3">
           <div className="rounded-xl border border-gray-200 bg-white px-4 py-2 text-center shadow-sm">
             <div className="text-xs text-gray-500">Waiting</div>
-            <div className="text-lg font-semibold text-gray-900">{pending.length}</div>
+            <div className="text-lg font-semibold text-gray-900">{queue.isError ? "\u2014" : pending.length}</div>
           </div>
           <div className="rounded-xl border border-gray-200 bg-white px-4 py-2 text-center shadow-sm">
             <div className="text-xs text-gray-500">Approved, not paid</div>
-            <div className="text-lg font-semibold text-gray-900">{approved.length}</div>
+            <div className="text-lg font-semibold text-gray-900">{queue.isError ? "\u2014" : approved.length}</div>
           </div>
           {/* Its own figure rather than a sub-line under the one beside it: a sub-line
               buried the count between two wrapped labels and made the reader learn that it
               was excluded from the number above. A card says it without an explanation. */}
           <div className="rounded-xl border border-gray-200 bg-white px-4 py-2 text-center shadow-sm">
             <div className="text-xs text-gray-500">Refused</div>
-            <div className="text-lg font-semibold text-gray-900">{refused.length}</div>
+            <div className="text-lg font-semibold text-gray-900">{queue.isError ? "\u2014" : refused.length}</div>
           </div>
         </div>
       </div>
+
+      {/* Above the table, not in it: inside the table's horizontal scroll the sentence is
+          clipped at the right edge on a phone, and an error nobody can read without swiping
+          sideways is the same as no error at all. */}
+      {queue.isError ? (
+        <div
+          className="mt-6 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700"
+          role="alert"
+        >
+          Could not load the queue.{" "}
+          <button type="button" className="underline" onClick={() => queue.refetch()}>
+            Try again
+          </button>
+        </div>
+      ) : null}
 
       <div className="mt-6 rounded-2xl border border-gray-200 bg-white shadow-sm">
         <Table>
@@ -272,7 +287,13 @@ const WithdrawalsQueuePage = () => {
                 </TableCell>
               </TableRow>
             ) : null}
-            {!queue.isLoading && rows.length === 0 ? (
+            {/* A failed read used to take the empty path: `queue.data?.rows ?? []` made the
+                queue an empty array, the three cards read zero and this sentence told the
+                admin nothing was waiting while a seller's request sat in it. The read has
+                its own limiter (30 a minute per admin, answering 429), so a refusal is
+                reachable with nothing else going wrong. The failure is stated above the
+                table, and this sentence only renders once a read has succeeded. */}
+            {!queue.isLoading && !queue.isError && rows.length === 0 ? (
               <TableRow>
                 <TableCell colSpan={6} className="py-10 text-center text-gray-500">
                   Nothing is waiting. Requests appear here the moment a seller asks.

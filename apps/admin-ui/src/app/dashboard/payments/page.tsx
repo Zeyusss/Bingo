@@ -143,7 +143,7 @@ const PaymentsPage = () => {
     }, 300);
     return () => clearTimeout(timer);
   }, [searchInput]);
-  const { data, isLoading } = useQuery<
+  const { data, isLoading, isError, refetch } = useQuery<
     OrdersApiResponse,
     Error,
     OrdersApiResponse
@@ -252,6 +252,21 @@ const PaymentsPage = () => {
           change it. Above the table, because the fee beside every row comes
           from it. */}
       <CommissionRateCard />
+      {/* Above the table, not in it: a rejected read used to print "No payments found" from
+          inside the table, which is a statement about the shop's money made from a request
+          that never answered - and inside the table's horizontal scroll the sentence is
+          clipped on a phone. */}
+      {isError ? (
+        <div
+          className="mb-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700"
+          role="alert"
+        >
+          Could not load payments.{" "}
+          <button type="button" className="underline" onClick={() => refetch()}>
+            Try again
+          </button>
+        </div>
+      ) : null}
       <div className="bg-white rounded-lg border border-gray-200 overflow-hidden">
         <Table>
           <TableHeader>
@@ -275,7 +290,7 @@ const PaymentsPage = () => {
                   </div>
                 </TableCell>
               </TableRow>
-            ) : orders.length === 0 ? (
+            ) : !isError && orders.length === 0 ? (
               <TableRow>
                 <TableCell
                   colSpan={7}
