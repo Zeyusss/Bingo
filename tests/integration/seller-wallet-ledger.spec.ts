@@ -30,7 +30,12 @@ let prisma: any;
 let syncSellerLedgerForOrder: (
   orderId: string,
   options?: { refundEventId?: string; refundSettled?: boolean },
-) => Promise<{ written: string[]; skipped: string; dropped?: string | null }>;
+) => Promise<{
+  written: string[];
+  skipped: string;
+  dropped?: string | null;
+  refusals?: Array<{ orderId: string; movementKey: string; reason: string }>;
+}>;
 let readShopLedger: (shopId: string, options?: { limit?: number }) => Promise<any[]>;
 let heldMinorForShop: (shopId: string) => Promise<number>;
 let paidDirectlyToSellerMinor: (shopId: string) => Promise<number>;
@@ -153,6 +158,18 @@ const rowsFor = async (orderId: string) =>
     orderBy: { idempotencyKey: "asc" },
   })) as any[];
 
+/**
+ * The shop's wallet as the seller reads it, at one fixed moment: the ledger summed,
+ * with what a case holds taken off. The moment matters - a release that has not
+ * happened yet is not available - so it is named here rather than left to now().
+ */
+const walletFor = async (shop: string) =>
+  walletBalanceOf(await readShopLedger(shop), {
+    now: new Date("2026-12-08T12:00:00Z"),
+    heldMinor: await heldMinorForShop(shop),
+    pendingRequestMinor: 0,
+  });
+
 const setOrder = async (orderId: string, data: Record<string, unknown>) => {
   await prisma.orders.update({ where: { id: orderId }, data });
 };
@@ -178,6 +195,19 @@ beforeAll(async () => {
   await prisma.$runCommandRaw({
     createIndexes: "ledger_entries",
     indexes: [{ key: { idempotencyKey: 1 }, name: "idempotencyKey_1", unique: true }],
+  });
+  // A refusal is recorded once per order, movement and reason, and that is also an
+  // index rather than a check: the sync runs on every transition and on a schedule,
+  // and two runs can reach the same uncomputable movement at once.
+  await prisma.$runCommandRaw({
+    createIndexes: "ledger_refusals",
+    indexes: [
+      {
+        key: { orderId: 1, movementKey: 1, reason: 1 },
+        name: "orderId_movementKey_reason",
+        unique: true,
+      },
+    ],
   });
   const writer = require("../../apps/order-service/src/utils/seller-ledger-write");
   syncSellerLedgerForOrder = writer.syncSellerLedgerForOrder;
@@ -548,6 +578,100 @@ describe("a dispute before the seller earned anything", () => {
     const chargebacks = (await rowsFor(orderId)).filter((row) => row.entryType === "chargeback_loss");
     expect(chargebacks).toHaveLength(1);
     expect(chargebacks[0].amountMinor).toBe(45000);
+  });
+});
+
+describe("a dispute that is won", () => {
+  it("credits back exactly what the chargeback took, once", async () => {
+    // The debit is right when the bank takes the money. When the dispute is won the
+    // money comes back to the platform and it is the seller's again, so the debit
+    // has to be reversed - otherwise the wallet carries a loss that no longer exists
+    // and the seller stays short by it for good.
+    const fresh = await makeShop();
+    const orderId = await makeOrder({ shopId: fresh.shopId, deliveredAt: "2026-11-25T10:00:00Z" });
+    await syncSellerLedgerForOrder(orderId);
+    expect((await walletFor(fresh.shopId)).availableMinor).toBe(45000);
+
+    await setOrder(orderId, { refundStatus: "disputed" });
+    await syncSellerLedgerForOrder(orderId);
+    expect((await walletFor(fresh.shopId)).availableMinor).toBe(0);
+
+    // Won: the order stops being disputed, and the money is the seller's again.
+    await setOrder(orderId, { refundStatus: null });
+    const first = await syncSellerLedgerForOrder(orderId);
+    const replay = await syncSellerLedgerForOrder(orderId);
+
+    const credits = (await rowsFor(orderId)).filter((row) => row.entryType === "chargeback_won");
+    expect(credits).toHaveLength(1);
+    expect(credits[0].amountMinor).toBe(45000);
+    expect(credits[0].idempotencyKey).toBe(`order:${orderId}:chargeback:won`);
+    expect(first.written).toEqual([`order:${orderId}:chargeback:won`]);
+    // The same won dispute again is the same movement: the unique key refuses it.
+    expect(replay.written).toEqual([]);
+
+    const balance = await walletFor(fresh.shopId);
+    expect(balance.availableMinor).toBe(45000);
+    expect(balance.grossEarnedMinor).toBe(45000);
+    expect(balance.chargedBackMinor).toBe(45000);
+  });
+});
+
+describe("the same refund processed twice", () => {
+  it("writes one reversal and leaves the balance where it was", async () => {
+    const fresh = await makeShop();
+    const orderId = await makeOrder({ shopId: fresh.shopId, deliveredAt: "2026-11-25T10:00:00Z" });
+    await syncSellerLedgerForOrder(orderId);
+    await setOrder(orderId, { refundedMinor: 10000, refundStatus: "refunded" });
+
+    const first = await syncSellerLedgerForOrder(orderId, {
+      refundEventId: "re_twice",
+      refundSettled: true,
+    });
+    const afterFirst = await walletFor(fresh.shopId);
+    const second = await syncSellerLedgerForOrder(orderId, {
+      refundEventId: "re_twice",
+      refundSettled: true,
+    });
+    const afterSecond = await walletFor(fresh.shopId);
+
+    expect(first.written).toEqual([`order:${orderId}:reversal:re_twice`]);
+    expect(second.written).toEqual([]);
+    // 500.00 less a 100.00 refund leaves 400.00 kept, so a 40.00 fee and 360.00 for
+    // the seller. The second processing of the same refund changes neither.
+    expect(afterFirst.availableMinor).toBe(36000);
+    expect(afterSecond.availableMinor).toBe(36000);
+    expect((await rowsFor(orderId)).filter((row) => row.entryType === "sale_reversal")).toHaveLength(1);
+  });
+});
+
+describe("a refund the ledger cannot compute", () => {
+  it("records one refusal for the movement, even when two syncs race", async () => {
+    // The order's platform fee was never recorded, so neither the earning nor a
+    // settled refund's share can be computed. The money went back and the wallet
+    // cannot say how much of it was the seller's: that is a recorded refusal, not a
+    // skip, and two runs racing it still leave one row.
+    const fresh = await makeShop();
+    const orderId = await makeOrder({ shopId: fresh.shopId, deliveredAt: "2026-11-25T10:00:00Z" });
+    await prisma.orders.update({
+      where: { id: orderId },
+      data: { platformFeeMinor: null, refundedMinor: 10000, refundStatus: "refunded" },
+    });
+
+    const results = await Promise.all([
+      syncSellerLedgerForOrder(orderId, { refundEventId: "re_unknown", refundSettled: true }),
+      syncSellerLedgerForOrder(orderId, { refundEventId: "re_unknown", refundSettled: true }),
+    ]);
+
+    const refusals = await prisma.ledger_refusals.findMany({ where: { orderId } });
+    expect(refusals).toHaveLength(1);
+    expect(refusals[0].reason).toBe("earning-unknown");
+    expect(refusals[0].movementKey).toBe(`order:${orderId}:reversal`);
+    // Both runs report it, because both refused to write the movement.
+    expect(
+      results.flatMap((result) => (result.refusals ?? []).map((refusal) => refusal.reason)),
+    ).toEqual(["earning-unknown", "earning-unknown"]);
+    // Nothing was credited: with no recorded fee there is no earning to write.
+    expect(await rowsFor(orderId)).toHaveLength(0);
   });
 });
 
