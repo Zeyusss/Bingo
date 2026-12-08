@@ -232,7 +232,7 @@ export const deleteDiscountCode = async (
 
     const discountCode = await prisma.discount_codes.findUnique({
       where: { id },
-      select: { id: true, sellerId: true },
+      select: { id: true, sellerId: true, discountCode: true },
     });
     if (!discountCode) {
       return next(new NotFoundError("Discount code not found!"));
@@ -242,7 +242,35 @@ export const deleteDiscountCode = async (
       return next(new ForbiddenError("Unauthorized access!"));
     }
 
+    // Counted before the row goes, so the line below can say what the delete
+    // leaves behind. Redemption rows, buyer allowances and claim rows all point
+    // at this id, and none of them is removed with it: the same code text can be
+    // created again as a new row, and every buyer then starts with no allowance
+    // for it. Nothing here refuses or changes the delete - this is the record the
+    // next "why can this buyer use the code again" is answered from.
+    //
+    // Claim rows, not live claims: the count is every claim row for this id,
+    // expired and unswept included, because that is what the per-user limit
+    // counts. An expiry filter here would understate what the buyer still holds.
+    //
+    // The three counts are a snapshot, not a guarantee. They are read outside the
+    // delete's own statement, so a redemption that lands between the read and the
+    // delete is not in the line. The row it writes outlives the coupon either
+    // way, so the ledger stays intact and the line is a little low at worst;
+    // nothing should reconcile from it.
+    const [redemptions, allowances, claimRows] = await Promise.all([
+      prisma.coupon_redemptions.count({ where: { couponId: id } }),
+      prisma.coupon_user_usage.count({ where: { couponId: id } }),
+      prisma.coupon_claims.count({ where: { couponId: id } }),
+    ]);
+
     await prisma.discount_codes.delete({ where: { id } });
+
+    if (redemptions > 0 || allowances > 0 || claimRows > 0) {
+      logger.info(
+        `Discount code ${discountCode.discountCode} (${id}) deleted for seller ${sellerId}; left behind: redemption rows ${redemptions}, buyer allowances ${allowances}, claim rows ${claimRows}, all pointing at an id that no longer exists.`,
+      );
+    }
 
     return res
       .status(200)
