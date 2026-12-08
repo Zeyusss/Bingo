@@ -25,7 +25,11 @@ import {
   DEFAULT_RECONCILIATION_REASON,
   isLostClaimReconciliationReason,
 } from "@packages/utils/reconciliation-reason";
-import { lostChargebackCloseable } from "@packages/utils/reconciliation-chargeback";
+import {
+  chargebackCloseLabel,
+  chargebackCloseNote,
+  lostChargebackCloseable,
+} from "@packages/utils/reconciliation-chargeback";
 import { AlertTriangle, ChevronLeft, ChevronRight, Copy, RefreshCw } from "lucide-react";
 import axiosInstance from "apps/admin-ui/src/utils/axiosInstance";
 
@@ -311,9 +315,16 @@ const ReconciliationQueuePage = () => {
         { amountMinor, reason: reason.trim() },
         { requestOptions: { quiet: true } }
       );
+      // The route's own words, because on a row whose refund was still pending they are
+      // the only record the operator sees of the refund this action cancelled. The
+      // fallback reads the same fact off the response instead of assuming the quiet path.
       setNotice(
         res.data?.message ||
-          "The chargeback loss was recorded on the order and the reconciliation stamp cleared."
+          (res.data?.refundAbandoned
+            ? `The chargeback loss was recorded on the order and the queued refund of ${money(
+                Number(res.data.refundAbandoned.amountMinor) / 100
+              )} was cancelled.`
+            : "The chargeback loss was recorded on the order and the reconciliation stamp cleared.")
       );
       await load(page);
     } catch (err: any) {
@@ -532,15 +543,15 @@ const ReconciliationQueuePage = () => {
                               className="inline-flex items-center gap-2 whitespace-nowrap rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700 focus:bg-red-700 disabled:opacity-50"
                             >
                               <AlertTriangle size={14} />
-                              {clearing === row.id ? "Recording..." : "Record chargeback loss"}
+                              {clearing === row.id
+                                ? "Recording..."
+                                : chargebackCloseLabel(chargebackCloseAsksProvider(row))}
                             </button>
                             <p
                               id={`action-why-${row.id}`}
                               className="max-w-[18rem] text-[11px] leading-snug text-gray-500"
                             >
-                              {chargebackCloseAsksProvider(row)
-                                ? "The refund on this order is still pending. Recording the loss asks the payment provider first: if nothing is live there, the loss is recorded and the queued refund is abandoned; if the money is still moving, nothing is written."
-                                : "The chargeback was lost, so the money is the bank's. This records what the bank took and clears the stamp; the order keeps its status, its stock and its refunded amount. This order is held until that is recorded."}
+                              {chargebackCloseNote(chargebackCloseAsksProvider(row))}
                             </p>
                           </div>
                         ) : rowMoney(row) === "full" ? (

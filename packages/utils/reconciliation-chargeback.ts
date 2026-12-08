@@ -98,7 +98,7 @@ export const lostChargebackCloseable = (order: {
       ok: false,
       needsProviderCheck: true,
       reason:
-        "This order's refund is in the refund path (pending), and whether it is still live is at the payment provider rather than on this order. Recording the loss asks the provider: if nothing is live there, the loss is recorded and the queued refund is abandoned; if the money is still moving, nothing is written.",
+        "This order's refund is in the refund path (pending), and whether it is still live is at the payment provider rather than on this order. Recording the loss asks the provider: nothing live records the loss and cancels the queued refund, while a refund in flight, one the provider already refunded, or a provider that cannot be read writes nothing, and the refusal says which of the three it was.",
     };
   }
   return { ok: true };
@@ -201,3 +201,47 @@ export const chargebackWinClearData = () => ({
   chargebackLostMinor: null,
   chargebackLostAt: null,
 });
+
+/**
+ * What the lost-chargeback control says, in one place.
+ *
+ * Two rows offer it and they do two different things: on a row whose refund is still
+ * pending the close asks the provider and, when nothing is live there, ends the queued
+ * refund; on every other row it records the loss and moves nothing. One label for both
+ * promised less than the action does on the pending row, where a refund the buyer was owed
+ * stops being owed, so the label is keyed to the same question the route asks and cannot
+ * drift from the behaviour. `chargebackCloseAsksProvider` is that question on the screen.
+ */
+export const chargebackCloseLabel = (asksProvider: boolean): string =>
+  asksProvider ? "Record loss, cancel refund" : "Record chargeback loss";
+
+/**
+ * The sentence under that control, keyed the same way.
+ *
+ * "Cancelled" and not "abandoned": the refund is a decision someone made that this action
+ * ends, and the button above says the same word for the same act. A screen that names one
+ * act two ways reads as two different outcomes.
+ */
+export const chargebackCloseNote = (asksProvider: boolean): string =>
+  asksProvider
+    ? "The refund on this order is still pending. Recording the loss asks the payment provider first. If it shows nothing live, the loss is recorded and the queued refund is cancelled. If it shows the refund in flight, or already refunded, or it cannot be read, nothing is written and the answer says which."
+    : "The chargeback was lost, so the money is the bank's. This records what the bank took and clears the stamp; the order keeps its status, its stock and its refunded amount. This order is held until that is recorded.";
+
+/**
+ * What the operator is told after the close, which on the pending row is the only record
+ * they see of a refund that will never be sent.
+ *
+ * The one sentence it replaces said "nothing was moved" on both paths. That is true of the
+ * money and false of the decision: on the pending row a refund the buyer was owed is
+ * cancelled by this action, and a receipt that does not say so leaves the operator unable
+ * to tell what they did. The amounts arrive formatted, because the currency belongs to the
+ * caller and this only words the sentence.
+ */
+export const chargebackCloseReceipt = (input: {
+  lost: string;
+  total: string;
+  cancelledRefund?: string | null;
+}): string =>
+  input.cancelledRefund
+    ? `The chargeback loss is recorded on the order: the bank took ${input.lost} of the ${input.total} it charged. The queued refund of ${input.cancelledRefund} was cancelled and will not be sent, so the buyer's money came back through the bank instead. The order keeps its status and its stock, and it is no longer in the reconciliation queue.`
+    : `The chargeback loss is recorded on the order: the bank took ${input.lost} of the ${input.total} it charged. The order keeps its status, its stock and its refunded amount, nothing was moved, and it is no longer in the reconciliation queue.`;
