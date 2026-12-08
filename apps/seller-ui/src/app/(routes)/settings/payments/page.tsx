@@ -85,7 +85,7 @@ const PaymentsSettingsPage = () => {
 
   return (
     <div className="w-full p-6">
-      <h1 className="text-2xl font-semibold text-gray-900 mb-2">Payouts</h1>
+      <h1 className="text-2xl font-semibold text-gray-900 mb-2">Card payments</h1>
       <p className="text-sm text-gray-600 mb-6">
         Card payments for this shop are collected by Stripe. This page shows the
         Stripe account connected to the shop, if there is one.
@@ -109,9 +109,15 @@ const PaymentsSettingsPage = () => {
       {!loading && status && (
         <div className="rounded border border-gray-200 p-4">
           <p className="text-sm font-medium text-gray-900">
-            {status.connected
-              ? "Stripe account connected"
-              : "No Stripe account connected"}
+            {/* The page exists to answer "can this shop take card payments",
+                and `connected` alone does not answer it: an account Stripe is
+                still checking, has paused, or is missing details for is
+                connected and cannot take a payment. */}
+            {status.canTakePayments
+              ? "Card payments are on"
+              : status.connected
+                ? "Card payments are not available yet"
+                : "No Stripe account connected"}
           </p>
           <p className="mt-2 text-sm text-gray-700">{status.message}</p>
 
@@ -123,17 +129,23 @@ const PaymentsSettingsPage = () => {
             </ul>
           )}
 
-          <button
-            onClick={startSetup}
-            disabled={starting}
-            className="mt-4 rounded bg-black px-4 py-2 text-sm font-medium text-white disabled:opacity-60"
-          >
-            {starting
-              ? "Opening Stripe..."
-              : status.connected
-                ? "Continue Stripe setup"
-                : "Connect with Stripe"}
-          </button>
+          {/* No control when there is nothing outstanding: the only thing this
+              button does is open Stripe's setup flow, so on a finished account
+              "Continue Stripe setup" tells a seller to carry on with something
+              that is done. */}
+          {!status.canTakePayments && (
+            <button
+              onClick={startSetup}
+              disabled={starting}
+              className="mt-4 rounded bg-black px-4 py-2 text-sm font-medium text-white disabled:opacity-60"
+            >
+              {starting
+                ? "Opening Stripe..."
+                : status.connected
+                  ? "Continue Stripe setup"
+                  : "Connect with Stripe"}
+            </button>
+          )}
         </div>
       )}
     </div>

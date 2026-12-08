@@ -163,7 +163,7 @@ const connectStripe = async ()=>{
                 <span className={`mt-3 text-sm font-medium transition-colors ${
                   step <= activeStep ? "text-orange-600" : "text-gray-500"
                 }`}>
-                  {step === 1 ? "Create Account" : step === 2 ? "Setup Shop" : "Bank Details" }
+                  {step === 1 ? "Create Account" : step === 2 ? "Setup Shop" : "Payments" }
                 </span>
               </div>
               {index < 2 && (
