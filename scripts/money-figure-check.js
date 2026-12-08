@@ -146,7 +146,7 @@ const ALLOW = [
     stmt: "() => rows.filter((row) => row.direction === \"credit\").reduce((sum, row) => sum + row.amountMinor, 0) - rows.filter((row) => row.direction === \"debit\").reduce((sum, row) => sum + row.amountMinor, 0)",
     knownDefect: true,
     shouldCall: "walletBalanceOf (packages/utils/seller-ledger.ts)",
-    reason: "Known defect, not an argued exception. balance() now sums every credit and every debit, so the chargeback_won credit it used to miss is counted, but it still derives the figure itself instead of calling walletBalanceOf (packages/utils/seller-ledger.ts), which splits credits by availableAt and answers a question a flat credits-minus-debits figure cannot. Its selection is now an equality on direction, so a direction nobody thought of is the row it cannot see. This entry keeps the build green until balance() calls it; editing balance() makes the entry stale.",
+    reason: "Known defect, not an argued exception. balance() derives the figure itself rather than obtaining it from walletBalanceOf (packages/utils/seller-ledger.ts), which is what that function is for. A flat credit-minus-debit sum treats every credit as available: a credit whose money is still pending release, and an unremitted cash credit, both count in full, and walletBalanceOf splits exactly those two with availableAt. This entry keeps the build green until balance() calls it; editing balance() makes the entry stale.",
   },
   {
     fnHash: "eab9074870807c7f",
