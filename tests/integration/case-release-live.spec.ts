@@ -24,6 +24,7 @@ const EARNING_MINOR = 90_00;
 
 let prisma: any;
 let releaseOrderMoneyIfLastCaseClosed: any;
+let releaseClosedCaseOrders: any;
 
 // A fresh ObjectId for every row this spec writes. The ids are only ever used to
 // keep rows apart: nothing here joins to a shop or a user, and the order_cases
@@ -34,8 +35,9 @@ beforeAll(async () => {
   if (!/replicaSet|mongodb\+srv/.test(url)) throw new Error("need a replica set in MONGO_TEST_URL");
   process.env.DATABASE_URL = url;
   prisma = require("@packages/libs/prisma").default;
-  releaseOrderMoneyIfLastCaseClosed = require("../../apps/order-service/src/utils/case-release")
-    .releaseOrderMoneyIfLastCaseClosed;
+  const caseRelease = require("../../apps/order-service/src/utils/case-release");
+  releaseOrderMoneyIfLastCaseClosed = caseRelease.releaseOrderMoneyIfLastCaseClosed;
+  releaseClosedCaseOrders = caseRelease.releaseClosedCaseOrders;
 });
 
 afterAll(async () => {
@@ -213,31 +215,53 @@ it("measures what two closes of two different cases on one order leave behind", 
         return release(tx, order.id, caseId);
       }),
     );
-
   const outcomes = await Promise.all([closer(first), closer(second)]);
   const releases = outcomes.filter((outcome: any) => outcome && outcome.released === true);
   const after = await readOrder(order.id);
   const events = await releaseEvents([first, second]);
 
-  // The guard's own promise: never twice.
-  expect(releases.length).toBeLessThanOrEqual(1);
-  if (releases.length === 1) {
-    expect(after.releasedMinor).toBe(EARNING_MINOR);
-    expect(after.releaseNumber).toBe(1);
-    expect(events).toBe(1);
-  } else {
-    // Neither transaction released. Each counted the other's case as still open,
-    // because a transaction reads the snapshot it started on. The order is left
-    // with its money and no event, which is the state this case measures.
-    expect(after.releasedMinor ?? null).toBeNull();
-    expect(events).toBe(0);
-  }
-  // Said out loud, so a reader of the run does not have to infer the reading from a
-  // green suite. This line is the measurement, not decoration.
-  // eslint-disable-next-line no-console
-  console.log(
-    `two simultaneous closes on one order: released ${releases.length} of 2, ` +
-      `releasedMinor ${after.releasedMinor ?? "null"}, releaseNumber ${after.releaseNumber ?? "null"}, ` +
-      `events ${events}`,
-  );
+  // The outcome, not the mechanism: two closes at once must produce exactly one
+  // release. Zero is a lost release, which holds the seller's money with nothing on
+  // any screen saying why; two is a double payment. The in-transaction attempt alone
+  // cannot deliver this, because each transaction counts the other's case as still
+  // open on its own snapshot, which is why the same decision path asks again after it
+  // commits.
+  expect(releases).toHaveLength(1);
+  expect(after.releasedMinor).toBe(EARNING_MINOR);
+  expect(after.releaseNumber).toBe(1);
+  expect(events).toBe(1);
+});
+
+it("releases an order whose decision committed and whose release attempt never ran", async () => {
+  const order = await makeOrder();
+  const only = await makeCase(order, "open");
+
+  // The crash window: the decision's transaction commits the close and clears the
+  // mark, and the process dies before the post-commit attempt. Nothing on the request
+  // path comes back for this order, so only the sweep can find it.
+  await prisma.$transaction(async (tx: any) => {
+    await closeCase(tx, only);
+  });
+  expect((await readOrder(order.id)).releasedMinor ?? null).toBeNull();
+
+  const swept = await releaseClosedCaseOrders({
+    db: prisma,
+    now: NOW,
+    since: new Date(NOW.getTime() - 60 * 60 * 1000),
+  });
+
+  expect(swept.released.map((row: any) => row.orderId)).toContain(order.id);
+  const after = await readOrder(order.id);
+  expect(after.releasedMinor).toBe(EARNING_MINOR);
+  expect(after.releaseNumber).toBe(1);
+  expect(await releaseEvents([only])).toBe(1);
+
+  // A second sweep writes nothing: the guard is the database's, not the job's.
+  const again = await releaseClosedCaseOrders({
+    db: prisma,
+    now: NOW,
+    since: new Date(NOW.getTime() - 60 * 60 * 1000),
+  });
+  expect(again.released.map((row: any) => row.orderId)).not.toContain(order.id);
+  expect(await releaseEvents([only])).toBe(1);
 });

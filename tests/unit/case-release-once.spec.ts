@@ -151,3 +151,98 @@ describe("releasing an order's money when its last case closes", () => {
     expect(tx.case_events.create).not.toHaveBeenCalled();
   });
 });
+
+describe("asking for the release again after the decision committed", () => {
+  const { releaseOrderMoneyAfterCommit } = require("../../apps/order-service/src/utils/case-release");
+
+  it("takes the release in a transaction of its own when the first attempt could not see it", async () => {
+    const tx = txFor({ openCases: 0 });
+    const transaction = jest.fn(async (work: any) => work(tx));
+
+    const outcome = await releaseOrderMoneyAfterCommit({
+      orderId: "order-1",
+      caseId: "case-1",
+      now: NOW,
+      transaction,
+    });
+
+    expect(outcome).toEqual({ released: true, amountMinor: 90_00, reason: "released" });
+    expect(transaction).toHaveBeenCalledTimes(1);
+  });
+
+  it("answers a failed second attempt with attempt_failed instead of throwing at the decision", async () => {
+    const transaction = jest.fn(async () => {
+      throw new Error("WriteConflict");
+    });
+
+    const outcome = await releaseOrderMoneyAfterCommit({
+      orderId: "order-1",
+      caseId: "case-1",
+      now: NOW,
+      transaction,
+    });
+
+    // The decision has already committed and been recorded. An error here would tell
+    // an admin their decision failed when it did not, so the refusal is reported and
+    // the sweep retries it.
+    expect(outcome).toEqual({ released: false, amountMinor: 0, reason: "attempt_failed" });
+  });
+});
+
+describe("the release sweep", () => {
+  const { releaseClosedCaseOrders } = require("../../apps/order-service/src/utils/case-release");
+
+  it("releases each order once, asks with its newest decided case, and skips the rest", async () => {
+    const db = {
+      order_cases: {
+        findMany: jest.fn(async () => [
+          { id: "case-b1", orderId: "order-b" },
+          { id: "case-a2", orderId: "order-a" },
+          { id: "case-a1", orderId: "order-a" },
+          { id: "case-c1", orderId: "order-c" },
+        ]),
+      },
+    };
+    const outcomes: Record<string, any> = {
+      "order-b": { released: true, amountMinor: 90_00, reason: "released" },
+      "order-a": { released: false, amountMinor: 0, reason: "already_released" },
+      "order-c": { released: false, amountMinor: 0, reason: "cases_open" },
+    };
+    const asked: Array<{ orderId: string; caseId: string }> = [];
+    const attempt = jest.fn(async (input: any) => {
+      asked.push({ orderId: input.orderId, caseId: input.caseId });
+      return outcomes[input.orderId];
+    });
+
+    const result = await releaseClosedCaseOrders({ db, now: NOW, since: new Date(0), attempt });
+
+    expect(result.released).toEqual([{ orderId: "order-b", amountMinor: 90_00 }]);
+    expect(result.skipped).toEqual([
+      { orderId: "order-a", reason: "already_released" },
+      { orderId: "order-c", reason: "cases_open" },
+    ]);
+    // One attempt per order, not per case, and the case it names is the newest
+    // decided one - the close whose event the release is recorded against.
+    expect(asked).toEqual([
+      { orderId: "order-b", caseId: "case-b1" },
+      { orderId: "order-a", caseId: "case-a2" },
+      { orderId: "order-c", caseId: "case-c1" },
+    ]);
+    // The window is passed through, so a sweep cannot silently look back for ever.
+    expect(db.order_cases.findMany.mock.calls[0][0].where.decidedAt.gte).toEqual(new Date(0));
+  });
+});
+
+describe("the release sweep with no attempt injected", () => {
+  const { releaseClosedCaseOrders } = require("../../apps/order-service/src/utils/case-release");
+
+  it("runs the real attempt, in a transaction it opens itself", async () => {
+    const db = { order_cases: { findMany: jest.fn(async () => [{ id: "case-1", orderId: "order-1" }]) } };
+    const transaction = jest.fn(async (work: any) => work(txFor({ openCases: 0, writeCount: 1 })));
+
+    const result = await releaseClosedCaseOrders({ db, now: NOW, since: new Date(0), transaction });
+
+    expect(result.released).toEqual([{ orderId: "order-1", amountMinor: 90_00 }]);
+    expect(transaction).toHaveBeenCalledTimes(1);
+  });
+});

@@ -636,7 +636,10 @@ describe("a decision that refunds writes one ledger row and unfreezes the order"
       reasonCode: "not_received",
     });
     expect(result).toMatchObject({ ok: true, alreadyDecided: false, amountMinor: 80_00, refundStatus: "refunded" });
-    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+    // Two transactions: the decision's own, and the release attempt it asks for after
+    // that one commits. The second is what makes a pair of simultaneous closes release
+    // exactly once instead of none.
+    expect(prisma.$transaction).toHaveBeenCalledTimes(2);
     expect(prisma.__tx.case_events.create).toHaveBeenCalledWith({
       data: expect.objectContaining({ kind: "decision", fromStatus: "awaiting_seller", toStatus: "decided" }),
     });
@@ -844,7 +847,9 @@ describe("a refunding decision refuses money that already moved outside the case
 
     expect(result).toMatchObject({ ok: true, amountMinor: 300_00 });
     expect(resolveProvider).toHaveBeenCalledTimes(1);
-    expect(prisma.$transaction).toHaveBeenCalledTimes(2);
+    // The retried decision transaction, plus the post-commit release attempt that
+    // follows the one that won.
+    expect(prisma.$transaction).toHaveBeenCalledTimes(3);
     expect(prisma.__tx.ledger_entries.create).toHaveBeenCalledTimes(1);
     expect(prisma.__tx.ledger_entries.create).toHaveBeenCalledWith({
       data: expect.objectContaining({ idempotencyKey: "case-refund-case-1", amountMinor: 300_00 }),

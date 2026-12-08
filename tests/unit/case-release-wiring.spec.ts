@@ -43,11 +43,15 @@ jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
 // transaction it is closing the case in.
 jest.mock("../../apps/order-service/src/utils/case-release", () => ({
   releaseOrderMoneyIfLastCaseClosed: jest.fn(async () => ({ released: true, amountMinor: 90_00, reason: "released" })),
+  // The second layer: after the decision commits, the release is asked for again in a
+  // transaction of its own, because the one above cannot see a close another
+  // transaction made at the same moment.
+  releaseOrderMoneyAfterCommit: jest.fn(async () => ({ released: false, amountMinor: 0, reason: "already_released" })),
 }));
 
 const prisma = require("@packages/libs/prisma").default;
 const { decideCase } = require("../../apps/order-service/src/utils/case-decision");
-const { releaseOrderMoneyIfLastCaseClosed } = require("../../apps/order-service/src/utils/case-release");
+const { releaseOrderMoneyAfterCommit, releaseOrderMoneyIfLastCaseClosed } = require("../../apps/order-service/src/utils/case-release");
 
 beforeEach(() => {
   jest.clearAllMocks();
@@ -88,5 +92,16 @@ describe("a decision that closes a case", () => {
     // The same transaction, not a fresh one: the count and the write have to see
     // the rows the case write left, and the release has to roll back with it.
     expect(call.tx).toBe(prisma.__tx);
+
+    // The second layer: the same order is asked about again once the decision has
+    // committed, in a transaction of its own, because the attempt above cannot see a
+    // close another transaction made at the same moment.
+    expect(releaseOrderMoneyAfterCommit).toHaveBeenCalledTimes(1);
+    const after = releaseOrderMoneyAfterCommit.mock.calls[0][0];
+    expect(after.orderId).toBe("order-1");
+    expect(after.caseId).toBe("case-1");
+    // No tx passed: the whole point of the second attempt is that it runs after the
+    // commit, so it opens its own transaction rather than borrowing this one.
+    expect(after.tx).toBeUndefined();
   });
 });

@@ -27,6 +27,7 @@ import { createOrder } from './controllers/order';
 import './jobs/order-lifecycle.job';
 import './jobs/order-notifications.job';
 import './jobs/case-sweep.job';
+import './jobs/case-release-sweep.schedule';
 import './jobs/seller-ledger-repair.schedule';
 import { applyExpress4Compat } from "@packages/middleware/express4-compat";
 import { assertCouponUsageIndex } from './utils/coupon-usage-index';

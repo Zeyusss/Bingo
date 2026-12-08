@@ -30,7 +30,11 @@ import { orderMoneyOf } from "@packages/utils/order-money";
 
 export type ReleaseOutcome =
   | { released: true; amountMinor: number; reason: "released" }
-  | { released: false; amountMinor: 0; reason: "cases_open" | "order_missing" | "already_released" | "earning_unknown" };
+  | {
+      released: false;
+      amountMinor: 0;
+      reason: "cases_open" | "order_missing" | "already_released" | "earning_unknown" | "attempt_failed";
+    };
 
 /** The two case statuses that mean a case is still holding the order. */
 export const HOLDING_CASE_STATUSES = ["open", "awaiting_seller"] as const;
@@ -93,4 +97,145 @@ export const releaseOrderMoneyIfLastCaseClosed = async (input: {
     },
   });
   return { released: true, amountMinor, reason: "released" };
+};
+
+// ---------------------------------------------------------------------------
+// The second and third layers of the same release.
+//
+// The attempt inside the decision's transaction is the fast path, and it is the
+// only one that sees the state the decision just wrote. What it cannot see is a
+// close another transaction committed at the same moment: each counts the other's
+// case as still open, because a transaction reads the snapshot it started on. Two
+// closes at once would then release nothing, and a lost release holds a seller's
+// money with nothing on any screen saying why - as wrong as paying twice.
+//
+// So the release is asked for twice more. Both are safe because the guard is the
+// write's own condition: once immediately after the decision commits, where both
+// closes are visible, and once from a sweep, for the window where the process died
+// between the commit and that second attempt. The count read inside the transaction
+// stays exactly as it is - it is not what decides, it is the cheap first answer.
+import { createLogger } from "@packages/libs/logs/structured-logger";
+
+// Required lazily rather than imported: the guard itself is pure, and the specs that
+// drive it must not construct a Prisma client, which needs a DATABASE_URL they do not
+// have. Only the two paths that own a transaction reach for the client.
+const prismaClient = (): any => require("@packages/libs/prisma").default;
+
+const logger = createLogger("order-service");
+
+/** A transaction runner, injectable so a spec can drive these without a store. */
+export type ReleaseTransaction = (work: (tx: any) => Promise<ReleaseOutcome>) => Promise<ReleaseOutcome>;
+
+const runner = (transaction?: ReleaseTransaction): ReleaseTransaction =>
+  transaction ?? ((work) => prismaClient().$transaction(work));
+
+export type ReleaseAttempt = {
+  orderId: string;
+  caseId: string;
+  now: Date;
+  transaction?: ReleaseTransaction;
+};
+
+/**
+ * Ask for the release again, in a transaction of its own, after the decision that
+ * closed the case has committed.
+ *
+ * It never throws: the decision is already committed and recorded, and turning a
+ * failed second attempt into an error would tell an admin their decision failed
+ * when it did not. A refusal here is reported as `attempt_failed` rather than as
+ * one of the store's own answers, so a log reader can tell the two apart, and the
+ * sweep is what retries.
+ */
+export const releaseOrderMoneyAfterCommit = async (input: ReleaseAttempt): Promise<ReleaseOutcome> => {
+  try {
+    const outcome = await runner(input.transaction)((tx) =>
+      releaseOrderMoneyIfLastCaseClosed({
+        tx,
+        orderId: input.orderId,
+        caseId: input.caseId,
+        now: input.now,
+      }),
+    );
+    if (outcome.released) {
+      logger.info(
+        `[case-release] released ${outcome.amountMinor} minor units on order ${input.orderId} after case ${input.caseId} closed`,
+      );
+    }
+    return outcome;
+  } catch (error: any) {
+    logger.error(
+      `[case-release] order ${input.orderId} was not released after case ${input.caseId} closed; the release sweep retries: ${error}`,
+    );
+    return { released: false, amountMinor: 0, reason: "attempt_failed" };
+  }
+};
+
+/** How far back the sweep looks for a case that closed without a release. */
+export const RELEASE_SWEEP_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** How many orders one sweep run will ask about. */
+export const RELEASE_SWEEP_BATCH = 50;
+
+export type ReleaseSweepResult = {
+  /** Orders whose release this run recorded, with the amount it recorded. */
+  released: Array<{ orderId: string; amountMinor: number }>;
+  /** Orders the run asked about and did not release, with the store's own answer. */
+  skipped: Array<{ orderId: string; reason: string }>;
+};
+
+/**
+ * The safety net: an order whose last case closed and whose money was never
+ * released gets released by a job, not only by the request that happened to close
+ * the case.
+ *
+ * Driven from the cases rather than from the orders, because `releasedMinor` is
+ * null on every order that never had a case and sweeping those would be a mass
+ * write rather than a repair. A decided case in the window is evidence that a
+ * close happened; the release attempt itself decides whether anything is owed,
+ * and the guard makes a second run a no-op.
+ */
+export const releaseClosedCaseOrders = async (input: {
+  db?: any;
+  now?: Date;
+  since?: Date;
+  limit?: number;
+  transaction?: ReleaseTransaction;
+  /** The attempt itself, injectable so a spec can answer per order. */
+  attempt?: (input: ReleaseAttempt) => Promise<ReleaseOutcome>;
+} = {}): Promise<ReleaseSweepResult> => {
+  const attempt = input.attempt ?? releaseOrderMoneyAfterCommit;
+  const db = input.db ?? prismaClient();
+  const now = input.now ?? new Date();
+  const since = input.since ?? new Date(now.getTime() - RELEASE_SWEEP_WINDOW_MS);
+  const limit = input.limit ?? RELEASE_SWEEP_BATCH;
+
+  const decided = await db.order_cases.findMany({
+    where: { status: "decided", decidedAt: { gte: since } },
+    orderBy: { decidedAt: "desc" },
+    take: limit * 4,
+    select: { id: true, orderId: true },
+  });
+
+  // The newest decided case per order, because that is the close whose event the
+  // release is recorded against.
+  const newestPerOrder = new Map<string, string>();
+  for (const row of decided ?? []) {
+    if (!row?.orderId || !row?.id) continue;
+    if (newestPerOrder.has(row.orderId)) continue;
+    newestPerOrder.set(row.orderId, row.id);
+    if (newestPerOrder.size >= limit) break;
+  }
+
+  const result: ReleaseSweepResult = { released: [], skipped: [] };
+  for (const [orderId, caseId] of newestPerOrder) {
+    const outcome = await attempt({
+      orderId,
+      caseId,
+      now,
+      transaction: input.transaction,
+    });
+    if (outcome.released) result.released.push({ orderId, amountMinor: outcome.amountMinor });
+    else result.skipped.push({ orderId, reason: outcome.reason });
+  }
+  return result;
 };
