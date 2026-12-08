@@ -34,7 +34,14 @@ type QueueRow = {
   availableMinor?: number | null;
   owedMinor?: number | null;
   settlementExpectation?: string | null;
+  settledMinor?: number | null;
   destinationAddedAt?: string | null;
+  // Set when an approved payout reached the pay transition and the wallet no longer
+  // covered it. The row keeps its approved status, so this is the only thing that says
+  // the approval already failed to pay.
+  payRefusedAt?: string | null;
+  payRefusedAvailableMinor?: number | null;
+  payRefusedSettledMinor?: number | null;
 };
 
 type Action = "approve" | "decline" | "pay" | "fail";
@@ -200,7 +207,11 @@ const WithdrawalsQueuePage = () => {
       })()
     : null;
   const pending = rows.filter((row) => row.status === "pending");
-  const approved = rows.filter((row) => row.status === "approved");
+  // A refused payout keeps its approved status but cannot be sent until the wallet covers
+  // it, so counting it here would tell an admin that N payouts are waiting to go out when
+  // some of them are waiting on money that is not there.
+  const approved = rows.filter((row) => row.status === "approved" && !row.payRefusedAt);
+  const refused = rows.filter((row) => row.status === "approved" && row.payRefusedAt);
 
   return (
     <div className="mx-auto w-full max-w-6xl px-6 py-8">
@@ -220,6 +231,13 @@ const WithdrawalsQueuePage = () => {
           <div className="rounded-xl border border-gray-200 bg-white px-4 py-2 text-center shadow-sm">
             <div className="text-xs text-gray-500">Approved, not paid</div>
             <div className="text-lg font-semibold text-gray-900">{approved.length}</div>
+          </div>
+          {/* Its own figure rather than a sub-line under the one beside it: a sub-line
+              buried the count between two wrapped labels and made the reader learn that it
+              was excluded from the number above. A card says it without an explanation. */}
+          <div className="rounded-xl border border-gray-200 bg-white px-4 py-2 text-center shadow-sm">
+            <div className="text-xs text-gray-500">Refused</div>
+            <div className="text-lg font-semibold text-gray-900">{refused.length}</div>
           </div>
         </div>
       </div>
@@ -328,12 +346,29 @@ const WithdrawalsQueuePage = () => {
                   <span
                     className={`inline-flex items-center rounded-full px-2.5 py-1 text-xs font-medium ring-1 ring-inset ${
                       row.status === "approved"
-                        ? "bg-blue-50 text-blue-700 ring-blue-200"
+                        ? row.payRefusedAt
+                          ? "bg-amber-50 text-amber-700 ring-amber-200"
+                          : "bg-blue-50 text-blue-700 ring-blue-200"
                         : "bg-amber-50 text-amber-700 ring-amber-200"
                     }`}
                   >
-                    {row.status === "approved" ? "Approved" : "Waiting"}
+                    {row.payRefusedAt
+                      ? "Did not pay"
+                      : row.status === "approved"
+                        ? "Approved"
+                        : "Waiting"}
                   </span>
+                  {row.payRefusedAt ? (
+                    <div className="mt-1 text-xs text-amber-700">
+                      The wallet held{" "}
+                      {egp(row.payRefusedAvailableMinor ?? 0, row.currency)} of the{" "}
+                      {egp(
+                        row.payRefusedSettledMinor ?? row.settledMinor ?? row.amountMinor,
+                        row.currency,
+                      )}{" "}
+                      it tried to pay.
+                    </div>
+                  ) : null}
                   {row.payoutReference ? (
                     <div className="mt-1 text-xs text-gray-400">{row.payoutReference}</div>
                   ) : null}

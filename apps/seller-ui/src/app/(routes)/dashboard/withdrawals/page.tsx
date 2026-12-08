@@ -106,6 +106,7 @@ type Withdrawal = {
   methodMasked?: string;
   requestedAt?: string;
   decisionNote?: string | null;
+  payRefusedAt?: string | null;
   settlementExpectation?: string | null;
   payoutReference?: string | null;
   settledAt?: string | null;
@@ -517,12 +518,23 @@ const WithdrawalsPage = () => {
                 </tr>
               ) : null}
               {(requests.data ?? []).map((row) => {
-                const chip = STATUS[row.status] ?? {
-                  label: row.status,
-                  className: "bg-gray-100 text-gray-600 ring-gray-200",
-                };
+                // An approved request whose pay attempt was refused is not the same
+                // thing as an approval waiting to be sent, and the chip is what a seller
+                // reads first. It says what happened rather than what the status field
+                // still says, because the request keeps its approved status.
+                const chip =
+                  row.status === "approved" && row.payRefusedAt
+                    ? {
+                        label: "Did not pay",
+                        className: "bg-amber-50 text-amber-700 ring-amber-200",
+                      }
+                    : (STATUS[row.status] ?? {
+                        label: row.status,
+                        className: "bg-gray-100 text-gray-600 ring-gray-200",
+                      });
                 return (
-                  <tr key={row.id} className="border-b border-gray-50 last:border-0">
+                  <React.Fragment key={row.id}>
+                  <tr className="border-b border-gray-50 last:border-0">
                     <td className="px-6 py-4 text-gray-600">{when(row.requestedAt)}</td>
                     <td className="px-6 py-4 font-medium text-gray-900">
                       {egp(row.amountMinor, row.currency ?? currency)}
@@ -544,7 +556,7 @@ const WithdrawalsPage = () => {
                           back in your available balance.
                         </p>
                       ) : null}
-                      {row.status === "approved" && row.settlementExpectation ? (
+                      {row.status === "approved" && !row.payRefusedAt && row.settlementExpectation ? (
                         <p className="mt-1 text-xs text-gray-500">{row.settlementExpectation}</p>
                       ) : null}
                       {/* What a paid seller needs to match the money to their own wallet or
@@ -581,6 +593,21 @@ const WithdrawalsPage = () => {
                       )}
                     </td>
                   </tr>
+                  {row.status === "approved" && row.payRefusedAt ? (
+                    // The sentence gets its own full-width row: inside the status cell it
+                    // squeezed the amount column until "4,500.00 EGP" wrapped to two lines,
+                    // which is the crowding this is supposed to avoid.
+                    <tr className="border-b border-gray-50 last:border-0">
+                      <td colSpan={5} className="px-6 pb-4 text-xs leading-relaxed text-amber-700">
+                        <span className="block max-w-2xl">
+                          The wallet did not hold enough to cover this payout when we tried to
+                          send it. It stays approved and the amount stays set aside, and it can
+                          be paid once the balance covers it.
+                        </span>
+                      </td>
+                    </tr>
+                  ) : null}
+                  </React.Fragment>
                 );
               })}
             </tbody>

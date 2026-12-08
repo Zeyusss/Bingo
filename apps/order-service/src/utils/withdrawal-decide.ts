@@ -7,7 +7,14 @@
 // transaction as the status - a row that says paid with no debit is a payout the wallet
 // never counts, and a debit with no paid row is money taken twice on the next attempt.
 import prisma from "@packages/libs/prisma";
-import { SELLER_ENTRY, SELLER_LEDGER_ACCOUNT } from "@packages/utils/seller-ledger";
+import { formatEgp } from "@packages/utils/currency";
+import { SELLER_ENTRY, SELLER_LEDGER_ACCOUNT, walletBalanceOf } from "@packages/utils/seller-ledger";
+import {
+  heldMinorForShop,
+  readShopLedger,
+  reservedRefundHoldMinorForShop,
+} from "./seller-ledger-write";
+import { COUNTED_TOWARD_CAPS } from "@packages/utils/seller-withdrawal";
 import {
   decideWithdrawal,
   type WithdrawalAction,
@@ -79,9 +86,54 @@ export const decideWithdrawalById = async (
   const settled = Number(decision.update.settledMinor);
   try {
     const paid = await client.$transaction(async (tx: any) => {
+      // What the shop holds at this moment, read through the transaction's own client so
+      // the figure cannot come from outside it. The request's own amount is added back
+      // because an approved request is already subtracted from available: the question is
+      // whether the wallet covers the payout, not whether it covers it twice.
+      const shopId = String(row.shopId);
+      const [ledgerRows, heldMinor, refundReservedMinor, pendingRows] = await Promise.all([
+        readShopLedger(shopId, {}, tx),
+        heldMinorForShop(shopId, tx),
+        reservedRefundHoldMinorForShop(shopId, tx),
+        tx.withdrawal_requests.findMany({
+          where: { shopId, status: { in: [...COUNTED_TOWARD_CAPS] } },
+          select: { id: true, amountMinor: true },
+        }),
+      ]);
+      const pendingRequestMinor = (pendingRows as any[]).reduce(
+        (sum, other) =>
+          sum +
+          (String(other.id) === String(request.id)
+            ? 0
+            : Math.max(0, Math.round(Number(other.amountMinor) || 0))),
+        0,
+      );
+      const available = walletBalanceOf(ledgerRows, {
+        now: new Date(),
+        heldMinor,
+        pendingRequestMinor,
+        refundReservedMinor,
+      }).availableMinor;
+      if (settled > available) {
+        const refusal: any = new Error("insufficient balance");
+        refusal.code = "INSUFFICIENT_BALANCE";
+        refusal.availableMinor = available;
+        // The decision was made on the settled figure, so the sentence and the row carry
+        // that one rather than falling back to the amount that was asked for.
+        refusal.settledMinor = settled;
+        throw refusal;
+      }
       const claimed = await tx.withdrawal_requests.updateMany({
         where: { id: request.id, status: decision.from },
-        data: decision.update,
+        // A successful pay clears the refusal pair in the same write that marks the row
+        // paid: the column should not go on saying a paid payout was refused, and clearing
+        // it here keeps every reader from having to guard on the status.
+        data: {
+          ...decision.update,
+          payRefusedAt: null,
+          payRefusedAvailableMinor: null,
+          payRefusedSettledMinor: null,
+        },
       });
       if (claimed?.count !== 1) return null;
       await tx.ledger_entries.create({
@@ -105,6 +157,54 @@ export const decideWithdrawalById = async (
     // row is not approved any more, so the claim above would normally have refused it;
     // this arm is what covers the case where the first attempt wrote the debit and died
     // before its status landed.
+    if (error?.code === "INSUFFICIENT_BALANCE") {
+      // The row stays approved and records the refusal on its own two fields rather than
+      // in decisionNote: that field is scoped to why a decision was made, and the fail
+      // path already writes it. Two meanings in one column is how a reader ends up
+      // trusting the wrong one.
+      const heldMinor = Math.max(0, Math.round(Number(error.availableMinor) || 0));
+      const refusedSettledMinor = Math.max(
+        0,
+        Math.round(Number(error.settledMinor ?? settled) || 0),
+      );
+      await client.withdrawal_requests
+        .updateMany({
+          where: { id: request.id, status: "approved" },
+          data: {
+            payRefusedAt: new Date(),
+            payRefusedAvailableMinor: heldMinor,
+            payRefusedSettledMinor: refusedSettledMinor,
+            updatedAt: new Date(),
+          },
+        })
+        // A refused payout whose record did not land is a 409 with nothing on the row: the
+        // seller sees no explanation and the admin sees a row that looks untouched. The
+        // refusal itself is still correct, so this is logged rather than thrown.
+        .catch((writeError: any) => {
+          console.error("[withdrawal] refusal not recorded on the row", {
+            withdrawalId: String(request.id),
+            settledMinor: refusedSettledMinor,
+            availableMinor: heldMinor,
+            error: writeError?.message ?? writeError,
+          });
+        });
+      return {
+        ok: false,
+        reason: "refused",
+        status: 409,
+        // The state, not a cause: the code knows the wallet did not cover the payout. A
+        // chargeback, a second payout, a new case hold or a reservation all produce the
+        // same figure, so naming a refund here would be false in those cases.
+        message:
+          `The wallet held ${formatEgp(heldMinor / 100)} of the ` +
+          `${formatEgp(refusedSettledMinor / 100)} it tried to pay. The request stays ` +
+          // "can be paid", not "will pay": nothing re-attempts a refused payout. Every
+          // reader and writer of payRefusedAt is the two pages and this service, and no
+          // job touches withdrawal_requests, so a promise of automatic payment would be
+          // one the code does not keep.
+          "approved and can be paid once the wallet covers it.",
+      };
+    }
     if (error?.code === "P2002" || error?.code === 11000) {
       const after = await client.withdrawal_requests.findUnique({ where: { id: request.id } });
       if (after && String(after.status) === "paid") return { ok: true, withdrawal: after };

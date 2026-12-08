@@ -5,7 +5,11 @@
 // the same breath as the status, keyed so a retry cannot write it twice.
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
-  default: { withdrawal_requests: { findUnique: jest.fn(), updateMany: jest.fn() } },
+  default: {
+    withdrawal_requests: { findUnique: jest.fn(), updateMany: jest.fn(), findMany: jest.fn() },
+    ledger_entries: { findMany: jest.fn() },
+    orders: { findMany: jest.fn() },
+  },
 }));
 
 import { decideWithdrawalById, withdrawalLedgerKey } from "../../apps/order-service/src/utils/withdrawal-decide";
@@ -23,8 +27,24 @@ const approvedRow = (over: Record<string, any> = {}) => ({
   ...over,
 });
 
-const fakeClient = (row: Record<string, any>) => {
+const fakeClient = (row: Record<string, any>, opts: { creditMinor?: number } = {}) => {
   const state = { row: { ...row }, ledger: [] as any[] };
+  // The wallet the pay transition reads inside its own transaction. A credit that covers
+  // the payout is the ordinary case; a smaller one is what a refund settling after the
+  // approval leaves behind.
+  const creditMinor = opts.creditMinor ?? 1_000_000;
+  const walletRows = () =>
+    creditMinor > 0
+      ? [
+          {
+            orderId: "order_1",
+            entryType: "sale_earning",
+            direction: "credit",
+            amountMinor: creditMinor,
+            availableAt: new Date(NOW.getTime() - 86_400_000),
+          },
+        ]
+      : [];
   const claim = async ({ where, data }: any) => {
     if (String(state.row.status) !== String(where.status)) return { count: 0 };
     state.row = { ...state.row, ...data };
@@ -34,8 +54,11 @@ const fakeClient = (row: Record<string, any>) => {
     withdrawal_requests: {
       updateMany: jest.fn(claim),
       findUnique: jest.fn(async () => ({ ...state.row })),
+      findMany: jest.fn(async () => [{ id: state.row.id, amountMinor: state.row.amountMinor }]),
     },
+    orders: { findMany: jest.fn(async () => []) },
     ledger_entries: {
+      findMany: jest.fn(async () => walletRows()),
       create: jest.fn(async ({ data }: any) => {
         if (state.ledger.some((entry) => entry.idempotencyKey === data.idempotencyKey)) {
           throw Object.assign(new Error("duplicate key"), { code: "P2002" });
@@ -49,6 +72,7 @@ const fakeClient = (row: Record<string, any>) => {
     withdrawal_requests: {
       findUnique: jest.fn(async () => ({ ...state.row })),
       updateMany: jest.fn(claim),
+      findMany: jest.fn(async () => [{ id: state.row.id, amountMinor: state.row.amountMinor }]),
     },
     $transaction: jest.fn(async (cb: any) => cb(tx)),
   };
@@ -231,5 +255,69 @@ describe("the transitions that give the money back", () => {
     );
     expect(afterPay.ok).toBe(false);
     expect(paid.state.row.status).toBe("paid");
+  });
+});
+
+describe("refusal", () => {
+  it("refuses to pay what the wallet does not hold, and records it on the row", async () => {
+    const { client, state } = fakeClient(approvedRow(), { creditMinor: 10_000 });
+    const outcome = await decideWithdrawalById(
+      {
+        id: "wd_1",
+        action: "pay",
+        actor: "admin",
+        actorId: "admin_1",
+        settledMinor: 49_500,
+        payoutReference: "PMB-778813",
+        now: NOW,
+      },
+      client as any,
+    );
+
+    expect(outcome.ok).toBe(false);
+    expect((outcome as any).status).toBe(409);
+    // Nothing moved: no debit, the row is still approved, and it now says why.
+    expect(state.ledger).toHaveLength(0);
+    // The decision was made on 49,500, so the row and the sentence both carry that figure
+    // rather than the 50,000 that was asked for.
+    expect(state.row.payRefusedSettledMinor).toBe(49_500);
+    if (!outcome.ok && outcome.reason === "refused") {
+      expect(outcome.message).toContain("of the 495.00 EGP it tried to pay");
+      expect(outcome.message).toContain("held");
+      expect(outcome.message).not.toContain("refund");
+      // Nothing re-attempts a refused payout, so the copy may not promise one.
+      expect(outcome.message).toContain("can be paid");
+      expect(outcome.message).not.toContain("will pay");
+    }
+    expect(state.row.status).toBe("approved");
+    expect(state.row.payRefusedAt).toBeInstanceOf(Date);
+    expect(state.row.payRefusedAvailableMinor).toBe(10_000);
+    // The refusal does not touch decisionNote: that column keeps meaning "why a decision
+    // was made", and the pair above is what says the pay attempt was refused.
+    expect(state.row.decisionNote).toBeUndefined();
+  });
+
+  it("pays when the wallet covers it, and clears an earlier refusal", async () => {
+    const { client, state } = fakeClient(
+      approvedRow({ payRefusedAt: new Date("2026-12-08T09:00:00.000Z"), payRefusedAvailableMinor: 1_000 }),
+      { creditMinor: 1_000_000 },
+    );
+    const outcome = await decideWithdrawalById(
+      {
+        id: "wd_1",
+        action: "pay",
+        actor: "admin",
+        actorId: "admin_1",
+        settledMinor: 49_500,
+        payoutReference: "PMB-778814",
+        now: NOW,
+      },
+      client as any,
+    );
+    expect(outcome.ok).toBe(true);
+    expect(state.ledger).toHaveLength(1);
+    // The pair belongs to the refusal; a paid row must not still carry it.
+    expect(state.row.payRefusedAt).toBeNull();
+    expect(state.row.payRefusedAvailableMinor).toBeNull();
   });
 });
