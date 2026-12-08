@@ -14,6 +14,9 @@
 const rows: any[] = [];
 const incrementUnseenCount = jest.fn(async () => undefined);
 const readMessage = jest.fn();
+// Which message the store refuses, and with what. Set per case.
+let mockFailContent: string | null = null;
+let mockFailError: any = null;
 
 jest.mock("@packages/libs/redis/message.redis", () => ({
   incrementUnseenCount: (...args: any[]) => incrementUnseenCount(...(args as [])),
@@ -30,6 +33,7 @@ jest.mock("@packages/libs/prisma", () => ({
   default: {
     message: {
       create: jest.fn(async ({ data }: any) => {
+        if (mockFailContent !== null && data.content === mockFailContent) throw mockFailError;
         const duplicate = rows.some(
           (row) =>
             row.conversationId === data.conversationId &&
@@ -93,6 +97,8 @@ beforeAll(async () => {
 
 beforeEach(() => {
   rows.length = 0;
+  mockFailContent = null;
+  mockFailError = null;
   readMessage.mockReset();
   incrementUnseenCount.mockClear();
   jest.spyOn(console, "log").mockImplementation(() => {});
@@ -153,4 +159,77 @@ it("still resolves the offset of a message the store skipped as a replay", async
 
   expect(rows).toHaveLength(1);
   expect(payload.resolveOffset.mock.calls.map((call: any[]) => call[0])).toEqual(["7"]);
+});
+
+// The wrap decided one thing for every failure: drop it and move on. That is
+// right for a message the store will never accept and wrong for a database it
+// cannot reach, where the drop deletes every message in the batch. The reviewer
+// measured three of three gone on a failover. These pin the split.
+const dropLines = () =>
+  (console.error as jest.Mock).mock.calls.filter((call) =>
+    String(call[0]).includes("skipping it so the batch can continue"),
+  ).length;
+
+it("rethrows a connection failure so the batch is retried instead of emptied", async () => {
+  mockFailContent = "one";
+  mockFailError = Object.assign(new Error("Can't reach database server at 127.0.0.1:27017"), {
+    name: "PrismaClientInitializationError",
+    code: "P1001",
+  });
+
+  const payload = batchFor([
+    message("one"),
+    message("two", "2026-12-07T09:00:00.456Z"),
+    message("three", "2026-12-07T09:00:00.789Z"),
+  ]);
+
+  await expect(runBatch!(payload)).rejects.toMatchObject({ name: "PrismaClientInitializationError" });
+
+  // Nothing resolved and nothing dropped: the batch waits for its redelivery.
+  expect(payload.resolveOffset).not.toHaveBeenCalled();
+  expect(rows).toHaveLength(0);
+  expect(dropLines()).toBe(0);
+});
+
+it("rethrows a pool timeout, which is the database rather than the message", async () => {
+  mockFailContent = "one";
+  mockFailError = Object.assign(new Error("Timed out fetching a new connection from the pool"), {
+    name: "PrismaClientKnownRequestError",
+    code: "P2024",
+  });
+
+  const payload = batchFor([message("one")]);
+
+  await expect(runBatch!(payload)).rejects.toMatchObject({ code: "P2024" });
+  expect(payload.resolveOffset).not.toHaveBeenCalled();
+  expect(dropLines()).toBe(0);
+});
+
+it("rethrows an error it cannot classify, because retrying is the safe direction", async () => {
+  mockFailContent = "one";
+  mockFailError = new Error("socket hang up");
+
+  const payload = batchFor([message("one")]);
+
+  await expect(runBatch!(payload)).rejects.toThrow("socket hang up");
+  expect(payload.resolveOffset).not.toHaveBeenCalled();
+  expect(dropLines()).toBe(0);
+});
+
+it("still drops a message the store refuses as malformed, and keeps the batch moving", async () => {
+  mockFailContent = "not a date";
+  mockFailError = Object.assign(new Error("Invalid value for argument `createdAt`"), {
+    name: "PrismaClientValidationError",
+  });
+
+  const payload = batchFor([
+    message("not a date", "2026-12-07T09:00:00.123Z"),
+    message("I can pay today", "2026-12-07T09:00:00.456Z"),
+  ]);
+
+  await expect(runBatch!(payload)).resolves.toBeUndefined();
+
+  expect(payload.resolveOffset.mock.calls.map((call: any[]) => call[0])).toEqual(["7", "8"]);
+  expect(rows.map((row) => row.content)).toEqual(["I can pay today"]);
+  expect(dropLines()).toBe(1);
 });
