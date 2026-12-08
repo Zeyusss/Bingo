@@ -31,7 +31,11 @@ import './jobs/case-release-sweep.schedule';
 import './jobs/seller-ledger-repair.schedule';
 import { applyExpress4Compat } from "@packages/middleware/express4-compat";
 import { assertCouponUsageIndex } from './utils/coupon-usage-index';
-import { assertLedgerEntryIndex, assertWithdrawalIndexes } from "./utils/withdrawal-index";
+import {
+  assertLedgerEntryIndex,
+  assertLedgerRefusalIndex,
+  assertWithdrawalIndexes,
+} from "./utils/withdrawal-index";
 import { createOrderLimiter } from './utils/create-order-limiter';
 import { parseTrustProxy } from '@packages/utils/trust-proxy';
 
@@ -120,6 +124,12 @@ const start = async () => {
   // refused. Narrow, invisible, and a shop paid twice.
   const ledgerIndex = await assertLedgerEntryIndex(prisma);
   console.log(`ledger_entries unique index in place: ${ledgerIndex}`);
+  // The refusal record is the third guard of the same kind. A movement the ledger owes and
+  // cannot write is recorded once per movement and reason, and that unique index is what makes
+  // it once: without it every sync pass appends the same refusal again, so the collection stops
+  // answering "what is stuck" and starts answering "how often it was noticed".
+  const refusalIndex = await assertLedgerRefusalIndex(prisma);
+  console.log(`ledger_refusals unique index in place: ${refusalIndex}`);
   const server = app.listen(port, () => {
     console.log(`Order ServiceListening at http://localhost:${port}/api`);
   });
