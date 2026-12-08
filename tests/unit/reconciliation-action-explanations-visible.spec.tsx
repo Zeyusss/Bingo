@@ -13,7 +13,6 @@
 // document as text, and the write-off has to be the only filled action. With the
 // change reverted the first case fails on the missing sentence and the second on
 // the missing fill.
-import React from "react";
 import { render, screen, cleanup, waitFor, within } from "@testing-library/react";
 
 jest.mock("apps/admin-ui/src/utils/axiosInstance", () => ({
