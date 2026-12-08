@@ -866,13 +866,13 @@ describe("createPaymentIntent", () => {
     const create = (globalThis as any).__stripe.paymentIntents.create.mock.calls[0][0];
     expect(create.amount).toBe(80000);
     // 10% of the 1,000 the order was worth, not of the 800 the buyer paid.
-    expect(create.application_fee_amount).toBe(10000);
+    expect(Number(create.metadata.platformFeeMinor)).toBe(10000);
     expect(db.orders.updateMany).toHaveBeenCalledWith({
       where: { id: "order-1", status: "pending_payment" },
       data: { platformFeeMinor: 10000 },
     });
     const paid = create.amount / 100;
-    const fee = create.application_fee_amount / 100;
+    const fee = Number(create.metadata.platformFeeMinor) / 100;
     const withNoCode = 1000 - platformFeeMinorUnits(1000) / 100;
     // 900 with no code, 700 with it: the whole 200 is the shop's.
     expect(withNoCode - (paid - fee)).toBe(200);
@@ -885,7 +885,7 @@ describe("createPaymentIntent", () => {
     const money = orderMoneyOf({
       total: 800,
       paymentMethod: "card",
-      platformFeeMinor: create.application_fee_amount,
+      platformFeeMinor: Number(create.metadata.platformFeeMinor),
     });
     expect(money.platformFee).toBe(100);
     expect(money.sellerEarning).toBe(700);
@@ -914,7 +914,7 @@ describe("createPaymentIntent", () => {
     await call({ ...validBody, amount: 800 });
 
     const create = (globalThis as any).__stripe.paymentIntents.create.mock.calls[0][0];
-    expect(create.application_fee_amount).toBe(10000);
+    expect(Number(create.metadata.platformFeeMinor)).toBe(10000);
     // 600 of 1,000 and 400 of 1,000, not 400 and 400.
     expect(db.orders.updateMany).toHaveBeenCalledWith({
       where: { id: "order-coded", status: "pending_payment" },
@@ -945,11 +945,11 @@ describe("createPaymentIntent", () => {
 
     const create = (globalThis as any).__stripe.paymentIntents.create.mock.calls[0][0];
     expect(create.amount).toBe(5000);
-    expect(create.application_fee_amount).toBe(5000);
+    expect(Number(create.metadata.platformFeeMinor)).toBe(5000);
     // And the shop earns nothing: ten percent of 1,000 is more than the whole
     // charge, which is a negative entitlement for the shop, and the cap turns it
     // into zero rather than asking the provider for a fee bigger than the charge.
-    expect(5000 - create.application_fee_amount).toBe(0);
+    expect(5000 - Number(create.metadata.platformFeeMinor)).toBe(0);
   });
 
   // Row 15's ledger half. The fee on the intent is also written onto the order,
