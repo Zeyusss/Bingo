@@ -456,6 +456,7 @@ export const adminWithdrawalQueue = async (_req: any, res: Response, next: any) 
         sellerId: true,
         amountMinor: true,
         currency: true,
+        methodId: true,
         methodType: true,
         methodMasked: true,
         status: true,
@@ -474,11 +475,16 @@ export const adminWithdrawalQueue = async (_req: any, res: Response, next: any) 
     // and a per-row lookup is 200 round trips on the screen an admin pays from.
     const shopIds = [...new Set(page.map((row) => String(row.shopId)))];
     const sellerIds = [...new Set(page.map((row) => String(row.sellerId)))];
-    const [shops, sellers] = await Promise.all([
+    const methodIds = [...new Set(page.map((row) => String(row.methodId)))];
+    const [shops, sellers, methods] = await Promise.all([
       prisma.shops.findMany({ where: { id: { in: shopIds } }, select: { id: true, name: true } }),
       prisma.sellers.findMany({
         where: { id: { in: sellerIds } },
         select: { id: true, name: true },
+      }),
+      prisma.seller_payout_methods.findMany({
+        where: { id: { in: methodIds } },
+        select: { id: true, createdAt: true },
       }),
     ]);
     // What each shop holds, read once per distinct shop on the page rather than once per row,

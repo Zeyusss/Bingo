@@ -78,7 +78,7 @@ it("says when the shop is under zero, rather than showing a bare figure", async 
   // One fact, once: a wallet under zero means the available figure is 0, so printing "0.00 EGP"
   // above the reason said the same thing twice and invited reading it as "nothing to pay with".
   // The reason replaces the figure.
-  expect(holdsCell(container)).not.toContain("0.00 EGP");
+  expect(holdsCell(container)).not.toMatch(/(?<![\d.,])0\.00 EGP/);
 });
 
 it("says nothing is left after the request when the figure is zero and the wallet is not under", async () => {
@@ -97,7 +97,7 @@ it("shows a dash, not zero, when the figure could not be read", async () => {
   const { container } = renderPage();
 
   await waitFor(() => expect(holdsCell(container)).toContain("—"));
-  expect(holdsCell(container)).not.toContain("0.00 EGP");
+  expect(holdsCell(container)).not.toMatch(/(?<![\d.,])0\.00 EGP/);
 });
 
 it("never compares the figure with the amount, because the figure is already after it", async () => {
@@ -129,7 +129,7 @@ it("names the column for what the figure is: what is left after this request", a
   const { container } = renderPage();
 
   await waitFor(() =>
-    expect(container.querySelector("thead")?.textContent).toContain("Left after this request"),
+    expect(container.querySelector("thead")?.textContent).toContain("After this request"),
   );
   // Not "Shop holds": the figure is net of this row's own request, so calling it the shop's
   // balance invites reading 0.00 as "nothing to pay with" when it means "nothing left after".
@@ -144,7 +144,7 @@ it("stamps the header with when the figures were read", async () => {
 
   const { container } = renderPage();
 
-  await waitFor(() => expect(container.textContent).toMatch(/as of \d{2}:\d{2}/));
+  await waitFor(() => expect(container.textContent).toMatch(/as of (\d{1,2} \w{3} )?\d{2}:\d{2}/));
 });
 
 it("says the list was cut when it hit the hundred", async () => {
@@ -228,6 +228,13 @@ describe("destinationAgeLabel", () => {
     expect(destinationAgeLabel(null, now)).toBe("");
     expect(destinationAgeLabel("nonsense", now)).toBe("");
   });
+
+  it("floors, so an age never reads older than it is", () => {
+    expect(age("2026-12-14T07:30:00.000Z")).toBe("added 1 hour ago");
+    expect(age("2026-12-13T09:20:00.000Z")).toBe("added 23 hours ago");
+    expect(age("2026-12-12T10:00:00.000Z")).toBe("added 1 day ago");
+  });
+});
 
 it("promises only what the query delivers: the oldest hundred, not every request", async () => {
   serve([{ ...baseRow, availableMinor: 12000, owedMinor: 0 }]);

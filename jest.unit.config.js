@@ -1,5 +1,8 @@
 // Fast unit tests that mock Prisma, Redis and Stripe. No database needed.
 // Run with: npm run test:unit
+// Pinned: a date rendered in the runner zone must read the same in CI as on a developer box.
+process.env.TZ = "Africa/Cairo";
+
 module.exports = {
   testEnvironment: "node",
   roots: ["<rootDir>/tests/unit"],

@@ -59,11 +59,11 @@ export const destinationAgeLabel = (
 ): string => {
   const at = Date.parse(String(value ?? ""));
   if (!Number.isFinite(at)) return "";
-  const minutes = Math.max(0, Math.round((now - at) / 60000));
+  const minutes = Math.max(0, Math.floor((now - at) / 60000));
   if (minutes < 60) return `added ${minutes === 1 ? "1 minute" : `${minutes} minutes`} ago`;
-  const hours = Math.round(minutes / 60);
+  const hours = Math.floor(minutes / 60);
   if (hours < 24) return `added ${hours === 1 ? "1 hour" : `${hours} hours`} ago`;
-  const days = Math.round(hours / 24);
+  const days = Math.floor(hours / 24);
   if (days < 31) return `added ${days === 1 ? "1 day" : `${days} days`} ago`;
   return `added ${new Date(at).toLocaleDateString("en-GB", {
     day: "numeric",
@@ -234,7 +234,7 @@ const WithdrawalsQueuePage = () => {
                   widened this column and took the room from Amount, which then broke
                   "250.00 EGP" across two lines on the figure an admin pays against. */}
               <TableHead className="w-[168px]">
-                <div className="whitespace-nowrap">Left after this request</div>
+                <div className="whitespace-nowrap">After this request</div>
                 {figuresAsOfLabel ? (
                   <div className="text-xs font-normal whitespace-nowrap text-gray-400">
                     as of {figuresAsOfLabel}
