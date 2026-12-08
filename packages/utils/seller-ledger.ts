@@ -437,10 +437,11 @@ export type WalletBalance = {
    */
   availableMinor: number;
   /**
-   * What the shop owes: every debit, plus a hold with no credit left behind it, less the
-   * credits it has. Deliberately not "how far availableMinor is under zero": a pending
-   * request lowers what can be asked for without being a debt, because it is a claim on
-   * money still in the wallet. Zero in the ordinary case.
+   * What the shop owes: its debits, each netted against that order's own unreleased credit
+   * first, plus a hold, less the credits the shop has already released, floored at zero.
+   * Deliberately not "how far availableMinor is under zero": a pending request lowers what
+   * can be asked for without being a debt, because it is a claim on money still in the
+   * wallet. Zero in the ordinary case.
    */
   owedMinor: number;
   /** Earned and dated, but the release has not come round yet. Part of grossEarnedMinor. */

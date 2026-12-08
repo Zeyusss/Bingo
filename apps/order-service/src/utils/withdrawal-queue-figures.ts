@@ -9,7 +9,13 @@
 export type ShopWalletFigures = {
   /** What the shop can be paid now, clamped at zero - the seller's own "available". */
   availableMinor: number;
-  /** How far the balance is under zero: the settled shortfall, as the seller sees it. */
+  /**
+   * What the shop owes: its debits, each netted against that order's own unreleased credit
+   * first, plus a hold, less the credits the shop has already released, floored at zero. A
+   * pending request lowers what can be asked for without being a debt, so it is not in this
+   * figure, and the floor means it can never read as a balance under zero or as an
+   * over-credit.
+   */
   owedMinor: number;
   heldMinor: number;
   pendingRequestMinor: number;
