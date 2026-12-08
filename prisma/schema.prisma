@@ -1178,8 +1178,9 @@ model case_events {
 // The seller wallet is the second reader and the second writer (seller-ledger.ts,
 // seller-ledger-write.ts). A seller's rows are the sale_earning credit written
 // when an order's money becomes theirs, a sale_reversal debit when a refund takes
-// part of it back, a chargeback_loss debit when the bank takes it, and a
-// withdrawal_paid debit when a payout leaves. The wallet's balance is a sum over
+// part of it back, and a chargeback_loss debit when the bank takes it. A
+// withdrawal_paid debit is what the balance reads for a payout that left, and
+// nothing in this tree writes one yet. The wallet's balance is a sum over
 // those rows; no column anywhere holds a balance, so a second write of the same
 // movement cannot inflate it and a lost write cannot hide in a stored total.
 // The amount on an earning row is not a second opinion about what an order is
@@ -1199,8 +1200,17 @@ model ledger_entries {
   shopId         String?  @db.ObjectId
   // platform | seller | buyer
   account        String
-  // refund | seller_debit | fee_reversal | cod_settlement |
-  // sale_earning | sale_reversal | chargeback_loss | withdrawal_paid
+  // What wrote this row. Every value named here has a writer in the tree:
+  //   sale_earning     the seller ledger sync, when an order's money becomes the
+  //                    seller's (seller-ledger.ts, seller-ledger-write.ts)
+  //   sale_reversal    the same sync, when a settled refund takes part of an
+  //                    earning back
+  //   chargeback_loss  the same sync, when the bank took the order's money
+  //   refund           a case decision, or a manual refund (case-decision.ts)
+  //   cod_settlement   a cash order settled: the decision, or the admin's confirm
+  //                    (case-decision.ts, orders.ts)
+  // withdrawal_paid is read by the wallet's balance and written by nothing in this
+  // tree yet. seller_debit and fee_reversal are written by nothing at all.
   entryType      String
   // Minor units, the way the provider charges, so a float never rounds a refund.
   amountMinor    Int
