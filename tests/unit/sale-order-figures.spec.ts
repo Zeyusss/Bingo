@@ -18,6 +18,8 @@ jest.mock("@packages/libs/prisma", () => ({
     products: { findMany: jest.fn(), count: jest.fn() },
     orders: { findMany: jest.fn(), count: jest.fn(), aggregate: jest.fn() },
     order_items: { findMany: jest.fn() },
+    order_cases: { findMany: jest.fn() },
+    case_events: { findMany: jest.fn() },
     shopAnalytics: { findUnique: jest.fn() },
     users: { findUnique: jest.fn(), count: jest.fn() },
     sellers: { findMany: jest.fn() },
@@ -62,6 +64,8 @@ const orderClauseOf = (where: any) => where?.order ?? where;
 
 beforeEach(() => {
   jest.clearAllMocks();
+  db.order_cases.findMany.mockResolvedValue([]);
+  db.case_events.findMany.mockResolvedValue([]);
   db.shops.findUnique.mockResolvedValue({ id: "shop1" });
   db.shops.findMany.mockResolvedValue([]);
   db.products.findMany.mockResolvedValue([

@@ -5,6 +5,16 @@
 // route does.
 
 import { unset } from "@packages/libs/mongo/unset";
+import { storedAllocations } from "@packages/utils/case-lines";
+import type { DecisionLineAllocation } from "@packages/utils/case-lines";
+
+// The allocation record a decision writes is read by two services - this one's
+// earnings card and the seller dashboard's product ranking - so its shape and its
+// parser live in packages/utils/case-lines.ts. They are re-exported here because
+// every caller in this service imports them from this module, and moving them
+// should not change what any of those callers sees.
+export { storedAllocations };
+export type { DecisionLineAllocation };
 
 /** A product with no return window on record is a 14-day window, never "none". */
 export const RETURN_WINDOW_DEFAULT_DAYS = 14;
@@ -323,22 +333,6 @@ export type DecisionLine = {
   price: number;
 };
 
-/**
- * One line's share of a refund, in minor units: the shape a decision stores.
- *
- * `lineId` says which line came back, `productId` says whose product it is, and
- * `amountMinor` is the money that line took off the shop. It is deliberately the
- * shape a ledger wants - one debit per line, in the unit the ledger writes - so
- * the record a decision leaves behind is the record a wallet ledger can read,
- * rather than a number it would have to split again from an order that has moved
- * on since.
- */
-export type DecisionLineAllocation = {
-  lineId: string;
-  productId: string;
-  amountMinor: number;
-};
-
 export type DecisionLinesCheck =
   | { ok: true; allocations: DecisionLineAllocation[] }
   | {
@@ -453,34 +447,6 @@ const splitByWeightMinor = (
     split.set(id, (split.get(id) ?? 0) + extra);
   }
   return split;
-};
-
-/** The allocations a case row or a case event stores, read back as written. */
-export const storedAllocations = (
-  value: unknown,
-  /** Where this row came from, so a row that cannot be read can be found again. */
-  context = "a recorded refund allocation",
-): DecisionLineAllocation[] => {
-  if (value === null || value === undefined) return [];
-  // The stored shape is this code's own write, so anything else is a row that
-  // cannot be read rather than a row with nothing in it. Skipping it would take
-  // less money off a product than the refund actually took, which on a revenue
-  // card is indistinguishable from a product that earned it. The throw names the
-  // case it came from, because the failure surfaces on a card the seller is
-  // looking at and the row has to be findable from there.
-  if (!Array.isArray(value)) {
-    throw new Error(`${context} is not a list: ${JSON.stringify(value)}`);
-  }
-  return value.map((row) => {
-    const candidate = row as Partial<DecisionLineAllocation> | null;
-    const lineId = typeof candidate?.lineId === "string" ? candidate.lineId : "";
-    const productId = typeof candidate?.productId === "string" ? candidate.productId : "";
-    const amountMinor = Number(candidate?.amountMinor);
-    if (!lineId || !productId || !Number.isFinite(amountMinor)) {
-      throw new Error(`${context} cannot be read: ${JSON.stringify(row)}`);
-    }
-    return { lineId, productId, amountMinor: Math.round(amountMinor) };
-  });
 };
 
 /**

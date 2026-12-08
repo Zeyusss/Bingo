@@ -1,5 +1,11 @@
 import prisma from "@packages/libs/prisma";
 import { businessDayWhere, businessDaysIn } from "@packages/utils/day-window";
+import {
+  recordedRefundExplains,
+  refundedMinorByProduct,
+  storedAllocations,
+  type RecordedRefund,
+} from "@packages/utils/case-lines";
 import { withProductNotDeleted } from "@packages/libs/mongo/unset";
 import {
   NET_MONEY_SELECT,
@@ -740,11 +746,12 @@ export async function fetchShopTopSellingProducts(
       quantity: true,
       price: true,
       // What the line's order kept, so the line can be read net. A refund is
-      // recorded on the order and nowhere on the line (orders.refundedMinor,
-      // schema.prisma:516), so a line's share of what went back is its value
-      // times the fraction its order kept. There is no per-line refund column to
-      // read instead, and any other split would be a second arithmetic for the
-      // same money.
+      // recorded on the order (orders.refundedMinor) and, since row 804, on the
+      // lines a decision gave back (order_cases.decisionLines and the same
+      // allocation on the decision event). This card reads the line record below,
+      // for the orders whose decisions explain their refund; a line's share of what
+      // went back is its value times the fraction its order kept only as the
+      // fallback, for an order the record does not explain.
       order: { select: { id: true, ...NET_MONEY_SELECT } },
     },
   });
@@ -775,7 +782,7 @@ export async function fetchShopTopSellingProducts(
   const everyLineOfThoseOrders = orderIds.length
     ? await prisma.order_items.findMany({
         where: { orderId: { in: orderIds } },
-        select: { id: true, orderId: true, price: true, quantity: true },
+        select: { id: true, orderId: true, productId: true, price: true, quantity: true },
       })
     : [];
   const orderLinesGross = new Map<string, number>();
@@ -816,24 +823,124 @@ export async function fetchShopTopSellingProducts(
     (order) => Boolean(order?.refundUnattributedAt) && order?.refundedMinor == null,
   );
 
-  // A line's share of one of its order's figures, as a fraction of the order's
-  // line value. Every figure on the card is a share of that value, so an order
-  // whose total is not a positive number splits to zero on its own - it is not
-  // counted at full value with the whole of it reported as refunded (rows 747
-  // and 748). The guard is only for the division: a line worth nothing would
-  // divide by zero, and NaN in a sum reads as a total rather than as a fault.
-  const shareOfOrder = (
-    item: (typeof orderItems)[number],
-    valueOf: (order: NonNullable<(typeof orderItems)[number]["order"]>) => number,
+  // The lines a decision refunded, for the orders on this card only, so the bulk
+  // of the shop's history stays out of this process (row 296).
+  //
+  // Read from the decision events and not from order_cases.decisionLines: that
+  // field holds the current decision, and a reopened case overwrites it, so a
+  // second decision would hide the first refund and the card would credit money
+  // that was given back.
+  const recordedByOrder = new Map<string, RecordedRefund[]>();
+  if (orderIds.length > 0) {
+    const cases = await prisma.order_cases.findMany({
+      where: { orderId: { in: orderIds } },
+      select: { id: true, orderId: true },
+    });
+    const orderOfCase = new Map(cases.map((row) => [row.id, row.orderId]));
+    const decisionEvents = cases.length
+      ? await prisma.case_events.findMany({
+          where: {
+            caseId: { in: cases.map((row) => row.id) },
+            kind: { in: ["decision", "auto_decision"] },
+          },
+          select: { caseId: true, amountMinor: true, metadata: true },
+        })
+      : [];
+    for (const event of decisionEvents) {
+      const orderId = orderOfCase.get(event.caseId);
+      if (!orderId) continue;
+      const amountMinor = Math.round(Number(event.amountMinor ?? 0));
+      // A decision that moved no money gave no line anything back, so it is not
+      // part of the order's refund and cannot make the record look partial.
+      if (!(amountMinor > 0)) continue;
+      const forOrder = recordedByOrder.get(orderId) ?? [];
+      forOrder.push({
+        amountMinor,
+        allocations: storedAllocations(
+          (event.metadata as { lines?: unknown } | null)?.lines,
+          `the refund allocation on case ${event.caseId}`,
+        ),
+      });
+      recordedByOrder.set(orderId, forOrder);
+    }
+  }
+
+  // Each product's money on this card, split into what the buyer paid for its
+  // lines and what went back on them.
+  //
+  // The refund half comes from the recorded decisions where they explain the whole
+  // of an order's refund - the lines that came back, at the amounts the decision
+  // gave back - and from the order's kept fraction where they do not. That spread
+  // is the arithmetic this card used before the record existed, and it is a
+  // fallback now rather than the rule: it cannot tell a fully refunded line from a
+  // partly refunded one, so on an order the record does not explain, a product
+  // whose line came back whole still shows revenue.
+  const paidByProduct = new Map<string, number>();
+  const refundedByProduct = new Map<string, number>();
+  const addMoney = (
+    into: Map<string, number>,
+    productId: string | null | undefined,
+    amount: number,
   ) => {
-    const order = item.order;
-    // A line the query returned without its order cannot be placed on one, so it
-    // counts for nothing rather than throwing on a missing relation.
-    if (!order) return 0;
-    const orderLines = orderLinesGross.get(order.id) ?? 0;
-    if (!(orderLines > 0)) return 0;
-    return Math.max(0, Math.min(1, valueOf(order) / orderLines));
+    if (!productId || !Number.isFinite(amount) || amount === 0) return;
+    into.set(productId, (into.get(productId) ?? 0) + amount);
   };
+
+  // Every line of the orders on this card, keyed by order, built the same way
+  // `orderLinesGross` above is: the lines of the shop's live products first, then
+  // the lines it could not see. A row with no id cannot be told apart from one
+  // already counted, so it is not added - double-counting a line would inflate
+  // both halves of the card.
+  type CardLine = { productId: string; price: number; quantity: number };
+  const linesOfOrder = new Map<string, CardLine[]>();
+  const pushLine = (orderId: string, line: CardLine) => {
+    const rows = linesOfOrder.get(orderId) ?? [];
+    rows.push(line);
+    linesOfOrder.set(orderId, rows);
+  };
+  for (const item of orderItems) {
+    const orderId = item.order?.id;
+    if (!orderId) continue;
+    pushLine(orderId, { productId: item.productId, price: item.price, quantity: item.quantity });
+  }
+  for (const line of everyLineOfThoseOrders) {
+    if (!line.id || linesAlreadyFetched.has(line.id)) continue;
+    pushLine(line.orderId, {
+      productId: line.productId,
+      price: line.price,
+      quantity: line.quantity,
+    });
+  }
+
+  for (const [orderId, order] of ordersOfTheLines) {
+    if (!order) continue;
+    const total = Number(order.total ?? 0);
+    // A line's share of the order's money is its share of the order's line value,
+    // not of `orders.total`: the total already has the coupon taken off it, so
+    // dividing by it makes a discounted line report the price it was listed at.
+    const orderLines = orderLinesGross.get(orderId) ?? 0;
+    const paidShare = orderLines > 0 ? Math.max(0, Math.min(1, total / orderLines)) : 0;
+    const kept = total > 0 ? Math.min(1, Math.max(0, netRevenueOf(order) / total)) : 0;
+    const recorded = recordedByOrder.get(orderId) ?? [];
+    const moneyBackMinor = Math.round((total - netRevenueOf(order)) * 100);
+    const fromRecord = recordedRefundExplains({ moneyBackMinor, recorded })
+      ? refundedMinorByProduct(recorded)
+      : null;
+
+    const paidLines: Array<{ productId: string; paid: number }> = [];
+    for (const line of linesOfOrder.get(orderId) ?? []) {
+      const paid = (Number(line.price) || 0) * (Number(line.quantity) || 0) * paidShare;
+      paidLines.push({ productId: line.productId, paid });
+      addMoney(paidByProduct, line.productId, paid);
+    }
+    if (fromRecord) {
+      for (const [productId, minor] of fromRecord) {
+        addMoney(refundedByProduct, productId, minor / 100);
+      }
+    } else {
+      for (const line of paidLines) addMoney(refundedByProduct, line.productId, line.paid * (1 - kept));
+    }
+  }
 
   const productSales = products.map((product) => {
     const items = orderItems.filter((item) => item.productId === product.id);
@@ -841,23 +948,22 @@ export async function fetchShopTopSellingProducts(
       (sum, item) => sum + (item.quantity || 0),
       0,
     );
-    // The line value before refunds but after the coupon, so `gross - refunded`
-    // is the net figure the card prints beside it.
-    const gross = items.reduce((sum, item) => {
-      const line = (item.price || 0) * (item.quantity || 0);
-      return sum + line * shareOfOrder(item, (order) => Number(order.total ?? 0));
-    }, 0);
-    const revenue = items.reduce((sum, item) => {
-      const line = (item.price || 0) * (item.quantity || 0);
-      return sum + line * shareOfOrder(item, (order) => netRevenueOf(order));
-    }, 0);
+    // What the buyer paid for this product's lines, and what came back on them.
+    // The card prints both, and the revenue beside them is the difference - not a
+    // second reduction over the lines, which is how the two used to disagree.
+    const paid = paidByProduct.get(product.id) ?? 0;
+    // Capped at what the card counted as paid for this product: a record that
+    // names more than the order's lines are worth is a row the order no longer
+    // agrees with, and it cannot take more off the card than the card put on it.
+    const refunded = Math.min(paid, refundedByProduct.get(product.id) ?? 0);
+    const revenue = paid - refunded;
 
     return {
       id: product.id,
       name: product.title,
       totalSold,
       revenue,
-      refunded: gross - revenue,
+      refunded,
       rating: product.ratings || 0,
       image: product.images[0]?.url,
       category: product.category,

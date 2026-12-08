@@ -19,6 +19,8 @@ jest.mock("@packages/libs/prisma", () => ({
     shops: { findUnique: jest.fn() },
     products: { findMany: jest.fn() },
     order_items: { findMany: jest.fn() },
+    order_cases: { findMany: jest.fn() },
+    case_events: { findMany: jest.fn() },
   },
 }));
 
@@ -45,6 +47,8 @@ const CARD = {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  db.order_cases.findMany.mockResolvedValue([]);
+  db.case_events.findMany.mockResolvedValue([]);
   db.shops.findUnique.mockResolvedValue({ id: "shop1" });
   db.products.findMany.mockResolvedValue([
     { id: "p1", title: "Rug", category: "home", ratings: 4, images: [] },
