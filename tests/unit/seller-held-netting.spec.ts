@@ -110,8 +110,9 @@ describe("heldMinorForShop nets a reversal on the same order", () => {
   // reversal larger than the credit is not held against anything - but it is still a
   // debit on the shop's wallet, so it lands in the shop's overall negative instead of
   // disappearing. Same rows the reviewer measured, with a second reversal row. The
-  // object this returns carries no owedMinor: wallet.ts:133 derives that from
-  // availableMinor, so the -4000 below is the 4000 the seller reads as owed.
+  // object this returns carries owedMinor now, defined in walletBalanceOf as every debit
+  // plus a hold with no credit behind it, less the credits, so the -4000 below is the
+  // 4000 the seller reads as owed and it is the same figure the page prints.
   it("leaves an excess reversal in the shop's overall negative, not in the hold", async () => {
     const rows = [
       { entryType: "sale_earning", direction: "credit", amountMinor: 9000, availableAt: PAST },
@@ -186,9 +187,11 @@ describe("heldMinorForShop nets a reversal on the same order", () => {
       pendingRequestMinor: 0,
       refundReservedMinor: 0,
     });
-    // owedMinor is derived at wallet.ts:133 as the shortfall below zero, so it follows
-    // available rather than being its own number.
-    const owed = Math.max(0, -(balance.availableMinor + balance.refundReservedMinor));
+    // owedMinor is defined once in walletBalanceOf and does not follow availableMinor: a
+    // pending request lowers what can be asked for without being a debt, so reading the
+    // shortfall below zero here would reintroduce the disagreement row 1183 removed. This
+    // reads the same figure the page does rather than a third copy of the formula.
+    const owed = balance.owedMinor;
     expect(held).toBe(0);
     expect(balance.availableMinor).toBe(0);
     expect(balance.pendingReleaseMinor).toBe(6000);

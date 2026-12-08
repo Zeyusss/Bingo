@@ -436,6 +436,13 @@ export type WalletBalance = {
    * needs to see.
    */
   availableMinor: number;
+  /**
+   * What the shop owes: every debit, plus a hold with no credit left behind it, less the
+   * credits it has. Deliberately not "how far availableMinor is under zero": a pending
+   * request lowers what can be asked for without being a debt, because it is a claim on
+   * money still in the wallet. Zero in the ordinary case.
+   */
+  owedMinor: number;
   /** Earned and dated, but the release has not come round yet. Part of grossEarnedMinor. */
   pendingReleaseMinor: number;
   /** Earned but not a promise yet - a cash order waiting on its remittance. Part of grossEarnedMinor. */
@@ -576,6 +583,18 @@ export const walletBalanceOf = (
     grossEarnedMinor: credits - reversed - chargedBack,
     availableMinor:
       availableCredits - availableDebits - heldMinor - pendingRequestMinor - refundReservedMinor,
+    // The shortfall is what the shop owes, not what it has promised. A request nobody has paid
+    // is a claim on money still in the wallet: it lowers what can be asked for - the
+    // `pendingRequestMinor` term above - and it never adds a debt. A hold with no credit left
+    // behind it is a debt, which is why the hold is in this sum and the request is not.
+    // Counting both made a shop holding 1,000 against a 1,000 request read as 1,000 in debt on
+    // its own page and in the admin queue, when the truth was 0 available and 0 owed.
+    //
+    // A reserved refund is money that has not gone back to the buyer yet and a released case
+    // means nothing was owed at all, so neither term belongs here: the seller who withdrew
+    // everything and then had a refund reserved reads available 0.00, owed 0.00, and the
+    // reserved line naming where the money is.
+    owedMinor: Math.max(0, availableDebits + heldMinor - availableCredits),
     pendingReleaseMinor: pendingReleaseNet,
     awaitingRemittanceMinor: awaitingRemittance,
     withdrawnMinor: withdrawn,

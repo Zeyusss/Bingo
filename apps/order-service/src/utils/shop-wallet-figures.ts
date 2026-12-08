@@ -42,7 +42,9 @@ export const shopWalletFigures = async (shopId: string): Promise<ShopWalletFigur
   });
   return {
     availableMinor: Math.max(0, balance.availableMinor),
-    owedMinor: Math.max(0, -(balance.availableMinor + balance.refundReservedMinor)),
+    // The same figure the seller's own page reads, from the one definition in walletBalanceOf:
+    // the admin row and the seller's screen cannot disagree about what a shop owes (row 1183).
+    owedMinor: balance.owedMinor,
     heldMinor,
     pendingRequestMinor,
     refundReservedMinor,
