@@ -33,6 +33,7 @@ export const topShops = async (
         shopId: true,
         total: true,
         refundedMinor: true,
+        refundSettledMinor: true,
         refundStatus: true,
         refundUnattributedAt: true,
       },

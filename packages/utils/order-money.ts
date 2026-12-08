@@ -151,6 +151,7 @@ export const orderMoneyOf = (order: {
   refundedMinor?: number | null;
   refundStatus?: string | null;
   refundUnattributedAt?: Date | string | null;
+  refundSettledMinor?: number | null;
 }): OrderMoney => {
   const netRevenue = netRevenueOf(order);
   const totalMinor = totalMinorOf(order.total);

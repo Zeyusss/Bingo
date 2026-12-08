@@ -545,6 +545,20 @@ model orders {
   // a charge.refunded webhook and the admin clear above all write it, so a later
   // decision is capped at what is left rather than at the order total.
   refundedMinor           Int?
+  // What of that has actually left the platform, in minor units, and when. The two
+  // figures answer different questions and only one of them is revenue: `refundedMinor`
+  // counts a refund the moment it is committed, because that is the cap the next
+  // decision reads, while this counts only money that moved, because that is what
+  // revenue subtracts. A refund recorded with `moneyMoved: false` - a reservation a
+  // decision makes before the provider call - raises the first and not this.
+  //
+  // Nullable on purpose: absent means the row was written before the column existed,
+  // and `netRevenueOf` then falls back to the status rule unchanged, which is what
+  // every row used to be read by. Nothing on such a row says which of its refunds were
+  // partials, so a migration cannot fill this in - see the note in the body of the
+  // change; the only honest repair is a pass against the provider's refund list.
+  refundSettledMinor      Int?
+  refundSettledAt         DateTime?
   // The platform's cut of this order's card payment, in minor units, as it was
   // recorded when the payment intent was minted (application_fee_amount while the
   // charge carried one; the platform's own commission on the order after the

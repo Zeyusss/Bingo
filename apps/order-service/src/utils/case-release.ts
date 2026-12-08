@@ -70,6 +70,7 @@ export const releaseOrderMoneyIfLastCaseClosed = async (input: {
       platformFeeMinor: true,
       platformFeeRecordedAt: true,
       refundedMinor: true,
+      refundSettledMinor: true,
       refundStatus: true,
       refundUnattributedAt: true,
       releasedMinor: true,

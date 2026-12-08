@@ -56,6 +56,10 @@ export const ORDER_LEDGER_SELECT = {
   platformFeeMinor: true,
   platformFeeRecordedAt: true,
   refundedMinor: true,
+  // The settled part of that, which is what `netRevenueOf` subtracts: the planner asks the
+  // money module what the order is worth now, and a projection that omitted this would ask
+  // it a question it answers with the status rule instead.
+  refundSettledMinor: true,
   refundStatus: true,
   refundUnattributedAt: true,
   fundsHeldBy: true,

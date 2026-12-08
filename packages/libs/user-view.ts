@@ -163,6 +163,7 @@ export const sellerDetailSelect = () => ({
           status: true,
           isDeleted: true,
           refundedMinor: true,
+          refundSettledMinor: true,
           refundStatus: true,
           refundUnattributedAt: true,
         },
@@ -182,6 +183,7 @@ const USER_DETAIL_ORDER_VIEW = {
   // The panel's Total Spent is net of refunds, which needs both of these; they
   // are read by the handler and never reach the response.
   refundedMinor: true,
+  refundSettledMinor: true,
   refundStatus: true,
   refundUnattributedAt: true,
 } as const;

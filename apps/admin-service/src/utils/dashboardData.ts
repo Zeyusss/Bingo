@@ -38,6 +38,7 @@ export async function fetchRevenueData() {
         select: {
           total: true,
           refundedMinor: true,
+          refundSettledMinor: true,
           refundStatus: true,
           refundUnattributedAt: true,
         },
