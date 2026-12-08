@@ -511,6 +511,39 @@ describe("the refund queue table", () => {
     expect(html).not.toContain("0.00 EGP");
   });
 
+  it("tells the person which job a settleable row is, in the button and in the reason", () => {
+    // Row 905. "manual" and a stuck "pending" are two different jobs - pay a buyer
+    // nothing was sent to, or confirm a payout that may already have gone - and one
+    // button reading "Mark settled" left the difference to a note a person wrote.
+    const manual = renderToStaticMarkup(
+      React.createElement(RefundsTable, {
+        rows: [{ ...row, settleKind: "pay_by_hand", refundNote: null }],
+        onSettle: () => {},
+      }),
+    );
+    expect(manual).toContain("Record a hand payout");
+    expect(manual).toContain("Nothing was sent");
+    expect(manual).not.toContain("Confirm, then record it");
+
+    const pending = renderToStaticMarkup(
+      React.createElement(RefundsTable, {
+        rows: [
+          {
+            ...row,
+            refundStatus: "pending",
+            refundAttempts: 4,
+            settleKind: "confirm_provider_first",
+            refundNote: null,
+          },
+        ],
+        onSettle: () => {},
+      }),
+    );
+    expect(pending).toContain("Confirm, then record it");
+    expect(pending).toContain("may still be sending");
+    expect(pending).not.toContain("Record a hand payout");
+  });
+
   it("hands the settle action the row's own status, so the page asks the right question", () => {
     // The wiring this test exists for: the page chooses its wording from the
     // status argument, so a table that passed only the id asked a stuck pending
@@ -599,6 +632,35 @@ describe("which queue rows a person can settle", () => {
     const res = await call();
 
     expect(body(res).orders.map((order: any) => order.canSettle)).toEqual([false, false, false]);
+  });
+
+  it("names which of the two jobs a settleable row is, and nothing for the rest", async () => {
+    // Row 905: canSettle answers one question - may this be settled from here - and it
+    // is true for two different jobs. The field is what tells a person whether they are
+    // paying a buyer nothing was sent to, or confirming a payout that may already have
+    // gone, without reading a note.
+    db.orders.findMany.mockResolvedValue([
+      queueRow({ refundStatus: "manual", refundAttempts: 1 }),
+      queueRow({ refundStatus: "pending", refundAttempts: REFUND_QUEUE_STUCK_ATTEMPTS }),
+      queueRow({ refundStatus: "pending", refundAttempts: REFUND_QUEUE_STUCK_ATTEMPTS - 1 }),
+      queueRow({ refundStatus: "manual_pending", refundAttempts: 2 }),
+    ]);
+
+    const res = await call();
+
+    expect(body(res).orders.map((order: any) => order.settleKind)).toEqual([
+      "pay_by_hand",
+      "confirm_provider_first",
+      null,
+      null,
+    ]);
+    // The flag agrees with the field, so a row cannot be settleable with no job named.
+    expect(body(res).orders.map((order: any) => order.canSettle)).toEqual([
+      true,
+      true,
+      false,
+      false,
+    ]);
   });
 });
 

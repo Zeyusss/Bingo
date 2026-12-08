@@ -4218,6 +4218,22 @@ export const getRefundsNeedingAttention = async (
         // Lost or merely open: the row says which, because only one of the two
         // means the money has actually gone back.
         handPayoutBlockedLost: disputeBlock.blocked ? disputeBlock.lost : null,
+        // Which of two different jobs this row is, as a field rather than as a
+        // sentence: "manual" means the provider refused and nothing has been sent, so
+        // a person pays the buyer; a stuck "pending" means the provider took the
+        // refund and may still be sending it, so a person confirms before recording a
+        // payout. A single "can settle" flag read as one action, and the difference
+        // lived in prose in refundNote, which is a note somebody wrote (row 905).
+        settleKind: !disputeBlock.blocked
+          ? order.refundStatus === "manual"
+            ? "pay_by_hand"
+            : order.refundStatus === "pending" &&
+                Number(order.refundAttempts ?? 0) >= REFUND_QUEUE_STUCK_ATTEMPTS
+              ? "confirm_provider_first"
+              : null
+          : null,
+        // Kept, and derived, so the button and the route cannot disagree: a row is
+        // settleable exactly when it has one of the two jobs above.
         canSettle:
           !disputeBlock.blocked &&
           (order.refundStatus === "manual" ||
