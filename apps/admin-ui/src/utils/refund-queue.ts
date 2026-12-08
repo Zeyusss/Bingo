@@ -20,6 +20,14 @@ export interface RefundQueueRow {
    */
   canSettle?: boolean | null;
   /**
+   * Which job this row is, decided by the server from the order's state: pay the buyer
+   * by hand because nothing was sent, or confirm at the provider before recording a
+   * payout because something may still be on its way. The screen cannot work it out
+   * from `canSettle`, which is true for both, and it must not be read from
+   * refundNote, which is a sentence a person wrote.
+   */
+  settleKind?: "pay_by_hand" | "confirm_provider_first" | null;
+  /**
    * True when the row is here because a case owns the refund, not because of what
    * the order says. The provider's own refund can leave the order reading
    * "refunded" while the case is still decided + manual_pending, and only the
@@ -56,6 +64,20 @@ export const settleConfirmText = (refundStatus?: string | null): string =>
     ? "The payment provider may still be sending this refund. Continue only if you have already paid the buyer by hand: this records your payout, marks the order refunded and takes it off the queue."
     : "Have you already sent this refund? This marks the order refunded and takes it off the queue.";
 
+/**
+ * What the row's button offers, in the row's own words.
+ *
+ * Two jobs share one queue: paying a buyer the provider never paid, and confirming a
+ * payout that may already have gone. A button reading "Mark settled" on both leaves the
+ * person to work out which they are doing from the note underneath.
+ */
+export const settleActionLabel = (kind?: RefundQueueRow["settleKind"]): string =>
+  kind === "pay_by_hand"
+    ? "Record a hand payout"
+    : kind === "confirm_provider_first"
+      ? "Confirm, then record it"
+      : "Mark settled";
+
 /** Why a refund needs a person, in words that say what has to happen. */
 export function refundReason(order: RefundQueueRow): string {
   // First, before any invitation: a row a chargeback already took back must not
@@ -66,6 +88,14 @@ export function refundReason(order: RefundQueueRow): string {
   // no state to read: what needs a person is the case, not the money.
   if (order.settleThroughCase) {
     return "The payment provider already sent this refund, and a case on this order is still open. Open the case and settle it to close it.";
+  }
+  // The field first, because it says which job this is without reading a note. The
+  // status switch below stays for a row that arrives without it.
+  if (order.settleKind === "pay_by_hand") {
+    return "Nothing was sent: the payment provider could not send this refund. Pay the buyer by hand, then record it.";
+  }
+  if (order.settleKind === "confirm_provider_first") {
+    return "The payment provider took this refund and may still be sending it. Confirm it at the provider before recording a payout here.";
   }
   switch (order.refundStatus) {
     case "manual_pending":

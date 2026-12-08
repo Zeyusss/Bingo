@@ -7,6 +7,7 @@ import { formatEgp } from "../../../utils/format-currency";
 import {
   refundOutstanding,
   refundReason,
+  settleActionLabel,
   waitedFor,
   type RefundQueueRow,
 } from "../../../utils/refund-queue";
@@ -124,7 +125,7 @@ const RefundsTable = ({
                     disabled={settling === row.id}
                     className="rounded-lg border border-gray-300 px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50"
                   >
-                    {settling === row.id ? "Recording..." : "Mark settled"}
+                    {settling === row.id ? "Recording..." : settleActionLabel(row.settleKind)}
                   </button>
                 )
               ) : row.refundStatus === "manual_pending" ? (
