@@ -26,9 +26,6 @@ const NOISE = [
   /http 401 GET [^ ]*\/api\/(logged-in-seller|logged-in-admin)/,
   /console: Token refresh failed: Request failed with status code 400/,
   /console: Admin fetch failed: 400/,
-  // CI has a dummy Stripe key, so creating a payment intent answers 400 by design
-  /http 400 POST [^ ]*\/order\/api\/create-payment-intent/,
-  /console: AxiosError: Request failed with status code 400/,
   // open question: the admin log-stream socket is refused even with a logged-in
   // admin in CI; masked here until it is checked against a real deployment
   /console: \[LogViewer\] WebSocket error/,

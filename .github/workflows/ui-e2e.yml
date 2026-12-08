@@ -106,7 +106,37 @@ jobs:
       - name: Build services
         run: npx nx run-many -t build -p api-gateway auth-service product-service seller-service order-service admin-service blog-service chatting-service recommendation-service logger-service --parallel=2 --skip-nx-cache
 
+      - name: Start the Stripe stub
+        run: |
+          mkdir -p /tmp/e2e
+          setsid nohup node tests/e2e/stripe-stub-serve.mjs > /tmp/e2e/stripe-stub.log 2>&1 &
+          for i in $(seq 1 20); do
+            if (echo > /dev/tcp/127.0.0.1/12111) 2>/dev/null; then break; fi
+            sleep 1
+          done
+          # Read the call log, do not mint anything: the check after the browser
+          # steps reads this same log, and a probe that creates a payment intent
+          # would put its own call there and make that check pass on its own.
+          code=$(curl -s -o /dev/null -w '%{http_code}' localhost:12111/__calls)
+          echo "stripe stub answers $code on its call log"
+          if [ "$code" != "200" ]; then tail -n 50 /tmp/e2e/stripe-stub.log; exit 1; fi
+
       - name: Start services
+        env:
+          # packages/libs/stripe/client.ts refuses to point a client at a
+          # non-production host unless NODE_ENV is development or test, and this
+          # workflow named neither. The guard is right to refuse; the workflow is
+          # what has to say which environment it is, not the guard that has to
+          # look the other way.
+          NODE_ENV: test
+          # Checkout used to stop at a guard that refused a seller without
+          # Connect, so it never reached the provider here and a dummy key was
+          # enough. It reaches the provider now, and a dummy key is not a key:
+          # the browser checks talk to the stand-in in tests/e2e/stripe-stub.mjs
+          # instead. Unset, the same services talk to the real Stripe API.
+          STRIPE_API_HOST: 127.0.0.1
+          STRIPE_API_PORT: "12111"
+          STRIPE_API_PROTOCOL: http
         run: |
           mkdir -p /tmp/e2e
           cat > /tmp/e2e/start.sh <<'SH'
@@ -152,7 +182,18 @@ jobs:
             name=$1; port=$2; shift 2
             (cd apps/$name && env "$@" PORT=$port nohup npx next dev -p $port > /tmp/e2e/$name.log 2>&1 &)
           }
-          start_ui user-ui 3000 NEXT_PUBLIC_CHATTING_wEBSOCKET_URI=ws://localhost:6006 NEXT_PUBLIC_SERVER_URL=http://localhost:3000 NEXT_PUBLIC_SELLER_SERVER_URI=http://localhost:3000 NEXT_PUBLIC_STRIPE_PUBLIC_KEY=pk_test_dummy
+          # No publishable key on purpose. With one, the checkout page mounts
+          # Stripe Elements and hands a client secret to Stripe.js, which is the
+          # one part of the card flow nothing here stubs: the run would be red on
+          # the provider or green only because the provider's error was masked.
+          # Without a key the page shows the card-unavailable sentence and keeps
+          # cash on delivery - the state a buyer hits when a seller has no
+          # payment account - and that branch is ours end to end. No intent is
+          # minted either, on purpose: the page does not ask the order service for
+          # one when it has no key to mount a form with, so this run does not
+          # exercise the provider path at all. The refund flows in e2e.yml are
+          # what exercise the stand-in.
+          start_ui user-ui 3000 NEXT_PUBLIC_CHATTING_wEBSOCKET_URI=ws://localhost:6006 NEXT_PUBLIC_SERVER_URL=http://localhost:3000 NEXT_PUBLIC_SELLER_SERVER_URI=http://localhost:3000
           start_ui seller-ui 3001 NEXT_PUBLIC_CHATTING_wEBSOCKET_URI=ws://localhost:6006 NEXT_PUBLIC_SERVER_URL=http://localhost:3001 NEXT_PUBLIC_SERVER_URI=http://localhost:3001 NEXT_PUBLIC_USER_UI_LINK=http://localhost:3000
           start_ui admin-ui 3002 NEXT_PUBLIC_SERVER_URI=http://localhost:8080 NEXT_PUBLIC_SOCKET_URI=ws://localhost:6008 NEXT_PUBLIC_USER_UI_LINK=http://localhost:3000
           down=0
@@ -175,6 +216,32 @@ jobs:
       - name: Run browser checks
         if: always()
         run: node tests/ui/ui.mjs
+
+      - name: Check what the checkout asked the provider for
+        if: always()
+        run: |
+          # What this run has to show, and what it cannot. No publishable key is
+          # set, so the checkout page takes the card-unavailable branch and never
+          # asks the order service for an intent: the right state here is no
+          # payment intent at all, and one arriving means a keyless page is
+          # minting charge requests nobody can pay. The readiness probe reads this
+          # log rather than writing to it, so nothing else can put an intent here.
+          #
+          # It cannot show that the services were pointed at the stand-in, because
+          # this run never makes a provider call. The refund flows in e2e.yml are
+          # where that is proven.
+          # A stub that died after the start step must fail this check, not pass
+          # it: an empty answer is not evidence that nothing was asked for.
+          calls=$(curl -sf localhost:12111/__calls) || {
+            echo "the Stripe stand-in is not answering its call log, so this run cannot say what the checkout asked for"
+            exit 1
+          }
+          echo "$calls"
+          if echo "$calls" | grep -q '"path":"/v1/payment_intents"'; then
+            echo "a payment intent reached the provider in a run with no publishable key"
+            exit 1
+          fi
+          echo "no payment intent was minted, which is what a keyless checkout should do"
 
       - name: Screenshot states for the UI review
         if: always()

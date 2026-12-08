@@ -104,6 +104,34 @@ export const startStripeStub = async (port = 12111) => {
         return json(res, 200, intentFor(intentMatch[1]));
       }
 
+      // Checkout updates the intent it already minted when a buyer comes back to
+      // the page with an unchanged amount, and cancels one when the checkout
+      // fails after the intent exists. Both are calls the browser flow makes, so
+      // both are answered here rather than left to the 404 below: a stub that
+      // refuses the one call the flow makes fails as a mystery, which is worse
+      // than a provider refusal because nothing in the run says why.
+      if (req.method === "POST" && intentMatch) {
+        const existing = intentFor(intentMatch[1]);
+        const updated = {
+          ...existing,
+          ...(params.amount ? { amount: Number(params.amount) } : {}),
+          metadata: {
+            ...(existing.metadata ?? {}),
+            ...(params["metadata[sessionId]"] ? { sessionId: params["metadata[sessionId]"] } : {}),
+            ...(params["metadata[userId]"] ? { userId: params["metadata[userId]"] } : {}),
+          },
+        };
+        intents.set(updated.id, updated);
+        return json(res, 200, updated);
+      }
+
+      const intentCancelMatch = /^\/v1\/payment_intents\/([^/]+)\/cancel$/.exec(url.pathname);
+      if (req.method === "POST" && intentCancelMatch) {
+        const cancelled = { ...intentFor(intentCancelMatch[1]), status: "canceled" };
+        intents.set(cancelled.id, cancelled);
+        return json(res, 200, cancelled);
+      }
+
       if (req.method === "POST" && url.pathname === "/v1/refunds") {
         const declinedFor = params.payment_intent ?? null;
         if ((declinesByIntent.get(declinedFor) ?? 0) > 0) {
@@ -134,6 +162,16 @@ export const startStripeStub = async (port = 12111) => {
         const intentId = url.searchParams.get("payment_intent");
         const data = intentId ? refundsByIntent.get(intentId) ?? [] : [];
         return json(res, 200, { object: "list", data, has_more: false, url: "/v1/refunds" });
+      }
+
+      // What the stub has been asked for. The workflow reads this after the
+      // browser run: a stub that answers a probe proves it is listening, not
+      // that the services were pointed at it, and a misspelt STRIPE_API_HOST
+      // starts everything happily and fails later as a 401.
+      if (req.method === "GET" && url.pathname === "/__calls") {
+        // The parameters come back too: a route alone cannot tell a probe from a
+        // service, and the point of this log is what the services sent.
+        return json(res, 200, { calls: calls.map((c) => ({ method: c.method, path: c.path, params: c.params })) });
       }
 
       json(res, 404, {
