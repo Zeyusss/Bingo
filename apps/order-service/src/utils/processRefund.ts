@@ -9,6 +9,45 @@ const logger = createLogger("order-service");
 // unreviewed. See packages/libs/stripe/api-version.ts.
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!, stripeClientOptions());
 
+// What a provider error means for the money this module is trying to send.
+//
+// All three provider calls below used to throw the error they caught away, so a
+// rate limit, a dropped connection and a request Stripe will never accept were
+// the same answer: the queue said the provider was unreadable, the repair attempt
+// never ran, and no line anywhere said why. They are not the same fact. A
+// retryable failure ends when the provider is reachable again; a permanent one
+// ends with a person sending the money, because the same request will be refused
+// however many times it is retried.
+export type ProviderFailure = "retryable" | "permanent";
+
+// Stripe's own error types, split by whether asking again can change the answer.
+const PERMANENT_PROVIDER_ERRORS = new Set([
+  "StripeInvalidRequestError",
+  "StripeCardError",
+  "StripeAuthenticationError",
+  "StripePermissionError",
+  "StripeIdempotencyError",
+]);
+const RETRYABLE_PROVIDER_ERRORS = new Set([
+  "StripeConnectionError",
+  "StripeRateLimitError",
+  // Stripe's own 5xx: the request was fine and the provider could not serve it.
+  "StripeAPIError",
+]);
+
+export const providerFailureOf = (error: any): ProviderFailure => {
+  const type = String(error?.type ?? "");
+  if (PERMANENT_PROVIDER_ERRORS.has(type)) return "permanent";
+  if (RETRYABLE_PROVIDER_ERRORS.has(type)) return "retryable";
+  const status = Number(error?.statusCode ?? error?.status ?? 0);
+  if (status === 429 || status >= 500) return "retryable";
+  if (status >= 400) return "permanent";
+  // No type and no status: a timeout, a socket that died mid-request, or a bug in
+  // this code. Retryable is the direction that cannot send money twice, so it is
+  // the default.
+  return "retryable";
+};
+
 // Stripe charges in minor units; the app stores floats. One place converts,
 // so a refund is always the same number the charge was.
 const toMinorUnits = (total?: number | null): number | undefined =>
@@ -189,14 +228,21 @@ export const processRefund = async (
  * no-provider     = there is no card provider to ask (cash on delivery, paymob,
  *                   or no payment intent on record). A person settles it.
  *
+ * provider-refused = the provider answered the request with a failure that asking
+ *                   again cannot change (an invalid request, a refused key). No
+ *                   refund was issued, and none will be by retrying this: a
+ *                   person settles it. Told apart from "provider-unreadable"
+ *                   because that one ends when the provider is reachable again.
+ *
  * "provider-unreadable" is the answer no caller may act on beyond waiting and
- * asking again, and every caller switches on all six so the compiler fails when
+ * asking again, and every caller switches on all seven so the compiler fails when
  * a new one is added.
  */
 export type RefundIssuedAnswer =
   | "issued"
   | "not-issued"
   | "provider-unreadable"
+  | "provider-refused"
   | "partial"
   | "unattributable"
   | "no-provider";
@@ -230,10 +276,16 @@ export const refundAlreadyIssued = async (
       // smaller page hid this order's refund behind the others'.
       limit: 100,
     });
-  } catch {
+  } catch (error) {
     // Not "no refund": the provider was never asked a question it answered. This
-    // is the outage case, and it must not be mistaken for an answer.
-    return "provider-unreadable";
+    // is the outage case, and it must not be mistaken for an answer - and it is
+    // not the same as a request the provider refuses, which no retry will change.
+    const failure = providerFailureOf(error);
+    logger.error(
+      `Refund check for order ${order.id ?? "(no id)"} on ${order.paymentIntentId}: ` +
+        `the provider could not be read (${failure}): ${String((error as any)?.message ?? error)}`,
+    );
+    return failure === "permanent" ? "provider-refused" : "provider-unreadable";
   }
 
   const expected = toMinorUnits(order.total);
@@ -308,11 +360,18 @@ export const refundAlreadyIssued = async (
       },
     );
     return "issued";
-  } catch {
+  } catch (error) {
     // The repair may have reached the provider before its answer was lost, so the
     // honest answer is that nobody knows. A failed read is not "not-issued":
     // sending another refund on it is the double payment this check exists for.
-    return "provider-unreadable";
+    // A permanent failure is different in one way that matters: the attempt will
+    // be refused again, so the row needs a person rather than another sweep.
+    const failure = providerFailureOf(error);
+    logger.error(
+      `Refund repair for order ${order.id ?? "(no id)"} on ${order.paymentIntentId}: ` +
+        `the provider answered with a failure (${failure}): ${String((error as any)?.message ?? error)}`,
+    );
+    return failure === "permanent" ? "provider-refused" : "provider-unreadable";
   }
 };
 
@@ -367,7 +426,15 @@ export const refundStateAtProvider = async (order: {
       // order's refund behind the others' on a shared intent.
       limit: 100,
     });
-  } catch {
+  } catch (error) {
+    // This function answers what the provider holds, and a failed read holds
+    // nothing either way, so "unknown" stays the answer. The class still goes to
+    // the log: "the provider refuses this request" and "the provider is down" send
+    // whoever reads it to different places.
+    logger.error(
+      `Refund state for order ${order.id ?? "(no id)"} on ${order.paymentIntentId}: ` +
+        `the provider could not be read (${providerFailureOf(error)}): ${String((error as any)?.message ?? error)}`,
+    );
     return "unknown";
   }
 
