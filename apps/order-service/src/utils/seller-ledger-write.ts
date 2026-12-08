@@ -1,0 +1,348 @@
+// The only writer of a seller's ledger rows.
+//
+// The rules live in packages/utils/seller-ledger.ts; this file does three things
+// and nothing else: it reads the order the rules need, it writes the rows the
+// rules ask for, and it refuses to write a row twice.
+//
+// "Refuses" is the database's job, not this file's. Every row carries an
+// idempotency key that is a function of what happened (`order:<id>:earning`, and
+// a refund's key carries the order's cumulative refunded amount), and the column
+// is unique. So a delivery confirmed twice, a webhook redelivered, a job that
+// overlaps itself and a retry after a timeout all converge on one row: the second
+// write fails on the index and this file reads that failure as "already written",
+// which is the answer it wanted. There is no read-then-write window to lose.
+//
+// What this file does not do is decide whether money moved. It cannot: the order
+// and the case records decide that, and a ledger that made up its own mind would
+// be the second source of truth the wallet exists to avoid. Every amount written
+// here is orderMoneyOf(order) at the moment the money became the seller's, and
+// tests/integration/seller-wallet-ledger.spec.ts re-derives the whole ledger from
+// the orders to prove it.
+import prisma from "@packages/libs/prisma";
+import { isCashOnDelivery } from "@packages/utils/payment-method";
+import {
+  DEFAULT_RELEASE_DELAY_DAYS,
+  SELLER_ENTRY,
+  SELLER_LEDGER_ACCOUNT,
+  chargebackEntryFor,
+  earningEntryFor,
+  reversalEntryFor,
+  sellerEarningMinorOf,
+  type OrderForLedger,
+  type PlannedEntry,
+} from "@packages/utils/seller-ledger";
+
+/**
+ * The columns the planner reads. `orderMoneyOf` answers null for a card order
+ * whose fee was never recorded, and it can only say that if the fee column is
+ * selected - a narrowed projection would report every order at no fee and hand
+ * the platform's cut to the shop.
+ */
+export const ORDER_LEDGER_SELECT = {
+  id: true,
+  shopId: true,
+  status: true,
+  isDeleted: true,
+  paymentMethod: true,
+  total: true,
+  platformFeeMinor: true,
+  refundedMinor: true,
+  refundStatus: true,
+  refundUnattributedAt: true,
+  fundsHeldBy: true,
+  deliveryStatus: true,
+  deliveredAt: true,
+  deliveryConfirmedAt: true,
+  cashRemittedAt: true,
+} as const;
+
+const isDuplicateKey = (error: any): boolean =>
+  error?.code === "P2002" ||
+  // Prisma reports the Mongo connector's E11000 as a P2002, but a raw write or a
+  // future client version may surface the driver's own code. Reading both is the
+  // difference between "already written" and a crash on a retry.
+  error?.code === 11000;
+
+const writePlanned = async (
+  shopId: string,
+  orderId: string,
+  plan: PlannedEntry,
+): Promise<"written" | "already"> => {
+  try {
+    await prisma.ledger_entries.create({
+      data: {
+        orderId,
+        shopId,
+        account: SELLER_LEDGER_ACCOUNT,
+        entryType: plan.entryType,
+        amountMinor: plan.amountMinor,
+        direction: plan.direction,
+        availableAt: plan.availableAt,
+        memo: plan.memo,
+        idempotencyKey: plan.idempotencyKey,
+      },
+    });
+    return "written";
+  } catch (error: any) {
+    if (isDuplicateKey(error)) return "already";
+    throw error;
+  }
+};
+
+/** The seller's release delay for a shop, or the platform default. */
+export const releaseDelayDaysForShop = async (shopId: string): Promise<number> => {
+  const shop = await prisma.shops.findUnique({
+    where: { id: shopId },
+    select: { sellers: { select: { releaseDelayDays: true } } },
+  });
+  const configured = (shop as any)?.sellers?.releaseDelayDays;
+  return typeof configured === "number" && Number.isFinite(configured)
+    ? Math.max(0, configured)
+    : DEFAULT_RELEASE_DELAY_DAYS;
+};
+
+export type SyncResult = { written: string[]; skipped: string };
+
+/**
+ * Bring one order's ledger rows up to date. Safe to call on every transition and
+ * safe to call on a timer: the second call writes nothing.
+ *
+ * The earning row is the anchor. A refund's reversal is the difference between
+ * what that row credited and what the order is worth now, so a reversal cannot be
+ * written for an order that never earned.
+ */
+export const syncSellerLedgerForOrder = async (orderId: string): Promise<SyncResult> => {
+  const order = (await prisma.orders.findUnique({
+    where: { id: orderId },
+    select: ORDER_LEDGER_SELECT,
+  })) as OrderForLedger | null;
+
+  if (!order) return { written: [], skipped: "order-not-found" };
+  if (!order.shopId) return { written: [], skipped: "order-has-no-shop" };
+
+  const written: string[] = [];
+  const shopId = String(order.shopId);
+
+  // The earning first, and its row is read back rather than assumed: an order
+  // that earned last week at a different release delay keeps the delay it
+  // earned under, because the amount this file compares against has to be the
+  // amount the ledger actually holds.
+  // The seller's release delay is only read when the order can actually earn,
+  // which keeps a cash delivery or an unpaid order from turning a write that has
+  // nothing to do into a shop lookup. It also keeps the admin's delivery route
+  // free of a seller read on the paths that do not need one.
+  const canEarn =
+    order.status === "Paid" &&
+    order.deliveryStatus === "Delivered" &&
+    order.isDeleted !== true &&
+    (isCashOnDelivery(order.paymentMethod) || order.fundsHeldBy === "platform");
+  const earning = earningEntryFor(order, {
+    releaseDelayDays: canEarn ? await releaseDelayDaysForShop(shopId) : DEFAULT_RELEASE_DELAY_DAYS,
+  });
+  if (earning) {
+    if ((await writePlanned(shopId, order.id, earning)) === "written") {
+      written.push(earning.idempotencyKey);
+    }
+  }
+
+  // What this order's rows currently say the seller kept: the credit, less every
+  // reversal already written. A second refund compares against that and not
+  // against the original credit, or it would take back the first refund's share
+  // again and leave the wallet short by it.
+  const recordedRows = (await prisma.ledger_entries.findMany({
+    where: { orderId: order.id, account: SELLER_LEDGER_ACCOUNT },
+    select: { entryType: true, direction: true, amountMinor: true },
+  })) as Array<{ entryType: string; direction: string; amountMinor: number }>;
+
+  const creditedMinor = recordedRows
+    .filter((row) => row.entryType === SELLER_ENTRY.earning && row.direction === "credit")
+    .reduce((sum, row) => sum + row.amountMinor, 0);
+  const alreadyReversedMinor = recordedRows
+    .filter((row) => row.entryType === SELLER_ENTRY.reversal && row.direction === "debit")
+    .reduce((sum, row) => sum + row.amountMinor, 0);
+
+  if (creditedMinor > 0) {
+    // The key carries how many reversals this order already has, not a value read
+    // off the order: the refunded amount can come back down when a case is
+    // reopened, and a key built from it would collide with a later, genuine
+    // refund and be mistaken for one already written.
+    const reversalRows = recordedRows.filter(
+      (row) => row.entryType === SELLER_ENTRY.reversal,
+    ).length;
+    const reversal = reversalEntryFor(order, creditedMinor - alreadyReversedMinor, {
+      reversalSeq: reversalRows + 1,
+    });
+    if (reversal && (await writePlanned(shopId, order.id, reversal)) === "written") {
+      written.push(reversal.idempotencyKey);
+    }
+  }
+
+  // A chargeback is not a refund and is written whether or not the order ever
+  // earned: if the bank takes money the platform collected before delivery, the
+  // seller's wallet still carries the loss, and it may take the balance negative.
+  const chargeback = chargebackEntryFor(order);
+  if (chargeback && (await writePlanned(shopId, order.id, chargeback)) === "written") {
+    written.push(chargeback.idempotencyKey);
+  }
+
+  return { written, skipped: "" };
+};
+
+/**
+ * Sync without ever failing the caller. Every caller of this is a request or a
+ * job that has already done the thing the money is about: a delivery is marked,
+ * a refund has settled. Losing the ledger row is a repair for the reconcile pass,
+ * while a 500 on the delivery would leave the seller unable to mark anything
+ * delivered because the books were briefly unreachable.
+ */
+export const syncSellerLedgerQuietly = async (
+  orderId: string,
+  log: { error: (message: string) => void },
+): Promise<void> => {
+  try {
+    await syncSellerLedgerForOrder(orderId);
+  } catch (error: any) {
+    log.error(
+      `[seller-ledger] could not write the ledger for order ${orderId}: ${error?.message}. The reconcile pass will write it.`,
+    );
+  }
+};
+
+export type LedgerRowForBalance = {
+  orderId: string | null;
+  entryType: string;
+  direction: string;
+  amountMinor: number;
+  availableAt: Date | null;
+  memo: string | null;
+  createdAt: Date;
+};
+
+/** Every row of a shop's wallet, newest first. The balance is a sum over these. */
+export const readShopLedger = async (
+  shopId: string,
+  options: { limit?: number } = {},
+): Promise<LedgerRowForBalance[]> => {
+  const rows = (await prisma.ledger_entries.findMany({
+    where: { account: SELLER_LEDGER_ACCOUNT, shopId },
+    select: {
+      orderId: true,
+      entryType: true,
+      direction: true,
+      amountMinor: true,
+      availableAt: true,
+      memo: true,
+      createdAt: true,
+    },
+    orderBy: { createdAt: "desc" },
+    ...(options.limit ? { take: options.limit } : {}),
+  })) as LedgerRowForBalance[];
+  return rows;
+};
+
+/**
+ * Money a case is holding: the seller's share of every frozen order whose money
+ * has already matured into the wallet.
+ *
+ * A hold is a state and not a movement, so it is not a ledger row and it is not
+ * written here - the case record owns it. It is computed from the rows that exist
+ * (never from the order's total) so the figure can only ever be money the wallet
+ * already counts: holding a release that has not happened yet would take the same
+ * money off twice.
+ */
+export const heldMinorForShop = async (shopId: string): Promise<number> => {
+  const frozen = (await prisma.orders.findMany({
+    where: { shopId, fundsFrozenAt: { isSet: true } },
+    select: { id: true },
+  })) as Array<{ id: string }>;
+  if (frozen.length === 0) return 0;
+
+  const rows = (await prisma.ledger_entries.findMany({
+    where: {
+      account: SELLER_LEDGER_ACCOUNT,
+      shopId,
+      entryType: SELLER_ENTRY.earning,
+      orderId: { in: frozen.map((order) => order.id) },
+    },
+    select: { amountMinor: true, availableAt: true },
+  })) as Array<{ amountMinor: number; availableAt: Date | null }>;
+
+  const now = Date.now();
+  return rows.reduce((sum, row) => {
+    const at = row.availableAt ? new Date(row.availableAt).getTime() : null;
+    if (at === null || Number.isNaN(at) || at > now) return sum;
+    return sum + Math.round(Number(row.amountMinor) || 0);
+  }, 0);
+};
+
+/**
+ * What the wallet deliberately leaves out: orders whose money Stripe transferred
+ * straight to the seller's own connected account at capture.
+ *
+ * These are not a balance and nothing may withdraw them - the seller already has
+ * them - but a screen that shows a smaller number than the seller expects has to
+ * say why, and this is the why. Once no order can be paid this way the figure
+ * goes to zero on its own.
+ */
+export const paidDirectlyToSellerMinor = async (shopId: string): Promise<number> => {
+  // The absence is tested here and not in the where clause on purpose: an order
+  // paid before the switch has no `fundsHeldBy` field at all, and a filter cannot
+  // be trusted to match a field that is not there - this repository has already
+  // been bitten by that on a required column (packages/libs/mongo/unset.ts). The
+  // population is a shop's paid orders, which the wallet's own read already
+  // covers, and the figure falls to zero on its own once no order can be paid
+  // this way.
+  const orders = (await prisma.orders.findMany({
+    where: { shopId, status: "Paid", isDeleted: false },
+    select: ORDER_LEDGER_SELECT,
+  })) as OrderForLedger[];
+
+  return orders.reduce((sum, order) => {
+    // Cash is not in this figure at all. A cash order's money is the courier's
+    // until it is remitted, so it is waiting on a remittance rather than paid
+    // out by Stripe, and the wallet reports it as money that is not a promise
+    // yet rather than as money somebody else is holding for the seller.
+    if (isCashOnDelivery(order.paymentMethod)) return sum;
+    // Only an order that says the money went to the seller counts as paid to the
+    // seller. An absent value is not that answer: it is an order whose fee write
+    // failed, and calling it "already yours" tells the seller they hold money the
+    // platform may be sitting on. Those are counted by `unattributedMinorForShop`
+    // instead, and the wallet says it does not know.
+    if (order.fundsHeldBy !== "seller") return sum;
+    const earning = sellerEarningMinorOf(order);
+    return earning && earning > 0 ? sum + earning : sum;
+  }, 0);
+};
+
+/**
+ * Money the wallet cannot place: orders whose destination was never recorded.
+ *
+ * `fundsHeldBy` is written with the fee, inside the try/catch that lets a failed
+ * fee write go on with the checkout. An order that survived that catch has no
+ * destination on it, and no read can recover which side holds its money without
+ * asking Stripe for the intent. Rather than guess in either direction - counting
+ * it as the seller's, which would pay out money the platform holds, or as already
+ * paid, which would tell the seller they have money they may not - the wallet
+ * excludes it from both figures and reports it here as a gap, with the orders
+ * named so somebody can go and look.
+ */
+export const unattributedMinorForShop = async (
+  shopId: string,
+): Promise<{ minor: number; orderIds: string[] }> => {
+  const orders = (await prisma.orders.findMany({
+    where: { shopId, status: "Paid", isDeleted: false },
+    select: ORDER_LEDGER_SELECT,
+  })) as OrderForLedger[];
+
+  const orderIds: string[] = [];
+  let minor = 0;
+  for (const order of orders) {
+    if (isCashOnDelivery(order.paymentMethod)) continue;
+    if (order.fundsHeldBy === "platform" || order.fundsHeldBy === "seller") continue;
+    const earning = sellerEarningMinorOf(order);
+    if (!earning || earning <= 0) continue;
+    minor += earning;
+    orderIds.push(order.id);
+  }
+  return { minor, orderIds };
+};

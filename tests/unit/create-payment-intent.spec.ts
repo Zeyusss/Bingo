@@ -968,7 +968,7 @@ describe("createPaymentIntent", () => {
     expect(create.metadata.platformFeeMinor).toBe("2000");
     expect(db.orders.updateMany).toHaveBeenCalledWith({
       where: { id: "order-1", status: "pending_payment" },
-      data: { platformFeeMinor: Number(create.metadata.platformFeeMinor) },
+      data: { platformFeeMinor: Number(create.metadata.platformFeeMinor), fundsHeldBy: "platform" },
     });
     expect(res.send).toHaveBeenCalledWith({ clientSecret: "secret_123" });
   });
@@ -990,15 +990,15 @@ describe("createPaymentIntent", () => {
     expect(create.metadata.platformFeeMinor).toBe("20000");
     expect(db.orders.updateMany).toHaveBeenCalledWith({
       where: { id: "order-a", status: "pending_payment" },
-      data: { platformFeeMinor: 10000 },
+      data: { platformFeeMinor: 10000, fundsHeldBy: "platform" },
     });
     expect(db.orders.updateMany).toHaveBeenCalledWith({
       where: { id: "order-b", status: "pending_payment" },
-      data: { platformFeeMinor: 10000 },
+      data: { platformFeeMinor: 10000, fundsHeldBy: "platform" },
     });
     // Nothing carries the cart's whole fee.
     expect(db.orders.updateMany).not.toHaveBeenCalledWith(
-      expect.objectContaining({ data: { platformFeeMinor: 20000 } }),
+      expect.objectContaining({ data: { platformFeeMinor: 20000, fundsHeldBy: "platform" } }),
     );
   });
 
@@ -1015,11 +1015,11 @@ describe("createPaymentIntent", () => {
 
     expect(db.orders.updateMany).toHaveBeenCalledWith({
       where: { id: "order-small", status: "pending_payment" },
-      data: { platformFeeMinor: 1000 },
+      data: { platformFeeMinor: 1000, fundsHeldBy: "platform" },
     });
     expect(db.orders.updateMany).toHaveBeenCalledWith({
       where: { id: "order-big", status: "pending_payment" },
-      data: { platformFeeMinor: 19000 },
+      data: { platformFeeMinor: 19000, fundsHeldBy: "platform" },
     });
     // The shares add up to exactly what the intent charged.
     const shares = db.orders.updateMany.mock.calls
@@ -1072,14 +1072,19 @@ describe("createPaymentIntent", () => {
     expect((globalThis as any).__stripe.paymentIntents.update).not.toHaveBeenCalled();
     expect(db.orders.updateMany).toHaveBeenCalledWith({
       where: { id: "order-1", status: "pending_payment" },
-      data: { platformFeeMinor: 1500 },
+      data: { platformFeeMinor: 1500, fundsHeldBy: "platform" },
     });
     expect(db.orders.updateMany).not.toHaveBeenCalledWith(
-      expect.objectContaining({ data: { platformFeeMinor: 2000 } }),
+      expect.objectContaining({ data: { platformFeeMinor: 2000, fundsHeldBy: "platform" } }),
     );
     expect(res.send).toHaveBeenCalledWith({ clientSecret: "secret_existing" });
   });
 
+  // A reused intent that still carries an application fee is a destination
+  // charge: Stripe pays the seller at capture, so the row records the seller as
+  // the holder and the wallet never counts that money. Stripe has no update that
+  // removes a transfer or an application fee, so this follows the intent rather
+  // than the deploy.
   it("records the application fee a reused intent still carries, not the one the rate computes", async () => {
     // An intent minted before this change keeps its application fee: the fee is
     // a property of the mint and Stripe still collects it on reuse, and this
@@ -1102,7 +1107,7 @@ describe("createPaymentIntent", () => {
     expect((globalThis as any).__stripe.paymentIntents.update).not.toHaveBeenCalled();
     expect(db.orders.updateMany).toHaveBeenCalledWith({
       where: { id: "order-1", status: "pending_payment" },
-      data: { platformFeeMinor: 1500 },
+      data: { platformFeeMinor: 1500, fundsHeldBy: "seller" },
     });
   });
 
@@ -1125,7 +1130,7 @@ describe("createPaymentIntent", () => {
 
     expect(db.orders.updateMany).toHaveBeenCalledWith({
       where: { id: "order-1", status: "pending_payment" },
-      data: { platformFeeMinor: 2000 },
+      data: { platformFeeMinor: 2000, fundsHeldBy: "platform" },
     });
   });
 
@@ -1152,7 +1157,7 @@ describe("createPaymentIntent", () => {
     );
     expect(db.orders.updateMany).toHaveBeenCalledWith({
       where: { id: "order-1", status: "pending_payment" },
-      data: { platformFeeMinor: 2000 },
+      data: { platformFeeMinor: 2000, fundsHeldBy: "platform" },
     });
   });
 
@@ -1178,7 +1183,7 @@ describe("createPaymentIntent", () => {
     expect((globalThis as any).__stripe.paymentIntents.update).not.toHaveBeenCalled();
     expect(db.orders.updateMany).toHaveBeenCalledWith({
       where: { id: "order-1", status: "pending_payment" },
-      data: { platformFeeMinor: 1500 },
+      data: { platformFeeMinor: 1500, fundsHeldBy: "seller" },
     });
   });
 
@@ -1233,7 +1238,7 @@ describe("createPaymentIntent", () => {
     );
     expect(db.orders.updateMany).toHaveBeenCalledWith({
       where: { id: "order-1", status: "pending_payment" },
-      data: { platformFeeMinor: 1500 },
+      data: { platformFeeMinor: 1500, fundsHeldBy: "seller" },
     });
   });
 

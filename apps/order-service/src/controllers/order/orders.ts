@@ -46,6 +46,7 @@ import {
   refundMethodFor,
 } from "../../utils/buyer-refund-copy";
 import { writeAuditLog } from "@packages/libs/audit/audit-log";
+import { syncSellerLedgerQuietly } from "../../utils/seller-ledger-write";
 
 // A charge's refunds, each with its own amount and the order it names.
 //
@@ -2901,6 +2902,15 @@ export const updateDeliveryStatus = async (
       logger.error(`Delivery notification failed for order ${orderId}: ${(notifyError as Error)?.message}`);
     }
 
+    // The delivery is what starts a seller's money on its way into the wallet: a
+    // delivered order earns a ledger row dated by the seller's release delay. It
+    // is written here, after the claim, and it may not fail the response - the
+    // delivery happened, and a row that could not be written is the reconcile
+    // pass's repair rather than a reason to tell the seller their update failed.
+    if (isDelivered) {
+      await syncSellerLedgerQuietly(orderId, logger);
+    }
+
     const updatedOrder = await prisma.orders.findUnique({ where: { id: orderId } });
 
     return res.status(200).json({
@@ -2945,6 +2955,12 @@ export const confirmDeliveryReceived = async (
     if (claimed.count === 0) {
       return sendApiError(res, 409, "The order changed. Reload and try again.");
     }
+
+    // A confirmed cash order is Paid, but its money is not the seller's yet: the
+    // courier holds the cash until it is remitted, so this writes no earning row.
+    // The call is here anyway, because the confirmation is the moment the order
+    // can first have one - and it writes nothing until the remittance exists.
+    await syncSellerLedgerQuietly(orderId, logger);
 
     return res.status(200).json({
       success: true,

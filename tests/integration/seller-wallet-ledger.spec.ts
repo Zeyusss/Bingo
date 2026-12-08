@@ -1,0 +1,480 @@
+/**
+ * The seller wallet's ledger, against a real MongoDB replica set.
+ *
+ * Two things can only be measured here and not with a mock. The first is the
+ * idempotency the wallet rests on: every row's key is unique in the database, so
+ * "the same movement cannot be written twice" is a claim about an index, and a
+ * mocked Prisma can only agree with whatever the code believes. The second is the
+ * re-derivation at the bottom of this file: the ledger is written from the orders,
+ * so a fresh read of the orders must produce exactly the rows that are stored. A
+ * ledger nobody can re-derive is a ledger nobody can trust, and the arithmetic in
+ * that test is worked out by hand from the fixtures rather than by calling the
+ * module that wrote them.
+ *
+ * Needs a replica set:
+ *   MONGO_TEST_URL='mongodb://localhost:27017/bingo_test?replicaSet=rs0&directConnection=true' npm run test:integration
+ */
+const url = process.env.MONGO_TEST_URL ?? "";
+
+let prisma: any;
+let syncSellerLedgerForOrder: (orderId: string) => Promise<{ written: string[]; skipped: string }>;
+let readShopLedger: (shopId: string, options?: { limit?: number }) => Promise<any[]>;
+let heldMinorForShop: (shopId: string) => Promise<number>;
+let paidDirectlyToSellerMinor: (shopId: string) => Promise<number>;
+let unattributedMinorForShop: (shopId: string) => Promise<{ minor: number; orderIds: string[] }>;
+let getSellerWallet: (req: any, res: any, next: any) => Promise<any>;
+let walletBalanceOf: any;
+
+const hexId = () =>
+  Array.from({ length: 24 }, () => "0123456789abcdef"[Math.floor(Math.random() * 16)]).join("");
+
+const insert = async (collection: string, document: Record<string, unknown>) => {
+  const res: any = await prisma.$runCommandRaw({ insert: collection, documents: [document] });
+  if (res.n !== 1) throw new Error(`insert into ${collection} failed: ${JSON.stringify(res)}`);
+};
+
+let shopId: string;
+
+/** A shop with a seller, so the writer can read the seller's release delay. */
+const makeShop = async (releaseDelayDays?: number) => {
+  const seller = hexId();
+  const shop = hexId();
+  const now = new Date();
+  await insert("sellers", {
+    _id: { $oid: seller },
+    name: "Wallet Spec Seller",
+    email: `wallet-${seller}@example.test`,
+    phone_number: `+2001${seller.slice(0, 8)}`,
+    country: "EG",
+    password: "x",
+    ...(releaseDelayDays === undefined ? {} : { releaseDelayDays }),
+    createdAt: { $date: now.toISOString() },
+    updatedAt: { $date: now.toISOString() },
+  });
+  await insert("shops", {
+    _id: { $oid: shop },
+    name: `Wallet Spec Shop ${shop.slice(0, 6)}`,
+    slug: `wallet-spec-${shop}`,
+    category: [],
+    address: "Cairo",
+    socialLinks: [],
+    sellerId: { $oid: seller },
+    createdAt: { $date: now.toISOString() },
+    updatedAt: { $date: now.toISOString() },
+  });
+  return { sellerId: seller, shopId: shop };
+};
+
+type OrderFixture = {
+  id?: string;
+  status?: string;
+  paymentMethod?: string;
+  total?: number;
+  platformFeeMinor?: number;
+  fundsHeldBy?: string | null;
+  deliveryStatus?: string;
+  deliveredAt?: string | null;
+  deliveryConfirmedAt?: string | null;
+  cashRemittedAt?: string | null;
+  refundedMinor?: number | null;
+  refundStatus?: string | null;
+  isDeleted?: boolean;
+  shopId?: string;
+};
+
+const makeOrder = async (fixture: OrderFixture = {}) => {
+  const id = fixture.id ?? hexId();
+  const now = new Date();
+  const document: Record<string, unknown> = {
+    _id: { $oid: id },
+    shopId: { $oid: fixture.shopId ?? shopId },
+    userId: { $oid: hexId() },
+    products: [],
+    total: fixture.total ?? 500,
+    status: fixture.status ?? "Paid",
+    paymentMethod: fixture.paymentMethod ?? "Card",
+    platformFeeMinor: fixture.platformFeeMinor ?? 5000,
+    deliveryStatus: fixture.deliveryStatus ?? "Delivered",
+    isDeleted: fixture.isDeleted ?? false,
+    createdAt: { $date: now.toISOString() },
+    updatedAt: { $date: now.toISOString() },
+  };
+  if (fixture.fundsHeldBy === null) {
+    // Absent, the way every order paid before the switch reads.
+  } else {
+    document.fundsHeldBy = fixture.fundsHeldBy ?? "platform";
+  }
+  if (fixture.deliveredAt !== null) {
+    document.deliveredAt = { $date: fixture.deliveredAt ?? "2026-11-25T10:00:00Z" };
+  }
+  if (fixture.deliveryConfirmedAt) {
+    document.deliveryConfirmedAt = { $date: fixture.deliveryConfirmedAt };
+  }
+  if (fixture.cashRemittedAt) {
+    document.cashRemittedAt = { $date: fixture.cashRemittedAt };
+  }
+  if (fixture.refundedMinor !== null && fixture.refundedMinor !== undefined) {
+    document.refundedMinor = fixture.refundedMinor;
+  }
+  if (fixture.refundStatus) {
+    document.refundStatus = fixture.refundStatus;
+  }
+  await insert("orders", document);
+  return id;
+};
+
+const rowsFor = async (orderId: string) =>
+  (await prisma.ledger_entries.findMany({
+    where: { orderId },
+    select: {
+      entryType: true,
+      direction: true,
+      amountMinor: true,
+      availableAt: true,
+      idempotencyKey: true,
+      shopId: true,
+    },
+    orderBy: { idempotencyKey: "asc" },
+  })) as any[];
+
+const setOrder = async (orderId: string, data: Record<string, unknown>) => {
+  await prisma.orders.update({ where: { id: orderId }, data });
+};
+
+beforeAll(async () => {
+  if (!/replicaSet|mongodb\+srv/.test(url)) {
+    throw new Error(
+      "test:integration needs MONGO_TEST_URL pointing at a replica set, for example " +
+        "'mongodb://localhost:27017/bingo_test?replicaSet=rs0&directConnection=true'.",
+    );
+  }
+
+  process.env.DATABASE_URL = url;
+  process.env.STRIPE_SECRET_KEY = process.env.STRIPE_SECRET_KEY ?? "sk_test_wallet_spec";
+  process.env.KAFKA_ENABLED = "false";
+
+  prisma = require("@packages/libs/prisma").default;
+
+  // The wallet's idempotency is the database's unique index, not a check in the
+  // code, so the index has to exist here exactly as `prisma db push` creates it
+  // in a deployed database. Without this the duplicate cases below pass for the
+  // wrong reason on a database nobody pushed.
+  await prisma.$runCommandRaw({
+    createIndexes: "ledger_entries",
+    indexes: [{ key: { idempotencyKey: 1 }, name: "idempotencyKey_1", unique: true }],
+  });
+  const writer = require("../../apps/order-service/src/utils/seller-ledger-write");
+  syncSellerLedgerForOrder = writer.syncSellerLedgerForOrder;
+  readShopLedger = writer.readShopLedger;
+  heldMinorForShop = writer.heldMinorForShop;
+  paidDirectlyToSellerMinor = writer.paidDirectlyToSellerMinor;
+  unattributedMinorForShop = writer.unattributedMinorForShop;
+  getSellerWallet = require("../../apps/order-service/src/controllers/order/wallet").getSellerWallet;
+  walletBalanceOf = require("../../packages/utils/seller-ledger").walletBalanceOf;
+
+  ({ shopId } = await makeShop());
+});
+
+afterAll(async () => {
+  if (prisma) await prisma.$disconnect();
+});
+
+describe("writing an order's earning", () => {
+  it("writes one credit, dated by the release delay, and writes nothing the second time", async () => {
+    const orderId = await makeOrder();
+    const first = await syncSellerLedgerForOrder(orderId);
+    expect(first.written).toEqual([`order:${orderId}:earning`]);
+
+    const second = await syncSellerLedgerForOrder(orderId);
+    expect(second.written).toEqual([]);
+
+    const rows = await rowsFor(orderId);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].entryType).toBe("sale_earning");
+    expect(rows[0].direction).toBe("credit");
+    // 500.00 taken, 50.00 platform fee, so the seller is owed 450.00.
+    expect(rows[0].amountMinor).toBe(45000);
+    expect(rows[0].shopId).toBe(shopId);
+    expect(new Date(rows[0].availableAt).toISOString()).toBe("2026-12-02T10:00:00.000Z");
+  });
+
+  it("writes one row when two runs race, because the key is the database's", async () => {
+    const orderId = await makeOrder();
+    await Promise.all([
+      syncSellerLedgerForOrder(orderId),
+      syncSellerLedgerForOrder(orderId),
+      syncSellerLedgerForOrder(orderId),
+    ]);
+    expect(await rowsFor(orderId)).toHaveLength(1);
+  });
+
+  it("writes nothing for money Stripe paid to the seller's own account", async () => {
+    const orderId = await makeOrder({ fundsHeldBy: "seller" });
+    await syncSellerLedgerForOrder(orderId);
+    expect(await rowsFor(orderId)).toHaveLength(0);
+    // And it is named rather than silently missing.
+    expect(await paidDirectlyToSellerMinor(shopId)).toBeGreaterThanOrEqual(45000);
+  });
+
+  it("reports an order with no recorded destination as unknown instead of guessing", async () => {
+    // Absent is what a failed fee write leaves behind: the checkout went on, the
+    // destination was never stored, and nothing can say which side holds the
+    // money without asking Stripe. Counting it as the seller's would pay out money
+    // the platform holds; counting it as already paid would tell the seller they
+    // have money they may not. It is excluded from both and named.
+    const orderId = await makeOrder({ fundsHeldBy: null });
+    await syncSellerLedgerForOrder(orderId);
+    expect(await rowsFor(orderId)).toHaveLength(0);
+    // Not added to the paid-directly figure, which another order on this shop
+    // already feeds.
+    const before = await paidDirectlyToSellerMinor(shopId);
+    await syncSellerLedgerForOrder(orderId);
+    expect(await paidDirectlyToSellerMinor(shopId)).toBe(before);
+    const gap = await unattributedMinorForShop(shopId);
+    expect(gap.minor).toBe(45000);
+    expect(gap.orderIds).toContain(orderId);
+  });
+
+  it("writes nothing for a card order whose fee was never recorded", async () => {
+    const orderId = await makeOrder({ platformFeeMinor: 0 });
+    await syncSellerLedgerForOrder(orderId);
+    expect(await rowsFor(orderId)).toHaveLength(0);
+  });
+
+  it("uses the seller's own release delay", async () => {
+    const other = await makeShop(14);
+    const orderId = await makeOrder({ shopId: other.shopId });
+    await syncSellerLedgerForOrder(orderId);
+    const rows = await rowsFor(orderId);
+    expect(new Date(rows[0].availableAt).toISOString()).toBe("2026-12-09T10:00:00.000Z");
+  });
+});
+
+describe("cash on delivery", () => {
+  it("earns nothing until the cash is remitted, then earns it available at once", async () => {
+    const orderId = await makeOrder({
+      paymentMethod: "Cash on Delivery",
+      platformFeeMinor: 0,
+      fundsHeldBy: null,
+      total: 200,
+    });
+    await syncSellerLedgerForOrder(orderId);
+    expect(await rowsFor(orderId)).toHaveLength(0);
+
+    await setOrder(orderId, { cashRemittedAt: new Date("2026-12-06T09:00:00Z") });
+    await syncSellerLedgerForOrder(orderId);
+
+    const rows = await rowsFor(orderId);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].amountMinor).toBe(20000);
+    expect(new Date(rows[0].availableAt).toISOString()).toBe("2026-12-06T09:00:00.000Z");
+  });
+});
+
+describe("a refund after the money matured", () => {
+  it("debits exactly what the refund took, and only once", async () => {
+    const orderId = await makeOrder({
+      total: 400,
+      platformFeeMinor: 4000,
+      deliveredAt: "2026-11-18T10:00:00Z",
+    });
+    await syncSellerLedgerForOrder(orderId);
+    const earned = (await rowsFor(orderId))[0];
+    expect(earned.amountMinor).toBe(36000);
+
+    await setOrder(orderId, { refundedMinor: 10000, refundStatus: "refunded" });
+    const sync = await syncSellerLedgerForOrder(orderId);
+    expect(sync.written).toEqual([`order:${orderId}:reversal:1`]);
+
+    const rows = await rowsFor(orderId);
+    expect(rows).toHaveLength(2);
+    const reversal = rows.find((row) => row.entryType === "sale_reversal");
+    // 100.00 of 400.00 went back, so the fee keeps 3000 of its 4000 and the
+    // seller keeps 27000 of the 36000 credited: 9000 comes back.
+    expect(reversal.amountMinor).toBe(9000);
+    expect(reversal.direction).toBe("debit");
+
+    // A second run of the same refund writes nothing.
+    const again = await syncSellerLedgerForOrder(orderId);
+    expect(again.written).toEqual([]);
+    expect(await rowsFor(orderId)).toHaveLength(2);
+  });
+
+  it("writes a second reversal for a second, larger refund", async () => {
+    const orderId = await makeOrder({
+      total: 400,
+      platformFeeMinor: 4000,
+      deliveredAt: "2026-11-18T10:00:00Z",
+    });
+    await syncSellerLedgerForOrder(orderId);
+    await setOrder(orderId, { refundedMinor: 10000, refundStatus: "refunded" });
+    await syncSellerLedgerForOrder(orderId);
+    await setOrder(orderId, { refundedMinor: 40000, refundStatus: "refunded" });
+    await syncSellerLedgerForOrder(orderId);
+
+    const rows = await rowsFor(orderId);
+    const reversals = rows.filter((row) => row.entryType === "sale_reversal");
+    expect(reversals.map((row) => row.amountMinor).sort((a, b) => a - b)).toEqual([9000, 27000]);
+    // The two together take back the whole credit.
+    expect(reversals.reduce((sum, row) => sum + row.amountMinor, 0)).toBe(36000);
+  });
+});
+
+describe("the balance the seller reads", () => {
+  it("is the ledger summed, with a case's hold taken off what can be withdrawn", async () => {
+    const fresh = await makeShop();
+    const delivered = await makeOrder({ shopId: fresh.shopId, deliveredAt: "2026-11-25T10:00:00Z" });
+    const later = await makeOrder({ shopId: fresh.shopId, deliveredAt: "2026-12-20T10:00:00Z" });
+    await syncSellerLedgerForOrder(delivered);
+    await syncSellerLedgerForOrder(later);
+
+    const rows = await readShopLedger(fresh.shopId);
+    const balance = walletBalanceOf(rows, {
+      now: new Date("2026-12-08T12:00:00Z"),
+      heldMinor: await heldMinorForShop(fresh.shopId),
+      pendingRequestMinor: 0,
+    });
+
+    // The 2026-11-25 delivery released on 2026-12-02, so it is available; the
+    // 2026-12-20 one releases on the 27th and is not.
+    expect(balance.availableMinor).toBe(45000);
+    expect(balance.pendingReleaseMinor).toBe(45000);
+    expect(balance.earnedMinor).toBe(90000);
+    expect(balance.heldMinor).toBe(0);
+  });
+
+  it("holds the money of an order a case has frozen", async () => {
+    const fresh = await makeShop();
+    const orderId = await makeOrder({ shopId: fresh.shopId, deliveredAt: "2026-11-25T10:00:00Z" });
+    await syncSellerLedgerForOrder(orderId);
+    await setOrder(orderId, { fundsFrozenAt: new Date("2026-12-07T10:00:00Z"), openCaseId: hexId() });
+
+    expect(await heldMinorForShop(fresh.shopId)).toBe(45000);
+    const rows = await readShopLedger(fresh.shopId);
+    const balance = walletBalanceOf(rows, {
+      now: new Date("2026-12-08T12:00:00Z"),
+      heldMinor: await heldMinorForShop(fresh.shopId),
+    });
+    expect(balance.availableMinor).toBe(0);
+  });
+
+  it("does not hold a release that has not happened yet, so nothing is taken off twice", async () => {
+    const fresh = await makeShop();
+    const orderId = await makeOrder({ shopId: fresh.shopId, deliveredAt: "2026-12-20T10:00:00Z" });
+    await syncSellerLedgerForOrder(orderId);
+    await setOrder(orderId, { fundsFrozenAt: new Date("2026-12-07T10:00:00Z") });
+    expect(await heldMinorForShop(fresh.shopId)).toBe(0);
+  });
+
+  it("answers the seller's endpoint with the same figures", async () => {
+    const fresh = await makeShop();
+    const orderId = await makeOrder({ shopId: fresh.shopId, deliveredAt: "2026-11-25T10:00:00Z" });
+    await syncSellerLedgerForOrder(orderId);
+
+    const res: any = {
+      statusCode: 0,
+      body: null,
+      status(code: number) {
+        this.statusCode = code;
+        return this;
+      },
+      json(payload: any) {
+        this.body = payload;
+        return this;
+      },
+    };
+    await getSellerWallet({ seller: { id: fresh.sellerId } }, res, (error: any) => {
+      throw error;
+    });
+
+    expect(res.statusCode).toBe(200);
+    expect(res.body.wallet.earnedMinor).toBe(45000);
+    // No withdrawable number is published: nothing writes the refund and chargeback
+    // debits yet, so the figure would be an upper bound offered as spendable money.
+    expect(res.body.wallet.availableMinor).toBeUndefined();
+    expect(res.body.wallet.withdrawalsOpen).toBe(false);
+    expect(res.body.wallet.earnedMinor).toBe(45000);
+    expect(res.body.wallet.currency).toBe("EGP");
+    expect(res.body.statement[0].memo).toContain(orderId);
+  });
+});
+
+describe("re-deriving the ledger from the orders", () => {
+  it("produces exactly the rows that are stored", async () => {
+    const fresh = await makeShop();
+
+    // Worked out by hand, not by calling the module that wrote them:
+    //   A 500.00 taken, 50.00 fee              -> 45000, released 12-08
+    //   B 300.00 taken, 30.00 fee              -> 27000, released 12-12
+    //   C destination charge                   -> nothing
+    //   D cash 200.00, not remitted            -> nothing
+    //   E cash 150.00, remitted 12-06          -> 15000, available 12-06
+    //   F 400.00 taken, 100.00 refunded        -> 36000 credit, 9000 reversal
+    //   G card, fee never recorded             -> nothing
+    const a = await makeOrder({ shopId: fresh.shopId, total: 500, platformFeeMinor: 5000, deliveredAt: "2026-11-25T10:00:00Z" });
+    const b = await makeOrder({ shopId: fresh.shopId, total: 300, platformFeeMinor: 3000, deliveredAt: "2026-12-05T10:00:00Z" });
+    const c = await makeOrder({ shopId: fresh.shopId, fundsHeldBy: null });
+    const d = await makeOrder({
+      shopId: fresh.shopId,
+      paymentMethod: "Cash on Delivery",
+      platformFeeMinor: 0,
+      fundsHeldBy: null,
+      total: 200,
+    });
+    const e = await makeOrder({
+      shopId: fresh.shopId,
+      paymentMethod: "Cash on Delivery",
+      platformFeeMinor: 0,
+      fundsHeldBy: null,
+      total: 150,
+      cashRemittedAt: "2026-12-06T09:00:00Z",
+    });
+    // F is delivered and earns first, then the refund lands: the refund is a
+    // movement of its own and has to appear as one, which is only true if the
+    // credit was written before it.
+    const f = await makeOrder({
+      shopId: fresh.shopId,
+      total: 400,
+      platformFeeMinor: 4000,
+      deliveredAt: "2026-11-18T10:00:00Z",
+    });
+    const g = await makeOrder({ shopId: fresh.shopId, platformFeeMinor: 0 });
+
+    for (const id of [a, b, c, d, e, f, g]) {
+      await syncSellerLedgerForOrder(id);
+    }
+
+    // The refund on F, after its money was already the seller's.
+    await setOrder(f, { refundedMinor: 10000, refundStatus: "refunded" });
+    await syncSellerLedgerForOrder(f);
+
+    const stored = (await readShopLedger(fresh.shopId))
+      .map((row) => `${row.entryType}:${row.direction}:${row.amountMinor}`)
+      .sort();
+
+    expect(stored).toEqual(
+      [
+        "sale_earning:credit:45000",
+        "sale_earning:credit:27000",
+        "sale_earning:credit:15000",
+        "sale_earning:credit:36000",
+        "sale_reversal:debit:9000",
+      ].sort(),
+    );
+
+    // And the balance that follows from it, by hand: everything but B has
+    // matured by 12-08 12:00, so 45000 + 15000 + 36000 is available - and the
+    // 9000 refund came off the credit that had not been released yet, so it is
+    // taken from B's 27000 rather than from the available figure. Charging it to
+    // both would take the same money off twice.
+    const balance = walletBalanceOf(await readShopLedger(fresh.shopId), {
+      now: new Date("2026-12-08T12:00:00Z"),
+      heldMinor: 0,
+      pendingRequestMinor: 0,
+    });
+    expect(balance.availableMinor).toBe(96000);
+    expect(balance.pendingReleaseMinor).toBe(18000);
+    expect(balance.earnedMinor).toBe(114000);
+    expect(balance.reversedMinor).toBe(9000);
+  });
+});

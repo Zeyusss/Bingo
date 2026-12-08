@@ -9,6 +9,8 @@ import {
   verifyingPaymentSession,
   getSellerOrders,
   getSellerPayments,
+  getSellerWallet,
+  recordCashRemittance,
   getOrderDetails,
   updateDeliveryStatus,
   confirmDeliveryReceived,
@@ -248,6 +250,35 @@ router.get(
   }),
   getSellerPayments
 );
+
+// The seller's wallet: what the platform is holding for the shop, and the rows it
+// is holding it from. Read-only, and it reads every row the shop has (a sum, not a
+// page), so it gets a bucket of its own on the payments page's terms: sixty a
+// minute per seller account, far past a person working the page and still a bound
+// on a loop. Written inline where the route is registered for the reason the
+// payments read above records.
+router.get(
+  "/seller/wallet",
+  isAuthenticated,
+  isSeller,
+  rateLimit({
+    windowMs: 60 * 1000,
+    max: 60,
+    store: new RedisRateLimitStore("order-seller-wallet"),
+    standardHeaders: true,
+    legacyHeaders: false,
+    keyGenerator: (req: any) =>
+      req.seller?.id
+        ? `seller-${req.seller.id}`
+        : `ip-${ipKeyGenerator(String(req.ip ?? ""), 56)}`,
+    message: {
+      success: false,
+      message: "Too many wallet refreshes. Please wait a minute and try again.",
+      retryAfter: 60,
+    },
+  }),
+  getSellerWallet
+);
 // The one order the list links to. getOrderDetails already refuses an order whose
 // userId is not the caller's, so a closed account reads its own and nothing else.
 // The two reads a buyer's own order pages make, and the two a closed account can
@@ -456,6 +487,18 @@ router.post(
   isAuthenticatedFresh,
   isAdmin,
   reconciliationAdminRateLimiter, adminCsrf, clearReconciliation
+);
+// Cash that reached the platform for a cash on delivery order. The one money
+// movement a person records by hand, because the courier holds the buyer's cash in
+// between: until it is counted, the seller's wallet does not hold it. Guarded on
+// the order not already carrying a remittance, so a retry or a second admin lands
+// on the same one remittance. Its own bucket on the same per-account limiter the
+// reconciliation clear uses.
+router.post(
+  "/admin-cash-remitted/:orderId",
+  isAuthenticatedFresh,
+  isAdmin,
+  reconciliationAdminRateLimiter, adminCsrf, recordCashRemittance
 );
 router.get("/analytics/seller-abandonment", isAuthenticated, isSeller, getSellerAbandonmentAnalytics);
 router.get("/analytics/admin-abandonment", isAuthenticated, isAdmin, getAdminAbandonmentAnalytics);

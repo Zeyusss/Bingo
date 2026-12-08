@@ -1,0 +1,305 @@
+/**
+ * The seller wallet's rules, without a database.
+ *
+ * The wallet's whole claim is that a seller can be paid the number the ledger
+ * sums, and the ledger is only worth reading if the rules that produce it are
+ * one thing in one place. That is this file: an order in, a row out, and a set of
+ * rows in, a balance out - all pure, so every rule can be stated as a case
+ * instead of as a paragraph.
+ *
+ * The amounts are chosen so that the expected answer is arithmetic a person can
+ * check by hand: an order of 500.00 with a 50.00 platform fee leaves the seller
+ * 450.00, which is 45000 piastres.
+ */
+import {
+  DEFAULT_RELEASE_DELAY_DAYS,
+  SELLER_ENTRY,
+  chargebackEntryFor,
+  earningEntryFor,
+  earningKeyOf,
+  releaseAtOf,
+  reversalEntryFor,
+  walletBalanceOf,
+  type OrderForLedger,
+} from "../../packages/utils/seller-ledger";
+
+const DAY = 24 * 60 * 60 * 1000;
+
+const order = (overrides: Partial<OrderForLedger> = {}): OrderForLedger => ({
+  id: "0123456789abcdef01234567",
+  shopId: "0123456789abcdef01234568",
+  status: "Paid",
+  isDeleted: false,
+  paymentMethod: "Card",
+  total: 500,
+  platformFeeMinor: 5000,
+  refundedMinor: null,
+  refundStatus: null,
+  refundUnattributedAt: null,
+  fundsHeldBy: "platform",
+  deliveryStatus: "Delivered",
+  deliveredAt: new Date("2026-12-01T10:00:00Z"),
+  deliveryConfirmedAt: null,
+  cashRemittedAt: null,
+  ...overrides,
+});
+
+describe("what an order earns its seller", () => {
+  it("credits the order's earning, dated by the seller's release delay", () => {
+    const entry = earningEntryFor(order());
+    expect(entry).not.toBeNull();
+    expect(entry!.entryType).toBe(SELLER_ENTRY.earning);
+    expect(entry!.direction).toBe("credit");
+    // 500.00 taken, 50.00 fee kept by the platform.
+    expect(entry!.amountMinor).toBe(45000);
+    expect(entry!.availableAt).toEqual(
+      new Date(new Date("2026-12-01T10:00:00Z").getTime() + DEFAULT_RELEASE_DELAY_DAYS * DAY),
+    );
+    expect(entry!.idempotencyKey).toBe(earningKeyOf(order().id));
+  });
+
+  it("uses the seller's own release delay when there is one", () => {
+    const entry = earningEntryFor(order(), { releaseDelayDays: 14 });
+    expect(entry!.availableAt).toEqual(
+      new Date(new Date("2026-12-01T10:00:00Z").getTime() + 14 * DAY),
+    );
+  });
+
+  it("starts the clock at the buyer's confirmation when there is one", () => {
+    const entry = earningEntryFor(
+      order({ deliveryConfirmedAt: new Date("2026-12-03T10:00:00Z") }),
+      { releaseDelayDays: 7 },
+    );
+    expect(entry!.availableAt).toEqual(new Date("2026-12-10T10:00:00Z"));
+  });
+
+  it("earns nothing for an order whose money Stripe paid to the seller directly", () => {
+    // A destination charge: the seller's own Stripe account has the money, so a
+    // wallet that counted it would let them withdraw it twice. Absent reads as
+    // this, because every order paid before the switch is one.
+    expect(earningEntryFor(order({ fundsHeldBy: null }))).toBeNull();
+    expect(earningEntryFor(order({ fundsHeldBy: "seller" }))).toBeNull();
+  });
+
+  it("earns nothing before the order is delivered", () => {
+    expect(earningEntryFor(order({ deliveryStatus: "Shipped", deliveredAt: null }))).toBeNull();
+    // Delivered but undated cannot be released on a guess.
+    expect(earningEntryFor(order({ deliveredAt: null, deliveryConfirmedAt: null }))).toBeNull();
+  });
+
+  it("earns nothing for an order that is not paid, or is deleted", () => {
+    expect(earningEntryFor(order({ status: "pending_payment" }))).toBeNull();
+    expect(earningEntryFor(order({ status: "Pending" }))).toBeNull();
+    expect(earningEntryFor(order({ status: "Cancelled" }))).toBeNull();
+    expect(earningEntryFor(order({ isDeleted: true }))).toBeNull();
+  });
+
+  it("earns nothing for a card order whose fee was never recorded, because its earning is unknown", () => {
+    // Zero here would be a claim that the platform took nothing, which is the
+    // direction that pays the shop the platform's cut.
+    expect(earningEntryFor(order({ platformFeeMinor: 0 }))).toBeNull();
+    expect(earningEntryFor(order({ platformFeeMinor: null }))).toBeNull();
+  });
+
+  it("holds cash on delivery until the courier's cash reaches the platform", () => {
+    const cash = order({ paymentMethod: "Cash on Delivery", platformFeeMinor: 0, fundsHeldBy: null });
+    expect(earningEntryFor(cash)).toBeNull();
+
+    const remitted = new Date("2026-12-05T09:00:00Z");
+    const entry = earningEntryFor({ ...cash, cashRemittedAt: remitted });
+    expect(entry).not.toBeNull();
+    // A cash order has no platform fee, so the whole 500.00 is the seller's.
+    expect(entry!.amountMinor).toBe(50000);
+    // Available when the money arrived, not when the release delay expires: the
+    // hold exists for the buyer's window, and the courier's cash is not the
+    // buyer's window.
+    expect(entry!.availableAt).toEqual(remitted);
+  });
+
+  it("converts an earning to piastres without a float drifting", () => {
+    // 9.95 x 1 line is not representable; the earning must still be a whole
+    // number of piastres.
+    const entry = earningEntryFor(order({ total: 9.95, platformFeeMinor: 99 }));
+    expect(entry!.amountMinor).toBe(896);
+    expect(Number.isInteger(entry!.amountMinor)).toBe(true);
+  });
+});
+
+describe("what a refund takes back", () => {
+  it("debits the difference between what was credited and what the order is worth now", () => {
+    const refunded = order({ refundedMinor: 20000, refundStatus: "refunded" });
+    const entry = reversalEntryFor(refunded, 45000, { reversalSeq: 1 });
+    expect(entry).not.toBeNull();
+    expect(entry!.entryType).toBe(SELLER_ENTRY.reversal);
+    expect(entry!.direction).toBe("debit");
+    // 500.00 - 200.00 refunded = 300.00 kept; fee follows the kept share:
+    // 5000 * 30000/50000 = 3000, so the seller keeps 27000. 45000 - 27000 = 18000.
+    expect(entry!.amountMinor).toBe(18000);
+    // The key carries how many reversals this order already has, so a retry finds
+    // this row and a second refund gets its own - and a reopened case that brings
+    // the refunded amount back down cannot make a later refund collide with it.
+    expect(entry!.idempotencyKey).toBe(`order:${refunded.id}:reversal:1`);
+  });
+
+  it("debits nothing when nothing went back", () => {
+    expect(reversalEntryFor(order(), 45000, { reversalSeq: 1 })).toBeNull();
+  });
+
+  it("debits the whole credit when the order was refunded in full", () => {
+    const fully = order({ refundedMinor: 50000, refundStatus: "refunded" });
+    expect(reversalEntryFor(fully, 45000, { reversalSeq: 1 })!.amountMinor).toBe(45000);
+  });
+
+  it("takes only the second refund's share when an order is refunded twice", () => {
+    const first = order({ refundedMinor: 20000, refundStatus: "refunded" });
+    const firstReversal = reversalEntryFor(first, 45000, { reversalSeq: 1 })!;
+    expect(firstReversal.amountMinor).toBe(18000);
+
+    const second = order({ refundedMinor: 50000, refundStatus: "refunded" });
+    // The baseline is the credit less what the first reversal already took, not
+    // the credit: comparing against the credit again would take the first
+    // refund's share back twice and leave the seller short by it.
+    const secondReversal = reversalEntryFor(second, 45000 - firstReversal.amountMinor, { reversalSeq: 2 })!;
+    expect(secondReversal.amountMinor).toBe(27000);
+    expect(firstReversal.amountMinor + secondReversal.amountMinor).toBe(45000);
+  });
+
+  it("keeps a settled refund larger than the order visible instead of clamping it", () => {
+    // netRevenueOf reads negative on purpose: money went out that the shop never
+    // took, and that is the anomaly a person has to be able to see.
+    const over = order({ refundedMinor: 60000, refundStatus: "refunded" });
+    expect(reversalEntryFor(over, 45000, { reversalSeq: 1 })!.amountMinor).toBe(55000);
+
+    // A reservation is not a refund. recordRefundedMinor writes the amount a
+    // decision is about to pay, and releaseRefundedMinor takes it back when that
+    // payout fails; an append-only debit fired on the reservation could not be
+    // taken back, so the row waits for the settled status.
+    const reserved = order({ refundedMinor: 20000, refundStatus: "pending" });
+    expect(reversalEntryFor(reserved, 45000, { reversalSeq: 1 })).toBeNull();
+
+    // A case reopened brings refundedMinor back down. A second, genuine refund of
+    // the same size must still get its own row - the key carries the movement's
+    // sequence, not the order's cumulative amount.
+    const reopened = order({ refundedMinor: 0, refundStatus: null });
+    expect(reversalEntryFor(reopened, 45000, { reversalSeq: 2 })).toBeNull();
+    const secondGenuine = order({ refundedMinor: 20000, refundStatus: "refunded" });
+    const row = reversalEntryFor(secondGenuine, 45000, { reversalSeq: 2 })!;
+    expect(row.idempotencyKey).toBe(`order:${secondGenuine.id}:reversal:2`);
+  });
+});
+
+describe("what the bank takes", () => {
+  it("debits the whole earning on a disputed order", () => {
+    const entry = chargebackEntryFor(order({ refundStatus: "disputed" }));
+    expect(entry!.entryType).toBe(SELLER_ENTRY.chargeback);
+    expect(entry!.direction).toBe("debit");
+    expect(entry!.amountMinor).toBe(45000);
+    expect(entry!.idempotencyKey).toBe(`order:${order().id}:chargeback`);
+  });
+
+  it("writes nothing for an order that is not disputed", () => {
+    expect(chargebackEntryFor(order())).toBeNull();
+  });
+});
+
+describe("releaseAtOf", () => {
+  it("is the delivery plus the delay, and nothing else", () => {
+    expect(releaseAtOf(order(), 3)).toEqual(new Date("2026-12-04T10:00:00Z"));
+    expect(releaseAtOf(order({ deliveryStatus: "Packed" }))).toBeNull();
+  });
+
+  it("falls back to the platform default for a delay that is not a number", () => {
+    expect(releaseAtOf(order(), Number.NaN)).toEqual(
+      new Date(new Date("2026-12-01T10:00:00Z").getTime() + DEFAULT_RELEASE_DELAY_DAYS * DAY),
+    );
+  });
+});
+
+describe("the balance", () => {
+  const now = new Date("2026-12-08T00:00:00Z");
+
+  it("counts a matured credit as available and a future one as pending", () => {
+    const balance = walletBalanceOf(
+      [
+        { entryType: SELLER_ENTRY.earning, direction: "credit", amountMinor: 45000, availableAt: new Date("2026-12-07T00:00:00Z") },
+        { entryType: SELLER_ENTRY.earning, direction: "credit", amountMinor: 30000, availableAt: new Date("2026-12-20T00:00:00Z") },
+      ],
+      { now },
+    );
+    expect(balance.availableMinor).toBe(45000);
+    expect(balance.pendingReleaseMinor).toBe(30000);
+
+    // A refund that lands before the release date is taken off the money that has
+    // not been released yet, not off the available figure: the seller must not read
+    // "30,000 coming on the 12th" beside "-20,000 available" for the same money.
+    const beforeRelease = walletBalanceOf(
+      [
+        { entryType: SELLER_ENTRY.earning, direction: "credit", amountMinor: 45000, availableAt: new Date("2026-12-12T00:00:00Z") },
+        { entryType: SELLER_ENTRY.reversal, direction: "debit", amountMinor: 20000, availableAt: null },
+      ],
+      { now: new Date("2026-12-08T00:00:00Z") },
+    );
+    expect(beforeRelease.pendingReleaseMinor).toBe(25000);
+    expect(beforeRelease.availableMinor).toBe(0);
+    expect(beforeRelease.earnedMinor).toBe(25000);
+    expect(balance.earnedMinor).toBe(75000);
+  });
+
+  it("takes every debit off what is available", () => {
+    const balance = walletBalanceOf(
+      [
+        { entryType: SELLER_ENTRY.earning, direction: "credit", amountMinor: 45000, availableAt: new Date("2026-12-07T00:00:00Z") },
+        { entryType: SELLER_ENTRY.reversal, direction: "debit", amountMinor: 18000, availableAt: null },
+        { entryType: SELLER_ENTRY.chargeback, direction: "debit", amountMinor: 5000, availableAt: null },
+        { entryType: SELLER_ENTRY.withdrawal, direction: "debit", amountMinor: 10000, availableAt: null },
+      ],
+      { now },
+    );
+    expect(balance.availableMinor).toBe(12000);
+    expect(balance.reversedMinor).toBe(18000);
+    expect(balance.chargedBackMinor).toBe(5000);
+    expect(balance.withdrawnMinor).toBe(10000);
+    expect(balance.earnedMinor).toBe(22000);
+  });
+
+  it("counts a credit with no date as money that is not a promise yet", () => {
+    const balance = walletBalanceOf(
+      [{ entryType: SELLER_ENTRY.earning, direction: "credit", amountMinor: 50000, availableAt: null }],
+      { now },
+    );
+    expect(balance.awaitingRemittanceMinor).toBe(50000);
+    expect(balance.availableMinor).toBe(0);
+    expect(balance.pendingReleaseMinor).toBe(0);
+  });
+
+  it("takes a case's hold and a pending request off what can be withdrawn", () => {
+    const balance = walletBalanceOf(
+      [{ entryType: SELLER_ENTRY.earning, direction: "credit", amountMinor: 45000, availableAt: new Date("2026-12-07T00:00:00Z") }],
+      { now, heldMinor: 45000, pendingRequestMinor: 0 },
+    );
+    expect(balance.availableMinor).toBe(0);
+    expect(balance.heldMinor).toBe(45000);
+  });
+
+  it("holds a pending request's amount so two cannot be approved against one balance", () => {
+    const rows = [
+      { entryType: SELLER_ENTRY.earning, direction: "credit", amountMinor: 45000, availableAt: new Date("2026-12-07T00:00:00Z") },
+    ];
+    const first = walletBalanceOf(rows, { now, pendingRequestMinor: 45000 });
+    expect(first.availableMinor).toBe(0);
+    const second = walletBalanceOf(rows, { now, pendingRequestMinor: 45000 });
+    expect(second.availableMinor).toBe(0);
+  });
+
+  it("goes negative rather than hiding that a paid seller was refunded", () => {
+    const balance = walletBalanceOf(
+      [
+        { entryType: SELLER_ENTRY.earning, direction: "credit", amountMinor: 45000, availableAt: new Date("2026-12-07T00:00:00Z") },
+        { entryType: SELLER_ENTRY.withdrawal, direction: "debit", amountMinor: 45000, availableAt: null },
+        { entryType: SELLER_ENTRY.reversal, direction: "debit", amountMinor: 45000, availableAt: null },
+      ],
+      { now },
+    );
+    expect(balance.availableMinor).toBe(-45000);
+  });
+});

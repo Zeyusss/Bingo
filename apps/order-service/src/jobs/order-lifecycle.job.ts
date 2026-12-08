@@ -33,6 +33,7 @@ import {
 import { settlePendingRefund, type PendingRefundOrder, type SettleRefundDeps } from '../utils/settle-pending-refund';
 export { settlePendingRefund };
 export type { PendingRefundOrder, SettleRefundDeps };
+import { syncSellerLedgerQuietly } from "../utils/seller-ledger-write";
 import { receiptSweepQuery } from '../utils/receipt-reminder-filters';
 import { adminRecipient } from '@packages/libs/notify/admins';
 
@@ -866,6 +867,13 @@ export const confirmDeliveredReceiptsJob = scheduleJob('order-confirm-delivered'
           });
           if (claimed.count === 1) {
             logger.info(`[order-lifecycle] Auto-confirmed receipt for COD order ${order.id} 7 days after delivery.`);
+            // A confirmed cash order still has no money in the seller's wallet
+            // until the courier's cash is remitted, so this writes nothing today.
+            // It is called for the same reason the buyer's own confirmation calls
+            // it: the auto-confirm is that transition happening without the buyer,
+            // and one of the two paths writing the ledger would be a difference
+            // nobody could explain from the order.
+            await syncSellerLedgerQuietly(order.id, logger);
           }
         } else if (deliveredMs >= RECEIPT_REMINDER_AFTER_MS && !order.deliveryConfirmReminderSentAt) {
           // The reminder is sent before its stamp is written. The stamp used to
