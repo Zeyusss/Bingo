@@ -125,3 +125,64 @@ describe("the system line in both inboxes", () => {
     );
   });
 });
+
+// The queue's own count, and the pager's disabled state (row 494 follow-up).
+//
+// Two things a rendered page showed that a passing spec had not: the count lived
+// only at the bottom, so on a long queue nothing at the top said there was more,
+// and a dead button looked like a live one that happened to be faint. jsdom does
+// not compute styles, so the styling half is asserted as the classes that make the
+// difference - the render is what proves it looks like a dead button.
+const many = Array.from({ length: 50 }, (_, index) => ({
+  ...request,
+  id: `req-${index + 1}`,
+  orderRef: `#B9C0${String(index + 1).padStart(2, "0")}`,
+}));
+
+it("says how many requests there are beside the title, and gives a dead button a flat shape", async () => {
+  api.get.mockResolvedValue({
+    data: { requests: many, page: 1, limit: 50, total: 51, totalPages: 2 },
+  });
+
+  render(<HelpRequestsPage />);
+  await screen.findAllByTestId("help-request-row");
+
+  // Beside the title, in the same words the pager uses.
+  const count = screen.getByTestId("help-requests-count");
+  expect(count.textContent).toBe("51 open requests, newest first");
+  // The pager still says the same sentence at the bottom, and stays where it was.
+  const pager = screen.getByTestId("help-requests-pager");
+  expect(pager.textContent).toContain("51 open requests");
+  expect(pager.textContent).toContain("Page 1 of 2");
+
+  const previous = screen.getByRole("button", { name: "Previous" }) as HTMLButtonElement;
+  const next = screen.getByRole("button", { name: "Next" }) as HTMLButtonElement;
+
+  expect(previous.disabled).toBe(true);
+  expect(next.disabled).toBe(false);
+  // The dead one is a different shape, not the live pill at half opacity: no fill,
+  // a hairline border and a lighter label.
+  expect(previous.className).toContain("disabled:bg-transparent");
+  expect(previous.className).toContain("disabled:border-gray-200");
+  expect(previous.className).toContain("disabled:text-gray-400");
+  expect(previous.className).not.toContain("disabled:opacity-50");
+  // The live one keeps the pill it had.
+  expect(next.className).toContain("bg-gray-100");
+});
+
+it("counts one request in the singular and says nothing at all when the queue is empty", async () => {
+  api.get.mockResolvedValue({ data: { requests: [request], page: 1, total: 1, totalPages: 1 } });
+
+  const first = render(<HelpRequestsPage />);
+  await screen.findByTestId("help-request-row");
+  expect(screen.getByTestId("help-requests-count").textContent).toBe(
+    "1 open request, newest first"
+  );
+  first.unmount();
+
+  // Zero is the empty card's sentence, not a count above it.
+  api.get.mockResolvedValue({ data: { requests: [], page: 1, total: 0, totalPages: 1 } });
+  render(<HelpRequestsPage />);
+  await screen.findByTestId("help-requests-empty");
+  expect(screen.queryByTestId("help-requests-count")).toBeNull();
+});

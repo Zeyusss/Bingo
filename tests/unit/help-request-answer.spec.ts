@@ -12,7 +12,14 @@ const prisma: any = {
   // itself as the client.
   $transaction: jest.fn(async (fn: any) => fn(prisma)),
   shops: { findUnique: jest.fn() },
-  help_requests: { findUnique: jest.fn(), findMany: jest.fn(), updateMany: jest.fn() },
+  help_requests: {
+    findUnique: jest.fn(),
+    findMany: jest.fn(),
+    // The list pages, so it counts as well as reads: the total is the only thing
+    // that tells a seller the page is not the whole queue (row 494).
+    count: jest.fn(),
+    updateMany: jest.fn(),
+  },
   orders: { findMany: jest.fn() },
   conversationGroup: { findFirst: jest.fn(), create: jest.fn() },
   participant: { createMany: jest.fn(), deleteMany: jest.fn() },
@@ -93,6 +100,8 @@ beforeEach(() => {
   prisma.shops.findUnique.mockResolvedValue({ id: "shop-1", sellerId: "seller-1" });
   prisma.help_requests.findUnique.mockResolvedValue(helpRequest);
   prisma.help_requests.updateMany.mockResolvedValue({ count: 1 });
+  prisma.help_requests.count.mockResolvedValue(1);
+  prisma.orders.findMany.mockResolvedValue([]);
   prisma.conversationGroup.findFirst.mockResolvedValue({ id: "conv-1" });
   prisma.message.create.mockResolvedValue({ id: "msg-1" });
   prisma.notifications.create.mockResolvedValue({ id: "note-1" });
@@ -358,6 +367,53 @@ it("lists only the seller's own unanswered requests, with the order reference", 
     type: "damaged",
     orderStatus: "Paid",
   });
+});
+
+// Row 494: the list read the newest fifty and answered with no total, so a shop
+// with fifty-one open requests could not see the one that had waited longest -
+// and that is the one nearest the case window the same row prints. The queue
+// pages now, and the first page says how many there are.
+it("pages the queue so the request that waited longest is reachable, and says how many there are", async () => {
+  // Fifty-one open requests, oldest first in this array. The handler reads
+  // newest-first, so the last element is the one page one must not be able to
+  // reach without a second page.
+  const open = Array.from({ length: 51 }, (_, index) => ({
+    ...helpRequest,
+    id: `req-${index + 1}`,
+    orderId: `65f1a2b3c4d5e6f7a8b9c0${String(index + 1).padStart(2, "0")}`,
+    createdAt: new Date(Date.UTC(2026, 11, 1, 0, 0, index)),
+  }));
+  prisma.help_requests.count.mockResolvedValue(open.length);
+  prisma.help_requests.findMany.mockImplementation(async (args: any) => {
+    const skip = Number(args.skip ?? 0);
+    const take = Number(args.take ?? 50);
+    return open.slice().reverse().slice(skip, skip + take);
+  });
+
+  const first = makeRes();
+  await listSellerHelpRequests({ seller: { id: "seller-1" }, query: {} } as any, first, next);
+  const firstBody = first.json.mock.calls[0][0];
+
+  // The first page reports a total: a page with no total is a page that reads
+  // as the whole queue.
+  expect(firstBody.total).toBe(51);
+  expect(firstBody.page).toBe(1);
+  expect(firstBody.totalPages).toBe(2);
+  expect(firstBody.requests).toHaveLength(50);
+  // The oldest request is not on it - that is the defect this row names.
+  expect(firstBody.requests.map((row: any) => row.id)).not.toContain("req-1");
+
+  const second = makeRes();
+  await listSellerHelpRequests({ seller: { id: "seller-1" }, query: { page: "2" } } as any, second, next);
+  const secondBody = second.json.mock.calls[0][0];
+
+  // The 51st is reachable, and it is the one that has waited longest.
+  expect(secondBody.page).toBe(2);
+  expect(secondBody.requests).toHaveLength(1);
+  expect(secondBody.requests[0].id).toBe("req-1");
+  expect(prisma.help_requests.findMany.mock.calls[1][0].skip).toBe(50);
+  // Both pages count the same queue, so the total is the queue and not the page.
+  expect(prisma.help_requests.count).toHaveBeenCalledTimes(2);
 });
 
 // The limiter both routes use. byUser reads req.user.id, and a seller token lands

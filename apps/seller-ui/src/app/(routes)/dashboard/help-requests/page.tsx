@@ -7,6 +7,11 @@
 // went wrong, in the buyer's words, the order it is about, and the two answers.
 // Declining is an answer, so it is a button, not an absence of one: silence and
 // refusal must not look the same to the buyer, who is waiting either way.
+//
+// The list pages (row 494). It used to be one screen of fifty with nothing saying
+// there was more, so a shop with a longer queue could not see its oldest requests
+// at all - the ones closest to the window printed on each row. The pager says how
+// many there are, so a seller knows the screen is a page and not the whole queue.
 import React, { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import toast from "react-hot-toast";
@@ -42,15 +47,25 @@ const formatDate = (value: string | null) => {
 export default function HelpRequestsPage() {
   const router = useRouter();
   const [requests, setRequests] = useState<HelpRequest[]>([]);
+  const [page, setPage] = useState(1);
+  const [total, setTotal] = useState(0);
+  const [totalPages, setTotalPages] = useState(1);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [answering, setAnswering] = useState<string | null>(null);
 
-  const load = async () => {
+  const load = async (requestedPage: number = page) => {
     try {
       setLoading(true);
-      const response = await enhancedAxiosInstance.get("/order/api/seller/help-requests");
+      const response = await enhancedAxiosInstance.get(
+        `/order/api/seller/help-requests?page=${requestedPage}`
+      );
       setRequests(response.data?.requests ?? []);
+      // The total is what tells a seller the queue is longer than the page, so a
+      // response without one must not quietly read as "this is everything".
+      setTotal(Number(response.data?.total ?? 0));
+      setTotalPages(Math.max(1, Number(response.data?.totalPages ?? 1)));
+      setPage(Number(response.data?.page ?? requestedPage));
       setLoadError(null);
     } catch (error: any) {
       // A read that failed says so. An empty list here would read as "nobody
@@ -64,8 +79,9 @@ export default function HelpRequestsPage() {
   };
 
   useEffect(() => {
-    load();
-  }, []);
+    load(page);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [page]);
 
   const answer = async (request: HelpRequest, choice: "accept" | "decline") => {
     setAnswering(request.id);
@@ -76,6 +92,9 @@ export default function HelpRequestsPage() {
       );
       const conversationId = response.data?.conversationId;
       setRequests((current) => current.filter((row) => row.id !== request.id));
+      // The answered request left the open queue, so the count the pager prints
+      // moves with it rather than claiming a row that is no longer waiting.
+      setTotal((current) => Math.max(0, current - 1));
       toast.success(
         choice === "accept"
           ? "The buyer has been told you will help."
@@ -100,6 +119,18 @@ export default function HelpRequestsPage() {
       <div className="bg-white border-b border-gray-200 mb-6 shadow-sm rounded-md">
         <div className="px-6 py-4">
           <h1 className="text-2xl font-bold text-gray-900">Help requests</h1>
+          {/* The count sits beside the title, not only under the last row: on a long
+              queue the pager is thousands of pixels down, so this line is the only
+              thing at the top that says the screen is one page of more. It is worded
+              the way the pager words it, so a seller reads one sentence about the
+              queue and not two. Nothing is said at zero: the empty card already says
+              it, and "0 open requests" above that card is a second way of saying the
+              same thing. */}
+          {!loading && !loadError && total > 0 && (
+            <p className="text-sm text-gray-500 mt-1" data-testid="help-requests-count">
+              {total} open {total === 1 ? "request" : "requests"}, newest first
+            </p>
+          )}
           <p className="text-gray-600 mt-2">
             Buyers asking for help with an order. Answering puts a line in your chat with the buyer,
             where they can reply. If you do not answer, the buyer can open a case once their window
@@ -163,6 +194,35 @@ export default function HelpRequestsPage() {
               </div>
             </div>
           ))}
+          {(total > requests.length || page > 1) && (
+            <div
+              className="flex flex-wrap items-center justify-between gap-3 bg-white rounded-lg shadow px-6 py-4"
+              data-testid="help-requests-pager"
+            >
+              <p className="text-sm text-gray-600">
+                Page {page} of {totalPages} · {total} open{" "}
+                {total === 1 ? "request" : "requests"}
+              </p>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPage((current) => Math.max(1, current - 1))}
+                  disabled={page <= 1 || loading}
+                  className="px-3 py-2 rounded text-sm font-medium text-gray-800 bg-gray-100 hover:bg-gray-200 disabled:bg-transparent disabled:border disabled:border-gray-200 disabled:text-gray-400 disabled:hover:bg-transparent"
+                >
+                  Previous
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPage((current) => Math.min(totalPages, current + 1))}
+                  disabled={page >= totalPages || loading}
+                  className="px-3 py-2 rounded text-sm font-medium text-gray-800 bg-gray-100 hover:bg-gray-200 disabled:bg-transparent disabled:border disabled:border-gray-200 disabled:text-gray-400 disabled:hover:bg-transparent"
+                >
+                  Next
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
     </div>
