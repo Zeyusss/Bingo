@@ -1956,13 +1956,15 @@ describe("the seller's loss on a lost chargeback", () => {
   // second debit through and prove nothing about the second run.
   let rows: any[];
   const chargebacks = () => rows.filter((row) => row.entryType === "chargeback_loss");
+  const wonCredits = () => rows.filter((row) => row.entryType === "chargeback_won");
+  // Every credit counts, not only the earning. The helper used to sum sale_earning
+  // credits alone while subtracting every debit, which is asymmetric: a credit that
+  // undoes a debit was invisible to it, so a chargeback_won row cancelling a
+  // chargeback_loss row read as zero movement and passed. Summing what is there is the
+  // only shape that cannot answer a narrower question than the one asked.
   const balance = () =>
-    rows
-      .filter((row) => row.entryType === "sale_earning" && row.direction === "credit")
-      .reduce((sum, row) => sum + row.amountMinor, 0) -
-    rows
-      .filter((row) => row.direction === "debit")
-      .reduce((sum, row) => sum + row.amountMinor, 0);
+    rows.filter((row) => row.direction === "credit").reduce((sum, row) => sum + row.amountMinor, 0) -
+    rows.filter((row) => row.direction === "debit").reduce((sum, row) => sum + row.amountMinor, 0);
   const installLedger = (client: any) => {
     client.ledger_entries.findMany = jest.fn(async (args: any) =>
       rows.filter(
@@ -2029,6 +2031,10 @@ describe("the seller's loss on a lost chargeback", () => {
       idempotencyKey: "order:order-1:chargeback",
     });
     expect(balance()).toBe(0);
+    // No won-dispute credit on this path: the marker says the dispute was lost, and a
+    // credit here would cancel the debit above and leave the seller holding an earning
+    // the bank took back.
+    expect(wonCredits()).toHaveLength(0);
   });
 
   it("still carries it once when the dispute handler wrote the debit first", async () => {

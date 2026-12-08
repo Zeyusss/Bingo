@@ -338,12 +338,24 @@ export const chargebackEntryFor = (order: OrderForLedger): PlannedEntry | null =
  * The gate is the order's own state saying the dispute is over: `disputed` means it
  * is still open and the debit stands. Anything else - a null cleared by the won
  * branch of the webhook, or a refunded status - is a resolved dispute.
+ *
+ * A recorded loss is the other half of that gate. The won branch clears both marker
+ * columns with `chargebackWinClearData`, so a marker still on the order at sync time can
+ * only mean the dispute was lost, and a credit here would cancel the debit on exactly the
+ * path that debit exists for - an order a case had reserved, where the handler never
+ * stamps "disputed". The two rows net to nothing: the seller keeps an earning the bank
+ * took back, and the platform carries the loss while the ledger reads as if nothing
+ * happened.
  */
 export const chargebackWonEntryFor = (
   order: OrderForLedger,
   recordedChargebackDebitMinor: number,
 ): PlannedEntry | null => {
   if (order.refundStatus === "disputed") return null;
+  // A recorded loss is final: the won branch clears both marker columns, so a marker
+  // still here means the dispute was lost and the debit below stands.
+  const lostMinor = Math.round(Number(order.chargebackLostMinor ?? 0));
+  if (order.chargebackLostAt || lostMinor > 0) return null;
   const debit = Math.round(Number(recordedChargebackDebitMinor ?? 0));
   if (!Number.isFinite(debit) || debit <= 0) return null;
   // Dated now, not undated: the money is the seller's the moment the dispute is
