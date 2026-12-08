@@ -294,13 +294,27 @@ export async function fetchShopStats(sellerId: string) {
     }),
   ]);
 
+  // An order whose refund the record cannot attribute - refundUnattributedAt set
+  // and refundedMinor null - is left out of both money figures rather than counted
+  // as a refund of the whole order (row 939). netRevenueOf refuses to call such an
+  // order revenue at all, so `total - net` reads the entire total as refunded,
+  // which is a stronger claim than the row supports: the amount that went back is
+  // exactly what nobody could attribute. The top-selling card in this file already
+  // leaves such an order out of its refunds and says so with a flag, and two cards
+  // in one response disagreeing about one order is a defect rather than a choice,
+  // so the flag travels with this payload too.
+  const attributableRows = revenueRows.filter(
+    (order) => !(order.refundUnattributedAt && order.refundedMinor == null),
+  );
+  const refundsUnattributed = attributableRows.length !== revenueRows.length;
+
   // An order counts as a sale exactly when it is worth money on the revenue card
   // beside it. Fully refunded drops out, and so does a refund with nothing
   // attributed to it; a partly refunded order still counts, because it kept
   // something. Counting every Paid row made the numerator disagree with the
   // revenue next to it, and with the clamp gone that disagreement prints as an
   // overstated rate rather than hiding in a capped score.
-  const totalOrders = revenueRows.filter((order) => netRevenueOf(order) > 0).length;
+  const totalOrders = attributableRows.filter((order) => netRevenueOf(order) > 0).length;
 
   // Paid orders over unique signed-in visitors, and no clamp.
   //
@@ -321,15 +335,18 @@ export async function fetchShopStats(sellerId: string) {
     select: { ratings: true },
   });
 
-  const totalRevenue = revenueRows.reduce((sum, order) => sum + netRevenueOf(order), 0);
+  const totalRevenue = attributableRows.reduce((sum, order) => sum + netRevenueOf(order), 0);
   // The refunds behind the gap between what the shop took and what it kept. The
   // card leads with the net figure, which is what the seller is paid on; this is
   // the cause of it being lower than the money that passed through, and the card
   // names it rather than leaving a smaller number unexplained (row 407).
   const refundsTotal =
-    revenueRows.reduce((sum, order) => sum + Number(order.total ?? 0), 0) - totalRevenue;
+    attributableRows.reduce((sum, order) => sum + Number(order.total ?? 0), 0) - totalRevenue;
   // The money in open chargebacks, reported beside the revenue rather than
-  // subtracted from it: the bank has taken nothing yet (row 840).
+  // subtracted from it: the bank has taken nothing yet (row 840). Read over every
+  // row, including one whose refund cannot be attributed: this figure is about the
+  // chargeback, and a dispute is at risk whether or not the refund behind it was
+  // ever attributed.
   const atRiskTotal = revenueRows
     .filter((order) => order.refundStatus === "disputed")
     .reduce((sum, order) => sum + atRiskOf(order), 0);
@@ -340,6 +357,7 @@ export async function fetchShopStats(sellerId: string) {
     ordersToday,
     totalRevenue,
     refundsTotal,
+    refundsUnattributed,
     atRiskTotal,
     conversionRate,
     averageRating: shopWithRating?.ratings || 0,

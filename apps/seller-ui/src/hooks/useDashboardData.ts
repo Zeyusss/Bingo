@@ -85,6 +85,12 @@ export interface ShopStatsData {
   // revenue, never subtracted from it (row 840). Absent from an older server, so
   // the card treats a missing value as "nothing at risk to name".
   atRiskTotal?: number;
+  // Row 939: true when an order on this shop carries a refund the platform could
+  // not attribute to an order. That order is left out of both figures above
+  // rather than counted as refunded in full, so the card says so instead of
+  // presenting a number it cannot stand behind. Absent from an older server, so a
+  // missing value means "nothing to name".
+  refundsUnattributed?: boolean;
   conversionRate: number;
   averageRating: number;
   // Why the storefront does not show this shop - the seller is blocked, not

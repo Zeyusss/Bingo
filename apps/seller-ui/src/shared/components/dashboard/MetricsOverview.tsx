@@ -84,11 +84,17 @@ export const MetricsOverview: React.FC = () => {
       // zero the line says what was refunded and what it was refunded against,
       // so the number is explained rather than left to be worked out (row 840).
       description:
-        (stats?.totalRevenue || 0) < 0 && stats?.refundsTotal
-          ? `refunds ${formatEgp(stats.refundsTotal)} on ${formatEgp((stats?.totalRevenue || 0) + stats.refundsTotal)} of orders`
-          : stats?.refundsTotal
-            ? `All time, net of ${formatEgp(stats.refundsTotal)} refunds`
-            : "All time earnings",
+        // Row 939: an order carrying a refund the platform could not attribute is
+        // left out of both figures rather than counted as refunded in full, so the
+        // card says which population it is over instead of leaving a seller to
+        // wonder why the money does not add up to their payments page.
+        stats?.refundsUnattributed
+          ? "All time earnings, leaving out refunds it could not attribute to an order"
+          : (stats?.totalRevenue || 0) < 0 && stats?.refundsTotal
+            ? `refunds ${formatEgp(stats.refundsTotal)} on ${formatEgp((stats?.totalRevenue || 0) + stats.refundsTotal)} of orders`
+            : stats?.refundsTotal
+              ? `All time, net of ${formatEgp(stats.refundsTotal)} refunds`
+              : "All time earnings",
       // Beside the revenue, not inside it: a chargeback has taken nothing yet.
       note: stats?.atRiskTotal
         ? `${formatEgp(stats.atRiskTotal)} at risk in open chargebacks`

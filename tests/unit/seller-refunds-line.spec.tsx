@@ -60,6 +60,37 @@ describe("the dashboard's revenue figure carries its refunds", () => {
     expect(result.refundsTotal).toBe(400);
   });
 
+  it("leaves out an order whose refund it cannot attribute, and says so (row 939)", async () => {
+    // refundUnattributedAt set with no amount: netRevenueOf refuses to call the
+    // order revenue at all, so `total - net` used to read the whole 500 as
+    // refunded. The amount that went back is exactly what nobody could attribute,
+    // so the order is out of both figures and the flag says so - which is what the
+    // top-selling card in the same response already does.
+    db.orders.findMany.mockResolvedValue([
+      { total: 1000, refundedMinor: null, refundStatus: null, refundUnattributedAt: null },
+      { total: 500, refundedMinor: null, refundStatus: "refunded", refundUnattributedAt: new Date() },
+    ]);
+
+    const result: any = await fetchShopStats("seller-1");
+
+    expect(result.totalRevenue).toBe(1000);
+    expect(result.refundsTotal).toBe(0);
+    expect(result.refundsUnattributed).toBe(true);
+  });
+
+  it("still reports a chargeback at risk on such an order", async () => {
+    // At risk is about the dispute, not about attribution: the bank may take this
+    // money whether or not the refund behind it was ever attributed to an order.
+    db.orders.findMany.mockResolvedValue([
+      { total: 500, refundedMinor: null, refundStatus: "disputed", refundUnattributedAt: new Date() },
+    ]);
+
+    const result: any = await fetchShopStats("seller-1");
+
+    expect(result.atRiskTotal).toBe(500);
+    expect(result.refundsUnattributed).toBe(true);
+  });
+
   it("does not call a committed-but-unsettled refund money returned", async () => {
     // The writer reserves the whole total under a status that is not "refunded":
     // the money has not moved, so the net figure keeps it and there is no refund
@@ -90,6 +121,22 @@ describe("the revenue card names the refunds", () => {
 
     expect(html).toContain("1,000.00 EGP");
     expect(html).toContain("net of 400.00 EGP refunds");
+  });
+
+  it("names the population it left out when a refund could not be attributed", () => {
+    stats = {
+      totalProducts: 1,
+      activeListings: 1,
+      ordersToday: 0,
+      totalRevenue: 1000,
+      refundsTotal: 0,
+      refundsUnattributed: true,
+      conversionRate: 0,
+      averageRating: 0,
+    };
+    const html = renderToStaticMarkup(React.createElement(MetricsOverview));
+
+    expect(html).toContain("leaving out refunds it could not attribute to an order");
   });
 
   it("keeps the plain label when nothing did", () => {
