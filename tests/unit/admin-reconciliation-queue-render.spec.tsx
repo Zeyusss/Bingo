@@ -317,21 +317,57 @@ describe("the reconciliation queue screen", () => {
 // has to stay scannable: at 1280 that cell is about 106px wide and the 139-character
 // dispute sentence already ran to thirteen lines there.
 describe("a lost-claim order", () => {
-  it("says the state and the whole reason in the action cell, and keeps the Order column clean", async () => {
+  it("says the state and the reason in one paragraph, and the button names it instead of repeating it", async () => {
     respondWith([row({ reconciliationReason: LOST_CLAIM_RECONCILIATION_REASON })]);
     render(<ReconciliationQueuePage />);
 
     // The state, in a line.
     await waitFor(() => expect(screen.getByText("Completion did not go through")).toBeTruthy());
-    // And the whole sentence as text a person can read, not as a title only a mouse can
+
+    // One paragraph of visible text a person can read, not a title only a mouse can
     // find: a touch screen and a keyboard cannot hover, which is what row 1059 was about.
-    expect(screen.getByText(LOST_CLAIM_RECONCILIATION_REASON)).toBeTruthy();
+    const paragraph = document.getElementById("lost-claim-why-ord_01HZX9ABCDEFGH");
+    expect(paragraph).toBeTruthy();
+    const text = paragraph?.textContent ?? "";
+    // Every fact survives, and each is checked as its own sentence.
+    expect(text).toContain("The payment was captured");
+    expect(text).toContain("Nothing was completed and nothing refunded");
+    expect(text).toContain("A person decides whether to complete or refund");
+    expect(text).toContain(
+      "Completing asks the provider first and can close the order as Cancelled instead",
+    );
+    expect(text).toContain("The provider may have already paid the buyer back");
+    // The opening clause the label already carries is not said a second time.
+    const said = (document.body.textContent ?? "").match(/completion did not go through/gi) ?? [];
+    expect(said).toHaveLength(1);
+
+    // The button names that paragraph, and does not print a second block of its own.
+    const button = screen.getByRole("button", { name: "Complete order" });
+    expect(button.getAttribute("aria-describedby")).toBe("lost-claim-why-ord_01HZX9ABCDEFGH");
+    expect(screen.queryByText(/This asks the payment provider first/)).toBeNull();
+    expect(document.getElementById("action-why-ord_01HZX9ABCDEFGH")).toBeNull();
+
     // The Order column is the cell carrying the order's id, and it holds the id and the
     // date and nothing else.
     const orderLink = document.querySelector('a[href="/order/ord_01HZX9ABCDEFGH"]');
     expect(orderLink).toBeTruthy();
     const orderCell = orderLink?.closest("td") ?? null;
     expect(orderCell).toBeTruthy();
-    expect(orderCell?.textContent ?? "").not.toContain(LOST_CLAIM_RECONCILIATION_REASON);
+    expect(orderCell?.textContent ?? "").not.toContain("The payment was captured");
+  });
+
+  it("leaves every other row's action explanation where it was", async () => {
+    respondWith([row()]);
+    render(<ReconciliationQueuePage />);
+
+    await waitFor(() => expect(screen.getByRole("button", { name: "Complete order" })).toBeTruthy());
+    // Not a lost-claim row, so the button still carries its own paragraph and names it.
+    const explanation = document.getElementById("action-why-ord_01HZX9ABCDEFGH");
+    expect(explanation).toBeTruthy();
+    expect(explanation?.textContent ?? "").toContain("This asks the payment provider first");
+    expect(
+      screen.getByRole("button", { name: "Complete order" }).getAttribute("aria-describedby"),
+    ).toBe("action-why-ord_01HZX9ABCDEFGH");
+    expect(document.getElementById("lost-claim-why-ord_01HZX9ABCDEFGH")).toBeNull();
   });
 });
