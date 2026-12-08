@@ -1,3 +1,4 @@
+import { REFUND_WAITING_TIME } from "@packages/utils/refund-copy";
 import { isCashOnDelivery } from "./payment-method";
 
 // One source for the words a buyer is told about a refund. Three places used to
@@ -7,8 +8,9 @@ import { isCashOnDelivery } from "./payment-method";
 // cancellation told the buyer the stock was back, which is the seller's line.
 //
 // The rules, written here so the next edit does not have to rediscover them:
-// one waiting time and one hand-over deadline, both below and both interpolated
-// rather than retyped; a pending refund never says the provider has it; a manual
+// one waiting time and one hand-over deadline, the waiting time in
+// packages/utils/refund-copy.ts and the deadline below, both interpolated rather
+// than retyped; a pending refund never says the provider has it; a manual
 // refund says the money is still owed rather than only what is happening to it;
 // and nothing promises a notification or a hand-over the calling path does not
 // actually perform.
@@ -21,10 +23,12 @@ import { isCashOnDelivery } from "./payment-method";
 export const refundMethodFor = (order: { paymentMethod?: string | null }): "cash" | "card" =>
   isCashOnDelivery(order.paymentMethod) ? "cash" : "card";
 
-// How long money takes to show up, in every refund message. The order page says
-// the same, and a second wording is how "a few days" and "5 to 10 business days"
-// ended up in the same product.
-export const REFUND_WAITING_TIME = "5 to 10 business days";
+// How long money takes to show up, in every refund message. The words live in
+// packages/utils/refund-copy.ts, beside the buyer-facing sentences that also say
+// them: this module cannot be imported by a package, so the constant travels the
+// other way and is re-exported here for this service's callers. A second copy is
+// how two different promises about one refund ended up in the same product.
+export { REFUND_WAITING_TIME };
 
 // When an unconfirmed refund stops being the buyer's wait and becomes a
 // person's job. The reconciliation job hands over after 24 hours, so this reads
@@ -191,8 +195,8 @@ export const buyerRefundCopy: Record<
     // exists to pay it. Saying only what is happening reads as a refusal, which
     // is the one thing this message must not do.
     // Cash on delivery is handed over, not sent to a card: telling that buyer to
-    // watch a statement for 5 to 10 business days describes a mechanism the money
-    // is not going through.
+    // watch a statement for the card's waiting time describes a mechanism the
+    // money is not going through.
     message:
       options.method === "cash"
         ? `${openingClause(options)}. ${MANUAL_REFUND_PROMISE_BUYER} We will arrange the refund with you.`

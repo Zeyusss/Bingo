@@ -19,6 +19,16 @@
 //   actually perform.
 
 /**
+ * How long a card refund takes to show up, in every sentence that says it.
+ *
+ * It lives here rather than in the order service because this module cannot
+ * import from apps: the order service imports this one, and its own messages
+ * interpolate the same words. One string, one place, so the order page and the
+ * order list cannot drift into two different promises about the same refund.
+ */
+export const REFUND_WAITING_TIME = "5 to 10 business days";
+
+/**
  * Every refund state a buyer can be shown. "skipped" is not here: it is the job's
  * own outcome for a row another runner already took, never a state a buyer reads.
  */
@@ -43,7 +53,7 @@ export const refundLineFor = (state: RefundState, method?: "card" | "cash" | nul
     if (method === "cash") {
       return "It was handed back to you in cash, so there is nothing to wait for on a statement.";
     }
-    return "It has been issued to your payment method. It can take 5 to 10 business days to appear on your statement, depending on your bank.";
+    return `It has been issued to your payment method. It can take ${REFUND_WAITING_TIME} to appear on your statement, depending on your bank.`;
   }
   if (state === "pending") {
     return "We are confirming this refund with the payment provider and will tell you as soon as it is confirmed. If we cannot confirm it within a day, our team will take over.";
