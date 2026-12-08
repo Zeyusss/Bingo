@@ -178,9 +178,8 @@ const WithdrawalsPage = () => {
           ) : null}
           {refundReservedMinor > 0 ? (
             <p className="mt-2 text-sm leading-relaxed text-gray-600">
-              {egp(refundReservedMinor, currency)} of your earnings is still going back to
-              buyers in refunds that have not finished processing, so it is not part of what you
-              can request right now.
+              {egp(refundReservedMinor, currency)} of your earnings is going back to buyers in
+              refunds that have not finished processing. It is not part of the figure above.
             </p>
           ) : null}
           {wallet.data?.caveat ? (
