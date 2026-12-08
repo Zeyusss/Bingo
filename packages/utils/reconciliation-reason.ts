@@ -10,6 +10,16 @@
 export const DEFAULT_RECONCILIATION_REASON =
   "Payment captured for an order whose stock is no longer held. The order was not completed and nothing automatic will touch it.";
 
+// Row 482. The sentence a lost claim carries.
+//
+// A lost claim is a different fact from the one the default describes: the
+// order's completion did not go through, and its units may still be held. A
+// person told the stock was released is being pointed at a refund when
+// completing the order may be the right answer, so the stamp and the notice say
+// what actually happened instead.
+export const LOST_CLAIM_RECONCILIATION_REASON =
+  "Payment captured for an order whose completion did not go through. Nothing was completed and nothing was refunded; a person decides whether to complete it or refund the buyer.";
+
 // The reason a chargeback puts on the orders of the payment it disputes.
 //
 // It is its own sentence, not the default, because it is what a won dispute
@@ -32,3 +42,13 @@ export const DISPUTE_RECONCILIATION_REASON =
  */
 export const isDisputeReconciliationReason = (reason?: string | null): boolean =>
   (reason ?? "").trim() === DISPUTE_RECONCILIATION_REASON;
+
+/**
+ * Whether a stamp is the lost-claim sentence.
+ *
+ * The queue screen reads this to keep a 205-character sentence out of the Order
+ * cell and say it where the row's action is. A predicate rather than a second copy
+ * of the sentence, because two copies is how a screen and a notice stop agreeing.
+ */
+export const isLostClaimReconciliationReason = (reason?: string | null): boolean =>
+  (reason ?? "").trim() === LOST_CLAIM_RECONCILIATION_REASON;

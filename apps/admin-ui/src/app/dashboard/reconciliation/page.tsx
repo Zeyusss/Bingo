@@ -20,7 +20,10 @@ import Link from "next/link";
 import { clampPage } from "@packages/utils/list-page";
 import { REFUND_DECIDED_STATES } from "@packages/utils/order-status";
 import { isCashOnDelivery } from "@packages/utils/payment-method";
-import { DEFAULT_RECONCILIATION_REASON } from "@packages/utils/reconciliation-reason";
+import {
+  DEFAULT_RECONCILIATION_REASON,
+  isLostClaimReconciliationReason,
+} from "@packages/utils/reconciliation-reason";
 import { lostChargebackCloseable } from "@packages/utils/reconciliation-chargeback";
 import { AlertTriangle, ChevronLeft, ChevronRight, Copy, RefreshCw } from "lucide-react";
 import axiosInstance from "apps/admin-ui/src/utils/axiosInstance";
@@ -63,6 +66,11 @@ const methodLabel = (method?: string | null) => {
 const ownReason = (reason?: string | null) => {
   const trimmed = (reason ?? "").trim();
   if (!trimmed) return "";
+  // The lost-claim sentence runs to 205 characters, which is thirteen lines in a
+  // cell about 106px wide. It is the reason the row's action exists, so the row
+  // says a short label beside that control and carries the whole sentence on it,
+  // rather than trading a scannable column for a complete sentence.
+  if (isLostClaimReconciliationReason(trimmed)) return "";
   return trimmed === DEFAULT_RECONCILIATION_REASON ? "" : trimmed;
 };
 
@@ -127,6 +135,22 @@ const onRecordRefusal = (row: ReconciliationQueueRow) =>
   isDisputed(row)
     ? "The buyer's bank has this payment under a dispute, so a close is refused until the dispute is settled. Recording an amount here would not change that."
     : "A refund is on this order but the amount is not recorded here, so a close is refused until the whole order is back.";
+
+// What a lost-claim row says about itself, as one paragraph.
+//
+// The stamped reason (`LOST_CLAIM_RECONCILIATION_REASON`) is what is written on the
+// order, and it stays that; this is the row's own sentence. The row used to print the
+// stamp and then, under the Complete order button, a second paragraph explaining what
+// completing does - two blocks of grey text, fifteen lines in a 242px column, with the
+// button in the middle of them. The facts are the same five, in one place: the payment
+// was captured; nothing was completed and nothing refunded; a person decides whether to
+// complete or refund; completing asks the provider first and can close the order as
+// Cancelled instead; and the provider may have already paid the buyer back. The opening
+// clause is gone because the label above already says the completion did not go through.
+const LOST_CLAIM_ROW_SENTENCE =
+  "Payment captured. Nothing was completed and nothing refunded. A person decides: complete " +
+  "or refund. Completing asks the provider first and can close the order as Cancelled " +
+  "instead. The provider may have already paid the buyer back.";
 
 // The date in the row, so an admin on the phone can say "the order from
 // 2 December, e0f001" and paste the id from the copy control.
@@ -451,6 +475,25 @@ const ReconciliationQueuePage = () => {
                           shorter than the titles were so the queue stays scannable; no
                           fact is dropped from them. */}
                       <td className="px-4 py-3 text-right">
+                        {/* Rows 482 and 483. The lost-claim sentence is too long for the
+                            Order column - but a title attribute puts it out of reach of a
+                            touch screen and a keyboard, which is the fault row 1059 named
+                            for the actions. So the row says the state in a line and the
+                            sentence as visible text under it, the same way each action
+                            carries its reason, and on this row it carries the action's
+                            reason too rather than repeating it in a second paragraph. The
+                            Order column keeps the id and the date, and nothing else. */}
+                        {isLostClaimReconciliationReason(row.reconciliationReason) && (
+                          <div
+                            id={`lost-claim-why-${row.id}`}
+                            className="mb-1 max-w-[18rem] text-[11px] leading-snug text-gray-500"
+                          >
+                            <span className="block font-medium text-gray-700">
+                              Completion did not go through
+                            </span>
+                            {LOST_CLAIM_ROW_SENTENCE}
+                          </div>
+                        )}
                         {lostChargebackCloseable(row).ok ? (
                           <div className="flex flex-col items-end gap-1">
                             <button
@@ -512,20 +555,29 @@ const ReconciliationQueuePage = () => {
                             <button
                               onClick={() => void clear(row)}
                               disabled={clearing === row.id}
-                              aria-describedby={`action-why-${row.id}`}
+                              // On a lost-claim row the paragraph above already carries what
+                              // this button does, so the button names it instead of printing a
+                              // second block under itself.
+                              aria-describedby={
+                                isLostClaimReconciliationReason(row.reconciliationReason)
+                                  ? `lost-claim-why-${row.id}`
+                                  : `action-why-${row.id}`
+                              }
                               className="inline-flex items-center gap-2 whitespace-nowrap rounded-lg border border-gray-300 px-3 py-1.5 text-xs font-medium text-gray-700 hover:border-gray-900 hover:bg-gray-900 hover:text-white focus:border-gray-900 focus:bg-gray-900 focus:text-white disabled:opacity-50"
                             >
                               {clearing === row.id ? "Completing..." : "Complete order"}
                             </button>
-                            <p
-                              id={`action-why-${row.id}`}
-                              className="max-w-[18rem] text-[11px] leading-snug text-gray-500"
-                            >
-                              This asks the payment provider first. If the buyer has already been
-                              paid back in full, the order is closed as Cancelled, not completed.
-                              Otherwise it checks the units again and, if they are back, completes
-                              the order and clears the stamp.
-                            </p>
+                            {!isLostClaimReconciliationReason(row.reconciliationReason) && (
+                              <p
+                                id={`action-why-${row.id}`}
+                                className="max-w-[18rem] text-[11px] leading-snug text-gray-500"
+                              >
+                                This asks the payment provider first. If the buyer has already been
+                                paid back in full, the order is closed as Cancelled, not completed.
+                                Otherwise it checks the units again and, if they are back, completes
+                                the order and clears the stamp.
+                              </p>
+                            )}
                           </div>
                         )}
                       </td>
