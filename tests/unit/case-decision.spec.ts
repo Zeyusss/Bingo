@@ -84,6 +84,16 @@ jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
   completeOrders: jest.fn(),
 }));
 
+// Row 836: the completion asks the order's provider whether the payment was taken before it
+// writes Paid and pays the seller. This file is about the decision, not about that answer, so
+// it is pinned to "captured" here; the question itself and the refusals it produces for a
+// declined intent, an unreadable provider and a provider that is not Stripe are proved in
+// case-completion-capture.spec.ts. A decision test that needs the refusal arm should mock it
+// there rather than here.
+jest.mock("../../apps/order-service/src/utils/payment-capture", () => ({
+  captureStateAtProvider: jest.fn(async () => "captured"),
+}));
+
 const prisma = require("@packages/libs/prisma").default;
 const redis = require("@packages/libs/redis").default;
 const { resolveProvider } = require("../../apps/order-service/src/utils/payment-provider");

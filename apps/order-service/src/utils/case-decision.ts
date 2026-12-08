@@ -14,6 +14,7 @@
 // where it was, with the failure recorded, so the same decision can be retried
 // under the same key.
 import { handPayoutBlockedByDispute } from "@packages/utils/reconciliation-chargeback";
+import { captureStateAtProvider } from "./payment-capture";
 import prisma from "@packages/libs/prisma";
 import { buyerRefundCopy, refundMethodFor } from "./buyer-refund-copy";
 import redis from "@packages/libs/redis";
@@ -742,7 +743,7 @@ export const settleManualRefund = async (input: {
  * find. It is never flattened into a cancellation, which would say no sale
  * happened while the money stayed.
  */
-const completeTheOrderTheCaseKept = async (input: {
+export const completeTheOrderTheCaseKept = async (input: {
   orderId: string;
   caseId: string;
   now: Date;
@@ -801,6 +802,33 @@ const completeTheOrderTheCaseKept = async (input: {
     if (!fresh.paymentIntentId) {
       return record(
         "the order records no payment: it carries no payment intent, so nothing was ever charged for it",
+      );
+    }
+    // An intent that exists is not a payment that landed. The check above refuses an order
+    // with no intent at all; this asks the provider what became of the one it has, because a
+    // declined card and an abandoned 3-D Secure challenge both keep their id and both reach
+    // here. Completing on either writes Paid and pays the seller for money nobody took.
+    const capture = await captureStateAtProvider({
+      id: fresh.id,
+      paymentMethod: fresh.paymentMethod ?? null,
+      paymentIntentId: fresh.paymentIntentId ?? null,
+    });
+    if (capture === "not-supported") {
+      // A rail this check has no implementation for. Refusing is the conservative direction
+      // and it is deliberate: an admin reads the rail's name here and knows the completion is
+      // blocked on a missing check rather than on anything the provider said.
+      return record(
+        "the capture check is not implemented for this order's payment rail (Paymob), so whether the money was taken cannot be asked, and a sale is not recorded without an answer",
+      );
+    }
+    if (capture === "unknown") {
+      return record(
+        "the provider could not be read, so whether this order's money was taken is unknown, and a sale is not recorded on a guess",
+      );
+    }
+    if (capture === "not-captured") {
+      return record(
+        "the order's payment was never taken: the provider does not report its intent as succeeded, so there is no sale to stand",
       );
     }
     if (!fresh.userId) {
