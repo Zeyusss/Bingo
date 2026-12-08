@@ -32,6 +32,17 @@ const clientOf = (
 const earning = (orderId: string, amountMinor: number) => ({
   orderId,
   entryType: "sale_earning",
+  direction: "credit",
+  amountMinor,
+  availableAt: PAST,
+});
+
+// A coupon took the order's charge to zero, so its share of the fee, taken on the
+// pre-coupon total, is money the shop owes rather than money it earned.
+const owedEarning = (orderId: string, amountMinor: number) => ({
+  orderId,
+  entryType: "sale_earning",
+  direction: "debit",
   amountMinor,
   availableAt: PAST,
 });
@@ -39,8 +50,27 @@ const earning = (orderId: string, amountMinor: number) => ({
 const reversal = (orderId: string, amountMinor: number) => ({
   orderId,
   entryType: "sale_reversal",
+  direction: "debit",
   amountMinor,
   availableAt: PAST,
+});
+
+describe("heldMinorForShop reads an earning row's direction", () => {
+  // Row 1053 makes a sale_earning row a debit on an order a coupon took to zero. This
+  // reader selected every column but direction and added every sale_earning row, so it
+  // added the fee the shop owes: one frozen order with a 5000 debit earning read as
+  // 5000 held, where the answer is 0. The figure is a payout decision's input.
+  it("holds nothing on an order whose earning is the fee it owes", async () => {
+    const client = clientOf([{ id: "o1" }], [owedEarning("o1", 5000)]);
+    await expect(heldMinorForShop("shop1", client)).resolves.toBe(0);
+  });
+
+  it("takes an owed fee off a credit the same order still holds", async () => {
+    // Both rows cannot come from one order today (one earning key per order), so this
+    // pins the arithmetic rather than a state: a debit is subtracted, not added.
+    const client = clientOf([{ id: "o1" }], [earning("o1", 9000), owedEarning("o1", 5000)]);
+    await expect(heldMinorForShop("shop1", client)).resolves.toBe(4000);
+  });
 });
 
 describe("heldMinorForShop nets a reversal on the same order", () => {

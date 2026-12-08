@@ -553,10 +553,11 @@ export const heldMinorForShop = async (
       },
       orderId: { in: frozen.map((order) => order.id) },
     },
-    select: { orderId: true, entryType: true, amountMinor: true, availableAt: true },
+    select: { orderId: true, entryType: true, direction: true, amountMinor: true, availableAt: true },
   })) as Array<{
     orderId: string | null;
     entryType: string;
+    direction: string;
     amountMinor: number;
     availableAt: Date | null;
   }>;
@@ -567,6 +568,11 @@ export const heldMinorForShop = async (
     const orderId = String(row.orderId ?? "");
     if (!orderId) continue;
     const amount = Math.round(Number(row.amountMinor) || 0);
+    // The row's own direction, not its type. An earning is a debit when a coupon took
+    // the order's charge to zero and left it owing the platform's fee, so a reader that
+    // added every sale_earning row would add the fee the shop owes - reporting a hold on
+    // an order whose net is negative. Read from the row, the same figure the balance
+    // reads, so the two cannot disagree about which way a movement went.
     // The bank taking the order's money is the same shape as a refund taking it back:
     // both are money the order no longer has, so a hold that ignored the chargeback would
     // report a debt on an order whose net is zero - the mirror of the over-release.
@@ -575,9 +581,14 @@ export const heldMinorForShop = async (
       held.set(orderId, (held.get(orderId) ?? 0) - amount);
       continue;
     }
+    // An earning row's own direction, because it is not always a credit: a coupon that
+    // took the order's charge to zero leaves it owing the platform's fee, and that row
+    // is a debit. Adding it reported a hold on an order whose net is negative, and this
+    // figure is what a payout decision reads.
+    const signed = row.direction === "debit" ? -amount : amount;
     const at = row.availableAt ? new Date(row.availableAt).getTime() : null;
     if (at === null || Number.isNaN(at) || at > now) continue;
-    held.set(orderId, (held.get(orderId) ?? 0) + amount);
+    held.set(orderId, (held.get(orderId) ?? 0) + signed);
   }
 
   let total = 0;
