@@ -8,6 +8,7 @@ import { adminRecipient } from "@packages/libs/notify/admins";
 import {
   DEFAULT_RECONCILIATION_REASON,
   DISPUTE_RECONCILIATION_REASON,
+  LOST_CLAIM_RECONCILIATION_REASON,
 } from "@packages/utils/reconciliation-reason";
 import { DELIVERY_STATUSES, isDeliveryStatus } from "@packages/utils/delivery-status";
 import { NET_MONEY_SELECT, ORDER_STATUSES, countsAsSale, isOrderStatus } from "@packages/utils/order-status";
@@ -237,6 +238,53 @@ const tellAdminsAPaidOrderWasCancelled = async (details: {
   }
 };
 
+// A paid order whose row is gone by the time the claim is lost.
+//
+// Row 483: this used to fall into the cancelled branch, so a person was told a
+// payment landed on an order that was "cancelled while it was in flight" - a
+// sentence about a decision somebody made. Nobody cancelled anything here: the
+// row the payment belongs to no longer exists, which is a different problem and
+// a different answer, because there is nothing left to complete and nothing to
+// refund against.
+const tellAdminsAPaidOrderIsMissing = async (details: {
+  orders: Array<any>;
+  sessionId: string;
+  paymentIntentId: string;
+  eventId: string;
+  amountMinor: number | null;
+}) => {
+  const ids = details.orders.map((order: any) => order.id);
+  const total = details.orders.reduce(
+    (sum: number, order: any) => sum + Number(order.total ?? 0),
+    0,
+  );
+  logger.error(
+    `Payment ${details.paymentIntentId} succeeded for session ${details.sessionId}, but order(s) ${ids.join(", ")} no longer exist: there is nothing to complete and nothing to refund against. Needs a person.`,
+  );
+  await notifyAdminsAboutPaidOrders({
+    orderIds: ids,
+    total,
+    sessionId: details.sessionId,
+    paymentIntentId: details.paymentIntentId,
+    title: "Paid order needs reconciliation: the order no longer exists",
+    message: `Payment ${details.paymentIntentId} for checkout session ${details.sessionId} landed on order(s) ${ids.join(", ")} (${total.toFixed(2)} EGP) that no longer exist, so nothing can be completed and nothing can be refunded against them. The money is with the platform: read the payment intent and refund the buyer if the order is really gone.`,
+  });
+  try {
+    await recordReconciliation({
+      eventId: details.eventId,
+      intentId: details.paymentIntentId,
+      sessionId: details.sessionId,
+      kind: "payment landed on an order that no longer exists",
+      amountMinor: details.amountMinor,
+      orderIds: ids,
+    });
+  } catch (queueError) {
+    logger.error(
+      `Could not queue payment ${details.paymentIntentId} for reconciliation after its order(s) ${ids.join(", ")} were found missing: ${(queueError as Error)?.message}`
+    );
+  }
+};
+
 // A paid order whose units were given back before the money landed.
 //
 // The sweep releases an order's stock when it abandons it, so by the time a late
@@ -247,18 +295,27 @@ const tellAdminsAPaidOrderWasCancelled = async (details: {
 // short. So the order is left exactly where it is, marked with the reason, and a
 // person decides whether to refund or re-source. No refund is issued here: that
 // is a policy decision, and the manual-refund queue exists for it.
+// Row 482: why the order is here decides what a person is told. The
+// released-stock case is an order the sweep had already abandoned; a lost claim
+// is an order whose completion never happened, with its units possibly still
+// held. Reusing the first sentence for the second pointed a person at a refund
+// when completing the order may be the right answer.
 const flagPaidOrdersWithoutStock = async (details: {
   orders: Array<any>;
   sessionId: string;
   paymentIntentId: string;
   userId: string;
+  cause: "released-stock" | "lost-claim";
 }) => {
   const ids = details.orders.map((order: any) => order.id);
   const total = details.orders.reduce(
     (sum: number, order: any) => sum + Number(order.total ?? 0),
     0,
   );
-  const reason = DEFAULT_RECONCILIATION_REASON;
+  const lostClaim = details.cause === "lost-claim";
+  const reason = lostClaim
+    ? LOST_CLAIM_RECONCILIATION_REASON
+    : DEFAULT_RECONCILIATION_REASON;
 
   // Only the orders this run actually stamped are the buyer's to hear about:
   // one that left its status in between belongs to whatever moved it.
@@ -295,7 +352,9 @@ const flagPaidOrdersWithoutStock = async (details: {
   }
 
   logger.error(
-    `Payment ${details.paymentIntentId} succeeded for session ${details.sessionId}, but order(s) ${ids.join(", ")} were abandoned and their stock released. Nothing was completed and nothing was refunded: needs a person.`,
+    lostClaim
+      ? `Payment ${details.paymentIntentId} succeeded for session ${details.sessionId}, but order(s) ${ids.join(", ")} lost the claim that completes them and were never completed. Nothing was completed and nothing was refunded: needs a person.`
+      : `Payment ${details.paymentIntentId} succeeded for session ${details.sessionId}, but order(s) ${ids.join(", ")} were abandoned and their stock released. Nothing was completed and nothing was refunded: needs a person.`,
   );
 
   await notifyAdminsAboutPaidOrders({
@@ -303,8 +362,12 @@ const flagPaidOrdersWithoutStock = async (details: {
     total,
     sessionId: details.sessionId,
     paymentIntentId: details.paymentIntentId,
-    title: "Paid order needs reconciliation: its stock was already released",
-    message: `Payment ${details.paymentIntentId} for checkout session ${details.sessionId} landed after the sweep had released the stock of order(s) ${ids.join(", ")} (${total.toFixed(2)} EGP). Nothing was completed or refunded. Decide whether to refund or re-source.`,
+    title: lostClaim
+      ? "Paid order needs reconciliation: it was never completed"
+      : "Paid order needs reconciliation: its stock was already released",
+    message: lostClaim
+      ? `Payment ${details.paymentIntentId} for checkout session ${details.sessionId} landed on order(s) ${ids.join(", ")} (${total.toFixed(2)} EGP) whose completion did not go through. The order is still pending or was abandoned, so check whether its units are still held. Nothing was completed and nothing was refunded. Decide whether to complete the order or refund the buyer.`
+      : `Payment ${details.paymentIntentId} for checkout session ${details.sessionId} landed after the sweep had released the stock of order(s) ${ids.join(", ")} (${total.toFixed(2)} EGP). Nothing was completed or refunded. Decide whether to refund or re-source.`,
   });
 
   // The buyer paid for an order this path deliberately leaves alone, and they
@@ -1084,6 +1147,10 @@ export const createOrder = async (
       //   Paid                         a replay, or another path completed it
       //                                first. Nothing to reconcile: not flagged,
       //                                or every redelivery would raise an alert.
+      //   no row at all                the order the payment belongs to is
+      //                                gone. Its own notice (row 483): nothing
+      //                                was cancelled, and there is nothing left
+      //                                to complete or refund against.
       //   anything else (Cancelled)    the money landed on an order that will
       //                                not be fulfilled. Its own notice, and no
       //                                stamp: the order's status is the record
@@ -1094,6 +1161,7 @@ export const createOrder = async (
       );
       const unclaimed: Array<any> = [];
       const cancelledWhilePaying: Array<any> = [];
+      const missing: Array<any> = [];
       if (lostClaims.length > 0) {
         const currentRows = await prisma.orders.findMany({
           where: { id: { in: lostClaims.map((order: any) => order.id) } },
@@ -1116,6 +1184,13 @@ export const createOrder = async (
             );
             continue;
           }
+          // Row 483: no row at all is not the cancelled case. Nothing was
+          // cancelled; the order is gone, and telling a person it was cancelled
+          // sends them looking for a decision nobody made.
+          if (status === undefined) {
+            missing.push(order);
+            continue;
+          }
           cancelledWhilePaying.push(order);
         }
       }
@@ -1126,12 +1201,36 @@ export const createOrder = async (
       // written first would survive that, leaving an order stamped
       // needs-reconciliation and cancelled-and-refunded at once, with a
       // notification that says nothing was refunded.
-      if (strandedOrders.length > 0 || unclaimed.length > 0) {
+      // Row 482: the two causes get their own notice, because they are different
+      // facts and one sentence for both told a lost-claim order its stock had
+      // been released.
+      if (strandedOrders.length > 0) {
         await flagPaidOrdersWithoutStock({
-          orders: [...strandedOrders, ...unclaimed],
+          orders: strandedOrders,
           sessionId,
           paymentIntentId: paymentIntent.id,
           userId,
+          cause: "released-stock",
+        });
+      }
+      if (unclaimed.length > 0) {
+        await flagPaidOrdersWithoutStock({
+          orders: unclaimed,
+          sessionId,
+          paymentIntentId: paymentIntent.id,
+          userId,
+          cause: "lost-claim",
+        });
+      }
+
+      if (missing.length > 0) {
+        await tellAdminsAPaidOrderIsMissing({
+          orders: missing,
+          sessionId,
+          paymentIntentId: paymentIntent.id,
+          eventId: event.id,
+          amountMinor:
+            Number((paymentIntent as any).amount_received ?? (paymentIntent as any).amount ?? 0) || null,
         });
       }
 

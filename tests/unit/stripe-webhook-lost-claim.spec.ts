@@ -232,11 +232,48 @@ describe("a payment whose order lost its claim after the pre-split", () => {
     );
     expect(stamp?.[0]?.where).toEqual({ id: "order-1", status: "pending_payment" });
 
+    // Row 482: a lost claim is not the released-stock case, and the notice used
+    // to say the stock had been released - pointing a person at a refund when
+    // completing the order may be the right answer. The sentence is its own now,
+    // and the reason stamped on the order is the lost-claim one.
+    const notice = noticeWithTitle("Paid order needs reconciliation: it was never completed");
+    expect(notice).toBeDefined();
+    expect(notice.message).toContain("order-1");
+    expect(notice.message).not.toContain("released the stock");
+    expect(stamp?.[0]?.data?.reconciliationReason).toContain("completion did not go through");
+  });
+
+  it("does not call an order that no longer exists a cancelled one", async () => {
+    // Row 483: the state read answers with nothing, because the row is gone.
+    // That used to land in the cancelled branch, so a person was told the order
+    // "was cancelled while it was in flight" - a decision nobody made.
+    db.orders.findMany.mockImplementation(async (args: any) => {
+      if (args?.where?.id?.in) return [];
+      if (args?.where?.sessionId) return [sessionOrder];
+      return [];
+    });
+    db.orders.updateMany.mockResolvedValue({ count: 0 });
+
+    const { res } = await run();
+
+    expect(res.status).toHaveBeenCalledWith(200);
     const notice = noticeWithTitle(
-      "Paid order needs reconciliation: its stock was already released",
+      "Paid order needs reconciliation: the order no longer exists",
     );
     expect(notice).toBeDefined();
     expect(notice.message).toContain("order-1");
+    expect(notice.message).toContain("no longer exist");
+    // Not the cancelled sentence, and nothing claiming somebody cancelled it.
+    expect(noticeWithTitle("Paid order was cancelled before it completed")).toBeUndefined();
+    // The debt still goes in the queue: a message scrolls away.
+    expect(recordReconciliation).toHaveBeenCalledWith(
+      expect.objectContaining({
+        eventId: "evt_1",
+        intentId: "pi_1",
+        orderIds: ["order-1"],
+        kind: "payment landed on an order that no longer exists",
+      }),
+    );
   });
 
   it("says nothing when the claim was lost to a replay that already completed it", async () => {
