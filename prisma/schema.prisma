@@ -669,6 +669,7 @@ model orders {
   // The refund queue's query: the statuses it lists, in the order it lists
   // them (oldest attempt first), so it is not a collection scan.
   @@index([refundStatus, refundLastAttemptAt])
+  @@index([shopId, refundStatus])
   // One order per shop per checkout session. A retry after an unknown commit
   // re-runs the reservation (which is idempotent) and would otherwise create a
   // second set of orders for the same session; this makes that fail loudly.

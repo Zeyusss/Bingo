@@ -1502,3 +1502,201 @@ describe("a manual refund through the dispute route", () => {
     expect(balance.grossEarnedMinor).toBe(45000);
   });
 });
+
+// ---------------------------------------------------------------------------
+// The refund reservation hold (row 1042's availability term).
+// ---------------------------------------------------------------------------
+
+const { WITHDRAWALS_CLOSED_REASON } = require("@packages/utils/seller-payout-destinations");
+
+const reservedHoldFor = (shop: string): Promise<number> =>
+  require("../../apps/order-service/src/utils/seller-ledger-write").reservedRefundHoldMinorForShop(shop);
+
+/** A destination the request route will accept, so a case can reach its balance check. */
+const payoutMethodFor = async (fresh: { sellerId: string; shopId: string }) => {
+  const id = hexId();
+  const now = new Date();
+  await insert("seller_payout_methods", {
+    _id: { $oid: id },
+    shopId: { $oid: fresh.shopId },
+    sellerId: { $oid: fresh.sellerId },
+    type: "vodafone",
+    holderName: "Wallet Spec Seller",
+    label: "Vodafone",
+    identifierCiphertext: "ciphertext",
+    identifierHash: `hash-${id}`,
+    identifierLast4: "5678",
+    verifiedStatus: "verified",
+    payableAfter: { $date: new Date(now.getTime() - 60 * 60 * 1000).toISOString() },
+    createdAt: { $date: now.toISOString() },
+    updatedAt: { $date: now.toISOString() },
+  });
+  return id;
+};
+
+const readWallet = async (fresh: { sellerId: string; shopId: string }) => {
+  const res: any = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() };
+  await getSellerWallet({ seller: { id: fresh.sellerId } }, res, (error: any) => {
+    throw error;
+  });
+  return { status: res.status.mock.calls[0]?.[0], wallet: res.json.mock.calls[0]?.[0]?.wallet };
+};
+
+const askToWithdraw = async (
+  fresh: { sellerId: string; shopId: string },
+  amountMinor: number,
+  methodId: string,
+) => {
+  const { requestWithdrawal } = require("../../apps/order-service/src/controllers/order/withdrawals");
+  const res: any = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() };
+  const next = jest.fn();
+  await requestWithdrawal(
+    {
+      seller: { id: fresh.sellerId },
+      body: { methodId, amountMinor, idempotencyKey: `wd-${hexId().slice(0, 12)}` },
+    },
+    res,
+    next,
+  );
+  return { status: res.status.mock.calls[0]?.[0], body: res.json.mock.calls[0]?.[0], next };
+};
+
+/** A delivered card order carrying a committed, unsettled refund of 200.00. */
+const makeReservedRefundOrder = async (shop: string) =>
+  makeOrder({
+    shopId: shop,
+    deliveredAt: "2026-11-25T10:00:00Z",
+    deliveryConfirmedAt: "2026-11-25T10:00:00Z",
+    paymentMethod: "Card",
+    refundStatus: "pending",
+    refundedMinor: 20000,
+  });
+
+describe("a refund that is committed but has not settled", () => {
+  it("is held out of the available figure, so the request route offers only what is left", async () => {
+    // The order earned 450.00 and it is available now (no release delay). The 200.00 refund
+    // is a reservation: the buyer does not have it yet and no reversal row exists, so the
+    // order still reads as worth its full amount to the seller. The share the reversal will
+    // take when it settles is 180.00 - 450.00 less the 270.00 the seller keeps - and that is
+    // the hold. Without it the route would offer the whole 450.00 and the settlement would
+    // take 180.00 back out of money that may already have left.
+    const fresh = await makeShop(0);
+    const orderId = await makeReservedRefundOrder(fresh.shopId);
+    await syncSellerLedgerForOrder(orderId);
+
+    expect(await reservedHoldFor(fresh.shopId)).toBe(18000);
+
+    const wallet = await readWallet(fresh);
+    expect(wallet.wallet.availableMinor).toBe(27000);
+    expect(wallet.wallet.refundReservedMinor).toBe(18000);
+
+    const methodId = await payoutMethodFor(fresh);
+
+    const tooMuch = await askToWithdraw(fresh, 27001, methodId);
+    expect(tooMuch.status).toBe(409);
+    expect(tooMuch.body.message).toBe("You can request up to 270.00 EGP right now.");
+
+    // One minor unit lower passes the balance check and stops on the gate that is closed
+    // today, which is a different refusal: the figure offered is the held one, not zero.
+    const atTheFigure = await askToWithdraw(fresh, 27000, methodId);
+    expect(atTheFigure.body.message).not.toBe("You can request up to 270.00 EGP right now.");
+    expect(atTheFigure.body.message).toBe(WITHDRAWALS_CLOSED_REASON);
+  }, 30000);
+
+  it("leaves the available figure where it was when the refund settles, because the hold becomes the reversal", async () => {
+    // The point of holding the reversal's own figure: when the refund settles, the hold
+    // leaves the sum in the same read the reversal row joins it. A hold computed by a second
+    // formula would leave the seller a few piastres better or worse off for the settlement,
+    // and the case that would catch that is this one, on the figure rather than on the rows.
+    const fresh = await makeShop(0);
+    const orderId = await makeReservedRefundOrder(fresh.shopId);
+    await syncSellerLedgerForOrder(orderId);
+
+    const before = await readWallet(fresh);
+    expect(before.wallet.availableMinor).toBe(27000);
+    expect(before.wallet.refundReservedMinor).toBe(18000);
+
+    await setOrder(orderId, { refundStatus: "refunded" });
+    const settled = await syncSellerLedgerForOrder(orderId, { refundSettled: true });
+    expect(settled.written).toEqual([`order:${orderId}:reversal:1`]);
+
+    const after = await readWallet(fresh);
+    expect(after.wallet.availableMinor).toBe(before.wallet.availableMinor);
+    expect(after.wallet.refundReservedMinor).toBe(0);
+    expect(after.wallet.reversedMinor).toBe(18000);
+    expect(await reservedHoldFor(fresh.shopId)).toBe(0);
+  }, 30000);
+
+  it("reports the shortfall as owed rather than a negative available, and refuses a request at 0.00", async () => {
+    // The shape that looks like a bug and is not: the seller withdrew the whole earning
+    // before the refund was committed, so holding the reversal takes the available figure
+    // below zero. The response says available 0.00 and owed 0.00 - the 180.00 is reserved,
+    // not lost - and the request route refuses at "up to 0.00".
+    const fresh = await makeShop(0);
+    const orderId = await makeReservedRefundOrder(fresh.shopId);
+    await syncSellerLedgerForOrder(orderId);
+    const now = new Date();
+    await insert("ledger_entries", {
+      _id: { $oid: hexId() },
+      orderId: { $oid: orderId },
+      shopId: { $oid: fresh.shopId },
+      account: "seller",
+      entryType: "withdrawal_paid",
+      direction: "debit",
+      amountMinor: 45000,
+      currency: "EGP",
+      idempotencyKey: `withdrawal:${hexId()}`,
+      availableAt: null,
+      createdAt: { $date: now.toISOString() },
+    });
+
+    const wallet = await readWallet(fresh);
+    expect(wallet.wallet.availableMinor).toBe(0);
+    // The shortfall is the settled one: the reserved 18000 has not gone back to the buyer
+    // yet, so nothing is owed on it and the amber sentence stays off. Put the reserved term
+    // back out of owedMinor and this reads 18000.
+    expect(wallet.wallet.owedMinor).toBe(0);
+    expect(wallet.wallet.refundReservedMinor).toBe(18000);
+
+    const methodId = await payoutMethodFor(fresh);
+    // 1.00 EGP is the smallest payout on this channel, so this reaches the balance check
+    // rather than stopping on the minimum.
+    const refused = await askToWithdraw(fresh, 100, methodId);
+    expect(refused.status).toBe(409);
+    expect(refused.body.message).toBe("You can request up to 0.00 EGP right now.");
+  }, 30000);
+
+  it("splits a shortfall into what is settled and what is only reserved", async () => {
+    // The harder shape, and the one a single max(0, -available) slips back into unnoticed:
+    // the shop is 70.00 under on settled money and 180.00 is reserved on top. The seller owes
+    // 70.00 - the amber line claims only that - and the 180.00 is money still going back to a
+    // buyer, which the grey line carries. Neither line presents the 250.00 as one shortfall.
+    const fresh = await makeShop(0);
+    const orderId = await makeReservedRefundOrder(fresh.shopId);
+    await syncSellerLedgerForOrder(orderId);
+    const now = new Date();
+    // 450.00 earned, 520.00 already paid out: 70.00 short before the reservation is counted.
+    await insert("ledger_entries", {
+      _id: { $oid: hexId() },
+      orderId: { $oid: orderId },
+      shopId: { $oid: fresh.shopId },
+      account: "seller",
+      entryType: "withdrawal_paid",
+      direction: "debit",
+      amountMinor: 52000,
+      currency: "EGP",
+      idempotencyKey: `withdrawal:${hexId()}`,
+      availableAt: null,
+      createdAt: { $date: now.toISOString() },
+    });
+
+    const wallet = await readWallet(fresh);
+    expect(wallet.wallet.availableMinor).toBe(0);
+    expect(wallet.wallet.owedMinor).toBe(7000);
+    expect(wallet.wallet.refundReservedMinor).toBe(18000);
+
+    // The two figures the page prints are not one sum: 70.00 short, 180.00 reserved.
+    expect(wallet.wallet.owedMinor + wallet.wallet.refundReservedMinor).toBe(25000);
+    expect(wallet.wallet.owedMinor).not.toBe(25000);
+  }, 30000);
+});

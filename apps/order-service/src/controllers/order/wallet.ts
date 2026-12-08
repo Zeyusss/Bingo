@@ -3,9 +3,11 @@ import prisma from "@packages/libs/prisma";
 import { sendApiError } from "@packages/error-handler/send-api-error";
 import { earningKeyOf, walletBalanceOf } from "@packages/utils/seller-ledger";
 import { COUNTED_TOWARD_CAPS } from "@packages/utils/seller-withdrawal";
+import { WITHDRAWALS_OPEN } from "@packages/utils/seller-payout-destinations";
 import { isCashOnDelivery } from "@packages/utils/payment-method";
 import {
   heldMinorForShop,
+  reservedRefundHoldMinorForShop,
   paidDirectlyToSellerMinor,
   readShopLedger,
   feeUnknownForShop,
@@ -51,8 +53,9 @@ export const getSellerWallet = async (req: any, res: Response, next: any) => {
     // disagree.
     const rows = await readShopLedger(shopId);
 
-    const [heldMinor, paidDirectly, unattributed, feeUnknown] = await Promise.all([
+    const [heldMinor, refundReservedMinor, paidDirectly, unattributed, feeUnknown] = await Promise.all([
       heldMinorForShop(shopId),
+      reservedRefundHoldMinorForShop(shopId),
       paidDirectlyToSellerMinor(shopId),
       unattributedMinorForShop(shopId),
       feeUnknownForShop(shopId),
@@ -76,6 +79,7 @@ export const getSellerWallet = async (req: any, res: Response, next: any) => {
       now: new Date(),
       heldMinor,
       pendingRequestMinor,
+      refundReservedMinor,
     });
 
     return res.status(200).json({
@@ -118,7 +122,15 @@ export const getSellerWallet = async (req: any, res: Response, next: any) => {
         // How far the balance is under zero, in minor units: money the shop earned and then
         // lost to a refund or a chargeback, which the next orders pay down before anything is
         // withdrawable. Zero in the ordinary case.
-        owedMinor: Math.max(0, -balance.availableMinor),
+        //
+        // The settled shortfall, not the total one: a reserved refund is money that has not
+        // gone back to the buyer yet, and a case that is released means nothing was owed at
+        // all - so it is held out of `availableMinor` above but it is not added here. Adding
+        // it back is what keeps this sentence off a seller who withdrew everything and then
+        // had a refund reserved: they read available 0.00, owed 0.00, and the reserved line
+        // naming where the money is. With nothing reserved the term is zero and this is the
+        // same number it always was.
+        owedMinor: Math.max(0, -(balance.availableMinor + balance.refundReservedMinor)),
         // Reported so the screen can say where the difference went, not so it can do the
         // arithmetic itself.
         pendingRequestMinor,
@@ -137,6 +149,13 @@ export const getSellerWallet = async (req: any, res: Response, next: any) => {
         // money the wallet has not counted - and that also means the figure can
         // show a case holding money with no marker on the release itself.
         heldMinor: balance.heldMinor,
+        // The seller's share of refunds that are committed but have not settled. Held out
+        // of `availableMinor` above, in the same subtraction as a case's hold, because the
+        // reversal that will take it is written when the refund settles - and a seller who
+        // withdrew it before then would be paid money the platform has already promised
+        // back. Named on its own so the screen can say where that part of the balance went
+        // rather than leaving a seller to wonder why the figure is lower than the earnings.
+        refundReservedMinor: balance.refundReservedMinor,
         // Money Stripe paid to the seller's own account at capture. Not the
         // wallet's, and reported so a smaller figure is explainable.
         paidDirectlyToSellerMinor: paidDirectly,
@@ -152,8 +171,14 @@ export const getSellerWallet = async (req: any, res: Response, next: any) => {
         feeUnknownCount: feeUnknown.count,
         feeUnknownOrderIds: feeUnknown.orderIds,
         // The wallet is a record, not an offer: withdrawals do not open until the
-        // debits that this balance is built from are written.
-        withdrawalsOpen: false,
+        // debits that this balance is built from are written. Read from the one constant
+        // the request route refuses on (`WITHDRAWALS_OPEN`, through
+        // `withdrawalAvailabilityRefusal`'s default argument) rather than repeated here as
+        // a literal: while both were `false` they agreed, and the day one of them is opened
+        // a hardcoded copy would leave the screen and the endpoint disagreeing about
+        // whether a seller can be paid - the screen shut with the endpoint open, or the
+        // form live and every submission refused. Nothing changes at runtime today.
+        withdrawalsOpen: WITHDRAWALS_OPEN,
         caveat:
           "These figures are what the platform has recorded for your shop so far. Refunds and chargebacks appear once they are recorded against the order, so treat what is shown as the most you could be owed, not an amount you can withdraw yet. Orders the platform's cut was never recorded on are counted separately and left out of every figure here.",
       },

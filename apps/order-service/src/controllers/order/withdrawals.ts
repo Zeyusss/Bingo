@@ -16,6 +16,7 @@ import {
 } from "@packages/utils/seller-payout-destinations";
 import {
   heldMinorForShop,
+  reservedRefundHoldMinorForShop,
   readShopLedger,
 } from "../../utils/seller-ledger-write";
 import { commitWithdrawalRequest } from "../../utils/withdrawal-commit";
@@ -272,8 +273,12 @@ export const requestWithdrawal = async (req: any, res: Response, next: any) => {
       : null;
 
     const rows = await readShopLedger(shopId);
-    const [heldMinor, pendingRows] = await Promise.all([
+    const [heldMinor, refundReservedMinor, pendingRows] = await Promise.all([
       heldMinorForShop(shopId),
+      // The same hold the wallet screen subtracts, read the same way: the request route
+      // must offer exactly the figure the screen shows, or a seller can be allowed to ask
+      // for the share of a refund the platform has already committed to give back.
+      reservedRefundHoldMinorForShop(shopId),
       prisma.withdrawal_requests.findMany({
         // The same set the wallet's available figure subtracts (wallet.ts reads
         // COUNTED_TOWARD_CAPS): approval writes no ledger debit, so an approved request is
@@ -287,7 +292,12 @@ export const requestWithdrawal = async (req: any, res: Response, next: any) => {
       (total: number, row: any) => total + Math.round(Number(row.amountMinor) || 0),
       0,
     );
-    const balance = walletBalanceOf(rows, { now, heldMinor, pendingRequestMinor });
+    const balance = walletBalanceOf(rows, {
+      now,
+      heldMinor,
+      pendingRequestMinor,
+      refundReservedMinor,
+    });
 
     const [sentTodayMinor, sentThisMonthMinor] = destinationRow
       ? await Promise.all([
@@ -347,10 +357,17 @@ export const requestWithdrawal = async (req: any, res: Response, next: any) => {
     // total inside a transaction no other request for the same shop can commit alongside,
     // and refuses the one that no longer fits. The idempotency key is a different guard -
     // it stops the same request being written twice, not two requests.
+    // `pendingRequestMinor: 0` because the commit adds this shop's pending total itself, but
+    // the reserved-refund hold is not a request and nothing else will subtract it: without it
+    // here the cap is looser than the decision above, which bounded one request at the held
+    // figure. Two requests in flight - 27000 and 18000 against 27000 available - would both
+    // pass the decision and both commit, leaving 45000 pending against 27000 available, 18000
+    // of it the share this patch exists to hold.
     const headroomCapMinor = walletBalanceOf(rows, {
       now,
       heldMinor,
       pendingRequestMinor: 0,
+      refundReservedMinor,
     }).availableMinor;
     const committed = await commitWithdrawalRequest(
       decision.create as Record<string, unknown>,

@@ -21,12 +21,14 @@ jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
   __esModule: true,
   readShopLedger: jest.fn(),
   heldMinorForShop: jest.fn(),
+  reservedRefundHoldMinorForShop: jest.fn(),
 }));
 
 import prisma from "@packages/libs/prisma";
 import {
   heldMinorForShop,
   readShopLedger,
+  reservedRefundHoldMinorForShop,
 } from "../../apps/order-service/src/utils/seller-ledger-write";
 import {
   IDEMPOTENCY_KEY_MIN,
@@ -566,6 +568,7 @@ describe("the route", () => {
       },
     ]);
     (heldMinorForShop as jest.Mock).mockResolvedValue(0);
+    (reservedRefundHoldMinorForShop as jest.Mock).mockResolvedValue(0);
   });
 
   it("refuses with the wallet's own reason and writes no request", async () => {

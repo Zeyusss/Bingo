@@ -97,6 +97,10 @@ const WithdrawalsPage = () => {
   // available figure; it sends the shortfall on its own line so the two numbers cannot
   // disagree with the form that offers zero.
   const owedMinor = Number(wallet.data?.owedMinor ?? 0);
+  // The seller's share of refunds that are committed but have not settled. Already taken
+  // out of `availableMinor` by the endpoint, so this is a figure to explain, never one to
+  // subtract again.
+  const refundReservedMinor = Number(wallet.data?.refundReservedMinor ?? 0);
   const currency = wallet.data?.currency ?? "EGP";
 
   const liveDestinations = useMemo(
@@ -170,6 +174,13 @@ const WithdrawalsPage = () => {
               You are {egp(owedMinor, currency)} short: refunds and chargebacks on your orders
               came to more than you have earned. New orders pay that down before anything can be
               withdrawn.
+            </p>
+          ) : null}
+          {refundReservedMinor > 0 ? (
+            <p className="mt-2 text-sm leading-relaxed text-gray-600">
+              {egp(refundReservedMinor, currency)} of your earnings is still going back to
+              buyers in refunds that have not finished processing, so it is not part of what you
+              can request right now.
             </p>
           ) : null}
           {wallet.data?.caveat ? (

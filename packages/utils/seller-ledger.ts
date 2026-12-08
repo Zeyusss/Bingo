@@ -138,6 +138,28 @@ export const releaseAtOf = (
   return new Date(from.getTime() + days * DAY_MS);
 };
 
+/**
+ * The refund states that mean money is committed but the buyer does not have it back:
+ * a manual refund waiting on a person, a refund the provider has not settled, and a hand
+ * payout. `refundedMinor` is written for every one of them, which is why it cannot be the
+ * test on its own.
+ *
+ * It is a rule about money rather than a filter detail, and it has two consumers with two
+ * different jobs:
+ *
+ *   the repair sweep's exclusion   `seller-ledger-repair-filters.ts:45` and `:123` - a
+ *                                  reserved refund is neither a hold nor a debit, so neither
+ *                                  arm may treat the order as settled money.
+ *   the wallet's hold population   `seller-ledger-write.ts:527`, explained at `:505` - the
+ *                                  seller's share of a reservation is held out of
+ *                                  `availableMinor` until the reversal is written.
+ *
+ * It lives here so that widening the sweep's list cannot silently move the wallet's figure:
+ * with one list in the money module, a change to it is a change to both, and it has to be
+ * argued as one.
+ */
+export const RESERVATION_REFUND_STATES = ["manual_pending", "pending", "manual"] as const;
+
 export const earningKeyOf = (orderId: string): string => `order:${orderId}:earning`;
 
 /**
@@ -375,6 +397,13 @@ export type WalletBalance = {
   heldMinor: number;
   /** Requested and not yet decided: it cannot be spent twice. */
   pendingRequestMinor: number;
+  /**
+   * The seller's share of refunds that are committed but not settled. Part of
+   * grossEarnedMinor and still inside the order's value, so it is not a debit and
+   * not a movement - it is held, like a case's hold, because the reversal that will
+   * take it has not been written yet.
+   */
+  refundReservedMinor: number;
 };
 
 const asDate = (value: Date | string | null | undefined): Date | null => toDate(value);
@@ -394,7 +423,12 @@ const asDate = (value: Date | string | null | undefined): Date | null => toDate(
  */
 export const walletBalanceOf = (
   rows: readonly LedgerRow[],
-  options: { now: Date; heldMinor?: number; pendingRequestMinor?: number },
+  options: {
+    now: Date;
+    heldMinor?: number;
+    pendingRequestMinor?: number;
+    refundReservedMinor?: number;
+  },
 ): WalletBalance => {
   const now = options.now.getTime();
   let credits = 0;
@@ -424,6 +458,7 @@ export const walletBalanceOf = (
 
   const heldMinor = Math.max(0, Math.round(options.heldMinor ?? 0));
   const pendingRequestMinor = Math.max(0, Math.round(options.pendingRequestMinor ?? 0));
+  const refundReservedMinor = Math.max(0, Math.round(options.refundReservedMinor ?? 0));
 
   // A refund can land on a credit that has not been released yet: the seller was
   // refunded before the release date, so the money was never theirs to withdraw.
@@ -440,7 +475,8 @@ export const walletBalanceOf = (
 
   return {
     grossEarnedMinor: credits - reversed - chargedBack,
-    availableMinor: availableCredits - availableDebits - heldMinor - pendingRequestMinor,
+    availableMinor:
+      availableCredits - availableDebits - heldMinor - pendingRequestMinor - refundReservedMinor,
     pendingReleaseMinor: pendingReleaseNet,
     awaitingRemittanceMinor: awaitingRemittance,
     withdrawnMinor: withdrawn,
@@ -448,5 +484,6 @@ export const walletBalanceOf = (
     chargedBackMinor: chargedBack,
     heldMinor,
     pendingRequestMinor,
+    refundReservedMinor,
   };
 };
