@@ -17,7 +17,9 @@ import {
   caseUnlockAt,
   canTransition,
   buyerReasonSentence,
+  BUYER_REASON_SENTENCES,
 } from "../../utils/case-rules";
+import { isDisputeReconciliationReason } from "@packages/utils/reconciliation-reason";
 import { createLogger } from "@packages/libs/logs/structured-logger";
 import { unset } from "@packages/libs/mongo/unset";
 import { findOrCreatePairConversation } from "@packages/utils/pair-conversation";
@@ -61,7 +63,17 @@ const ownedOrder = async (orderId: string, userId: string) => {
 
 const refusedOrder = (order: any): string | null => {
   if (order?.status === "Cancelled") return "This order was cancelled, so there is nothing to claim for.";
-  if (order?.refundStatus) return "This order was already refunded.";
+  // Both sentences come from case-rules, which is where the reason that produces
+  // them lives: this handler used to carry its own copy of "already refunded", so a
+  // disputed order was told the same thing here as on the case-open path and neither
+  // place could be fixed on its own (row 1104).
+  if (order?.refundStatus === "disputed") return BUYER_REASON_SENTENCES.order_disputed;
+  // A chargeback on an order that kept its own refund state carries the stamp instead
+  // (row 1104), and it is the same event for the buyer.
+  if (order?.needsReconciliationAt && isDisputeReconciliationReason(order?.reconciliationReason)) {
+    return BUYER_REASON_SENTENCES.order_disputed;
+  }
+  if (order?.refundStatus) return BUYER_REASON_SENTENCES.order_refunded;
   return null;
 };
 
@@ -529,13 +541,21 @@ export const openCase = async (req: Request, res: Response, next: NextFunction) 
         locked: "This case unlocks 48 hours after your first message, or once the parcel was due.",
         past_window: "A case can be opened up to 30 days after the estimated delivery date.",
         order_cancelled: "This order was cancelled, so there is nothing to claim for.",
-        order_refunded: "This order was already refunded.",
         case_already_open: "This order already has a case open.",
         funds_frozen: "This order already has money held for a case.",
         no_estimate: "This order has no delivery date to check against yet, so a not-received case cannot open. Message the seller, and contact support if the parcel is late.",
         in_transit: "The carrier still has this parcel. A not-received case opens once the carrier marks it delivered, or stops updating it.",
       };
-      return sendApiError(res, 409, messages[eligibility.reason as string] || "A case cannot be opened for this order.");
+      // The two refund refusals are not repeated here: their sentences live in
+      // case-rules beside the reason that produces them, and a second copy is how a
+      // disputed order kept reading as a refunded one (row 1104).
+      return sendApiError(
+        res,
+        409,
+        messages[eligibility.reason as string] ||
+          buyerReasonSentence(eligibility.reason) ||
+          "A case cannot be opened for this order.",
+      );
     }
 
     const now = new Date();
