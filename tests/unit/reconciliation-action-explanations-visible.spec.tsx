@@ -68,7 +68,7 @@ it("keeps each action's explanation on the page, not in a title", async () => {
 
   // The routine completion says what it does, in text.
   const complete = await waitFor(() => screen.getByRole("button", { name: "Complete order" }));
-  expect(screen.getByText(/checks the units again, then clears the stamp/)).toBeTruthy();
+  expect(screen.getByText(/asks the payment provider first.*closed as Cancelled, not completed.*checks the units again and, if they are back, completes the order/)).toBeTruthy();
   expect(complete.getAttribute("title")).toBeNull();
 
   const close = screen.getByRole("button", { name: "Close as refunded" });
@@ -85,9 +85,21 @@ it("keeps each action's explanation on the page, not in a title", async () => {
     expect(id).toBeTruthy();
     return document.getElementById(id as string)?.textContent ?? "";
   };
-  expect(describedText(complete)).toMatch(/checks the units again, then clears the stamp/);
+  expect(describedText(complete)).toMatch(/asks the payment provider first.*closed as Cancelled, not completed.*checks the units again and, if they are back, completes the order/);
   expect(describedText(close)).toMatch(/Nothing is completed and no money is moved/);
   expect(describedText(writeOff)).toMatch(/the order keeps its status, its stock and its refunded amount/);
+  expect(describedText(writeOff)).toMatch(/This order is held until that is recorded\./);
+});
+
+it("says why a partly refunded order is not closed", async () => {
+  respondWith([row({ id: "ord_01HZX9PARTSEN", refundedMinor: 10000, total: 487 })]);
+  render(<ReconciliationQueuePage />);
+
+  await waitFor(() => screen.getByText("Refunded in part"));
+  expect(
+    screen.getByText(/The money came back in part, so the order is still open: closing it would say the buyer got all of it back/),
+  ).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Close as refunded" })).toBeNull();
 });
 
 it("draws the write-off heavier than the two actions that move nothing", async () => {

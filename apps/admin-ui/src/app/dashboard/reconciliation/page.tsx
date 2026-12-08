@@ -392,7 +392,7 @@ const ReconciliationQueuePage = () => {
                             <span className="text-xs text-green-700">Copied</span>
                           )}
                         </div>
-                        <div className="mt-0.5 text-xs text-gray-500">
+                        <div className="mt-0.5 whitespace-nowrap text-xs text-gray-500">
                           {orderDate(row.createdAt)}
                         </div>
                         {/* A lost-chargeback row says the same thing in the action cell,
@@ -469,6 +469,7 @@ const ReconciliationQueuePage = () => {
                               The chargeback was lost, so the money is the bank&apos;s. This records
                               what the bank took and clears the stamp; the order keeps its status,
                               its stock and its refunded amount.
+                              This order is held until that is recorded.
                             </p>
                           </div>
                         ) : rowMoney(row) === "full" ? (
@@ -520,8 +521,10 @@ const ReconciliationQueuePage = () => {
                               id={`action-why-${row.id}`}
                               className="max-w-[18rem] text-[11px] leading-snug text-gray-500"
                             >
-                              The money is still with the platform. Completing the order checks the
-                              units again, then clears the stamp.
+                              This asks the payment provider first. If the buyer has already been
+                              paid back in full, the order is closed as Cancelled, not completed.
+                              Otherwise it checks the units again and, if they are back, completes
+                              the order and clears the stamp.
                             </p>
                           </div>
                         )}
