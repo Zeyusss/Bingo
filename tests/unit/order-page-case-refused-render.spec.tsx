@@ -70,6 +70,10 @@ it("tells the buyer their case was reviewed and no refund is owed, with a way to
   // support address, so none is written into the copy.
   const link = screen.getByText("contact us") as HTMLAnchorElement;
   expect(link.getAttribute("href")).toBe("/contact");
+  // One line at 390: without this the link breaks after "contact" and leaves
+  // "us." alone on the next line. Only this paragraph's link - the identical one
+  // in the "If you have questions" paragraph for a manual refund is untouched.
+  expect(link.className).toContain("whitespace-nowrap");
 });
 
 it("never shows a refund line beside the decision that refused it", async () => {

@@ -698,7 +698,7 @@ const page = () => {
             <span className="font-medium">
               {caseRefused}{" "}
               If you have another problem with this order,{" "}
-              <Link href="/contact" className="text-blue-600 underline">
+              <Link href="/contact" className="text-blue-600 underline whitespace-nowrap">
                 contact us
               </Link>
               .
