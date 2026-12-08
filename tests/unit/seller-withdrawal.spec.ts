@@ -101,7 +101,7 @@ describe("the wallet caps, which are per recipient and not per shop", () => {
   it("caps one payout at 60,000 EGP", () => {
     expect(WALLET_CAP_MINOR.perTransaction).toBe(6_000_000);
     expect(withdrawalAmountRefusal({ issuer: "vodafone", amountMinor: 6_000_001 })).toBe(
-      "A wallet payout is capped at 60000.00 EGP.",
+      "A wallet payout is capped at 60,000.00 EGP.",
     );
     expect(withdrawalAmountRefusal({ issuer: "vodafone", amountMinor: 6_000_000 })).toBeNull();
   });
@@ -114,7 +114,7 @@ describe("the wallet caps, which are per recipient and not per shop", () => {
         sentTodayMinor: 5_999_950,
       }),
     ).toBe(
-      "This wallet has 59999.50 EGP committed today and can take 0.50 EGP more before the daily cap of 60000.00 EGP.",
+      "This wallet has 59,999.50 EGP committed today and can take 0.50 EGP more before the daily cap of 60,000.00 EGP.",
     );
     // Exactly at the cap is allowed; one piastre more is not. 100 is the channel's own
     // 1 EGP minimum, so this is a payout the rail would otherwise accept.
@@ -131,7 +131,7 @@ describe("the wallet caps, which are per recipient and not per shop", () => {
         sentThisMonthMinor: 19_999_900,
       }),
     ).toBe(
-      "This wallet has 199999.00 EGP committed this month and can take 1.00 EGP more before the monthly cap of 200000.00 EGP.",
+      "This wallet has 199,999.00 EGP committed this month and can take 1.00 EGP more before the monthly cap of 200,000.00 EGP.",
     );
   });
 

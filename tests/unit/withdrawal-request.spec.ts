@@ -514,7 +514,7 @@ describe("what is refused, in the order it is refused", () => {
     ).toMatchObject({ status: 400 });
     const capped = refusalOf({ amountMinor: 6_000_001 });
     expect(capped).toMatchObject({ status: 400 });
-    expect(capped?.message).toMatch(/capped at 60000.00 EGP/);
+    expect(capped?.message).toMatch(/capped at 60,000.00 EGP/);
   });
 
   it("an amount the wallet does not have", () => {
@@ -660,7 +660,7 @@ describe("the route", () => {
     );
 
     expect(res.statusCode).toBe(400);
-    expect(res.body.message).toMatch(/before the daily cap of 60000.00 EGP/);
+    expect(res.body.message).toMatch(/before the daily cap of 60,000.00 EGP/);
   });
 
   it("counts the shop's pending and approved requests against what is available", async () => {
