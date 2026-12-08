@@ -3,6 +3,7 @@ import prisma from "@packages/libs/prisma";
 import { sendApiError } from "@packages/error-handler/send-api-error";
 import { earningKeyOf, walletBalanceOf } from "@packages/utils/seller-ledger";
 import { COUNTED_TOWARD_CAPS } from "@packages/utils/seller-withdrawal";
+import { WITHDRAWALS_OPEN } from "@packages/utils/seller-payout-destinations";
 import { isCashOnDelivery } from "@packages/utils/payment-method";
 import {
   heldMinorForShop,
@@ -162,8 +163,14 @@ export const getSellerWallet = async (req: any, res: Response, next: any) => {
         feeUnknownCount: feeUnknown.count,
         feeUnknownOrderIds: feeUnknown.orderIds,
         // The wallet is a record, not an offer: withdrawals do not open until the
-        // debits that this balance is built from are written.
-        withdrawalsOpen: false,
+        // debits that this balance is built from are written. Read from the one constant
+        // the request route refuses on (`WITHDRAWALS_OPEN`, through
+        // `withdrawalAvailabilityRefusal`'s default argument) rather than repeated here as
+        // a literal: while both were `false` they agreed, and the day one of them is opened
+        // a hardcoded copy would leave the screen and the endpoint disagreeing about
+        // whether a seller can be paid - the screen shut with the endpoint open, or the
+        // form live and every submission refused. Nothing changes at runtime today.
+        withdrawalsOpen: WITHDRAWALS_OPEN,
         caveat:
           "These figures are what the platform has recorded for your shop so far. Refunds and chargebacks appear once they are recorded against the order, so treat what is shown as the most you could be owed, not an amount you can withdraw yet. Orders the platform's cut was never recorded on are counted separately and left out of every figure here.",
       },
