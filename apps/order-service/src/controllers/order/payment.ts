@@ -489,11 +489,23 @@ export const createPaymentIntent = async (
     }
 
     const customerAmount = Math.round(expectedTotal * 100);
-    // The same rate and the same rounding the seller and admin screens show,
-    // from packages/utils/platform-fee. The number put on the intent is also
-    // written onto the session's orders below (platformFeeMinor), so income can
-    // be read from an order instead of rebuilt from a rate that may change.
-    const platformFee = platformFeeMinorUnits(expectedTotal);
+    // The platform's cut is taken on what the order was worth before the coupon,
+    // not on what the buyer paid. The seller creates the code, so the seller
+    // carries the whole discount: a 1,000 order with a 200 code charges the buyer
+    // 800, takes a 100 fee, and leaves the shop 700 - exactly the 200 short of the
+    // 900 it would have earned with no code. Taken on the charge instead, the fee
+    // would be 80 and the platform would quietly fund a fifth of a discount it
+    // never gave.
+    //
+    // The number put on the intent is also written onto the session's orders
+    // below (platformFeeMinor), so income is read from an order instead of being
+    // rebuilt from a rate that may change. Capped at the charge: an application
+    // fee cannot be larger than the amount it is taken from, and a code deep
+    // enough to put ten percent of the pre-coupon value above the whole charge -
+    // a 950 code on a 1,000 order, which this checkout's 50 floor allows - would
+    // otherwise be refused by the provider.
+    const preCouponTotal = expectedTotal + Number(session.coupon?.discountAmount ?? 0);
+    const platformFee = Math.min(platformFeeMinorUnits(preCouponTotal), customerAmount);
     // The fee the intent charges is the whole checkout's; an order is one shop's
     // part of it. Writing the session fee onto every order made the column a
     // number about the cart read as a number about the order: two shops of 1,000
@@ -508,17 +520,28 @@ export const createPaymentIntent = async (
     // order takes whatever the rounding left so the rows sum to exactly what the
     // intent charged.
     const splitSessionFee = (
-      rows: Array<{ id: string; total?: number | null }>,
+      rows: Array<{ id: string; total?: number | null; discountAmount?: number | null }>,
       feeMinor: number,
-      sessionTotal: number,
+      preCouponTotal: number,
     ): Array<{ id: string; feeMinor: number }> => {
       if (rows.length === 0) return [];
-      const sessionMinor = Math.round(sessionTotal * 100);
-      const rowMinor = rows.map((row) => Math.max(0, Math.round(Number(row.total ?? 0) * 100)));
+      const sessionMinor = Math.round(preCouponTotal * 100);
+      // Each order's weight is what it was worth before its own coupon, because
+      // that is what the fee was taken from. Weighted on what the buyer paid, the
+      // shop that carried a code would be charged less of the fee than its own
+      // value took, and the shop that carried none would fund part of the other
+      // shop's discount.
+      const rowMinor = rows.map((row) =>
+        Math.max(
+          0,
+          Math.round((Number(row.total ?? 0) + Number(row.discountAmount ?? 0)) * 100),
+        ),
+      );
       const rowMinorSum = rowMinor.reduce((sum, value) => sum + value, 0);
-      // The session total is the denominator: it is the number the fee was taken
-      // from. A session whose orders do not add up to it (a term the orders do
-      // not carry) still splits the whole fee, with the remainder on the last row.
+      // The pre-coupon session total is the denominator: it is the number the fee
+      // was taken from. A session whose orders do not add up to it (a term the
+      // orders do not carry) still splits the whole fee, with the remainder on the
+      // last row.
       const denominator = sessionMinor > 0 ? sessionMinor : rowMinorSum;
 
       const shares: Array<{ id: string; feeMinor: number }> = [];
@@ -543,10 +566,10 @@ export const createPaymentIntent = async (
         // session's, so one blind updateMany cannot write it.
         const rows = await prisma.orders.findMany({
           where: { sessionId, status: "pending_payment" },
-          select: { id: true, total: true },
+          select: { id: true, total: true, discountAmount: true },
           orderBy: { id: "asc" },
         });
-        for (const share of splitSessionFee(rows as any[], feeMinor, expectedTotal)) {
+        for (const share of splitSessionFee(rows as any[], feeMinor, preCouponTotal)) {
           await prisma.orders.updateMany({
             // The status is in the filter as well, so an order that completed
             // between the read and the write keeps the fee its intent carried.
