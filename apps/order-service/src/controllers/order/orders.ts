@@ -71,11 +71,17 @@ const REFUND_LIST_TIMEOUT_MS = 5_000;
 // cannot spin, and a list that hits it is logged rather than trusted.
 const REFUND_LIST_MAX_PAGES = 5;
 
-// A refund that failed or was canceled is not money returned: Stripe excludes it
-// from `charge.amount_refunded`, so counting it here would place money the buyer
-// never got and lower the cap on an order that is still owed it.
-const countsAsRefunded = (refund: any): boolean =>
-  refund?.status !== "failed" && refund?.status !== "canceled";
+// Only a refund the provider says succeeded is money returned. Everything else in
+// the list is money the buyer does not have: failed and canceled never moved, and
+// pending and requires_action are on their way back and can still fail. Counting
+// any of them raises the order's refunded figure and lowers the cap a case decides
+// against, on money that has not come back - and a pending refund that fails later
+// leaves the buyer short of an amount the record already says was returned.
+//
+// refundIsUnsettled is the same rule the reconciliation queue and the
+// charge.refunded guard read, so the three cannot disagree about a status none of
+// them was written for: an unknown status is not settled.
+const countsAsRefunded = (refund: any): boolean => refund?.status === "succeeded";
 
 const asAllocatableRefund = (refund: any): AllocatableRefund => ({
   id: String(refund?.id ?? ""),
