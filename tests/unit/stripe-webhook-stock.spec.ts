@@ -28,7 +28,7 @@ jest.mock("@packages/libs/prisma", () => ({
     },
     cart_items: { findMany: jest.fn().mockResolvedValue([]), delete: jest.fn(), update: jest.fn(), deleteMany: jest.fn() },
     discount_codes: { findUnique: jest.fn(), updateMany: jest.fn() },
-    coupon_redemptions: { count: jest.fn(), create: jest.fn() },
+    coupon_redemptions: { count: jest.fn(), create: jest.fn(), findFirst: jest.fn().mockResolvedValue(null) },
     productAnalytics: { upsert: jest.fn() },
     userAnalytics: { findUnique: jest.fn(), create: jest.fn(), update: jest.fn() },
     shops: { findMany: jest.fn() },
@@ -425,7 +425,12 @@ describe("payment_intent.succeeded webhook", () => {
         findUnique: jest.fn().mockResolvedValue({ id: "code-1", usedCount: 0, maxUses: 5, perUserLimit: null }),
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
-      coupon_redemptions: { count: jest.fn().mockResolvedValue(0), create: jest.fn() },
+      coupon_redemptions: {
+        count: jest.fn().mockResolvedValue(0),
+        create: jest.fn(),
+        // The completion asks whether the use is already on record before it counts it.
+        findFirst: jest.fn().mockResolvedValue(null),
+      },
       // The checkout held a use for this session; the payment converts it.
       coupon_claims: { deleteMany: jest.fn().mockResolvedValue({ count: 1 }) },
     };

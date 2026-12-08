@@ -19,6 +19,7 @@ import { paidSessionSettled } from "../../utils/paid-session-ack";
 import { stampedOrderStatuses } from "../../utils/reconciliation-statuses";
 import { heldUnitsByProduct, releaseReservation } from "../../utils/stock-reservation";
 import { couponLimitRefusal, giveBackCouponUse, retakeCouponUse } from "../../utils/coupon-claim";
+import { redemptionAlreadyRecorded, redemptionDedupeKey } from "../../utils/coupon-redemption";
 import { recordReconciliation, refundIsUnsettled } from "../../utils/reconciliation-queue";
 import { unset } from "@packages/libs/mongo/unset";
 import {
@@ -5238,9 +5239,18 @@ export const cancelOrder = async (
               // already there means an earlier undo also counted its use - which
               // is why this skips the counter and the allowance as well, not just
               // the insert.
-              const alreadyThere = await tx.coupon_redemptions.findFirst({
-                where: { orderId: order.id, userId: order.userId, couponId: row.couponId },
-                select: { id: true },
+              const dedupeKey = redemptionDedupeKey({
+                couponId: row.couponId,
+                userId: order.userId,
+                orderId: order.id,
+                sessionId: order.sessionId,
+              });
+              const alreadyThere = await redemptionAlreadyRecorded({
+                tx,
+                couponId: row.couponId,
+                userId: order.userId,
+                dedupeKey,
+                orderId: order.id,
               });
               if (alreadyThere) {
                 logger.warning(
@@ -5306,6 +5316,7 @@ export const cancelOrder = async (
                   userId: order.userId,
                   orderId: order.id,
                   createdAt: row.createdAt,
+                  dedupeKey,
                 },
               });
               // The restored row is a use the buyer holds again, so the

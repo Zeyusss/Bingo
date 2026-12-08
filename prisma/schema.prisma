@@ -270,11 +270,24 @@ model stock_reservations {
   @@index([productId])
 }
 
+// A use of a coupon, written when the money arrives.
+//
+// The row carries the identity of its use in one field, so a second row for the same use
+// can be refused instead of written. The unique index that turns that into a guarantee is
+// not here yet: it cannot be built while duplicate rows exist, and the rule for those is
+// to leave them alone rather than delete or merge one to make an index build. The column
+// is written now and both writes below it read it, so the index is a schema change and not
+// a behaviour change when it comes (row 698).
 model coupon_redemptions {
   id        String   @id @default(auto()) @map("_id") @db.ObjectId
   couponId  String   @db.ObjectId
   userId    String   @db.ObjectId
   orderId   String?  @db.ObjectId
+  // Derived, never generated (coupon-redemption.ts): `o:<orderId>`, or `s:<claimId>` for a
+  // redemption with no order, then the buyer and the coupon. Nullable because a row
+  // written before this column has no key and cannot be given one - the fact it encodes
+  // was never stored.
+  dedupeKey String?
   createdAt DateTime @default(now())
 }
 

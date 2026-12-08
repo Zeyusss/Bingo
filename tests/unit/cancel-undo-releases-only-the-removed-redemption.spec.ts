@@ -76,9 +76,13 @@ let redemptionsInTheUndo: Map<string, any>;
 beforeEach(() => {
   jest.clearAllMocks();
   redemptionsInTheUndo = new Map();
-  tx.coupon_redemptions.findFirst.mockImplementation((args: any) =>
-    Promise.resolve(redemptionsInTheUndo.get(args?.where?.couponId) ?? null),
-  );
+  // The guard reads by the derived key now, so the arms it passes are where the coupon
+  // id is found; the map is still what the answer comes from.
+  tx.coupon_redemptions.findFirst.mockImplementation((args: any) => {
+    const where = args?.where ?? {};
+    const couponId = where.couponId ?? where.OR?.find((arm: any) => arm.couponId)?.couponId;
+    return Promise.resolve(redemptionsInTheUndo.get(couponId) ?? null);
+  });
   tx.coupon_redemptions.create.mockImplementation((args: any) => {
     redemptionsInTheUndo.set(args?.data?.couponId, args.data);
     return Promise.resolve(args.data);
@@ -128,6 +132,7 @@ describe("the undo restores only the redemption rows this cancel deleted", () =>
         userId: "user-1",
         orderId: oid,
         createdAt: new Date("2026-01-01"),
+        dedupeKey: `o:${oid}|u:user-1|c:code-1`,
       },
     });
     // A second name in the released list would be walked and skipped with this
