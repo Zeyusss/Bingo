@@ -41,9 +41,23 @@ const isWriteConflict = (error: any): boolean =>
   );
 
 export type WithdrawalCommitOutcome =
-  | { ok: true; row: any; replay: boolean }
-  | { ok: false; reason: "no-headroom"; pendingMinor: number }
-  | { ok: false; reason: "busy" };
+  | { ok: true; row: any; replay: boolean; attempts: number }
+  | { ok: false; reason: "no-headroom"; pendingMinor: number; attempts: number }
+  | { ok: false; reason: "busy"; attempts: number };
+
+/**
+ * A seam for the one case that has to prove the serialization point, and for nothing else.
+ *
+ * Two requests made by a test are usually offset by the round trip that creates the shop's
+ * hold row, so the loser reads a pending total that already includes the winner and refuses
+ * for the ordinary reason - which means deleting the bump below would not turn that case
+ * red. `afterPendingRead` lets the case hold both transactions inside their snapshot until
+ * each has read, which is the overlap the bump exists to resolve. Production passes no
+ * hooks, so the callback is never installed there.
+ */
+export type WithdrawalCommitHooks = {
+  afterPendingRead?: () => Promise<void>;
+};
 
 const pendingMinorFor = async (client: any, shopId: string): Promise<number> => {
   const rows = await client.withdrawal_requests.findMany({
@@ -77,32 +91,42 @@ export const commitWithdrawalRequest = async (
   idempotencyKey: string,
   options: { shopId: string; capMinor: number },
   client: any = prisma,
+  hooks: WithdrawalCommitHooks = {},
 ): Promise<WithdrawalCommitOutcome> => {
   const shopId = String(options.shopId);
   const capMinor = Math.round(Number(options.capMinor) || 0);
   const amountMinor = Math.round(Number(data.amountMinor) || 0);
 
-  for (let attempt = 0; attempt < RETRY_ATTEMPTS; attempt += 1) {
+  for (let attempt = 1; attempt <= RETRY_ATTEMPTS; attempt += 1) {
     await ensureHold(client, shopId);
     try {
       return await client.$transaction(async (tx: any) => {
+        // The read comes first, so this transaction's snapshot is taken before the bump.
+        // That ordering is what makes the bump mean something: a commit that happened
+        // after this snapshot changed the hold row, so the bump below cannot succeed, and
+        // a bump that succeeds proves no other request committed since this read.
+        const pendingMinor = await pendingMinorFor(tx, shopId);
+        if (hooks.afterPendingRead) await hooks.afterPendingRead();
+
         const bumped = await tx.withdrawal_holds.updateMany({
           where: { shopId },
           data: { serial: { increment: 1 } },
         });
         if (bumped?.count !== 1) {
-          // The row was not there after ensureHold: try again rather than commit without
-          // the serialization point.
-          throw Object.assign(new Error("withdrawal hold row missing"), { retryable: true });
+          // The row was not there after ensureHold, or there is more than one because the
+          // unique index is missing: try again rather than commit without the
+          // serialization point.
+          throw Object.assign(new Error("withdrawal hold row is not unique"), {
+            retryable: true,
+          });
         }
 
-        const pendingMinor = await pendingMinorFor(tx, shopId);
         if (pendingMinor + amountMinor > capMinor) {
-          return { ok: false as const, reason: "no-headroom" as const, pendingMinor };
+          return { ok: false as const, reason: "no-headroom" as const, pendingMinor, attempts: attempt };
         }
 
         const row = await tx.withdrawal_requests.create({ data });
-        return { ok: true as const, row, replay: false };
+        return { ok: true as const, row, replay: false, attempts: attempt };
       });
     } catch (error: any) {
       // The same key from another request: the transaction wrote nothing, so answer with
@@ -111,7 +135,7 @@ export const commitWithdrawalRequest = async (
         const raced = await client.withdrawal_requests.findUnique({
           where: { idempotencyKey },
         });
-        if (raced) return { ok: true, row: raced, replay: true };
+        if (raced) return { ok: true, row: raced, replay: true, attempts: attempt };
         throw error;
       }
       if (error?.retryable === true || isWriteConflict(error)) continue;
@@ -119,6 +143,15 @@ export const commitWithdrawalRequest = async (
     }
   }
 
+  // Attempts exhausted. One plain read, outside the retry loop, so the seller hears the
+  // useful thing: if the pending total genuinely refuses the amount, that is headroom and
+  // not contention, and telling them "another request is being written" would send them to
+  // retry a request that cannot succeed. Only a conflict that left the total unchanged is
+  // reported as busy.
+  const pendingMinor = await pendingMinorFor(client, shopId);
+  if (pendingMinor + amountMinor > capMinor) {
+    return { ok: false, reason: "no-headroom", pendingMinor, attempts: RETRY_ATTEMPTS };
+  }
   // Loud, not silent: the caller refuses the request rather than guessing that it fits.
-  return { ok: false, reason: "busy" };
+  return { ok: false, reason: "busy", attempts: RETRY_ATTEMPTS };
 };

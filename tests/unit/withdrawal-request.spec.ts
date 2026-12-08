@@ -239,7 +239,9 @@ describe("the commit that enforces the cap", () => {
       { shopId: "shop_1", capMinor: 10_000 },
       client as any,
     );
-    expect(committed).toEqual({ ok: false, reason: "no-headroom", pendingMinor: 10_000 });
+    expect(committed).toMatchObject({ ok: false, reason: "no-headroom", pendingMinor: 10_000 });
+    // Two attempts: the first lost the conflict, the second read the winner's row.
+    expect((committed as any).attempts).toBe(2);
     expect(client.$transaction).toHaveBeenCalledTimes(2);
     expect(client.withdrawal_requests.create).not.toHaveBeenCalled();
   });
@@ -280,8 +282,49 @@ describe("the commit that enforces the cap", () => {
       { shopId: "shop_1", capMinor: 10_000 },
       client as any,
     );
-    expect(committed).toEqual({ ok: false, reason: "busy" });
+    expect(committed).toMatchObject({ ok: false, reason: "busy" });
     expect(client.withdrawal_requests.create).not.toHaveBeenCalled();
+  });
+
+  it("answers with the headroom, not with contention, when the total already refuses the amount", async () => {
+    // Ten requests at one shop used to split their answers between "busy" and "no
+    // headroom", and the busy ones sent the seller to retry a request that could never
+    // fit. The final read outside the retry loop settles it on the facts.
+    const { client, tx } = commitClient({ pending: [10_000] });
+    (tx.withdrawal_holds.updateMany as jest.Mock).mockRejectedValue(
+      Object.assign(new Error("WriteConflict"), { code: "P2034" }),
+    );
+    const committed = await commitWithdrawalRequest(
+      request(10_000, "wd-key-0005"),
+      "wd-key-0005",
+      { shopId: "shop_1", capMinor: 10_000 },
+      client as any,
+    );
+    expect(committed).toMatchObject({ ok: false, reason: "no-headroom", pendingMinor: 10_000 });
+    expect(client.withdrawal_requests.create).not.toHaveBeenCalled();
+  });
+
+  it("holds both transactions at the read when a hook asks it to", async () => {
+    // The seam the integration case uses to force the overlap. It has to run between the
+    // pending read and the bump, which is the only place the conflict can be provoked.
+    const { client, tx } = commitClient();
+    const order: string[] = [];
+    (tx.withdrawal_requests.findMany as jest.Mock).mockImplementation(async () => {
+      order.push("read");
+      return [];
+    });
+    (tx.withdrawal_holds.updateMany as jest.Mock).mockImplementation(async () => {
+      order.push("bump");
+      return { count: 1 };
+    });
+    await commitWithdrawalRequest(
+      request(10_000, "wd-key-0006"),
+      "wd-key-0006",
+      { shopId: "shop_1", capMinor: 10_000 },
+      client as any,
+      { afterPendingRead: async () => { order.push("barrier"); } },
+    );
+    expect(order).toEqual(["read", "barrier", "bump"]);
   });
 });
 
