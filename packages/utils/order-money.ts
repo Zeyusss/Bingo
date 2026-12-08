@@ -85,6 +85,7 @@ const recordedFeeMinor = (order: {
   total?: number | null;
   paymentMethod?: string | null;
   platformFeeMinor?: number | null;
+  platformFeeRecordedAt?: Date | string | null;
 }, keptMinor: number, totalMinor: number): number | null => {
   // A cash order has no intent and no fee: the seller collected the whole amount
   // at the door. The column says the same, and this branch is here because the
@@ -92,14 +93,21 @@ const recordedFeeMinor = (order: {
   // column that defaults to 0.
   if (isCashOnDelivery(order.paymentMethod)) return 0;
 
-  // Nothing recorded: the fee is unknown, not zero. A row written before the
-  // column existed, and a row whose write in `payment.ts` failed and was logged,
-  // both read 0 there, and the column's default is 0 - so 0 on a card order
-  // cannot be told apart from "never recorded". Reporting it as no fee would
-  // hand the platform's cut to the shop on the screen where the shop reads its
-  // earnings, which is the direction this row exists to stop.
+  // Nothing recorded: the fee is unknown, not zero. A row whose write in
+  // `payment.ts` failed and was logged reads 0 here, and the column is
+  // `Int @default(0)` and not nullable, so a document that was never written
+  // also reads 0. Reporting that as no fee would hand the platform's cut to the
+  // shop on the screen where the shop reads its earnings.
+  //
+  // A zero can only be told apart from that absence by the marker the fee write
+  // puts down with it: `platformFeeRecordedAt`. Since the commission rate became
+  // an admin setting, 0 is a rate an admin can choose - a waived commission - so
+  // the distinction is real and needs a marker, not a different reading of 0.
+  // Without the marker a zero stays unrecorded; a non-zero amount keeps the
+  // behaviour it always had.
   const recorded = order.platformFeeMinor;
-  if (typeof recorded !== "number" || !Number.isFinite(recorded) || recorded <= 0) return null;
+  if (typeof recorded !== "number" || !Number.isFinite(recorded) || recorded < 0) return null;
+  if (recorded === 0 && !order.platformFeeRecordedAt) return null;
   if (totalMinor <= 0) return null;
 
   // Nothing went back: the recorded fee, unchanged.
@@ -133,6 +141,7 @@ export const orderMoneyOf = (order: {
   total?: number | null;
   paymentMethod?: string | null;
   platformFeeMinor?: number | null;
+  platformFeeRecordedAt?: Date | string | null;
   refundedMinor?: number | null;
   refundStatus?: string | null;
   refundUnattributedAt?: Date | string | null;

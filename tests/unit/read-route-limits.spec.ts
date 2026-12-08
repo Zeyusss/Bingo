@@ -1,9 +1,12 @@
-// The two reads that write, and the bucket each one counts on (row 289).
+// The reads that carry a limiter, and the bucket each one counts on (row 289).
 //
-// Both are GETs that change state, so each carries its own origin check and its
-// own limiter. This file drives the real routers: the Redis key each request
-// counts on is read back, and the ceiling is driven with a real counter rather
-// than a mocked answer, so the number the route refuses at is the number asserted.
+// Two of them are GETs that change state, so each carries its own origin check
+// and its own limiter. The third writes nothing and is here for the opposite
+// reason: an authenticated admin read with no ceiling is a loop with no ceiling,
+// which is what the analyzer flagged on the commission-rate read. This file
+// drives the real routers: the Redis key each request counts on is read back, and
+// the ceiling is driven with a real counter rather than a mocked answer, so the
+// number the route refuses at is the number asserted.
 jest.mock("@packages/libs/redis", () => ({
   __esModule: true,
   default: {
@@ -142,5 +145,37 @@ describe("the admin chat read", () => {
     expect(res.status).toBe(429);
     const body = await res.json();
     expect(body.message).toMatch(/Too many chat reads/);
+  });
+});
+
+// The commission-rate read writes nothing, so it has no origin check; what it
+// needed was a ceiling. Its own bucket, keyed on the account: the admin card asks
+// once when it loads, and a loop is the caller this bounds.
+describe("the commission-rate read", () => {
+  let server: any;
+  let call: () => Promise<Response>;
+
+  beforeAll(async () => {
+    const router = require("../../apps/admin-service/src/routes/admin.routes").default;
+    const started = await serve(router);
+    server = started.server;
+    const base = started.base;
+    call = () => fetch(`${base}/platform-fee-rate`);
+  });
+
+  afterAll(() => server?.close());
+
+  it("counts on its own bucket, keyed by the account", async () => {
+    const res = await call();
+    expect(res.status).toBe(200);
+    expect(r.incr).toHaveBeenCalledWith("ratelimit:admin-rate-read:user-user-1");
+  });
+
+  it("refuses past sixty with its own words", async () => {
+    r.incr.mockResolvedValue(ALLOWANCE + 1);
+    const res = await call();
+    expect(res.status).toBe(429);
+    const body = await res.json();
+    expect(body.message).toMatch(/Too many rate reads/);
   });
 });

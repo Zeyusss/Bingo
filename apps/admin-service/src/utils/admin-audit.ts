@@ -24,13 +24,14 @@ export type AdminAuditAction =
   | "verification.require_resubmission"
   | "review.hide"
   | "review.delete"
-  | "chat.view";
+  | "chat.view"
+  | "settings.platform_fee_rate";
 
 export const auditAdminAction = async (
   req: any,
   action: AdminAuditAction,
   target: {
-    type: "user" | "seller" | "admin" | "verification" | "review" | "chat";
+    type: "user" | "seller" | "admin" | "verification" | "review" | "chat" | "settings";
     id: string;
     label?: string | null;
   },

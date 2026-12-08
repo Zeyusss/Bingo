@@ -103,6 +103,50 @@ describe("the payments page states what it counts", () => {
   // "tidies" the sentence into a closed list of two, which would be an
   // incomplete claim on the one page whose whole subject is a claim that was
   // incomplete.
+  // A waived commission is a recorded zero on a card order, and the page must
+  // print it as a number rather than calling it a cash sale. The zero is read
+  // from the payment method now, not from the fee.
+  it("prints a waived commission on a card order as a number, not as cash", async () => {
+    http.get.mockResolvedValue({
+      data: {
+        payments: [
+          {
+            id: "order-1",
+            status: "Paid",
+            createdAt: "2026-12-01T10:00:00.000Z",
+            total: 1000,
+            paymentMethod: "Credit Card",
+            platformFee: 0,
+            sellerEarning: 1000,
+            feeRecorded: true,
+            user: { name: "Buyer" },
+          },
+        ],
+        pagination: { page: 1, limit: 10, total: 1, totalPages: 1, hasNext: false, hasPrev: false },
+        summary: {
+          totalRevenue: 1000,
+          grossRevenue: 1000,
+          refundsTotal: 0,
+          totalPayments: 1,
+          platformFeeTotal: 0,
+          sellerEarnings: 1000,
+          unrecordedFeePayments: 0,
+          atRiskTotal: 0,
+          owedTotal: 0,
+        },
+      },
+    });
+
+    renderPage();
+
+    await waitFor(() => {
+      const text = document.body.textContent || "";
+      expect(text).not.toContain("None (cash)");
+      expect(text).not.toContain("Not recorded");
+      expect(text).toContain("0.00");
+    });
+  });
+
   it("words the timing as a summary, because a cash order can be confirmed more than two ways", async () => {
     http.get.mockResolvedValue({
       data: {

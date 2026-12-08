@@ -1,0 +1,124 @@
+"use client";
+import React, { useEffect, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import axiosInstance from "apps/admin-ui/src/utils/axiosInstance";
+import { Button, Input } from "packages/ui";
+
+// The platform's commission on a card payment, read and changed here.
+//
+// The rate is a setting rather than a constant in the code, so the admin can
+// change it without a deploy. What the card says about the change matters as
+// much as the field: each order keeps the fee it was charged, so a new rate
+// applies to the next charge and never rewrites an order already paid.
+type RateResponse = {
+  rate: number;
+  stored: boolean;
+  // The number in the row when it is not a rate this platform will charge, so
+  // the card can say that instead of claiming nobody has set anything.
+  invalidStoredRate: number | null;
+  defaultRate: number;
+  minRate: number;
+  maxRate: number;
+};
+
+const asPercent = (rate: number) => `${Math.round(rate * 10000) / 100}%`;
+
+export const CommissionRateCard: React.FC = () => {
+  const queryClient = useQueryClient();
+  const { data, isLoading, error } = useQuery<RateResponse>({
+    queryKey: ["platform-fee-rate"],
+    queryFn: async () => {
+      const res = await axiosInstance.get("/admin/api/platform-fee-rate");
+      return res.data;
+    },
+  });
+
+  // Held in percent, because that is the number an admin thinks in; the server
+  // stores the fraction.
+  const [draft, setDraft] = useState("");
+  useEffect(() => {
+    if (data && draft === "") setDraft(String(Math.round(data.rate * 10000) / 100));
+  }, [data, draft]);
+
+  const save = useMutation({
+    mutationFn: async (value: string) => {
+      const res = await axiosInstance.patch("/admin/api/platform-fee-rate", {
+        rate: Number(value) / 100,
+      });
+      return res.data as RateResponse;
+    },
+    onSuccess: (body) => {
+      queryClient.setQueryData(["platform-fee-rate"], body);
+      setDraft(String(Math.round(body.rate * 10000) / 100));
+    },
+  });
+
+  if (isLoading) {
+    return (
+      <div className="bg-white rounded-lg border border-gray-200 p-4 text-sm text-gray-500">
+        Loading the commission rate...
+      </div>
+    );
+  }
+
+  // The band lives on the input as min/max, where nobody sees it until they trip
+  // it: a person types 75, it looks plausible, and the first they hear of the
+  // rule is the refusal after Save. Said here as well, and taken from the
+  // server's own band so the sentence cannot drift from the check.
+  const bandHint = `Between ${asPercent(data?.minRate ?? 0)} and ${asPercent(data?.maxRate ?? 0.5)}.`;
+
+  return (
+    <div className="bg-white rounded-lg border border-gray-200 p-4">
+      <div className="flex flex-wrap items-end gap-3">
+        <div>
+          <label htmlFor="commission-rate" className="block text-sm font-medium text-gray-700">
+            Platform commission
+          </label>
+          <p className="text-xs text-gray-500">
+            {data?.stored
+              ? `Charged on what the order was worth before any coupon. ${bandHint}`
+              : data?.invalidStoredRate != null
+                ? `The stored rate (${asPercent(data.invalidStoredRate)}) is outside 0% to 50%, so the default ${asPercent(data.defaultRate)} is being charged. Set it again.`
+                : `Nobody has set this yet, so the default ${asPercent(data?.defaultRate ?? 0)} is being charged. ${bandHint}`}
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <Input
+            id="commission-rate"
+            type="number"
+            min={0}
+            max={50}
+            step="0.5"
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            className="w-24"
+          />
+          <span className="text-sm text-gray-600">%</span>
+          <Button
+            onClick={() => save.mutate(draft)}
+            disabled={save.isPending || draft.trim() === ""}
+          >
+            {save.isPending ? "Saving..." : "Save rate"}
+          </Button>
+        </div>
+      </div>
+      {error ? (
+        <p className="mt-2 text-sm text-red-600">
+          Could not read the commission rate: {(error as Error).message}
+        </p>
+      ) : null}
+      {save.isError ? (
+        <p className="mt-2 text-sm text-red-600">
+          {(save.error as any)?.response?.data?.message ??
+            "The rate was not saved. It has to be a number between 0% and 50%."}
+        </p>
+      ) : null}
+      {save.isSuccess ? (
+        <p className="mt-2 text-sm text-green-700">
+          Saved. Orders placed from now on carry {asPercent(save.data.rate)}; orders
+          already paid keep the fee they were charged.
+        </p>
+      ) : null}
+    </div>
+  );
+};

@@ -14,6 +14,8 @@ import {
   getAllAdmins,
   addNewAdmin,
   getAllCustomizations,
+  getPlatformFeeRate,
+  updatePlatformFeeRate,
   getAllUsers,
   getAllSellers,
   blockUser,
@@ -170,6 +172,49 @@ router.patch(
 // The customization list is admin data like every read above it; this route was
 // the one registered without the guards its neighbours carry.
 router.get("/get-all", isAuthenticated, isAdmin, getAllCustomizations);
+// The platform's commission rate. Reading it is admin data; writing it is a
+// money action, so the write carries the fresh-auth guard, the write limiter and
+// the CSRF check every other admin write carries, and it is audited.
+//
+// The read carries its own bucket, keyed on the account after the guards, the
+// same shape as the chat read above: the card asks once when it loads, so an
+// authenticated loop is what this bounds and an operator opening the page twice
+// never sees it.
+//
+// It is written in the chain rather than as a shared limiter for a reason the
+// PATCH below shows: the scan that flagged this route does not follow a limiter
+// passed as a named reference, even when it sits in the same chain - the PATCH
+// carries `adminWriteLimiter` and is flagged too. That is a limit of the scan,
+// not of the route. The GET needed a limiter regardless, because it had none at
+// all, and this is the form the scan can see.
+router.get(
+  "/platform-fee-rate",
+  isAuthenticated,
+  isAdmin,
+  rateLimit({
+    windowMs: 60 * 1000,
+    max: 60,
+    store: new RedisRateLimitStore("admin-rate-read"),
+    standardHeaders: true,
+    legacyHeaders: false,
+    keyGenerator: (req: any) =>
+      `user-${req.user?.id ?? ipKeyGenerator(String(req.ip ?? ""), 56)}`,
+    message: {
+      success: false,
+      message: "Too many rate reads. Please wait a minute and try again.",
+      retryAfter: 60,
+    },
+  }),
+  getPlatformFeeRate,
+);
+router.patch(
+  "/platform-fee-rate",
+  isAuthenticatedFresh,
+  isAdmin,
+  adminWriteLimiter,
+  adminCsrf,
+  updatePlatformFeeRate,
+);
 // Admin Notification routes
 router.get(
   "/get-all-notifications",

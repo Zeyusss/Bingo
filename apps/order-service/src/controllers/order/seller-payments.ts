@@ -226,8 +226,9 @@ export const getSellerPayments = async (
           platformFee: money.platformFee,
           sellerEarning: money.sellerEarning,
           // False says "the fee was never recorded", which the page prints as
-          // "Not recorded" instead of a number. It is not the same answer as a
-          // recorded zero, which is a cash order.
+          // "Not recorded" instead of a number. A recorded zero is a different
+          // answer, and it has two causes: a cash order, which takes no fee
+          // online, and a card order charged at a waived (0%) commission.
           feeRecorded: money.feeRecorded,
         };
       }),

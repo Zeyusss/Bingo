@@ -13,6 +13,7 @@ import Pagination from 'apps/seller-ui/src/shared/components/pagination/Paginati
 import FilterControls from 'apps/seller-ui/src/shared/components/filters/FilterControls'
 import { usePaginationAndFilters } from 'apps/seller-ui/src/hooks/usePaginationAndFilters'
 import { formatEgp } from "@packages/utils/currency";
+import { isCashOnDelivery } from "@packages/utils/payment-method";
 
 const fetchPayments = async (queryString: string) => {
   // The totals come from the server, over every order the filter matches. This
@@ -113,18 +114,20 @@ const SellerPayments = () => {
       {
         header: 'Platform Fee',
         cell: ({ row }: any) => {
-          // Three answers, not two. A cash order carries no fee: nothing was
-          // charged online for it, and the server reports a recorded zero, which
-          // the page says in words rather than printing 0.00 EGP. An order whose
-          // fee was never recorded reports null - the column defaults to 0, so a
-          // card order reading 0 cannot be told apart from one that was never
-          // written, and printing "None (cash)" there would invent an answer.
+          // Three answers, not two, and the zero is read from the payment method
+          // rather than from the fee. A cash order carries no fee: nothing was
+          // charged online for it, so the page says so in words. An order whose
+          // fee was never recorded reports null and says "Not recorded". A card
+          // order reading 0 is a recorded zero now - a waived commission - so it
+          // prints 0.00 like any other recorded number instead of being called
+          // cash.
           if (row.original.feeRecorded === false) {
             return <span className="text-gray-500 font-semibold">Not recorded</span>;
           }
-          return row.original.platformFee === 0 ? (
-            <span className="text-gray-600 font-semibold">None (cash)</span>
-          ) : (
+          if (isCashOnDelivery(row.original.paymentMethod)) {
+            return <span className="text-gray-600 font-semibold">None (cash)</span>;
+          }
+          return (
             <span className="text-gray-600 font-semibold">
               {formatEgp(row.original.platformFee)}
             </span>

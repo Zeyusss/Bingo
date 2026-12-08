@@ -37,7 +37,11 @@ import {
  * The columns the planner reads. `orderMoneyOf` answers null for a card order
  * whose fee was never recorded, and it can only say that if the fee column is
  * selected - a narrowed projection would report every order at no fee and hand
- * the platform's cut to the shop.
+ * the platform's cut to the shop. The marker column is here for the same reason
+ * and a sharper one: the fee column defaults to 0, so without the marker a
+ * waived commission is indistinguishable from a fee nobody wrote, and the one
+ * direction that must never happen is a seller who was paid nothing because a
+ * column was left out of this list.
  */
 export const ORDER_LEDGER_SELECT = {
   id: true,
@@ -47,6 +51,7 @@ export const ORDER_LEDGER_SELECT = {
   paymentMethod: true,
   total: true,
   platformFeeMinor: true,
+  platformFeeRecordedAt: true,
   refundedMinor: true,
   refundStatus: true,
   refundUnattributedAt: true,

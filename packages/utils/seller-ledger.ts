@@ -62,6 +62,13 @@ export type OrderForLedger = {
   paymentMethod?: string | null;
   total?: number | null;
   platformFeeMinor?: number | null;
+  /**
+   * When the fee above was written. The fee column is non-nullable and defaults
+   * to 0, so a waived commission and a fee nobody recorded both read 0; this
+   * marker is what separates them, and a row that arrives without it has an
+   * unknown fee rather than a free order.
+   */
+  platformFeeRecordedAt?: Date | string | null;
   refundedMinor?: number | null;
   refundStatus?: string | null;
   refundUnattributedAt?: Date | string | null;
