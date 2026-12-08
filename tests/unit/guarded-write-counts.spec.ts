@@ -430,7 +430,13 @@ describe("row 599: cancelOrder acts when the refund record cannot be written", (
     // record's repair, not a refusal.
     const { res } = await runCancel();
     expect(res.status).toHaveBeenCalledWith(200);
-    expect(String(res.json.mock.calls[0][0].message)).toContain("refunded");
+    // The words this path promises are the unrecorded arm's, not the refunded
+    // one's: buyer-refund-copy.ts decides them on `unrecorded`, and this branch
+    // is the case where that flag is set. Asserting "refunded" here pinned the
+    // opposite of what the code says, which is the lie the arm exists to stop.
+    const message = String(res.json.mock.calls[0][0].message);
+    expect(message).toContain("has not been recorded");
+    expect(message).not.toContain("was refunded");
   });
 
   it("raises nothing when the write lands", async () => {
