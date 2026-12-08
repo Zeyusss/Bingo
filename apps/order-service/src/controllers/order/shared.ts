@@ -10,6 +10,7 @@ import { createLogger } from "@packages/libs/logs/structured-logger";
 import { commitReservation, releaseReservation } from "../../utils/stock-reservation";
 import { couponUsedCountIsAbsent, takeFirstCouponUse } from "../../utils/coupon-data";
 import { countHeldCouponUses, couponLimitRefusal, releaseCouponClaim, retakeCouponUse } from "../../utils/coupon-claim";
+import { redemptionAlreadyRecorded, redemptionDedupeKey } from "../../utils/coupon-redemption";
 import { caseHoldsTheMoney } from "../../utils/case-rules";
 import { drainRefundObligationBySession } from "../../utils/refund-obligations";
 import { refundRecord } from "../../utils/order-refund-record";
@@ -706,8 +707,43 @@ export const completeOrders = async (
           continue;
         }
 
-        if (order.couponCode && couponIdByCode.get(order.couponCode)) {
-          const couponId = couponIdByCode.get(order.couponCode) as string;
+        const couponId = order.couponCode ? couponIdByCode.get(order.couponCode) : undefined;
+        // The identity of this order's use of the code. Two rows for one use are two uses
+        // to everything that counts rows, and nothing in the schema refuses the second one
+        // yet (row 698), so the key is written on the row and this read is the refusal
+        // until the index that will refuse it arrives.
+        const dedupeKey = couponId
+          ? redemptionDedupeKey({
+              couponId,
+              userId: order.userId,
+              orderId: order.id,
+              sessionId: order.sessionId,
+            })
+          : null;
+        const alreadyRedeemed =
+          couponId && dedupeKey
+            ? await redemptionAlreadyRecorded({
+                tx,
+                couponId,
+                userId: order.userId,
+                dedupeKey,
+                orderId: order.id,
+              })
+            : false;
+        if (alreadyRedeemed) {
+          // The use is on record: an earlier completion wrote the row, and the counter and
+          // the allowance were moved for it then. Take neither again - a second increment
+          // is a use the code never spent - and consume this session's claim so the sweep
+          // cannot hand the use back later. The request succeeds: the buyer has the
+          // discount they already paid for.
+          if (order.sessionId) {
+            await tx.coupon_claims.deleteMany({ where: { sessionId: order.sessionId } });
+          }
+          logger.info(
+            `Order ${order.id} already has a redemption row for coupon ${order.couponCode} (${couponId}), so its use was not counted again.`,
+          );
+        }
+        if (couponId && dedupeKey && !alreadyRedeemed) {
           // Compare-and-set on the count read inside this transaction: the
           // cap was checked at session creation, but two checkouts can pass
           // that check together. Only one of them may take the last
@@ -799,7 +835,7 @@ export const completeOrders = async (
               ? await tx.coupon_claims.deleteMany({ where: { sessionId: order.sessionId } })
               : null;
             await tx.coupon_redemptions.create({
-              data: { couponId, userId, orderId: order.id },
+              data: { couponId, userId: order.userId, orderId: order.id, dedupeKey },
             });
             if (removedClaim && Number(removedClaim.count ?? 0) === 0) {
               // The claim was already gone. Its session expired, the sweep
