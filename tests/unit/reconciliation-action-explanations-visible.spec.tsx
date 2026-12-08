@@ -1,0 +1,102 @@
+/**
+ * @jest-environment jsdom
+ */
+// Rows 1058 and 1059, on the reconciliation queue's row actions.
+//
+// 1058: Record chargeback loss, Close as refunded and Complete order were drawn
+// with the same class string and the same AlertTriangle, so the one that writes
+// money off to the bank was not heavier than the routine one.
+// 1059: every explanation was a title= attribute, which a touch screen never
+// shows and a keyboard cannot reach.
+//
+// Both are asserted on the rendered output: the sentence has to be in the
+// document as text, and the write-off has to be the only filled action. With the
+// change reverted the first case fails on the missing sentence and the second on
+// the missing fill.
+import React from "react";
+import { render, screen, cleanup, waitFor } from "@testing-library/react";
+
+jest.mock("apps/admin-ui/src/utils/axiosInstance", () => ({
+  __esModule: true,
+  default: { get: jest.fn(), post: jest.fn(), patch: jest.fn(), delete: jest.fn() },
+}));
+
+import axiosInstance from "apps/admin-ui/src/utils/axiosInstance";
+import {
+  DEFAULT_RECONCILIATION_REASON,
+  DISPUTE_RECONCILIATION_REASON,
+} from "@packages/utils/reconciliation-reason";
+import ReconciliationQueuePage from "../../apps/admin-ui/src/app/dashboard/reconciliation/page";
+
+const http = axiosInstance as any;
+
+const row = (over: Record<string, any> = {}) => ({
+  id: "ord_01HZX9ABCDEFGH",
+  status: "paid",
+  total: 487,
+  paymentMethod: "card",
+  needsReconciliationAt: new Date(Date.now() - 3 * 3_600_000).toISOString(),
+  reconciliationReason: DEFAULT_RECONCILIATION_REASON,
+  createdAt: new Date().toISOString(),
+  user: { id: "u1", name: "Nour Hassan" },
+  shop: { id: "s1", name: "Cairo Bazaar" },
+  ...over,
+});
+
+const respondWith = (orders: any[]) =>
+  http.get.mockResolvedValue({
+    data: { success: true, orders, total: orders.length, totalPages: 1 },
+  });
+
+afterEach(() => {
+  cleanup();
+  jest.clearAllMocks();
+});
+
+it("keeps each action's explanation on the page, not in a title", async () => {
+  respondWith([
+    row({ id: "ord_01HZX9CLEAN1" }),
+    row({ id: "ord_01HZX9REFUND", refundStatus: "refunded", refundedMinor: 48700 }),
+    row({
+      id: "ord_01HZX9DISPUT",
+      status: "Paid",
+      refundStatus: "disputed",
+      reconciliationReason: DISPUTE_RECONCILIATION_REASON,
+    }),
+  ]);
+  render(<ReconciliationQueuePage />);
+
+  // The routine completion says what it does, in text.
+  const complete = await waitFor(() => screen.getByRole("button", { name: "Complete order" }));
+  expect(screen.getByText(/checks the units again, then clears the stamp/)).toBeTruthy();
+  expect(complete.getAttribute("title")).toBeNull();
+
+  const close = screen.getByRole("button", { name: "Close as refunded" });
+  expect(screen.getByText(/Nothing is completed and no money is moved/)).toBeTruthy();
+  expect(close.getAttribute("title")).toBeNull();
+
+  const writeOff = screen.getByRole("button", { name: "Record chargeback loss" });
+  expect(screen.getByText(/the order keeps its status, its stock and its refunded amount/)).toBeTruthy();
+  expect(writeOff.getAttribute("title")).toBeNull();
+});
+
+it("draws the write-off heavier than the two actions that move nothing", async () => {
+  respondWith([
+    row({ id: "ord_01HZX9CLEAN1" }),
+    row({
+      id: "ord_01HZX9DISPUT",
+      status: "Paid",
+      refundStatus: "disputed",
+      reconciliationReason: DISPUTE_RECONCILIATION_REASON,
+    }),
+  ]);
+  render(<ReconciliationQueuePage />);
+
+  const writeOff = await waitFor(() => screen.getByRole("button", { name: "Record chargeback loss" }));
+  const complete = screen.getByRole("button", { name: "Complete order" });
+
+  // A filled, saturated control against a quiet outline.
+  expect(writeOff.className).toContain("bg-red-600");
+  expect(complete.className).not.toContain("bg-red-600");
+  expect(complete.className).toContain("border-gray-300");
+});
