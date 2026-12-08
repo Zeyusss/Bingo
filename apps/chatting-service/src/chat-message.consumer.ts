@@ -55,6 +55,47 @@ const isValidMessage = (parsed: any): parsed is BufferedMessage => {
 // Prisma reports a unique-index hit as P2002; the raw Mongo error is 11000.
 const isDuplicateKey = (error: any) =>
     error?.code === "P2002" || error?.code === 11000;
+
+// What a failed store means for the batch, and the two answers point in
+// opposite directions. An error about this message says the same thing on every
+// redelivery, so the batch moves on and the message is dropped with a line. An
+// error about the connection says nothing about the message at all, and dropping
+// it is how a failover, a rolling deploy or a pool timeout silently deletes
+// everything in flight - the reviewer measured three of three gone that way.
+// Everything this does not recognise is treated as the second kind: retrying
+// something the consumer does not understand costs latency, and dropping it
+// costs the message.
+const CONNECTION_CODES = new Set([
+    "P1001", // can't reach the database server
+    "P1002", // the database server timed out
+    "P1003", // the database does not exist at that address
+    "P1004", // no database server at that address
+    "P1008", // the operation timed out
+    "P1010", // access denied for that user
+    "P1011", // TLS error
+    "P1013", // the connection string is invalid
+    "P1017", // the server closed the connection
+    "P2024", // timed out fetching a connection from the pool
+]);
+const MESSAGE_CODES = new Set([
+    "P2003", // a row this message points at does not exist, and never will
+    "P2023", // this row's stored value cannot be read back as its type
+]);
+export type StoreFailure = "message" | "connection";
+export const classifyStoreError = (error: unknown): StoreFailure => {
+    const name = (error as { name?: unknown } | null)?.name;
+    const code = (error as { code?: unknown } | null)?.code;
+    // Thrown before any query runs: the client could not open a connection.
+    if (name === "PrismaClientInitializationError") return "connection";
+    // Thrown when the arguments do not fit the model: the message is the problem.
+    if (name === "PrismaClientValidationError") return "message";
+    if (typeof code === "string") {
+        if (CONNECTION_CODES.has(code)) return "connection";
+        if (MESSAGE_CODES.has(code)) return "message";
+    }
+    // A duplicate never reaches here: it is answered as a skip before this.
+    return "connection";
+};
 // Two phases, because the fallback key has to do two jobs that pull in opposite
 // directions: absorb an at-least-once redelivery of a message the previous build
 // wrote, and separate two different messages one sender wrote in the same
@@ -168,18 +209,19 @@ export async function startConsumer(){
                 // wedge the partition: the unique index answers P2002, the
                 // offset resolves, and the next message still gets written.
                 for (const { msg, offset } of valid) {
-                    // One message that cannot be stored must not stop the batch.
-                    // This call sits on the consumer's only path, and a throw
-                    // here used to leave eachBatch without resolving the offset:
-                    // the batch was redelivered onto the same failure and the
-                    // partition stalled with everything behind it. The offset is
-                    // resolved and the message is dropped with a loud line, which
-                    // is the trade - a lost message that says so beats a queue
-                    // that stops.
+                    // A throw here leaves eachBatch with the offset unresolved and
+                    // the batch is redelivered, so the decision is which failure
+                    // deserves that. Only an error about this message is dropped
+                    // with a line; anything that might be about the connection -
+                    // and anything unrecognised - is rethrown so Kafka retries it.
+                    // Dropping on a connection failure loses every message in the
+                    // batch, and a failover or a rolling deploy makes that
+                    // routine rather than rare.
                     let storedHere: boolean;
                     try {
                         storedHere = await storeMessage(msg);
                     } catch (error) {
+                        if (classifyStoreError(error) === "connection") throw error;
                         console.error(
                             `chat-message.consumer: could not store message ${msg.clientMessageId ?? "(no client id)"} ` +
                                 `in conversation ${msg.conversationId} at ${msg.createdAt}; skipping it so the batch can continue:`,
