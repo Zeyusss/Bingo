@@ -5,6 +5,7 @@ import { sumLineAmounts, toPiastres } from "./money";
 import {
   countHeldCouponClaims,
   countHeldCouponUses,
+  couponLimitRefusal,
   perUserCouponRefusal,
   sweepExpiredCouponClaimsForBuyer,
   sweepExpiredCouponClaimsForCoupon,
@@ -70,7 +71,13 @@ export async function resolveCouponFromDb(
       couponId: discount.id,
       ownSessions: options?.ownSessions,
     });
-    if (Number(discount.usedCount) + held >= discount.maxUses) {
+    if (
+      couponLimitRefusal({
+        usedCount: discount.usedCount,
+        heldForCode: held,
+        maxUses: discount.maxUses,
+      }) === "cap"
+    ) {
       // An expired claim row is a use nobody holds, and it keeps counting until
       // something deletes it. The sweep that deletes it is a cron job, so a
       // stalled job would call this code finished while a checkout with it would
@@ -89,7 +96,13 @@ export async function resolveCouponFromDb(
           ownSessions: options?.ownSessions,
         });
       }
-      if (Number(discount.usedCount) + held >= discount.maxUses) {
+      if (
+        couponLimitRefusal({
+          usedCount: discount.usedCount,
+          heldForCode: held,
+          maxUses: discount.maxUses,
+        }) === "cap"
+      ) {
         throw new ValidationError("This coupon has been fully used.");
       }
     }
@@ -112,7 +125,7 @@ export async function resolveCouponFromDb(
       userId,
       ownSessions: options?.ownSessions,
     });
-    if (mine >= discount.perUserLimit) {
+    if (couponLimitRefusal({ usedByBuyer: mine, perUserLimit: discount.perUserLimit }) === "per-user") {
       // Same at the buyer's end: the row that refuses them may have expired, and
       // the checkout they would place next hands it back before it counts. Do it
       // here too, or the cart refuses a checkout that would succeed.
@@ -134,7 +147,7 @@ export async function resolveCouponFromDb(
         });
       }
     }
-    if (mine >= discount.perUserLimit) {
+    if (couponLimitRefusal({ usedByBuyer: mine, perUserLimit: discount.perUserLimit }) === "per-user") {
       // Which sentence the buyer earns is a question about their redemption
       // rows alone: a claim is a checkout in flight, not a use.
       throw new ValidationError(

@@ -9,7 +9,7 @@ import { sendEmail } from "@packages/mail";
 import { createLogger } from "@packages/libs/logs/structured-logger";
 import { commitReservation, releaseReservation } from "../../utils/stock-reservation";
 import { couponUsedCountIsAbsent, takeFirstCouponUse } from "../../utils/coupon-data";
-import { countHeldCouponUses, releaseCouponClaim, retakeCouponUse } from "../../utils/coupon-claim";
+import { countHeldCouponUses, couponLimitRefusal, releaseCouponClaim, retakeCouponUse } from "../../utils/coupon-claim";
 import { caseHoldsTheMoney } from "../../utils/case-rules";
 import { drainRefundObligationBySession } from "../../utils/refund-obligations";
 import { refundRecord } from "../../utils/order-refund-record";
@@ -703,12 +703,20 @@ export const completeOrders = async (
           // that check together. Only one of them may take the last
           // redemption - the increment itself enforces the cap, so a lost
           // race cannot push the code past maxUses.
+          //
+          // heldForCode is 0 on purpose: this path counts redemptions and the
+          // increment below is what enforces the cap, so a claim in flight is
+          // not a use this check may refuse on.
           const coupon = await tx.discount_codes.findUnique({
             where: { id: couponId },
             select: { usedCount: true, maxUses: true, perUserLimit: true },
           });
           const capReached =
-            coupon?.maxUses != null && (coupon?.usedCount ?? 0) >= coupon.maxUses;
+            couponLimitRefusal({
+              usedCount: coupon?.usedCount,
+              heldForCode: 0,
+              maxUses: coupon?.maxUses,
+            }) === "cap";
           if (capReached) {
             throw new CouponCapReachedError(order.couponCode, order.id, "cap");
           }
@@ -766,7 +774,7 @@ export const completeOrders = async (
               userId,
               ownSessions: order.sessionId ? [order.sessionId] : [],
             });
-            if (mine >= coupon.perUserLimit) {
+            if (couponLimitRefusal({ usedByBuyer: mine, perUserLimit: coupon.perUserLimit }) === "per-user") {
               // The same refusal as the cap: the discount is not honoured, so
               // the order does not complete with it. The increment above is
               // undone by the rollback, not by a second write here.

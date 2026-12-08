@@ -321,6 +321,22 @@ describe("claimCouponForCheckout", () => {
     expect(result).toEqual({ ok: false, reason: "cap" });
   });
 
+  it("says the code is finished when the buyer is over both limits", async () => {
+    // A buyer who has redeemed the code (per-user limit 1) asking a code with no
+    // uses left either. This site asked the buyer's allowance first, so it
+    // answered "per-user" while the next buyer to ask the same code was told
+    // "cap": the same state, two answers, decided by who asked. No use was let
+    // through either way - the sentence is what was wrong.
+    const { prisma } = makePrisma({
+      redemptions: [{ couponId: "c1", userId: "u1" }],
+      usedCount: 2,
+    });
+
+    const result = await claimWith({ ...base, prisma, perUserLimit: 1, maxUses: 2, usedCount: 2 });
+
+    expect(result).toEqual({ ok: false, reason: "cap" });
+  });
+
   it("takes the expiry it is given, so a long checkout keeps its claim", async () => {
     const { prisma, store } = makePrisma();
     const expiresAt = new Date(Date.now() + 90 * 60 * 1000);

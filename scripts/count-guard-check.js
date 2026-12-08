@@ -489,7 +489,7 @@ const ALLOW = [
       "tx.orders.updateMany({ where: { id: { in: done.map((order: any) => order.id) } }, data: { notifyPendingAt: new Date() }, })",
     reason:
       "The stamp lands on orders this run claimed in the same transaction, so a mismatch means the transaction is broken, not that a caller was wrong. Zero is the claim failing, and the claim itself already reports that.",
-    fnHash: "033a7795c954b4a0",
+    fnHash: "795b18651c947a9d",
   },
   {
     rule: "A",

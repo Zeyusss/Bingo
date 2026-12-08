@@ -14,7 +14,7 @@ import { stripe, logger, completeOrders, CouponCapReachedError, OutOfStockError,
 import { paidSessionSettled } from "../../utils/paid-session-ack";
 import { stampedOrderStatuses } from "../../utils/reconciliation-statuses";
 import { heldUnitsByProduct, releaseReservation } from "../../utils/stock-reservation";
-import { giveBackCouponUse, retakeCouponUse } from "../../utils/coupon-claim";
+import { couponLimitRefusal, giveBackCouponUse, retakeCouponUse } from "../../utils/coupon-claim";
 import { recordReconciliation, refundIsUnsettled } from "../../utils/reconciliation-queue";
 import { unset } from "@packages/libs/mongo/unset";
 import { pathParam } from "@packages/middleware/params";
@@ -4905,7 +4905,16 @@ export const cancelOrder = async (
                 logger.warning(
                   `Undoing the cancellation of order ${order.id}: coupon ${order.couponCode ?? row.couponId} (${row.couponId}) no longer exists, so its use was not counted again and there is no counter to reconcile. Path: ${counterPath}.`,
                 );
-              } else if (code.maxUses != null && code.usedCount >= code.maxUses) {
+              } else if (
+                // The counter is what this decision is about: giving a use back
+                // is only safe while the code is under its cap, and a claim in
+                // flight is not a redemption the counter has counted yet.
+                couponLimitRefusal({
+                  usedCount: code.usedCount,
+                  heldForCode: 0,
+                  maxUses: code.maxUses,
+                }) === "cap"
+              ) {
                 // Another order took the last use while this cancellation was
                 // being undone. Taking one back would put the code over its own
                 // limit, so it stays spent and a person decides.
