@@ -356,7 +356,7 @@ it("gives the coupon use back to the buyer's allowance when the team cancels", a
   // buyer's next checkout with that code was refused on a use that no longer
   // existed.
   db.orders.findUnique.mockResolvedValue(paidOrder({ couponCode: "SAVE10" }));
-  tx.coupon_redemptions.findMany.mockResolvedValue([{ couponId: "code-1" }]);
+  tx.coupon_redemptions.findMany.mockResolvedValue([{ id: "redemption-1", couponId: "code-1" }]);
   tx.coupon_redemptions.deleteMany.mockResolvedValue({ count: 1 });
 
   const res = await cancel();
@@ -364,7 +364,7 @@ it("gives the coupon use back to the buyer's allowance when the team cancels", a
   expect(res.status).toBe(200);
   expect(tx.coupon_redemptions.findMany).toHaveBeenCalledWith({
     where: { orderId: oid, userId: "buyer-1" },
-    select: { couponId: true, createdAt: true },
+    select: { id: true, couponId: true, createdAt: true },
   });
   expect(tx.coupon_user_usage.updateMany).toHaveBeenCalledWith({
     where: { couponId: "code-1", userId: "buyer-1", count: { gt: 0 } },

@@ -87,7 +87,7 @@ beforeEach(() => {
   db.orders.updateMany.mockResolvedValue({ count: 1 });
   db.order_items.findMany.mockResolvedValue([{ productId: "p1", quantity: 2 }]);
   db.products.updateMany.mockResolvedValue({ count: 1 });
-  db.coupon_redemptions.findMany.mockResolvedValue([{ couponId: "coupon-1" }]);
+  db.coupon_redemptions.findMany.mockResolvedValue([{ id: "redemption-1", couponId: "coupon-1" }]);
   db.coupon_redemptions.deleteMany.mockResolvedValue({ count: 1 });
   db.coupon_user_usage.updateMany.mockResolvedValue({ count: 1 });
   db.discount_codes.updateMany.mockResolvedValue({ count: 1 });
@@ -243,8 +243,10 @@ it("puts the goods back on sale and returns the coupon when the buyer wins", asy
     where: { id: "p1", totalSales: { gte: 2 } },
     data: { stock: { increment: 2 }, totalSales: { decrement: 2 } },
   });
+  // Deleted by the id it read, so the rows given back below are the rows this
+  // call removed rather than the rows it read.
   expect(db.coupon_redemptions.deleteMany).toHaveBeenCalledWith({
-    where: { orderId: "o1", userId: "buyer-1" },
+    where: { id: "redemption-1" },
   });
   expect(db.discount_codes.updateMany).toHaveBeenCalledWith({
     where: { discountCode: "SAVE10", usedCount: { gte: 1 } },
