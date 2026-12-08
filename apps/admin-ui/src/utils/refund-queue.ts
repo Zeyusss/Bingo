@@ -59,10 +59,21 @@ export interface RefundQueueRow {
  * payout made by hand; "Have you already sent this refund?" reads on that row as
  * "yes, the provider sent it", the opposite of what the route writes.
  */
-export const settleConfirmText = (refundStatus?: string | null): string =>
-  refundStatus === "pending"
-    ? "The payment provider may still be sending this refund. Continue only if you have already paid the buyer by hand: this records your payout, marks the order refunded and takes it off the queue."
-    : "Have you already sent this refund? This marks the order refunded and takes it off the queue.";
+export const settleConfirmText = (
+  refundStatus?: string | null,
+  settleKind?: RefundQueueRow["settleKind"],
+): string =>
+  // The kind first: it is the question this dialog asks, and it is the last thing a person
+  // reads before the write. A confirm-first row asked "have you already paid the buyer by
+  // hand" tells an admin to have done the one thing that is wrong for that row, so each job
+  // gets its own sentence. The status switch stays for a row that arrives without a kind.
+  settleKind === "pay_by_hand"
+    ? "Have you already refunded the buyer by hand? This marks the order refunded and takes it off the queue."
+    : settleKind === "confirm_provider_first"
+      ? "The provider may already have sent this refund, or may still be sending it. Check it at the provider first, then record the payout here: this marks the order refunded and takes it off the queue."
+      : refundStatus === "pending"
+        ? "The payment provider may still be sending this refund. Continue only if you have already paid the buyer by hand: this records your payout, marks the order refunded and takes it off the queue."
+        : "Have you already sent this refund? This marks the order refunded and takes it off the queue.";
 
 /**
  * What the row's button offers, in the row's own words.
@@ -92,10 +103,15 @@ export function refundReason(order: RefundQueueRow): string {
   // The field first, because it says which job this is without reading a note. The
   // status switch below stays for a row that arrives without it.
   if (order.settleKind === "pay_by_hand") {
-    return "Nothing was sent: the payment provider could not send this refund. Pay the buyer by hand, then record it.";
+    // Cash on delivery: no provider refund was ever attempted, so this row must not
+    // borrow the words of one that was refused. What it says is what happened.
+    return "This order was paid cash on delivery, so no provider refund was attempted. Refund the buyer by hand, then record it here.";
   }
   if (order.settleKind === "confirm_provider_first") {
-    return "The payment provider took this refund and may still be sending it. Confirm it at the provider before recording a payout here.";
+    // Two writers park a row here and neither knows what the provider did: a refund
+    // whose state could not be read, and one the day-later sweep could not confirm. The
+    // sentence says exactly that rather than claiming the money went, or that it did not.
+    return "Whether the payment provider already sent this refund is not known from the order. Check it at the provider before recording a payout here.";
   }
   switch (order.refundStatus) {
     case "manual_pending":
