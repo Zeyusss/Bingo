@@ -27,7 +27,7 @@ jest.mock("apps/seller-ui/src/hooks/useSeller", () => ({ __esModule: true, defau
 jest.mock("apps/user-ui/src/context/web-socket-context", () => ({ useWebSocket: () => context }));
 jest.mock("apps/seller-ui/src/context/web-socket-context", () => ({ useWebSocket: () => context }));
 jest.mock("apps/user-ui/src/utils/axiosInstance", () => ({ __esModule: true, default: {} }));
-jest.mock("apps/seller-ui/src/utils/axiosInstance", () => ({ __esModule: true, default: {} }));
+jest.mock("apps/seller-ui/src/utils/axiosInstance", () => ({ __esModule: true, default: { delete: jest.fn() } }));
 
 // The real pages own the handlers. Only the input widget is replaced, exposing
 // both callbacks so this catches a missing guard in either text or image send.
@@ -45,7 +45,7 @@ import BuyerInbox from "../../apps/user-ui/src/app/(routes)/inbox/page";
 import SellerInbox from "../../apps/seller-ui/src/app/(routes)/dashboard/inbox/page";
 
 beforeEach(() => { jest.clearAllMocks(); socket.readyState = WebSocket.CLOSED; });
-afterEach(cleanup);
+afterEach(() => { cleanup(); messages.length = 0; });
 
 for (const [side, Inbox] of [["buyer", BuyerInbox], ["seller", SellerInbox]] as const) {
   for (const state of [WebSocket.CONNECTING, WebSocket.CLOSED]) {
@@ -83,3 +83,27 @@ for (const [side, Inbox] of [["buyer", BuyerInbox], ["seller", SellerInbox]] as 
     expect(socket.send).toHaveBeenCalledWith(expect.stringContaining('"messageBody":"https://images.test/photo.png"'));
   });
 }
+
+// Row 441. A refused delete left the page through window.alert, which a seller can
+// dismiss without reading and which no test can assert on. It is a line in the page
+// now, beside the send error. With the fix removed this case fails on the missing
+// line rather than on a crash: the click still happens and the alert is still the
+// only thing that reports the failure.
+it("seller inbox reports a refused delete in the page rather than a browser alert", async () => {
+  const sellerAxios = jest.requireMock("apps/seller-ui/src/utils/axiosInstance").default as any;
+  sellerAxios.delete.mockRejectedValue(new Error("Request failed with status code 500"));
+  const alertSpy = jest.spyOn(window, "alert").mockImplementation(() => {});
+  jest.spyOn(window, "confirm").mockReturnValue(true);
+  messages.push({
+    id: "m1",
+    senderType: "seller",
+    messageBody: "mine",
+    createdAt: new Date().toISOString(),
+  });
+
+  render(<SellerInbox />);
+  fireEvent.click(screen.getByText("Delete"));
+
+  expect(await screen.findByText("Could not delete the message. Try again.")).toBeTruthy();
+  expect(alertSpy).not.toHaveBeenCalled();
+});
