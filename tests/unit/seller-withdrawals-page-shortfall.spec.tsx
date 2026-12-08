@@ -116,17 +116,25 @@ it("says nothing extra when the grey reserved-refunds sentence already explains 
   expect(screen.queryByText(/not released yet/)).toBeNull();
 });
 
-// The state the reviewer rendered and none of us had listed: reserved refunds and a hold at
-// the same time. Two grey paragraphs of the same class explaining one figure, then the caveat
-// underneath, is three explanations of one number. The reserved-refund sentence is the more
-// consequential of the two, so the clause stands down and the hold stays on the Waiting on us
-// card.
-it("stands down when reserved refunds and a hold are both present", async () => {
+// The state the reviewer rendered and none of us had listed: reserved refunds and a hold at the
+// same time. Hiding the clause left the hold unaccounted for - a seller who earned 380.00 sees
+// 150.00, is told 180.00 is going back to buyers, and the other 50.00 appears nowhere - so the
+// two amounts share one sentence instead. One paragraph, whichever shape it is in: a second
+// paragraph of the same class about the same figure reads as a competing explanation.
+it("names reserved refunds and a hold in one sentence when both are present", async () => {
   serve({ availableMinor: 22000, owedMinor: 0, refundReservedMinor: 18000, heldMinor: 5000 });
 
   renderPage();
 
-  await waitFor(() => expect(screen.getByText(/is going back to buyers/)).toBeTruthy());
+  await waitFor(() =>
+    expect(
+      screen.getByText(
+        /180\.00 EGP of your earnings is going back to buyers in refunds that have not finished processing, and 50\.00 EGP is on hold while we settle a case on one of your orders\. Neither is part of the figure above\./,
+      ),
+    ).toBeTruthy(),
+  );
+  // The standalone grey sentence is gone, and so is the clause: one explanation, not three.
+  expect(screen.queryByText(/processing\. It is not part of the figure above\./)).toBeNull();
   expect(screen.queryByText(/is on hold while we settle a case/)).toBeNull();
 });
 

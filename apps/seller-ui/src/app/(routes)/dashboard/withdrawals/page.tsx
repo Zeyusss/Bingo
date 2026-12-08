@@ -157,16 +157,20 @@ const WithdrawalsPage = () => {
   // subtract again.
   const refundReservedMinor = Number(wallet.data?.refundReservedMinor ?? 0);
   const currency = wallet.data?.currency ?? "EGP";
-  // Only when nothing else already explains the figure. A shortfall has the amber sentence; a
-  // reserved refund has the grey one, and that sentence is the more consequential of the two,
-  // because it names money going back to buyers rather than money waiting. With either on
-  // screen the clause stands down rather than adding a second paragraph about one number - the
-  // hold is not lost by that, it is on the Waiting on us card where a seller looks for it.
+  // Money a case is holding, which is a bucket of its own rather than a reserved refund: the
+  // two are named together below when both are present.
+  const heldMinor = Number(wallet.data?.heldMinor ?? 0);
+  // One paragraph explains the figure, whatever is in it. A shortfall has the amber sentence,
+  // and that is the whole explanation. A reserved refund has the grey one, and when a hold is
+  // there as well the two amounts share a single sentence instead of standing beside each
+  // other: two paragraphs of the same class about one number read as two explanations of it,
+  // and the seller has to work out which one matters. The clause is the third shape, for when
+  // neither of those is on screen.
   const availableClause =
     owedMinor > 0 || refundReservedMinor > 0
       ? null
       : explainAvailable({
-          heldMinor: Number(wallet.data?.heldMinor ?? 0),
+          heldMinor,
           awaitingRemittanceMinor: Number(wallet.data?.awaitingRemittanceMinor ?? 0),
           pendingReleaseMinor: Number(wallet.data?.pendingReleaseMinor ?? 0),
           withdrawnMinor: Number(wallet.data?.withdrawnMinor ?? 0),
@@ -245,13 +249,13 @@ const WithdrawalsPage = () => {
               withdrawn.
             </p>
           ) : null}
-          {refundReservedMinor > 0 ? (
+          {owedMinor > 0 ? null : refundReservedMinor > 0 ? (
             <p className="mt-2 text-sm leading-relaxed text-gray-600">
-              {egp(refundReservedMinor, currency)} of your earnings is going back to buyers in
-              refunds that have not finished processing. It is not part of the figure above.
+              {heldMinor > 0
+                ? `${egp(refundReservedMinor, currency)} of your earnings is going back to buyers in refunds that have not finished processing, and ${egp(heldMinor, currency)} is on hold while we settle a case on one of your orders. Neither is part of the figure above.`
+                : `${egp(refundReservedMinor, currency)} of your earnings is going back to buyers in refunds that have not finished processing. It is not part of the figure above.`}
             </p>
-          ) : null}
-          {availableClause ? (
+          ) : availableClause ? (
             <p className="mt-2 text-sm leading-relaxed text-gray-600">
               {availableClauseOf(availableClause.bucket, egp(availableClause.amountMinor, currency))}
             </p>
