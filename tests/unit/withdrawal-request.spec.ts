@@ -33,7 +33,10 @@ import {
   decideWithdrawalRequest,
   requestWithdrawal,
 } from "../../apps/order-service/src/controllers/order/withdrawals";
-import { commitWithdrawalRequest } from "../../apps/order-service/src/utils/withdrawal-commit";
+import {
+  commitWithdrawalRequest,
+  withdrawalRetryDelayMsFor,
+} from "../../apps/order-service/src/utils/withdrawal-commit";
 import {
   WITHDRAWALS_CLOSED_REASON,
   WITHDRAWALS_OPEN,
@@ -302,6 +305,58 @@ describe("the commit that enforces the cap", () => {
     );
     expect(committed).toMatchObject({ ok: false, reason: "no-headroom", pendingMinor: 10_000 });
     expect(client.withdrawal_requests.create).not.toHaveBeenCalled();
+  });
+
+  it("queues two requests from one process instead of letting them collide", async () => {
+    // A double click is two requests in the same process. They are serialized here so the
+    // second reads the first's committed row, instead of both colliding on the hold
+    // document and spending their retries on each other.
+    const { client, tx } = commitClient();
+    let inFlight = 0;
+    let overlaps = 0;
+    const transaction = client.$transaction;
+    client.$transaction = jest.fn(async (cb: any) => {
+      inFlight += 1;
+      if (inFlight > 1) overlaps += 1;
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 2));
+        return await transaction(cb);
+      } finally {
+        inFlight -= 1;
+      }
+    });
+
+    const outcomes = await Promise.all([
+      commitWithdrawalRequest(request(10_000, "wd-key-0010"), "wd-key-0010", {
+        shopId: "shop_1",
+        capMinor: 20_000,
+      }, client as any),
+      commitWithdrawalRequest(request(10_000, "wd-key-0011"), "wd-key-0011", {
+        shopId: "shop_1",
+        capMinor: 20_000,
+      }, client as any),
+    ]);
+
+    expect(outcomes.every((outcome) => outcome.ok)).toBe(true);
+    expect(outcomes.map((outcome: any) => outcome.attempts)).toEqual([1, 1]);
+    expect(overlaps).toBe(0);
+    expect(tx.withdrawal_requests.create).toHaveBeenCalledTimes(2);
+  });
+
+  it("waits a randomised, growing, capped pause before each retry", () => {
+    // Two immediate retries put every loser back in the same order at the same moment, so
+    // they collide again and exhaust together. The pause has to grow, stay small, and vary
+    // or it just moves the lockstep.
+    for (let attempt = 1; attempt <= 8; attempt += 1) {
+      const draws = Array.from({ length: 200 }, () => withdrawalRetryDelayMsFor(attempt));
+      const ceiling = Math.min(40, 4 * 2 ** (attempt - 1));
+      expect(Math.max(...draws)).toBeLessThanOrEqual(ceiling);
+      expect(Math.min(...draws)).toBeGreaterThanOrEqual(0);
+      expect(new Set(draws.map((draw) => draw.toFixed(3))).size).toBeGreaterThan(1);
+    }
+    // Growing, and capped so a refusal never becomes a wait a seller would notice.
+    expect(withdrawalRetryDelayMsFor(1)).toBeLessThanOrEqual(4);
+    expect(withdrawalRetryDelayMsFor(20)).toBeLessThanOrEqual(40);
   });
 
   it("holds both transactions at the read when a hook asks it to", async () => {
