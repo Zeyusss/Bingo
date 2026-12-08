@@ -21,7 +21,58 @@ import prisma from "@packages/libs/prisma";
 //
 // Requires a replica set, as every transaction here does.
 
-const RETRY_ATTEMPTS = 4;
+const RETRY_ATTEMPTS = 8;
+// The retry waits: a jittered, growing pause so contenders spread out instead of colliding
+// in lockstep and exhausting together. The ceiling is small on purpose - the whole retry
+// sequence is bounded well under a few hundred milliseconds, which a seller does not
+// notice, and a refusal must not turn into a wait.
+const BACKOFF_BASE_MS = 4;
+const BACKOFF_CEILING_MS = 40;
+
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Full jitter over a growing window: a random pause in [0, ceiling). */
+const backoffMsFor = (attempt: number): number => {
+  const ceiling = Math.min(BACKOFF_CEILING_MS, BACKOFF_BASE_MS * 2 ** Math.max(0, attempt - 1));
+  return Math.random() * ceiling;
+};
+
+/**
+ * The pause before a retry, for the case that pins its shape: inside the window, growing,
+ * capped, and not a constant. What it cannot pin is the effect, which only shows up between
+ * processes - this process serializes its own requests and never contends with itself.
+ */
+export const withdrawalRetryDelayMsFor = (attempt: number): number => backoffMsFor(attempt);
+
+/**
+ * One commit at a time per shop, inside this process.
+ *
+ * A burst from one seller - a double click, two tabs, a client that retries - would
+ * otherwise have every request collide on the hold document and spend its attempts telling
+ * the others to come back later. Queueing them costs the few milliseconds the request ahead
+ * takes and removes the collision entirely.
+ *
+ * This is not a correctness mechanism and must never be read as one: other processes do not
+ * see this queue, and the hold document is what makes the cap true across them. It only
+ * stops this process from competing with itself.
+ */
+const shopQueues = new Map<string, Promise<void>>();
+
+const withShopQueue = async <T>(shopId: string, run: () => Promise<T>): Promise<T> => {
+  const previous = shopQueues.get(shopId) ?? Promise.resolve();
+  const result = previous.then(run, run);
+  const settled = result.then(
+    () => undefined,
+    () => undefined,
+  );
+  shopQueues.set(shopId, settled);
+  try {
+    return await result;
+  } finally {
+    // Nothing queued behind this one: drop the entry so the map does not grow per shop.
+    if (shopQueues.get(shopId) === settled) shopQueues.delete(shopId);
+  }
+};
 
 const isDuplicateKey = (error: any): boolean =>
   error?.code === "P2002" || error?.code === 11000;
@@ -97,6 +148,23 @@ export const commitWithdrawalRequest = async (
   const capMinor = Math.round(Number(options.capMinor) || 0);
   const amountMinor = Math.round(Number(data.amountMinor) || 0);
 
+  // A caller that supplies the hook is forcing the cross-process overlap itself, so the
+  // in-process queue would hold it at the barrier waiting for a partner that is queued
+  // behind it.
+  const attempt = () =>
+    commitWithRetries(data, idempotencyKey, { shopId, capMinor, amountMinor }, client, hooks);
+  return hooks.afterPendingRead ? attempt() : withShopQueue(shopId, attempt);
+};
+
+const commitWithRetries = async (
+  data: Record<string, unknown>,
+  idempotencyKey: string,
+  options: { shopId: string; capMinor: number; amountMinor: number },
+  client: any,
+  hooks: WithdrawalCommitHooks,
+): Promise<WithdrawalCommitOutcome> => {
+  const { shopId, capMinor, amountMinor } = options;
+
   for (let attempt = 1; attempt <= RETRY_ATTEMPTS; attempt += 1) {
     await ensureHold(client, shopId);
     try {
@@ -138,7 +206,12 @@ export const commitWithdrawalRequest = async (
         if (raced) return { ok: true, row: raced, replay: true, attempts: attempt };
         throw error;
       }
-      if (error?.retryable === true || isWriteConflict(error)) continue;
+      if (error?.retryable === true || isWriteConflict(error)) {
+        // Spread the contenders out: retrying immediately puts every loser back in the
+        // same queue in the same order, so they collide again and exhaust together.
+        if (attempt < RETRY_ATTEMPTS) await sleep(backoffMsFor(attempt));
+        continue;
+      }
       throw error;
     }
   }

@@ -766,6 +766,60 @@ describe("two withdrawal requests at once", () => {
   });
 });
 
+describe("a burst of withdrawal requests with room for all of them", () => {
+  it("commits every one, and none of them is told to come back later", async () => {
+    // The false refusal: with the money there and the requests colliding, the losers used
+    // to exhaust their attempts and be told "another request is being written right now".
+    // Ten requests of 100.00 against 1000.00 available must all commit, and the seller must
+    // never see contention where the answer is simply yes.
+    const fresh = await makeShop();
+    const orderId = await makeOrder({
+      shopId: fresh.shopId,
+      total: 1000,
+      platformFeeMinor: 0,
+      paymentMethod: "Cash on Delivery",
+      fundsHeldBy: null,
+      cashRemittedAt: "2026-11-20T10:00:00Z",
+    });
+    await syncSellerLedgerForOrder(orderId);
+    const capMinor = (await walletFor(fresh.shopId)).availableMinor;
+    expect(capMinor).toBe(100000);
+
+    const request = (index: number) => ({
+      shopId: fresh.shopId,
+      sellerId: fresh.sellerId,
+      amountMinor: 10000,
+      currency: "EGP",
+      methodId: hexId(),
+      methodType: "vodafone",
+      methodIdentifierHash: "hash_burst",
+      methodMasked: "•••• 5678",
+      status: "pending",
+      requestedAt: new Date(),
+      idempotencyKey: `burst-key-000${index}`,
+    });
+
+    const outcomes = await Promise.all(
+      Array.from({ length: 10 }, (_unused, index) =>
+        commitWithdrawalRequest(request(index), `burst-key-000${index}`, {
+          shopId: fresh.shopId,
+          capMinor,
+        }),
+      ),
+    );
+
+    const refused = outcomes.filter((outcome) => !outcome.ok);
+    expect(refused.map((outcome) => outcome.reason)).toEqual([]);
+    expect(outcomes.filter((outcome) => outcome.ok)).toHaveLength(10);
+
+    const rows = await prisma.withdrawal_requests.findMany({ where: { shopId: fresh.shopId } });
+    expect(rows).toHaveLength(10);
+    const committed = rows.reduce((total: number, row: any) => total + Number(row.amountMinor), 0);
+    expect(committed).toBe(100000);
+    expect(committed).toBeLessThanOrEqual(capMinor);
+  });
+});
+
 describe("two withdrawal requests that read before either writes", () => {
   it("commits one, because the bump is what stops the second - not the timing", async () => {
     // The case above usually passes without the serialization point, and that is why this
