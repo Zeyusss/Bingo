@@ -129,9 +129,11 @@ export const NET_MONEY_SELECT = {
   // money test reads is selected by the money select.
   isDeleted: true,
   // The fee is read off the order rather than recomputed from the rate:
-  // `payment.ts` writes this column from the same number the payment intent
-  // carries as `application_fee_amount`, so it is what the platform actually
-  // took. A reader that narrowed its projection would report every order at no
+  // `payment.ts` writes this column from the platform's commission on the order,
+  // which Stripe does not collect separately - the whole charge lands on the
+  // platform balance. An order paid before the charge stopped carrying an
+  // application fee holds the number that charge minted, which is the other
+  // reason the column is the record and a rate applied at render time is not. A reader that narrowed its projection would report every order at no
   // fee, which reads as the shop keeping the platform's cut.
   platformFeeMinor: true,
   // `paymentMethod` is here because orderMoneyOf reads it to decide the cash

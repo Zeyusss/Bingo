@@ -126,7 +126,7 @@ const slideCheckoutWindow = async (
     // session-gone refusal the caller already gives.
     if (moved.count === 0) return { ok: false, reason: "session-gone" };
   } catch (error) {
-    console.error(`Could not extend checkout session ${sessionId}:`, error);
+    console.error("Could not extend checkout session %s:", sessionId, error);
     return { ok: false, reason: "not-held" };
   }
   return { ok: true, seconds };
@@ -343,16 +343,16 @@ export const createPaymentIntent = async (
   try {
     // TODO: [PAYMOB MIGRATION] - When replacing Stripe with Paymob, redesign this to support
     // multi-seller checkout: split payment per seller based on their items in the cart session.
-    // sellerStripeAccountId is now validated against session.sellers (see validation below),
-    // but this single-seller-per-intent model will need rethinking for multi-seller carts.
-    const { amount, sellerStripeAccountId, sessionId } = req.body;
+    // This single-seller-per-intent model will need rethinking for multi-seller carts.
+    //
+    // The buyer's page still sends the seller's Stripe account id; it is not read
+    // here any more. Bingo collects the card payment on its own account, so the
+    // charge has no destination and no application fee, and a seller's Connect
+    // account state cannot block a card order.
+    const { amount, sessionId } = req.body;
 
     if (!sessionId) {
       return sendApiError(res, 400, "Session ID is required.");
-    }
-
-    if (!sellerStripeAccountId) {
-      return sendApiError(res, 400, "Seller has not completed Stripe Connect onboarding yet.");
     }
 
     const sessionKey = `payment-session:${sessionId}`;
@@ -374,52 +374,13 @@ export const createPaymentIntent = async (
       return await sendCheckoutNotHeld(res, window.reason, sessionId, req.user.id);
     }
 
-    const validSeller = session.sellers?.find(
-      (s: any) => s.stripeAccountId === sellerStripeAccountId
-    );
-    if (!validSeller) {
-      return sendApiError(
-        res,
-        403,
-        "Invalid seller payment destination for this session."
-      );
-    }
-
-    // A seller who never finished (or lost) Stripe onboarding cannot receive
-    // card payments; say so clearly instead of dying inside the intent call.
-    // The checkout page falls back to cash on delivery on this error.
-    try {
-      const account = await stripe.accounts.retrieve(sellerStripeAccountId);
-      if (!account.charges_enabled || !account.payouts_enabled) {
-        return sendApiError(
-          res,
-          400,
-          "This seller cannot receive card payments yet. Please choose cash on delivery."
-        );
-      }
-    } catch (error: any) {
-      if (isStripeResourceMissing(error)) {
-        return sendApiError(
-          res,
-          400,
-          "This seller cannot receive card payments yet. Please choose cash on delivery."
-        );
-      }
-      // An outage is not a fact about the seller. The read failed, nothing was
-      // charged, and the same checkout can work a moment later - so say that,
-      // rather than blaming the seller's setup and sending the buyer to cash on
-      // delivery for a problem that is ours and temporary.
-      return sendApiError(
-        res,
-        503,
-        "We could not check this seller's payment setup just now, so nothing was charged. Try again in a moment."
-      );
-    }
-
-    // One PaymentIntent pays one destination account. Charging the whole cart
-    // to the first seller while the webhook marks every shop's order paid
-    // would hand that seller the other sellers' money, so multi-shop carts
-    // cannot pay by card until checkout splits the payment per shop.
+    // One card payment per shop, and that is now a product decision rather than
+    // a limit of the charge: Bingo collects the payment on its own account, so a
+    // single intent could cover a whole multi-shop cart. Refunds, the per-order
+    // fee share and the payout a seller can withdraw are all read per shop, and
+    // splitting one charge across shops is a change to checkout, not a switch to
+    // flip. Until that exists, a multi-shop cart pays cash on delivery or checks
+    // out one shop at a time. Follow-up: split the payment per shop.
     if (session.sellers.length > 1) {
       return sendApiError(
         res,
@@ -618,22 +579,45 @@ export const createPaymentIntent = async (
           "requires_action",
         ].includes(existing.status);
         if (payable) {
+          // A fee minted before this change is still taken by Stripe on every
+          // reuse of that intent, and nothing here can remove it: Stripe has no
+          // update that unsets an application fee, so it follows the intent for
+          // the rest of its life.
+          const mintedApplicationFee =
+            typeof existing.application_fee_amount === "number" &&
+            existing.application_fee_amount > 0
+              ? existing.application_fee_amount
+              : null;
           if (existing.amount !== customerAmount) {
             await stripe.paymentIntents.update(existing.id, {
               amount: customerAmount,
-              application_fee_amount: platformFee,
+              // Stamped only for an intent that carries no application fee. On
+              // one that does, the stamp would hold the recomputed fee and a
+              // later reuse of this same intent would read it back as if it were
+              // what Stripe takes.
+              ...(mintedApplicationFee === null
+                ? { metadata: { platformFeeMinor: String(platformFee) } }
+                : {}),
             });
           }
-          // What the intent holds, not what the rate says now. Updated above,
-          // it holds platformFee. Left alone, it holds whatever it was minted
-          // with, which is the only number Stripe will charge - recomputing here
-          // would be a second definition of it. Recorded on the unchanged path
-          // too, so a write that failed on an earlier visit is tried again.
+          // The amount does not decide which fee gets recorded. An intent minted
+          // before this change still carries an application fee, and Stripe keeps
+          // taking that on a reuse whether the amount changed or not, because
+          // nothing here clears it - so that number is the one the books must
+          // record, on both paths, or the straddle window books a fee the charge
+          // never took. The metadata is the next record, written above when the
+          // amount changed, and the computed fee is the last: it is right only
+          // for an intent minted after this change, which carries no application
+          // fee. Recorded on the unchanged path too, so a write that failed on an
+          // earlier visit is tried again.
+          const heldFee =
+            mintedApplicationFee ??
+            (existing.amount !== customerAmount
+              ? platformFee
+              : Number(existing.metadata?.platformFeeMinor ?? platformFee));
           await recordPlatformFee(
             existing.id,
-            existing.amount !== customerAmount
-              ? platformFee
-              : (existing.application_fee_amount ?? 0)
+            Number.isFinite(heldFee) ? heldFee : platformFee
           );
           return res.send({ clientSecret: existing.client_secret });
         }
@@ -672,13 +656,18 @@ export const createPaymentIntent = async (
         amount: customerAmount,
         currency: "EGP",
         allowed_payment_method_types: ["card"],
-        application_fee_amount: platformFee,
-        transfer_data: {
-          destination: sellerStripeAccountId,
-        },
+        // No destination and no application fee: the payment lands on Bingo's
+        // own account and the seller's share is owed from there. The fee is
+        // still computed and recorded on the orders below, because income and
+        // the seller's net are read from those columns.
         metadata: {
           sessionId,
           userId: req.user.id,
+          // The fee the orders below record is read back from here on a reuse, so
+          // it stays a number the charge was minted with rather than whatever the
+          // rate says later. The intent no longer carries an application fee, so
+          // this is the only place it lives on the charge.
+          platformFeeMinor: String(platformFee),
         },
       },
       // Same session + same total collapsing into one intent even when two
