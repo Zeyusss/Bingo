@@ -273,7 +273,7 @@ export const syncSellerLedgerQuietly = async (
     const result = await syncSellerLedgerForOrder(orderId, options);
     if (result.dropped) {
       log.error(
-        `[seller-ledger] LOST MOVEMENT: ${result.dropped}. No repair pass exists yet - this needs a person or the reconcile slice.`,
+        `[seller-ledger] LOST MOVEMENT: ${result.dropped}. The repair sweep (jobs/seller-ledger-repair.job.ts) rewrites the rows it can derive from the order record; a movement it cannot derive still needs a person.`,
       );
     }
   } catch (error: any) {

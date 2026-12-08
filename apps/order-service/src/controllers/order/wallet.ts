@@ -1,7 +1,7 @@
 import { Response } from "express";
 import prisma from "@packages/libs/prisma";
 import { sendApiError } from "@packages/error-handler/send-api-error";
-import { walletBalanceOf } from "@packages/utils/seller-ledger";
+import { earningKeyOf, walletBalanceOf } from "@packages/utils/seller-ledger";
 import { isCashOnDelivery } from "@packages/utils/payment-method";
 import {
   heldMinorForShop,
@@ -170,10 +170,19 @@ export const recordCashRemittance = async (req: any, res: Response, next: any) =
         "The courier cannot have remitted cash for an order that has not been delivered.",
       );
     }
-    if (order.cashRemittedAt) {
-      return sendApiError(res, 409, "This order's cash was already recorded as remitted.");
-    }
-
+    // The invariant, in one sentence: the remittance is recorded before the earning
+    // it creates, so an earning row exists only for cash the platform has recorded
+    // receiving, and a remittance with no earning row is an incomplete state that
+    // this route finishes when it is called again and the repair sweep finishes on
+    // its own.
+    //
+    // The claim stays guarded on `cashRemittedAt` being absent, so a double click,
+    // a retried request and two admins at once all land on one remittance. What
+    // changed is what a zero match means. It used to be refused outright, which made
+    // a first call whose ledger write failed unrecoverable: the remittance was
+    // recorded, the earning row was not, and every later call answered "already
+    // recorded" while the seller's money was missing. A zero match with the earning
+    // row absent is exactly that state, and finishing it is the point of the retry.
     const claimed = await prisma.orders.updateMany({
       where: { id: orderId, cashRemittedAt: { isSet: false } },
       data: {
@@ -182,23 +191,43 @@ export const recordCashRemittance = async (req: any, res: Response, next: any) =
         updatedAt: new Date(),
       },
     });
-    if (claimed.count === 0) {
+    const earningRow = async () =>
+      prisma.ledger_entries.findFirst({
+        where: { idempotencyKey: earningKeyOf(orderId) },
+        select: { id: true },
+      });
+    if (claimed.count === 0 && (await earningRow())) {
       return sendApiError(res, 409, "This order's cash was already recorded as remitted.");
     }
 
     // The earning row is written here rather than left to a job: the money became
     // the seller's at this moment, and a wallet that lags the record by a sweep is
-    // a wallet a seller will not trust. A failure is logged, not thrown - the
-    // remittance is recorded, and the reconcile pass writes the row.
+    // a wallet a seller will not trust. A failure is reported, not swallowed: the
+    // remittance is recorded and the row is missing, and the response says both, so
+    // an admin is never told a remittance succeeded while the seller has nothing.
     try {
       await syncSellerLedgerForOrder(orderId);
     } catch (error: any) {
       logger.error(
         `[seller-ledger] cash remittance recorded for order ${orderId} but its ledger row failed: ${error?.message}`,
       );
+      return sendApiError(
+        res,
+        502,
+        "The cash was recorded as remitted, but the seller's earning could not be written. Call this again: it writes the earning and changes nothing else.",
+      );
     }
-
-    return res.status(200).json({ success: true, orderId });
+    if (!(await earningRow())) {
+      logger.error(
+        `[seller-ledger] cash remittance recorded for order ${orderId} and the ledger write reported success but wrote no earning row`,
+      );
+      return sendApiError(
+        res,
+        502,
+        "The cash was recorded as remitted, but no earning row was written for it. Call this again, and if it answers the same way the order needs a person.",
+      );
+    }
+    return res.status(200).json({ success: true, orderId, repaired: claimed.count === 0 });
   } catch (error) {
     return next(error);
   }
