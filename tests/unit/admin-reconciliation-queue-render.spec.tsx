@@ -25,6 +25,7 @@ import axiosInstance from "apps/admin-ui/src/utils/axiosInstance";
 import {
   DEFAULT_RECONCILIATION_REASON,
   DISPUTE_RECONCILIATION_REASON,
+  LOST_CLAIM_RECONCILIATION_REASON,
 } from "@packages/utils/reconciliation-reason";
 import ReconciliationQueuePage from "../../apps/admin-ui/src/app/dashboard/reconciliation/page";
 
@@ -308,5 +309,27 @@ describe("the reconciliation queue screen", () => {
     expect(screen.queryByRole("table")).toBeNull();
     expect(screen.queryByText(/Page 1 of/)).toBeNull();
     expect(screen.queryByText("Order")).toBeNull();
+  });
+});
+
+// A lost-claim order carries a 205-character sentence. It is the reason the row's
+// action exists, so it belongs with the action and not in the Order column, which
+// has to stay scannable: at 1280 that cell is about 106px wide and the 139-character
+// dispute sentence already ran to thirteen lines there.
+describe("a lost-claim order", () => {
+  it("labels the row in the action cell and keeps the long sentence out of the Order column", async () => {
+    respondWith([row({ reconciliationReason: LOST_CLAIM_RECONCILIATION_REASON })]);
+    render(<ReconciliationQueuePage />);
+
+    // The label is what the row says, and the whole sentence is on the control, where
+    // a tooltip can hold it.
+    await waitFor(() => expect(screen.getByText("Completion did not go through")).toBeTruthy());
+    const titled = Array.from(document.querySelectorAll("[title]")).some(
+      (el) => el.getAttribute("title") === LOST_CLAIM_RECONCILIATION_REASON,
+    );
+    expect(titled).toBe(true);
+    // And the column does not print it. Asserted as text, not as a substring: a cell
+    // that showed the sentence would match the tooltip otherwise.
+    expect(screen.queryByText(LOST_CLAIM_RECONCILIATION_REASON)).toBeNull();
   });
 });

@@ -42,3 +42,13 @@ export const DISPUTE_RECONCILIATION_REASON =
  */
 export const isDisputeReconciliationReason = (reason?: string | null): boolean =>
   (reason ?? "").trim() === DISPUTE_RECONCILIATION_REASON;
+
+/**
+ * Whether a stamp is the lost-claim sentence.
+ *
+ * The queue screen reads this to keep a 205-character sentence out of the Order
+ * cell and say it where the row's action is. A predicate rather than a second copy
+ * of the sentence, because two copies is how a screen and a notice stop agreeing.
+ */
+export const isLostClaimReconciliationReason = (reason?: string | null): boolean =>
+  (reason ?? "").trim() === LOST_CLAIM_RECONCILIATION_REASON;

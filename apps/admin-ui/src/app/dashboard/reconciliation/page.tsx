@@ -20,7 +20,10 @@ import Link from "next/link";
 import { clampPage } from "@packages/utils/list-page";
 import { REFUND_DECIDED_STATES } from "@packages/utils/order-status";
 import { isCashOnDelivery } from "@packages/utils/payment-method";
-import { DEFAULT_RECONCILIATION_REASON } from "@packages/utils/reconciliation-reason";
+import {
+  DEFAULT_RECONCILIATION_REASON,
+  isLostClaimReconciliationReason,
+} from "@packages/utils/reconciliation-reason";
 import { lostChargebackCloseable } from "@packages/utils/reconciliation-chargeback";
 import { AlertTriangle, ChevronLeft, ChevronRight, Copy, RefreshCw } from "lucide-react";
 import axiosInstance from "apps/admin-ui/src/utils/axiosInstance";
@@ -63,6 +66,11 @@ const methodLabel = (method?: string | null) => {
 const ownReason = (reason?: string | null) => {
   const trimmed = (reason ?? "").trim();
   if (!trimmed) return "";
+  // The lost-claim sentence runs to 205 characters, which is thirteen lines in a
+  // cell about 106px wide. It is the reason the row's action exists, so the row
+  // says a short label beside that control and carries the whole sentence on it,
+  // rather than trading a scannable column for a complete sentence.
+  if (isLostClaimReconciliationReason(trimmed)) return "";
   return trimmed === DEFAULT_RECONCILIATION_REASON ? "" : trimmed;
 };
 
@@ -437,6 +445,14 @@ const ReconciliationQueuePage = () => {
                         {waitingFor(row.needsReconciliationAt)}
                       </td>
                       <td className="px-4 py-3 text-right">
+                        {isLostClaimReconciliationReason(row.reconciliationReason) && (
+                          <div
+                            className="mb-1 text-xs text-gray-500"
+                            title={row.reconciliationReason ?? undefined}
+                          >
+                            Completion did not go through
+                          </div>
+                        )}
                         {lostChargebackCloseable(row).ok ? (
                           <button
                             onClick={() => void recordChargebackLoss(row)}
