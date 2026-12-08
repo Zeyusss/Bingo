@@ -518,13 +518,20 @@ describe("the platform-fee repair selection", () => {
 
 describe("the platform-fee repair's split population", () => {
   // The checkout could filter the split on pending_payment because it ran at mint. The repair
-  // runs after the buyer paid, which is the premise of the script, so a status arm selects
-  // nothing for every order it exists for - measured on two identical sessions differing only
-  // in status: the paid one gave zero rows, and --apply then wrote nothing while reporting
-  // "Repairable 1, rows written 0", which reads like a guard rather than a query that found
-  // nothing. A deleted sibling is the same shape in reverse: it held its share at mint and
-  // keeps it, so the split must not filter it out either.
-  it("reads the whole session, with no status and no isDeleted arm", () => {
-    expect(sessionSplitRowsWhere("s1")).toEqual({ sessionId: "s1" });
+  // runs after the buyer paid, so a status arm selects nothing for every order it exists for.
+  // An isDeleted arm drops a sibling that held its share at mint, and the survivor then takes
+  // the whole fee. The clause is pinned by exact equality so either arm coming back fails here.
+  it("is the session's unrecorded rows or rows carrying this intent, and nothing else", () => {
+    expect(sessionSplitRowsWhere("s1", "pi_1")).toEqual({
+      sessionId: "s1",
+      OR: [
+        { AND: [unset("platformFeeRecordedAt"), { platformFeeMinor: 0 }] },
+        { paymentIntentId: "pi_1" },
+      ],
+    });
+  });
+
+  it("goes through unset() for the optional marker, never a bare null", () => {
+    expect(bareNullArms(sessionSplitRowsWhere("s1", "pi_1"))).toEqual([]);
   });
 });

@@ -112,15 +112,13 @@ const main = async () => {
       continue;
     }
 
-    // The split's population is the whole session, as the live path read it when the fee was
-    // taken, minus the two arms that cannot apply after payment: the status the rows had at
-    // mint, and the deletion of a sibling that held its share at mint. A sibling deleted since
-    // then keeps its share, so the shares summing to less than the fee across the rows actually
-    // written is the correct outcome - that order's share was never written and must not move.
+    // The split's population is the session's rows with no recorded fee plus the session's rows
+    // that already carry this intent (sessionSplitRowsWhere says why). It is a denominator only:
+    // what gets written is still `intentRows`, each guarded by orphanedFeeWriteWhere.
     const sessionId = intentRows[0]?.sessionId ?? null;
     const splitRows = sessionId
       ? ((await prisma.orders.findMany({
-          where: sessionSplitRowsWhere(sessionId) as any,
+          where: sessionSplitRowsWhere(sessionId, intentId) as any,
           select: { id: true, total: true, discountAmount: true },
           orderBy: { id: "asc" },
         })) as Array<{ id: string; total: number | null; discountAmount: number | null }>)

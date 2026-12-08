@@ -1,4 +1,9 @@
 import { planFeeRepair, splitSessionFee } from "../../packages/utils/platform-fee";
+import {
+  orphanedFeeWhere,
+  orphanedFeeWriteWhere,
+  sessionSplitRowsWhere,
+} from "../../apps/order-service/src/utils/platform-fee-repair-filters";
 
 // A repair recomputes a fee that the checkout failed to write. Two things have to be true
 // of it or it is worse than leaving the row alone: the number must be the one the charge
@@ -168,5 +173,134 @@ describe("planFeeRepair over a session that has already been paid", () => {
       { id: "p2", feeMinor: 5000 },
     ]);
     expect(plan.shares.reduce((sum, share) => sum + share.feeMinor, 0)).toBe(10000);
+  });
+});
+
+// The split population, measured through the clause itself and then the real planFeeRepair.
+//
+// WHICH THING DOES THE WORK: `matches` below is a small interpreter for the shapes these where
+// clauses use (AND, OR, scalar equality, null, { isSet }, { not }). It is not Mongo, and no mongod
+// ran. It answers by reading the clause, so a case here fails when the clause's selection
+// changes, and it says nothing about whether Prisma runs the clause. That check was done by the
+// reviewer against a real mongod and is not repeated here. The exact shape of the clause is
+// pinned separately in optional-column-filters.spec.ts.
+type FeeRow = {
+  id: string;
+  sessionId: string;
+  paymentIntentId: string | null;
+  platformFeeMinor?: number;
+  platformFeeRecordedAt?: Date | null;
+  isDeleted: boolean;
+  total: number;
+  discountAmount: number;
+};
+
+const matches = (row: Record<string, any>, where: Record<string, any>): boolean =>
+  Object.entries(where).every(([key, want]) => {
+    if (key === "AND") return (want as any[]).every((arm) => matches(row, arm));
+    if (key === "OR") return (want as any[]).some((arm) => matches(row, arm));
+    const have = row[key];
+    if (want && typeof want === "object" && "isSet" in want) {
+      return want.isSet ? have !== undefined : have === undefined;
+    }
+    if (want && typeof want === "object" && "not" in want) return have !== want.not;
+    if (want === null) return have === null;
+    return have === want;
+  });
+
+const order = (id: string, over: Partial<FeeRow> = {}): FeeRow => ({
+  id,
+  sessionId: "s1",
+  paymentIntentId: "pi_1",
+  platformFeeMinor: 0,
+  isDeleted: false,
+  total: 500,
+  discountAmount: 0,
+  ...over,
+});
+const recorded = (fee: number) => ({ platformFeeMinor: fee, platformFeeRecordedAt: new Date() });
+
+// What the script does for one intent: the denominator is sessionSplitRowsWhere, the rows it may
+// write are the candidates orphanedFeeWhere selects on that intent, each re-guarded at the write.
+const repair = (db: FeeRow[], intentId: string, fee: number) => {
+  const split = db.filter((row) => matches(row, sessionSplitRowsWhere("s1", intentId)));
+  const preCoupon = split.reduce((sum, row) => sum + row.total + row.discountAmount, 0);
+  const plan = planFeeRepair({ application_fee_amount: fee }, split, preCoupon);
+  if (!plan.ok) throw new Error("no plan");
+  const targets = db.filter(
+    (row) => matches(row, orphanedFeeWhere("s1")) && row.paymentIntentId === intentId,
+  );
+  const written = plan.shares.filter((share) => {
+    const row = db.find((r) => r.id === share.id)!;
+    return targets.some((t) => t.id === share.id) && matches(row, orphanedFeeWriteWhere(share.id));
+  });
+  return { denominator: split.map((r) => r.id), shares: plan.shares, written };
+};
+
+describe("the split population (clause E): the session's unrecorded rows, or rows carrying this intent", () => {
+  it("two paid rows on one intent: both in, 5000 each, both written, summing to the fee", () => {
+    const out = repair([order("a"), order("b")], "pi_1", 10000);
+    expect(out.denominator).toEqual(["a", "b"]);
+    expect(out.shares).toEqual([{ id: "a", feeMinor: 5000 }, { id: "b", feeMinor: 5000 }]);
+    expect(out.written.map((w) => w.id)).toEqual(["a", "b"]);
+    expect(out.written.reduce((n, w) => n + w.feeMinor, 0)).toBe(10000);
+  });
+
+  it("a survivor and a soft-deleted sibling: both in the denominator, only the survivor written, at 5000", () => {
+    const out = repair([order("live"), order("gone", { isDeleted: true })], "pi_1", 10000);
+    expect(out.denominator).toEqual(["live", "gone"]);
+    expect(out.shares.find((s) => s.id === "live")?.feeMinor).toBe(5000);
+    expect(out.written).toEqual([{ id: "live", feeMinor: 5000 }]);
+  });
+
+  it("a row recorded on an earlier intent plus an orphan on this one: the earlier row is out, the orphan gets 5000", () => {
+    const earlier = order("old", { paymentIntentId: "pi_0", ...recorded(5000) });
+    const out = repair([earlier, order("orphan")], "pi_1", 5000);
+    expect(out.denominator).toEqual(["orphan"]);
+    expect(out.written).toEqual([{ id: "orphan", feeMinor: 5000 }]);
+  });
+
+  it("an orphan plus an intent-less sibling: both in, 2500 each, only the orphan written", () => {
+    const sibling = order("sib", { paymentIntentId: null });
+    const out = repair([order("orphan"), sibling], "pi_1", 5000);
+    expect(out.denominator).toEqual(["orphan", "sib"]);
+    expect(out.shares).toEqual([{ id: "orphan", feeMinor: 2500 }, { id: "sib", feeMinor: 2500 }]);
+    expect(out.written).toEqual([{ id: "orphan", feeMinor: 2500 }]);
+  });
+
+  it("the replacement path: a pending row on the dead intent plus an orphan on this one, both in the denominator at 2500", () => {
+    const dead = order("pending", { paymentIntentId: "pi_dead" });
+    const out = repair([dead, order("orphan")], "pi_1", 5000);
+    expect(out.denominator).toEqual(["pending", "orphan"]);
+    expect(out.shares).toEqual([{ id: "pending", feeMinor: 2500 }, { id: "orphan", feeMinor: 2500 }]);
+    // The row on the dead intent is not this intent's to write: it belongs to its own intent's
+    // pass, which reads the dead intent. Only the orphan on this one is written here.
+    expect(out.written).toEqual([{ id: "orphan", feeMinor: 2500 }]);
+  });
+
+  // The case the clause exists for. The checkout's recordPlatformFee writes the shares one
+  // updateMany at a time; a throw on the second leaves R1 recorded and R2 not. A guard-only
+  // population gives the whole fee to R2 (10000). With the intent arm R1 stays in the
+  // denominator, R2 gets 5000, and R1 is not written again.
+  it("PARTIAL CHECKOUT WRITE: R1 recorded on this intent, R2 unrecorded on the same intent - R2 gets 5000, not 10000, and only R2 is written", () => {
+    const r1 = order("r1", recorded(5000));
+    const out = repair([r1, order("r2")], "pi_1", 10000);
+    expect(out.denominator).toEqual(["r1", "r2"]);
+    expect(out.shares).toEqual([{ id: "r1", feeMinor: 5000 }, { id: "r2", feeMinor: 5000 }]);
+    expect(out.written).toEqual([{ id: "r2", feeMinor: 5000 }]);
+
+    // The same db under the guard alone, to show what the intent arm is for.
+    const guardOnly = [r1, order("r2")].filter((row) =>
+      matches(row, { sessionId: "s1", AND: (sessionSplitRowsWhere("s1", "pi_1") as any).OR[0].AND }),
+    );
+    expect(guardOnly.map((r) => r.id)).toEqual(["r2"]);
+  });
+
+  it("fee-0 unrecorded rows stay selected, and a recorded row is never written again", () => {
+    const zeroFee = order("z", { platformFeeMinor: 0 });
+    expect(matches(zeroFee, orphanedFeeWhere("s1") as any)).toBe(true);
+    const done = order("done", recorded(5000));
+    expect(matches(done, orphanedFeeWhere("s1") as any)).toBe(false);
+    expect(matches(done, orphanedFeeWriteWhere("done") as any)).toBe(false);
   });
 });

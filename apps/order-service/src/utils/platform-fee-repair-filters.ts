@@ -43,14 +43,30 @@ export const orphanedFeeWriteWhere = (id: string) => ({
 });
 
 /**
- * The rows the fee is split over: the whole session, whatever those orders have become.
+ * The rows the fee is split over: the session's rows with no recorded fee, plus the session's
+ * rows that already carry this intent.
  *
- * No status arm. The checkout could filter on `pending_payment` because it ran at mint, when
- * the rows were still pending; this repair runs after the buyer paid, which is the premise of
- * the whole script, so that arm selects nothing for every order the repair exists for -
- * measured on two identical sessions differing only in status, the paid one gave zero rows.
- * No isDeleted arm either: a sibling deleted since mint held its share when the fee was
- * charged and keeps it, so the shares summing to less than the fee across the rows actually
- * written is the correct outcome.
+ * Two arms, and the second exists for one failure: a partial checkout write. recordPlatformFee
+ * writes the shares one updateMany at a time, so a throw on the second share can leave the first
+ * row recorded and the second not. A guard-only population would then hand the whole fee to the
+ * single unrecorded row - 10000 where the checkout wrote 5000/5000. A row already recorded from
+ * this same intent was pending at mint and held a share, so it belongs in the arithmetic even
+ * though it is never written again. The arithmetic set and the write set are different sets on
+ * purpose: this clause is the denominator, and orphanedFeeWriteWhere is still the guard on every
+ * write, so a row this arm pulls in that is already recorded is not written.
+ *
+ * This is the closest reconstruction available after the fact, not an exact one: the denominator
+ * is "rows with no fee plus rows carrying this intent", not "rows that were pending at mint".
+ *
+ * No status arm: the checkout filtered on `pending_payment` because it ran at mint, and this
+ * repair runs after the buyer paid, so that arm selects nothing for every order it exists for.
+ * No isDeleted arm: a sibling deleted since mint held its share when the fee was charged and has
+ * to stay in the denominator for the survivor to get its own share, not the whole fee.
  */
-export const sessionSplitRowsWhere = (sessionId: string) => ({ sessionId });
+export const sessionSplitRowsWhere = (sessionId: string, intentId: string) => ({
+  sessionId,
+  OR: [
+    { AND: [unset("platformFeeRecordedAt"), { platformFeeMinor: 0 }] },
+    { paymentIntentId: intentId },
+  ],
+});
