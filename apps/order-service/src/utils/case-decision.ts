@@ -1272,11 +1272,21 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
   //
   // Only a settled refund. A hand refund ("manual_pending") is a reservation and the
   // writer refuses it on its own gate, and a refund still pending at the provider has no
-  // row to write. The event id is this case's, so a retry of the same decision answers
-  // already-settled rather than writing a second reversal.
+  // row to write. The event id is this decision's, so a retry of the same decision answers
+  // already-settled rather than writing a second reversal, and the decision after a reopen
+  // gets one of its own.
   if (check.refunds && refundStatus === "refunded") {
+    // The key belongs to this decision, not to the case, for the same reason the provider
+    // key does: a reopened case is a new decision and must be able to write a second
+    // reversal. Without the generation the second reversal is offered under the first one's
+    // key, the writer answers already-settled, and the money waits for the sweep - which is
+    // the window this block exists to close, reopened in the one shape the code says must
+    // work. `generation` is the same value the provider key above is built from.
     await syncSellerLedgerQuietly(existing.orderId, logger, {
-      refundEventId: `case-decision:${input.caseId}`,
+      refundEventId:
+        generation > 0
+          ? `case-decision:${input.caseId}:${generation}`
+          : `case-decision:${input.caseId}`,
     });
   }
 
