@@ -355,12 +355,21 @@ const Page = () => {
                 {/* The seller did not always choose this date: when they leave
                     the field empty the platform promises seven days, and an
                     admin can override it. Saying so is the difference between a
-                    promise the seller made and one they are being held to. */}
+                    promise the seller made and one they are being held to.
+                    Every arm is named. The bare line is the seller's own promise
+                    and nothing else, because a null source is not a seller's
+                    promise: the server normalises any unrecognised stored value
+                    to null on the way out (deliverySourceOf), and a row written
+                    before the column existed carries no source at all. Printing
+                    the bare line for those would tell the seller they promised a
+                    date that may have been the platform's or an admin's. */}
                 {order.estimatedDeliverySource === "platform_default"
                   ? " (set by the platform when you shipped)"
                   : order.estimatedDeliverySource === "admin_override"
                     ? " (set by an admin)"
-                    : null}
+                    : order.estimatedDeliverySource === "seller"
+                      ? null
+                      : " (who set this date is not recorded on this order)"}
               </p>
             ) : null}
           </div>

@@ -69,8 +69,10 @@ it("shows the seller the date they promised the buyer", async () => {
 
   await waitFor(() => expect(screen.getByText(/Promised delivery/)).toBeTruthy());
   expect(screen.getByText(/5 Dec 2026/)).toBeTruthy();
-  // Their own promise carries no qualifier.
+  // Their own promise carries no qualifier, and no not-recorded note either.
   expect(screen.queryByText(/set by the platform/)).toBeNull();
+  expect(screen.queryByText(/set by an admin/)).toBeNull();
+  expect(screen.queryByText(/not recorded on this order/)).toBeNull();
 });
 
 it("says when the date was the platform's, not the seller's", async () => {
@@ -82,6 +84,39 @@ it("says when the date was the platform's, not the seller's", async () => {
 
   await waitFor(() => expect(screen.getByText(/5 Dec 2026/)).toBeTruthy());
   expect(screen.getByText(/set by the platform when you shipped/)).toBeTruthy();
+});
+
+// An admin can set the date from the same endpoint, and it is the arm a seller is
+// most likely to be startled by: an admin's date presented as their own. The case
+// asserts the qualifier, so deleting the arm turns it red - the fallback would
+// print the not-recorded note instead.
+it("says when an admin set the date", async () => {
+  sellerGetMock.mockResolvedValue({
+    data: { order: order({ estimatedDeliverySource: "admin_override" }) },
+  });
+
+  render(<SellerOrderPage />);
+
+  await waitFor(() => expect(screen.getByText(/5 Dec 2026/)).toBeTruthy());
+  expect(screen.getByText(/set by an admin/)).toBeTruthy();
+  expect(screen.queryByText(/set by the platform/)).toBeNull();
+});
+
+// A null source is not a seller's promise. deliverySourceOf normalises any
+// unrecognised stored value to null, and a row written before the column existed
+// has no source at all, so the bare line would attribute someone else's date to
+// the seller - the failure this row exists to prevent.
+it("does not attribute a date with no recorded source to the seller", async () => {
+  sellerGetMock.mockResolvedValue({
+    data: { order: order({ estimatedDeliverySource: null }) },
+  });
+
+  render(<SellerOrderPage />);
+
+  await waitFor(() => expect(screen.getByText(/5 Dec 2026/)).toBeTruthy());
+  expect(screen.getByText(/who set this date is not recorded on this order/)).toBeTruthy();
+  expect(screen.queryByText(/set by an admin/)).toBeNull();
+  expect(screen.queryByText(/set by the platform/)).toBeNull();
 });
 
 it("shows nothing when no promise is set", async () => {
