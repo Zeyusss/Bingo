@@ -107,6 +107,8 @@ type Withdrawal = {
   requestedAt?: string;
   decisionNote?: string | null;
   settlementExpectation?: string | null;
+  payoutReference?: string | null;
+  settledAt?: string | null;
 };
 
 const STATUS: Record<string, { label: string; className: string }> = {
@@ -544,6 +546,20 @@ const WithdrawalsPage = () => {
                       ) : null}
                       {row.status === "approved" && row.settlementExpectation ? (
                         <p className="mt-1 text-xs text-gray-500">{row.settlementExpectation}</p>
+                      ) : null}
+                      {/* What a paid seller needs to match the money to their own wallet or
+                          bank: when it went and the rail's reference. The endpoint has sent
+                          both all along and nothing showed them, so "Paid" was a word with
+                          nothing behind it. */}
+                      {row.status === "paid" && (row.settledAt || row.payoutReference) ? (
+                        <p className="mt-1 max-w-xs text-xs text-gray-500">
+                          {[
+                            row.settledAt ? `Paid ${when(row.settledAt)}` : null,
+                            row.payoutReference ? `Reference ${row.payoutReference}` : null,
+                          ]
+                            .filter(Boolean)
+                            .join(" · ")}
+                        </p>
                       ) : null}
                     </td>
                     <td className="px-6 py-4 text-right">
