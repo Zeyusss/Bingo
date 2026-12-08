@@ -156,6 +156,12 @@
     "jest-syntactic-transform.js": {
       "kind": "library",
       "why": "A jest transform, imported by jest.unit.config.js and required by check-spec-parse-gate.mjs: not runnable alone and not a check in its own right. It parses a spec and hands it to ts-jest, so the parse is a property of every unit run rather than a separate gate. Wiring it into a ci.yml step would not turn it into one, because it reads no repository of its own and reports nothing unless jest calls it."
+    },
+    "jest-integration-floor.js": {
+      "kind": "library",
+      "why": "The integration suite's green floor: jest.integration.config.js loads it as a reporter, so it runs with every integration run and fails that run when it executed no test or skipped one. It cannot be a ci.yml step because it is a reporter rather than a command, and it is not a manual gate because nothing about it is manual.",
+      "covers": "An integration run that executed zero tests, and a run that skipped any: onRunComplete makes both exit non-zero, so the only green run is one that ran.",
+      "doesNotCover": "The unit suite, which has no equivalent reporter and can still skip a case and report green, and a spec that runs and passes while asserting nothing."
     }
   }
 }
