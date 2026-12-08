@@ -669,6 +669,67 @@ await check("public and admin responses never include a password hash", async ()
   expect(leaks.length === 0, `password hash found in: ${leaks.join(", ")}`);
 });
 
+// ---------- row 499: the cron page lists each job once ----------
+// A service schedules a job under the name the registry publishes
+// (`order-mark-abandoned`) and the job records its runs under the id it was written
+// with (`order_mark_abandoned`). The page unioned the two spellings, so every job
+// appeared twice - once with a name and no schedule, once with a schedule, no name,
+// marked as though its service had stopped registering it.
+//
+// This is the disagreement measured where both sides are real: the page's own read,
+// over the real registry and the real recorded set, rather than the unit spec's
+// in-memory Map of the redis module. The count is checked against both sources and
+// not against the page itself, because a count alone passes when two jobs collapse
+// into one and another doubles.
+await check("cron jobs: one row per job across both spellings", async () => {
+  const r = await call("GET", "/admin/api/cron-jobs/all?limit=500", { jar: adminJar });
+  expectStatus(r, [200], "cron-jobs/all");
+  const rows = r.json?.data?.jobs ?? [];
+  const total = r.json?.data?.pagination?.totalItems;
+  expect(rows.length > 0, "the cron page returned no rows at all");
+
+  // The page's own grouping: the alias table, then hyphens to underscores.
+  const ALIASES = {
+    "cart-daily-reminder": "abandoned_cart_daily_reminder",
+    "cart-followup-reminder": "abandoned_cart_followup_reminder",
+    "cart-weekly-cleanup": "abandoned_cart_weekly_cleanup",
+    "cart-monthly-cleanup": "abandoned_cart_monthly_cleanup",
+  };
+  const canonical = (id) => (ALIASES[id] ?? id).replace(/-/g, "_");
+
+  const seen = new Map();
+  for (const row of rows) {
+    const key = canonical(row.id);
+    expect(!seen.has(key), `two rows for ${key}: ${seen.get(key)} and ${row.id}`);
+    seen.set(key, row.id);
+  }
+
+  // Both real sources, read here rather than taken from the page's answer.
+  const registryFields = (await redis.hgetall("cron:registry")) ?? {};
+  const registryIds = [];
+  for (const raw of Object.values(registryFields)) {
+    let specs = [];
+    try { specs = JSON.parse(raw); } catch { continue; }
+    for (const spec of Array.isArray(specs) ? specs : []) {
+      if (spec?.name) registryIds.push(spec.name);
+    }
+  }
+  const recordedIds = await redis.smembers("cron:recorded");
+  expect(registryIds.length > 0, "the registry published no jobs, so this check would prove nothing");
+  const distinct = new Set([...registryIds, ...recordedIds].map(canonical));
+
+  expect(rows.length === distinct.size, `page lists ${rows.length} rows for ${distinct.size} distinct job ids`);
+  expect(total === distinct.size, `pagination totalItems is ${total}, distinct job ids are ${distinct.size}`);
+
+  const sweep = rows.filter((row) => canonical(row.id) === "case_sweep");
+  expect(sweep.length === 1, `case_sweep appears ${sweep.length} times`);
+  expect(Boolean(sweep[0].schedule), `case_sweep has no schedule: ${JSON.stringify(sweep[0])}`);
+  expect(
+    Boolean(sweep[0].name) && sweep[0].name !== sweep[0].id,
+    `case_sweep is named by its raw id: ${sweep[0].name}`,
+  );
+});
+
 // ---------- blog ----------
 await check("seller can open their own Pending blog by id, the public route cannot", async () => {
   const mine = await call("GET", `/blogs/my-blogs/${state.blog.id}`, { jar: sellerJar });
