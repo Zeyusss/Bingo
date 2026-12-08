@@ -34,6 +34,19 @@
 // exit 134 after about half a minute and prints no error at all, which reads as
 // infrastructure rather than as a failure. Measured on a 2 GB box: 32s to the
 // abort, 18-19s to the report with 2048 MB.
+//
+// The cap has to be one the machine can honour, which is the opposite of the
+// instinct that a bigger number is safer. A cap above the box's RAM lets the
+// compiler grow until the kernel kills it, and that is indistinguishable in the
+// output from the abort above - 8192 on a 2 GB box with no swap failed four times
+// in a row where 1400 passed. Read `free -m` before choosing the flag, and set it
+// below the total, not above it.
+//
+// What an abort looks like, so it is not read as a moved baseline: a
+// COMPILER_DID_NOT_FINISH finding, and usually a STALE_BASELINE line about a file
+// the run's own change never touched, because a killed compiler prints part of a
+// list and the rest reads as errors that went away. Both together mean no result.
+// A real STALE_BASELINE comes with a compiler that finished.
 const fs = require("node:fs");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
@@ -135,7 +148,9 @@ function audit({ rootDir = ROOT, output, status } = {}) {
     ...fixed.map((error) => ({ kind: "STALE_BASELINE", ...error })),
   ];
   // A compiler that did not finish is a finding of its own: the abort prints no
-  // error, so "no errors parsed" must never be read as "no errors".
+  // error, so "no errors parsed" must never be read as "no errors". It is not a
+  // flake to retry either - see the heap note at the top of this file. Fix the cap
+  // and run it again; do not quote a pass from the run that aborted.
   if (run.status !== 0 && run.status !== 2) {
     findings.push({
       kind: "COMPILER_DID_NOT_FINISH",
