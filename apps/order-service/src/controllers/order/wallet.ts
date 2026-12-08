@@ -119,18 +119,12 @@ export const getSellerWallet = async (req: any, res: Response, next: any) => {
         // disagreeing about the same thing. What can be withdrawn is zero; the shortfall is
         // reported on the line below, named, rather than folded into this figure or hidden.
         availableMinor: Math.max(0, balance.availableMinor),
-        // How far the balance is under zero, in minor units: money the shop earned and then
-        // lost to a refund or a chargeback, which the next orders pay down before anything is
-        // withdrawable. Zero in the ordinary case.
-        //
-        // The settled shortfall, not the total one: a reserved refund is money that has not
-        // gone back to the buyer yet, and a case that is released means nothing was owed at
-        // all - so it is held out of `availableMinor` above but it is not added here. Adding
-        // it back is what keeps this sentence off a seller who withdrew everything and then
-        // had a refund reserved: they read available 0.00, owed 0.00, and the reserved line
-        // naming where the money is. With nothing reserved the term is zero and this is the
-        // same number it always was.
-        owedMinor: Math.max(0, -(balance.availableMinor + balance.refundReservedMinor)),
+        // How far the shop is under, defined once in walletBalanceOf: every debit, plus a hold
+        // with no credit left behind it, less the credits. It is not derived from
+        // `availableMinor` here, because a pending request lowers what can be asked for without
+        // being a debt - the two figures disagreed by exactly the pending request before row
+        // 1183, and a shop holding 1,000 against a 1,000 request read as 1,000 in debt.
+        owedMinor: balance.owedMinor,
         // Reported so the screen can say where the difference went, not so it can do the
         // arithmetic itself.
         pendingRequestMinor,
