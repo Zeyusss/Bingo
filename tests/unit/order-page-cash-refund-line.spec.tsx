@@ -16,8 +16,12 @@
 import React from "react";
 import { render, screen, cleanup, waitFor } from "@testing-library/react";
 
+// The App Router reuses this component for the same route, so a case below rerenders
+// it with a different orderId rather than mounting a second page. The mock reads the
+// current one so that rerender is the thing being tested.
+let mockOrderId = "64b7f0f0f0f0f0f0f0f0f0f0";
 jest.mock("next/navigation", () => ({
-  useParams: () => ({ orderId: "64b7f0f0f0f0f0f0f0f0f0f0" }),
+  useParams: () => ({ orderId: mockOrderId }),
 }));
 jest.mock("next/link", () => ({
   __esModule: true,
@@ -161,5 +165,45 @@ it("prints the order row's promise while an undecided case is open", async () =>
 
   await waitFor(() => expect(screen.getByText(/Refund:/)).toBeTruthy());
   expect(screen.getByText(/You will still be refunded/)).toBeTruthy();
+  expect(screen.queryByText("Our team has paid this refund to you.")).toBeNull();
+});
+
+// The App Router reuses the page component when only the route parameter changes, so
+// order B arrives as a rerender of order A's component. Before this fix the case row
+// was never cleared on an orderId change, and the catch kept whatever it had, so B's
+// page printed A's "Our team has paid this refund to you." above B's own refund line -
+// two sentences about two different orders' money, one of them false.
+it("never prints the previous order's refund sentence while the next order's case is in flight", async () => {
+  route(cashOrder, { id: "case-1", status: "decided", refundStatus: "manual_settled" });
+
+  const view = render(<OrderPage />);
+  await waitFor(() => expect(screen.getByText("Our team has paid this refund to you.")).toBeTruthy());
+
+  // Order B: a cash order too, whose own order read answers at once and whose case
+  // read is held open, which is the window the stale sentence used to show in.
+  const orderB = { ...cashOrder, id: "64b7f0f0f0f0f0f0f0f0f0f1" };
+  let resolveCaseB: (value: any) => void = () => {};
+  mockOrderId = orderB.id;
+  getMock.mockImplementation((url: string) => {
+    if (String(url).includes("/cases/")) {
+      return new Promise((resolve) => {
+        resolveCaseB = resolve;
+      });
+    }
+    if (String(url).includes("/help-request/")) {
+      return Promise.resolve({ data: { helpRequest: null, openCase: null, canOpenCase: false } });
+    }
+    return Promise.resolve({ data: { order: orderB } });
+  });
+
+  view.rerender(<OrderPage />);
+
+  await waitFor(() => expect(screen.getByText(/Order total/)).toBeTruthy());
+  // A's money sentence must be gone at once, not after B's read answers.
+  expect(screen.queryByText("Our team has paid this refund to you.")).toBeNull();
+
+  // And B's own line appears only once B's case answers, never A's in the meantime.
+  resolveCaseB({ data: { case: { id: "case-2", status: "decided", refundStatus: "failed" } } });
+  await waitFor(() => expect(screen.getByText(/You will still be refunded/)).toBeTruthy());
   expect(screen.queryByText("Our team has paid this refund to you.")).toBeNull();
 });

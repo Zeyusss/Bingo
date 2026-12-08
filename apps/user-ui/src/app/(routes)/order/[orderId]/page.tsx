@@ -75,22 +75,26 @@ const page = () => {
 
   const cashOrder = order ? isCashOnDelivery(order.paymentMethod) : false;
   useEffect(() => {
+    // Nothing here may outlive the order it describes. The App Router reuses this
+    // component for the same route, so a new orderId is a rerender and not a fresh
+    // mount, and the state below would otherwise still hold the previous order's
+    // case row - printing one order's refund sentence above another order's.
+    setOrderCase(null);
     // Only a cash order needs this: a card order's own refundStatus is the line,
     // and a case read on every order page would be a request whose answer nothing
     // prints.
-    if (!cashOrder) {
-      setOrderCase(null);
-      return;
-    }
+    if (!cashOrder) return;
     let cancelled = false;
     axiosInstance
       .get(`/order/api/cases/${orderId}`)
       .then((res) => {
         if (!cancelled) setOrderCase(res.data?.case ?? null);
       })
-      // A 404 is the ordinary answer - most cash orders never open a case - and a
-      // failed read leaves the page as it was rather than inventing a money line.
-      .catch(() => {});
+      // A 404 is the ordinary answer - most cash orders never open a case - so a
+      // failed read shows no money line rather than the previous order's.
+      .catch(() => {
+        if (!cancelled) setOrderCase(null);
+      });
     return () => {
       cancelled = true;
     };
