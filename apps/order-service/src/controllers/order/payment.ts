@@ -547,6 +547,7 @@ export const createPaymentIntent = async (
       error?.code === "P2024" ||
       error?.code === "P2034" ||
       error?.code === 112 ||
+      error?.code === "112" ||
       /writeconflict|write conflict|transienttransactionerror|deadlock|econnreset|etimedout|connection closed|server has closed the connection/i.test(
         String(error?.message ?? error),
       );
@@ -604,6 +605,12 @@ export const createPaymentIntent = async (
               },
             });
           }
+          // The writes landed, so leave here rather than at the loop's condition.
+          // Without this the happy path runs the loop to its last attempt - writing
+          // the same rows three times - and then reaches the log below, which reports
+          // a failure that never happened. The exit is for the log as much as for the
+          // loop: undoing it alone turns every good checkout into that alarm.
+          return;
         } catch (error: any) {
           feeError = error;
           if (attempts === FEE_WRITE_ATTEMPTS || !isRetryableFeeWriteError(error)) {
@@ -612,6 +619,10 @@ export const createPaymentIntent = async (
           await new Promise((resolve) => setTimeout(resolve, 25 * attempts));
         }
       }
+      // The same exit a second time, for the log rather than the loop: only a failed
+      // write has anything to report, and this line is what says so if the return
+      // above is ever removed.
+      if (!feeError) return;
       // Recoverable from Stripe, but only if the log names both rows: the
       // orders it failed on and the intent that carries the fee.
       let orderIds = "unknown (the lookup failed too)";

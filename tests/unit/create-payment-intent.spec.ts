@@ -1188,6 +1188,27 @@ describe("createPaymentIntent", () => {
     logged.mockRestore();
   });
 
+  // The happy path leaves the loop and says nothing. The first cut of the retry had
+  // no exit on success: a write that landed fell back to the top of the loop, wrote
+  // the same rows three times, and then reached the failure line, which printed with
+  // a null error - every good checkout reporting a fee it never lost. This case is
+  // what catches that, and it is the one the diff reads as obviously safe.
+  it("writes the fee once and logs nothing when the write lands", async () => {
+    let attempts = 0;
+    db.orders.updateMany.mockImplementation(async (args: any) => {
+      if ("platformFeeMinor" in (args?.data ?? {})) attempts += 1;
+      return { count: 1 };
+    });
+    db.orders.findMany.mockResolvedValue([{ id: "order-1", total: 200 }]);
+    const logged = jest.spyOn(logger, "error");
+
+    await call(validBody);
+
+    expect(attempts).toBe(1);
+    expect(logged).not.toHaveBeenCalled();
+    logged.mockRestore();
+  });
+
   it("records the fee the reused intent holds, not the one the rate computes", async () => {
     mockedRedis.get.mockResolvedValue(
       JSON.stringify({ ...session, paymentIntentId: "pi_existing" }),
