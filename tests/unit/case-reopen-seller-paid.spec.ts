@@ -154,6 +154,11 @@ describe("reopening a case when the seller's money may already be gone", () => {
 
     const r = await run();
 
+    // Named before the status, so the failure says which refusal was ruled out: an
+    // earning-unknown answer carries a message, and a reopen carries none. If
+    // hasEarning ever grows a direction filter, this is the assertion that reds, in the
+    // words of the sentence the order would have been refused with.
+    expect(r.json.mock.calls[0][0] ?? {}).not.toHaveProperty("message");
     expect(r.status).toHaveBeenCalledWith(200);
     expect(r.json).toHaveBeenCalledWith({ reopened: true, reservationReleased: true });
   });
