@@ -171,7 +171,35 @@ router.patch(
 );
 // The customization list is admin data like every read above it; this route was
 // the one registered without the guards its neighbours carry.
-router.get("/get-all", isAuthenticated, isAdmin, getAllCustomizations);
+// A settings list an admin screen reads on load and after each save: sixty a
+// minute is a page reloaded far more often than a person reloads it, so what this
+// bounds is a loop. Its own bucket, keyed on the admin account after the guards.
+//
+// Named and built here rather than written inline in the chain, which is the
+// shape order.routes.ts's reconciliation limiter uses: the analyzer credits
+// neither form, so the shape is chosen for the code - a limiter with a name is a
+// limiter a spec can assert by name and a reviewer can find.
+const adminCustomizationsReadRateLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 60,
+  store: new RedisRateLimitStore("admin-customizations-read"),
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req: any) =>
+    `user-${req.user?.id ?? ipKeyGenerator(String(req.ip ?? ""), 56)}`,
+  message: {
+    success: false,
+    message: "Too many customization reads. Please wait a minute and try again.",
+    retryAfter: 60,
+  },
+});
+router.get(
+  "/get-all",
+  isAuthenticated,
+  isAdmin,
+  adminCustomizationsReadRateLimiter,
+  getAllCustomizations,
+);
 // The platform's commission rate. Reading it is admin data; writing it is a
 // money action, so the write carries the fresh-auth guard, the write limiter and
 // the CSRF check every other admin write carries, and it is audited.
