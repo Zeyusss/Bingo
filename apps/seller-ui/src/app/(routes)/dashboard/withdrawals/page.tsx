@@ -591,10 +591,10 @@ const WithdrawalsPage = () => {
                       <span className="block text-xs uppercase tracking-wide text-gray-400 md:hidden">
                         Amount
                       </span>
-                      {/* A paid row prints what arrived. When the rail settled short, the
-                          requested figure sits beside it rather than in its place: the
-                          seller's statement is on this page, and the row above it may not
-                          disagree with it. */}
+                      {/* A paid row prints what arrived. When the rail settled a different
+                          figure from the one asked for, the requested figure sits beside it
+                          rather than in its place: the seller's statement is on this page, and
+                          the row above it may not disagree with it. */}
                       {row.status === "paid" &&
                       row.settledMinor != null &&
                       row.settledMinor !== row.amountMinor ? (
@@ -603,13 +603,34 @@ const WithdrawalsPage = () => {
                           <span className="mt-0.5 block text-xs font-normal text-gray-500">
                             {/* "requested", not "paid": with the verb on the larger figure the
                                 fast read is that 450 was paid, and the number above says 400.
-                                The remainder is what this payout did not pay out. The row can
-                                see only its own two amounts, so it says that and no more - the
-                                balance is the card above's to state, because that card is the
-                                only thing here that can read it. */}
+                                The row can see only its own two amounts, so it says that and no
+                                more - the balance is the card above's to state, because that
+                                card is the only thing here that can read it.
+
+                                Which sentence it says follows the direction, not just the
+                                difference. Subtracting the settled figure from the requested one
+                                and printing the result said a negative amount was not paid out
+                                when the rail sent more than was asked for: a settlement of
+                                305.00 against 300.00 read "-5.00 EGP was not paid out", because
+                                formatEgp keeps the sign. Which way a row differs is decided at
+                                render, as a defence rather than a fix: the pay arm of
+                                seller-withdrawal-decision.ts refuses a missing settled figure
+                                (:252-261, 400) and a figure above the request (:262-268, 409),
+                                and the wallet-balance guard at withdrawal-decide.ts:147 runs
+                                after that cap, so every row that path can write lands below or
+                                exactly on the request. The direction split is here so the rule is
+                                stated where a later edit can see it and cannot widen, and so a row
+                                arriving from a manual correction, a future writer or a restored
+                                backup cannot print a negative sentence. */}
                             of {formatEgp((row.amountMinor) / 100)} requested ·{" "}
-                            {formatEgp((row.amountMinor - row.settledMinor) / 100)}{" "}
-                            was not paid out
+                            {row.settledMinor < row.amountMinor ? (
+                              <>
+                                {formatEgp((row.amountMinor - row.settledMinor) / 100)} was not
+                                paid out
+                              </>
+                            ) : (
+                              <>{formatEgp((row.settledMinor - row.amountMinor) / 100)} more than you asked for</>
+                            )}
                           </span>
                         </>
                       ) : (
