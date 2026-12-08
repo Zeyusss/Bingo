@@ -432,9 +432,12 @@ const page = () => {
           })}
         </div>
       </div>
-      {order?.estimatedDeliveryAt ? (
+      {order?.estimatedDeliveryAt && order?.deliveryStatus !== "Delivered" ? (
         // The date the seller promised when they shipped. Written on the order,
-        // so the buyer can hold the promise rather than guess at it.
+        // so the buyer can hold the promise rather than guess at it - but only
+        // while the order is on its way (row 520). Once it is delivered the
+        // promise has been kept, and printing it under a stepper that already
+        // says Delivered reads as though the parcel is still coming.
         <p className="mb-4 text-sm text-gray-700">
           Estimated delivery:{" "}
           <span className="font-medium">
