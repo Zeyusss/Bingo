@@ -34,6 +34,7 @@ import prisma from "@packages/libs/prisma";
 import { createLogger } from "@packages/libs/logs/structured-logger";
 import {
   SELLER_ENTRY,
+  earningKeyOf,
   sellerEarningMinorOf,
   type OrderForLedger,
 } from "@packages/utils/seller-ledger";
@@ -132,7 +133,6 @@ export const repairSellerLedger = async (): Promise<RepairResult> => {
   result.examined += await eachOrder(
     sellerLedgerCashEarningWhere(),
     async (order) => {
-      let before: LedgerTotals | null = null;
       await guarded(
         "write the earning",
         order.id,
@@ -145,14 +145,15 @@ export const repairSellerLedger = async (): Promise<RepairResult> => {
           // "cash_on_delivery" all earn through the writer, and an exact match left
           // them invisible to this pass.
           if (!cash || !isCashOnDelivery(cash.paymentMethod)) return;
-          before = await totalsFor(order.id);
+          const before = await totalsFor(order.id);
           if (before.hasEarning) return;
-          await syncSellerLedgerForOrder(order.id);
-          const after = await totalsFor(order.id);
-          // Counted from the row, not from the call: a writer that answered and wrote
-          // nothing is not a repair, and an order that cannot earn yet (a cash order
-          // the buyer has not confirmed) is reported as found and not as fixed.
-          if (after.hasEarning && !before.hasEarning) result.earningRowsWritten += 1;
+          const sync = await syncSellerLedgerForOrder(order.id);
+          // Counted from the keys this call created, not from the difference between two
+          // reads. A concurrent writer's row moves that difference while this run wrote
+          // nothing, so two sweeps racing each reported the other's repair; a writer that
+          // answered and wrote nothing (an order that cannot earn yet) is not a repair
+          // either, and the returned keys answer both.
+          if (sync.written.includes(earningKeyOf(order.id))) result.earningRowsWritten += 1;
         },
         counters,
       );
@@ -184,9 +185,8 @@ export const repairSellerLedger = async (): Promise<RepairResult> => {
         if (!card || isCashOnDelivery(card.paymentMethod)) return;
         const before = await totalsFor(order.id);
         if (before.hasEarning) return;
-        await syncSellerLedgerForOrder(order.id);
-        const after = await totalsFor(order.id);
-        if (after.hasEarning && !before.hasEarning) result.earningRowsWritten += 1;
+        const sync = await syncSellerLedgerForOrder(order.id);
+        if (sync.written.includes(earningKeyOf(order.id))) result.earningRowsWritten += 1;
       },
       counters,
     );
@@ -234,9 +234,12 @@ export const repairSellerLedger = async (): Promise<RepairResult> => {
         // The order record proves the money went back, so the writer is handed the
         // view its refund has earned: a partial refund never sets the order's status,
         // and without this the writer would refuse the row it exists to write.
-        await syncSellerLedgerForOrder(order.id, { refundSettled: true });
-        const after = await totalsFor(order.id);
-        if (after.reversed > totals.reversed) result.reversalRowsWritten += 1;
+        const sync = await syncSellerLedgerForOrder(order.id, { refundSettled: true });
+        // Counted from the keys this call created. The reversal key carries a sequence
+        // number, so the prefix is the movement rather than one exact key.
+        if (sync.written.some((key) => key.startsWith(`order:${order.id}:reversal`))) {
+          result.reversalRowsWritten += 1;
+        }
       },
       counters,
     );

@@ -15,7 +15,12 @@ process.env.STRIPE_SECRET_KEY = process.env.STRIPE_SECRET_KEY ?? "sk_test_probe"
 
 jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => {
   const actual = jest.requireActual("../../apps/order-service/src/utils/seller-ledger-write");
-  const state = { failNext: 0 };
+  const state: { failNext: number; pretendEmpty: number; pretendFor: string; prisma: any } = {
+    failNext: 0,
+    pretendEmpty: 0,
+    pretendFor: "",
+    prisma: null,
+  };
   return {
     ...actual,
     __ledgerState: state,
@@ -29,6 +34,30 @@ jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => {
         state.failNext -= 1;
         throw new Error("the ledger write failed");
       }
+      if (state.pretendEmpty > 0 && orderId === state.pretendFor) {
+        state.pretendEmpty -= 1;
+        // A concurrent writer lands the row between this run's read and its call, and this
+        // call writes nothing. The totals move while `written` stays empty: that is the
+        // input that tells counting from the returned keys apart from comparing two reads.
+        const order = await state.prisma.orders.findUnique({
+          where: { id: orderId },
+          select: { shopId: true },
+        });
+        await state.prisma.ledger_entries.create({
+          data: {
+            orderId,
+            shopId: order.shopId,
+            account: "seller",
+            entryType: "sale_reversal",
+            direction: "debit",
+            amountMinor: 50000,
+            currency: "EGP",
+            idempotencyKey: `order:${orderId}:reversal:concurrent`,
+            availableAt: null,
+          },
+        });
+        return { written: [], skipped: "", dropped: null };
+      }
       return actual.syncSellerLedgerForOrder(orderId, options);
     }),
   };
@@ -37,7 +66,7 @@ jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => {
 let prisma: any;
 let recordCashRemittance: any;
 let repairSellerLedger: any;
-let ledgerState: { failNext: number };
+let ledgerState: { failNext: number; pretendEmpty: number; pretendFor: string; prisma: any };
 
 const hexId = () =>
   Array.from({ length: 24 }, () => "0123456789abcdef"[Math.floor(Math.random() * 16)]).join("");
@@ -481,4 +510,24 @@ it("earns nothing for cash the platform has no record of receiving, and earns it
 
   await repairSellerLedger();
   expect(await rowsFor(orderId)).toHaveLength(1);
+}, 30000);
+
+it("counts a reversal only when this run wrote it, not when the total moved between two reads", async () => {
+  const { shop } = await makeShop();
+  const orderId = await makeCashOrder(shop, { cashRemittedAt: { $date: "2026-12-06T09:00:00Z" } });
+  await repairSellerLedger();
+  expect((await rowsFor(orderId))[0].amountMinor).toBe(50000);
+  await prisma.orders.update({ where: { id: orderId }, data: { refundStatus: "refunded" } });
+
+  // The writer is stubbed to answer `written: []` while a concurrent writer's row lands, so
+  // the reversed total rises across this run without this run writing anything. Counting
+  // from the returned keys reports 0; comparing the two reads reported 1, which is how two
+  // sweeps racing each claimed the other's repair.
+  ledgerState.prisma = prisma;
+  ledgerState.pretendFor = orderId;
+  ledgerState.pretendEmpty = 1;
+  const result = await repairSellerLedger();
+
+  expect((await rowsFor(orderId)).filter((r) => r.entryType === "sale_reversal")).toHaveLength(1);
+  expect(result.reversalRowsWritten).toBe(0);
 }, 30000);
