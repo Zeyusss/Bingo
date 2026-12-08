@@ -529,6 +529,29 @@ export const createPaymentIntent = async (
       return shares;
     };
 
+    // Three, the count the checkout's own write-conflict retry settled on.
+    const FEE_WRITE_ATTEMPTS = 3;
+
+    /**
+     * The failures a second attempt can fix: the connection, the pool, or two writers
+     * landing on the same document. Anything else - a bad value, a missing column, a
+     * constraint - fails the same way however many times it is tried, and a duplicate
+     * key is not retried here because the fee write keys on the order id, so a P2002
+     * means something else is wrong with the row rather than a race to lose.
+     */
+    const isRetryableFeeWriteError = (error: any): boolean =>
+      error?.code === "P1001" ||
+      error?.code === "P1002" ||
+      error?.code === "P1008" ||
+      error?.code === "P1017" ||
+      error?.code === "P2024" ||
+      error?.code === "P2034" ||
+      error?.code === 112 ||
+      error?.code === "112" ||
+      /writeconflict|write conflict|transienttransactionerror|deadlock|econnreset|etimedout|connection closed|server has closed the connection/i.test(
+        String(error?.message ?? error),
+      );
+
     // The fee is a record, not a gate: the intent carries it whatever happens
     // here, so a failed write is logged and the checkout goes on.
     const recordPlatformFee = async (
@@ -536,54 +559,85 @@ export const createPaymentIntent = async (
       feeMinor: number,
       fundsHeldBy: "platform" | "seller",
     ) => {
-      try {
-        // Read first: the share is a function of this order's total against the
-        // session's, so one blind updateMany cannot write it.
-        const rows = await prisma.orders.findMany({
-          where: { sessionId, status: "pending_payment" },
-          select: { id: true, total: true, discountAmount: true },
-          orderBy: { id: "asc" },
-        });
-        for (const share of splitSessionFee(rows as any[], feeMinor, preCouponTotal)) {
-          await prisma.orders.updateMany({
-            // The status is in the filter as well, so an order that completed
-            // between the read and the write keeps the fee its intent carried.
-            where: { id: share.id, status: "pending_payment" },
-            // `fundsHeldBy` is written with the fee and from the same answer: who
-            // is holding this money is a fact about the intent, and the wallet
-            // reads it to decide whether an order may ever earn. Written in this
-            // update rather than a second one so the two can never disagree.
-            //
-            // The fee marker rides the same write for the same reason. A fee
-            // written without it reads as unknown and under-reports the shop's
-            // earning; a marker without the fee reads as a waived commission and
-            // credits the shop the whole order; and either order of two separate
-            // statements can fail between them. Both fields or neither: a failed
-            // write leaves 0 and no marker, which is "unknown".
-            data: {
-              platformFeeMinor: share.feeMinor,
-              platformFeeRecordedAt: new Date(),
-              fundsHeldBy,
-            },
-          });
-        }
-      } catch (feeError: any) {
-        // Recoverable from Stripe, but only if the log names both rows: the
-        // orders it failed on and the intent that carries the fee.
-        let orderIds = "unknown (the lookup failed too)";
+      // The fee write is tried more than once, because "logged and the checkout goes
+      // on" is the right shape for the buyer and the wrong one for the shop: until the
+      // fee lands, the order's fee reads as unknown, and an unknown fee is exactly what
+      // keeps the repair sweep away from the earning (feeUnknownForShop). Three
+      // attempts with a short, growing pause, the shape the checkout below already
+      // uses for its own write conflict.
+      //
+      // Only the failures a second attempt can fix are retried. A value the column
+      // refuses, a constraint the write violates or a duplicate key fails the same way
+      // every time, and retrying it would only delay the log line that names the
+      // orders and the intent.
+      let attempts = 0;
+      let feeError: any = null;
+      while (attempts < FEE_WRITE_ATTEMPTS) {
+        attempts += 1;
         try {
+          // Read first: the share is a function of this order's total against the
+          // session's, so one blind updateMany cannot write it.
           const rows = await prisma.orders.findMany({
             where: { sessionId, status: "pending_payment" },
-            select: { id: true },
+            select: { id: true, total: true, discountAmount: true },
+            orderBy: { id: "asc" },
           });
-          orderIds = rows.map((row: { id: string }) => row.id).join(", ") || "none";
-        } catch {
-          /* keep the placeholder */
+          for (const share of splitSessionFee(rows as any[], feeMinor, preCouponTotal)) {
+            await prisma.orders.updateMany({
+              // The status is in the filter as well, so an order that completed
+              // between the read and the write keeps the fee its intent carried.
+              where: { id: share.id, status: "pending_payment" },
+              // `fundsHeldBy` is written with the fee and from the same answer: who
+              // is holding this money is a fact about the intent, and the wallet
+              // reads it to decide whether an order may ever earn. Written in this
+              // update rather than a second one so the two can never disagree.
+              //
+              // The fee marker rides the same write for the same reason. A fee
+              // written without it reads as unknown and under-reports the shop's
+              // earning; a marker without the fee reads as a waived commission and
+              // credits the shop the whole order; and either order of two separate
+              // statements can fail between them. Both fields or neither: a failed
+              // write leaves 0 and no marker, which is "unknown".
+              data: {
+                platformFeeMinor: share.feeMinor,
+                platformFeeRecordedAt: new Date(),
+                fundsHeldBy,
+              },
+            });
+          }
+          // The writes landed, so leave here rather than at the loop's condition.
+          // Without this the happy path runs the loop to its last attempt - writing
+          // the same rows three times - and then reaches the log below, which reports
+          // a failure that never happened. The exit is for the log as much as for the
+          // loop: undoing it alone turns every good checkout into that alarm.
+          return;
+        } catch (error: any) {
+          feeError = error;
+          if (attempts === FEE_WRITE_ATTEMPTS || !isRetryableFeeWriteError(error)) {
+            break;
+          }
+          await new Promise((resolve) => setTimeout(resolve, 25 * attempts));
         }
-        logger.error(
-          `[payment] Could not record the ${feeMinor} minor-unit platform fee on order(s) ${orderIds} of session ${sessionId}; it is on Stripe intent ${intentId} (${feeError?.message}).`
-        );
       }
+      // The same exit a second time, for the log rather than the loop: only a failed
+      // write has anything to report, and this line is what says so if the return
+      // above is ever removed.
+      if (!feeError) return;
+      // Recoverable from Stripe, but only if the log names both rows: the
+      // orders it failed on and the intent that carries the fee.
+      let orderIds = "unknown (the lookup failed too)";
+      try {
+        const rows = await prisma.orders.findMany({
+          where: { sessionId, status: "pending_payment" },
+          select: { id: true },
+        });
+        orderIds = rows.map((row: { id: string }) => row.id).join(", ") || "none";
+      } catch {
+        /* keep the placeholder */
+      }
+      logger.error(
+        `[payment] Could not record the ${feeMinor} minor-unit platform fee on order(s) ${orderIds} of session ${sessionId}; it is on Stripe intent ${intentId} (${feeError?.message}) after ${attempts} attempt${attempts === 1 ? "" : "s"}.`
+      );
     };
 
     // Remounts, double clicks and retries must not mint a second chargeable

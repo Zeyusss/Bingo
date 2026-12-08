@@ -1118,6 +1118,97 @@ describe("createPaymentIntent", () => {
     logged.mockRestore();
   });
 
+  // A write that failed for a reason a second attempt can fix - a lost
+  // connection, a pool timeout, two writers landing on the same row - is tried
+  // again inside the same request. The buyer waits a few milliseconds; the
+  // order does not sit with an unknown fee, which is the state the repair sweep
+  // refuses to touch.
+  it("tries the fee write again when the failure is one a second attempt can fix", async () => {
+    let attempts = 0;
+    db.orders.updateMany.mockImplementation(async (args: any) => {
+      if (!("platformFeeMinor" in (args?.data ?? {}))) return { count: 1 };
+      attempts += 1;
+      if (attempts === 1) {
+        throw Object.assign(new Error("WriteConflict"), { code: "P2034" });
+      }
+      return { count: 1 };
+    });
+    db.orders.findMany.mockResolvedValue([{ id: "order-1", total: 200 }]);
+    const logged = jest.spyOn(logger, "error");
+
+    const { res, next } = await call(validBody);
+
+    expect(next).not.toHaveBeenCalled();
+    expect(res.send).toHaveBeenCalledWith({ clientSecret: "secret_123" });
+    expect(attempts).toBe(2);
+    // The retry succeeded, so nothing was given up on and nothing is logged.
+    expect(logged).not.toHaveBeenCalled();
+    logged.mockRestore();
+  });
+
+  // The other half of the rule: a failure a second attempt would repeat is not
+  // retried. The log that names the orders and the intent arrives at once
+  // instead of after two pauses that could not have changed the answer.
+  it("does not retry a fee write failure a second attempt cannot fix", async () => {
+    let attempts = 0;
+    db.orders.updateMany.mockImplementation(async (args: any) => {
+      if (!("platformFeeMinor" in (args?.data ?? {}))) return { count: 1 };
+      attempts += 1;
+      throw new Error("Null constraint violation on the field `platformFeeMinor`");
+    });
+    db.orders.findMany.mockResolvedValue([{ id: "order-1", total: 200 }]);
+    const logged = jest.spyOn(logger, "error");
+
+    await call(validBody);
+
+    expect(attempts).toBe(1);
+    const said = logged.mock.calls.map((c) => String(c[0])).join("\n");
+    expect(said).toContain("after 1 attempt.");
+    logged.mockRestore();
+  });
+
+  // Bounded: three attempts, then the log. The count is in the message so a
+  // reader knows how many tries the gap survived without reading the code.
+  it("gives up after three attempts and says how many it made", async () => {
+    let attempts = 0;
+    db.orders.updateMany.mockImplementation(async (args: any) => {
+      if (!("platformFeeMinor" in (args?.data ?? {}))) return { count: 1 };
+      attempts += 1;
+      throw Object.assign(new Error("Server has closed the connection"), { code: "P1017" });
+    });
+    db.orders.findMany.mockResolvedValue([{ id: "order-1", total: 200 }]);
+    const logged = jest.spyOn(logger, "error");
+
+    await call(validBody);
+
+    expect(attempts).toBe(3);
+    const said = logged.mock.calls.map((c) => String(c[0])).join("\n");
+    expect(said).toContain("after 3 attempts.");
+    expect(said).toContain("order-1");
+    logged.mockRestore();
+  });
+
+  // The happy path leaves the loop and says nothing. The first cut of the retry had
+  // no exit on success: a write that landed fell back to the top of the loop, wrote
+  // the same rows three times, and then reached the failure line, which printed with
+  // a null error - every good checkout reporting a fee it never lost. This case is
+  // what catches that, and it is the one the diff reads as obviously safe.
+  it("writes the fee once and logs nothing when the write lands", async () => {
+    let attempts = 0;
+    db.orders.updateMany.mockImplementation(async (args: any) => {
+      if ("platformFeeMinor" in (args?.data ?? {})) attempts += 1;
+      return { count: 1 };
+    });
+    db.orders.findMany.mockResolvedValue([{ id: "order-1", total: 200 }]);
+    const logged = jest.spyOn(logger, "error");
+
+    await call(validBody);
+
+    expect(attempts).toBe(1);
+    expect(logged).not.toHaveBeenCalled();
+    logged.mockRestore();
+  });
+
   it("records the fee the reused intent holds, not the one the rate computes", async () => {
     mockedRedis.get.mockResolvedValue(
       JSON.stringify({ ...session, paymentIntentId: "pi_existing" }),
