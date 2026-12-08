@@ -10,7 +10,22 @@ import {
   WITHDRAWAL_ACTIONS,
   decideWithdrawal,
 } from "@packages/utils/seller-withdrawal-decision";
-import { COUNTED_TOWARD_CAPS } from "@packages/utils/seller-withdrawal";
+import {
+  COUNTED_TOWARD_CAPS,
+  SETTLEMENT_NOT_SCHEDULED,
+  settlementChoicesFor,
+  settlementForIssuer,
+} from "@packages/utils/seller-withdrawal";
+
+const ISSUERS = [
+  "vodafone",
+  "etisalat",
+  "orange",
+  "bank_wallet",
+  "bank_card",
+  "instant_bank",
+  "post",
+] as const;
 
 const NOW = new Date("2026-12-08T10:00:00.000Z");
 
@@ -25,6 +40,7 @@ const base = (over: Record<string, any> = {}) => ({
   settledMinor: null,
   payoutReference: null,
   settlementExpectation: "Arrives immediately",
+  methodType: "vodafone",
   customerBearsFees: false,
   ...over,
 });
@@ -54,6 +70,53 @@ describe("approve", () => {
       expect(decision.ok).toBe(true);
       if (decision.ok) expect(decision.update.customerBearsFees).toBe(answer);
     }
+  });
+
+  it("refuses a promise the request's own channel does not publish", () => {
+    // The screen derives its list from the methodType, but the screen is not the guard: a
+    // scripted call with a valid admin session could store a wallet's instant promise on a
+    // post destination, and the seller would read that sentence on their own row.
+    const walletOnPost = decideWithdrawal(
+      base({ methodType: "post", settlementExpectation: "Arrives immediately" }),
+    );
+    expect(walletOnPost.ok).toBe(false);
+    if (!walletOnPost.ok) {
+      expect(walletOnPost.status).toBe(400);
+      expect(walletOnPost.message).toMatch(/cannot promise that/);
+      expect(walletOnPost.message).toContain("post");
+      expect(walletOnPost.message).toMatch(/reload/i);
+    }
+
+    // Every channel in the table, refused the same way: one full stop at the end of the
+    // sentence whatever the labels it quotes do (two of them end with one of their own), the
+    // channel named, and the way out named. A channel added next month with a trailing period
+    // cannot reintroduce the ".." this composes away.
+    for (const issuer of ISSUERS) {
+      const allowed = settlementChoicesFor(issuer);
+      const foreign = allowed.includes("Arrives immediately")
+        ? "Arrives within 3 working days"
+        : "Arrives immediately";
+      const decision = decideWithdrawal(
+        base({ methodType: issuer, settlementExpectation: foreign }),
+      );
+      expect(decision.ok).toBe(false);
+      if (decision.ok) continue;
+      expect(decision.status).toBe(400);
+      expect(decision.message).not.toContain("..");
+      expect(decision.message.endsWith(".")).toBe(true);
+      expect(decision.message).toContain(issuer.replace(/_/g, " "));
+      expect(decision.message).toMatch(/reload/i);
+    }
+
+    // The post channel's own window, and the unscheduled answer, are both accepted.
+    const ownWindow = decideWithdrawal(
+      base({ methodType: "post", settlementExpectation: settlementForIssuer("post").label }),
+    );
+    expect(ownWindow.ok).toBe(true);
+    expect(
+      decideWithdrawal(base({ methodType: "post", settlementExpectation: SETTLEMENT_NOT_SCHEDULED }))
+        .ok,
+    ).toBe(true);
   });
 
   it("refuses without the promise it would have to store, and without who pays the fees", () => {

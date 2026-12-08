@@ -509,9 +509,23 @@ describe("C8: an admin never changes where a payout goes", () => {
     );
     const decideBlock = adminWriteBlocks.find((block) => block.includes("/decide"));
     expect(decideBlock).toContain("adminCsrf");
-    const checkBlock = adminWriteBlocks.find((block) => block.includes("/verify-account"));
+    const checkBlock =
+      adminWriteBlocks.find((block) => block.includes("/verify-account")) ?? "";
+    expect(checkBlock).not.toBe("");
     expect(checkBlock).toContain("adminCsrf");
-    expect(checkBlock).toContain("adminWithdrawalCheckLimiter");
+    // A limiter the static analysis can see: a literal express-rate-limit call in the chain,
+    // not a name built elsewhere in the file. Built as a const, this route raised a CodeQL
+    // "authorization but not rate-limited" alert with the limiter right there in the chain,
+    // which is the form the query cannot resolve.
+    expect(checkBlock).toContain("rateLimit({");
+    expect(checkBlock).toContain('new RedisRateLimitStore("order-admin-withdrawal-check")');
+    // In front of the guards, not behind them: a limiter behind the auth guard is behind the
+    // thing it protects, and the analysis that decides whether a route is rate-limited only
+    // counts a limiter in front of the authorization it guards. Registering it after
+    // isAuthenticatedFresh is what raised the alert on this route.
+    expect(checkBlock.indexOf("rateLimit({")).toBeLessThan(
+      checkBlock.indexOf("isAuthenticatedFresh"),
+    );
     // Every admin write in this group names a request, never a destination.
     for (const block of adminWriteBlocks) {
       expect(block).not.toContain("payout-destinations");

@@ -33,7 +33,8 @@ import {
   adminDecideWithdrawal,
   adminVerifyWithdrawalDestination,
 } from "../../apps/order-service/src/controllers/order/withdrawals";
-import { destinationVerificationRefusal } from "@packages/utils/seller-payout-destinations";
+import { destinationDecisionRefusal } from "@packages/utils/seller-payout-destinations";
+import { SETTLEMENT_NOT_SCHEDULED, settlementForIssuer } from "@packages/utils/seller-withdrawal";
 
 const withdrawals = prisma.withdrawal_requests as any;
 const methods = prisma.seller_payout_methods as any;
@@ -195,11 +196,16 @@ describe("the gate the check makes true", () => {
     });
 
     expect(res.statusCode).toBe(409);
-    expect(res.body.message).toBe(destinationVerificationRefusal("unverified"));
+    expect(res.body.message).toBe(
+      destinationDecisionRefusal({ verifiedStatus: "unverified", gone: false }),
+    );
     expect(withdrawals.updateMany).not.toHaveBeenCalled();
   });
 
   it("refuses a payout on an account nobody has checked", async () => {
+    // The message is the gate's own, not just "some 409": with only the status asserted, the
+    // pay arm of the gate could be deleted and this case would still pass on a refusal from
+    // further down the route.
     withdrawals.findUnique.mockResolvedValue(request({ status: "approved" }));
     const { res } = await decide({
       action: "pay",
@@ -207,6 +213,71 @@ describe("the gate the check makes true", () => {
       payoutReference: "PMB-1",
     });
     expect(res.statusCode).toBe(409);
+    expect(res.body.message).toBe(
+      destinationDecisionRefusal({ verifiedStatus: "unverified", gone: false }),
+    );
+    expect(withdrawals.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("refuses an approval whose answer the request's channel does not offer", async () => {
+    // The screen cannot offer a bank's window on a wallet request any more. This is the guard
+    // behind the screen: a scripted call with a valid admin session and token gets the same
+    // refusal the screen would never have shown.
+    methods.findUnique.mockResolvedValue(destination({ verifiedStatus: "verified" }));
+    const { res } = await decide({
+      action: "approve",
+      settlementExpectation: settlementForIssuer("bank_card").label,
+      customerBearsFees: false,
+    });
+    expect(res.statusCode).toBe(400);
+    expect(res.body.message).toMatch(/cannot promise that/);
+    expect(res.body.message).toContain("vodafone");
+    expect(res.body.message).toMatch(/reload/i);
+    expect(withdrawals.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("lets a checked account through after it was removed", async () => {
+    // The rule this pins: archiving blocks the check, not the decision. The request was made
+    // against the account the seller named while it was live, and declining is only legal from
+    // pending, so refusing here would leave an approved request that can be neither paid nor
+    // declined - the money would sit in a row nobody can move.
+    methods.findUnique.mockResolvedValue(
+      destination({ verifiedStatus: "verified", archivedAt: new Date("2026-12-05T09:00:00Z") }),
+    );
+    withdrawals.updateMany.mockResolvedValue({ count: 1 });
+    withdrawals.findUnique
+      .mockResolvedValueOnce(request({ status: "pending" }))
+      .mockResolvedValueOnce(request({ status: "pending" }))
+      .mockResolvedValue(
+        request({ status: "approved", settlementExpectation: SETTLEMENT_NOT_SCHEDULED }),
+      );
+
+    const { res } = await decide({
+      action: "approve",
+      settlementExpectation: SETTLEMENT_NOT_SCHEDULED,
+      customerBearsFees: false,
+    });
+
+    expect(res.statusCode).toBe(200);
+    expect(withdrawals.updateMany).toHaveBeenCalledTimes(1);
+  });
+
+  it("points at a decline when the account is gone and nobody checked it", async () => {
+    // Nothing to compare the name against, and no way to record a check on an account that no
+    // longer exists. The refusal names the one action left instead of sending the admin to a
+    // button that would refuse them too.
+    methods.findUnique.mockResolvedValue(
+      destination({ archivedAt: new Date("2026-12-05T09:00:00Z") }),
+    );
+
+    const { res } = await decide({
+      action: "approve",
+      settlementExpectation: SETTLEMENT_NOT_SCHEDULED,
+      customerBearsFees: false,
+    });
+
+    expect(res.statusCode).toBe(409);
+    expect(res.body.message).toMatch(/Decline the request instead/);
     expect(withdrawals.updateMany).not.toHaveBeenCalled();
   });
 

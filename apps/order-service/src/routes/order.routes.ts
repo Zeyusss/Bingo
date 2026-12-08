@@ -408,26 +408,8 @@ const adminWithdrawalDecideLimiter = rateLimit({
     retryAfter: 60,
   },
 });
-// The account check: its own bucket, because it is its own action. It is not the decision and
-// it must not spend the decision's allowance - an admin checking three accounts before
-// approving one would otherwise eat into the clicks the queue exists for.
-const adminWithdrawalCheckLimiter = rateLimit({
-  windowMs: 60 * 1000,
-  max: 30,
-  store: new RedisRateLimitStore("order-admin-withdrawal-check"),
-  standardHeaders: true,
-  legacyHeaders: false,
-  keyGenerator: (req: any) =>
-    req.admin?.id || req.user?.id
-      ? `admin-${req.admin?.id ?? req.user?.id}`
-      : `ip-${ipKeyGenerator(String(req.ip ?? ""), 56)}`,
-  message: {
-    success: false,
-    message: "Too many account checks. Please wait a minute and try again.",
-    retryAfter: 60,
-  },
-});
-const withdrawalCancelLimiter = rateLimit({  windowMs: 60 * 60 * 1000,
+const withdrawalCancelLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
   max: 10,
   store: new RedisRateLimitStore("order-seller-withdrawal-cancel"),
   standardHeaders: true,
@@ -526,11 +508,31 @@ router.post(
 // route acts on a destination id handed to an admin. The decision route refuses approve and
 // pay until this has been recorded, so this is the way through the promise, not a side door
 // around it.
+//
+// The check gets its own bucket, because it is its own action: an admin checking three accounts
+// before approving one must not eat into the clicks the decision route exists for. It runs in
+// front of the guards, keyed on the address, for the reason the blog limiters record - a limiter
+// behind the auth guard is behind the thing it protects, and the analysis that decides whether a
+// route is rate-limited only counts a limiter in front of the authorization it guards. The
+// account is not known this early, so the key is the caller's address, IPv6 folded to its /56
+// and counted in Redis so replicas share one bucket.
 router.post(
   "/admin/seller-withdrawals/:id/verify-account",
+  rateLimit({
+    windowMs: 60 * 1000,
+    max: 30,
+    store: new RedisRateLimitStore("order-admin-withdrawal-check"),
+    standardHeaders: true,
+    legacyHeaders: false,
+    keyGenerator: (req: any) => `ip-${ipKeyGenerator(String(req.ip ?? ""), 56)}`,
+    message: {
+      success: false,
+      message: "Too many account checks. Please wait a minute and try again.",
+      retryAfter: 60,
+    },
+  }),
   isAuthenticatedFresh,
   isAdmin,
-  adminWithdrawalCheckLimiter,
   adminCsrf,
   adminVerifyWithdrawalDestination
 );

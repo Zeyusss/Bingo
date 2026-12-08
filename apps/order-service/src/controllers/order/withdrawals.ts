@@ -12,8 +12,8 @@ import {
   coolingRefusal,
   currencyRefusal,
   destinationAuditEntry,
+  destinationDecisionRefusal,
   destinationSummaryOf,
-  destinationVerificationRefusal,
   destinationVerificationWait,
   payoutCapabilityRefusal,
   withdrawalAvailabilityRefusal,
@@ -631,11 +631,17 @@ export const adminDecideWithdrawal = async (req: any, res: Response, next: any) 
       if (request && String(request.status) === from) {
         const destination = await prisma.seller_payout_methods.findUnique({
           where: { id: String(request.methodId) },
-          select: { verifiedStatus: true },
+          select: { verifiedStatus: true, archivedAt: true },
         });
-        const unchecked = destinationVerificationRefusal(
-          destination?.verifiedStatus ?? null,
-        );
+        // An account that was checked and has since been archived still gets the money: the
+        // request was made against the account the seller named while it was live, and a
+        // refusal here would leave an approved request that can be neither paid nor declined.
+        // What archiving does block is the check itself, so an account nobody checked and that
+        // has since been removed is refused with the one action left - a decline.
+        const unchecked = destinationDecisionRefusal({
+          verifiedStatus: destination?.verifiedStatus ?? null,
+          gone: !destination || Boolean((destination as any).archivedAt),
+        });
         if (unchecked) return sendApiError(res, 409, unchecked);
       }
     }

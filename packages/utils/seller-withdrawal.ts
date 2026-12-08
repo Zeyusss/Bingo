@@ -94,24 +94,50 @@ export const SETTLEMENT_NOT_SCHEDULED =
   "Not scheduled yet: you will be told when the transfer is sent.";
 
 /**
- * The answers an approval may carry, in the order the select shows them.
+ * The answers an approval may carry for one destination, in the order the select shows them.
  *
- * The four windows are the channel table's own labels, read from settlementForIssuer rather
- * than typed a second time in the screen: a duration the rail publishes is the rail's, and a
- * copy of it in a page is a second thing to keep true. The unscheduled answer is first because
- * it is the truthful position for money nobody has sent yet - and nothing in this list is a
- * default. The screen starts with no choice, because the strongest claim in the list is
- * otherwise the one an admin already has selected before they have read it.
+ * The unscheduled answer first, then the window the destination's own channel publishes, read
+ * from `settlementForIssuer` for the issuer the request names. The list is per destination on
+ * purpose: offering every channel's window let an admin promise "Arrives immediately" on a post
+ * destination - the same false promise the preselection made, arriving through the dropdown
+ * instead. A window the rail does not publish for this destination is not an answer anybody can
+ * keep. Nothing here is a default either: the screen starts with no choice, because the
+ * strongest claim in a list is otherwise the one an admin already has selected before they have
+ * read it.
+ *
+ * An issuer this table does not know gets the unscheduled answer alone, rather than a guess at
+ * which channel it might behave like.
  */
-export const SETTLEMENT_CHOICES: readonly string[] = [
-  SETTLEMENT_NOT_SCHEDULED,
-  // Wallets settle on the spot, bank_card is the three-working-day channel, instant_bank is
-  // the one measured in hours, and post is the cut-off. One label each, from the table.
-  settlementForIssuer("vodafone").label,
-  settlementForIssuer("instant_bank").label,
-  settlementForIssuer("bank_card").label,
-  settlementForIssuer("post").label,
-];
+export const settlementChoicesFor = (issuer: string | null | undefined): readonly string[] => {
+  const type = String(issuer ?? "").trim();
+  if (!isPayoutIssuer(type)) return [SETTLEMENT_NOT_SCHEDULED];
+  return [SETTLEMENT_NOT_SCHEDULED, settlementForIssuer(type).label];
+};
+
+/**
+ * The sentence that introduces the list, for the destination being decided.
+ *
+ * Composed from the same list the select renders, so the screen cannot describe a choice it is
+ * not offering: telling an admin to "pick the channel's own time" on a destination whose channel
+ * publishes no window sends them looking for an option that is not there, which is a worse
+ * failure than the false promise this list replaced - it looks like a bug rather than a claim.
+ */
+export const settlementChoicePrompt = (issuer: string | null | undefined): string =>
+  settlementChoicesFor(issuer).length > 1
+    ? "Nothing is chosen for you: pick the channel's own time, or that nothing is scheduled yet."
+    : "This destination's channel publishes no window, so there is nothing else to pick: the only answer is that nothing is scheduled yet.";
+
+/**
+ * What the sentence under the select says the seller will read, again for this destination.
+ *
+ * The same rule: where the channel has a window, the admin is told whose clock it is and that it
+ * is not a delivery date; where it has none, the only thing the notice can carry is that nothing
+ * is scheduled yet.
+ */
+export const settlementChoiceHelper = (issuer: string | null | undefined): string =>
+  settlementChoicesFor(issuer).length > 1
+    ? "The seller reads this sentence on their own row. The channel's own time counts from when the transfer is sent, so it is not a delivery date - and if nothing is scheduled yet, say that instead of inventing a time."
+    : "The seller reads this sentence on their own row. It says the transfer has not been scheduled yet, and that they will be told when it is sent.";
 
 /** The smallest payout each channel accepts, in minor units. */export const MINIMUM_MINOR_BY_ISSUER: Record<PayoutIssuer, number> = {
   vodafone: 1 * EGP,

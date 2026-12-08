@@ -87,13 +87,16 @@ export type WithdrawalDecisionNoticeInput = {
  * The unscheduled answer is stored and printed verbatim on the seller's own row, so it is
  * printed verbatim here too - one sentence, one place it can drift from. A channel window is
  * the rail's property, not a date the platform chose, so the notice says where its clock
- * starts: when the transfer is sent. It never turns a window into a delivery date.
+ * starts: when the transfer is sent. It never turns a window into a delivery date, and it never
+ * describes how the transfer is made: that the platform moves the money by hand is our process,
+ * not something the seller can act on, and telling somebody waiting for money that a person will
+ * do it manually at some point is a worse thing to read than the window itself.
  */
 const expectationLine = (expectation: unknown): string => {
   const value = String(expectation ?? "").trim();
   if (!value) return "";
   if (value === SETTLEMENT_NOT_SCHEDULED) return value;
-  return `The transfer is made by hand, and the channel's own time counts from when it is sent: ${value}.`;
+  return `The channel's own time counts from when the transfer is sent: ${value}.`;
 };
 
 /**

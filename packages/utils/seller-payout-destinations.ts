@@ -659,6 +659,33 @@ export const destinationVerificationRefusal = (
 };
 
 /**
+ * What the decision route says about the account a request points at, or null when it may go.
+ *
+ * The rule, in one sentence: an archived destination blocks the check, not the decision. A
+ * request was made against the account the seller named while that account was live, and that
+ * money still belongs to that account - refusing every decision on it would leave an approved
+ * request that can be neither paid nor declined, because declining is only legal from pending.
+ * What archiving does block is recording a check on an account that is gone, so an account
+ * nobody checked and that has since been removed cannot be approved. `gone` covers the row that
+ * was archived and the row that is no longer there at all: both leave nothing to check against,
+ * and both have exactly one action left, which this sentence names.
+ */
+export const destinationDecisionRefusal = (input: {
+  verifiedStatus?: unknown;
+  gone?: boolean;
+}): string | null => {
+  if (clean(input.verifiedStatus as string | null) === "verified") return null;
+  if (input.gone) {
+    return (
+      "The account this request was made to has been removed, so there is nothing left to " +
+      "check it against. Decline the request instead: the money goes back to the seller's " +
+      "available balance and they can ask again to an account that exists."
+    );
+  }
+  return destinationVerificationRefusal(input.verifiedStatus as string | null);
+};
+
+/**
  * What a seller reads about that wait, or null when there is none.
  *
  * The seller is told the state rather than the refusal, because the refusal is not theirs to

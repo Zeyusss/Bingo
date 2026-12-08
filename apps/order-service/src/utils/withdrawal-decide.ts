@@ -81,6 +81,9 @@ export const decideWithdrawalById = async (
     settledMinor: request.settledMinor ?? null,
     payoutReference: request.payoutReference ?? null,
     settlementExpectation: request.settlementExpectation ?? null,
+    // The channel the request was made to, so the approval's promise is checked against the
+    // list that channel can actually keep.
+    methodType: String((row as any).methodType ?? "") || null,
     customerBearsFees: request.customerBearsFees ?? null,
   };
 

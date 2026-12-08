@@ -19,7 +19,10 @@ jest.mock("@packages/libs/notify/admins", () => ({
 import fs from "fs";
 import path from "path";
 import { formatEgp } from "@packages/utils/currency";
-import { SETTLEMENT_NOT_SCHEDULED, SETTLEMENT_CHOICES } from "@packages/utils/seller-withdrawal";
+import {
+  SETTLEMENT_NOT_SCHEDULED,
+  settlementForIssuer,
+} from "@packages/utils/seller-withdrawal";
 import {
   notifyAdminsOfWithdrawalRequest,
   notifySellerOfWithdrawalDecision,
@@ -82,7 +85,7 @@ describe("the request notice an admin reads", () => {
 
 describe("the decision notices a seller reads", () => {
   it("carries the channel's own time for an approval, and says where its clock starts", () => {
-    const window = SETTLEMENT_CHOICES.find((choice) => choice !== SETTLEMENT_NOT_SCHEDULED)!;
+    const window = settlementForIssuer("instant_bank").label;
     const notice = withdrawalDecisionNotice({
       action: "approve",
       amountMinor: AMOUNT_MINOR,
@@ -94,8 +97,12 @@ describe("the decision notices a seller reads", () => {
     expect(notice.message).toContain(window);
     // The rail's duration is a property of the rail, counted from the transfer. A notice that
     // let it read as a delivery date would be the promise nothing in this code keeps.
-    expect(notice.message).toContain("counts from when it is sent");
+    expect(notice.message).toContain("counts from when the transfer is sent");
     expect(notice.message).toContain("shows as paid");
+    // How the money moves is our process, not the seller's business: a notice that says the
+    // transfer is made by hand tells somebody waiting for their money that a person will do it
+    // manually at some point, which is worse to read than the window itself.
+    expect(notice.message).not.toContain("by hand");
   });
 
   it("prints the unscheduled answer verbatim, and puts no time in the notice at all", () => {

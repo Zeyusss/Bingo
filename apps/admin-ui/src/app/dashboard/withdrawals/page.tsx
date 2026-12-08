@@ -4,7 +4,11 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "react-hot-toast";
 import { CheckCircle2, Clock3, Send, XCircle } from "lucide-react";
 import axiosInstance from "apps/admin-ui/src/utils/axiosInstance";
-import { SETTLEMENT_CHOICES } from "@packages/utils/seller-withdrawal";
+import {
+  settlementChoiceHelper,
+  settlementChoicePrompt,
+  settlementChoicesFor,
+} from "@packages/utils/seller-withdrawal";
 import {
   Button,
   Input,
@@ -95,10 +99,11 @@ const when = (value?: string | null) =>
       })
     : "—";
 
-// What an approval may say about when the money is final. The list lives in
-// packages/utils/seller-withdrawal.ts beside the channel table it is read from, so a rail's own
-// duration is not typed a second time here. Nothing in it is preselected: the strongest claim
-// in the list must not be the one an admin already has chosen before they have read it.
+// What an approval may say about when the money is final. The list is built per request from
+// packages/utils/seller-withdrawal.ts, beside the channel table it is read from, so a rail's own
+// duration is neither typed a second time here nor offered for a channel this destination does
+// not use. Nothing in it is preselected: the strongest claim in the list must not be the one an
+// admin already has chosen before they have read it.
 
 const ACTIONS: Record<
   Action,
@@ -106,7 +111,7 @@ const ACTIONS: Record<
 > = {
   approve: {
     title: "Approve this request",
-    hint: "The seller reads what you choose here, and it is stored on the request so it cannot change later. Nothing is chosen for you: pick the channel's own time, or that nothing is scheduled yet.",
+    hint: "The seller reads what you choose here, and it is stored on the request so it cannot change later.",
     needs: "promise",
   },
   decline: {
@@ -129,6 +134,10 @@ const ACTIONS: Record<
 const WithdrawalsQueuePage = () => {
   const queryClient = useQueryClient();
   const [open, setOpen] = useState<{ row: QueueRow; action: Action } | null>(null);
+  // The server's refusal, kept where the admin can read it. A toast is gone in seconds while the
+  // modal stays open and Record stays enabled, so the reason it refused belongs beside the
+  // control that caused it - otherwise the only move left is to press the same button again.
+  const [decideError, setDecideError] = useState<string | null>(null);
   const [note, setNote] = useState("");
   // No preselection: an empty answer is refused by the server, and an admin who has to pick is
   // an admin who has thought about whether this transfer has a time at all.
@@ -175,6 +184,7 @@ const WithdrawalsQueuePage = () => {
       return res.data;
     },
     onSuccess: () => {
+      setDecideError(null);
       toast.success("Recorded.");
       setOpen(null);
       setNote("");
@@ -183,7 +193,9 @@ const WithdrawalsQueuePage = () => {
       queryClient.invalidateQueries({ queryKey: ["admin-withdrawal-queue"] });
     },
     onError: (error: any) => {
-      toast.error(error?.response?.data?.message ?? "Nothing was changed.");
+      const message = error?.response?.data?.message ?? "Nothing was changed.";
+      setDecideError(message);
+      toast.error(message);
     },
   });
 
@@ -208,6 +220,7 @@ const WithdrawalsQueuePage = () => {
   });
 
   const start = (row: QueueRow, action: Action) => {
+    setDecideError(null);
     setNote("");
     // Deliberately empty: the figure has to come off the rail's confirmation, and a field
     // that arrives prefilled invites recording the request as if it were the payment.
@@ -350,8 +363,17 @@ const WithdrawalsQueuePage = () => {
                   <div className="mt-0.5 text-xs text-gray-600">
                     {row.shopName ?? `shop ${row.shopId.slice(-6)}`}
                   </div>
+                  {/* Labelled, with the label on its own line. This column is narrow, and a
+                      label printed in front of the value broke off its own value here: the
+                      name wrapped, so the row read as one name said twice in two columns.
+                      Stacked, the name can wrap as far as it needs and stays the thing under
+                      its own label, which is what makes it comparable with the account name
+                      beside it when the seller and the account holder are the same person. */}
                   {row.sellerName ? (
-                    <div className="text-xs text-gray-400">{row.sellerName}</div>
+                    <div className="mt-1">
+                      <div className="text-xs text-gray-400">Seller</div>
+                      <div className="text-xs text-gray-600">{row.sellerName}</div>
+                    </div>
                   ) : null}
                 </TableCell>
                 <TableCell className="whitespace-nowrap text-right font-medium tabular-nums text-gray-900">
@@ -394,14 +416,21 @@ const WithdrawalsQueuePage = () => {
                   {/* The name on the account. The masked number says where the money goes and
                       never who owns it, so without this line the screen that releases money
                       asked someone to send it to an account they could not see the owner of. */}
+                  {/* The label sits above the name, not in front of it, for the same reason as
+                      the seller's name in Asked: at this width "Account name: <name>" broke
+                      after the first word of the name, so the label and its value ended up on
+                      different lines. */}
                   {row.holderName ? (
-                    <div className="text-xs text-gray-600">Account name: {row.holderName}</div>
+                    <div className="mt-1">
+                      <div className="text-xs text-gray-400">Account name</div>
+                      <div className="text-xs text-gray-600">{row.holderName}</div>
+                    </div>
                   ) : null}
                   {/* Whether anybody has checked that name against the seller's identity. A
                       payout cannot be approved on an unchecked account, and saying so here
                       means the admin meets it before they open the modal, not after. */}
                   {row.destinationVerifiedStatus && row.destinationVerifiedStatus !== "verified" ? (
-                    <div className="mt-0.5 inline-flex items-center rounded-full bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-700 ring-1 ring-inset ring-amber-200">
+                    <div className="mt-1 inline-flex items-center whitespace-nowrap rounded-full bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-700 ring-1 ring-inset ring-amber-200">
                       Account not checked
                     </div>
                   ) : null}
@@ -493,7 +522,12 @@ const WithdrawalsQueuePage = () => {
       >
         {open ? (
           <div className="space-y-4">
-            <p className="text-sm text-gray-500">{ACTIONS[open.action].hint}</p>
+            <p className="text-sm text-gray-500">
+              {ACTIONS[open.action].hint}
+              {ACTIONS[open.action].needs === "promise"
+                ? ` ${settlementChoicePrompt(open.row.methodType)}`
+                : ""}
+            </p>
             <div className="rounded-xl bg-gray-50 px-4 py-3 text-sm text-gray-700">
               <div>
                 {egp(open.row.amountMinor, open.row.currency)} to{" "}
@@ -550,16 +584,14 @@ const WithdrawalsQueuePage = () => {
                     <option value="" disabled>
                       Choose one
                     </option>
-                    {SETTLEMENT_CHOICES.map((option) => (
+                    {settlementChoicesFor(open.row.methodType).map((option) => (
                       <option key={option} value={option}>
                         {option}
                       </option>
                     ))}
                   </select>
                   <span className="mt-1 block text-xs text-gray-500">
-                    The seller reads this sentence on their own row. The channel&apos;s own time
-                    counts from when the transfer is sent, so it is not a delivery date - and if
-                    nothing is scheduled yet, say that instead of inventing a time.
+                    {settlementChoiceHelper(open.row.methodType)}
                   </span>
                 </label>
                 <label className="flex items-start gap-2 text-sm text-gray-700">
@@ -619,6 +651,15 @@ const WithdrawalsQueuePage = () => {
                   />
                 </label>
               </>
+            ) : null}
+
+            {decideError ? (
+              <p
+                role="alert"
+                className="rounded-xl bg-red-50 px-4 py-3 text-sm text-red-700 ring-1 ring-inset ring-red-200"
+              >
+                {decideError}
+              </p>
             ) : null}
 
             <div className="flex justify-end gap-3 pt-2">
