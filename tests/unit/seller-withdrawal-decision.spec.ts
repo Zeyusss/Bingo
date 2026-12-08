@@ -59,7 +59,7 @@ describe("approve", () => {
   it("refuses without the promise it would have to store, and without who pays the fees", () => {
     const noPromise = decideWithdrawal(base({ settlementExpectation: "   " }));
     expect(noPromise.ok).toBe(false);
-    if (!noPromise.ok) expect(noPromise.message).toMatch(/when the money will be final/);
+    if (!noPromise.ok) expect(noPromise.message).toMatch(/has to say what the seller can expect/);
 
     const noFees = decideWithdrawal(base({ customerBearsFees: null }));
     expect(noFees.ok).toBe(false);

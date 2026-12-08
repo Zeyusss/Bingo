@@ -474,13 +474,13 @@ describe("removing a destination", () => {
   });
 });
 
-describe("C8: an admin can never change a destination", () => {
+describe("C8: an admin never changes where a payout goes", () => {
   const routeFile = fs.readFileSync(
     path.join(__dirname, "../../apps/order-service/src/routes/order.routes.ts"),
     "utf8",
   );
 
-  it("registers no admin route that writes a destination", () => {
+  it("registers no admin route that changes a destination's destination", () => {
     // Every registration that mentions a payout destination, read as a block so the path and
     // the verb stay together across the line breaks a formatted registration has.
     const blocks =
@@ -497,14 +497,25 @@ describe("C8: an admin can never change a destination", () => {
     const adminWithdrawalBlocks = adminBlocks.filter((block) =>
       block.includes("seller-withdrawals"),
     );
-    // Two now: the queue read, and the decision this branch adds. The read is a GET and the
-    // decision is a POST on a request - neither names a destination, which the next
-    // assertion still holds to.
-    expect(adminWithdrawalBlocks).toHaveLength(2);
+    // Three now: the queue read, the decision, and the account check. The read is a GET; the
+    // other two are POSTs on a request. None names a destination, which the next assertion
+    // still holds to - and the account check's only write is the verification state, asserted
+    // against the handler in admin-withdrawal-verify-account.spec.ts, because a route-level
+    // test cannot see which column a handler writes.
+    expect(adminWithdrawalBlocks).toHaveLength(3);
     expect(adminWithdrawalBlocks.filter((block) => block.startsWith("router.get("))).toHaveLength(1);
-    const decideBlock = adminWithdrawalBlocks.find((block) => !block.startsWith("router.get("));
-    expect(decideBlock).toContain("/decide");
+    const adminWriteBlocks = adminWithdrawalBlocks.filter(
+      (block) => !block.startsWith("router.get("),
+    );
+    const decideBlock = adminWriteBlocks.find((block) => block.includes("/decide"));
     expect(decideBlock).toContain("adminCsrf");
+    const checkBlock = adminWriteBlocks.find((block) => block.includes("/verify-account"));
+    expect(checkBlock).toContain("adminCsrf");
+    expect(checkBlock).toContain("adminWithdrawalCheckLimiter");
+    // Every admin write in this group names a request, never a destination.
+    for (const block of adminWriteBlocks) {
+      expect(block).not.toContain("payout-destinations");
+    }
     // No admin block names a destination at all.
     expect(adminBlocks.some((block) => block.includes("payout-destinations"))).toBe(false);
 

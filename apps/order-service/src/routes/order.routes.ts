@@ -17,6 +17,7 @@ import {
   listShopWithdrawals,
   adminWithdrawalQueue,
   adminDecideWithdrawal,
+  adminVerifyWithdrawalDestination,
   sellerCancelWithdrawal,
   recordCashRemittance,
   getOrderDetails,
@@ -407,8 +408,26 @@ const adminWithdrawalDecideLimiter = rateLimit({
     retryAfter: 60,
   },
 });
-const withdrawalCancelLimiter = rateLimit({
-  windowMs: 60 * 60 * 1000,
+// The account check: its own bucket, because it is its own action. It is not the decision and
+// it must not spend the decision's allowance - an admin checking three accounts before
+// approving one would otherwise eat into the clicks the queue exists for.
+const adminWithdrawalCheckLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 30,
+  store: new RedisRateLimitStore("order-admin-withdrawal-check"),
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req: any) =>
+    req.admin?.id || req.user?.id
+      ? `admin-${req.admin?.id ?? req.user?.id}`
+      : `ip-${ipKeyGenerator(String(req.ip ?? ""), 56)}`,
+  message: {
+    success: false,
+    message: "Too many account checks. Please wait a minute and try again.",
+    retryAfter: 60,
+  },
+});
+const withdrawalCancelLimiter = rateLimit({  windowMs: 60 * 60 * 1000,
   max: 10,
   store: new RedisRateLimitStore("order-seller-withdrawal-cancel"),
   standardHeaders: true,
@@ -480,9 +499,10 @@ router.post(
   requestWithdrawal
 );
 // The queue of what is waiting to be paid. Read-only and masked: an admin cannot edit a
-// destination anywhere in this service. The handler selects each row's methodId only to
-// look up how old the destination is, and strips it before answering, so the payload carries
-// the age and never the id, and no route acts on a destination id from an admin.
+// destination anywhere in this service. The handler selects each row's methodId only to look
+// up the destination's age, the name on the account and whether that account has been checked,
+// and strips the id before answering, so the payload carries those facts and never the id - no
+// route acts on a destination id handed to an admin.
 router.get(
   "/admin/seller-withdrawals",
   isAuthenticated,
@@ -500,6 +520,19 @@ router.post(
   adminWithdrawalDecideLimiter,
   adminCsrf,
   adminDecideWithdrawal
+);
+// Recording that the account a payout is going to was checked against the seller's reviewed
+// identity. Keyed on the request, never on a destination id: the queue strips the id, and no
+// route acts on a destination id handed to an admin. The decision route refuses approve and
+// pay until this has been recorded, so this is the way through the promise, not a side door
+// around it.
+router.post(
+  "/admin/seller-withdrawals/:id/verify-account",
+  isAuthenticatedFresh,
+  isAdmin,
+  adminWithdrawalCheckLimiter,
+  adminCsrf,
+  adminVerifyWithdrawalDestination
 );
 // The seller's own way out of a request they no longer want. Only their own, only pending,
 // and the row stops counting toward the caps the moment it lands.

@@ -13,6 +13,7 @@ import {
   X,
 } from "lucide-react";
 import axiosInstance from "../../../../utils/axiosInstance";
+import { destinationVerificationWait } from "@packages/utils/seller-payout-destinations";
 
 /**
  * The rows behind the figures. `getSellerWallet` already sends the last page of the same
@@ -96,6 +97,11 @@ type Destination = {
   masked?: string;
   identifierMasked?: string;
   payableAfter?: string | null;
+  // The name on the account and whether the platform has checked it. A payout to an
+  // unchecked account waits, and the seller is told that here rather than discovering it when
+  // a request sits undecided.
+  holderName?: string | null;
+  verifiedStatus?: string | null;
 };
 
 type Withdrawal = {
@@ -275,6 +281,12 @@ const WithdrawalsPage = () => {
     [destinations.data],
   );
   const selected = destinationId || liveDestinations[0]?.id || "";
+  const selectedDestination = liveDestinations.find((row) => row.id === selected) ?? null;
+  // The wait, in the same words the request route answers with: one sentence, from the module
+  // that owns the rule, so the screen and the response cannot say two different things.
+  const destinationWait = destinationVerificationWait(
+    selectedDestination?.verifiedStatus ?? null,
+  );
   const amountMinor = Math.round(Number(amount.replace(/[^\d.]/g, "")) * 100) || 0;
   const tooMuch = amountMinor > availableMinor;
 
@@ -290,8 +302,11 @@ const WithdrawalsPage = () => {
       });
       return res.data;
     },
-    onSuccess: () => {
-      toast.success("Request sent. It appears below as Waiting.");
+    onSuccess: (data: any) => {
+      // The server answers with the account's state when a payout to it will wait. That is the
+      // more useful sentence than "Request sent", and it is the same one printed under the
+      // destination below, so the seller reads it once rather than twice differently.
+      toast.success(data?.notice ?? "Request sent. It appears below as Waiting.");
       setAmount("");
       queryClient.invalidateQueries({ queryKey: ["seller-withdrawals"] });
       queryClient.invalidateQueries({ queryKey: ["seller-wallet"] });
@@ -449,9 +464,21 @@ const WithdrawalsPage = () => {
               {liveDestinations.map((row) => (
                 <option key={row.id} value={row.id}>
                   {(row.type ?? "Destination").replace(/_/g, " ")} · {row.masked ?? row.identifierMasked ?? ""}
+                  {row.verifiedStatus && row.verifiedStatus !== "verified" ? " · not checked yet" : ""}
                 </option>
               ))}
             </select>
+            {/* The account name the money would go to, and the wait when nobody has checked it
+                yet. Stated here, before the request is made, because the alternative is the
+                seller finding out when an admin cannot approve it. */}
+            {selectedDestination?.holderName ? (
+              <span className="mt-1 block text-xs text-gray-500">
+                Account name: {selectedDestination.holderName}
+              </span>
+            ) : null}
+            {open && destinationWait ? (
+              <span className="mt-1 block text-xs text-amber-700">{destinationWait}</span>
+            ) : null}
           </label>
 
           <label className="block">

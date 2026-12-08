@@ -51,6 +51,7 @@ export {
   listShopWithdrawals,
   adminWithdrawalQueue,
   adminDecideWithdrawal,
+  adminVerifyWithdrawalDestination,
   sellerCancelWithdrawal,
   decideWithdrawalRequest,
   IDEMPOTENCY_KEY_MIN,

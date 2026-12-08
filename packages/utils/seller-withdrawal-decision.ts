@@ -152,8 +152,11 @@ export const decideWithdrawal = (input: WithdrawalDecisionInput): WithdrawalDeci
         return {
           ok: false,
           status: 400,
+          // What the approval has to answer is what the seller can expect, not a date: an
+          // honest answer may be that nothing is scheduled yet, and a refusal that asked for
+          // "when the money will be final" would be telling an admin to invent a time.
           message:
-            "Approving a request has to say when the money will be final, because that promise is stored on the request. Nothing was changed.",
+            "Approving a request has to say what the seller can expect - the channel's own time, or that the transfer has not been scheduled yet - because that sentence is stored on the request and the seller reads it. Nothing was changed.",
         };
       }
       if (typeof input.customerBearsFees !== "boolean") {

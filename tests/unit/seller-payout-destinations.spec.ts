@@ -419,6 +419,9 @@ describe("the audit trail", () => {
       "archived",
       "reauth",
       "payout_refused",
+      // The admin's account check: the row that says who asserted the name matches the
+      // seller's identity documents, and when.
+      "verified",
     ]);
     const entry = destinationAuditEntry({
       action: "edited",

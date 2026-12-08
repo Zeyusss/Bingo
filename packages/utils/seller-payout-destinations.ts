@@ -631,6 +631,71 @@ export const destinationEditRefusal = (input: {
   return `This destination has a withdrawal on it (${first.id}${more}). It cannot be changed until that withdrawal is finished.`;
 };
 
+/**
+ * Why a payout may not be sent to this destination yet, or null when it may.
+ *
+ * The schema has promised since this table was written that "a payout to it waits for this to
+ * be verified, and that wait is stated rather than discovered". Nothing enforced it: every
+ * row is written unverified, no screen showed the state, and nothing read it, so the promise
+ * was a sentence in a comment. It is enforced here, at the two actions that commit money
+ * (approve and pay), and the action that satisfies it is on the queue where the decision is
+ * made - the admin records that they compared the name on the account against the seller's
+ * reviewed identity documents.
+ *
+ * Refusing at approve rather than at the seller's request is deliberate. A seller cannot
+ * verify their own account, and nothing puts a destination in front of a person until a
+ * request does, so a refusal at request time would leave the seller holding a refusal with
+ * nothing to do about it.
+ */
+export const destinationVerificationRefusal = (
+  verifiedStatus?: string | null,
+): string | null => {
+  if (clean(verifiedStatus) === "verified") return null;
+  return (
+    "This account has not been checked yet, so nothing can be paid to it. Compare the name " +
+    "on the account with the seller's identity documents, record the check on this request, " +
+    "and the payout can be approved."
+  );
+};
+
+/**
+ * What a seller reads about that wait, or null when there is none.
+ *
+ * The seller is told the state rather than the refusal, because the refusal is not theirs to
+ * act on: they cannot check their own account and the check is the platform's. This is the
+ * sentence the request route returns beside the request it just wrote, and the withdrawals
+ * page prints beside the destination it is going to.
+ */
+export const destinationVerificationWait = (
+  verifiedStatus?: string | null,
+): string | null => {
+  if (clean(verifiedStatus) === "verified") return null;
+  return (
+    "This account has not been checked yet. The platform checks the name on the account " +
+    "before it sends money, so a payout to it waits until that check is recorded. Nothing is " +
+    "lost: your request is in the queue."
+  );
+};
+
+/**
+ * Why an admin cannot record that check yet, or null when they can.
+ *
+ * "Verified" has to mean something a person asserted, or it is a rubber stamp within a week.
+ * The assertion is that the account holder's name matches the seller's own name as reviewed
+ * on the verifications screen - the ID front and back, the personal photo, the signed
+ * contract. With no reviewed identity there is nothing to compare the name against, so this
+ * refuses instead of accepting a click that checked nothing.
+ */
+export const accountCheckRefusal = (input: {
+  verificationStatus?: string | null;
+}): string | null => {
+  if (clean(input.verificationStatus) === "Approved") return null;
+  return (
+    "This seller's identity has not been reviewed yet, so there is nothing to check the " +
+    "account name against. Review their documents first, then record the check."
+  );
+};
+
 /** How recent a re-authentication has to be before a destination may be added or changed. */
 export const REAUTH_WINDOW_MINUTES = 15;
 
@@ -652,7 +717,16 @@ export const reauthRefusal = (input: { lastAuthAt?: Date | string | null; now?: 
 };
 
 /** The audit actions a destination write can record. Append-only, one row per action. */
-export const DESTINATION_AUDIT_ACTIONS = ["added", "edited", "archived", "reauth", "payout_refused"] as const;
+export const DESTINATION_AUDIT_ACTIONS = [
+  "added",
+  "edited",
+  "archived",
+  "reauth",
+  "payout_refused",
+  // An admin recorded that the name on the account matches the seller's reviewed identity.
+  // The row is the record of who asserted it and when, which is the whole point of asking.
+  "verified",
+] as const;
 export type DestinationAuditAction = (typeof DESTINATION_AUDIT_ACTIONS)[number];
 
 /**

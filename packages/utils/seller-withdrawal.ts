@@ -82,8 +82,38 @@ export const settlementForIssuer = (issuer: PayoutIssuer): SettlementPromise => 
   };
 };
 
-/** The smallest payout each channel accepts, in minor units. */
-export const MINIMUM_MINOR_BY_ISSUER: Record<PayoutIssuer, number> = {
+/**
+ * The answer an approval carries when the transfer has not been scheduled.
+ *
+ * A hand transfer is not a scheduled payment: an admin moves the money when they move it, so
+ * "when the money will be final" has an honest answer that is not a duration. It is stored on
+ * the request and printed to the seller verbatim, exactly like the channel windows above, so
+ * it lives beside them rather than in the screen that offers it.
+ */
+export const SETTLEMENT_NOT_SCHEDULED =
+  "Not scheduled yet: you will be told when the transfer is sent.";
+
+/**
+ * The answers an approval may carry, in the order the select shows them.
+ *
+ * The four windows are the channel table's own labels, read from settlementForIssuer rather
+ * than typed a second time in the screen: a duration the rail publishes is the rail's, and a
+ * copy of it in a page is a second thing to keep true. The unscheduled answer is first because
+ * it is the truthful position for money nobody has sent yet - and nothing in this list is a
+ * default. The screen starts with no choice, because the strongest claim in the list is
+ * otherwise the one an admin already has selected before they have read it.
+ */
+export const SETTLEMENT_CHOICES: readonly string[] = [
+  SETTLEMENT_NOT_SCHEDULED,
+  // Wallets settle on the spot, bank_card is the three-working-day channel, instant_bank is
+  // the one measured in hours, and post is the cut-off. One label each, from the table.
+  settlementForIssuer("vodafone").label,
+  settlementForIssuer("instant_bank").label,
+  settlementForIssuer("bank_card").label,
+  settlementForIssuer("post").label,
+];
+
+/** The smallest payout each channel accepts, in minor units. */export const MINIMUM_MINOR_BY_ISSUER: Record<PayoutIssuer, number> = {
   vodafone: 1 * EGP,
   etisalat: 1 * EGP,
   orange: 1 * EGP,

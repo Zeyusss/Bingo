@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "react-hot-toast";
 import { CheckCircle2, Clock3, Send, XCircle } from "lucide-react";
 import axiosInstance from "apps/admin-ui/src/utils/axiosInstance";
+import { SETTLEMENT_CHOICES } from "@packages/utils/seller-withdrawal";
 import {
   Button,
   Input,
@@ -31,6 +32,11 @@ type QueueRow = {
   payoutReference?: string | null;
   shopName?: string | null;
   sellerName?: string | null;
+  // The name on the account the money is going to, and whether anybody has checked it. Both
+  // come off the destination row the queue reads; the identifier itself never leaves the
+  // service.
+  holderName?: string | null;
+  destinationVerifiedStatus?: string | null;
   availableMinor?: number | null;
   owedMinor?: number | null;
   settlementExpectation?: string | null;
@@ -89,12 +95,10 @@ const when = (value?: string | null) =>
       })
     : "—";
 
-const PROMISES = [
-  "Arrives immediately",
-  "Arrives within a few hours",
-  "Arrives within 3 working days",
-  "Settles next business day when submitted before 2:00 PM",
-];
+// What an approval may say about when the money is final. The list lives in
+// packages/utils/seller-withdrawal.ts beside the channel table it is read from, so a rail's own
+// duration is not typed a second time here. Nothing in it is preselected: the strongest claim
+// in the list must not be the one an admin already has chosen before they have read it.
 
 const ACTIONS: Record<
   Action,
@@ -102,7 +106,7 @@ const ACTIONS: Record<
 > = {
   approve: {
     title: "Approve this request",
-    hint: "The seller is told when the money will be final. That promise is stored on the request, so it cannot change later.",
+    hint: "The seller reads what you choose here, and it is stored on the request so it cannot change later. Nothing is chosen for you: pick the channel's own time, or that nothing is scheduled yet.",
     needs: "promise",
   },
   decline: {
@@ -126,7 +130,12 @@ const WithdrawalsQueuePage = () => {
   const queryClient = useQueryClient();
   const [open, setOpen] = useState<{ row: QueueRow; action: Action } | null>(null);
   const [note, setNote] = useState("");
-  const [promise, setPromise] = useState(PROMISES[0]);
+  // No preselection: an empty answer is refused by the server, and an admin who has to pick is
+  // an admin who has thought about whether this transfer has a time at all.
+  const [promise, setPromise] = useState("");
+  // Set once the account check has been recorded from this modal, so the decision can be made
+  // without closing it. The row's own state covers the case where it was already checked.
+  const [checked, setChecked] = useState(false);
   const [sellerBearsFees, setSellerBearsFees] = useState(false);
   const [settled, setSettled] = useState("");
   const [reference, setReference] = useState("");
@@ -178,13 +187,34 @@ const WithdrawalsQueuePage = () => {
     },
   });
 
+  // Recording that the account was checked. The server refuses it when the seller's identity
+  // has not been reviewed, because there is then nothing to compare the name against, and it
+  // refuses a decision on an unchecked account whatever this screen does.
+  const check = useMutation({
+    mutationFn: async (id: string) => {
+      const res = await axiosInstance.post(
+        `/order/api/admin/seller-withdrawals/${id}/verify-account`,
+      );
+      return res.data;
+    },
+    onSuccess: () => {
+      toast.success("Account check recorded.");
+      setChecked(true);
+      queryClient.invalidateQueries({ queryKey: ["admin-withdrawal-queue"] });
+    },
+    onError: (error: any) => {
+      toast.error(error?.response?.data?.message ?? "Nothing was recorded.");
+    },
+  });
+
   const start = (row: QueueRow, action: Action) => {
     setNote("");
     // Deliberately empty: the figure has to come off the rail's confirmation, and a field
     // that arrives prefilled invites recording the request as if it were the payment.
     setSettled("");
     setReference("");
-    setPromise(PROMISES[0]);
+    setPromise("");
+    setChecked(false);
     setSellerBearsFees(false);
     setOpen({ row, action });
   };
@@ -212,6 +242,13 @@ const WithdrawalsQueuePage = () => {
   // some of them are waiting on money that is not there.
   const approved = rows.filter((row) => row.status === "approved" && !row.payRefusedAt);
   const refused = rows.filter((row) => row.status === "approved" && row.payRefusedAt);
+  // Whether the account in the open modal has been checked: either the row already says so, or
+  // the admin recorded it from this modal a moment ago and the list has not re-rendered under
+  // them yet. The decision is refused on the server either way; this only stops the button
+  // being pressed into a refusal.
+  const accountChecked = open
+    ? checked || open.row.destinationVerifiedStatus === "verified"
+    : false;
 
   return (
     <div className="mx-auto w-full max-w-6xl px-6 py-8">
@@ -354,6 +391,20 @@ const WithdrawalsQueuePage = () => {
                 <TableCell className="text-gray-600">
                   <div className="capitalize">{(row.methodType ?? "—").replace(/_/g, " ")}</div>
                   <div className="text-xs text-gray-400">{row.methodMasked ?? ""}</div>
+                  {/* The name on the account. The masked number says where the money goes and
+                      never who owns it, so without this line the screen that releases money
+                      asked someone to send it to an account they could not see the owner of. */}
+                  {row.holderName ? (
+                    <div className="text-xs text-gray-600">Account name: {row.holderName}</div>
+                  ) : null}
+                  {/* Whether anybody has checked that name against the seller's identity. A
+                      payout cannot be approved on an unchecked account, and saying so here
+                      means the admin meets it before they open the modal, not after. */}
+                  {row.destinationVerifiedStatus && row.destinationVerifiedStatus !== "verified" ? (
+                    <div className="mt-0.5 inline-flex items-center rounded-full bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-700 ring-1 ring-inset ring-amber-200">
+                      Account not checked
+                    </div>
+                  ) : null}
                   {/* How old the destination is. A wallet or account opened minutes before a
                       request is what a takeover looks like, and this is the last screen where
                       a person can see it before the money leaves. */}
@@ -444,8 +495,43 @@ const WithdrawalsQueuePage = () => {
           <div className="space-y-4">
             <p className="text-sm text-gray-500">{ACTIONS[open.action].hint}</p>
             <div className="rounded-xl bg-gray-50 px-4 py-3 text-sm text-gray-700">
-              {egp(open.row.amountMinor, open.row.currency)} to {open.row.methodMasked ?? "the destination"}
+              <div>
+                {egp(open.row.amountMinor, open.row.currency)} to{" "}
+                {open.row.methodMasked ?? "the destination"}
+              </div>
+              {/* Who owns that account, and whose money it is. A name that does not match the
+                  seller is the one thing on this screen nobody can see by looking at a masked
+                  number, so both names sit on the same line and a difference is visible. */}
+              <div className="mt-1 text-xs text-gray-600">
+                Account name: {open.row.holderName ?? "not recorded"}
+                {open.row.sellerName ? ` · Seller: ${open.row.sellerName}` : ""}
+              </div>
             </div>
+            {ACTIONS[open.action].needs === "promise" ||
+            ACTIONS[open.action].needs === "payment" ? (
+              accountChecked ? (
+                <p className="text-xs text-emerald-700">
+                  The account has been checked and the check is recorded on the request.
+                </p>
+              ) : (
+                <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
+                  <p>
+                    Nobody has checked this account yet, and nothing can be paid to it until
+                    someone has. Compare the account name above with the seller&apos;s identity
+                    documents on the verifications screen - the ID front and back, the personal
+                    photo, the signed contract - then record the check.
+                  </p>
+                  <Button
+                    size="sm"
+                    className="mt-2"
+                    disabled={check.isPending}
+                    onClick={() => check.mutate(open.row.id)}
+                  >
+                    {check.isPending ? "Recording…" : "I checked this account"}
+                  </Button>
+                </div>
+              )
+            ) : null}
             {open.row.settlementExpectation ? (
               <p className="text-xs text-gray-600">
                 Promised to the seller at approval: {open.row.settlementExpectation}
@@ -455,18 +541,26 @@ const WithdrawalsQueuePage = () => {
             {ACTIONS[open.action].needs === "promise" ? (
               <>
                 <label className="block text-sm">
-                  <span className="font-medium text-gray-700">When the money will be final</span>
+                  <span className="font-medium text-gray-700">What the seller can expect</span>
                   <select
                     className="mt-1 w-full rounded-xl border border-gray-300 bg-white px-3 py-2.5 text-sm"
                     value={promise}
                     onChange={(event) => setPromise(event.target.value)}
                   >
-                    {PROMISES.map((option) => (
+                    <option value="" disabled>
+                      Choose one
+                    </option>
+                    {SETTLEMENT_CHOICES.map((option) => (
                       <option key={option} value={option}>
                         {option}
                       </option>
                     ))}
                   </select>
+                  <span className="mt-1 block text-xs text-gray-500">
+                    The seller reads this sentence on their own row. The channel&apos;s own time
+                    counts from when the transfer is sent, so it is not a delivery date - and if
+                    nothing is scheduled yet, say that instead of inventing a time.
+                  </span>
                 </label>
                 <label className="flex items-start gap-2 text-sm text-gray-700">
                   <input
@@ -534,7 +628,12 @@ const WithdrawalsQueuePage = () => {
               <Button
                 disabled={
                   decide.isPending ||
+                  check.isPending ||
                   (ACTIONS[open.action].needs === "note" && note.trim().length === 0) ||
+                  (ACTIONS[open.action].needs === "promise" && promise.trim().length === 0) ||
+                  ((ACTIONS[open.action].needs === "promise" ||
+                    ACTIONS[open.action].needs === "payment") &&
+                    !accountChecked) ||
                   (ACTIONS[open.action].needs === "payment" &&
                     (reference.trim().length === 0 || Number(settled) <= 0))
                 }
