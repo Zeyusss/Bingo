@@ -308,10 +308,12 @@ const handleImageChange = async (e: React.ChangeEvent<HTMLInputElement>, type: "
                   <Users size={18} /> <span>{followers} Followers</span>
                 </div>
               </div>
-              <div className="flex items-center gap-3 mt-3 text-slate-700">
-                <Clock size={18} />
-                <span>{shop?.opening_hours || "Mon-Sat : 9 AM - 6 PM"}</span>
-              </div>
+              {shop?.opening_hours && (
+                <div className="flex items-center gap-3 mt-3 text-slate-700">
+                  <Clock size={18} />
+                  <span>{shop.opening_hours}</span>
+                </div>
+              )}
               <div className="flex items-center gap-2 mt-3 text-slate-700">
                 <MapPin size={18} />{" "}
                 <span>{shop?.address || "No address provided"}</span>

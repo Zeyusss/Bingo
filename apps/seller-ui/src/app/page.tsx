@@ -216,13 +216,14 @@ const Page = () => {
                           </span>
                         </div>
                       </div>
-                      <div className="flex items-center gap-3 mt-4 text-gray-700">
-                        <Clock size={18} />
-                        <span className="font-medium">
-                          {seller?.shop?.opening_hours ||
-                            "Mon - Sat: 9 AM - 6 PM"}
-                        </span>
-                      </div>
+                      {seller?.shop?.opening_hours && (
+                        <div className="flex items-center gap-3 mt-4 text-gray-700">
+                          <Clock size={18} />
+                          <span className="font-medium">
+                            {seller.shop.opening_hours}
+                          </span>
+                        </div>
+                      )}
                       <div className="flex items-center gap-2 mt-4 text-gray-700">
                         <MapPin size={18} />{" "}
                         <span className="font-medium">
