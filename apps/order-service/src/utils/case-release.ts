@@ -324,7 +324,11 @@ export const releaseClosedCaseOrders = async (input: {
 
     const ids = Array.from(new Set(decided.map((row: any) => row.orderId))) as string[];
     const unreleased = await db.orders.findMany({
-      where: { id: { in: ids }, releasedMinor: null },
+      // Through the guard, not a bare `releasedMinor: null`: the column is new,
+      // so every order written before it has the field absent, and a literal
+      // null matches neither absent nor set-to-null. That shape does not throw -
+      // it selects nothing, and the sweep would look wired and release nothing.
+      where: { id: { in: ids }, AND: [notYetReleasedWhere()] },
       select: { id: true },
     });
     const wanted = new Set((unreleased ?? []).map((row: any) => row.id));

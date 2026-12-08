@@ -243,7 +243,14 @@ describe("the release sweep", () => {
     const page = db.order_cases.findMany.mock.calls[0][0];
     expect(page.where).toEqual({ status: "decided", decidedAt: { gte: new Date(0) } });
     expect(page.orderBy).toEqual([{ decidedAt: "asc" }, { id: "asc" }]);
-    expect(db.orders.findMany.mock.calls[0][0].where.releasedMinor).toBeNull();
+    // The orders query asks through the guard, which covers both shapes of "no
+    // release yet": the column set to null, and the field absent on a row written
+    // before the column existed. A bare `releasedMinor: null` here would compile,
+    // pass a mock and match nothing in production.
+    const orderQuery = db.orders.findMany.mock.calls[0][0];
+    expect(Array.isArray(orderQuery.where.id.in)).toBe(true);
+    expect(orderQuery.where.AND).toEqual([{ OR: [{ releasedMinor: null }, { releasedMinor: { isSet: false } }] }]);
+    expect(orderQuery.where.releasedMinor).toBeUndefined();
   });
 
   it("reads past a page of already-released orders instead of starving the batch", async () => {
