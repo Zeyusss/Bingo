@@ -107,6 +107,12 @@ export const settlePendingRefund = async (
   // refundedMinor as a reservation, not as money that went out, so subtracting it
   // read zero on exactly the rows that owe everything - and the job then flipped
   // them to manual with owed 0.
+  // A cash refund is handed over by a person and a card refund appears on a
+  // statement. The copy module has a sentence for each; a cash order that is
+  // given the card sentence is told to watch a statement for money that will
+  // never arrive there. One rule for "is this order cash", the copy module's own,
+  // so this file cannot disagree with the sentence the buyer is sent.
+  const cash = refundMethodFor(order) === "cash";
   const recordedOwed = Math.round(Number(order.refundOwedMinor ?? 0));
   const owedMinor = recordedOwed > 0 ? recordedOwed : orderTotalMinor(order.total);
 
@@ -290,9 +296,11 @@ export const settlePendingRefund = async (
         refundOwedMinor: owedMinor,
         // The provider's own last words when there are any: a queue row with a
         // blank reason is worse than no queue.
-        refundNote: order.refundNote
-          ? `The refund could not be confirmed for more than a day. ${order.refundNote}`
-          : 'The refund could not be confirmed with the payment provider for more than a day, so a person has to settle it.',
+        refundNote: cash
+          ? 'The cash refund was not handed over within a day, so a person has to hand it back and record it.'
+          : order.refundNote
+            ? `The refund could not be confirmed for more than a day. ${order.refundNote}`
+            : 'The refund could not be confirmed with the payment provider for more than a day, so a person has to settle it.',
       },
     });
     if (marked.count !== 1) return { state: 'skipped' };
@@ -301,7 +309,9 @@ export const settlePendingRefund = async (
       `[order-lifecycle] Order ${order.id} is Cancelled but its refund could not be confirmed for more than a day; marked refundStatus "manual".`,
     );
     await notifyAdminRefundNeedsManual(
-      `Order ${order.id} was cancelled more than a day ago, but no refund could be confirmed at the payment provider. Check Stripe and settle the refund manually.`,
+      cash
+        ? `Order ${order.id} was cancelled more than a day ago and its cash refund has not been handed over. Nothing refunds it automatically: a person has to hand the cash back to the buyer and record it.`
+        : `Order ${order.id} was cancelled more than a day ago, but no refund could be confirmed at the payment provider. Check Stripe and settle the refund manually.`,
     );
     await notifyBuyer('manual');
     return { state: 'manual' };
@@ -418,7 +428,9 @@ export const settlePendingRefund = async (
         refundStatus: 'manual',
         refundedMinor: orderTotalMinor(order.total),
         refundOwedMinor: owedMinor,
-        refundNote: `The payment provider has nothing to refund for this order (${result.message}), so a person has to settle it.`,
+        refundNote: cash
+          ? 'The money for this order was collected in cash, so no payment provider will refund it; a person has to hand it back and record it.'
+          : `The payment provider has nothing to refund for this order (${result.message}), so a person has to settle it.`,
       },
     });
     // The same guard the day-old branch uses: another writer may have moved the
@@ -432,7 +444,9 @@ export const settlePendingRefund = async (
     );
     // The buyer is about to be told the team has been told: tell it.
     await notifyAdminRefundNeedsManual(
-      `Order ${order.id} was cancelled and the payment provider has nothing to refund for it (${result.message}). Settle the refund manually.`,
+      cash
+        ? `Order ${order.id} was cancelled and its money was collected in cash, so there is nothing for the payment provider to refund. A person has to hand the cash back to the buyer and record it.`
+        : `Order ${order.id} was cancelled and the payment provider has nothing to refund for it (${result.message}). Settle the refund manually.`,
     );
     await notifyBuyer('manual');
     return { state: 'manual' };
