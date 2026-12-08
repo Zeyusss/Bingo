@@ -13,7 +13,7 @@
 const rows: any[] = [];
 const incrementUnseenCount = jest.fn(async () => undefined);
 const readMessage = jest.fn();
-const recordJobRun = jest.fn(async () => undefined);
+const recordJobRun = jest.fn(async (_jobId: string, _run: any) => undefined);
 // Set to a promise that has not settled to hold a record write open, so a case can
 // see what the handler does while the write is still in flight.
 let jobRunGate: Promise<void> | null = null;
@@ -32,7 +32,7 @@ jest.mock("@packages/libs/message-read", () => ({
 
 jest.mock("@packages/libs/job-runs", () => ({
   recordJobRun: (...args: any[]) => {
-    recordJobRun(...(args as []));
+    recordJobRun(...(args as [string, any]));
     return jobRunGate ?? Promise.resolve();
   },
 }));
