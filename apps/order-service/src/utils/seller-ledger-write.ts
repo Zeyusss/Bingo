@@ -389,21 +389,24 @@ export const discountMinorForShop = async (shopId: string): Promise<number> => {
   if (ids.length === 0) return 0;
 
   const orders = (await prisma.orders.findMany({
-    where: {
-      id: { in: ids },
-      // A refunded order's coupon is not a deduction the seller is still carrying:
-      // the earning was reversed, so counting its discount again would show a cost
-      // for money that never stayed with them.
-      AND: [
-        { OR: [{ refundStatus: null }, { refundStatus: { not: "refunded" } }] },
-      ],
-    },
-    select: { discountAmount: true },
-  })) as Array<{ discountAmount: number | null }>;
-  return orders.reduce(
-    (sum, order) => sum + Math.round(Number(order.discountAmount ?? 0) * 100),
-    0,
-  );
+    where: { id: { in: ids } },
+    select: { discountAmount: true, total: true, refundedMinor: true },
+  })) as Array<{ discountAmount: number | null; total: number | null; refundedMinor: number | null }>;
+
+  // Prorated by what the seller kept. A refund takes the order's money back in
+  // proportion, and the coupon is part of that money: a half-refunded order still
+  // cost the seller half its discount, and dropping the whole line for it would
+  // understate a cost the seller is still carrying. A fully refunded order
+  // contributes nothing, because nothing stayed with them.
+  return orders.reduce((sum, order) => {
+    const discount = Math.round(Number(order.discountAmount ?? 0) * 100);
+    if (discount <= 0) return sum;
+    const totalMinor = Math.round(Number(order.total ?? 0) * 100);
+    const refunded = Math.max(0, Math.round(Number(order.refundedMinor ?? 0)));
+    if (totalMinor <= 0) return sum + Math.round(discount * keptFraction);
+    const keptFraction = Math.max(0, Math.min(1, 1 - refunded / totalMinor));
+    return sum + Math.round(discount * keptFraction);
+  }, 0);
 };
 
 export const unattributedMinorForShop = async (

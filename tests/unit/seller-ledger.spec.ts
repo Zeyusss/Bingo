@@ -19,6 +19,7 @@ import {
   earningKeyOf,
   releaseAtOf,
   reversalEntryFor,
+  refundEventIdOf,
   walletBalanceOf,
   type OrderForLedger,
 } from "../../packages/utils/seller-ledger";
@@ -301,5 +302,21 @@ describe("the balance", () => {
       { now },
     );
     expect(balance.availableMinor).toBe(-45000);
+  });
+});
+
+describe("the refund event identity", () => {
+  it("sorts two ids so the same set always produces the same key, across orders", () => {
+    // The sweep passes the refunds that settled a charge; Stripe does not promise an
+    // order, and a replay that lists them differently must still produce one key.
+    expect(refundEventIdOf([{ id: "re_b" }, { id: "re_a" }])).toBe("re_a+re_b");
+    expect(refundEventIdOf([{ id: "re_a" }, { id: "re_b" }])).toBe("re_a+re_b");
+    // A different set is a different movement.
+    expect(refundEventIdOf([{ id: "re_a" }])).toBe("re_a");
+    expect(refundEventIdOf([{ id: "re_a" }, { id: "re_c" }])).toBe("re_a+re_c");
+    // Nothing to key on, and blank ids are not an id.
+    expect(refundEventIdOf([])).toBeUndefined();
+    expect(refundEventIdOf(null)).toBeUndefined();
+    expect(refundEventIdOf([{ id: "  " }, {}])).toBeUndefined();
   });
 });

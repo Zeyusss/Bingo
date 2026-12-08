@@ -255,6 +255,25 @@ export const chargebackEntryFor = (order: OrderForLedger): PlannedEntry | null =
   };
 };
 
+/**
+ * The identity of the refunds that settled a charge: their provider ids, sorted
+ * and joined.
+ *
+ * Sorted so the same set of refunds always produces the same key whatever order
+ * Stripe lists them in - a replay of the same webhook must write nothing - and
+ * joined so a second partial refund of the same payment, which adds an id to the
+ * set, produces a different key and its own ledger row.
+ */
+export const refundEventIdOf = (
+  refunds: ReadonlyArray<{ id?: string | null }> | null | undefined,
+): string | undefined => {
+  const ids = (refunds ?? [])
+    .map((refund) => String(refund?.id ?? "").trim())
+    .filter((id) => id.length > 0)
+    .sort();
+  return ids.length > 0 ? ids.join("+") : undefined;
+};
+
 /** One ledger row as the balance reads it. */
 export type LedgerRow = {
   entryType: string;

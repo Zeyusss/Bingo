@@ -18,8 +18,15 @@ jest.mock("@packages/libs/prisma", () => {
     ledger_entries: { create: jest.fn() },
     notifications: { create: jest.fn() },
   };
-  // The settle route writes the order and the ledger row in one transaction.
-  client.$transaction = jest.fn((fn: any) => fn(client));
+  // The settle route writes the order and the ledger row in one transaction. The
+  // flag is set only after the callback resolves, so a case can assert that the
+  // wallet sync ran after the commit rather than inside it - the defect class for
+  // that arm is the call being in the wrong place, not being absent.
+  client.$transaction = jest.fn(async (fn: any) => {
+    const result = await fn(client);
+    (globalThis as any).__txDone = true;
+    return result;
+  });
   return { __esModule: true, default: client };
 });
 jest.mock("@packages/mail", () => ({ sendEmail: jest.fn() }));
@@ -576,6 +583,12 @@ describe("settleManualOrderRefund", () => {
     // the wallet still counting money the buyer had back. This case fails the moment
     // that call is removed.
     mockSyncQuietly.mockClear();
+    mockSyncQuietly.mockImplementation(() => {
+      if (!(globalThis as any).__txDone) {
+        throw new Error("the wallet sync ran inside the transaction, on a pre-commit order");
+      }
+    });
+    (globalThis as any).__txDone = false;
     db.orders.findUnique.mockResolvedValue({
       id: "o1",
       refundStatus: "manual",
@@ -585,10 +598,15 @@ describe("settleManualOrderRefund", () => {
     });
     db.orders.updateMany.mockResolvedValue({ count: 1 });
 
-    const { res } = await settle();
+    const { res, next } = await settle();
 
+    // A sync moved inside the transaction reads the order before the status change
+    // lands, sees "manual" and writes nothing - so it must throw here and fail.
+    expect(next).not.toHaveBeenCalled();
     expect(res.status).toHaveBeenCalledWith(200);
     expect(mockSyncQuietly).toHaveBeenCalledWith("o1", expect.anything());
+    expect((globalThis as any).__txDone).toBe(true);
+    mockSyncQuietly.mockReset();
   });
 
   it("records the amount on a cancellation-sourced row that was queued without one", async () => {

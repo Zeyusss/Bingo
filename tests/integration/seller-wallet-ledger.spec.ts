@@ -169,6 +169,7 @@ beforeAll(async () => {
   heldMinorForShop = writer.heldMinorForShop;
   paidDirectlyToSellerMinor = writer.paidDirectlyToSellerMinor;
   unattributedMinorForShop = writer.unattributedMinorForShop;
+  discountMinorForShop = writer.discountMinorForShop;
   getSellerWallet = require("../../apps/order-service/src/controllers/order/wallet").getSellerWallet;
   walletBalanceOf = require("../../packages/utils/seller-ledger").walletBalanceOf;
 
@@ -587,10 +588,12 @@ describe("the unattributed gap report", () => {
     // there is no scope to report a gap against - and the unbounded read over every
     // Paid order the shop ever had is exactly what this case exists to prevent.
     const fresh = await makeShop();
-    const orderId = await makeOrder({ shopId: fresh.shopId, deliveredAt: "2026-11-25T10:00:00Z" });
+    // No destination, so an unbounded read would have picked this order up and
+    // reported a gap. That is what makes the case bite: with fundsHeldBy left at
+    // its default the old read also skipped it and the zeros proved nothing.
+    await makeOrder({ shopId: fresh.shopId, fundsHeldBy: null, deliveredAt: "2026-11-25T10:00:00Z" });
     const gap = await unattributedMinorForShop(fresh.shopId);
     expect(gap).toEqual({ minor: 0, count: 0, orderIds: [] });
-    expect(orderId).toBeTruthy();
   });
 
   it("counts every match while capping the ids it returns", async () => {
@@ -606,5 +609,29 @@ describe("the unattributed gap report", () => {
     expect(gap.count).toBe(25);
     expect(gap.orderIds).toHaveLength(20);
     expect(gap.minor).toBe(25 * 45000);
+  });
+});
+
+describe("the coupon discount line", () => {
+  it("contributes nothing for a fully refunded order, and half for a half-refunded one", async () => {
+    // A coupon comes out of the seller's money, so the line follows what the seller
+    // kept: a full refund leaves them nothing to carry, and a half refund leaves
+    // half the discount on their side. Dropping the whole line for any refund, as
+    // the first cut did, understated a cost the seller still carries.
+    const fresh = await makeShop();
+    const full = await makeOrder({ shopId: fresh.shopId, deliveredAt: "2026-11-25T10:00:00Z" });
+    await syncSellerLedgerForOrder(full);
+    await setOrder(full, { discountAmount: 50, refundedMinor: 50000, refundStatus: "refunded" });
+
+    const half = await makeOrder({ shopId: fresh.shopId, deliveredAt: "2026-11-25T10:00:00Z" });
+    await syncSellerLedgerForOrder(half);
+    await setOrder(half, { discountAmount: 100, refundedMinor: 25000, refundStatus: "refunded" });
+
+    const kept = await makeOrder({ shopId: fresh.shopId, deliveredAt: "2026-11-25T10:00:00Z" });
+    await syncSellerLedgerForOrder(kept);
+    await setOrder(kept, { discountAmount: 20 });
+
+    // 50.00 fully refunded -> 0; 100.00 half refunded -> 50.00; 20.00 kept -> 20.00.
+    expect(await discountMinorForShop(fresh.shopId)).toBe(0 + 5000 + 2000);
   });
 });

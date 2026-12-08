@@ -47,6 +47,7 @@ import {
 } from "../../utils/buyer-refund-copy";
 import { writeAuditLog } from "@packages/libs/audit/audit-log";
 import { syncSellerLedgerQuietly } from "../../utils/seller-ledger-write";
+import { refundEventIdOf } from "@packages/utils/seller-ledger";
 
 // A charge's refunds, each with its own amount and the order it names.
 //
@@ -3909,23 +3910,6 @@ export const getRefundsNeedingAttention = async (
 // pending refund it cannot confirm to "manual" without asking again. Recording a
 // hand payout over a refund the provider sent, or may still send, pays the buyer
 // twice.
-/**
- * The identity of the refunds that settled a charge: their provider ids, sorted
- * and joined.
- *
- * Sorted so the same set of refunds always produces the same key whatever order
- * Stripe lists them in - a replay of the same webhook must write nothing - and
- * joined so a second partial refund of the same payment, which adds an id to the
- * set, produces a different key and its own ledger row.
- */
-const refundEventIdOf = (refunds: Array<{ id?: string | null }> | null): string | undefined => {
-  const ids = (refunds ?? [])
-    .map((refund) => String(refund?.id ?? "").trim())
-    .filter((id) => id.length > 0)
-    .sort();
-  return ids.length > 0 ? ids.join("+") : undefined;
-};
-
 export const settleManualOrderRefund = async (
   req: any,
   res: Response,
