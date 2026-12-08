@@ -205,12 +205,14 @@ export const earningEntryFor = (
   const amountMinor = sellerEarningMinorOf(order);
   if (amountMinor === null) return null;
   if (amountMinor === 0) return null;
-  // A coupon that takes an order's charge to zero leaves it holding a share of the
-  // fee taken on the pre-coupon total, so its earning is negative. Dropping that
-  // share made a session's per-shop earnings add to more than the money that
-  // exists, with the platform funding the gap. It is carried as a debit instead:
-  // the shop's balance goes negative, the sum holds, and the wallet already prints
-  // what the shop owes rather than clamping it.
+  // The fee is taken on the pre-coupon total and split across a session's orders by
+  // pre-coupon weight, while an order's revenue is what it charged after its coupon,
+  // and nothing clamps a share to the order's own total. So an order a deep coupon
+  // left with a small charge can owe more fee than it earned, and its earning is
+  // negative. Dropping that share made a session's per-shop earnings add to more than
+  // the money that exists, with the platform funding the gap. It is carried as a debit
+  // instead: the shop's balance goes negative, the sum holds, and the wallet already
+  // prints what the shop owes rather than clamping it.
   const owes = amountMinor < 0;
 
   return {
@@ -556,6 +558,15 @@ export const walletBalanceOf = (
   const availableDebits = debits - againstPending;
 
   return {
+    // Earnings only: what the shop took in, less what a refund or a chargeback took
+    // back. An owed fee - a coupon that left an order owing the platform's share - is
+    // a debit row, so it comes off availableMinor above and reaches the seller as
+    // owedMinor, the figure the withdrawals page prints in amber. It is deliberately
+    // not subtracted here: gross earned answers "what did this shop take in", and a
+    // shop that earned nothing and owes a fee should read 0.00 earned, not a negative
+    // that looks like a refund it never had. The two figures do not contradict each
+    // other on a screen, because the wallet reports both and the shortfall sentence is
+    // the owed one's.
     grossEarnedMinor: credits - reversed - chargedBack,
     availableMinor:
       availableCredits - availableDebits - heldMinor - pendingRequestMinor - refundReservedMinor,
