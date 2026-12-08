@@ -79,7 +79,11 @@ describe("a paid row on the seller's withdrawals page", () => {
     // What happened to the difference, computed from the two figures rather than written
     // down. It says only what the record knows - that this payout did not pay it out - and
     // leaves the balance to the card above, which is the only thing here that can read it.
-    expect(text).toContain("50.00 EGP was not paid out");
+    // The whole sub-line, not a phrase inside it. "50.00 EGP was not paid out" is a
+    // substring of "450.00 EGP was not paid out", so a change that printed the requested
+    // figure instead of the difference would have kept that assertion green. The exact
+    // sentence pins the words and the arithmetic together.
+    expect(text).toContain("of 450.00 EGP requested · 50.00 EGP was not paid out");
     expect(text).not.toContain("stayed in your balance");
     // ...and the row that settled in full carries the note once, not twice: the note is
     // driven by the field, not printed on every paid row.
