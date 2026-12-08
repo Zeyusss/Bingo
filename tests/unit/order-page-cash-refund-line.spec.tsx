@@ -1,0 +1,257 @@
+/**
+ * @jest-environment jsdom
+ */
+// The buyer's order page for a cash order.
+//
+// refundStatusOf answers null for a cash order on purpose: nothing was paid
+// online, and the dispute cancel still records a "manual" row on the order
+// because the cash sits with the seller. That guard is what stops a cash buyer
+// reading a sentence about a statement refund. The cost of it was that a cash
+// order whose case had been decided showed a total and no money line at all,
+// while the case page showed the case row's state in the cash voice.
+//
+// These cases pin three shapes: the case row speaks when there is one, the order's
+// own "manual" speaks when there is not, and the guard still stops a cash order from
+// borrowing the card's words.
+import { render, screen, cleanup, waitFor } from "@testing-library/react";
+
+// The App Router reuses this component for the same route, so a case below rerenders
+// it with a different orderId rather than mounting a second page. The mock reads the
+// current one so that rerender is the thing being tested.
+let mockOrderId = "64b7f0f0f0f0f0f0f0f0f0f0";
+jest.mock("next/navigation", () => ({
+  useParams: () => ({ orderId: mockOrderId }),
+}));
+jest.mock("next/link", () => ({
+  __esModule: true,
+  default: ({ href, children, ...rest }: any) => (
+    <a href={typeof href === "string" ? href : "#"} {...rest}>
+      {children}
+    </a>
+  ),
+}));
+jest.mock("react-hot-toast", () => ({
+  __esModule: true,
+  default: { success: jest.fn(), error: jest.fn() },
+  toast: { success: jest.fn(), error: jest.fn() },
+}));
+jest.mock("@packages/utils/currency", () => ({
+  formatEgp: (value: number) => `${value} EGP`,
+}));
+
+const getMock = jest.fn();
+jest.mock("apps/user-ui/src/utils/axiosInstance", () => ({
+  __esModule: true,
+  default: { get: (...args: any[]) => getMock(...args), post: jest.fn(), put: jest.fn() },
+}));
+
+import OrderPage from "../../apps/user-ui/src/app/(routes)/order/[orderId]/page";
+
+const cashOrder = {
+  id: "64b7f0f0f0f0f0f0f0f0f0f0",
+  status: "Cancelled",
+  paymentMethod: "Cash on delivery",
+  total: 500,
+  items: [],
+  createdAt: new Date("2026-12-01T10:00:00Z").toISOString(),
+};
+
+const route = (order: any, caseRow: any | "missing") =>
+  getMock.mockImplementation(async (url: string) => {
+    if (String(url).includes("/cases/")) {
+      if (caseRow === "missing") {
+        throw Object.assign(new Error("no case"), { response: { status: 404 } });
+      }
+      return { data: { case: caseRow } };
+    }
+    if (String(url).includes("/help-request/")) {
+      return { data: { helpRequest: null, openCase: null, canOpenCase: false } };
+    }
+    return { data: { order } };
+  });
+
+afterEach(cleanup);
+
+it("prints the case row's cash sentence for a cash order the case decided", async () => {
+  route(cashOrder, { id: "case-1", status: "decided", refundStatus: "manual_settled" });
+
+  render(<OrderPage />);
+
+  await waitFor(() => expect(screen.getByText(/Refund:/)).toBeTruthy());
+  // The copy module's sentence, in the voice of money already handed over.
+  expect(screen.getByText("Our team has paid this refund to you.")).toBeTruthy();
+  // Not the card voice: this buyer never sent a card payment, so nothing about a
+  // statement can be true of them.
+  expect(screen.queryByText(/statement/)).toBeNull();
+});
+
+it("prints the promise, not the payment, for a cash refund that is still owed", async () => {
+  route(cashOrder, { id: "case-1", status: "decided", refundStatus: "manual_pending" });
+
+  render(<OrderPage />);
+
+  await waitFor(() => expect(screen.getByText(/Refund:/)).toBeTruthy());
+  expect(screen.getByText(/You will still be refunded/)).toBeTruthy();
+  expect(screen.queryByText("Our team has paid this refund to you.")).toBeNull();
+});
+
+it("prints no refund line for a cash order with no case", async () => {
+  route(cashOrder, "missing");
+
+  render(<OrderPage />);
+
+  await waitFor(() => expect(screen.getByText(/Order total/)).toBeTruthy());
+  expect(screen.queryByText(/Refund:/)).toBeNull();
+});
+
+// The state a buyer is in right after cancelling a cash order, or after a dispute
+// resolves: the order's own row carries "manual" and no case was ever opened. The
+// cancel path writes "manual" only for cash that was collected, and the dispute
+// path only for a paid order, so it is money the seller holds and still owes - the
+// same promise the manual_pending case state makes.
+it("prints the promise for a cash order whose own row says manual, with no case", async () => {
+  route({ ...cashOrder, refundStatus: "manual" }, "missing");
+
+  render(<OrderPage />);
+
+  await waitFor(() => expect(screen.getByText(/Refund:/)).toBeTruthy());
+  expect(screen.getByText(/You will still be refunded/)).toBeTruthy();
+  // Not the card voice, and not the paid voice: the money has not been handed back.
+  expect(screen.queryByText(/statement/)).toBeNull();
+  expect(screen.queryByText("Our team has paid this refund to you.")).toBeNull();
+});
+
+// The other half of that row: an order with no refundStatus and no case says
+// nothing about money, which is what it said before.
+it("prints no refund line for a cash order with no case and no refund status", async () => {
+  route({ ...cashOrder, refundStatus: null }, "missing");
+
+  render(<OrderPage />);
+
+  await waitFor(() => expect(screen.getByText(/Order total/)).toBeTruthy());
+  expect(screen.queryByText(/Refund:/)).toBeNull();
+});
+
+// With a case row the case speaks, even when the order's own row also says manual:
+// one definition of the money, and the case row is the newer one.
+it("keeps the case row's sentence when the order row also says manual", async () => {
+  route({ ...cashOrder, refundStatus: "manual" }, { id: "case-1", status: "decided", refundStatus: "manual_settled" });
+
+  render(<OrderPage />);
+
+  await waitFor(() => expect(screen.getByText("Our team has paid this refund to you.")).toBeTruthy());
+  expect(screen.getByText(/Refund:/)).toBeTruthy();
+  expect(screen.queryByText(/You will still be refunded/)).toBeNull();
+});
+
+it("still prints the card sentence for a card order's own refund status", async () => {
+  route({ ...cashOrder, paymentMethod: "Credit Card", refundStatus: "refunded" }, "missing");
+
+  render(<OrderPage />);
+
+  await waitFor(() => expect(screen.getByText(/Refund:/)).toBeTruthy());
+  expect(screen.getByText(/issued to your payment method/)).toBeTruthy();
+});
+
+// An open, undecided case carries no refund state, and a cash order can be cancelled
+// while one is open: the case form refuses a cancelled order and an order that
+// already has a refundStatus, but nothing stops the cancel after the case opens. So
+// the order row has to speak when the case row answers nothing.
+it("prints the order row's promise while an undecided case is open", async () => {
+  route({ ...cashOrder, refundStatus: "manual" }, { id: "case-1", status: "open", refundStatus: null });
+
+  render(<OrderPage />);
+
+  await waitFor(() => expect(screen.getByText(/Refund:/)).toBeTruthy());
+  expect(screen.getByText(/You will still be refunded/)).toBeTruthy();
+  expect(screen.queryByText("Our team has paid this refund to you.")).toBeNull();
+});
+
+// The App Router reuses the page component when only the route parameter changes, so
+// order B arrives as a rerender of order A's component. Before this fix the case row
+// was never cleared on an orderId change, and the catch kept whatever it had, so B's
+// page printed A's "Our team has paid this refund to you." above B's own refund line -
+// two sentences about two different orders' money, one of them false.
+it("never prints the previous order's refund sentence while the next order's case is in flight", async () => {
+  route(cashOrder, { id: "case-1", status: "decided", refundStatus: "manual_settled" });
+
+  const view = render(<OrderPage />);
+  await waitFor(() => expect(screen.getByText("Our team has paid this refund to you.")).toBeTruthy());
+
+  // Order B: a cash order too, whose own order read answers at once and whose case
+  // read is held open, which is the window the stale sentence used to show in.
+  const orderB = { ...cashOrder, id: "64b7f0f0f0f0f0f0f0f0f0f1" };
+  let resolveCaseB: (value: any) => void = () => {};
+  mockOrderId = orderB.id;
+  getMock.mockImplementation((url: string) => {
+    if (String(url).includes("/cases/")) {
+      return new Promise((resolve) => {
+        resolveCaseB = resolve;
+      });
+    }
+    if (String(url).includes("/help-request/")) {
+      return Promise.resolve({ data: { helpRequest: null, openCase: null, canOpenCase: false } });
+    }
+    return Promise.resolve({ data: { order: orderB } });
+  });
+
+  view.rerender(<OrderPage />);
+
+  await waitFor(() => expect(screen.getByText(/Order total/)).toBeTruthy());
+  // A's money sentence must be gone at once, not after B's read answers.
+  expect(screen.queryByText("Our team has paid this refund to you.")).toBeNull();
+
+  // And B's own line appears only once B's case answers, never A's in the meantime.
+  resolveCaseB({ data: { case: { id: "case-2", status: "decided", refundStatus: "failed" } } });
+  await waitFor(() => expect(screen.getByText(/You will still be refunded/)).toBeTruthy());
+  expect(screen.queryByText("Our team has paid this refund to you.")).toBeNull();
+});
+
+// The failure caveat is a second Refund paragraph under the refund line, and there
+// are two states where that is one paragraph too many.
+//
+// "disputed": the line above says the buyer's bank has taken the payment back
+// through a chargeback, so there is no refund from us to wait for. The caveat
+// promises our team will settle the failed automatic refund with them directly -
+// two sentences about the same money, one of them inviting a hand payout on top of
+// a clawback. A decision on a disputed order is reachable through the
+// delivery-dispute path with no freeze check (row 444).
+it("keeps the failure caveat away from a chargeback", async () => {
+  route(
+    { ...cashOrder, status: "Paid", paymentMethod: "Credit Card", refundStatus: "disputed", refundFailed: true },
+    { id: "case-1", status: "decided", refundStatus: "failed" },
+  );
+
+  render(<OrderPage />);
+
+  await waitFor(() => expect(screen.getByText(/chargeback/)).toBeTruthy());
+  expect(screen.queryByText(/did not go through/)).toBeNull();
+});
+
+// "failed": refundStatusOf knows that value, so the refund line above prints the
+// same sentence the caveat would, and the buyer reads it twice.
+it("does not print the failure sentence twice when the order row already says failed", async () => {
+  route(
+    { ...cashOrder, status: "Paid", paymentMethod: "Credit Card", refundStatus: "failed", refundFailed: true },
+    "missing",
+  );
+
+  render(<OrderPage />);
+
+  await waitFor(() => expect(screen.getByText(/did not go through/)).toBeTruthy());
+  expect(screen.queryAllByText(/did not go through/)).toHaveLength(1);
+});
+
+// The other side of the suppression: a state that adds something still gets the
+// caveat, and a cash order keeps it, because refundStatusOf answers null for cash.
+it("still prints the failure caveat when the refund line says something else", async () => {
+  route(
+    { ...cashOrder, status: "Paid", paymentMethod: "Credit Card", refundStatus: "pending", refundFailed: true },
+    "missing",
+  );
+
+  render(<OrderPage />);
+
+  await waitFor(() => expect(screen.getByText(/did not go through/)).toBeTruthy());
+  expect(screen.getByText(/confirming this refund/)).toBeTruthy();
+});

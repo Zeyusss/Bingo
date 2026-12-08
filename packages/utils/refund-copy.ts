@@ -143,3 +143,15 @@ export const caseCashRefundLineFor = (state: string | null | undefined): string 
   state === "manual_pending" || state === "manual_settled" || state === "refunded" || state === "failed"
     ? caseCashRefundLine[state]
     : null;
+
+// A cash order's own refundStatus, which is not a case state and cannot go through the map above.
+//
+// The cancel path records "manual" on a cash order only when the cash was collected - an order
+// nothing was paid on records nothing - and the dispute path records it only on a paid order. So
+// "manual" on the row means money the seller holds and still owes, which is the same promise the
+// manual_pending case state makes, and it maps onto that sentence rather than a second one written
+// here. It matters because most cash orders never open a case: right after a cancellation or a
+// resolved dispute there is no case row, and the page printed "Total Paid" and nothing else, which
+// reads as the money being gone.
+export const orderCashRefundLineFor = (state: string | null | undefined): string | null =>
+  state === "manual" ? caseCashRefundLine.manual_pending : null;
