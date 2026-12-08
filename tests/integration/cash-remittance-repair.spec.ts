@@ -531,3 +531,38 @@ it("counts a reversal only when this run wrote it, not when the total moved betw
   expect((await rowsFor(orderId)).filter((r) => r.entryType === "sale_reversal")).toHaveLength(1);
   expect(result.reversalRowsWritten).toBe(0);
 }, 30000);
+it("leaves a movement another writer already wrote alone, and repairs it when it is missing", async () => {
+  const { shop } = await makeShop();
+  const orderId = await makeCashOrder(shop, { cashRemittedAt: { $date: "2026-12-06T09:00:00Z" } });
+  await repairSellerLedger();
+  expect((await rowsFor(orderId))[0].amountMinor).toBe(50000);
+
+  const now = new Date();
+  await insert("ledger_entries", {
+    _id: { $oid: hexId() }, orderId: { $oid: orderId }, shopId: { $oid: shop },
+    account: "seller", entryType: "sale_reversal", direction: "debit", amountMinor: 50000,
+    currency: "EGP", idempotencyKey: `order:${orderId}:reversal:reconciled`,
+    availableAt: null, createdAt: { $date: now.toISOString() },
+  });
+  // The order says a partial refund of 10000 while the wallet already holds a 50000
+  // reversal, which is the shape two writers on one movement leaves. No index ties
+  // `:reversal:reconciled` to `:reversal:<n>`, so the amount check is the only thing that
+  // can stop a second debit here.
+  await prisma.orders.update({ where: { id: orderId }, data: { refundedMinor: 10000 } });
+
+  const first = await repairSellerLedger();
+  const afterFirst = (await rowsFor(orderId)).filter((r) => r.entryType === "sale_reversal");
+  expect(afterFirst).toHaveLength(1);
+  expect(afterFirst[0].idempotencyKey).toBe(`order:${orderId}:reversal:reconciled`);
+  expect(first.reversalRowsWritten).toBe(0);
+
+  // And a movement that is genuinely missing is repaired, under this pass's own key: the
+  // guard must not turn into a wall that leaves a lost debit lost.
+  await prisma.ledger_entries.deleteMany({
+    where: { orderId, idempotencyKey: `order:${orderId}:reversal:reconciled` },
+  });
+  await repairSellerLedger();
+  const repaired = (await rowsFor(orderId)).filter((r) => r.entryType === "sale_reversal");
+  expect(repaired).toHaveLength(1);
+  expect(repaired[0].idempotencyKey).toBe(`order:${orderId}:reversal:1`);
+}, 30000);

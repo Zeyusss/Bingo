@@ -229,6 +229,14 @@ export const repairSellerLedger = async (): Promise<RepairResult> => {
         const settledView = { ...full, refundStatus: "refunded" } as OrderForLedger;
         const stillOwed = sellerEarningMinorOf(settledView);
         if (stillOwed === null) return;
+        // This comparison is the guard, and the unique index cannot be. The
+        // refund-settled lane writes its row under `order:<id>:reversal:reconciled` and
+        // this pass writes `order:<id>:reversal:<n>`, so the two writers never meet on
+        // one key: the index stops one writer writing the same movement twice, not two
+        // writers writing it once each. What stops the second debit is this line - the
+        // ledger already holds the credit less the reversals, and the order says what
+        // the seller may keep - together with the writer deriving the same difference
+        // from the rows it reads. Deleting this line is how a double debit arrives.
         const owed = totals.credited - totals.reversed - stillOwed;
         if (owed <= 0) return;
         // The order record proves the money went back, so the writer is handed the
