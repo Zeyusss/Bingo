@@ -7,6 +7,7 @@ import {
   heldMinorForShop,
   paidDirectlyToSellerMinor,
   readShopLedger,
+  feeUnknownForShop,
   unattributedMinorForShop,
   discountMinorForShop,
   syncSellerLedgerForOrder,
@@ -49,10 +50,11 @@ export const getSellerWallet = async (req: any, res: Response, next: any) => {
     // disagree.
     const rows = await readShopLedger(shopId);
 
-    const [heldMinor, paidDirectly, unattributed] = await Promise.all([
+    const [heldMinor, paidDirectly, unattributed, feeUnknown] = await Promise.all([
       heldMinorForShop(shopId),
       paidDirectlyToSellerMinor(shopId),
       unattributedMinorForShop(shopId),
+      feeUnknownForShop(shopId),
     ]);
     const discountMinor = await discountMinorForShop(shopId);
 
@@ -109,11 +111,16 @@ export const getSellerWallet = async (req: any, res: Response, next: any) => {
         // Every match, not the length of the capped list below.
         unattributedCount: unattributed.count,
         unattributedOrderIds: unattributed.orderIds,
+        // Orders the platform's cut was never recorded on. They earn nothing, so they
+        // are not in any figure above and were named nowhere before this: a count and
+        // a sample, read-only, so the gap is visible rather than silent.
+        feeUnknownCount: feeUnknown.count,
+        feeUnknownOrderIds: feeUnknown.orderIds,
         // The wallet is a record, not an offer: withdrawals do not open until the
         // debits that this balance is built from are written.
         withdrawalsOpen: false,
         caveat:
-          "These figures are what the platform has recorded for your shop so far. Refunds and chargebacks appear once they are recorded against the order, so treat what is shown as the most you could be owed, not an amount you can withdraw yet.",
+          "These figures are what the platform has recorded for your shop so far. Refunds and chargebacks appear once they are recorded against the order, so treat what is shown as the most you could be owed, not an amount you can withdraw yet. Orders the platform's cut was never recorded on are counted separately and left out of every figure here.",
       },
       statement: rows.slice(0, 50).map((row) => ({
         at: row.createdAt,
@@ -200,6 +207,19 @@ export const recordCashRemittance = async (req: any, res: Response, next: any) =
       return sendApiError(res, 409, "This order's cash was already recorded as remitted.");
     }
 
+    // Whether the order can earn at all yet. The courier hands the cash back before
+    // the buyer taps anything, so the normal order of events is a remittance on an
+    // order that is still Pending; the earning gate wants Paid and Delivered, so the
+    // writer writes nothing and that is correct rather than a failure. Answering 502
+    // there told an admin a person was needed on a routine order, which is how the
+    // message that does matter gets ignored.
+    const canEarn = order.status === "Paid" && order.deliveryStatus === "Delivered";
+    const earningDue = {
+      success: true,
+      orderId,
+      earningDue: "the seller's earning is written when the order is Paid and Delivered",
+    };
+
     // The earning row is written here rather than left to a job: the money became
     // the seller's at this moment, and a wallet that lags the record by a sweep is
     // a wallet a seller will not trust. A failure is reported, not swallowed: the
@@ -211,6 +231,7 @@ export const recordCashRemittance = async (req: any, res: Response, next: any) =
       logger.error(
         `[seller-ledger] cash remittance recorded for order ${orderId} but its ledger row failed: ${error?.message}`,
       );
+      if (!canEarn) return res.status(200).json(earningDue);
       return sendApiError(
         res,
         502,
@@ -218,6 +239,7 @@ export const recordCashRemittance = async (req: any, res: Response, next: any) =
       );
     }
     if (!(await earningRow())) {
+      if (!canEarn) return res.status(200).json(earningDue);
       logger.error(
         `[seller-ledger] cash remittance recorded for order ${orderId} and the ledger write reported success but wrote no earning row`,
       );

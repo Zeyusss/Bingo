@@ -20,6 +20,7 @@
 // the orders to prove it.
 import prisma from "@packages/libs/prisma";
 import { isCashOnDelivery } from "@packages/utils/payment-method";
+import { orderMoneyOf } from "@packages/utils/order-money";
 import {
   DEFAULT_RELEASE_DELAY_DAYS,
   SELLER_ENTRY,
@@ -503,4 +504,35 @@ export const unattributedMinorForShop = async (
     if (orderIds.length < 20) orderIds.push(order.id);
   }
   return { minor, count, orderIds };
+};
+
+/**
+ * Orders the wallet leaves out because the platform's own cut was never recorded.
+ *
+ * A delivered card order whose platformFeeMinor was never written earns nothing:
+ * `recordedFeeMinor` answers null rather than 0 for it, so `earningEntryFor` returns
+ * null and no row is written. `unattributedMinorForShop` does not catch these - it
+ * needs an earning above zero to have something to place - so this money appeared in
+ * no figure anywhere. It is a report, not a repair: nothing here writes a fee or a
+ * row. The list is capped the way the unattributed one is, and `count` is every match.
+ */
+export const feeUnknownForShop = async (
+  shopId: string,
+): Promise<{ count: number; orderIds: string[] }> => {
+  const since = await ledgerStartOf(shopId);
+  if (!since) return { count: 0, orderIds: [] };
+  const orders = (await prisma.orders.findMany({
+    where: { shopId, status: "Paid", isDeleted: false, createdAt: { gte: since } },
+    select: ORDER_LEDGER_SELECT,
+  })) as OrderForLedger[];
+  const orderIds: string[] = [];
+  let count = 0;
+  for (const order of orders) {
+    if (isCashOnDelivery(order.paymentMethod)) continue;
+    const money = orderMoneyOf(order as any) as { feeRecorded?: boolean };
+    if (money.feeRecorded !== false) continue;
+    count += 1;
+    if (orderIds.length < 20) orderIds.push(order.id);
+  }
+  return { count, orderIds };
 };
