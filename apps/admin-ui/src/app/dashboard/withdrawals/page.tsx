@@ -225,11 +225,13 @@ const WithdrawalsQueuePage = () => {
       setSettled("");
       setReference("");
       queryClient.invalidateQueries({ queryKey: ["admin-withdrawal-queue"] });
-      // The paid list is its own key, and react-query matches keys by equality rather than by
-      // prefix: invalidating the waiting queue alone left the paid rows as they were at page
-      // load, so an admin who recorded a payout and then pressed Paid read a list that still
-      // held the row just paid, and a count to match. Display only - no money moves from a
-      // stale list - but the paid screen is the one this exists for, so it is refreshed here.
+      // The paid list is its own key, and it is not a child of the waiting one: the two differ
+      // in their first element, so invalidating ["admin-withdrawal-queue"] can never reach
+      // ["admin-withdrawal-paid-queue"] whatever react-query's matching does. Left alone, the
+      // paid rows stayed as they were at page load, so an admin who recorded a payout and then
+      // pressed Paid read a list that still held the row just paid, and a count to match.
+      // Display only - no money moves from a stale list - but the paid screen is the one this
+      // exists for, so it is refreshed here.
       queryClient.invalidateQueries({ queryKey: ["admin-withdrawal-paid-queue"] });
     },
     onError: (error: any) => {
