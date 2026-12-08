@@ -187,8 +187,17 @@ const WithdrawalsQueuePage = () => {
   // re-reads them, so the screen says when - a stale figure that looks current is worse than
   // one that is marked as old.
   const figuresAsOf = queue.data?.asOf ?? null;
+  // A bare time reads as today's on a tab left open overnight, which is the wrong impression
+  // on a money screen, so the date appears whenever the read was not today.
   const figuresAsOfLabel = figuresAsOf
-    ? new Date(figuresAsOf).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })
+    ? (() => {
+        const at = new Date(figuresAsOf);
+        const time = at.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+        const sameDay = at.toDateString() === new Date().toDateString();
+        return sameDay
+          ? time
+          : `${at.toLocaleDateString("en-GB", { day: "2-digit", month: "short" })} ${time}`;
+      })()
     : null;
   const pending = rows.filter((row) => row.status === "pending");
   const approved = rows.filter((row) => row.status === "approved");
@@ -220,11 +229,16 @@ const WithdrawalsQueuePage = () => {
           <TableHeader>
             <TableRow>
               <TableHead>Asked</TableHead>
-              <TableHead>Amount</TableHead>
-              <TableHead>
-                Left after this request
+              <TableHead className="w-[128px] whitespace-nowrap text-right">Amount</TableHead>
+              {/* The read time sits under the column name rather than beside it: beside it, it
+                  widened this column and took the room from Amount, which then broke
+                  "250.00 EGP" across two lines on the figure an admin pays against. */}
+              <TableHead className="w-[168px]">
+                <div className="whitespace-nowrap">Left after this request</div>
                 {figuresAsOfLabel ? (
-                  <span className="ml-1 font-normal text-gray-400">as of {figuresAsOfLabel}</span>
+                  <div className="text-xs font-normal whitespace-nowrap text-gray-400">
+                    as of {figuresAsOfLabel}
+                  </div>
                 ) : null}
               </TableHead>
               <TableHead>Destination</TableHead>
@@ -264,7 +278,7 @@ const WithdrawalsQueuePage = () => {
                     <div className="text-xs text-gray-400">{row.sellerName}</div>
                   ) : null}
                 </TableCell>
-                <TableCell className="font-medium text-gray-900">
+                <TableCell className="whitespace-nowrap text-right font-medium tabular-nums text-gray-900">
                   {egp(row.amountMinor, row.currency)}
                 </TableCell>
                 <TableCell className="text-gray-600">
@@ -273,24 +287,27 @@ const WithdrawalsQueuePage = () => {
                       which is not the same as zero. Whether the button refuses, warns or pays
                       anyway is a decision that is not made on this screen. */}
                   {typeof row.availableMinor === "number" ? (
-                    <>
-                      <div>{egp(row.availableMinor, row.currency)}</div>
-                      {/* The figure above already has every pending and approved request
-                          taken off it, this row's included, so it is what is left AFTER paying
-                          this one - not the shop's balance before it. Nothing here compares it
-                          with the amount, because that comparison would be the wrong one: 0.00
-                          beside a 450.00 request means "nothing left afterwards", not "nothing
-                          to pay it with". */}
-                      {typeof row.owedMinor === "number" && row.owedMinor > 0 ? (
-                        <div className="mt-0.5 text-xs text-amber-700">
-                          wallet is {egp(row.owedMinor, row.currency)} under zero
+                    // A wallet under zero means availableMinor is 0, so printing the figure and
+                    // then the shortfall under it says one fact twice, and the "0.00 EGP" above
+                    // the reason invites reading it as "nothing to pay with". The reason
+                    // replaces the figure instead, so each row carries one number about the
+                    // shop and, when it applies, the sentence that explains it.
+                    typeof row.owedMinor === "number" && row.owedMinor > 0 ? (
+                      <div className="whitespace-nowrap text-amber-700">
+                        wallet is {egp(row.owedMinor, row.currency)} under zero
+                      </div>
+                    ) : (
+                      <>
+                        <div className="whitespace-nowrap">
+                          {egp(row.availableMinor, row.currency)}
                         </div>
-                      ) : typeof row.availableMinor === "number" && row.availableMinor === 0 ? (
-                        <div className="mt-0.5 text-xs text-gray-500">
-                          nothing left after this request
-                        </div>
-                      ) : null}
-                    </>
+                        {row.availableMinor === 0 ? (
+                          <div className="mt-0.5 text-xs text-gray-500">
+                            nothing left after this request
+                          </div>
+                        ) : null}
+                      </>
+                    )
                   ) : (
                     <span className="text-gray-400">—</span>
                   )}

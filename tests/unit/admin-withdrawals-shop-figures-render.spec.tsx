@@ -75,6 +75,10 @@ it("says when the shop is under zero, rather than showing a bare figure", async 
   const { container } = renderPage();
 
   await waitFor(() => expect(holdsCell(container)).toContain("wallet is 200.00 EGP under zero"));
+  // One fact, once: a wallet under zero means the available figure is 0, so printing "0.00 EGP"
+  // above the reason said the same thing twice and invited reading it as "nothing to pay with".
+  // The reason replaces the figure.
+  expect(holdsCell(container)).not.toContain("0.00 EGP");
 });
 
 it("says nothing is left after the request when the figure is zero and the wallet is not under", async () => {
