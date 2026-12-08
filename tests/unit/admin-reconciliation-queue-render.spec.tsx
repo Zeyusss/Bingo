@@ -371,3 +371,22 @@ describe("a lost-claim order", () => {
     expect(document.getElementById("lost-claim-why-ord_01HZX9ABCDEFGH")).toBeNull();
   });
 });
+
+// Row 1097, measured on the rendered page rather than read off the classes: at 1280
+// with long buyer and shop names beside it, the Total cell had room for "12,345.67"
+// and put "EGP" on the next line. The figure is one amount, so it must not break, and
+// the columns that already truncate give up the few pixels instead. jsdom has no
+// layout, so what is asserted here is the rule that stops the break; the two rendered
+// frames are what show the cell one line tall.
+it("keeps a total on one line instead of breaking the figure from its currency", async () => {
+  http.get.mockResolvedValue({
+    data: { orders: [row({ id: "ord_01HZX9ABCDEFG1", total: 12345.67 })], total: 1, totalPages: 1 },
+  });
+
+  render(<ReconciliationQueuePage />);
+
+  const figure = await screen.findByText("12,345.67 EGP");
+  expect(figure.className).toContain("whitespace-nowrap");
+  const header = screen.getByRole("columnheader", { name: "Total" });
+  expect(header.className).toContain("whitespace-nowrap");
+});

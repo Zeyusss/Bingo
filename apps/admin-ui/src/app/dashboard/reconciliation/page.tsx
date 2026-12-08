@@ -374,7 +374,7 @@ const ReconciliationQueuePage = () => {
                   <th className="px-4 py-3 font-medium">Order</th>
                   <th className="px-4 py-3 font-medium">Buyer</th>
                   <th className="px-4 py-3 font-medium">Shop</th>
-                  <th className="px-4 py-3 font-medium">Total</th>
+                  <th className="whitespace-nowrap px-4 py-3 font-medium">Total</th>
                   <th className="px-4 py-3 font-medium">Method</th>
                   <th className="px-4 py-3 font-medium">Waiting</th>
                   <th className="px-4 py-3 font-medium"></th>
@@ -457,7 +457,13 @@ const ReconciliationQueuePage = () => {
                       >
                         {row.shop?.name ?? "-"}
                       </td>
-                      <td className="px-4 py-3">{money(row.total)}</td>
+                      {/* The figure is one amount, so it must not break across
+                          lines: at 1280 with long buyer and shop names beside it this
+                          cell had room for "12,345.67" and put "EGP" on the next line,
+                          on the screen whose whole job is comparing amounts. No fixed
+                          width - the cell takes what the figure needs and the columns
+                          that already truncate give up the difference. */}
+                      <td className="whitespace-nowrap px-4 py-3">{money(row.total)}</td>
                       <td className="whitespace-nowrap px-4 py-3">
                         {methodLabel(row.paymentMethod)}
                       </td>
