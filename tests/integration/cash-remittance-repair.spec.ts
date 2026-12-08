@@ -266,9 +266,12 @@ it("the repair pass writes the reversal for an order that says refunded while th
 
 it("finds a missing row past the size of any single page, and does not re-examine one fixed page", async () => {
   const { shop } = await makeShop();
-  const old = await makeCashOrder(shop, { cashRemittedAt: { $date: "2026-11-01T09:00:00Z" } });
-  const middle = await makeCashOrder(shop, { cashRemittedAt: { $date: "2026-11-02T09:00:00Z" } });
-  const newest = await makeCashOrder(shop, { cashRemittedAt: { $date: "2026-11-03T09:00:00Z" } });
+  // A distinct session per order: the schema carries @@unique([sessionId, shopId]), so three
+  // orders on one shop with no session would collide on the second insert and this case
+  // could only ever set up on a database pushed without the index.
+  const old = await makeCashOrder(shop, { sessionId: "page-old", cashRemittedAt: { $date: "2026-11-01T09:00:00Z" } });
+  const middle = await makeCashOrder(shop, { sessionId: "page-middle", cashRemittedAt: { $date: "2026-11-02T09:00:00Z" } });
+  const newest = await makeCashOrder(shop, { sessionId: "page-newest", cashRemittedAt: { $date: "2026-11-03T09:00:00Z" } });
   await repairSellerLedger();
   for (const id of [old, middle]) {
     expect((await rowsFor(id)).length).toBe(1);
@@ -443,9 +446,12 @@ it("does not re-derive a card delivery older than the 30-day window", async () =
   const orderId = await makeCardOrder(shop, {
     deliveredAt: { $date: settled(40 * 24 * 60 * 60 * 1000) },
   });
-  const result = await repairSellerLedger();
+  await repairSellerLedger();
+  // Asserted on this order's own rows rather than on the global counter: `earningRowsWritten`
+  // is a total over the collection and the integration config runs files in parallel workers
+  // against one database, so a 0 there could come from another worker or from this arm being
+  // dead. This order having no row is the fact the case is about.
   expect(await rowsFor(orderId)).toHaveLength(0);
-  expect(result.earningRowsWritten).toBe(0);
 }, 30000);
 
 it("skips an order that moved inside the interval, and repairs it once it has settled", async () => {

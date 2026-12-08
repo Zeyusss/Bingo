@@ -50,11 +50,13 @@ const logger = createLogger("order-service");
 const PAGE_SIZE = 200;
 
 export type RepairResult = {
-  /** Orders the pass read, both arms. */
+  /** Orders the pass read, across all three arms. */
   examined: number;
-  /** Earning rows it actually wrote, on either earning arm, counted by reading the row back. */
+  /** Earning rows this pass created on either earning arm, counted from the keys the writer
+   * reports it created in this call rather than by reading a total back, which another writer
+   * can move between the two reads. */
   earningRowsWritten: number;
-  /** Reversal rows it actually wrote, counted the same way. */
+  /** Reversal rows this pass created, counted the same way. */
   reversalRowsWritten: number;
   /** Earning rows on cash orders with no remittance recorded: reported, never rewritten. */
   unremittedEarnings: number;
@@ -168,8 +170,11 @@ export const repairSellerLedger = async (): Promise<RepairResult> => {
   // delivery window and the settle skip are in the filter module, which is where the two
   // bounds are stated and pinned.
   //
-  // The writer is called without `refundSettled`, so an order sitting in a refund
-  // reservation is refused by the writer's own gate rather than debited by the sweep.
+  // The selection excludes the refund reservation states the reversal arm excludes (see the
+  // filter module): a reserved refund is neither a hold nor a debit, so the writer would
+  // credit it, the seller could withdraw that share, and the reversal arm would then find
+  // nothing owed. The writer is still called without `refundSettled` - that flag is for the
+  // reversal arm, and this arm must never assert settlement.
   result.examined += await eachOrder(sellerLedgerCardEarningWhere(), async (order) => {
     await guarded(
       "write the card earning",
@@ -179,9 +184,10 @@ export const repairSellerLedger = async (): Promise<RepairResult> => {
           where: { id: order.id },
           select: { paymentMethod: true },
         })) as any;
-        // The cash arm owns every cash order. A COD order that also carries fundsHeldBy
-        // "platform" would be earned here off a delivery the platform never collected
-        // for, and the remittance is the only evidence that it did collect.
+        // The cash arm owns every cash order. This skip is redundant belt rather than a
+        // live hazard: the writer refuses a cash order with no remittance (`earningEntryFor`),
+        // so a COD order cannot be earned here even with the skip removed. It stays because
+        // the arms should not overlap by construction, not because the writer needs it.
         if (!card || isCashOnDelivery(card.paymentMethod)) return;
         const before = await totalsFor(order.id);
         if (before.hasEarning) return;

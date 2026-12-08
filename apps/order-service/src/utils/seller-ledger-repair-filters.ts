@@ -111,4 +111,16 @@ export const sellerLedgerCardEarningWhere = (now: Date = new Date()) => ({
   fundsHeldBy: "platform",
   deliveredAt: { gte: cardEarningWindowStart(now) },
   updatedAt: { lte: repairSettleCutoff(now) },
+  // The same reservation states the reversal arm excludes, excluded here for the opposite
+  // reason: a reserved refund is neither a hold nor a debit. `heldMinorForShop` holds only
+  // orders with `fundsFrozenAt` set and `availableMinor` has no refund term at all, so an
+  // order sitting in `manual_pending`, `pending` or `manual` would be credited by this arm
+  // and the seller could withdraw the share the platform is about to refund. The writer
+  // does not refuse it - that is the point of the exclusion rather than a `refundSettled`
+  // flag on the call. Once the reservation settles the order reads `refunded`, this filter
+  // selects it again, and the reversal arm finds nothing owed.
+  OR: [
+    { refundStatus: { notIn: [...RESERVATION_REFUND_STATES] } },
+    ...unset("refundStatus").OR,
+  ],
 });
