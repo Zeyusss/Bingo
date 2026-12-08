@@ -140,6 +140,44 @@ describe("getRefundsNeedingAttention", () => {
     expect(REFUND_QUEUE_STUCK_ATTEMPTS).toBe(4);
   });
 
+  it("leaves out an order whose case decided the buyer is owed nothing", async () => {
+    // Row 903. The queue's order-side arm reads refundStatus and nothing else, and a
+    // refusal is not a writer of that field: settle-pending-refund marks a Cancelled
+    // order "manual" with no case involved, a case opens on it afterwards, and the
+    // decision refuses the refund. The order kept its status, so without this the queue
+    // offers a hand refund the decision denied.
+    db.order_cases.findMany.mockImplementation((args: any) =>
+      Promise.resolve(
+        args?.where?.decisionOutcome === "no_refund" ? [{ orderId: "order-refused" }] : [],
+      ),
+    );
+    db.orders.findMany.mockResolvedValue([]);
+    db.orders.count.mockResolvedValue(0);
+
+    await getRefundsNeedingAttention({ query: {} } as any, makeRes(), jest.fn());
+
+    // The refusal is read from the cases, not inferred from the order.
+    expect(db.order_cases.findMany).toHaveBeenCalledWith({
+      where: { status: "decided", decisionOutcome: "no_refund" },
+      select: { orderId: true },
+    });
+    const where = db.orders.findMany.mock.calls[0][0].where;
+    expect(where.OR[0].AND).toContainEqual({ id: { notIn: ["order-refused"] } });
+    // The case-driven arm is untouched: a decision that grants a refund still lists.
+    expect(where.OR.some((arm: any) => arm.id?.in !== undefined)).toBe(false);
+  });
+
+  it("adds no exclusion when no case has refused a refund", async () => {
+    db.order_cases.findMany.mockResolvedValue([]);
+    db.orders.findMany.mockResolvedValue([]);
+    db.orders.count.mockResolvedValue(0);
+
+    await getRefundsNeedingAttention({ query: {} } as any, makeRes(), jest.fn());
+
+    const where = db.orders.findMany.mock.calls[0][0].where;
+    expect(JSON.stringify(where)).not.toContain("notIn");
+  });
+
   it("holds an order whose case is still waiting for a person, after the provider's refund moved the row", async () => {
     // Row 633. A hand refund is decided on a case, then the provider's own
     // charge.refunded lands and marks the order "refunded" - on purpose, the money

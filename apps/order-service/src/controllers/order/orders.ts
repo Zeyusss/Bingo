@@ -4063,6 +4063,22 @@ export const getRefundsNeedingAttention = async (
       ...new Set(casesAwaitingASettle.map((row: any) => row.orderId).filter(Boolean)),
     ];
 
+    // A refusal writes nothing on the order, and the order-side arm below reads that
+    // field and nothing else. settle-pending-refund marks a Cancelled order "manual"
+    // with no case involved, and charge.refunded writes it too, so an order can carry
+    // the queue's status before any case exists; a case opened on it afterwards can
+    // decide the buyer is owed nothing, and the queue would keep offering a hand
+    // refund the decision refused (row 903). The case-driven arm above is left alone
+    // on purpose: a decision that does grant a refund writes manual_pending, which is
+    // what puts the order back in the queue through that arm.
+    const casesRefusingTheRefund = await prisma.order_cases.findMany({
+      where: { status: "decided", decisionOutcome: "no_refund" },
+      select: { orderId: true },
+    });
+    const refusedOrderIds = [
+      ...new Set(casesRefusingTheRefund.map((row: any) => row.orderId).filter(Boolean)),
+    ];
+
     const where = {
       // A plain false. Prisma cannot express "no value there" for this field: it
       // is required in the schema, so `isSet: false` is refused at runtime, and
@@ -4074,6 +4090,8 @@ export const getRefundsNeedingAttention = async (
         {
           AND: [
             { refundStatus: { in: [...REFUND_QUEUE_STATUSES] } },
+            // Not an order a case already decided owes nothing.
+            ...(refusedOrderIds.length ? [{ id: { notIn: refusedOrderIds } }] : []),
             // Not an order the bank already took the money back on. A display rule,
             // not money: the loss is recorded on the order and the seller's side of it
             // is the ledger's, so a row here would ask a person to send a refund that
