@@ -42,6 +42,7 @@ describe("summarizeStripeAccount", () => {
     expect(status.connected).toBe(false);
     expect(status.canTakePayments).toBe(false);
     expect(status.message).toMatch(/no Stripe account/i);
+    expect(status.message).not.toMatch(/card payments/i);
   });
 
   it("counts an account as payable only when charges and payouts are both on", () => {
@@ -52,7 +53,8 @@ describe("summarizeStripeAccount", () => {
       requirements: { currently_due: [], disabled_reason: null },
     });
     expect(ready.canTakePayments).toBe(true);
-    expect(ready.message).toMatch(/card payments for this shop/i);
+    expect(ready.message).toMatch(/done checking/i);
+    expect(ready.message).not.toMatch(/card payments/i);
 
     const chargesOnly = summarizeStripeAccount({
       charges_enabled: true,
@@ -76,6 +78,7 @@ describe("summarizeStripeAccount", () => {
     expect(status.requirementsDue).toHaveLength(2);
     expect(status.message).toContain("external account");
     expect(status.message).toContain("individual verification document");
+    expect(status.message).not.toMatch(/card payments/i);
   });
 
   it("treats a paused account as unable to take payments", () => {
@@ -87,6 +90,47 @@ describe("summarizeStripeAccount", () => {
     });
     expect(status.canTakePayments).toBe(false);
     expect(status.message).toMatch(/paused/i);
+    expect(status.message).not.toMatch(/card payments/i);
+  });
+
+  it("does not claim card payments are blocked when onboarding was not finished", () => {
+    const status = summarizeStripeAccount({
+      charges_enabled: false,
+      payouts_enabled: false,
+      details_submitted: false,
+      requirements: { currently_due: [] },
+    });
+    expect(status.message).toMatch(/onboarding was not finished/i);
+    expect(status.message).not.toMatch(/card payments/i);
+  });
+
+  it("does not claim card payments are blocked while Stripe is reviewing", () => {
+    const status = summarizeStripeAccount({
+      charges_enabled: false,
+      payouts_enabled: false,
+      details_submitted: true,
+      requirements: { currently_due: [], disabled_reason: null },
+    });
+    expect(status.message).toMatch(/still reviewing/i);
+    expect(status.message).not.toMatch(/card payments/i);
+  });
+
+  // Every message this function can return, so a later edit cannot quietly
+  // restore the claim that a seller's Connect account gates card payments.
+  it("never says a Connect account decides card payments", () => {
+    const inputs = [
+      null,
+      { charges_enabled: true, payouts_enabled: true, details_submitted: true, requirements: { currently_due: [] } },
+      { charges_enabled: true, payouts_enabled: true, details_submitted: true, requirements: { currently_due: [], disabled_reason: "requirements.past_due" } },
+      { charges_enabled: false, payouts_enabled: false, details_submitted: true, requirements: { currently_due: ["external_account"] } },
+      { charges_enabled: false, payouts_enabled: false, details_submitted: false, requirements: { currently_due: [] } },
+      { charges_enabled: false, payouts_enabled: false, details_submitted: true, requirements: { currently_due: [], disabled_reason: null } },
+    ];
+    const messages = inputs.map((input) => summarizeStripeAccount(input).message);
+    expect(new Set(messages).size).toBe(inputs.length);
+    for (const message of messages) {
+      expect(message).not.toMatch(/card payments/i);
+    }
   });
 });
 

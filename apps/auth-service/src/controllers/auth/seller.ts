@@ -266,7 +266,7 @@ export const createStripeConnectLink = async (
       if (!countryCode) {
         return next(
           new ValidationError(
-            `The country on this account (${seller.country || "none"}) is not a country we can pay out to. Update it and try again.`,
+            `The country on this account (${seller.country || "none"}) is not a country we can recognise. Update it and try again.`,
           ),
         );
       }
