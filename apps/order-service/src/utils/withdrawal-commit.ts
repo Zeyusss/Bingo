@@ -55,6 +55,11 @@ export const withdrawalRetryDelayMsFor = (attempt: number): number => backoffMsF
  * This is not a correctness mechanism and must never be read as one: other processes do not
  * see this queue, and the hold document is what makes the cap true across them. It only
  * stops this process from competing with itself.
+ *
+ * Carry the consequence: in a deployment with several instances, one seller's burst splits
+ * across them, this queue does not apply, and what is left is the hold document plus the
+ * retry backoff below. Every case that measures the queue is therefore measuring one
+ * process, and only the barrier case says anything about the other instances.
  */
 const shopQueues = new Map<string, Promise<void>>();
 
