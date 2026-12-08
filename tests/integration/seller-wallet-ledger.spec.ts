@@ -767,11 +767,23 @@ describe("two withdrawal requests at once", () => {
 });
 
 describe("a burst of withdrawal requests with room for all of them", () => {
-  it("commits every one, and none of them is told to come back later", async () => {
-    // The false refusal: with the money there and the requests colliding, the losers used
-    // to exhaust their attempts and be told "another request is being written right now".
-    // Ten requests of 100.00 against 1000.00 available must all commit, and the seller must
-    // never see contention where the answer is simply yes.
+  it("accepts every request a seller's own burst produces, and tells none to come back", async () => {
+    // This guards the per-process queue and the seller's experience, NOT the hold
+    // document. The ten run one at a time inside this process, each read sees the previous
+    // insert, and the serialization point is never touched - delete the bump and this case
+    // still passes. The case that guards the hold document is the tight-cap one below
+    // ("commits one and refuses the other, because the balance check and the insert cannot
+    // be separated"), which forces the overlap through the barrier hook.
+    //
+    // What it is for: with the money there and the requests colliding, the losers used to
+    // exhaust their attempts and be told "another withdrawal request for this shop is being
+    // written right now". Ten requests of 100.00 against 1000.00 available must all commit,
+    // and a seller must never be told to come back when the answer is simply yes.
+    //
+    // The queue is per process, and that is the caveat to carry: in a deployment with
+    // several, one seller's burst splits across them, the queue does not apply, and what is
+    // left is the hold document plus the retry backoff. This case is one process, so it
+    // cannot say anything about that.
     const fresh = await makeShop();
     const orderId = await makeOrder({
       shopId: fresh.shopId,
@@ -817,6 +829,78 @@ describe("a burst of withdrawal requests with room for all of them", () => {
     const committed = rows.reduce((total: number, row: any) => total + Number(row.amountMinor), 0);
     expect(committed).toBe(100000);
     expect(committed).toBeLessThanOrEqual(capMinor);
+  });
+});
+
+describe("twenty forced contenders at one shop", () => {
+  it("never commits past the cap, however many of them are refused", async () => {
+    // The money invariant at a size no seller produces, with the queue bypassed so every
+    // transaction's snapshot precedes every commit. How many of the twenty are accepted at
+    // eight attempts is a measurement, not a claim: it is reported in the commit that added
+    // this case, and it is the number the attempt count would be raised on. What must hold
+    // at any size is that the committed total never passes the cap and no row exists
+    // without an accepted outcome.
+    const fresh = await makeShop();
+    const orderId = await makeOrder({
+      shopId: fresh.shopId,
+      total: 2000,
+      platformFeeMinor: 0,
+      paymentMethod: "Cash on Delivery",
+      fundsHeldBy: null,
+      cashRemittedAt: "2026-11-20T10:00:00Z",
+    });
+    await syncSellerLedgerForOrder(orderId);
+    const capMinor = (await walletFor(fresh.shopId)).availableMinor;
+    expect(capMinor).toBe(200000);
+
+    const contenders = 20;
+    const request = (index: number) => ({
+      shopId: fresh.shopId,
+      sellerId: fresh.sellerId,
+      amountMinor: 10000,
+      currency: "EGP",
+      methodId: hexId(),
+      methodType: "vodafone",
+      methodIdentifierHash: "hash_storm",
+      methodMasked: "•••• 5678",
+      status: "pending",
+      requestedAt: new Date(),
+      idempotencyKey: `storm-key-${String(index).padStart(4, "0")}`,
+    });
+
+    let arrived = 0;
+    let release: (() => void) | null = null;
+    const allIn = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const barrier = async () => {
+      arrived += 1;
+      if (arrived > contenders) return; // a retry passes straight through
+      if (arrived === contenders) release?.();
+      await allIn;
+    };
+
+    const outcomes = await Promise.all(
+      Array.from({ length: contenders }, (_unused, index) =>
+        commitWithdrawalRequest(
+          request(index),
+          `storm-key-${String(index).padStart(4, "0")}`,
+          { shopId: fresh.shopId, capMinor },
+          undefined,
+          { afterPendingRead: barrier },
+        ),
+      ),
+    );
+
+    const rows = await prisma.withdrawal_requests.findMany({ where: { shopId: fresh.shopId } });
+    const committed = rows.reduce((total: number, row: any) => total + Number(row.amountMinor), 0);
+    const accepted = outcomes.filter((outcome) => outcome.ok).length;
+
+    expect(committed).toBeLessThanOrEqual(capMinor);
+    expect(rows).toHaveLength(accepted);
+    // Nothing was committed that the caller was told had failed, and nothing was told it
+    // succeeded without a row.
+    expect(accepted).toBe(rows.length);
   });
 });
 
