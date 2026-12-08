@@ -88,11 +88,11 @@ const availableClauseOf = (
 ): string => {
   switch (bucket) {
     case "held":
-      return `${amount} is on hold while we settle a case on one of your orders. If the case goes your way it comes back into this figure.`;
+      return `${amount} is on hold while we settle a case on one of your orders. If the case goes your way, it stops being held.`;
     case "awaitingRemittance":
       return `${amount} is cash a courier has not handed over yet. It becomes available once we record the remittance.`;
     case "pendingRelease":
-      return `${amount} is earned but not released yet, so it is not part of what you can request today.`;
+      return `${amount} is earned but not released yet, so it is not part of what you can withdraw today.`;
     case "withdrawn":
       return `${amount} has already been paid out to you.`;
   }
@@ -157,10 +157,13 @@ const WithdrawalsPage = () => {
   // subtract again.
   const refundReservedMinor = Number(wallet.data?.refundReservedMinor ?? 0);
   const currency = wallet.data?.currency ?? "EGP";
-  // Only when there is no shortfall: with one, the amber sentence is the explanation, and a
-  // second one beside it competes with the sentence a seller most needs to read.
+  // Only when nothing else already explains the figure. A shortfall has the amber sentence; a
+  // reserved refund has the grey one, and that sentence is the more consequential of the two,
+  // because it names money going back to buyers rather than money waiting. With either on
+  // screen the clause stands down rather than adding a second paragraph about one number - the
+  // hold is not lost by that, it is on the Waiting on us card where a seller looks for it.
   const availableClause =
-    owedMinor > 0
+    owedMinor > 0 || refundReservedMinor > 0
       ? null
       : explainAvailable({
           heldMinor: Number(wallet.data?.heldMinor ?? 0),
@@ -326,7 +329,7 @@ const WithdrawalsPage = () => {
                 ? "Withdrawals are not open yet. This is the balance they will open on, and nothing is lost by waiting."
                 : tooMuch
                   ? `More than your available ${egp(availableMinor, currency)}.`
-                  : `You can ask for up to ${egp(availableMinor, currency)} right now.`}
+                  : `You can withdraw up to ${egp(availableMinor, currency)} right now.`}
             </span>
           </label>
         </div>

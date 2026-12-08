@@ -71,11 +71,11 @@ it("shows nothing available and the shortfall, never a negative headline", async
 
   renderPage();
 
-  // Two places say 0.00 - the headline and the form's "you can ask for up to" - and that is
+  // Two places say 0.00 - the headline and the form's "you can withdraw up to" - and that is
   // the point: the number the seller reads and the number the request is measured against are
   // the same one.
   await waitFor(() => expect(screen.getAllByText(/0\.00 EGP/).length).toBeGreaterThanOrEqual(2));
-  expect(screen.getByText(/You can ask for up to 0\.00 EGP right now/)).toBeTruthy();
+  expect(screen.getByText(/You can withdraw up to 0\.00 EGP right now/)).toBeTruthy();
   const shortfall = screen.getByText(/200\.00 EGP short/);
   expect(shortfall.textContent).toContain("refunds and chargebacks");
   expect(shortfall.textContent).toContain("New orders pay that down");
@@ -114,6 +114,20 @@ it("says nothing extra when the grey reserved-refunds sentence already explains 
   await waitFor(() => expect(screen.getByText(/is going back to buyers/)).toBeTruthy());
   expect(screen.queryByText(/is on hold while we settle a case/)).toBeNull();
   expect(screen.queryByText(/not released yet/)).toBeNull();
+});
+
+// The state the reviewer rendered and none of us had listed: reserved refunds and a hold at
+// the same time. Two grey paragraphs of the same class explaining one figure, then the caveat
+// underneath, is three explanations of one number. The reserved-refund sentence is the more
+// consequential of the two, so the clause stands down and the hold stays on the Waiting on us
+// card.
+it("stands down when reserved refunds and a hold are both present", async () => {
+  serve({ availableMinor: 22000, owedMinor: 0, refundReservedMinor: 18000, heldMinor: 5000 });
+
+  renderPage();
+
+  await waitFor(() => expect(screen.getByText(/is going back to buyers/)).toBeTruthy());
+  expect(screen.queryByText(/is on hold while we settle a case/)).toBeNull();
 });
 
 it("names no bucket when every bucket is zero", async () => {
