@@ -126,7 +126,7 @@ const slideCheckoutWindow = async (
     // session-gone refusal the caller already gives.
     if (moved.count === 0) return { ok: false, reason: "session-gone" };
   } catch (error) {
-    console.error(`Could not extend checkout session ${sessionId}:`, error);
+    console.error("Could not extend checkout session %s:", sessionId, error);
     return { ok: false, reason: "not-held" };
   }
   return { ok: true, seconds };
