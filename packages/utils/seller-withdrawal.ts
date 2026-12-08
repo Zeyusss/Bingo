@@ -114,6 +114,8 @@ export type WithdrawalAmountInput = {
   sentTodayMinor?: number;
   /** Every payout already sent to this recipient this calendar month, in minor units. */
   sentThisMonthMinor?: number;
+  /** The currency the amount is stated in. EGP unless the request says otherwise. */
+  currency?: string | null;
 };
 
 /**
@@ -131,6 +133,14 @@ export type WithdrawalAmountInput = {
  */
 export const withdrawalAmountRefusal = (input: WithdrawalAmountInput): string | null => {
   if (!isPayoutIssuer(input.issuer)) return "Choose where the money should go.";
+  // The minimums and the wallet caps below are EGP figures, so an amount in another
+  // currency cannot be checked against them. Refused rather than converted: a conversion
+  // is a rate nobody here can quote, and a guessed one would misstate the amount.
+  const currency = String(input.currency ?? "EGP").trim().toUpperCase();
+  if (currency !== "EGP") {
+    return `The smallest payout and the wallet caps on this channel are stated in EGP, so a ${currency} withdrawal cannot be checked against them yet.`;
+  }
+
   const amount = Math.round(Number(input.amountMinor ?? 0));
   if (!Number.isFinite(amount) || amount <= 0) return "Enter an amount greater than zero.";
 

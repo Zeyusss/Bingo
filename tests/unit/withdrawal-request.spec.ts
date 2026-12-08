@@ -1,0 +1,311 @@
+// Asking to be paid: the refusals, in the order a seller meets them, and the one write.
+//
+// The decision is a pure function, so every branch below is the rule itself rather than a
+// mock's idea of it. The last test drives the route and proves it uses the same availability
+// constant the wallet read uses - the amount is not offered by one and refused by the other.
+jest.mock("@packages/libs/prisma", () => ({
+  __esModule: true,
+  default: {
+    shops: { findUnique: jest.fn() },
+    seller_payout_methods: { findFirst: jest.fn() },
+    withdrawal_requests: {
+      findUnique: jest.fn(),
+      findMany: jest.fn(),
+      create: jest.fn(),
+    },
+  },
+}));
+jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
+  __esModule: true,
+  readShopLedger: jest.fn(),
+  heldMinorForShop: jest.fn(),
+}));
+
+import prisma from "@packages/libs/prisma";
+import {
+  heldMinorForShop,
+  readShopLedger,
+} from "../../apps/order-service/src/utils/seller-ledger-write";
+import {
+  IDEMPOTENCY_KEY_MIN,
+  decideWithdrawalRequest,
+  requestWithdrawal,
+  writeWithdrawalRequest,
+} from "../../apps/order-service/src/controllers/order/withdrawals";
+import {
+  WITHDRAWALS_CLOSED_REASON,
+  WITHDRAWALS_OPEN,
+} from "@packages/utils/seller-payout-destinations";
+
+const NOW = new Date("2026-12-10T12:00:00Z");
+
+const destination = (overrides: Record<string, any> = {}) => ({
+  id: "pm_1",
+  type: "vodafone",
+  masked: "•••• 5678",
+  identifierHash: "hash_5678",
+  payableAfter: new Date("2026-12-09T12:00:00Z"),
+  archivedAt: null,
+  ...overrides,
+});
+
+const base = (overrides: Record<string, any> = {}) => ({
+  now: NOW,
+  shopId: "shop_1",
+  sellerId: "seller_1",
+  idempotencyKey: "wd-key-0001",
+  currency: "EGP",
+  amountMinor: 50_000,
+  destination: destination(),
+  existingForKey: null,
+  availableMinor: 500_000,
+  sentTodayMinor: 0,
+  sentThisMonthMinor: 0,
+  withdrawalsOpen: true,
+  ...overrides,
+});
+
+const refusalOf = (overrides: Record<string, any> = {}) => {
+  const decision = decideWithdrawalRequest(base(overrides));
+  return decision.ok ? null : { status: decision.status, message: decision.message };
+};
+
+describe("the request that is written", () => {
+  it("carries the destination as it read, and the currency the amount is in", () => {
+    const decision = decideWithdrawalRequest(base());
+    expect(decision).toMatchObject({ ok: true, status: 201, replay: false });
+    if (!decision.ok) throw new Error("expected a create");
+    expect(decision.create).toMatchObject({
+      shopId: "shop_1",
+      sellerId: "seller_1",
+      amountMinor: 50_000,
+      currency: "EGP",
+      methodId: "pm_1",
+      methodType: "vodafone",
+      methodIdentifierHash: "hash_5678",
+      methodMasked: "•••• 5678",
+      status: "pending",
+      idempotencyKey: "wd-key-0001",
+    });
+    // The snapshot is the destination, not a pointer to it: no live read is needed to send.
+    expect(decision.create).not.toHaveProperty("destination");
+  });
+
+  it("defaults the currency to EGP when the request says nothing", () => {
+    const decision = decideWithdrawalRequest(base({ currency: null }));
+    if (!decision.ok) throw new Error("expected a create");
+    expect(decision.create?.currency).toBe("EGP");
+  });
+});
+
+describe("the same request twice", () => {
+  it("is answered with the row that already exists, not a second one", () => {
+    const decision = decideWithdrawalRequest(
+      base({
+        existingForKey: {
+          id: "wd_1",
+          shopId: "shop_1",
+          amountMinor: 50_000,
+          currency: "EGP",
+          methodId: "pm_1",
+        },
+      }),
+    );
+    expect(decision).toMatchObject({ ok: true, status: 200, replay: true });
+  });
+
+  it("is refused when the same key names a different amount", () => {
+    expect(
+      refusalOf({
+        existingForKey: {
+          id: "wd_1",
+          shopId: "shop_1",
+          amountMinor: 40_000,
+          currency: "EGP",
+          methodId: "pm_1",
+        },
+      }),
+    ).toMatchObject({ status: 409 });
+  });
+
+  it("is refused when the same key names another destination", () => {
+    expect(
+      refusalOf({
+        existingForKey: {
+          id: "wd_1",
+          shopId: "shop_1",
+          amountMinor: 50_000,
+          currency: "EGP",
+          methodId: "pm_other",
+        },
+      }),
+    ).toMatchObject({ status: 409 });
+  });
+
+  it("needs a key at all", () => {
+    expect(refusalOf({ idempotencyKey: "short" })).toMatchObject({ status: 400 });
+    expect(IDEMPOTENCY_KEY_MIN).toBe(8);
+  });
+
+  it("writes once when two requests race, and answers the loser with the winner's row", async () => {
+    const existing = { id: "wd_1", amountMinor: 50_000, status: "pending" };
+    const client = {
+      withdrawal_requests: {
+        create: jest.fn().mockRejectedValue({ code: "P2002" }),
+        findUnique: jest.fn().mockResolvedValue(existing),
+      },
+    };
+    const written = await writeWithdrawalRequest(
+      { shopId: "shop_1", idempotencyKey: "wd-key-0001" },
+      "wd-key-0001",
+      client as any,
+    );
+    expect(written.replay).toBe(true);
+    expect(written.row).toBe(existing);
+    expect(client.withdrawal_requests.create).toHaveBeenCalledTimes(1);
+  });
+
+  it("lets a real write failure through instead of reporting a replay", async () => {
+    const client = {
+      withdrawal_requests: {
+        create: jest.fn().mockRejectedValue(new Error("write failed")),
+        findUnique: jest.fn(),
+      },
+    };
+    await expect(
+      writeWithdrawalRequest({ shopId: "shop_1" }, "wd-key-0001", client as any),
+    ).rejects.toThrow("write failed");
+    expect(client.withdrawal_requests.findUnique).not.toHaveBeenCalled();
+  });
+});
+
+describe("what is refused, in the order it is refused", () => {
+  it("a destination that is not there, or is archived", () => {
+    expect(refusalOf({ destination: null })).toMatchObject({ status: 404 });
+    expect(refusalOf({ destination: destination({ archivedAt: NOW }) })).toMatchObject({
+      status: 404,
+    });
+  });
+
+  it("a rail this platform cannot pay, with the rail's own reason", () => {
+    const refusal = refusalOf({
+      destination: destination({ type: "paypal", masked: "•••• test" }),
+    });
+    expect(refusal).toMatchObject({ status: 409 });
+    expect(refusal?.message).toMatch(/Egypt is not one of them/);
+  });
+
+  it("a currency the destination's rail cannot pay", () => {
+    const refusal = refusalOf({ currency: "USD" });
+    expect(refusal).toMatchObject({ status: 400 });
+    expect(refusal?.message).toMatch(/paid in EGP/);
+    expect(refusalOf({ currency: "usd" })).toMatchObject({ status: 400 });
+    expect(refusalOf({ currency: "pounds" })).toMatchObject({ status: 400 });
+  });
+
+  it("a payout inside the cooling period, with the time it opens", () => {
+    const refusal = refusalOf({
+      destination: destination({ payableAfter: new Date("2026-12-11T12:00:00Z") }),
+    });
+    expect(refusal).toMatchObject({ status: 409 });
+    expect(refusal?.message).toMatch(/can be paid in 24 hours/);
+  });
+
+  it("an amount below the rail's minimum, and one above the wallet's cap", () => {
+    expect(refusalOf({ amountMinor: 0 })).toMatchObject({ status: 400 });
+    expect(
+      refusalOf({ destination: destination({ type: "bank_card" }), amountMinor: 400 }),
+    ).toMatchObject({ status: 400 });
+    const capped = refusalOf({ amountMinor: 6_000_001 });
+    expect(capped).toMatchObject({ status: 400 });
+    expect(capped?.message).toMatch(/capped at 60000.00 EGP/);
+  });
+
+  it("an amount the wallet does not have", () => {
+    const refusal = refusalOf({ amountMinor: 300_000, availableMinor: 250_000 });
+    expect(refusal).toMatchObject({ status: 409 });
+    expect(refusal?.message).toBe("You can request up to 2500.00 EGP right now.");
+  });
+
+  it("everything when withdrawals are not open, and that is the shared constant", () => {
+    expect(WITHDRAWALS_OPEN).toBe(false);
+    const refusal = refusalOf({ withdrawalsOpen: WITHDRAWALS_OPEN });
+    expect(refusal).toMatchObject({ status: 409 });
+    expect(refusal?.message).toBe(WITHDRAWALS_CLOSED_REASON);
+  });
+});
+
+describe("the route", () => {
+  const response = () => {
+    const res: any = { statusCode: 0, body: null };
+    res.status = (code: number) => {
+      res.statusCode = code;
+      return res;
+    };
+    res.json = (body: any) => {
+      res.body = body;
+      return res;
+    };
+    return res;
+  };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    (prisma.shops.findUnique as jest.Mock).mockResolvedValue({ id: "shop_1" });
+    (prisma.seller_payout_methods.findFirst as jest.Mock).mockResolvedValue({
+      id: "pm_1",
+      type: "vodafone",
+      identifierHash: "hash_5678",
+      identifierLast4: "5678",
+      // Already through its cooling period: these two tests are about what comes after.
+      payableAfter: new Date(Date.now() - 60 * 60 * 1000),
+      archivedAt: null,
+    });
+    (prisma.withdrawal_requests.findUnique as jest.Mock).mockResolvedValue(null);
+    (prisma.withdrawal_requests.findMany as jest.Mock).mockResolvedValue([]);
+    (readShopLedger as jest.Mock).mockResolvedValue([
+      {
+        direction: "credit",
+        entryType: "earning",
+        amountMinor: 500_000,
+        availableAt: new Date("2026-12-01T00:00:00Z"),
+      },
+    ]);
+    (heldMinorForShop as jest.Mock).mockResolvedValue(0);
+  });
+
+  it("refuses with the wallet's own reason and writes no request", async () => {
+    const res = response();
+    await requestWithdrawal(
+      {
+        seller: { id: "seller_1" },
+        body: { methodId: "pm_1", amountMinor: 50_000, idempotencyKey: "wd-key-0001" },
+      },
+      res,
+      jest.fn(),
+    );
+    expect(res.statusCode).toBe(409);
+    expect(res.body.message).toBe(WITHDRAWALS_CLOSED_REASON);
+    expect(prisma.withdrawal_requests.create).not.toHaveBeenCalled();
+  });
+
+  it("counts the shop's pending requests against what is available", async () => {
+    (prisma.withdrawal_requests.findMany as jest.Mock).mockImplementation(
+      ({ where }: any) =>
+        where.status === "pending"
+          ? Promise.resolve([{ amountMinor: 490_000 }])
+          : Promise.resolve([]),
+    );
+    const res = response();
+    await requestWithdrawal(
+      {
+        seller: { id: "seller_1" },
+        body: { methodId: "pm_1", amountMinor: 50_000, idempotencyKey: "wd-key-0002" },
+      },
+      res,
+      jest.fn(),
+    );
+    expect(res.statusCode).toBe(409);
+    expect(res.body.message).toBe("You can request up to 100.00 EGP right now.");
+  });
+});

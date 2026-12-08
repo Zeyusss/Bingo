@@ -1,0 +1,381 @@
+// The seller's payout destination routes.
+//
+// C1 is checked from the write side: what reaches the database is a ciphertext, and the
+// plaintext is nowhere in the row, the audit trail or the response. C2 is checked on the
+// national ID, which must never appear as a last four. C5 is checked where it bites: an
+// archive while a withdrawal is open is refused and nothing is written. C8 is checked from
+// both ends: the admin read asks for no identifier, and no admin route can change a
+// destination at all.
+jest.mock("@packages/libs/prisma", () => ({
+  __esModule: true,
+  default: {
+    shops: { findUnique: jest.fn() },
+    seller_payout_methods: {
+      create: jest.fn(),
+      findMany: jest.fn(),
+      findFirst: jest.fn(),
+      update: jest.fn(),
+      updateMany: jest.fn(),
+    },
+    seller_payout_audit: { create: jest.fn() },
+    withdrawal_requests: { findMany: jest.fn() },
+    notifications: { create: jest.fn() },
+  },
+}));
+jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
+  __esModule: true,
+  logger: { info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() },
+}));
+
+import fs from "fs";
+import path from "path";
+import prisma from "@packages/libs/prisma";
+import { decryptIdentifier } from "@packages/libs/crypto/payout-field-crypto";
+import {
+  archivePayoutDestination,
+  createPayoutDestination,
+  listPayoutDestinations,
+} from "../../apps/order-service/src/controllers/order/payout-destinations";
+import { adminWithdrawalQueue } from "../../apps/order-service/src/controllers/order/withdrawals";
+import { DESTINATION_COOLING_MINUTES } from "@packages/utils/seller-payout-destinations";
+
+const methods = prisma.seller_payout_methods as any;
+const audits = prisma.seller_payout_audit as any;
+const notifications = prisma.notifications as any;
+const withdrawals = prisma.withdrawal_requests as any;
+
+const response = () => {
+  const res: any = { statusCode: 0, body: null };
+  res.status = (code: number) => {
+    res.statusCode = code;
+    return res;
+  };
+  res.json = (body: any) => {
+    res.body = body;
+    return res;
+  };
+  return res;
+};
+
+const req = (body: any = {}, params: any = {}) => ({
+  seller: { id: "seller_1" },
+  body,
+  params,
+});
+
+const rowFor = (overrides: Record<string, any> = {}) => ({
+  id: "pm_1",
+  shopId: "shop_1",
+  sellerId: "seller_1",
+  type: "vodafone",
+  holderName: "Zeyad Mohamed",
+  label: "My Vodafone",
+  identifierCiphertext: "sealed",
+  identifierHash: "hash",
+  identifierLast4: "5678",
+  verifiedStatus: "unverified",
+  payableAfter: new Date("2026-12-09T10:00:00Z"),
+  isDefault: false,
+  archivedAt: null,
+  createdAt: new Date("2026-12-08T10:00:00Z"),
+  ...overrides,
+});
+
+beforeAll(() => {
+  // A key of the right shape, so the crypto module runs for real rather than being mocked:
+  // the assertion that matters is about what the database receives.
+  process.env.PAYOUT_FIELD_KEY = "a".repeat(64);
+});
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  (prisma.shops.findUnique as jest.Mock).mockResolvedValue({ id: "shop_1" });
+  methods.updateMany.mockResolvedValue({ count: 0 });
+  notifications.create.mockResolvedValue({ id: "n_1" });
+  audits.create.mockResolvedValue({ id: "a_1" });
+});
+
+describe("saving a destination", () => {
+  it("writes a ciphertext, a hash and a last four, and never the plaintext", async () => {
+    methods.create.mockImplementation(({ data }: any) => ({ id: "pm_1", ...data }));
+
+    const res = response();
+    await createPayoutDestination(
+      req({
+        type: "vodafone",
+        holderName: "Zeyad Mohamed",
+        label: "My Vodafone",
+        identifier: "01012345678",
+      }),
+      res,
+      jest.fn(),
+    );
+
+    expect(res.statusCode).toBe(201);
+    const data = methods.create.mock.calls[0][0].data;
+    expect(data.identifierCiphertext).not.toContain("01012345678");
+    expect(decryptIdentifier(data.identifierCiphertext)).toBe("01012345678");
+    expect(data.identifierHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(data.identifierHash).not.toContain("01012345678");
+    expect(data.identifierLast4).toBe("5678");
+
+    // The cooling period starts now, for every type.
+    const hours =
+      (new Date(data.payableAfter).getTime() - Date.now()) / (60 * 60 * 1000);
+    expect(hours).toBeGreaterThan(DESTINATION_COOLING_MINUTES / 60 - 0.1);
+    expect(hours).toBeLessThanOrEqual(DESTINATION_COOLING_MINUTES / 60);
+
+    // The response carries the mask, not the value.
+    expect(res.body.destination.masked).toBe("•••• 5678");
+    expect(JSON.stringify(res.body)).not.toContain("01012345678");
+    expect(JSON.stringify(res.body)).not.toContain(data.identifierCiphertext);
+  });
+
+  it("records the change in the audit trail by name and by mask", async () => {
+    methods.create.mockImplementation(({ data }: any) => ({ id: "pm_1", ...data }));
+    await createPayoutDestination(
+      req({
+        type: "vodafone",
+        holderName: "Zeyad Mohamed",
+        label: "My Vodafone",
+        identifier: "01012345678",
+      }),
+      response(),
+      jest.fn(),
+    );
+    const audit = audits.create.mock.calls[0][0].data;
+    expect(audit).toMatchObject({
+      action: "added",
+      actorRole: "seller",
+      methodId: "pm_1",
+      type: "vodafone",
+      afterMasked: "•••• 5678",
+      beforeMasked: null,
+    });
+    expect(audit.changedFields).toEqual(["holderName", "identifier", "label", "type"]);
+    expect(JSON.stringify(audit)).not.toContain("01012345678");
+  });
+
+  it("tells the seller on their own notifications when a destination is added", async () => {
+    methods.create.mockImplementation(({ data }: any) => ({ id: "pm_1", ...data }));
+    await createPayoutDestination(
+      req({
+        type: "vodafone",
+        holderName: "Zeyad Mohamed",
+        label: "My Vodafone",
+        identifier: "01012345678",
+      }),
+      response(),
+      jest.fn(),
+    );
+    const notice = notifications.create.mock.calls[0][0].data;
+    expect(notice.receiverId).toBe("seller_1");
+    expect(notice.creatorId).toBe("seller_1");
+    expect(notice.message).toContain("•••• 5678");
+    expect(notice.message).toContain("24 hours");
+    expect(JSON.stringify(notice)).not.toContain("01012345678");
+  });
+
+  it("masks a national ID whole, in the audit trail and the response", async () => {
+    methods.create.mockImplementation(({ data }: any) => ({ id: "pm_2", ...data }));
+    const res = response();
+    await createPayoutDestination(
+      req({
+        type: "post",
+        holderName: "Zeyad Mohamed",
+        label: "Post office",
+        identifier: "29810011234567",
+      }),
+      res,
+      jest.fn(),
+    );
+    expect(res.statusCode).toBe(201);
+    expect(res.body.destination.masked).toBe("••••••••••••");
+    expect(audits.create.mock.calls[0][0].data.afterMasked).toBe("••••••••••••");
+    expect(notifications.create.mock.calls[0][0].data.message).toContain("••••••••••••");
+    // The row keeps no last four for this type either.
+    expect(methods.create.mock.calls[0][0].data.identifierLast4).toBe("4567");
+    expect(JSON.stringify(res.body)).not.toContain("29810011234567");
+  });
+
+  it("refuses a destination nobody could pay, and writes nothing", async () => {
+    const res = response();
+    await createPayoutDestination(
+      req({
+        type: "vodafone",
+        holderName: "Zeyad Mohamed",
+        label: "My Vodafone",
+        identifier: "1012345678",
+      }),
+      res,
+      jest.fn(),
+    );
+    expect(res.statusCode).toBe(400);
+    expect(res.body.message).toMatch(/11 digits starting with 0/);
+    expect(methods.create).not.toHaveBeenCalled();
+    expect(audits.create).not.toHaveBeenCalled();
+  });
+
+  it("saves a rail that cannot be paid yet, and says so in the capability", async () => {
+    methods.create.mockImplementation(({ data }: any) => ({ id: "pm_3", ...data }));
+    const res = response();
+    await createPayoutDestination(
+      req({
+        type: "paypal",
+        holderName: "Zeyad Mohamed",
+        label: "PayPal",
+        identifier: "seller@example.test",
+      }),
+      res,
+      jest.fn(),
+    );
+    expect(res.statusCode).toBe(201);
+    expect(res.body.destination.capability.state).toBe("needs_account");
+    expect(res.body.destination.capability.reason).toMatch(/Egypt is not one of them/);
+  });
+});
+
+describe("reading destinations", () => {
+  it("returns the mask and the rail table, and nothing that opens a value", async () => {
+    methods.findMany.mockResolvedValue([
+      rowFor(),
+      rowFor({ id: "pm_2", type: "post", identifierLast4: "4567", archivedAt: null }),
+      rowFor({ id: "pm_old", archivedAt: new Date("2026-12-01T00:00:00Z") }),
+    ]);
+    const res = response();
+    await listPayoutDestinations(req(), res, jest.fn());
+
+    expect(res.statusCode).toBe(200);
+    // The archived row is not in the list.
+    expect(res.body.destinations.map((d: any) => d.id)).toEqual(["pm_1", "pm_2"]);
+    expect(res.body.destinations[0].masked).toBe("•••• 5678");
+    expect(res.body.destinations[1].masked).toBe("••••••••••••");
+    const body = JSON.stringify(res.body);
+    expect(body).not.toContain("sealed");
+    expect(body).not.toContain("hash");
+    expect(body).not.toContain("identifierCiphertext");
+    expect(body).not.toContain("identifierHash");
+    // Every rail is listed with its state, so the screen can explain what is missing.
+    expect(res.body.rails).toHaveLength(15);
+    expect(res.body.rails.find((r: any) => r.type === "paypal").state).toBe("needs_account");
+  });
+});
+
+describe("removing a destination", () => {
+  it("is refused while a withdrawal on it is pending, and writes nothing", async () => {
+    methods.findFirst.mockResolvedValue(rowFor());
+    withdrawals.findMany.mockResolvedValue([{ id: "wd_777", status: "pending" }]);
+
+    const res = response();
+    await archivePayoutDestination(req({}, { id: "pm_1" }), res, jest.fn());
+
+    expect(res.statusCode).toBe(409);
+    expect(res.body.message).toContain("wd_777");
+    expect(methods.update).not.toHaveBeenCalled();
+    expect(audits.create).not.toHaveBeenCalled();
+  });
+
+  it("is refused for an approved withdrawal that has not settled either", async () => {
+    methods.findFirst.mockResolvedValue(rowFor());
+    withdrawals.findMany.mockResolvedValue([{ id: "wd_888", status: "approved" }]);
+    const res = response();
+    await archivePayoutDestination(req({}, { id: "pm_1" }), res, jest.fn());
+    expect(res.statusCode).toBe(409);
+    expect(methods.update).not.toHaveBeenCalled();
+  });
+
+  it("archives and records it when nothing is open on the destination", async () => {
+    methods.findFirst.mockResolvedValue(rowFor());
+    withdrawals.findMany.mockResolvedValue([{ id: "wd_1", status: "declined" }]);
+    methods.update.mockImplementation(({ data }: any) => rowFor({ ...data }));
+
+    const res = response();
+    await archivePayoutDestination(req({}, { id: "pm_1" }), res, jest.fn());
+
+    expect(res.statusCode).toBe(200);
+    expect(methods.update.mock.calls[0][0].where).toEqual({ id: "pm_1" });
+    expect(audits.create.mock.calls[0][0].data).toMatchObject({
+      action: "archived",
+      methodId: "pm_1",
+      beforeMasked: "•••• 5678",
+      afterMasked: null,
+    });
+  });
+
+  it("refuses a destination that is not this shop's", async () => {
+    methods.findFirst.mockResolvedValue(null);
+    const res = response();
+    await archivePayoutDestination(req({}, { id: "pm_other" }), res, jest.fn());
+    expect(res.statusCode).toBe(404);
+    expect(methods.update).not.toHaveBeenCalled();
+  });
+});
+
+describe("C8: an admin can never change a destination", () => {
+  const routeFile = fs.readFileSync(
+    path.join(__dirname, "../../apps/order-service/src/routes/order.routes.ts"),
+    "utf8",
+  );
+
+  it("registers no admin route that writes a destination", () => {
+    // Every registration that mentions a payout destination, read as a block so the path and
+    // the verb stay together across the line breaks a formatted registration has.
+    const blocks =
+      routeFile.match(/router\.(get|post|put|patch|delete)\([\s\S]*?\);/g) ?? [];
+    const destinationRoutes = blocks.filter((block) => block.includes("payout-destinations"));
+    // The three that exist, and every one of them is the seller's own.
+    expect(destinationRoutes).toHaveLength(3);
+    for (const block of destinationRoutes) {
+      const path = block.match(/"(\/[^"]*)"/)?.[1] ?? "";
+      expect(path.startsWith("/seller/payout-destinations")).toBe(true);
+    }
+    // The one admin route over a payout is the queue read, and it is a GET.
+    const adminBlocks = blocks.filter((block) => block.includes("/admin/"));
+    const adminWithdrawalBlocks = adminBlocks.filter((block) =>
+      block.includes("seller-withdrawals"),
+    );
+    expect(adminWithdrawalBlocks).toHaveLength(1);
+    expect(adminWithdrawalBlocks[0].startsWith("router.get(")).toBe(true);
+    // No admin block names a destination at all.
+    expect(adminBlocks.some((block) => block.includes("payout-destinations"))).toBe(false);
+
+    // C6 and C10 on the registrations themselves: both writes carry the re-authentication
+    // guard, and every route in the group carries the limiter helper. A route added later
+    // without either fails here rather than shipping.
+    const writeBlocks = destinationRoutes.filter((block) => !block.startsWith("router.get("));
+    expect(writeBlocks).toHaveLength(2);
+    for (const block of writeBlocks) {
+      expect(block).toContain("requireRecentReauth");
+      expect(block).toContain("sellerCsrf");
+    }
+    for (const block of blocks.filter((entry) =>
+      entry.includes("/seller/withdrawals") || entry.includes("/seller/payout-destinations"),
+    )) {
+      expect(block).toContain("createRateLimiter(");
+    }
+  });
+
+  it("gives the admin queue a masked read that asks for no identifier", async () => {
+    withdrawals.findMany.mockResolvedValue([
+      {
+        id: "wd_1",
+        shopId: "shop_1",
+        sellerId: "seller_1",
+        amountMinor: 50000,
+        currency: "EGP",
+        methodType: "vodafone",
+        methodMasked: "•••• 5678",
+        status: "pending",
+        requestedAt: new Date("2026-12-08T10:00:00Z"),
+      },
+    ]);
+    const res = response();
+    await adminWithdrawalQueue({ user: { id: "admin_1" } }, res, jest.fn());
+
+    const select = withdrawals.findMany.mock.calls[0][0].select;
+    expect(select).not.toHaveProperty("methodIdentifierHash");
+    expect(select).not.toHaveProperty("methodId");
+    expect(Object.keys(select)).not.toContain("identifierCiphertext");
+    expect(res.body.withdrawals[0].methodMasked).toBe("•••• 5678");
+  });
+});

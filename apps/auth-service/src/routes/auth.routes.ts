@@ -18,6 +18,7 @@ import {
   setDefaultUserAddress,
   updateUserPassword,
   updateSellerPassword,
+  reAuthSeller,
   userForgetPassword,
   userLogin,
   userRegistration,
@@ -101,6 +102,13 @@ router.put("/set-default-address/:addressId", isAuthenticatedFresh, userCsrf, ha
 router.put("/edit-address/:addressId", isAuthenticatedFresh, userCsrf, hasUserAccount, rateLimit(accountWriteLimit("addresses")), editUserAddress);
 router.post("/change-password",isAuthenticatedFresh,changePasswordLimiter,userCsrf,hasUserAccount,updateUserPassword)
 router.post("/change-password-seller",isAuthenticatedFresh,changePasswordLimiter,sellerCsrf,isSeller,updateSellerPassword)
+// The password re-entry that the payout destination routes require: the seller types the
+// password they already have, it is checked against the stored hash, and the marker for
+// this browser's session is written for fifteen minutes. Its limiter is the password
+// change's, because both spend a bcrypt comparison and both are worth guessing at.
+// A session that is already stale cannot re-authenticate: isAuthenticated refuses it first
+// on the token version, so this route cannot be used to keep a dead session alive.
+router.post("/re-auth-seller", isAuthenticated, changePasswordLimiter, sellerCsrf, isSeller, reAuthSeller);
 router.post("/login-admin", loginRateLimiter, accountAttemptGate, loginAdmin);
 router.get("/logged-in-admin", issueCsrfCookie(["admin"]), isAuthenticated, getLoggedInAdmin);
 router.post("/logout-user", logoutLimiter, anyCsrf, logoutUser);

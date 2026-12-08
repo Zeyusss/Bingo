@@ -1,0 +1,62 @@
+// The guard on the one action that can move a seller's money: where it is paid to.
+//
+// A session proves who the caller is, not that the person at the keyboard is the seller. So
+// adding a destination, or changing the identifier on one, also needs a password re-entry
+// within the last fifteen minutes, recorded per session by
+// packages/libs/auth/recent-reauth.ts when the password was actually checked.
+//
+// Three refusals, and none of them is a pass:
+//
+//   no seller on the request      a role guard did not run, or the session is not a
+//                                 seller's. 401.
+//   no marker for this session    no re-authentication on this browser, one that has aged
+//                                 out, or a marker belonging to another account. 403 with
+//                                 the rule's own words and REAUTH_REQUIRED, which is the
+//                                 code the seller screen acts on by asking for the password.
+//   the marker could not be read  Redis is down. 503, because "we could not check" is not
+//                                 "the seller re-authenticated".
+import { Response, NextFunction } from "express";
+import { REFRESH_COOKIE_BY_ROLE } from "../libs/auth/cookie-options";
+import { recentAuthAt, sessionFromRefreshToken } from "../libs/auth/recent-reauth";
+import { reauthRefusal } from "../utils/seller-payout-destinations";
+
+export const requireRecentReauth = async (
+  req: any,
+  res: Response,
+  next: NextFunction,
+) => {
+  const sellerId = req?.seller?.id;
+  if (!sellerId) {
+    return res.status(401).json({ message: "Unauthorized ! Token Missing." });
+  }
+
+  // The marker is keyed by the session, and the session is this browser's seller refresh
+  // token. A refresh token for another account, or for another role, is not this seller's
+  // session: it derives nothing, and the request is refused like a session with no marker.
+  const session = sessionFromRefreshToken(
+    req.cookies?.[REFRESH_COOKIE_BY_ROLE.seller],
+  );
+  const thisSession =
+    session && session.role === "seller" && session.id === String(sellerId)
+      ? session
+      : null;
+
+  let lastAuthAt: Date | null = null;
+  if (thisSession) {
+    try {
+      lastAuthAt = await recentAuthAt(thisSession);
+    } catch {
+      return res.status(503).json({
+        message:
+          "We could not check your recent sign-in. Please try again in a moment.",
+        code: "REAUTH_UNAVAILABLE",
+      });
+    }
+  }
+
+  const refusal = reauthRefusal({ lastAuthAt });
+  if (refusal) {
+    return res.status(403).json({ message: refusal, code: "REAUTH_REQUIRED" });
+  }
+  return next();
+};

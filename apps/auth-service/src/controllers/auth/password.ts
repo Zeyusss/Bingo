@@ -9,6 +9,11 @@ import {
 import bcrypt from "bcryptjs";
 import { hashPassword } from "../../utils/password-hash";
 import { tokenVersionBump } from "../../utils/token-version-guard";
+import { REFRESH_COOKIE_BY_ROLE } from "@packages/libs/auth/cookie-options";
+import {
+  recordRecentAuth,
+  sessionFromRefreshToken,
+} from "@packages/libs/auth/recent-reauth";
 
 // user forget password
 export const userForgetPassword = async (
@@ -311,6 +316,75 @@ export const updateSellerPassword = async (
     await sendPasswordChangedEmail(seller.email, seller.name, "seller");
 
     res.status(200).json({ message: "password updated successfully" });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+// The seller's password re-entry, for the routes that can move their money.
+//
+// This is the mechanism the payout destination routes check: the seller types the password
+// they already have, it is compared against the stored hash, and on a match the marker for
+// this browser's session is written. No second factor, no new secret, and nothing weaker
+// standing in for it - a caller who has not done this is refused at the destination route.
+//
+// The session is the seller refresh token's id, read from the signed httpOnly cookie, so
+// the marker belongs to one browser: a re-authentication in one tab does not unlock another
+// device, and a refresh starts a new session with no marker of its own.
+export const reAuthSeller = async (req: any, res: Response, next: NextFunction) => {
+  try {
+    const sellerId = req.seller?.id;
+    if (!sellerId) {
+      return res.status(401).json({ message: "Unauthorized ! Token Missing." });
+    }
+    const password = typeof req.body?.password === "string" ? req.body.password : "";
+    if (!password) {
+      return next(new ValidationError("Enter your password."));
+    }
+
+    const session = sessionFromRefreshToken(
+      req.cookies?.[REFRESH_COOKIE_BY_ROLE.seller],
+    );
+    if (!session || session.role !== "seller" || session.id !== String(sellerId)) {
+      return res.status(403).json({
+        success: false,
+        message: "Sign in again before changing where your money is sent.",
+        code: "SESSION_STALE",
+      });
+    }
+
+    const seller = await prisma.sellers.findUnique({
+      where: { id: sellerId },
+      select: { id: true, password: true },
+    });
+    if (!seller) {
+      return res.status(401).json({ message: "Forbidden ! User/Seller not found." });
+    }
+    if (!seller.password) {
+      // No password on the account means there is nothing to re-check, so the honest answer
+      // is that this account cannot re-authenticate yet rather than a pass.
+      return res.status(409).json({
+        success: false,
+        message:
+          "This account has no password set, so it cannot be re-confirmed. Set a password first.",
+        code: "REAUTH_UNAVAILABLE",
+      });
+    }
+
+    const matches = await bcrypt.compare(password, seller.password);
+    if (!matches) {
+      return res.status(401).json({
+        success: false,
+        message: "That password is not correct.",
+        code: "REAUTH_FAILED",
+      });
+    }
+
+    await recordRecentAuth(session);
+    return res.status(200).json({
+      success: true,
+      message: "Confirmed. You can change your payout details for the next 15 minutes.",
+    });
   } catch (error) {
     return next(error);
   }
