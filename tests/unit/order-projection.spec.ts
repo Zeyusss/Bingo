@@ -464,7 +464,13 @@ describe("the buyer's order list", () => {
     // nothing on the order - so the row carries it when it exists. Without one the
     // key is absent rather than null, which keeps the list's shape its own.
     db.order_cases.findMany.mockResolvedValue([
-      { orderId: ORDER_ID, refundStatus: "none", decisionOutcome: "no_refund", decidedAt: new Date("2026-12-03T10:00:00.000Z") },
+      {
+        orderId: ORDER_ID,
+        refundStatus: "none",
+        decisionOutcome: "no_refund",
+        decidedAt: new Date("2026-12-03T10:00:00.000Z"),
+        reasonCode: "outside_window",
+      },
     ]);
 
     const orders = await runList();
@@ -472,6 +478,7 @@ describe("the buyer's order list", () => {
     expect(orders[0].caseDecision).toEqual({
       outcome: "no_refund",
       decidedAt: "2026-12-03T10:00:00.000Z",
+      reasonCode: "outside_window",
     });
   });
 

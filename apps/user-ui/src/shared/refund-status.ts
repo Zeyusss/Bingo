@@ -11,6 +11,7 @@
 
 import { isCashOnDelivery } from "@packages/utils/payment-method";
 import {
+  noRefundSentence,
   refundLabelFor,
   refundLineFor,
   type RefundState,
@@ -40,7 +41,16 @@ type OrderRefund = {
    * with no refund writes nothing on the order, so this is the only thing on the
    * payload that can carry the answer.
    */
-  caseDecision?: { outcome?: string | null; decidedAt?: string | null } | null;
+  caseDecision?: {
+    outcome?: string | null;
+    decidedAt?: string | null;
+    /**
+     * Why the decision came out the way it did, from NO_REFUND_REASONS. Optional:
+     * no decision screen exists yet, so most rows carry none, and the sentence is
+     * then read exactly as it was before the vocabulary existed.
+     */
+    reasonCode?: string | null;
+  } | null;
 };
 
 /**
@@ -169,7 +179,11 @@ export const caseRefusedRefund = (order: OrderRefund): boolean =>
  * because the product publishes no support address.
  */
 export const caseRefusedLine = (order: OrderRefund): string | null =>
-  caseRefusedRefund(order) ? "Your case was reviewed and no refund is due on this order." : null;
+  // The sentence, and the reason's clause when the decision recorded one, come from
+  // the shared copy module so the case page cannot describe the same decision in
+  // other words. With no reason the sentence is byte-identical to the one this page
+  // shipped before the vocabulary existed.
+  caseRefusedRefund(order) ? noRefundSentence(order.caseDecision?.reasonCode) : null;
 
 /** The same fact, short, for the order list. */
 export const caseRefusedLabel = (order: OrderRefund): string | null =>

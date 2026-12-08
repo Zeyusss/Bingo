@@ -2818,7 +2818,7 @@ export const getOrderDetails = async (
               // The decision as well as the refund status: a case decided with no
               // refund writes nothing on the order, so the buyer's page had no way
               // to know the question had been answered at all.
-              select: { refundStatus: true, decisionOutcome: true, decidedAt: true },
+              select: { refundStatus: true, decisionOutcome: true, decidedAt: true, reasonCode: true },
             }),
           ])
         : [null, null];
@@ -2867,6 +2867,10 @@ export const getOrderDetails = async (
                 ? {
                     outcome: refundCase.decisionOutcome,
                     decidedAt: refundCase.decidedAt ?? null,
+                    // Why, when the decision recorded a reason. The page appends
+                    // the clause for it and reads its plain sentence otherwise, so
+                    // a null here is a fact, not a gap to be filled in.
+                    reasonCode: refundCase.reasonCode ?? null,
                   }
                 : null,
             }
@@ -3718,12 +3722,15 @@ export const getUserOrders = async (
     // or "manual" on that row would keep a refund label the decision already
     // refused. The newest case is the one that decides both, so one pass fills both.
     const latestCaseRefund = new Map<string, string | null>();
-    const latestCaseDecision = new Map<string, { outcome: string; decidedAt: string | null }>();
+    const latestCaseDecision = new Map<
+      string,
+      { outcome: string; decidedAt: string | null; reasonCode: string | null }
+    >();
     if (orders.length) {
       const caseRows = await prisma.order_cases.findMany({
         where: { orderId: { in: orders.map((order: any) => order.id) } },
         orderBy: { openedAt: "desc" },
-        select: { orderId: true, refundStatus: true, decisionOutcome: true, decidedAt: true },
+        select: { orderId: true, refundStatus: true, decisionOutcome: true, decidedAt: true, reasonCode: true },
       });
       for (const row of caseRows) {
         // Newest first, so the first row seen for an order is its latest case.
@@ -3733,6 +3740,7 @@ export const getUserOrders = async (
           latestCaseDecision.set(row.orderId, {
             outcome: "no_refund",
             decidedAt: row.decidedAt ? new Date(row.decidedAt).toISOString() : null,
+            reasonCode: row.reasonCode ?? null,
           });
         }
       }

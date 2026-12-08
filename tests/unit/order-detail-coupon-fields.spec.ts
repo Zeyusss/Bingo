@@ -204,6 +204,7 @@ describe("getOrderDetails case decision", () => {
       refundStatus: "none",
       decisionOutcome: "no_refund",
       decidedAt,
+      reasonCode: "outside_window",
     });
 
     const { res, next } = await run();
@@ -212,6 +213,27 @@ describe("getOrderDetails case decision", () => {
     expect(res.json.mock.calls[0][0].order.caseDecision).toEqual({
       outcome: "no_refund",
       decidedAt,
+      reasonCode: "outside_window",
+    });
+  });
+
+  it("carries a null reason rather than dropping the key, because a decision without a reason is still a decision", async () => {
+    // The buyer's page reads the reason to append its clause. A missing key and a
+    // null reason would both mean "no reason" to a reader, but only the null one
+    // keeps the field's shape stable across the two screens.
+    const decidedAt = new Date("2026-12-03T10:00:00.000Z");
+    db.order_cases.findFirst.mockResolvedValue({
+      refundStatus: "none",
+      decisionOutcome: "no_refund",
+      decidedAt,
+    });
+
+    const { res } = await run();
+
+    expect(res.json.mock.calls[0][0].order.caseDecision).toEqual({
+      outcome: "no_refund",
+      decidedAt,
+      reasonCode: null,
     });
   });
 
