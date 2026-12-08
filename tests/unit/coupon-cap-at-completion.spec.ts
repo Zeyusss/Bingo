@@ -121,6 +121,30 @@ describe("a code at its usage cap when the money arrives", () => {
     expect(state.usedCount).toBe(1);
     expect(db.coupon_redemptions.create).toHaveBeenCalledTimes(1);
   });
+
+  it("answers the code's cap, not the buyer's own limit, when the completion is over both", async () => {
+    // Both limits are live on this order: the code reached its cap while the
+    // checkout was in flight, and the buyer has already redeemed their one use.
+    // The sentence is the code's, because that is true for every buyer, and it
+    // is the same rule the claim and the coupon validation answer by.
+    //
+    // This is the case that pins the order at completion: the other cases here
+    // pass one limit as null, so swapping completeOrders' two checks leaves them
+    // green. Swap them and this one answers "per-user".
+    const state = { usedCount: 5, maxUses: 5, perUserLimit: 1 };
+    couponRow(state);
+    // The buyer's own redemption landed from the checkout that won.
+    db.coupon_redemptions.count.mockResolvedValue(1);
+
+    const failure = await complete(order()).catch((error: any) => error);
+
+    expect(failure).toBeInstanceOf(CouponCapReachedError);
+    expect(failure.reason).toBe("cap");
+    // Asked before anything is written, so nothing was counted for a discount
+    // that is not given.
+    expect(db.discount_codes.updateMany).not.toHaveBeenCalled();
+    expect(db.coupon_redemptions.create).not.toHaveBeenCalled();
+  });
 });
 
 describe("a per-user limit reached between checkout and payment", () => {

@@ -75,6 +75,16 @@ describe("couponLimitRefusal", () => {
     ).toBeNull();
   });
 
+  it("throws when a per-user limit is asked about without the buyer's count", () => {
+    // Undefined is a caller that forgot to count, and the comparison a missing
+    // number would get is "no uses" - the answer that allows the use. Null is a
+    // real answer: no buyer was identified. Only one of the two may pass
+    // through, and this is the loud one.
+    expect(() => couponLimitRefusal({ perUserLimit: 1 })).toThrow(
+      /without the buyer's held uses/,
+    );
+  });
+
   it("treats a count that is not there as no uses", () => {
     expect(couponLimitRefusal({ usedCount: null, heldForCode: null, maxUses: 1 })).toBeNull();
     expect(couponLimitRefusal({ maxUses: 1 })).toBeNull();

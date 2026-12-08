@@ -145,7 +145,16 @@ export const couponLimitRefusal = ({
     return "cap";
   }
   if (perUserLimit == null) return null;
-  if (usedByBuyer == null) return "no-user";
+  // A caller that passes the limit but not the count has forgotten to read it,
+  // and the comparison a missing number would get is "no uses" - the answer that
+  // allows the use. Undefined says "I did not count"; null says "there was no
+  // buyer to count", which is a real answer. Only the second passes through.
+  if (usedByBuyer === undefined) {
+    throw new Error(
+      "couponLimitRefusal was asked about a per-user limit without the buyer's held uses: pass the count, or null when no buyer was identified",
+    );
+  }
+  if (usedByBuyer === null) return "no-user";
   return usedByBuyer >= perUserLimit ? "per-user" : null;
 };
 
