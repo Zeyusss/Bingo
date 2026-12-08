@@ -119,7 +119,7 @@ const EditProductModal: React.FC<EditProductModalProps> = ({
     }
     
     if (editFormData.sale_price && parseFloat(editFormData.sale_price) <= 0) {
-      newErrors.sale_price = 'Sale price must be greater than 0';
+      newErrors.sale_price = 'Sale price must be above 0';
     }
     
     if (editFormData.stock && parseInt(editFormData.stock) < 0) {
@@ -146,6 +146,16 @@ const EditProductModal: React.FC<EditProductModalProps> = ({
         key => editFormData[key as keyof typeof editFormData] !== originalData[key]
       )
     : false;
+
+  // Whether the product being edited is on sale now. The hint beside the field says
+  // what clearing it would do, and that is only "end the sale" when there is a sale
+  // to end: on a product with no discount the field is empty already and the price it
+  // would name is the one in force, so the hint states the field's rule instead
+  // (row 928).
+  const hasStoredSale =
+    product?.sale_price != null &&
+    product?.regular_price != null &&
+    Number(product.sale_price) < Number(product.regular_price);
 
   const handleSave = () => {
     if (!validateForm()) return;
@@ -382,7 +392,7 @@ const EditProductModal: React.FC<EditProductModalProps> = ({
                       onChange={(e) =>
                         setEditFormData((prev: any) => ({ ...prev, sale_price: e.target.value }))
                       }
-                      placeholder="0.00"
+                      placeholder="No sale price"
                       className={errors.sale_price ? 'border-red-300 focus:border-red-500' : ''}
                     />
                     {errors.sale_price && (
@@ -390,7 +400,17 @@ const EditProductModal: React.FC<EditProductModalProps> = ({
                         <AlertCircle className="h-3 w-3 mr-1" />{errors.sale_price}
                       </p>
                     )}
-                    <p className="text-xs text-gray-500 mt-1">Optional - Leave empty if no sale price</p>
+                    {/* Both states open the same way and each names what the empty
+                        box means there. The rule itself ("above 0") is the error's
+                        sentence, not the hint's: with no sale the field is optional
+                        and empty, and a hint that only states the rule both hides
+                        that empty is valid and repeats the red line 4px above it
+                        (row 928, render review). */}
+                    <p className="text-xs text-gray-500 mt-1">
+                      {hasStoredSale
+                        ? 'Leave it empty to end the sale: the product goes back to its regular price'
+                        : 'Leave it empty for no sale'}
+                    </p>
                   </div>
                   
                   <div>

@@ -30,7 +30,7 @@ jest.mock("@packages/libs/prisma", () => ({
 import prisma from "@packages/libs/prisma";
 import { ValidationError } from "@packages/error-handler";
 import { createDiscountCodes } from "../../apps/product-service/src/controllers/product/discounts";
-import { MAX_ACTIVE_DISCOUNT_CODES } from "../../packages/utils/discount-code";
+import { MAX_ACTIVE_DISCOUNT_CODES, discountCodeCapMessage } from "../../packages/utils/discount-code";
 
 const db = prisma as any;
 
@@ -92,7 +92,10 @@ it("refuses the code that would go past the cap, in the words the page uses", as
   const refusal = next.mock.calls[0][0];
   expect(refusal).toBeInstanceOf(ValidationError);
   expect(refusal.statusCode).toBe(400);
-  expect(refusal.message).toBe(
+  // The same sentence the page's toast shows (row 925): one function, so the two
+  // surfaces cannot drift into naming different numbers.
+  expect(refusal.message).toBe(discountCodeCapMessage());
+  expect(discountCodeCapMessage()).toBe(
     `You can only create up to ${MAX_ACTIVE_DISCOUNT_CODES} discount codes.`,
   );
 });

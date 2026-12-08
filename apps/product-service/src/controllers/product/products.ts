@@ -1,5 +1,5 @@
 import { checkProductUpdate } from "../../utils/check-product-update";
-import { resolveSalePrice } from "../../utils/sale-price";
+import { resolveSalePrice, salePriceIsCleared } from "../../utils/sale-price";
 import { visibleShopIds } from "../../utils/shop-visibility";
 import { AuthError, NotFoundError, ValidationError } from "@packages/error-handler";
 import prisma from "@packages/libs/prisma";
@@ -329,17 +329,27 @@ export const applyProductUpdate = async (
     ) {
       return next(new ValidationError("regular_price must be a number greater than 0"));
     }
+    // Row 928: an emptied field is the seller asking to end the sale, not a bad
+    // number. Only a value that is neither empty nor a usable price is refused,
+    // and the message says which of the two the field takes - the old one named a
+    // rule the seller had not broken and left them no way to clear the price.
     if (
       sale_price !== undefined &&
+      !salePriceIsCleared(sale_price) &&
       (isNaN(parseFloat(sale_price)) || parseFloat(sale_price) <= 0)
     ) {
-      return next(new ValidationError("sale_price must be a number greater than 0"));
+      return next(
+        new ValidationError(
+          "Sale price must be above 0, or leave it empty to end the sale",
+        ),
+      );
     }
     if (stock !== undefined && (isNaN(parseInt(stock)) || parseInt(stock) < 0)) {
       return next(new ValidationError("stock cannot be negative"));
     }
     if (
       sale_price !== undefined &&
+      !salePriceIsCleared(sale_price) &&
       regular_price !== undefined &&
       parseFloat(sale_price) > parseFloat(regular_price)
     ) {

@@ -12,6 +12,7 @@ import {
 import {
   MAX_ACTIVE_DISCOUNT_CODES,
   canCreateDiscountCode,
+  discountCodeCapMessage,
   summarizeDiscountCodes,
 } from "@packages/utils/discount-code";
 
@@ -108,7 +109,7 @@ export const createDiscountCodes = async (
       if (!canCreateDiscountCode(await liveCodes())) {
         return next(
           new ValidationError(
-            `You can only create up to ${MAX_ACTIVE_DISCOUNT_CODES} discount codes.`,
+            discountCodeCapMessage(),
           ),
         );
       }
@@ -156,7 +157,7 @@ export const createDiscountCodes = async (
         await prisma.discount_codes.deleteMany({ where: { id: discount_code.id } });
         return next(
           new ValidationError(
-            `You can only create up to ${MAX_ACTIVE_DISCOUNT_CODES} discount codes.`,
+            discountCodeCapMessage(),
           ),
         );
       }

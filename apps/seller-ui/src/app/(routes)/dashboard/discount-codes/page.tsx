@@ -14,6 +14,7 @@ import { Skeleton } from "apps/seller-ui/src/shared/components/ui/skeleton";
 import {
   MAX_ACTIVE_DISCOUNT_CODES,
   canCreateDiscountCode,
+  discountCodeCapMessage,
   summarizeDiscountCodes,
 } from "@packages/utils/discount-code";
 
@@ -73,8 +74,13 @@ const Page = () => {
   }
 
   const onSubmit = (data: any) => {
-    if (discountCodes.length >= 8) {
-      toast.error("You can only create up to 8 discount codes.");
+    // Row 925: this was a second copy of the cap, counting every code the shop
+    // holds instead of the live ones - so eight codes with three expired opened
+    // the form and then refused the save, in words that named a different number
+    // from the one the button and the server use. It asks the button's question
+    // and refuses in the server's sentence.
+    if (!canCreateDiscountCode(discountCodes)) {
+      toast.error(discountCodeCapMessage());
       return;
     }
     // Optional expiry: the code stops working at the end of the chosen day.
@@ -133,6 +139,12 @@ const Page = () => {
                 <p className="text-xs text-gray-500 mt-1">
                   of {MAX_ACTIVE_DISCOUNT_CODES} maximum
                   {totalCodes > activeCodes ? ` · ${totalCodes} in total` : ''}
+                </p>
+                {/* Whether the cap is real, said plainly: the server counts the
+                    same codes with the same rule when a code is saved (row 447),
+                    so this is a limit and not a hint on this screen. */}
+                <p className="text-xs text-gray-500 mt-1">
+                  Checked when a code is saved, not only on this page
                 </p>
               </div>
               <div className="bg-blue-100 p-3 rounded-full">
