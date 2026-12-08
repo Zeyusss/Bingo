@@ -84,6 +84,9 @@ it("refreshes the paid list when a payout is recorded from this screen", async (
   fireEvent.click(await screen.findByText(/Mark paid/i));
   fireEvent.click(await screen.findByText(/I checked this account/i));
   await waitFor(() => expect(http.post).toHaveBeenCalledWith(expect.stringContaining("/verify-account")));
+  // The account check invalidates the paid list too, so the spy is cleared here: without this
+  // the case passes on that call alone and would not notice the decide path losing its own.
+  invalidated.mockClear();
 
   const settledInput = await screen.findByPlaceholderText("0.00");
   fireEvent.change(settledInput, { target: { value: "445.00" } });
