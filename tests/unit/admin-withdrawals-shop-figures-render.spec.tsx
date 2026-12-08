@@ -84,23 +84,6 @@ it("shows a dash, not zero, when the figure could not be read", async () => {
   expect(holdsCell(container)).not.toContain("0.00 EGP");
 });
 
-it("says how much more a request needs than the shop holds", async () => {
-  serve([{ ...baseRow, availableMinor: 12000, owedMinor: 0 }]);
-
-  const { container } = renderPage();
-
-  await waitFor(() => expect(holdsCell(container)).toContain("needs 330.00 EGP more"));
-});
-
-it("says nothing about headroom when the shop holds enough", async () => {
-  serve([{ ...baseRow, amountMinor: 45000, availableMinor: 90000, owedMinor: 0 }]);
-
-  const { container } = renderPage();
-
-  await waitFor(() => expect(holdsCell(container)).toContain("900.00 EGP"));
-  expect(holdsCell(container)).not.toContain("more");
-});
-
 it("stamps the header with when the figures were read", async () => {
   serve([{ ...baseRow, availableMinor: 12000, owedMinor: 0 }], {
     figuresAsOf: "2026-12-14T09:52:00.000Z",

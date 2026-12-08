@@ -446,7 +446,10 @@ export const adminWithdrawalQueue = async (_req: any, res: Response, next: any) 
     const rows = await prisma.withdrawal_requests.findMany({
       where: { status: { in: ["pending", "approved"] } },
       orderBy: { requestedAt: "asc" },
-      take: 100,
+      // One more than the page shows: with exactly 100 waiting requests `rows.length >= 100`
+      // claimed the list had been cut and the screen promised a rest that was empty. The
+      // 101st row is read only to answer that question and is not returned.
+      take: 101,
       select: {
         id: true,
         shopId: true,
@@ -466,10 +469,11 @@ export const adminWithdrawalQueue = async (_req: any, res: Response, next: any) 
         settlementExpectation: true,
       },
     });
+    const page = rows.length > 100 ? rows.slice(0, 100) : rows;
     // Two batched reads for the whole page, never one per row: the queue is up to 100 rows
     // and a per-row lookup is 200 round trips on the screen an admin pays from.
-    const shopIds = [...new Set(rows.map((row) => String(row.shopId)))];
-    const sellerIds = [...new Set(rows.map((row) => String(row.sellerId)))];
+    const shopIds = [...new Set(page.map((row) => String(row.shopId)))];
+    const sellerIds = [...new Set(page.map((row) => String(row.sellerId)))];
     const [shops, sellers] = await Promise.all([
       prisma.shops.findMany({ where: { id: { in: shopIds } }, select: { id: true, name: true } }),
       prisma.sellers.findMany({
@@ -497,14 +501,15 @@ export const adminWithdrawalQueue = async (_req: any, res: Response, next: any) 
     );
     return res.status(200).json({
       success: true,
-      withdrawals: attachShopFigures(withShopAndSellerNames(rows, shops, sellers), figuresByShop),
+      withdrawals: attachShopFigures(withShopAndSellerNames(page, shops, sellers), figuresByShop),
       // Every figure on this page was read in this one request, so one timestamp covers them
       // all. The screen prints it, because a balance read at page load is a decision aid that
       // goes stale while the tab sits open - and it can never be the guard.
       figuresAsOf: new Date().toISOString(),
       // The queue takes the 100 oldest waiting requests. Saying so is the difference between a
-      // list that is complete and a list nobody can tell was cut.
-      hasMore: rows.length >= 100,
+      // list that is complete and a list nobody can tell was cut - and the extra row read above
+      // is what makes the sentence true rather than a guess.
+      hasMore: rows.length > 100,
     });
   } catch (error) {
     return next(error);

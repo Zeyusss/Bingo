@@ -252,15 +252,6 @@ const WithdrawalsQueuePage = () => {
                           {egp(row.owedMinor, row.currency)} under zero
                         </div>
                       ) : null}
-                      {/* Headroom: how much more this request needs than the shop holds, said
-                          only when it needs more. A fact about the two numbers, not a verdict
-                          on the button. */}
-                      {typeof row.availableMinor === "number" &&
-                      row.availableMinor < row.amountMinor ? (
-                        <div className="mt-0.5 text-xs text-amber-700">
-                          needs {egp(row.amountMinor - row.availableMinor, row.currency)} more
-                        </div>
-                      ) : null}
                     </>
                   ) : (
                     <span className="text-gray-400">—</span>
