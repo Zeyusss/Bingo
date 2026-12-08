@@ -18,6 +18,9 @@ jest.mock("@packages/libs/prisma", () => {
     // that never earned: no credit means no reversal to write.
     ledger_entries: { create: jest.fn(), findMany: jest.fn(async () => []) },
     ledger_refusals: { create: jest.fn() },
+    // The shop's money barrier: every transactional ledger write takes it, so a reversal
+    // and a payout cannot commit from one snapshot.
+    wallet_locks: { upsert: jest.fn(async () => ({ serial: 1 })) },
     // The seller's release delay: the one read the ledger writer makes that nothing else
     // in this transaction makes, which is what makes it the marker for "the writer ran
     // through the transaction" rather than through the plain client.

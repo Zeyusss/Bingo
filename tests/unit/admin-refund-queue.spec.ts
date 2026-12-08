@@ -38,12 +38,18 @@ jest.mock("@packages/libs/logs/structured-logger", () => {
 // spec: this file proves the settle route reaches it, and the writer's arithmetic is
 // proved against a real database elsewhere. Removing the call fails this case.
 const mockSyncQuietly = jest.fn();
-const mockSyncInTransaction = jest.fn(async () => ({ written: [], skipped: "", refusals: [] }));
+const mockSyncInTransaction = jest.fn(
+  async (_orderId: string, _client: any, _options?: Record<string, any>) => ({
+    written: [],
+    skipped: "",
+    refusals: [],
+  }),
+);
 jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
   syncSellerLedgerQuietly: (...args: any[]) => mockSyncQuietly(...args),
   // The reversal now commits inside the route's own transaction, so the route asks the
   // writer by the name that says so and hands it the transaction client.
-  syncSellerLedgerInTransaction: (...args: any[]) => mockSyncInTransaction(...(args as [])),
+  syncSellerLedgerInTransaction: (...args: [string, any, any?]) => mockSyncInTransaction(...args),
   syncSellerLedgerForOrder: jest.fn(),
   readShopLedger: jest.fn(),
   heldMinorForShop: jest.fn(),

@@ -1491,12 +1491,20 @@ model withdrawal_holds {
   updatedAt DateTime @updatedAt
 }
 
-// One row per shop, written only to serialize the write that decides which payout destination
-// is the default. Two transactions that bump the same document cannot both commit, so a pair of
-// concurrent creates cannot both end up flagged default. It holds no money and its counter
-// means nothing - only the write matters. Created on first use, and the unique index on shopId
-// keeps it one row per shop (`npx prisma db push` creates it); if that index is ever missing the
-// bump still conflicts, it just matches more than one row.
+// One row per shop, written only to serialize the money movements that read the same
+// balance: a payout's debit and a refund's reversal touch no common document, so without a
+// shared write two transactions over disjoint documents both commit from one snapshot and the
+// shop is paid money the balance never held. It holds no money and its counter means nothing -
+// only the write matters. Created on first use; the unique index on shopId keeps it one row
+// per shop (`npx prisma db push` creates it), and if the index is missing the bump still
+// conflicts, it just matches more than one row and the writer retries.
+model wallet_locks {
+  id        String   @id @default(auto()) @map("_id") @db.ObjectId
+  shopId    String   @unique @db.ObjectId
+  serial    Int      @default(0)
+  updatedAt DateTime @updatedAt
+}
+
 model payout_default_guards {
   id     String @id @default(auto()) @map("_id") @db.ObjectId
   shopId String @unique @db.ObjectId

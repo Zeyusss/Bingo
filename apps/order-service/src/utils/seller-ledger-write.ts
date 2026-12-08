@@ -20,6 +20,7 @@
 // the orders to prove it.
 import prisma from "@packages/libs/prisma";
 import { isCashOnDelivery } from "@packages/utils/payment-method";
+import { bumpWalletLock } from "./wallet-lock";
 import { orderMoneyOf } from "@packages/utils/order-money";
 import {
   DEFAULT_RELEASE_DELAY_DAYS,
@@ -179,7 +180,7 @@ export type SyncResult = {
  */
 export const syncSellerLedgerForOrder = async (
   orderId: string,
-  options: { refundEventId?: string; refundSettled?: boolean } = {},
+  options: { refundEventId?: string; refundSettled?: boolean; barrier?: boolean } = {},
   client: any = prisma,
 ): Promise<SyncResult> => {
   const order = (await client.orders.findUnique({
@@ -192,6 +193,15 @@ export const syncSellerLedgerForOrder = async (
 
   const written: string[] = [];
   const shopId = String(order.shopId);
+
+  // The shop's barrier, when this writer is running inside the caller's transaction. The
+  // order read above is this transaction's first read, so the snapshot is already taken:
+  // taking the barrier now means a payout that committed after it will make this write
+  // conflict, and the caller's retry re-reads the balance and refuses. Without it a reversal
+  // and a payout touch no common document and both commit from one snapshot.
+  if (options.barrier === true) {
+    await bumpWalletLock(client, shopId);
+  }
 
   // The earning first, and its row is read back rather than assumed: an order
   // that earned last week at a different release delay keeps the delay it
@@ -412,7 +422,7 @@ export const syncSellerLedgerInTransaction = async (
   orderId: string,
   tx: any,
   options: { refundEventId?: string; refundSettled?: boolean } = {},
-): Promise<SyncResult> => syncSellerLedgerForOrder(orderId, options, tx);
+): Promise<SyncResult> => syncSellerLedgerForOrder(orderId, { ...options, barrier: true }, tx);
 
 /**
  * Sync without ever failing the caller. Every caller of this is a request or a
