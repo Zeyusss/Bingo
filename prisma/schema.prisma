@@ -1239,6 +1239,120 @@ model ledger_entries {
   @@index([shopId, createdAt])
 }
 
+// Where a seller can be paid, in the terms the payout rail speaks: an issuer and the
+// identifiers that issuer needs. There is no provider-side account on this row and no
+// onboarding beyond the identifiers being checked - the platform holds one merchant
+// account and sends money out of it, so a seller connects nothing and hands back no
+// provider id.
+//
+// The destination is stored as the seller typed it, because a person reads it to send the
+// money, and it is copied onto each request when the request is made: editing or
+// archiving a destination later cannot rewrite where an older payout went.
+model seller_payout_methods {
+  id         String   @id @default(auto()) @map("_id") @db.ObjectId
+  shopId     String   @db.ObjectId
+  sellerId   String   @db.ObjectId
+  // vodafone | etisalat | orange | bank_wallet | bank_card | instant_bank | post
+  // The seven the rail accepts. Which identifiers are required follows from this value,
+  // and that rule lives in packages/utils/seller-withdrawal.ts, not here.
+  issuer     String
+  // The name on the account, as the seller wrote it. Money sent to a wallet number with
+  // the wrong name is a refund waiting to happen, so this is required for every issuer.
+  holderName String
+  // What the seller calls it, so two of their own numbers are told apart in a list.
+  label      String
+  // A wallet number: 11 digits with a leading 0.
+  msisdn              String?
+  // A bank account number or an IBAN: EG followed by 27 digits.
+  bankCardNumber      String?
+  // The rail's own bank code for the destination bank.
+  bankCode            String?
+  // The rail's word for how a bank payout should be presented, passed through rather
+  // than interpreted: it is the provider's vocabulary, not ours.
+  bankTransactionType String?
+  // An Egyptian national ID, 14 digits, for a Post payout.
+  nationalId String?
+  // unverified | verified | rejected. A destination nobody has checked can still be
+  // saved; a payout to it waits for this to be verified, and that wait is stated rather
+  // than discovered.
+  verifiedStatus String    @default("unverified")
+  verifiedAt     DateTime?
+  isDefault      Boolean   @default(false)
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+  // Archived rather than deleted: a request points at it, and a deleted destination
+  // would leave a payout record pointing at nothing.
+  archivedAt     DateTime?
+
+  @@index([shopId, archivedAt])
+}
+
+// One request to be paid, and its whole life.
+//
+// The amount is fixed when the request is made and never recomputed: what the seller
+// asked for is what a person approves or declines, and a balance that moved in between is
+// their decision rather than a number that changes under them.
+//
+// Approval is not settlement. The rail settles differently by channel - a wallet is final
+// on the spot, a card payout takes up to three working days, an instant bank transfer is
+// asynchronous and final within hours - so an approved row carries what its channel
+// promised and is finished only when settledAt is written. An approved row without it is
+// money on its way, not money that failed.
+//
+// Paying one writes a ledger_entries row of entryType withdrawal_paid against the shop,
+// which is the movement the wallet's balance already reads.
+model withdrawal_requests {
+  id          String @id @default(auto()) @map("_id") @db.ObjectId
+  shopId      String @db.ObjectId
+  sellerId    String @db.ObjectId
+  amountMinor Int
+  // The destination as it read at request time: the row, its issuer, the identifier the
+  // money is sent to, and the line a person reads before sending it.
+  methodId         String @db.ObjectId
+  methodIssuer     String
+  methodIdentifier String
+  methodSummary    String
+  // pending | approved | declined | cancelled
+  status String @default("pending")
+  // What the channel promised when the request was approved: instant | hours |
+  // working_days | cutoff. A cut-off is its own kind because Egypt Post settles by the
+  // time of day the payout was submitted, not by a duration. Null until approval, because
+  // before that there is nothing to promise.
+  settlementExpectation String?
+  // When the channel said the money was final.
+  settledAt     DateTime?
+  requestedAt   DateTime  @default(now())
+  decidedAt     DateTime?
+  decidedBy     String?   @db.ObjectId
+  // Why it was declined, in the words the seller needs. A request refused with no reason
+  // is a support message waiting to happen.
+  decisionNote  String?
+  // The rail's own transaction_id from the disburse response - written by the send path
+  // and not typed by a person. An approval that records no reference is a claim that money
+  // moved with nothing behind it.
+  payoutReference String?
+  payoutAt        DateTime?
+  cancelledAt     DateTime?
+  // Whether the fee came out of what the seller received. Null is "nobody has decided":
+  // the rail charges fees and VAT to our balance unless the payout asks otherwise, and
+  // which side pays is a product decision, so this column has no default and the payout
+  // path refuses to send while it is null.
+  customerBearsFees Boolean?
+  // Unique: a retried request, a double click and a resubmitted form name the same action
+  // once, and the database refuses the second rather than a read another request can slip
+  // past.
+  idempotencyKey String   @unique
+  updatedAt      DateTime @updatedAt
+
+  // The seller's own list, newest first.
+  @@index([shopId, status])
+  // The queue of what is waiting, oldest first.
+  @@index([status, requestedAt])
+  // The recipient's caps: a wallet is capped per day and per month across every payout to
+  // the same number, so that sum runs over this index and not over one shop's rows.
+  @@index([methodIdentifier, status, payoutAt])
+}
+
 // A paid session whose completion was refused while a case held the money. That
 // path cannot refund and cannot close, and the webhook may not ack the event, so
 // the obligation is written here and drained by the case's own decision, which is
