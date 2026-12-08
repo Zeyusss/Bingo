@@ -2065,3 +2065,100 @@ describe("the seller's loss on a lost chargeback", () => {
     expect(balance()).toBe(0);
   });
 });
+
+// Row 1102: a chargeback outranks a refunding decision.
+//
+// The dispute handler leaves a queued refund's status alone so a won dispute can
+// resume it, and a cash decision's "manual_pending" is deliberately not in the
+// refund-state block list - it is the reservation this lane writes. So a case
+// reopened on a chargeback the shop lost could still refund at the provider on a
+// payment the bank had already returned to the buyer.
+describe("a chargeback outranks a refunding decision", () => {
+  const { DISPUTE_RECONCILIATION_REASON } = require("@packages/utils/reconciliation-reason");
+  const { syncSellerLedgerInTransaction } = require("../../apps/order-service/src/utils/seller-ledger-write");
+
+  const disputed = () => ({
+    ...order,
+    needsReconciliationAt: new Date(),
+    reconciliationReason: DISPUTE_RECONCILIATION_REASON,
+  });
+
+  it("refuses a refunding decision while the payment is in an open dispute, and calls no provider", async () => {
+    prisma.orders.findUnique.mockResolvedValue(disputed());
+    const refund = jest.fn();
+    provider(refund);
+
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+    expect(result).toMatchObject({ ok: false, code: 409, reason: "chargeback_dispute" });
+    expect(refund).not.toHaveBeenCalled();
+    expect(prisma.__tx.order_cases.updateMany).not.toHaveBeenCalled();
+    expect(prisma.__tx.ledger_entries.create).not.toHaveBeenCalled();
+    expectClaimReleased();
+  });
+
+  it("closes without a payout when the chargeback was lost, releases the reservation, and sends nothing", async () => {
+    prisma.order_cases.findUnique.mockResolvedValue({
+      ...openCase,
+      status: "open",
+      refundStatus: "manual_pending",
+      decisionAmountMinor: 30_00,
+    });
+    prisma.orders.findUnique.mockResolvedValue({
+      ...order,
+      refundedMinor: 30_00,
+      chargebackLostAt: new Date(),
+      chargebackLostMinor: 80_00,
+    });
+    prisma.__tx.orders.findUnique.mockResolvedValue({
+      refundedMinor: 30_00,
+      refundStatus: "manual_pending",
+    });
+    const refund = jest.fn();
+    provider(refund);
+
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+    expect(result).toMatchObject({
+      ok: true,
+      closedWithoutPayout: "chargeback",
+      amountMinor: 0,
+      refundStatus: "manual_settled",
+    });
+    // Nothing was sent, so there is no provider refund and no platform refund row.
+    expect(refund).not.toHaveBeenCalled();
+    expect(prisma.__tx.ledger_entries.create).not.toHaveBeenCalled();
+    // The reservation this case held is released, and the order stops asking for a
+    // refund that will never be sent.
+    const writes = prisma.__tx.orders.updateMany.mock.calls.map((c: any[]) => c[0]);
+    expect(writes.some((w: any) => w.data?.refundedMinor === 0)).toBe(true);
+    expect(
+      writes.some((w: any) => w.where?.refundStatus === "manual_pending" && w.data?.refundStatus === null),
+    ).toBe(true);
+    const caseWrite = prisma.__tx.order_cases.updateMany.mock.calls[0][0];
+    expect(caseWrite.data.refundStatus).toBe("manual_settled");
+    expect(String(caseWrite.data.refundReference)).toContain("not paid by hand");
+    // The seller's debit is asked for in the transaction that closed the case.
+    expect(syncSellerLedgerInTransaction).toHaveBeenCalledWith("order-1", prisma.__tx, {
+      refundEventId: "chargeback-lost",
+    });
+  });
+
+  it("asks the guard again immediately before the provider call, and sends nothing when it landed", async () => {
+    prisma.orders.findUnique
+      .mockResolvedValueOnce({ ...order })
+      .mockResolvedValueOnce({ ...order, chargebackLostAt: new Date(), chargebackLostMinor: 80_00 });
+    const refund = jest.fn();
+    provider(refund);
+
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+    expect(result).toMatchObject({ ok: false, code: 409, reason: "chargeback_dispute" });
+    // What the transaction did, not that it threw: nothing.
+    expect(refund).not.toHaveBeenCalled();
+    expect(prisma.__tx.order_cases.updateMany).not.toHaveBeenCalled();
+    expect(prisma.__tx.orders.updateMany).not.toHaveBeenCalled();
+    expect(prisma.__tx.ledger_entries.create).not.toHaveBeenCalled();
+    expectClaimReleased();
+  });
+});

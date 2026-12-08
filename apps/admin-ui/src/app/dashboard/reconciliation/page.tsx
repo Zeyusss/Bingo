@@ -162,6 +162,21 @@ const LOST_CLAIM_ROW_SENTENCE =
 
 // The date in the row, so an admin on the phone can say "the order from
 // 2 December, e0f001" and paste the id from the copy control.
+// Whether the row offers the lost-chargeback control, from the one definition the
+// route uses. A row whose refund is still marked pending is the case this screen
+// cannot answer - whether that money is still moving is at the payment provider - so
+// the control is offered and the route asks, rather than a refusal that no control
+// can move (row 1102).
+const offersChargebackClose = (row: ReconciliationQueueRow) => {
+  const close = lostChargebackCloseable(row);
+  return close.ok || close.needsProviderCheck === true;
+};
+
+const chargebackCloseAsksProvider = (row: ReconciliationQueueRow) => {
+  const close = lostChargebackCloseable(row);
+  return close.ok === false && close.needsProviderCheck === true;
+};
+
 const orderDate = (stamp: string) => {
   const date = new Date(stamp);
   if (Number.isNaN(date.getTime())) return "";
@@ -430,7 +445,7 @@ const ReconciliationQueuePage = () => {
                         {/* A lost-chargeback row says the same thing in the action cell,
                             in a column wide enough to read. Printing it here too put a
                             13-line sliver beside the sentence that repeats it. */}
-                        {ownReason(row.reconciliationReason) && !lostChargebackCloseable(row).ok && (
+                        {ownReason(row.reconciliationReason) && !offersChargebackClose(row) && (
                           <div className="mt-1 max-w-xs text-xs text-gray-500">
                             {ownReason(row.reconciliationReason)}
                           </div>
@@ -508,7 +523,7 @@ const ReconciliationQueuePage = () => {
                             {LOST_CLAIM_ROW_SENTENCE}
                           </div>
                         )}
-                        {lostChargebackCloseable(row).ok ? (
+                        {offersChargebackClose(row) ? (
                           <div className="flex flex-col items-end gap-1">
                             <button
                               onClick={() => void recordChargebackLoss(row)}
@@ -523,10 +538,9 @@ const ReconciliationQueuePage = () => {
                               id={`action-why-${row.id}`}
                               className="max-w-[18rem] text-[11px] leading-snug text-gray-500"
                             >
-                              The chargeback was lost, so the money is the bank&apos;s. This records
-                              what the bank took and clears the stamp; the order keeps its status,
-                              its stock and its refunded amount.
-                              This order is held until that is recorded.
+                              {chargebackCloseAsksProvider(row)
+                                ? "The refund on this order is still pending. Recording the loss asks the payment provider first: if nothing is live there, the loss is recorded and the queued refund is abandoned; if the money is still moving, nothing is written."
+                                : "The chargeback was lost, so the money is the bank's. This records what the bank took and clears the stamp; the order keeps its status, its stock and its refunded amount. This order is held until that is recorded."}
                             </p>
                           </div>
                         ) : rowMoney(row) === "full" ? (

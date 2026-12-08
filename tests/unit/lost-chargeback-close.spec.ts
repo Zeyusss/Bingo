@@ -9,13 +9,16 @@
 //
 // These pin the third outcome: the stamp comes off, what the bank took is written
 // on the order, and nothing else about the order changes.
-jest.mock("@packages/libs/prisma", () => ({
-  __esModule: true,
-  default: {
+jest.mock("@packages/libs/prisma", () => {
+  // One double for both clients: the close's writes run inside $transaction, and these
+  // cases assert on the write the route made, not on which client carried it.
+  const db: any = {
     orders: { findUnique: jest.fn(), updateMany: jest.fn() },
     audit_logs: { create: jest.fn().mockResolvedValue({}) },
-  },
-}));
+  };
+  db.$transaction = jest.fn(async (fn: any) => fn(db));
+  return { __esModule: true, default: db };
+});
 jest.mock("@packages/libs/logs/structured-logger", () => ({
   createLogger: () => ({ info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() }),
 }));
@@ -32,6 +35,12 @@ jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
 const refundStateAtProvider = jest.fn();
 jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
   refundStateAtProvider: (...a: any[]) => refundStateAtProvider(...a),
+}));
+// The seller's debit is the ledger writer's job, proved in its own specs. What these
+// cases assert is that the close asks for it, in the transaction that wrote the loss.
+const syncSellerLedgerInTransaction = jest.fn();
+jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
+  syncSellerLedgerInTransaction: (...a: any[]) => syncSellerLedgerInTransaction(...a),
 }));
 
 import prisma from "@packages/libs/prisma";
@@ -96,6 +105,8 @@ beforeEach(() => {
   db.audit_logs.create.mockResolvedValue({});
   completeOrders.mockReset();
   refundStateAtProvider.mockReset();
+  syncSellerLedgerInTransaction.mockReset();
+  syncSellerLedgerInTransaction.mockResolvedValue({ written: [], dropped: null, refusals: [] });
 });
 
 describe("closing a lost chargeback", () => {
@@ -198,12 +209,78 @@ describe("closing a lost chargeback", () => {
     expect(db.orders.updateMany.mock.calls[0][0].data.chargebackLostAt).toBeInstanceOf(Date);
   });
 
-  it("refuses an order whose refund is on its way", async () => {
+  it("asks the provider about a pending refund and closes when nothing is live, abandoning it", async () => {
+    // Row 1102: the order says a refund is in the refund path. If nothing is live at the
+    // provider, that refund is not owed - the bank already returned the buyer's money -
+    // so the loss is the whole story and the queued refund is abandoned.
+    refundStateAtProvider.mockResolvedValue("none");
+    const { res } = await call(
+      undefined,
+      lostChargebackOrder({ refundStatus: "pending", refundOwedMinor: 48700 }),
+    );
+
+    expect(statusOf(res)).toBe(200);
+    expect(refundStateAtProvider).toHaveBeenCalledTimes(1);
+    expect(refundStateAtProvider.mock.calls[0][0]).toMatchObject({
+      id: ORDER_ID,
+      paymentIntentId: "pi_1",
+      total: 487,
+    });
+    const write = db.orders.updateMany.mock.calls[0][0];
+    // The status it read is in the clause, so a refund that settled in between makes
+    // this match nothing instead of being overwritten.
+    expect(write.where.refundStatus).toBe("pending");
+    expect(write.data.refundStatus).toBeNull();
+    expect(write.data.refundOwedMinor).toBeNull();
+    expect(write.data.refundNote).toContain("was not sent");
+    // The audit row is the only record that a refund was ever expected here: the
+    // order's own fields are cleared by the same commit.
+    const row = db.audit_logs.create.mock.calls[0][0].data;
+    expect(row.metadata).toMatchObject({
+      providerAsked: true,
+      moneyMoved: false,
+      refundAbandoned: true,
+      refundAbandonedMinor: 48700,
+      refundAbandonedStatus: "pending",
+    });
+    // The seller's debit lands in the same commit as the loss.
+    expect(syncSellerLedgerInTransaction).toHaveBeenCalledWith(ORDER_ID, db);
+  });
+
+  it("refuses while the provider still shows the refund moving", async () => {
+    refundStateAtProvider.mockResolvedValue("inflight");
     const { res } = await call(undefined, lostChargebackOrder({ refundStatus: "pending" }));
 
     expect(statusOf(res)).toBe(409);
-    expect(refusal(res)).toContain("refund path");
+    expect(refusal(res)).toContain("still in flight");
     expect(db.orders.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("refuses when the provider shows the refund went through, and names the double payment", async () => {
+    refundStateAtProvider.mockResolvedValue("succeeded");
+    const { res } = await call(undefined, lostChargebackOrder({ refundStatus: "pending" }));
+
+    expect(statusOf(res)).toBe(409);
+    expect(refusal(res)).toContain("twice");
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("refuses when the provider cannot be read", async () => {
+    refundStateAtProvider.mockResolvedValue("unknown");
+    const { res } = await call(undefined, lostChargebackOrder({ refundStatus: "pending" }));
+
+    expect(statusOf(res)).toBe(409);
+    expect(refusal(res)).toContain("could not be read");
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("asks the provider only on a row whose refund is in the path", async () => {
+    await call(undefined, lostChargebackOrder({ refundStatus: "disputed" }));
+
+    expect(refundStateAtProvider).not.toHaveBeenCalled();
+    // The debit is asked for on every close: a row that never carried "disputed" has
+    // nothing else that would have written it.
+    expect(syncSellerLedgerInTransaction).toHaveBeenCalledTimes(1);
   });
 
   it("takes the dispute's own status off the order it closes", async () => {
@@ -232,9 +309,10 @@ describe("closing a lost chargeback", () => {
     expect(db.orders.updateMany).not.toHaveBeenCalled();
   });
 
-  it("throws when the disputed status cannot be cleared", async () => {
-    // The loss was written and the order still reads "disputed": that is the dead end
-    // again, so it is thrown loudly instead of returned as a success.
+  it("throws, and rolls the whole close back, when the disputed status cannot be cleared", async () => {
+    // The loss and the status write are one commit: if the status cannot be cleared
+    // the loss must not stand either, or the order reads "disputed" with a loss on it,
+    // which is the same dead end in a smaller form. So it is thrown loudly.
     db.orders.findUnique.mockResolvedValue(lostChargebackOrder({ refundStatus: "disputed" }));
     db.orders.updateMany
       .mockResolvedValueOnce({ count: 1 })
@@ -244,7 +322,7 @@ describe("closing a lost chargeback", () => {
 
     expect(statusOf(res)).not.toBe(200);
     expect(next).toHaveBeenCalled();
-    expect(String((next.mock.calls[0][0] as Error)?.message)).toContain("still reads as disputed");
+    expect(String((next.mock.calls[0][0] as Error)?.message)).toContain("nothing was written");
   });
 
   it("refuses an order that is not stamped", async () => {
