@@ -26,7 +26,7 @@ import { unset } from "@packages/libs/mongo/unset";
 // discounts add up to exactly what the session total subtracted (row 500). The
 // line arithmetic and the rounding itself live in utils/money, so this file and
 // the session total cannot round the same sums two different ways.
-import { platformFeeMinorUnits } from "@packages/utils/platform-fee";
+import { platformFeeMinorUnits, splitSessionFee } from "@packages/utils/platform-fee";
 import { currentPlatformFeeRate } from "../../utils/platform-fee-rate";
 
 import Stripe from "stripe";
@@ -490,45 +490,6 @@ export const createPaymentIntent = async (
     // way Stripe splits a proportional application-fee reversal, and the last
     // order takes whatever the rounding left so the rows sum to exactly what the
     // intent charged.
-    const splitSessionFee = (
-      rows: Array<{ id: string; total?: number | null; discountAmount?: number | null }>,
-      feeMinor: number,
-      preCouponTotal: number,
-    ): Array<{ id: string; feeMinor: number }> => {
-      if (rows.length === 0) return [];
-      const sessionMinor = Math.round(preCouponTotal * 100);
-      // Each order's weight is what it was worth before its own coupon, because
-      // that is what the fee was taken from. Weighted on what the buyer paid, the
-      // shop that carried a code would be charged less of the fee than its own
-      // value took, and the shop that carried none would fund part of the other
-      // shop's discount.
-      const rowMinor = rows.map((row) =>
-        Math.max(
-          0,
-          Math.round((Number(row.total ?? 0) + Number(row.discountAmount ?? 0)) * 100),
-        ),
-      );
-      const rowMinorSum = rowMinor.reduce((sum, value) => sum + value, 0);
-      // The pre-coupon session total is the denominator: it is the number the fee
-      // was taken from. A session whose orders do not add up to it (a term the
-      // orders do not carry) still splits the whole fee, with the remainder on the
-      // last row.
-      const denominator = sessionMinor > 0 ? sessionMinor : rowMinorSum;
-
-      const shares: Array<{ id: string; feeMinor: number }> = [];
-      let cumulative = 0;
-      let assigned = 0;
-      rows.forEach((row, index) => {
-        cumulative += rowMinor[index];
-        const upTo = denominator > 0 ? Math.floor((feeMinor * cumulative) / denominator) : 0;
-        shares.push({ id: row.id, feeMinor: Math.max(0, upTo - assigned) });
-        assigned = upTo;
-      });
-      const last = shares[shares.length - 1];
-      last.feeMinor = Math.max(0, last.feeMinor + (feeMinor - assigned));
-      return shares;
-    };
-
     // Three, the count the checkout's own write-conflict retry settled on.
     const FEE_WRITE_ATTEMPTS = 3;
 
