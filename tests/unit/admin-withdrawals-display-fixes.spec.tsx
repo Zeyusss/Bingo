@@ -84,8 +84,10 @@ it("holds the payout reference together, so it cannot break at its own hyphen", 
   // left the reference alone on the next line, and a case that only asked the span for its
   // classes passed that. This asks for an element whose whole text is the label and the
   // value, so splitting them again fails here.
-  const reference = await screen.findByText(/^ref TRX-7710$/);
-  expect(reference.textContent).toBe("ref TRX-7710");
+  // The middot belongs to the unit too: with it outside the span, the longest rows ended a
+  // line on a dangling "\u00b7" and began the next with the reference.
+  const reference = await screen.findByText(/^\u00b7 ref TRX-7710$/);
+  expect(reference.textContent).toBe("\u00b7 ref TRX-7710");
   expect(reference.className).toContain("whitespace-nowrap");
   expect(reference.className).toContain("select-all");
 });

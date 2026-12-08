@@ -564,9 +564,9 @@ const WithdrawalsQueuePage = () => {
                       ) : null}
                       {settled.ref ? (
                         <>
-                          {" \u00b7 "}
+                          {" "}
                           <span className="select-all whitespace-nowrap font-medium text-gray-900">
-                            {`ref ${settled.ref}`}
+                            {`\u00b7 ref ${settled.ref}`}
                           </span>
                         </>
                       ) : null}
