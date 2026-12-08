@@ -554,7 +554,10 @@ const WithdrawalsPage = () => {
                       {row.status === "paid" && (row.settledAt || row.payoutReference) ? (
                         <p className="mt-1 max-w-xs text-xs text-gray-500">
                           {[
-                            row.settledAt ? `Paid ${when(row.settledAt)}` : null,
+                            // The pill beside this already says Paid, so the line starts at the
+                            // date - and it reads the day through dayLabelOf, the same reader the
+                            // movements card uses, so one payout cannot show two different days.
+                            row.settledAt ? dayLabelOf(row.settledAt) : null,
                             row.payoutReference ? `Reference ${row.payoutReference}` : null,
                           ]
                             .filter(Boolean)
