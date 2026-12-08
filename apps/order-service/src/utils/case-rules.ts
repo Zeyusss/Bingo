@@ -96,22 +96,11 @@ export const DECISION_OUTCOMES = [
 ] as const;
 export type DecisionOutcome = (typeof DECISION_OUTCOMES)[number];
 
-/**
- * Why a no_refund decision was made.
- *
- * DECISION_OUTCOMES names what was decided and says nothing about why, so `reasonCode`
- * was a free string: the only values in the tree came from other things entirely. The
- * buyer's sentence appends the reason after a colon, and this is the whole set it may
- * name. It is here beside the outcome it qualifies so a screen cannot invent a fourth.
- *
- * The writer half - the decision screen that would make a person pick one - does not
- * exist yet, so a row that carries none of these reads the sentence with no clause at
- * all. That is deliberate: the reader lands ahead of the writer.
- */
 // The vocabulary and the clause text live in @packages/utils/refund-copy, which is the
 // module the buyer's page also reads: it cannot import from apps, and the page must not
 // drag this service's mongo dependency into the browser bundle to read four strings.
-// Re-exported here so every server import of them keeps one address.
+// Their own doc sits with them there, once. Re-exported here so every server import of
+// them keeps one address.
 export { NO_REFUND_REASONS, noRefundReasonClause } from "@packages/utils/refund-copy";
 export type { NoRefundReason } from "@packages/utils/refund-copy";
 

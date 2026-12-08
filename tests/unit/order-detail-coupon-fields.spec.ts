@@ -215,6 +215,11 @@ describe("getOrderDetails case decision", () => {
       decidedAt,
       reasonCode: "outside_window",
     });
+    // The mock hands back the whole row whatever `select` says, so a projection that
+    // drops this column is invisible to every assertion above: the clause would vanish
+    // in production and this suite would stay green. The select on the call is the only
+    // thing a mocked client can pin, and it is what carries the reason to the page.
+    expect(db.order_cases.findFirst.mock.calls[0][0].select).toMatchObject({ reasonCode: true });
   });
 
   it("carries a null reason rather than dropping the key, because a decision without a reason is still a decision", async () => {

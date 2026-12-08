@@ -480,6 +480,31 @@ describe("the buyer's order list", () => {
       decidedAt: "2026-12-03T10:00:00.000Z",
       reasonCode: "outside_window",
     });
+    // As on the detail, the mock returns the whole row whatever the select says, so
+    // only the select itself can hold this projection: drop reasonCode from it and the
+    // clause disappears from the list with every case here still green.
+    expect(db.order_cases.findMany.mock.calls[0][0].select).toMatchObject({ reasonCode: true });
+  });
+
+  it("leaves a row alone for a decision that needs no line on it", async () => {
+    // The list narrows to no_refund, while the detail carries whatever outcome the case
+    // recorded. That is on purpose and this is where it is pinned: a full refund, a
+    // partial one or a replacement is already described by the row's own refund status,
+    // so the list has nothing to add, and the same field name therefore carries a
+    // narrower shape on this endpoint than on the detail.
+    db.order_cases.findMany.mockResolvedValue([
+      {
+        orderId: ORDER_ID,
+        refundStatus: "refunded",
+        decisionOutcome: "full_refund",
+        decidedAt: new Date("2026-12-03T10:00:00.000Z"),
+        reasonCode: null,
+      },
+    ]);
+
+    const orders = await runList();
+
+    expect(orders[0]).not.toHaveProperty("caseDecision");
   });
 
   it("sends exactly the list fields even when the row is wider", async () => {

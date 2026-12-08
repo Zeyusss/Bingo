@@ -205,6 +205,11 @@ export const noRefundReasonClause = (reason?: string | null): string | null => {
 export const noRefundSentence = (reason?: string | null): string => {
   const sentence = "Your case was reviewed and no refund is due on this order.";
   const clause = noRefundReasonClause(reason);
+  // slice(0, -1) drops the sentence's closing period so the clause can follow a
+  // colon, which means this depends on the plain sentence ending in one. Reword it
+  // without a full stop and the clause lands on a sentence that never ends; the
+  // byte-exact assertion in tests/unit/no-refund-sentence-voice.spec.ts goes red if
+  // that happens, but read that before rewording rather than after.
   return clause ? `${sentence.slice(0, -1)}: ${clause}.` : sentence;
 };
 
