@@ -15,12 +15,18 @@ export type FakeOrder = {
   status: string;
   isDeleted?: boolean;
   total?: number;
+  // Row 924: the coupon the buyer had taken off the line subtotal, so `total` is
+  // what they actually paid.
+  discountAmount?: number;
   refundedMinor?: number | null;
   refundStatus?: string | null;
   refundUnattributedAt?: Date | null;
 };
 
 export type FakeItem = {
+  // The line's own id, which the paid split is keyed on. Optional: a seed that does
+  // not care about ids gets one from the fake.
+  id?: string;
   orderId: string;
   productId: string;
   quantity: number;
@@ -30,6 +36,10 @@ export type FakeItem = {
 export const state = {
   orders: [] as FakeOrder[],
   items: [] as FakeItem[],
+  // Row 804: the lines a case decision refunded, and the decision events that
+  // carry them. Empty means "no recorded decisions", which is the legacy read.
+  cases: [] as Array<{ id: string; orderId: string }>,
+  decisions: [] as Array<{ caseId: string; amountMinor: number | null; metadata?: any }>,
   products: [] as Array<{ id: string; title: string }>,
   shop: { id: "shop-1", sellerId: "seller-1" } as { id: string; sellerId: string } | null,
   // The pipelines the controller sent, in order, and how many times it asked.
@@ -46,6 +56,8 @@ export const state = {
 export const reset = () => {
   state.orders = [];
   state.items = [];
+  state.cases = [];
+  state.decisions = [];
   state.products = [];
   state.shop = { id: "shop-1", sellerId: "seller-1" };
   state.commands = [];
@@ -157,7 +169,21 @@ export const fakePrisma = {
   },
   order_items: {
     findMany: async ({ where }: any) =>
-      state.items.filter((item) => where.orderId.in.includes(item.orderId)),
+      state.items
+        .map((item, index) => ({ ...item, id: item.id ?? `line-${index}` }))
+        .filter((item) => where.orderId.in.includes(item.orderId)),
+  },
+  order_cases: {
+    findMany: async ({ where }: any) =>
+      state.cases.filter((row) => where.orderId.in.includes(row.orderId)),
+  },
+  case_events: {
+    findMany: async ({ where }: any) =>
+      state.decisions.filter(
+        (row) =>
+          where.caseId.in.includes(row.caseId) &&
+          (where.kind?.in ?? []).includes("decision"),
+      ),
   },
   products: {
     findMany: async ({ where }: any) =>
