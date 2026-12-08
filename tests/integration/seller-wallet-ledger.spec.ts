@@ -50,7 +50,15 @@ let commitWithdrawalRequest: (
   idempotencyKey: string,
   options: { shopId: string; capMinor: number },
   client?: any,
-) => Promise<{ ok: boolean; reason?: string; row?: any; replay?: boolean; pendingMinor?: number }>;
+  hooks?: { afterPendingRead?: () => Promise<void> },
+) => Promise<{
+  ok: boolean;
+  reason?: string;
+  row?: any;
+  replay?: boolean;
+  pendingMinor?: number;
+  attempts: number;
+}>;
 
 const hexId = () =>
   Array.from({ length: 24 }, () => "0123456789abcdef"[Math.floor(Math.random() * 16)]).join("");
@@ -755,6 +763,83 @@ describe("two withdrawal requests at once", () => {
       pendingRequestMinor: 10000,
     });
     expect(after.availableMinor).toBe(0);
+  });
+});
+
+describe("two withdrawal requests that read before either writes", () => {
+  it("commits one, because the bump is what stops the second - not the timing", async () => {
+    // The case above usually passes without the serialization point, and that is why this
+    // one exists: two calls made in a row are offset by the round trip that creates the
+    // shop's hold row, so the loser reads a pending total that already includes the winner
+    // and refuses for the ordinary reason. Deleting the bump would leave that case green.
+    //
+    // Here both transactions are held after their pending read until each has read, so
+    // both snapshots precede both commits. Only the bump can then stop the second: its
+    // write collides with the winner's committed version, Mongo aborts it, and the retry
+    // re-reads and refuses. Remove the bump and this case writes two rows every run.
+    const fresh = await makeShop();
+    const orderId = await makeOrder({
+      shopId: fresh.shopId,
+      total: 100,
+      platformFeeMinor: 0,
+      paymentMethod: "Cash on Delivery",
+      fundsHeldBy: null,
+      cashRemittedAt: "2026-11-20T10:00:00Z",
+    });
+    await syncSellerLedgerForOrder(orderId);
+    const capMinor = (await walletFor(fresh.shopId)).availableMinor;
+    expect(capMinor).toBe(10000);
+
+    const request = (idempotencyKey: string) => ({
+      shopId: fresh.shopId,
+      sellerId: fresh.sellerId,
+      amountMinor: 10000,
+      currency: "EGP",
+      methodId: hexId(),
+      methodType: "vodafone",
+      methodIdentifierHash: "hash_overlap",
+      methodMasked: "•••• 5678",
+      status: "pending",
+      requestedAt: new Date(),
+      idempotencyKey,
+    });
+
+    let arrived = 0;
+    let release: (() => void) | null = null;
+    const bothRead = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const barrier = async () => {
+      arrived += 1;
+      if (arrived > 2) return; // a retry passes straight through
+      if (arrived === 2) release?.();
+      await bothRead;
+    };
+
+    const [first, second] = await Promise.all([
+      commitWithdrawalRequest(request("overlap-key-0001"), "overlap-key-0001", {
+        shopId: fresh.shopId,
+        capMinor,
+      }, undefined, { afterPendingRead: barrier }),
+      commitWithdrawalRequest(request("overlap-key-0002"), "overlap-key-0002", {
+        shopId: fresh.shopId,
+        capMinor,
+      }, undefined, { afterPendingRead: barrier }),
+    ]);
+
+    expect(arrived).toBeGreaterThanOrEqual(2);
+    const winners = [first, second].filter((outcome) => outcome.ok);
+    const losers = [first, second].filter((outcome) => !outcome.ok);
+    expect(winners).toHaveLength(1);
+    expect(losers).toHaveLength(1);
+    expect(losers[0].reason).toBe("no-headroom");
+    // The loser lost the conflict and retried: an attempt count of one would mean it was
+    // refused by its own read, which is the timing this case exists to rule out.
+    expect(losers[0].attempts).toBeGreaterThanOrEqual(2);
+
+    const rows = await prisma.withdrawal_requests.findMany({ where: { shopId: fresh.shopId } });
+    expect(rows).toHaveLength(1);
+    expect(rows[0].amountMinor).toBe(10000);
   });
 });
 

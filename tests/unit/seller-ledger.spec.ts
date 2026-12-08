@@ -96,10 +96,12 @@ describe("what an order earns its seller", () => {
   });
 
   it("earns nothing for a card order whose fee was never recorded, because its earning is unknown", () => {
-    // Zero here would be a claim that the platform took nothing, which is the
-    // direction that pays the shop the platform's cut.
+    // A card order's fee is written when the payment intent is minted, so until that write
+    // lands the column holds 0 - and 0 is also what the client hands back for a document
+    // written before the column existed, so this one arm covers both. It must not be read
+    // as a fee of nothing: that would be a claim the platform took no cut, which is the
+    // direction that pays the shop the platform's money.
     expect(earningEntryFor(order({ platformFeeMinor: 0 }))).toBeNull();
-    expect(earningEntryFor(order({ platformFeeMinor: null }))).toBeNull();
   });
 
   it("holds cash on delivery until the courier's cash reaches the platform", () => {
