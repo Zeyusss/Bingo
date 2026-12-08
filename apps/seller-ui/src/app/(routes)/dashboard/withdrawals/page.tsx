@@ -568,16 +568,32 @@ const WithdrawalsPage = () => {
                 // thing as an approval waiting to be sent, and the chip is what a seller
                 // reads first. It says what happened rather than what the status field
                 // still says, because the request keeps its approved status.
+                // A row the rail settled short is not a row still waiting on anything: the
+                // money moved and less arrived than was asked for. The status field says
+                // "paid" either way, and the word "Paid" over a figure smaller than the one
+                // requested is the reading that made a short settlement look like a hold. The
+                // label says which of the two it is; "short" is the word the balance card
+                // above already uses for the same fact, so the row and the card agree.
+                //
+                // The class is the shipped emerald from STATUS.paid, not a new one and not
+                // amber: "Waiting" is amber in this column and means nobody has decided yet.
+                // A settled-short payout is decided and the money moved, so painting it the
+                // waiting colour would put two opposite meanings on one signal the seller
+                // scans for. The amount cell carries the figures; this carries the outcome.
                 const chip =
                   row.status === "approved" && row.payRefusedAt
                     ? {
                         label: "Did not pay",
                         className: "bg-amber-50 text-amber-700 ring-amber-200",
                       }
-                    : (STATUS[row.status] ?? {
-                        label: row.status,
-                        className: "bg-gray-100 text-gray-600 ring-gray-200",
-                      });
+                    : row.status === "paid" &&
+                        row.settledMinor != null &&
+                        row.settledMinor < row.amountMinor
+                      ? { label: "Paid short", className: STATUS.paid.className }
+                      : (STATUS[row.status] ?? {
+                          label: row.status,
+                          className: "bg-gray-100 text-gray-600 ring-gray-200",
+                        });
                 return (
                   <React.Fragment key={row.id}>
                   <tr className="flex flex-col border-b border-gray-50 px-4 py-4 last:border-0 md:table-row md:px-0 md:py-0">
@@ -624,10 +640,16 @@ const WithdrawalsPage = () => {
                                 backup cannot print a negative sentence. */}
                             of {formatEgp((row.amountMinor) / 100)} requested ·{" "}
                             {row.settledMinor < row.amountMinor ? (
-                              <>
+                              // The amber sits on the remainder alone. It is the figure the
+                              // seller is looking for - what did not arrive - and the requested
+                              // amount before it is context, not news, so it stays in the gray
+                              // the rest of the sub-line uses. The amber clears AA on white at
+                              // 5.02:1; the settled figure above it is gray-900, a different
+                              // colour at a different ratio.
+                              <span className="font-medium text-amber-700">
                                 {formatEgp((row.amountMinor - row.settledMinor) / 100)} was not
                                 paid out
-                              </>
+                              </span>
                             ) : (
                               <>{formatEgp((row.settledMinor - row.amountMinor) / 100)} more than you asked for</>
                             )}
