@@ -65,5 +65,19 @@ export const assertWithdrawalIndexes = async (
     );
   }
 
+  // The half state this check exists to catch: the composite is there and the old global
+  // unique index on `idempotencyKey` alone was never dropped. The service boots healthy in
+  // that state and shop B's key is refused 409 by the global index - the bug this branch
+  // fixes, wearing a passing assertion. So any other unique index on the bare key fails too.
+  const legacy = requestIndexes.find(
+    (index: any) => index !== requests && isUniqueOn(["idempotencyKey"])(index),
+  );
+  if (legacy) {
+    throw new Error(
+      `withdrawal_requests still carries a unique index on (idempotencyKey) alone (${String(legacy.name ?? "unnamed")}). With it in place the key a client chooses is unique across every shop, so a second shop picking the same key is refused although its request is legitimate. Run \`npx prisma db push\` so the schema drops it before starting the service.`,
+    );
+  }
+
   return { holds: String(hold.name ?? ""), requests: String(requests.name ?? "") };
 };
+

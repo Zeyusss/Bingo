@@ -72,6 +72,44 @@ describe("assertWithdrawalIndexes", () => {
     );
   });
 
+  it("refuses to start when the composite is there and the old global key was left behind", async () => {
+    // The half state this check exists to catch: the push created the composite but the
+    // previous global unique index on `idempotencyKey` is still on the collection. The
+    // service boots healthy and shop B's key is refused by the leftover - the very bug the
+    // composite fixes, wearing a passing assertion.
+    const half = {
+      ...healthy,
+      withdrawal_requests: [
+        { name: "_id_", key: { _id: 1 } },
+        REQUEST_COMPOSITE,
+        {
+          name: "withdrawal_requests_idempotencyKey_key",
+          unique: true,
+          key: { idempotencyKey: 1 },
+        },
+      ],
+    };
+    await expect(assertWithdrawalIndexes(client(half))).rejects.toThrow(
+      /still carries a unique index on \(idempotencyKey\) alone \(withdrawal_requests_idempotencyKey_key\)/,
+    );
+  });
+
+  it("keeps booting over a plain index on the key alone", async () => {
+    // Only a unique one is the bug. A non-unique index on `idempotencyKey` costs nothing and
+    // refusing it would turn a harmless leftover into a service that will not start.
+    const plain = {
+      ...healthy,
+      withdrawal_requests: [
+        { name: "_id_", key: { _id: 1 } },
+        REQUEST_COMPOSITE,
+        { name: "withdrawal_requests_idempotencyKey", key: { idempotencyKey: 1 } },
+      ],
+    };
+    await expect(assertWithdrawalIndexes(client(plain))).resolves.toMatchObject({
+      requests: "withdrawal_requests_shopId_idempotencyKey_key",
+    });
+  });
+
   it("refuses to start when the hold rows are not unique on the shop", async () => {
     // A collection that exists with only a plain index: every request writes another
     // hold row, the bump matches more than one document, and the shop is refused busy
