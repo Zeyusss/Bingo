@@ -400,10 +400,16 @@ const EditProductModal: React.FC<EditProductModalProps> = ({
                         <AlertCircle className="h-3 w-3 mr-1" />{errors.sale_price}
                       </p>
                     )}
+                    {/* Both states open the same way and each names what the empty
+                        box means there. The rule itself ("above 0") is the error's
+                        sentence, not the hint's: with no sale the field is optional
+                        and empty, and a hint that only states the rule both hides
+                        that empty is valid and repeats the red line 4px above it
+                        (row 928, render review). */}
                     <p className="text-xs text-gray-500 mt-1">
                       {hasStoredSale
                         ? 'Leave it empty to end the sale: the product goes back to its regular price'
-                        : 'A sale price must be above 0'}
+                        : 'Leave it empty for no sale'}
                     </p>
                   </div>
                   
