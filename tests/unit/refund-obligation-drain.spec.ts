@@ -7,6 +7,7 @@ import {
   drainRefundObligation,
   drainRefundObligationBySession,
   refundCloseable,
+  refundDecidedAtAll,
   refundNotDecided,
 } from "../../apps/order-service/src/utils/refund-obligations";
 import { noCaseHoldsTheMoney } from "../../apps/order-service/src/utils/case-rules";
@@ -48,7 +49,11 @@ describe("draining a refund obligation", () => {
     // The clause every unattended close carries. settle-pending-refund selects
     // Cancelled + refundStatus "pending" with no case filter, so an order a case
     // still holds must never be closed here.
-    expect(closeWhere.AND).toEqual([...noCaseHoldsTheMoney().AND, refundNotDecided]);
+    // Row 820: the queuing write asks the stricter question. The read above keeps
+    // the drain's filter because a pending order has to reach the status-only
+    // write, but a write carrying that same filter would rewrite a refund that had
+    // already started as one this drain queued.
+    expect(closeWhere.AND).toEqual([...noCaseHoldsTheMoney().AND, refundDecidedAtAll]);
     // And on the read that decides what may be closed at all, so a held order is
     // never even a candidate. The read asks the wider question: it also takes the
     // two states the close below carries without queuing anything on them.
@@ -166,7 +171,11 @@ describe("draining by session, where no decision names an order", () => {
     expect(r.outcome).toBe("drained");
     const closeWhere = tx.orders.updateMany.mock.calls[0][0].where;
     expect(closeWhere.id).toEqual({ in: ["o3"] });
-    expect(closeWhere.AND).toEqual([...noCaseHoldsTheMoney().AND, refundNotDecided]);
+    // Row 820: the queuing write asks the stricter question. The read above keeps
+    // the drain's filter because a pending order has to reach the status-only
+    // write, but a write carrying that same filter would rewrite a refund that had
+    // already started as one this drain queued.
+    expect(closeWhere.AND).toEqual([...noCaseHoldsTheMoney().AND, refundDecidedAtAll]);
     expect(tx.orders.findMany.mock.calls[0][0].where.AND).toEqual([...noCaseHoldsTheMoney().AND, refundCloseable]);
     expect(tx.orders.findMany.mock.calls[0][0].where.id).toBeUndefined();
     expect(tx.refund_obligations.updateMany.mock.calls[0][0].data).not.toHaveProperty("drainedByCaseId");
@@ -282,7 +291,12 @@ describe("row 727: the drain leaves an order whose refund decision is already ma
     // that, so it needs the same close and nothing else (row 815).
     expect(tx.orders.updateMany).toHaveBeenCalledTimes(2);
     const statusOnly = tx.orders.updateMany.mock.calls[1][0];
-    expect(statusOnly.where.id).toEqual({ in: ["o2", "o6"] });
+    // Every candidate is offered to this write, and its clause decides which ones
+    // it may close (row 820): a row whose refund started after the read was
+    // refused by the queuing write and has to land here, or it is left open with a
+    // refund queued and nothing that selects it.
+    expect(statusOnly.where.id).toEqual({ in: ["o2", "o3", "o5", "o6"] });
+    expect(statusOnly.where.AND).toContainEqual({ refundStatus: { in: ["pending", "refunded"] } });
     expect(statusOnly.data).toEqual({ status: "Cancelled", updatedAt: expect.any(Date) });
   });
 
@@ -316,11 +330,14 @@ describe("row 727: the drain leaves an order whose refund decision is already ma
       { refundStatus: { isSet: false } },
     ]);
     expect(tx.orders.findMany.mock.calls[0][0].where.AND).toContainEqual(refundCloseable);
-    // The queuing write keeps the drain's own filter, and the status-only write
-    // names the two states it may close rather than everything it may not: a
-    // refund that turned "manual" or "disputed" between the read and the write is
-    // a person's or the bank's decision and is left where it is.
-    expect(tx.orders.updateMany.mock.calls[0][0].where.AND).toContainEqual(refundNotDecided);
+    // The queuing write does not keep the drain's own filter, and that is row 820:
+    // the read has to let a pending order through, so a write carrying the same
+    // clause would rewrite a refund that had already started. It asks the stricter
+    // question - no decision on the row at all - and the status-only write names
+    // the two states it may close rather than everything it may not: a refund that
+    // turned "manual" or "disputed" between the read and the write is a person's or
+    // the bank's decision and is left where it is.
+    expect(tx.orders.updateMany.mock.calls[0][0].where.AND).toContainEqual(refundDecidedAtAll);
     expect(tx.orders.updateMany.mock.calls[1][0].where.AND).toContainEqual({
       refundStatus: { in: ["pending", "refunded"] },
     });
@@ -403,7 +420,12 @@ describe("row 815: the drain closes an order whose refund already went back", ()
     expect(writes[0].where.id).toEqual({ in: ["o3"] });
     const statusOnly = writes.filter((write: any) => !("refundStatus" in (write.data ?? {})));
     expect(statusOnly).toHaveLength(1);
-    expect(statusOnly[0].where.id).toEqual({ in: ["o2", "o6"] });
+    // Every candidate is offered to it and its own clause decides (row 820): a row
+    // whose refund started after the read was refused by the queuing write and has
+    // to land here, or it stays in pending_payment with a refund queued and nothing
+    // that selects it.
+    expect(statusOnly[0].where.id).toEqual({ in: ["o2", "o3", "o6"] });
+    expect(statusOnly[0].where.AND).toContainEqual({ refundStatus: { in: ["pending", "refunded"] } });
     expect(statusOnly[0].data).toEqual({ status: "Cancelled", updatedAt: expect.any(Date) });
   });
 
@@ -420,5 +442,97 @@ describe("row 815: the drain closes an order whose refund already went back", ()
 
     expect(r.outcome).toBe("nothing_owed");
     expect(tx.orders.updateMany).not.toHaveBeenCalled();
+  });
+});
+
+// Row 820: the queuing write decided on a read that can be stale.
+//
+// refundNotDecided carves "pending" out of the states it refuses, and it has to: the
+// drain's candidate read must see a pending order so the status-only write can close
+// it, because the settle job only picks up Cancelled + "pending". The queuing write
+// carried the same clause, so an order whose refund started between the read and the
+// write still matched it and was rewritten as "Cancelled, refund pending" with the
+// owed note over a refund this drain did not queue - and, when it was a "refunded"
+// order that flipped, neither write matched it and it stayed in pending_payment.
+// The fix is that each write asks its own question in its own where: the queuing
+// write "no refund decision at all", the status-only write "pending or refunded",
+// and every candidate is offered to both.
+describe("row 820: the writes decide on the row's state at the write, not at the read", () => {
+  // The rows the writes land on. The refund fields are optional because a row
+  // with no refund decision on it has neither yet, and the writes put them there.
+  type StoredOrder = { id: string; status: string; refundStatus?: string; refundNote?: string };
+
+  // A store the writes actually apply to, so a row can change between the read and
+  // the write. The read returns `readRows`; the writes match against `store`.
+  const racingTx = (readRows: any[], store: any[]) => {
+    const matches = (where: any, row: any) => {
+      if (where.id?.in && !where.id.in.includes(row.id)) return false;
+      if (where.status?.in && !where.status.in.includes(row.status)) return false;
+      return matchesRefundClause(where, row);
+    };
+    const tx: any = makeTx();
+    tx.orders.findMany.mockImplementation(async ({ select }: any) =>
+      select && select.id ? readRows.map((r) => ({ id: r.id, refundStatus: r.refundStatus })) : [],
+    );
+    tx.orders.updateMany.mockImplementation(async ({ where, data }: any) => {
+      const hits = store.filter((row) => matches(where, row));
+      for (const row of hits) Object.assign(row, data);
+      return { count: hits.length };
+    });
+    return tx;
+  };
+
+  it("closes an order whose refund started after the read, and writes no owed note over it", async () => {
+    // The read saw no refund on the row; by the time the write lands, a refund is
+    // already queued by another path.
+    const store: StoredOrder[] = [{ id: "o3", status: "pending_payment", refundStatus: "pending" }];
+    const tx = racingTx([{ id: "o3", refundStatus: null }], store);
+
+    const r = await drainRefundObligationBySession(tx, { sessionId: "sess-1", caseId: "c1" });
+
+    expect(store[0].status).toBe("Cancelled");
+    expect(store[0].refundStatus).toBe("pending");
+    // The note is the drain's claim that it queued this refund. It did not.
+    expect(store[0].refundNote).toBeUndefined();
+    expect(r.outcome).toBe("drained");
+  });
+
+  it("closes an order whose refund went back after the read, instead of leaving it open", async () => {
+    const store: StoredOrder[] = [{ id: "o2", status: "pending_payment", refundStatus: "refunded" }];
+    const tx = racingTx([{ id: "o2", refundStatus: null }], store);
+
+    await drainRefundObligationBySession(tx, { sessionId: "sess-1", caseId: "c1" });
+
+    // Left in pending_payment it is selected by nothing: the settle job wants
+    // Cancelled + "pending", and no other close reaches a refunded order (row 863
+    // closes an abandoned one, not a pending_payment one).
+    expect(store[0].status).toBe("Cancelled");
+    expect(store[0].refundStatus).toBe("refunded");
+  });
+
+  it("still queues an order that has no refund on it when the write lands", async () => {
+    // The control: the strict clause must not stop the ordinary close.
+    const store: StoredOrder[] = [{ id: "o5", status: "pending_payment" }];
+    const tx = racingTx([{ id: "o5" }], store);
+
+    await drainRefundObligationBySession(tx, { sessionId: "sess-1", caseId: "c1" });
+
+    expect(store[0].status).toBe("Cancelled");
+    expect(store[0].refundStatus).toBe("pending");
+    expect(store[0].refundNote).toContain("the refund is queued");
+  });
+
+  it("keeps the read's clause permissive, so a pending order still reaches the close", async () => {
+    // The other control: the fix is on the writes. Narrowing the read would leave a
+    // pending order in pending_payment for good.
+    const tx = makeTx();
+    tx.orders.findMany.mockImplementation(async ({ select }: any) => (select && select.id ? [] : []));
+
+    await drainRefundObligationBySession(tx, { sessionId: "sess-1", caseId: "c1" });
+
+    const read = tx.orders.findMany.mock.calls[0][0].where;
+    expect(matchesRefundClause(read, { id: "o6", refundStatus: "pending" })).toBe(true);
+    expect(matchesRefundClause(read, { id: "o2", refundStatus: "refunded" })).toBe(true);
+    expect(matchesRefundClause(read, { id: "o4", refundStatus: "disputed" })).toBe(false);
   });
 });
