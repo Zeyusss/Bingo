@@ -28,3 +28,25 @@ export const attachShopFigures = (
       owedMinor: figures ? figures.owedMinor : null,
     };
   });
+
+/**
+ * The queue rows with the age of the destination they would pay.
+ *
+ * A destination added minutes before a request is the shape an account takeover takes, and the
+ * admin releasing the money is the last person who can notice it. Pure and given the rows it
+ * already fetched: the read that produces the dates lives in the controller, batched by the
+ * distinct method ids on the page.
+ *
+ * A destination whose row is gone carries null, and the screen says nothing rather than
+ * inventing an age.
+ */
+export const attachDestinationAge = (
+  rows: ReadonlyArray<Record<string, any>>,
+  methods: ReadonlyArray<{ id: unknown; createdAt?: Date | string | null }>,
+): Array<Record<string, any>> => {
+  const addedAt = new Map(methods.map((row) => [String(row.id), row.createdAt ?? null]));
+  return rows.map((row) => ({
+    ...row,
+    destinationAddedAt: addedAt.get(String(row.methodId)) ?? null,
+  }));
+};

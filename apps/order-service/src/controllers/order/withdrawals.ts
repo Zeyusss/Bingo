@@ -28,7 +28,7 @@ import {
 import { decideWithdrawalById } from "../../utils/withdrawal-decide";
 import { withShopAndSellerNames } from "../../utils/withdrawal-queue-names";
 import { shopWalletFigures } from "../../utils/shop-wallet-figures";
-import { attachShopFigures } from "../../utils/withdrawal-queue-figures";
+import { attachDestinationAge, attachShopFigures } from "../../utils/withdrawal-queue-figures";
 
 // The seller asking to be paid.
 //
@@ -506,7 +506,10 @@ export const adminWithdrawalQueue = async (_req: any, res: Response, next: any) 
     }
     return res.status(200).json({
       success: true,
-      withdrawals: attachShopFigures(withShopAndSellerNames(page, shops, sellers), figuresByShop),
+      withdrawals: attachDestinationAge(
+        attachShopFigures(withShopAndSellerNames(page, shops, sellers), figuresByShop),
+        methods,
+      ),
       // Every figure on this page was read in this one request, so one timestamp covers them
       // all. The screen prints it, because a balance read at page load is a decision aid that
       // goes stale while the tab sits open - and it can never be the guard.

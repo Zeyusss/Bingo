@@ -34,6 +34,7 @@ type QueueRow = {
   availableMinor?: number | null;
   owedMinor?: number | null;
   settlementExpectation?: string | null;
+  destinationAddedAt?: string | null;
 };
 
 type Action = "approve" | "decline" | "pay" | "fail";
@@ -43,6 +44,33 @@ const egp = (minor: number, currency = "EGP") =>
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   })} ${currency}`;
+
+/**
+ * How old a destination is, said in the unit that matters to the decision.
+ *
+ * A date alone defeats the point: a destination opened an hour before the request and one
+ * opened that morning both read "14 Dec 2026", and the hour is the whole signal. So anything
+ * inside a day is counted in minutes or hours, inside a month in days, and older than that as
+ * a date. Exported so the thresholds are tested rather than eyeballed.
+ */
+export const destinationAgeLabel = (
+  value?: string | null,
+  now: number = Date.now(),
+): string => {
+  const at = Date.parse(String(value ?? ""));
+  if (!Number.isFinite(at)) return "";
+  const minutes = Math.max(0, Math.round((now - at) / 60000));
+  if (minutes < 60) return `added ${minutes === 1 ? "1 minute" : `${minutes} minutes`} ago`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 24) return `added ${hours === 1 ? "1 hour" : `${hours} hours`} ago`;
+  const days = Math.round(hours / 24);
+  if (days < 31) return `added ${days === 1 ? "1 day" : `${days} days`} ago`;
+  return `added ${new Date(at).toLocaleDateString("en-GB", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  })}`;
+};
 
 const when = (value?: string | null) =>
   value
@@ -270,6 +298,14 @@ const WithdrawalsQueuePage = () => {
                 <TableCell className="text-gray-600">
                   <div className="capitalize">{(row.methodType ?? "—").replace(/_/g, " ")}</div>
                   <div className="text-xs text-gray-400">{row.methodMasked ?? ""}</div>
+                  {/* How old the destination is. A wallet or account opened minutes before a
+                      request is what a takeover looks like, and this is the last screen where
+                      a person can see it before the money leaves. */}
+                  {row.destinationAddedAt ? (
+                    <div className="mt-0.5 text-xs text-gray-400">
+                      {destinationAgeLabel(row.destinationAddedAt)}
+                    </div>
+                  ) : null}
                 </TableCell>
                 <TableCell>
                   <span
