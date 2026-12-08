@@ -18,15 +18,18 @@
 //   - One key written twice. Either one movement was recorded twice or two different
 //     movements were given one key, and which of those it is decides whether the shop was
 //     paid once or twice. That is a person's call with the payment in front of them.
-//   - Rows with no key at all, which is what a database written before the field existed
-//     looks like. MongoDB indexes a missing field as null, so every one of those rows
-//     collides with all the others rather than in pairs: the index cannot build until they
-//     are given keys or removed, and no one of them is "the duplicate" to keep.
+//   - Two or more rows with no key at all, which is what a database written before the field
+//     existed looks like. MongoDB indexes a missing field as null, so those rows collide with
+//     each other rather than in pairs: the index cannot build until they are given keys or
+//     removed, and no one of them is "the duplicate" to keep. Exactly one such row does not
+//     collide with anything, so the index builds; it is reported as a warning, because a
+//     second one would stop the build and the row is a movement recorded without its key.
 //
 // A Prisma filter cannot find the second state: the column is required in the schema, so a
 // filter on it asks for a value, and a row that never had one does not match. Those rows are
 // read through $runCommandRaw with $exists: false.
 import { PrismaClient } from "@prisma/client";
+import decision from "./lib/ledger-precheck-decision.js";
 
 const prisma = new PrismaClient();
 const ROWS_PER_KEY = 20;
@@ -114,15 +117,28 @@ const main = async () => {
   const unkeyedCount = await countWithoutKey();
   const unkeyed = unkeyedCount > 0 ? await rowsWithoutKey() : [];
 
-  if (keyed.length === 0 && unkeyedCount === 0) {
+  const verdict = decision.ledgerPrecheckVerdict({
+    duplicatedKeys: keyed.length,
+    unkeyedRows: unkeyedCount,
+  });
+
+  if (verdict === decision.CLEAN) {
     console.log("ledger_entries: no idempotency key is written twice and no row is missing one.");
     console.log("The unique index will build.");
     return 0;
   }
 
-  if (unkeyedCount > 0) {
+  if (verdict === decision.WARN) {
+    console.warn(
+      "1 row carries no idempotency key at all. MongoDB indexes a missing field as null, but one row cannot collide with itself, so the unique index will build. Give it a key anyway: it is a movement recorded before the field existed, and a second one would stop the build.",
+    );
+    for (const row of unkeyed.slice(0, ROWS_PER_KEY)) console.warn(`    ${line(row)}`);
+    return 0;
+  }
+
+  if (unkeyedCount > 1) {
     console.error(
-      `${unkeyedCount} rows carry no idempotency key at all. MongoDB indexes a missing field as null, so every one of them collides with all the others, and the index cannot build until they are given keys or removed. These rows were written before the field existed.`,
+      `${unkeyedCount} rows carry no idempotency key at all. MongoDB indexes a missing field as null, so they collide with each other and the index cannot build until they are given keys or removed. These rows were written before the field existed.`,
     );
     for (const row of unkeyed.slice(0, ROWS_PER_KEY)) console.error(`    ${line(row)}`);
     if (unkeyedCount > ROWS_PER_KEY) {
