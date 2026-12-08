@@ -78,7 +78,8 @@ it("shows the reference and the date on a paid request", async () => {
   renderPage();
 
   await waitFor(() => expect(screen.getByText(/Reference 0f3a9c21/)).toBeTruthy());
-  expect(screen.getByText(/Paid .*2026/)).toBeTruthy();
+  // The line starts at the day: the pill above it already says "Paid".
+  expect(screen.getByText(/^15 Dec 2026 · Reference 0f3a9c21$/)).toBeTruthy();
 });
 
 it("says only what it has when a paid request carries no reference", async () => {
@@ -97,7 +98,7 @@ it("says only what it has when a paid request carries no reference", async () =>
 
   renderPage();
 
-  await waitFor(() => expect(screen.getByText(/Paid .*2026/)).toBeTruthy());
+  await waitFor(() => expect(screen.getByText(/^15 Dec 2026$/)).toBeTruthy());
   expect(screen.queryByText(/Reference/)).toBeNull();
 });
 
@@ -117,5 +118,6 @@ it("invents nothing when a paid request has neither", async () => {
 
   await waitFor(() => expect(screen.getByText("Paid")).toBeTruthy());
   expect(screen.queryByText(/Reference/)).toBeNull();
-  expect(screen.queryByText(/^Paid /)).toBeNull();
+  // The status cell carries the pill and nothing else: no invented date, no invented line.
+  expect(screen.getByText("Paid").closest("td")?.textContent?.trim()).toBe("Paid");
 });
