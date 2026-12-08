@@ -13,7 +13,6 @@
 // These cases pin three shapes: the case row speaks when there is one, the order's
 // own "manual" speaks when there is not, and the guard still stops a cash order from
 // borrowing the card's words.
-import React from "react";
 import { render, screen, cleanup, waitFor } from "@testing-library/react";
 
 // The App Router reuses this component for the same route, so a case below rerenders
