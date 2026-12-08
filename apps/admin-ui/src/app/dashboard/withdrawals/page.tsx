@@ -1,0 +1,368 @@
+"use client";
+import React, { useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { toast } from "react-hot-toast";
+import { CheckCircle2, Clock3, Send, XCircle } from "lucide-react";
+import axiosInstance from "apps/admin-ui/src/utils/axiosInstance";
+import {
+  Button,
+  Input,
+  Modal,
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "packages/ui";
+
+type QueueRow = {
+  id: string;
+  shopId: string;
+  sellerId: string;
+  amountMinor: number;
+  currency?: string;
+  methodType?: string;
+  methodMasked?: string;
+  status: string;
+  requestedAt?: string;
+  decidedAt?: string | null;
+  decisionNote?: string | null;
+  payoutReference?: string | null;
+};
+
+type Action = "approve" | "decline" | "pay" | "fail";
+
+const egp = (minor: number, currency = "EGP") =>
+  `${(Number(minor || 0) / 100).toLocaleString("en-EG", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })} ${currency}`;
+
+const when = (value?: string | null) =>
+  value
+    ? new Date(value).toLocaleString("en-GB", {
+        day: "numeric",
+        month: "short",
+        hour: "2-digit",
+        minute: "2-digit",
+      })
+    : "—";
+
+const PROMISES = [
+  "Arrives immediately",
+  "Arrives within a few hours",
+  "Arrives within 3 working days",
+  "Settles next business day when submitted before 2:00 PM",
+];
+
+const ACTIONS: Record<
+  Action,
+  { title: string; hint: string; needs: "promise" | "note" | "payment" }
+> = {
+  approve: {
+    title: "Approve this request",
+    hint: "The seller is told when the money will be final. That promise is stored on the request, so it cannot change later.",
+    needs: "promise",
+  },
+  decline: {
+    title: "Decline this request",
+    hint: "The seller reads this reason. Write what they need to fix.",
+    needs: "note",
+  },
+  pay: {
+    title: "Record the payout",
+    hint: "Enter what the rail actually paid, not what was asked for, and its own transaction id.",
+    needs: "payment",
+  },
+  fail: {
+    title: "Record that the payout did not arrive",
+    hint: "The seller was told this was approved, so the rail's reason goes on the request and the money returns to their available balance.",
+    needs: "note",
+  },
+};
+
+const WithdrawalsQueuePage = () => {
+  const queryClient = useQueryClient();
+  const [open, setOpen] = useState<{ row: QueueRow; action: Action } | null>(null);
+  const [note, setNote] = useState("");
+  const [promise, setPromise] = useState(PROMISES[0]);
+  const [sellerBearsFees, setSellerBearsFees] = useState(false);
+  const [settled, setSettled] = useState("");
+  const [reference, setReference] = useState("");
+
+  const queue = useQuery({
+    queryKey: ["admin-withdrawal-queue"],
+    queryFn: async () => {
+      const res = await axiosInstance.get("/order/api/admin/seller-withdrawals");
+      return (res.data?.withdrawals ?? []) as QueueRow[];
+    },
+  });
+
+  const decide = useMutation({
+    mutationFn: async (input: { id: string; action: Action }) => {
+      const body: Record<string, unknown> = { action: input.action };
+      if (input.action === "approve") {
+        body.settlementExpectation = promise;
+        body.customerBearsFees = sellerBearsFees;
+      }
+      if (input.action === "decline" || input.action === "fail") body.note = note;
+      if (input.action === "pay") {
+        body.settledMinor = Math.round(Number(settled.replace(/[^\d.]/g, "")) * 100) || 0;
+        body.payoutReference = reference;
+      }
+      const res = await axiosInstance.post(
+        `/order/api/admin/seller-withdrawals/${input.id}/decide`,
+        body,
+      );
+      return res.data;
+    },
+    onSuccess: () => {
+      toast.success("Recorded.");
+      setOpen(null);
+      setNote("");
+      setSettled("");
+      setReference("");
+      queryClient.invalidateQueries({ queryKey: ["admin-withdrawal-queue"] });
+    },
+    onError: (error: any) => {
+      toast.error(error?.response?.data?.message ?? "Nothing was changed.");
+    },
+  });
+
+  const start = (row: QueueRow, action: Action) => {
+    setNote("");
+    // Deliberately empty: the figure has to come off the rail's confirmation, and a field
+    // that arrives prefilled invites recording the request as if it were the payment.
+    setSettled("");
+    setReference("");
+    setPromise(PROMISES[0]);
+    setSellerBearsFees(false);
+    setOpen({ row, action });
+  };
+
+  const rows = queue.data ?? [];
+  const pending = rows.filter((row) => row.status === "pending");
+  const approved = rows.filter((row) => row.status === "approved");
+
+  return (
+    <div className="mx-auto w-full max-w-6xl px-6 py-8">
+      <div className="flex items-start justify-between gap-6">
+        <div>
+          <h1 className="text-2xl font-semibold text-gray-900">Seller withdrawals</h1>
+          <p className="mt-1 text-sm text-gray-500">
+            Every request waiting on a decision, oldest first. Approve it, decline it with a
+            reason, or record what the rail paid.
+          </p>
+        </div>
+        <div className="flex gap-3">
+          <div className="rounded-xl border border-gray-200 bg-white px-4 py-2 text-center shadow-sm">
+            <div className="text-xs text-gray-500">Waiting</div>
+            <div className="text-lg font-semibold text-gray-900">{pending.length}</div>
+          </div>
+          <div className="rounded-xl border border-gray-200 bg-white px-4 py-2 text-center shadow-sm">
+            <div className="text-xs text-gray-500">Approved, not paid</div>
+            <div className="text-lg font-semibold text-gray-900">{approved.length}</div>
+          </div>
+        </div>
+      </div>
+
+      <div className="mt-6 rounded-2xl border border-gray-200 bg-white shadow-sm">
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>Asked</TableHead>
+              <TableHead>Amount</TableHead>
+              <TableHead>Destination</TableHead>
+              <TableHead>Status</TableHead>
+              <TableHead className="text-right">Decision</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {queue.isLoading ? (
+              <TableRow>
+                <TableCell colSpan={5} className="py-6 text-gray-500">
+                  Loading the queue…
+                </TableCell>
+              </TableRow>
+            ) : null}
+            {!queue.isLoading && rows.length === 0 ? (
+              <TableRow>
+                <TableCell colSpan={5} className="py-10 text-center text-gray-500">
+                  Nothing is waiting. Requests appear here the moment a seller asks.
+                </TableCell>
+              </TableRow>
+            ) : null}
+            {rows.map((row) => (
+              <TableRow key={row.id}>
+                <TableCell className="text-gray-600">
+                  <div className="flex items-center gap-2">
+                    <Clock3 className="h-3.5 w-3.5 text-gray-400" />
+                    {when(row.requestedAt)}
+                  </div>
+                  <div className="mt-0.5 text-xs text-gray-400">shop {row.shopId.slice(-6)}</div>
+                </TableCell>
+                <TableCell className="font-medium text-gray-900">
+                  {egp(row.amountMinor, row.currency)}
+                </TableCell>
+                <TableCell className="text-gray-600">
+                  <div className="capitalize">{(row.methodType ?? "—").replace(/_/g, " ")}</div>
+                  <div className="text-xs text-gray-400">{row.methodMasked ?? ""}</div>
+                </TableCell>
+                <TableCell>
+                  <span
+                    className={`inline-flex items-center rounded-full px-2.5 py-1 text-xs font-medium ring-1 ring-inset ${
+                      row.status === "approved"
+                        ? "bg-blue-50 text-blue-700 ring-blue-200"
+                        : "bg-amber-50 text-amber-700 ring-amber-200"
+                    }`}
+                  >
+                    {row.status === "approved" ? "Approved" : "Waiting"}
+                  </span>
+                  {row.payoutReference ? (
+                    <div className="mt-1 text-xs text-gray-400">{row.payoutReference}</div>
+                  ) : null}
+                </TableCell>
+                <TableCell className="text-right">
+                  <div className="flex flex-wrap items-center justify-end gap-2">
+                    {row.status === "pending" ? (
+                      <>
+                        <Button size="sm" onClick={() => start(row, "approve")}>
+                          <CheckCircle2 className="mr-1 h-3.5 w-3.5" />
+                          Approve
+                        </Button>
+                        <Button size="sm" variant="outline" onClick={() => start(row, "decline")}>
+                          <XCircle className="mr-1 h-3.5 w-3.5" />
+                          Decline
+                        </Button>
+                      </>
+                    ) : (
+                      <>
+                        <Button size="sm" onClick={() => start(row, "pay")}>
+                          <Send className="mr-1 h-3.5 w-3.5" />
+                          Mark paid
+                        </Button>
+                        <Button size="sm" variant="outline" onClick={() => start(row, "fail")}>
+                          Payout failed
+                        </Button>
+                      </>
+                    )}
+                  </div>
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </div>
+
+      <Modal
+        isOpen={open !== null}
+        onClose={() => setOpen(null)}
+        title={open ? ACTIONS[open.action].title : ""}
+      >
+        {open ? (
+          <div className="space-y-4">
+            <p className="text-sm text-gray-500">{ACTIONS[open.action].hint}</p>
+            <div className="rounded-xl bg-gray-50 px-4 py-3 text-sm text-gray-700">
+              {egp(open.row.amountMinor, open.row.currency)} to {open.row.methodMasked ?? "the destination"}
+            </div>
+
+            {ACTIONS[open.action].needs === "promise" ? (
+              <>
+                <label className="block text-sm">
+                  <span className="font-medium text-gray-700">When the money will be final</span>
+                  <select
+                    className="mt-1 w-full rounded-xl border border-gray-300 bg-white px-3 py-2.5 text-sm"
+                    value={promise}
+                    onChange={(event) => setPromise(event.target.value)}
+                  >
+                    {PROMISES.map((option) => (
+                      <option key={option} value={option}>
+                        {option}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="flex items-start gap-2 text-sm text-gray-700">
+                  <input
+                    className="mt-1"
+                    type="checkbox"
+                    checked={sellerBearsFees}
+                    onChange={(event) => setSellerBearsFees(event.target.checked)}
+                  />
+                  <span>
+                    The seller bears the rail&apos;s fees
+                    <span className="mt-0.5 block text-xs text-gray-500">
+                      Left unchecked, the platform absorbs the fee and the seller receives the
+                      full amount.
+                    </span>
+                  </span>
+                </label>
+              </>
+            ) : null}
+
+            {ACTIONS[open.action].needs === "note" ? (
+              <label className="block text-sm">
+                <span className="font-medium text-gray-700">
+                  {open.action === "fail" ? "The rail's reason" : "Why, in the seller's words"}
+                </span>
+                <textarea
+                  className="mt-1 w-full rounded-xl border border-gray-300 px-3 py-2.5 text-sm"
+                  rows={3}
+                  value={note}
+                  onChange={(event) => setNote(event.target.value)}
+                />
+              </label>
+            ) : null}
+
+            {ACTIONS[open.action].needs === "payment" ? (
+              <>
+                <label className="block text-sm">
+                  <span className="font-medium text-gray-700">What the rail actually paid</span>
+                  <Input
+                    className="mt-1"
+                    inputMode="decimal"
+                    placeholder="0.00"
+                    value={settled}
+                    onChange={(event) => setSettled(event.target.value)}
+                  />
+                  <span className="mt-1 block text-xs text-gray-500">
+                    From the rail&apos;s confirmation, not from the request. The request asked for{" "}
+                    {egp(open.row.amountMinor, open.row.currency)}.
+                  </span>
+                </label>
+                <label className="block text-sm">
+                  <span className="font-medium text-gray-700">The rail&apos;s transaction id</span>
+                  <Input
+                    className="mt-1"
+                    value={reference}
+                    onChange={(event) => setReference(event.target.value)}
+                  />
+                </label>
+              </>
+            ) : null}
+
+            <div className="flex justify-end gap-3 pt-2">
+              <Button variant="outline" onClick={() => setOpen(null)}>
+                Cancel
+              </Button>
+              <Button
+                disabled={
+                  decide.isPending ||
+                  (ACTIONS[open.action].needs === "note" && note.trim().length === 0) ||
+                  (ACTIONS[open.action].needs === "payment" &&
+                    (reference.trim().length === 0 || Number(settled) <= 0))
+                }
+                onClick={() => decide.mutate({ id: open.row.id, action: open.action })}
+              >
+                {decide.isPending ? "Recording…" : "Record"}
+              </Button>
+            </div>
+          </div>
+        ) : null}
+      </Modal>
+    </div>
+  );
+};
+
+export default WithdrawalsQueuePage;

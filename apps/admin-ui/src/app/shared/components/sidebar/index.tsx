@@ -25,6 +25,7 @@ import {
   Users,
   FileText,
   MessagesSquare,
+  Wallet,
 } from "lucide-react";
 import PaymentIcon from "../../../assets/icons/payment";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -151,6 +152,18 @@ const SidebarWrapper = () => {
             >
               <Scale size={20} color={activeSidebar === "/dashboard/reconciliation" ? "#dc2626" : "#6b7280"} />
               <span className="font-medium font-Roboto">Needs reconciliation</span>
+            </Link>
+
+            <Link
+              href="/dashboard/withdrawals"
+              className={`flex items-center gap-3 px-4 py-3 rounded-xl transition-all duration-200 group ${
+                activeSidebar === "/dashboard/withdrawals"
+                  ? "bg-red-50 text-red-600 shadow-sm"
+                  : "text-gray-700 hover:bg-gray-50 hover:text-gray-900"
+              }`}
+            >
+              <Wallet size={20} color={activeSidebar === "/dashboard/withdrawals" ? "#dc2626" : "#6b7280"} />
+              <span className="font-medium font-Roboto">Seller withdrawals</span>
             </Link>
 
             <Link
