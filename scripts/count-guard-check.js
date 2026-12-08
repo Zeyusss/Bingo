@@ -479,7 +479,7 @@ const ALLOW = [
       "tx.orders.updateMany({ where: { id: orderId, OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }], }, data: { refundedMinor: owedMinor }, })",
     reason:
       "Idempotent by construction: the write sets refundedMinor only where the row has none, so zero means somebody else already set it and this settlement is the duplicate. Nothing is left owed and nothing is overwritten.",
-    fnHash: "f4e96501bd5bd090",
+    fnHash: "a3da10cb4403c03d",
   },
   {
     rule: "A",
@@ -529,7 +529,7 @@ const ALLOW = [
       "prisma.orders.updateMany({ where: { id: order.id, status: \"abandoned\", AND: [unset(\"needsReconciliationAt\")], }, data: { status: \"Cancelled\", ...refundRecord(refunded, order.total), paymentIntentId: paymentIntent.id, }, })",
     reason:
       "Deliberate: a stamped order belongs to the person reconciling it, not to this handler, and the comment says so. The refund did happen; the order's books are the person's to close.",
-    fnHash: "7e34c0ef0d26852d",
+    fnHash: "2f7c9a5dfa71e4dc",
   },
   {
     rule: "A",

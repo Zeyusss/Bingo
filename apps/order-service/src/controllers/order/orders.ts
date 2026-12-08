@@ -1333,6 +1333,10 @@ export const createOrder = async (
       // Which orders a partial refund was recorded on, for the sentence below:
       // "no order was marked" is only true when nothing could place the money.
       let placedOn: string[] = [];
+      // The identity of the refunds a partial refund was placed from, kept out
+      // here because the list is read inside the branch that plans the allocation
+      // and the sync below runs after it.
+      let partialRefundEventId: string | undefined;
       // True when the plan placed money that every order already records, so
       // there is nothing to write and nothing to tell anyone.
       let planAddedNothing = false;
@@ -1531,6 +1535,7 @@ export const createOrder = async (
         // different list. keepRefunds narrows the same objects for the plan.
         const rawRefundsForPlan = await readChargeRefundList(charge);
         const refundsForPlan = rawRefundsForPlan === null ? null : keepRefunds(rawRefundsForPlan);
+        partialRefundEventId = refundEventIdOf(rawRefundsForPlan);
         // A refund whose status is neither succeeded, failed nor canceled has not
         // settled: Stripe counts it in amount_refunded as soon as it is created, so a
         // figure it contributed is money on its way, not money back.
@@ -1852,6 +1857,17 @@ export const createOrder = async (
             `[stripe] could not read the cases waiting on a settle for payment ${intentId}: ${readError?.message}`
           );
         }
+      }
+
+      // A partial refund still has to reach the seller's wallet. The
+      // settled-in-full branch syncs inside its own loop; this is the only place
+      // the partial path knows which orders it wrote, and without it a partial
+      // refund - including two partial refunds of one payment, the case the
+      // reversal key exists for - would write no reversal at all.
+      for (const placedOrderId of placedOn) {
+        await syncSellerLedgerQuietly(placedOrderId, logger, {
+          refundEventId: partialRefundEventId,
+        });
       }
 
       // Admin only: a seller cannot settle a case, so telling them one is open
@@ -4186,6 +4202,11 @@ export const settleManualOrderRefund = async (
         "This order's refund changed while you were looking at it, so nothing was written. Reload the queue."
       );
     }
+    // The money went out by hand, so the seller's wallet owes the reversal now.
+    // This arm used to write the status and return without it, which left the one
+    // path with a coarse key also being the one path with no reversal at all.
+    await syncSellerLedgerQuietly(orderId, logger);
+
     if (owedMinor === 0) {
       // Nothing was owed, so there is no payout to record. Said out loud rather
       // than left as a silent zero-amount ledger row.
