@@ -123,6 +123,23 @@ const page = () => {
   // above, never a replacement for it: a buyer who does have a refund state still
   // has to learn that something failed to record.
   const refundFailure = order ? refundFailedLine(order) : null;
+  // Two states the caveat must stay out of, because the line above it already
+  // carries the sentence and the caveat is a second Refund paragraph.
+  //
+  // "failed": refundStatusOf knows that value, so the refund line above already
+  // prints this exact sentence - the buyer would read it twice.
+  //
+  // "disputed": the line above says the buyer's bank has taken the payment back
+  // through a chargeback and there is no refund from us to wait for. The caveat
+  // promises our team will settle it with them directly, which is the sentence
+  // refund-copy.ts says must never sit next to a clawback - and a decision on a
+  // disputed order is reachable through the delivery-dispute path with no freeze
+  // check (row 444).
+  //
+  // A cash order is unaffected: refundStatusOf answers null for it by design, so
+  // its caveat renders as before.
+  const showRefundFailure =
+    refundFailure !== null && refundState !== "failed" && refundState !== "disputed";
   // Null unless a card attempt on this order failed and the order is still
   // waiting for the money. See apps/user-ui/src/shared/payment-decline.ts.
   const decline = order ? paymentDeclineOf(order) : null;
@@ -678,7 +695,7 @@ const page = () => {
             </span>
           </p>
         ) : null}
-        {refundFailure && (
+        {showRefundFailure && (
           <p>
             <span className="font-semibold">Refund:</span>{" "}
             <span className="font-medium">{refundFailure}</span>

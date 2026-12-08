@@ -206,3 +206,52 @@ it("never prints the previous order's refund sentence while the next order's cas
   await waitFor(() => expect(screen.getByText(/You will still be refunded/)).toBeTruthy());
   expect(screen.queryByText("Our team has paid this refund to you.")).toBeNull();
 });
+
+// The failure caveat is a second Refund paragraph under the refund line, and there
+// are two states where that is one paragraph too many.
+//
+// "disputed": the line above says the buyer's bank has taken the payment back
+// through a chargeback, so there is no refund from us to wait for. The caveat
+// promises our team will settle the failed automatic refund with them directly -
+// two sentences about the same money, one of them inviting a hand payout on top of
+// a clawback. A decision on a disputed order is reachable through the
+// delivery-dispute path with no freeze check (row 444).
+it("keeps the failure caveat away from a chargeback", async () => {
+  route(
+    { ...cashOrder, status: "Paid", paymentMethod: "Credit Card", refundStatus: "disputed", refundFailed: true },
+    { id: "case-1", status: "decided", refundStatus: "failed" },
+  );
+
+  render(<OrderPage />);
+
+  await waitFor(() => expect(screen.getByText(/chargeback/)).toBeTruthy());
+  expect(screen.queryByText(/did not go through/)).toBeNull();
+});
+
+// "failed": refundStatusOf knows that value, so the refund line above prints the
+// same sentence the caveat would, and the buyer reads it twice.
+it("does not print the failure sentence twice when the order row already says failed", async () => {
+  route(
+    { ...cashOrder, status: "Paid", paymentMethod: "Credit Card", refundStatus: "failed", refundFailed: true },
+    "missing",
+  );
+
+  render(<OrderPage />);
+
+  await waitFor(() => expect(screen.getByText(/did not go through/)).toBeTruthy());
+  expect(screen.queryAllByText(/did not go through/)).toHaveLength(1);
+});
+
+// The other side of the suppression: a state that adds something still gets the
+// caveat, and a cash order keeps it, because refundStatusOf answers null for cash.
+it("still prints the failure caveat when the refund line says something else", async () => {
+  route(
+    { ...cashOrder, status: "Paid", paymentMethod: "Credit Card", refundStatus: "pending", refundFailed: true },
+    "missing",
+  );
+
+  render(<OrderPage />);
+
+  await waitFor(() => expect(screen.getByText(/did not go through/)).toBeTruthy());
+  expect(screen.getByText(/confirming this refund/)).toBeTruthy();
+});
