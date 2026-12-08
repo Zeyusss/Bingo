@@ -1,0 +1,442 @@
+/**
+ * Every rail a seller might want, which of them this platform can actually pay, and the
+ * three rules that keep a destination from being swapped under a payout: the cooling
+ * period, the freeze while a withdrawal is open, and the re-authentication requirement.
+ *
+ * The capability is on the TYPE, not the row, and it resolves from configuration: that is
+ * the part worth pinning, because PayPal and Wise stop being payable when the sending
+ * entity moves, and the model must not need a code change for that.
+ */
+import {
+  DESTINATION_AUDIT_ACTIONS,
+  DESTINATION_COOLING_MINUTES,
+  DESTINATION_TYPES,
+  REAUTH_WINDOW_MINUTES,
+  WISE_API_FUNDING_COUNTRIES,
+  automaticPayoutRefusal,
+  coolingRefusal,
+  destinationAuditEntry,
+  destinationCapability,
+  destinationCapabilities,
+  destinationEditRefusal,
+  destinationRefusal,
+  isDestinationType,
+  maskIdentifier,
+  maskStoredIdentifier,
+  payoutCapabilityRefusal,
+  payoutRailConfig,
+  reauthRefusal,
+  settlementForDestination,
+} from "../../packages/utils/seller-payout-destinations";
+
+const today = payoutRailConfig({
+  PAYOUT_LIVE_TYPES: "vodafone,etisalat,orange,bank_wallet,bank_card,instant_bank,post,manual_bank_transfer",
+  PAYOUT_SENDER_COUNTRY: "EG",
+});
+
+const wallet = {
+  type: "vodafone",
+  holderName: "Zeyad Mohamed",
+  label: "My Vodafone",
+  identifier: "01012345678",
+};
+
+const bank = {
+  type: "bank_card",
+  holderName: "Zeyad Mohamed",
+  label: "CIB",
+  identifier: "EG380019000500000000263180002",
+  bankCode: "0019",
+  bankTransactionType: "NEXT_DAY",
+};
+
+const post = {
+  type: "post",
+  holderName: "Zeyad Mohamed",
+  label: "Post office",
+  identifier: "29810011234567",
+};
+
+const paypal = {
+  type: "paypal",
+  holderName: "Zeyad Mohamed",
+  label: "PayPal",
+  identifier: "seller@example.test",
+};
+
+const payoneer = {
+  type: "payoneer",
+  holderName: "Zeyad Mohamed",
+  label: "Payoneer",
+  identifier: "seller@example.test",
+};
+
+const wise = {
+  type: "wise",
+  holderName: "Zeyad Mohamed",
+  label: "Wise",
+  identifier: "seller@example.test",
+};
+
+const stripe = {
+  type: "stripe_connect",
+  holderName: "Zeyad Mohamed",
+  label: "Stripe",
+  identifier: "acct_1QabCDefGhIjKlMn",
+};
+
+const westernUnion = {
+  type: "western_union",
+  holderName: "Zeyad Mohamed",
+  label: "WU",
+  identifier: "+201068914750",
+};
+
+const swift = {
+  type: "swift_wire",
+  holderName: "Zeyad Mohamed",
+  label: "HSBC London",
+  identifier: "GB33BUKB20201555555555",
+  bankCode: "BUKBGB22",
+};
+
+const manual = {
+  type: "manual_bank_transfer",
+  holderName: "Zeyad Mohamed",
+  label: "Hand transfer",
+  identifier: "0012345678901234",
+};
+
+describe("the destination types", () => {
+  it("cover the seven Paymob rails, the global ones, cash and agent, swift, and manual", () => {
+    expect([...DESTINATION_TYPES]).toEqual([
+      "vodafone",
+      "etisalat",
+      "orange",
+      "bank_wallet",
+      "bank_card",
+      "instant_bank",
+      "post",
+      "paypal",
+      "payoneer",
+      "wise",
+      "stripe_connect",
+      "western_union",
+      "moneygram",
+      "swift_wire",
+      "manual_bank_transfer",
+    ]);
+    expect(isDestinationType("moneygram")).toBe(true);
+    expect(isDestinationType("instapay")).toBe(false);
+  });
+
+  it("are live today only for the seven Paymob rails and a manual transfer", () => {
+    const live = destinationCapabilities(today)
+      .filter((entry) => entry.state === "live")
+      .map((entry) => entry.type);
+    expect(live).toEqual([
+      "vodafone",
+      "etisalat",
+      "orange",
+      "bank_wallet",
+      "bank_card",
+      "instant_bank",
+      "post",
+      "manual_bank_transfer",
+    ]);
+  });
+
+  it("say which account each unlive rail is missing, not that it is impossible", () => {
+    for (const type of ["paypal", "payoneer", "wise", "stripe_connect", "western_union", "moneygram", "swift_wire"] as const) {
+      const found = destinationCapability(type, today);
+      expect({ type, state: found?.state }).toEqual({ type, state: "needs_account" });
+      expect(found?.payable).toBe(false);
+      expect(found?.reason).toMatch(/^We do not have /);
+    }
+    // PayPal's reason is the real one: payouts cannot be sent from Egypt at all.
+    expect(destinationCapability("paypal", today)?.reason).toMatch(/Egypt is not one of them/);
+    expect(payoutCapabilityRefusal("paypal", today)).toBe(
+      destinationCapability("paypal", today)?.reason,
+    );
+    expect(payoutCapabilityRefusal("vodafone", today)).toBeNull();
+    expect(payoutCapabilityRefusal("instapay", today)).toBe("Choose where the money should go.");
+  });
+
+  it("flip from configuration rather than from code, so the sending entity decides", () => {
+    const afterEntity = payoutRailConfig({
+      PAYOUT_LIVE_TYPES: "vodafone,etisalat,orange,bank_wallet,bank_card,instant_bank,post,manual_bank_transfer,paypal",
+      PAYOUT_SENDER_COUNTRY: "AE",
+    });
+    expect(destinationCapability("paypal", afterEntity)).toMatchObject({
+      state: "live",
+      payable: true,
+      reason: null,
+    });
+    // Everything not configured stays as it was.
+    expect(destinationCapability("wise", afterEntity)?.state).toBe("needs_account");
+    // With no configuration at all the default is what is true today.
+    expect(payoutRailConfig({}).senderCountry).toBeNull();
+    expect(payoutRailConfig({}).liveTypes).toContain("manual_bank_transfer");
+    expect(payoutRailConfig({}).liveTypes).not.toContain("paypal");
+  });
+});
+
+describe("whether a payout can leave unattended", () => {
+  it("is a separate question from being payable", () => {
+    // Live and automatic through Paymob.
+    expect(automaticPayoutRefusal("vodafone", today)).toBeNull();
+    // Live and never automatic: a person sends it.
+    expect(automaticPayoutRefusal("manual_bank_transfer", today)).toMatch(/never unattended/);
+    // Not live, and not settled either.
+    expect(automaticPayoutRefusal("western_union", today)).toMatch(/not settled/);
+    expect(automaticPayoutRefusal("instapay", today)).toBe("Choose where the money should go.");
+  });
+
+  it("turns on where the sending entity is registered for Wise, and only there", () => {
+    expect([...WISE_API_FUNDING_COUNTRIES]).toEqual(["US", "CA", "AU", "NZ", "SG", "MY"]);
+    const fromEgypt = automaticPayoutRefusal("wise", today);
+    expect(fromEgypt).toMatch(/funded by hand in the Wise dashboard/);
+    // The six that can fund through the API, and one that cannot.
+    for (const country of WISE_API_FUNDING_COUNTRIES) {
+      expect(
+        automaticPayoutRefusal("wise", payoutRailConfig({ PAYOUT_SENDER_COUNTRY: country })),
+      ).toBeNull();
+    }
+    expect(
+      automaticPayoutRefusal("wise", payoutRailConfig({ PAYOUT_SENDER_COUNTRY: "EG" })),
+    ).toBe(fromEgypt);
+    // A deployment that has not said where its entity is gets the refusal, not the benefit
+    // of the doubt.
+    expect(automaticPayoutRefusal("wise", payoutRailConfig({}))).toBe(fromEgypt);
+  });
+
+  it("does not let a live conditional rail slip through", () => {
+    const wiseLiveInEgypt = payoutRailConfig({
+      PAYOUT_LIVE_TYPES: "wise",
+      PAYOUT_SENDER_COUNTRY: "EG",
+    });
+    expect(destinationCapability("wise", wiseLiveInEgypt)?.payable).toBe(true);
+    expect(automaticPayoutRefusal("wise", wiseLiveInEgypt)).toMatch(/cannot be unattended/);
+  });
+});
+
+describe("the settlement promise", () => {
+  it("comes from the Paymob channel table for the seven, unchanged", () => {
+    expect(settlementForDestination("vodafone")).toEqual({
+      known: true,
+      promise: { kind: "instant", label: "Arrives immediately" },
+    });
+    expect(settlementForDestination("post")).toEqual({
+      known: true,
+      promise: {
+        kind: "cutoff",
+        cutoffHour: 14,
+        label: "Submitted before 2:00 PM: next business day. After 2:00 PM: within 2 business days.",
+      },
+    });
+    expect(settlementForDestination("bank_card")).toMatchObject({ known: true, promise: { days: 3 } });
+  });
+
+  it("is not invented for a rail we have no account on", () => {
+    for (const type of ["paypal", "payoneer", "wise", "stripe_connect", "western_union", "moneygram", "swift_wire", "manual_bank_transfer"] as const) {
+      expect({ type, settlement: settlementForDestination(type) }).toEqual({
+        type,
+        settlement: {
+          known: false,
+          label: "No settlement time is agreed yet: we do not have an account to send this payout from.",
+        },
+      });
+    }
+    expect(settlementForDestination("instapay")).toBeNull();
+  });
+});
+
+describe("a destination has to be complete enough for its own rail", () => {
+  it("accepts one of each shape", () => {
+    for (const destination of [wallet, bank, post, paypal, payoneer, wise, stripe, westernUnion, swift, manual]) {
+      expect({ type: destination.type, refusal: destinationRefusal(destination) }).toEqual({
+        type: destination.type,
+        refusal: null,
+      });
+    }
+  });
+
+  it("accepts a Payoneer payee id as well as an address", () => {
+    expect(destinationRefusal({ ...payoneer, identifier: "12345678" })).toBeNull();
+    expect(destinationRefusal({ ...payoneer, identifier: "1234" })).toMatch(/Payoneer account/);
+  });
+
+  it("refuses the wrong shape in the words the seller can act on", () => {
+    expect(destinationRefusal({ ...wallet, identifier: "1012345678" })).toBe(
+      "Enter the wallet number as 11 digits starting with 0.",
+    );
+    expect(destinationRefusal({ ...bank, identifier: "1234567890" })).toBe(
+      "Enter the account number or IBAN: EG followed by 27 digits.",
+    );
+    expect(destinationRefusal({ ...bank, bankCode: "" })).toBe("Enter the bank code.");
+    expect(destinationRefusal({ ...bank, bankTransactionType: "" })).toBe(
+      "Choose the bank payout type.",
+    );
+    expect(destinationRefusal({ ...post, identifier: "2981001123456" })).toBe(
+      "Enter the 14-digit national ID.",
+    );
+    expect(destinationRefusal({ ...paypal, identifier: "not an address" })).toBe(
+      "Enter the PayPal email address or PayPal ID this account is paid to.",
+    );
+    expect(destinationRefusal({ ...wise, identifier: "seller" })).toBe(
+      "Enter the email on the Wise account.",
+    );
+    expect(destinationRefusal({ ...stripe, identifier: "cus_1QabCDefGhIjKlMn" })).toBe(
+      "Enter the Stripe account ID, which starts with acct_.",
+    );
+    expect(destinationRefusal({ ...westernUnion, identifier: "01068914750" })).toBe(
+      "Enter the receiver's mobile number with its country code, like +201234567890.",
+    );
+    expect(destinationRefusal({ ...swift, bankCode: "BUKBGB" })).toBe(
+      "Enter the bank's SWIFT or BIC code, which is 8 or 11 characters.",
+    );
+    expect(destinationRefusal({ ...swift, identifier: "GB33" })).toBe(
+      "Enter the IBAN or the account number the transfer goes to.",
+    );
+    expect(destinationRefusal({ ...manual, identifier: "123" })).toBe(
+      "Enter the account number the transfer should go to.",
+    );
+    expect(destinationRefusal({ ...wallet, holderName: "" })).toBe(
+      "Enter the full name on the account.",
+    );
+    expect(destinationRefusal({ ...wallet, label: "" })).toBe(
+      "Give this destination a name you will recognise.",
+    );
+  });
+
+  it("lets a seller save a rail we cannot pay yet, and refuses one no one could use", () => {
+    // Saving PayPal is allowed: the capability, not the form, is what stops a payout.
+    expect(destinationRefusal(paypal)).toBeNull();
+    // Saving nonsense is not.
+    expect(destinationRefusal({ ...paypal, identifier: "" })).toMatch(/PayPal email address/);
+  });
+});
+
+describe("what a read path may show", () => {
+  it("shows the last four of a wallet or an IBAN, and nothing more", () => {
+    expect(maskIdentifier("vodafone", "01012345678")).toBe("•••• 5678");
+    expect(maskIdentifier("bank_card", "EG380019000500000000263180002")).toBe("•••• 0002");
+    expect(maskIdentifier("paypal", "seller@example.test")).toBe("•••• test");
+    expect(maskIdentifier("stripe_connect", "acct_1QabCDefGhIjKlMn")).toBe("•••• KlMn");
+    expect(maskIdentifier("western_union", "+201068914750")).toBe("•••• 4750");
+  });
+
+  it("masks a national ID whole, because its last four are a date of birth", () => {
+    expect(maskIdentifier("post", "29810011234567")).toBe("••••••••••••");
+    expect(maskStoredIdentifier("post", "4567")).toBe("••••••••••••");
+  });
+
+  it("masks a stored row from its last four and never needs the value", () => {
+    expect(maskStoredIdentifier("vodafone", "5678")).toBe("•••• 5678");
+    expect(maskStoredIdentifier("vodafone", null)).toBe("••••");
+    expect(maskIdentifier("vodafone", "")).toBe("");
+  });
+});
+
+describe("the cooling period on a new or changed identifier", () => {
+  const now = new Date("2026-12-08T10:00:00Z");
+
+  it("lasts a day and refuses a payout inside it, with the time it opens", () => {
+    expect(DESTINATION_COOLING_MINUTES).toBe(24 * 60);
+    expect(
+      coolingRefusal({ payableAfter: new Date("2026-12-09T10:00:00Z"), now }),
+    ).toBe("This destination can be paid in 24 hours, so a new number cannot be paid the same day it is added.");
+    expect(
+      coolingRefusal({ payableAfter: new Date("2026-12-08T11:00:00Z"), now }),
+    ).toBe("This destination can be paid in 1 hour, so a new number cannot be paid the same day it is added.");
+  });
+
+  it("lets a payout through once the period has passed, and when there is none", () => {
+    expect(coolingRefusal({ payableAfter: new Date("2026-12-08T09:59:00Z"), now })).toBeNull();
+    expect(coolingRefusal({ payableAfter: null, now })).toBeNull();
+    expect(coolingRefusal({ now })).toBeNull();
+  });
+});
+
+describe("editing a destination", () => {
+  it("is refused while a withdrawal is pending or approved, and the message names it", () => {
+    expect(destinationEditRefusal({ openWithdrawals: [{ id: "wd_123", status: "pending" }] })).toBe(
+      "This destination has a withdrawal on it (wd_123). It cannot be changed until that withdrawal is finished.",
+    );
+    expect(
+      destinationEditRefusal({
+        openWithdrawals: [
+          { id: "wd_123", status: "approved" },
+          { id: "wd_124", status: "pending" },
+        ],
+      }),
+    ).toBe(
+      "This destination has a withdrawal on it (wd_123 and 1 more). It cannot be changed until that withdrawal is finished.",
+    );
+  });
+
+  it("is allowed when every withdrawal on it is finished", () => {
+    expect(
+      destinationEditRefusal({
+        openWithdrawals: [
+          { id: "wd_1", status: "declined" },
+          { id: "wd_2", status: "cancelled" },
+        ],
+      }),
+    ).toBeNull();
+    expect(destinationEditRefusal({ openWithdrawals: [] })).toBeNull();
+    expect(destinationEditRefusal({})).toBeNull();
+  });
+});
+
+describe("re-authentication before a destination changes", () => {
+  const now = new Date("2026-12-08T10:00:00Z");
+  const message = "Confirm your password before changing where your money is sent.";
+
+  it("is required, and the window is fifteen minutes", () => {
+    expect(REAUTH_WINDOW_MINUTES).toBe(15);
+    expect(reauthRefusal({ now })).toBe(message);
+    expect(reauthRefusal({ lastAuthAt: null, now })).toBe(message);
+    // Inside the window it passes; exactly fifteen minutes still counts as recent, and
+    // twenty is stale.
+    expect(reauthRefusal({ lastAuthAt: new Date("2026-12-08T09:50:00Z"), now })).toBeNull();
+    expect(reauthRefusal({ lastAuthAt: new Date("2026-12-08T09:45:00Z"), now })).toBeNull();
+    expect(reauthRefusal({ lastAuthAt: new Date("2026-12-08T09:40:00Z"), now })).toBe(message);
+    expect(reauthRefusal({ lastAuthAt: "2026-12-08T09:58:00Z", now })).toBeNull();
+  });
+});
+
+describe("the audit trail", () => {
+  it("records what changed by name, and the identifiers only masked", () => {
+    expect([...DESTINATION_AUDIT_ACTIONS]).toEqual([
+      "added",
+      "edited",
+      "archived",
+      "reauth",
+      "payout_refused",
+    ]);
+    const entry = destinationAuditEntry({
+      action: "edited",
+      shopId: "shop_1",
+      sellerId: "seller_1",
+      actorId: "seller_1",
+      actorRole: "seller",
+      methodId: "pm_1",
+      type: "vodafone",
+      changedFields: ["identifier", "holderName"],
+      beforeMasked: maskIdentifier("vodafone", "01012345678"),
+      afterMasked: maskIdentifier("vodafone", "01099998888"),
+      at: new Date("2026-12-08T10:00:00Z"),
+    });
+    expect(entry).toMatchObject({
+      action: "edited",
+      changedFields: ["holderName", "identifier"],
+      beforeMasked: "•••• 5678",
+      afterMasked: "•••• 8888",
+      actorRole: "seller",
+    });
+    // Nothing in the row carries a plaintext identifier.
+    expect(JSON.stringify(entry)).not.toContain("01012345678");
+    expect(JSON.stringify(entry)).not.toContain("01099998888");
+  });
+});

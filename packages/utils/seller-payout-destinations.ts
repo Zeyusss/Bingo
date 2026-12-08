@@ -1,0 +1,578 @@
+// Where a seller can be paid: every rail they might want, which of them this platform can
+// actually send on, and the rules that keep a destination from being swapped under a payout.
+//
+// The rail is not fixed. Paymob is being negotiated, a sending entity outside Egypt is being
+// set up, and more rails will follow, so a destination type is data here and a string on the
+// row: adding one is an entry in this file, never a migration of existing rows.
+//
+// Two things are attached to the TYPE rather than to the seller's row, because they are
+// properties of the rail and not of this seller's destination:
+//
+//   1. a capability state - live, needs_account or unsupported - with a short reason a
+//      seller-facing screen can print. Today only the seven Paymob issuers and a manual bank
+//      transfer are live; the rest need an account we do not have yet.
+//   2. a settlement promise, the same shape the Paymob channels already use.
+//
+// Neither is baked in as a country assumption. Which rails are live and where the sending
+// entity is registered are configuration (`payoutRailConfig`), because whether a rail can be
+// sent unattended depends on that entity, not on the code: a Wise transfer can only be funded
+// through the API by a business account in one of six countries, and PayPal payouts cannot be
+// sent from Egypt at all. Flip the configuration when the entity exists; do not edit a rule.
+//
+// One deliberate omission: every amount in the wallet is stated in EGP minor units, and a
+// rail that pays in another currency will need a currency on the request before it can be
+// sent on. Recorded here rather than guessed at with a per-type currency field nobody reads.
+//
+// No provider client lives here or anywhere in this slice. The table says what each rail
+// needs and whether we can pay it; sending is a later slice, and the send path refuses by
+// type rather than falling through a chain of ifs.
+import {
+  PAYOUT_ISSUERS,
+  isPayoutIssuer,
+  settlementForIssuer,
+  type PayoutIssuer,
+  type SettlementPromise,
+} from "./seller-withdrawal";
+
+/** Every destination type the marketplace knows about. */
+export const DESTINATION_TYPES = [
+  // Through Paymob, the Egyptian disbursement rail.
+  ...PAYOUT_ISSUERS,
+  // Global wallets and platforms.
+  "paypal",
+  "payoneer",
+  "wise",
+  "stripe_connect",
+  // Cash and agent counters.
+  "western_union",
+  "moneygram",
+  // An international bank transfer.
+  "swift_wire",
+  // A person sends the money outside the system and records the reference.
+  "manual_bank_transfer",
+] as const;
+
+export type DestinationType = (typeof DESTINATION_TYPES)[number];
+
+export const isDestinationType = (value: unknown): value is DestinationType =>
+  typeof value === "string" && (DESTINATION_TYPES as readonly string[]).includes(value);
+
+/** How the identifier of a type is shaped, which is what validation and masking follow. */
+export type IdentifierKind =
+  | "msisdn"
+  | "bank_account"
+  | "national_id"
+  | "paypal"
+  | "payoneer"
+  | "wise"
+  | "stripe_account"
+  | "cash_pickup"
+  | "swift"
+  | "manual_bank";
+
+/** Whether we can send on this rail today, and if not, what we are missing. */
+export type DestinationCapabilityState = "live" | "needs_account" | "unsupported";
+
+/** How a payout on this rail leaves the building, which is not the same as being payable. */
+export type DestinationAutomation = "automatic" | "conditional" | "manual" | "unknown";
+
+export type DestinationTypeInfo = {
+  /** The seller-facing name of the rail. */
+  name: string;
+  /** Which family it belongs to, for grouping on a screen. */
+  family: "paymob" | "global" | "cash_agent" | "bank" | "manual";
+  identifier: IdentifierKind;
+  /** Whether the identifier may be shown as its last four, or must be masked whole. */
+  display: "last_four" | "fully_masked";
+  /** The state when this deployment has no configuration saying otherwise. */
+  defaultState: DestinationCapabilityState;
+  /** Why it is not live, in the words a seller reads. Null when it is live by default. */
+  reason: string | null;
+  automation: DestinationAutomation;
+  /** For a conditional rail: the sender-entity countries that make it automatic. */
+  automaticSenderCountries?: readonly string[];
+  /** Why it cannot be unattended, in the words an operator reads. Null when it can be. */
+  automationReason: string | null;
+  /** What a later send path has to know about this rail. Not shown to a seller. */
+  note?: string;
+};
+
+/**
+ * The countries whose business accounts can fund a Wise transfer through the API. Anywhere
+ * else the transfer is created through the API and then funded by hand in the dashboard, so
+ * a Wise payout is only unattended when the sending entity sits in one of these.
+ * Source: Wise Platform API funding documentation, recorded with the type rather than in a
+ * rule, because it is a property of where the entity is registered.
+ */
+export const WISE_API_FUNDING_COUNTRIES = ["US", "CA", "AU", "NZ", "SG", "MY"] as const;
+
+const live = (name: string, identifier: IdentifierKind, display: DestinationTypeInfo["display"] = "last_four"): DestinationTypeInfo => ({
+  name,
+  family: "paymob",
+  identifier,
+  display,
+  defaultState: "live",
+  reason: null,
+  automation: "automatic",
+  automationReason: null,
+});
+
+const needsAccount = (
+  name: string,
+  family: DestinationTypeInfo["family"],
+  identifier: IdentifierKind,
+  reason: string,
+  extra: Partial<DestinationTypeInfo> = {},
+): DestinationTypeInfo => ({
+  name,
+  family,
+  identifier,
+  display: "last_four",
+  defaultState: "needs_account",
+  reason,
+  automation: "automatic",
+  automationReason: null,
+  ...extra,
+});
+
+/**
+ * One entry per type. The reasons say which account is missing, not that the rail is
+ * impossible, because none of these is impossible - they need an account we have not opened.
+ */
+export const DESTINATION_TYPE_INFO: Record<DestinationType, DestinationTypeInfo> = {
+  // Through Paymob. Settlement, minimums and wallet caps for these live in
+  // seller-withdrawal.ts and are not repeated here.
+  vodafone: live("Vodafone Cash", "msisdn"),
+  etisalat: live("Etisalat Cash", "msisdn"),
+  orange: live("Orange Cash", "msisdn"),
+  bank_wallet: live("Bank wallet", "msisdn"),
+  bank_card: live("Bank card", "bank_account"),
+  instant_bank: live("Instant bank transfer", "bank_account"),
+  // A national ID is the most sensitive identifier on the list, so it is never shown as its
+  // last four anywhere: its last four are a date of birth.
+  post: live("Egypt Post", "national_id", "fully_masked"),
+
+  paypal: needsAccount(
+    "PayPal",
+    "global",
+    "paypal",
+    "We do not have a PayPal account that can send payouts yet. PayPal payouts can only be sent from certain countries and Egypt is not one of them, so this becomes payable once our account outside Egypt exists.",
+    {
+      automationReason: null,
+      note: "PayPal Payouts: POST /v1/payments/payouts, sender country must be on PayPal's supported list. Payable only when PAYOUT_LIVE_TYPES includes paypal and the sending entity is outside Egypt.",
+    },
+  ),
+  payoneer: needsAccount(
+    "Payoneer",
+    "global",
+    "payoneer",
+    "We do not have a Payoneer payout programme yet, so this cannot be paid. The address is saved for when it can.",
+    {
+      note: "Payoneer Mass Payouts: POST /v4/programs/{program_id}/masspayouts, up to 500 payouts per call, funds deposited with Payoneer in advance. The payee normally has to be registered with a payee_id first; the white-label One Step Payments mode submits the beneficiary's own details in the same call and is the intended mode for a marketplace with many sellers.",
+    },
+  ),
+  wise: needsAccount(
+    "Wise",
+    "global",
+    "wise",
+    "We do not have a Wise account yet, so this cannot be paid. The address is saved for when it can.",
+    {
+      automation: "conditional",
+      automaticSenderCountries: WISE_API_FUNDING_COUNTRIES,
+      automationReason:
+        "A Wise transfer is created through the API and then funded, and funding through the API only works for a business account in the US, Canada, Australia, New Zealand, Singapore or Malaysia. Anywhere else it has to be funded by hand in the Wise dashboard, so this payout cannot be unattended.",
+      note: "Wise Platform API: recipient, then quote, then transfer, then fund. Four calls per payout, no batching.",
+    },
+  ),
+  stripe_connect: needsAccount(
+    "Stripe",
+    "global",
+    "stripe_account",
+    "We do not have a Stripe Connect platform account for payouts yet, so this cannot be paid. The account is saved for when it can.",
+    {
+      note: "A Stripe destination is a connected account id (acct_...). This is a destination row, not sellers.stripeId: that column and the destination-charge path are untouched by this slice.",
+    },
+  ),
+
+  western_union: needsAccount(
+    "Western Union",
+    "cash_agent",
+    "cash_pickup",
+    "We do not have a Western Union payout account yet, so this cannot be paid. The details are saved for when it can.",
+    {
+      automation: "unknown",
+      automationReason:
+        "How a Western Union payout would be sent is not settled, so it cannot be treated as unattended.",
+      note: "Cash pickup also needs the receiving country, which comes from the corridor configuration at send time rather than from the destination row. Recorded as a deliberate omission, not a gap.",
+    },
+  ),
+  moneygram: needsAccount(
+    "MoneyGram",
+    "cash_agent",
+    "cash_pickup",
+    "We do not have a MoneyGram payout account yet, so this cannot be paid. The details are saved for when it can.",
+    {
+      automation: "unknown",
+      automationReason:
+        "How a MoneyGram payout would be sent is not settled, so it cannot be treated as unattended.",
+      note: "Same corridor-country omission as Western Union: the receiving country comes from configuration at send time.",
+    },
+  ),
+  swift_wire: needsAccount(
+    "International bank transfer",
+    "bank",
+    "swift",
+    "We do not have a bank account set up to send international transfers yet, so this cannot be paid. The account is saved for when it can.",
+    {
+      automation: "unknown",
+      automationReason:
+        "How an international transfer would be sent is not settled, so it cannot be treated as unattended.",
+      note: "Identifier is an IBAN or account number; the bank's SWIFT/BIC goes in bankCode, which is the row's routing field for every bank-shaped type.",
+    },
+  ),
+  manual_bank_transfer: {
+    name: "Manual bank transfer",
+    family: "manual",
+    identifier: "manual_bank",
+    display: "last_four",
+    defaultState: "live",
+    reason: null,
+    automation: "manual",
+    automationReason:
+      "A person sends this transfer outside the system and records the reference, so it is never unattended.",
+    note: "The fallback that keeps a seller payable on day one, before any rail is live.",
+  },
+};
+
+/**
+ * What this deployment can send on, and where its sending entity is registered.
+ *
+ * Both come from the environment so the capability can be flipped without a code change: the
+ * defaults are what is true today (the seven Paymob issuers and a manual transfer, no entity
+ * outside Egypt), and the variables are the switch.
+ */
+export type PayoutRailConfig = {
+  /** Rails this deployment can actually send on. */
+  liveTypes: readonly string[];
+  /** ISO country of the entity that sends the money, or null when there is none yet. */
+  senderCountry: string | null;
+};
+
+const DEFAULT_LIVE_TYPES: readonly DestinationType[] = [
+  ...PAYOUT_ISSUERS,
+  "manual_bank_transfer",
+];
+
+export const payoutRailConfig = (
+  env: Record<string, string | undefined> = process.env,
+): PayoutRailConfig => {
+  const configured = (env.PAYOUT_LIVE_TYPES ?? "")
+    .split(",")
+    .map((value) => value.trim())
+    .filter(Boolean);
+  const country = (env.PAYOUT_SENDER_COUNTRY ?? "").trim().toUpperCase();
+  return {
+    liveTypes: configured.length > 0 ? configured : DEFAULT_LIVE_TYPES,
+    senderCountry: country.length > 0 ? country : null,
+  };
+};
+
+export type DestinationCapability = {
+  type: DestinationType;
+  name: string;
+  family: DestinationTypeInfo["family"];
+  identifier: IdentifierKind;
+  /** Whether the identifier may be shown as its last four, or must be masked whole. */
+  display: DestinationTypeInfo["display"];
+  state: DestinationCapabilityState;
+  /** True only when the state is live: a saved destination is not a payable one. */
+  payable: boolean;
+  /** Why it cannot be paid, in the words a seller reads. Null when it can. */
+  reason: string | null;
+  automation: DestinationAutomation;
+};
+
+export const destinationCapability = (
+  type: unknown,
+  config: PayoutRailConfig = payoutRailConfig(),
+): DestinationCapability | null => {
+  if (!isDestinationType(type)) return null;
+  const info = DESTINATION_TYPE_INFO[type];
+  const state: DestinationCapabilityState = config.liveTypes.includes(type)
+    ? "live"
+    : info.defaultState;
+  return {
+    type,
+    name: info.name,
+    family: info.family,
+    identifier: info.identifier,
+    display: info.display,
+    state,
+    payable: state === "live",
+    reason: state === "live" ? null : info.reason,
+    automation: info.automation,
+  };
+};
+
+/** Every type with its capability resolved for this deployment, for a seller-facing list. */
+export const destinationCapabilities = (
+  config: PayoutRailConfig = payoutRailConfig(),
+): DestinationCapability[] =>
+  DESTINATION_TYPES.map((type) => destinationCapability(type, config)).filter(
+    (entry): entry is DestinationCapability => entry !== null,
+  );
+
+/** Why this type cannot be paid right now, or null when it can. */
+export const payoutCapabilityRefusal = (
+  type: unknown,
+  config: PayoutRailConfig = payoutRailConfig(),
+): string | null => {
+  const found = destinationCapability(type, config);
+  if (!found) return "Choose where the money should go.";
+  return found.payable ? null : found.reason;
+};
+
+/**
+ * Why a payout on this rail cannot be sent unattended, or null when it can.
+ *
+ * Separate from the capability on purpose: a rail can be live and still need a person, and a
+ * rail that is live but conditional on where the sending entity sits would silently go
+ * half-automatic if this were folded into `payable`.
+ */
+export const automaticPayoutRefusal = (
+  type: unknown,
+  config: PayoutRailConfig = payoutRailConfig(),
+): string | null => {
+  if (!isDestinationType(type)) return "Choose where the money should go.";
+  const info = DESTINATION_TYPE_INFO[type];
+  if (info.automation === "automatic") return null;
+  if (info.automation === "manual") return info.automationReason;
+  if (info.automation === "unknown") return info.automationReason;
+  const allowed = info.automaticSenderCountries ?? [];
+  if (config.senderCountry && allowed.includes(config.senderCountry)) return null;
+  return info.automationReason;
+};
+
+/**
+ * When the money is final on this rail.
+ *
+ * The seven Paymob channels answer from seller-withdrawal.ts, which is where their cut-off,
+ * working-day and instant promises are stated and tested; nothing is restated here. Every
+ * other rail answers "not agreed yet", because we have no account on it and inventing a
+ * delivery time would promise a seller something the system cannot keep.
+ */
+export type DestinationSettlement =
+  | { known: true; promise: SettlementPromise }
+  | { known: false; label: string };
+
+export const settlementForDestination = (type: unknown): DestinationSettlement | null => {
+  if (!isDestinationType(type)) return null;
+  if (isPayoutIssuer(type)) return { known: true, promise: settlementForIssuer(type) };
+  return {
+    known: false,
+    label: "No settlement time is agreed yet: we do not have an account to send this payout from.",
+  };
+};
+
+const clean = (value?: string | null): string => String(value ?? "").trim();
+
+const MSISDN = /^0\d{10}$/;
+const BANK_ACCOUNT = /^EG\d{27}$/i;
+const NATIONAL_ID = /^\d{14}$/;
+const BANK_CODE = /^\d{1,10}$/;
+const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+const PAYPAL = new RegExp(`${EMAIL.source}|^[A-Z0-9]{8,20}$`, "i");
+const PAYONEER = new RegExp(`${EMAIL.source}|^\\d{8,12}$`, "i");
+const STRIPE_ACCOUNT = /^acct_[A-Za-z0-9]{8,32}$/;
+const CASH_PICKUP = /^\+\d{8,15}$/;
+const IBAN = /^[A-Z]{2}\d{2}[A-Z0-9]{10,30}$/i;
+const SWIFT_BIC = /^[A-Z]{6}[A-Z0-9]{2}([A-Z0-9]{3})?$/i;
+
+export type DestinationInput = {
+  type?: string | null;
+  holderName?: string | null;
+  label?: string | null;
+  identifier?: string | null;
+  bankCode?: string | null;
+  bankTransactionType?: string | null;
+};
+
+/**
+ * Why this destination cannot be saved, or null when it can.
+ *
+ * Saving is allowed for a rail we cannot pay yet: the seller keeps the address, the
+ * capability decides what may be done with it. What is refused here is a destination that
+ * could never be sent to by anyone - a wallet number of the wrong length, an IBAN that is
+ * not one, a Stripe id that is not an account id.
+ */
+export const destinationRefusal = (input: DestinationInput): string | null => {
+  const found = destinationCapability(input.type);
+  if (!found) return "Choose where the money should go.";
+  if (clean(input.holderName).length < 3) return "Enter the full name on the account.";
+  if (clean(input.label).length === 0) return "Give this destination a name you will recognise.";
+
+  const identifier = clean(input.identifier);
+  switch (found.identifier) {
+    case "msisdn":
+      return MSISDN.test(identifier) ? null : "Enter the wallet number as 11 digits starting with 0.";
+    case "bank_account":
+      if (!BANK_ACCOUNT.test(identifier)) return "Enter the account number or IBAN: EG followed by 27 digits.";
+      if (!BANK_CODE.test(clean(input.bankCode))) return "Enter the bank code.";
+      if (clean(input.bankTransactionType).length === 0) return "Choose the bank payout type.";
+      return null;
+    case "national_id":
+      return NATIONAL_ID.test(identifier) ? null : "Enter the 14-digit national ID.";
+    case "paypal":
+      return PAYPAL.test(identifier)
+        ? null
+        : "Enter the PayPal email address or PayPal ID this account is paid to.";
+    case "payoneer":
+      return PAYONEER.test(identifier)
+        ? null
+        : "Enter the email on the Payoneer account, or the Payoneer payee ID.";
+    case "wise":
+      return EMAIL.test(identifier) ? null : "Enter the email on the Wise account.";
+    case "stripe_account":
+      return STRIPE_ACCOUNT.test(identifier)
+        ? null
+        : "Enter the Stripe account ID, which starts with acct_.";
+    case "cash_pickup":
+      return CASH_PICKUP.test(identifier)
+        ? null
+        : "Enter the receiver's mobile number with its country code, like +201234567890.";
+    case "swift":
+      if (!IBAN.test(identifier)) return "Enter the IBAN or the account number the transfer goes to.";
+      return SWIFT_BIC.test(clean(input.bankCode))
+        ? null
+        : "Enter the bank's SWIFT or BIC code, which is 8 or 11 characters.";
+    case "manual_bank":
+      // A hand transfer is read by a person at a bank, so the account number is theirs to
+      // type: what matters is that something identifying was given.
+      return identifier.length >= 6 ? null : "Enter the account number the transfer should go to.";
+    default:
+      return "Choose where the money should go.";
+  }
+};
+
+/**
+ * How an identifier is shown, everywhere: the seller's own list, the admin queue and any
+ * export. The national ID is masked whole rather than to its last four, because the last
+ * four of an Egyptian national ID are a date of birth.
+ */
+export const maskIdentifier = (type: unknown, identifier: string): string => {
+  const found = destinationCapability(type);
+  const value = clean(identifier);
+  if (!found || value.length === 0) return "";
+  if (found.display === "fully_masked") return "••••••••••••";
+  return value.length <= 4 ? "••••" : `•••• ${value.slice(-4)}`;
+};
+
+/** The same rule for a stored row, which keeps only the last four and never the value. */
+export const maskStoredIdentifier = (type: unknown, lastFour?: string | null): string => {
+  const found = destinationCapability(type);
+  if (!found) return "";
+  if (found.display === "fully_masked") return "••••••••••••";
+  const tail = clean(lastFour);
+  return tail.length === 0 ? "••••" : `•••• ${tail}`;
+};
+
+/** How long a new or changed destination waits before it can be paid. */
+export const DESTINATION_COOLING_MINUTES = 24 * 60;
+
+/**
+ * Why a destination is not payable yet, or null when the cooling period has passed.
+ *
+ * This is the destination-swap defence: taking over an account and pointing the payout at
+ * a new wallet is only worth doing if the money moves before the seller notices, so a new
+ * or changed identifier waits a day, the seller is told when it is added, and a payout
+ * requested inside the window is refused with the time it opens.
+ */
+export const coolingRefusal = (input: { payableAfter?: Date | string | null; now?: Date }): string | null => {
+  if (!input.payableAfter) return null;
+  const opens = input.payableAfter instanceof Date ? input.payableAfter : new Date(input.payableAfter);
+  if (Number.isNaN(opens.getTime())) return "This destination is still being set up.";
+  const now = input.now ?? new Date();
+  if (now.getTime() >= opens.getTime()) return null;
+  const hours = Math.ceil((opens.getTime() - now.getTime()) / (60 * 60 * 1000));
+  return `This destination can be paid in ${hours} hour${hours === 1 ? "" : "s"}, so a new number cannot be paid the same day it is added.`;
+};
+
+/**
+ * Why a destination may not be edited right now, or null when it may.
+ *
+ * A destination with a withdrawal in `pending` or `approved` (money committed, not yet
+ * settled) is frozen: the row is the record of where that money is going, and editing it
+ * would either send the payout somewhere else or leave the request describing a
+ * destination that no longer exists. The refusal names the withdrawal.
+ */
+export const destinationEditRefusal = (input: {
+  openWithdrawals?: Array<{ id: string; status: string }>;
+}): string | null => {
+  const open = (input.openWithdrawals ?? []).filter(
+    (row) => row.status === "pending" || row.status === "approved",
+  );
+  if (open.length === 0) return null;
+  const first = open[0];
+  const more = open.length > 1 ? ` and ${open.length - 1} more` : "";
+  return `This destination has a withdrawal on it (${first.id}${more}). It cannot be changed until that withdrawal is finished.`;
+};
+
+/** How recent a re-authentication has to be before a destination may be added or changed. */
+export const REAUTH_WINDOW_MINUTES = 15;
+
+/**
+ * Whether the caller re-authenticated recently enough to change a destination.
+ *
+ * The app has no re-authentication step of its own yet (no password re-entry route, no
+ * recent-auth middleware), so this states the rule the route has to meet rather than
+ * pretending a weaker check is one: a caller with no recorded re-authentication is refused.
+ */
+export const reauthRefusal = (input: { lastAuthAt?: Date | string | null; now?: Date }): string | null => {
+  if (!input.lastAuthAt) return "Confirm your password before changing where your money is sent.";
+  const at = input.lastAuthAt instanceof Date ? input.lastAuthAt : new Date(input.lastAuthAt);
+  if (Number.isNaN(at.getTime())) return "Confirm your password before changing where your money is sent.";
+  const now = input.now ?? new Date();
+  const minutes = (now.getTime() - at.getTime()) / (60 * 1000);
+  if (minutes <= REAUTH_WINDOW_MINUTES) return null;
+  return "Confirm your password before changing where your money is sent.";
+};
+
+/** The audit actions a destination write can record. Append-only, one row per action. */
+export const DESTINATION_AUDIT_ACTIONS = ["added", "edited", "archived", "reauth", "payout_refused"] as const;
+export type DestinationAuditAction = (typeof DESTINATION_AUDIT_ACTIONS)[number];
+
+/**
+ * What an audit row says about a destination change.
+ *
+ * It records what changed by name, and the identifiers only as their masked form: an audit
+ * trail that holds plaintext wallet numbers would be the leak it exists to detect.
+ */
+export const destinationAuditEntry = (input: {
+  action: DestinationAuditAction;
+  shopId: string;
+  sellerId: string;
+  actorId: string;
+  actorRole: "seller" | "admin" | "system";
+  methodId?: string | null;
+  type?: string | null;
+  changedFields?: string[];
+  beforeMasked?: string | null;
+  afterMasked?: string | null;
+  at?: Date;
+}) => ({
+  action: input.action,
+  shopId: input.shopId,
+  sellerId: input.sellerId,
+  actorId: input.actorId,
+  actorRole: input.actorRole,
+  methodId: input.methodId ?? null,
+  type: input.type ?? null,
+  changedFields: [...(input.changedFields ?? [])].sort(),
+  beforeMasked: input.beforeMasked ?? null,
+  afterMasked: input.afterMasked ?? null,
+  at: input.at ?? new Date(),
+});
+
+/** Re-exported so a caller holding a Paymob issuer does not import two modules. */
+export type { PayoutIssuer };
+export { isPayoutIssuer };

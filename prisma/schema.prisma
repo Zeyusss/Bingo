@@ -1252,66 +1252,68 @@ model seller_payout_methods {
   id         String   @id @default(auto()) @map("_id") @db.ObjectId
   shopId     String   @db.ObjectId
   sellerId   String   @db.ObjectId
-  // vodafone | etisalat | orange | bank_wallet | bank_card | instant_bank | post
-  // The seven the rail accepts. Which identifiers are required follows from this value,
-  // and that rule lives in packages/utils/seller-withdrawal.ts, not here.
-  issuer     String
+  // One of the sixteen rails in packages/utils/seller-payout-destinations.ts: Paymob
+  // (vodafone, etisalat, orange, bank_wallet, bank_card, instant_bank, post), global
+  // (paypal, payoneer, wise, stripe_connect), cash and agent (western_union, moneygram),
+  // swift_wire, and manual_bank_transfer. A string and not an enum, so a new rail is an
+  // entry in that file and never a migration of the rows that already exist: the
+  // capability state and the settlement promise hang off the type, not off this row.
+  type       String
   // The name on the account, as the seller wrote it. Money sent to a wallet number with
-  // the wrong name is a refund waiting to happen, so this is required for every issuer.
+  // the wrong name is a refund waiting to happen, so it is required for every type.
   holderName String
   // What the seller calls it, so two of their own numbers are told apart in a list.
   label      String
-  // A wallet number: 11 digits with a leading 0.
-  msisdn              String?
-  // A bank account number or an IBAN: EG followed by 27 digits.
-  bankCardNumber      String?
-  // The rail's own bank code for the destination bank.
+  // The identifier itself - a wallet number, an IBAN, a national ID, a PayPal address, a
+  // Payoneer payee, a Wise address, a Stripe acct_ id, a cash-pickup mobile -
+  // encrypted at the field level before it is written (packages/libs/crypto/
+  // payout-field-crypto.ts). The database never holds the plaintext, and no read path
+  // returns it: the row keeps the last four for display and a keyed hash for grouping.
+  identifierCiphertext String
+  // HMAC of the identifier, so a recipient's daily and monthly caps sum over every payout
+  // to the same wallet without the plaintext being comparable. Deterministic by design,
+  // and useless without the key.
+  identifierHash       String
+  // The last four characters, for the display mask. Null for a national ID, which is
+  // masked whole because its last four are a date of birth.
+  identifierLast4      String?
+  // The rail's own bank code and its word for the payout type. Not personal data, and the
+  // person sending the money has to read them.
   bankCode            String?
-  // The rail's word for how a bank payout should be presented, passed through rather
-  // than interpreted: it is the provider's vocabulary, not ours.
   bankTransactionType String?
-  // An Egyptian national ID, 14 digits, for a Post payout.
-  nationalId String?
-  // unverified | verified | rejected. A destination nobody has checked can still be
-  // saved; a payout to it waits for this to be verified, and that wait is stated rather
-  // than discovered.
+  // unverified | verified | rejected. A destination nobody has checked can still be saved;
+  // a payout to it waits for this to be verified, and that wait is stated rather than
+  // discovered.
   verifiedStatus String    @default("unverified")
   verifiedAt     DateTime?
+  // When a new or changed identifier becomes payable: the destination-swap cooling
+  // period. A payout requested before it is refused with the time it opens.
+  payableAfter   DateTime?
   isDefault      Boolean   @default(false)
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @updatedAt
-  // Archived rather than deleted: a request points at it, and a deleted destination
-  // would leave a payout record pointing at nothing.
+  // Archived rather than deleted: a request points at it, and a deleted destination would
+  // leave a payout record pointing at nothing.
   archivedAt     DateTime?
 
   @@index([shopId, archivedAt])
+  // The recipient's caps and the duplicate check: one wallet, one row per shop.
+  @@index([identifierHash, archivedAt])
 }
 
-// One request to be paid, and its whole life.
-//
-// The amount is fixed when the request is made and never recomputed: what the seller
-// asked for is what a person approves or declines, and a balance that moved in between is
-// their decision rather than a number that changes under them.
-//
-// Approval is not settlement. The rail settles differently by channel - a wallet is final
-// on the spot, a card payout takes up to three working days, an instant bank transfer is
-// asynchronous and final within hours - so an approved row carries what its channel
-// promised and is finished only when settledAt is written. An approved row without it is
-// money on its way, not money that failed.
-//
-// Paying one writes a ledger_entries row of entryType withdrawal_paid against the shop,
-// which is the movement the wallet's balance already reads.
 model withdrawal_requests {
   id          String @id @default(auto()) @map("_id") @db.ObjectId
   shopId      String @db.ObjectId
   sellerId    String @db.ObjectId
   amountMinor Int
-  // The destination as it read at request time: the row, its issuer, the identifier the
-  // money is sent to, and the line a person reads before sending it.
-  methodId         String @db.ObjectId
-  methodIssuer     String
-  methodIdentifier String
-  methodSummary    String
+  // The destination as it read at request time: the row, its type, the hash the caps sum
+  // over, and the masked line a person reads before sending it. This snapshot is the only
+  // thing the send path may read, so editing a destination after the request cannot
+  // redirect money that is already moving.
+  methodId             String @db.ObjectId
+  methodType           String
+  methodIdentifierHash String
+  methodMasked         String
   // pending | approved | declined | cancelled
   status String @default("pending")
   // What the channel promised when the request was approved: instant | hours |
@@ -1350,7 +1352,35 @@ model withdrawal_requests {
   @@index([status, requestedAt])
   // The recipient's caps: a wallet is capped per day and per month across every payout to
   // the same number, so that sum runs over this index and not over one shop's rows.
-  @@index([methodIdentifier, status, payoutAt])
+  @@index([methodIdentifierHash, status, payoutAt])
+}
+
+// Every add, edit, archive and re-authentication on a payout destination, append-only.
+//
+// Nothing updates or deletes a row here: the point of the trail is that a change to where a
+// seller's money goes can be read afterwards, by a person, without asking the code what it
+// did. Identifiers are recorded masked - an audit table holding plaintext wallet numbers
+// would be the leak it exists to detect.
+model seller_payout_audit {
+  id            String   @id @default(auto()) @map("_id") @db.ObjectId
+  shopId        String   @db.ObjectId
+  sellerId      String   @db.ObjectId
+  // added | edited | archived | reauth | payout_refused
+  action        String
+  methodId      String?  @db.ObjectId
+  // The destination type at the time of the action.
+  type          String?
+  // The account that did it, and in what capacity: a seller, an admin, or the system.
+  actorId       String
+  actorRole     String
+  // Which fields changed, by name, sorted. Empty for an action that changed nothing.
+  changedFields String[]
+  beforeMasked  String?
+  afterMasked   String?
+  at            DateTime @default(now())
+
+  @@index([shopId, at])
+  @@index([methodId, at])
 }
 
 // A paid session whose completion was refused while a case held the money. That
