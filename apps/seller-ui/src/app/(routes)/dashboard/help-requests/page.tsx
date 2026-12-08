@@ -60,12 +60,19 @@ export default function HelpRequestsPage() {
       const response = await enhancedAxiosInstance.get(
         `/order/api/seller/help-requests?page=${requestedPage}`
       );
-      setRequests(response.data?.requests ?? []);
+      const fetched = response.data?.requests ?? [];
+      setRequests(fetched);
       // The total is what tells a seller the queue is longer than the page, so a
       // response without one must not quietly read as "this is everything".
       setTotal(Number(response.data?.total ?? 0));
       setTotalPages(Math.max(1, Number(response.data?.totalPages ?? 1)));
       setPage(Number(response.data?.page ?? requestedPage));
+      // The same trap from the other direction: rows answered in another tab can
+      // leave a page empty while the queue still has some. Stepping back keeps the
+      // pager reachable; the empty card then means only that the queue is empty.
+      if (fetched.length === 0 && requestedPage > 1 && Number(response.data?.total ?? 0) > 0) {
+        setPage(requestedPage - 1);
+      }
       setLoadError(null);
     } catch (error: any) {
       // A read that failed says so. An empty list here would read as "nobody
@@ -91,10 +98,16 @@ export default function HelpRequestsPage() {
         { answer: choice }
       );
       const conversationId = response.data?.conversationId;
-      setRequests((current) => current.filter((row) => row.id !== request.id));
+      const remaining = requests.filter((row) => row.id !== request.id);
+      setRequests(remaining);
       // The answered request left the open queue, so the count the pager prints
       // moves with it rather than claiming a row that is no longer waiting.
       setTotal((current) => Math.max(0, current - 1));
+      // A page that has just emptied is not an empty queue. The pager renders with
+      // the rows, so answering the only card on page two took Previous and Next off
+      // the screen with it and left the seller with no way back to the other fifty -
+      // a page reload was the only route. Step back instead and let the effect fetch.
+      if (remaining.length === 0 && page > 1) setPage(page - 1);
       toast.success(
         choice === "accept"
           ? "The buyer has been told you will help."

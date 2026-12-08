@@ -186,3 +186,85 @@ it("counts one request in the singular and says nothing at all when the queue is
   await screen.findByTestId("help-requests-empty");
   expect(screen.queryByTestId("help-requests-count")).toBeNull();
 });
+
+// The edge the render caught (row 494, follow-up): the pager renders with the rows,
+// so answering the only card on a page above the first took Previous and Next off
+// the screen with it. The count kept printing the queue while the card said nothing
+// was waiting, and a reload was the only way back to the other pages.
+const pageOfFifty = Array.from({ length: 50 }, (_, index) => ({
+  ...request,
+  id: `req-${index + 1}`,
+  orderRef: `#B9C0${String(index + 1).padStart(2, "0")}`,
+}));
+
+it("steps back a page when an answer empties it, instead of taking the pager with the last card", async () => {
+  const lastRow = { ...request, id: "req-51", orderRef: "#B9C051" };
+  api.get.mockImplementation(async (url: string) => {
+    if (String(url).includes("page=2")) {
+      return { data: { requests: [lastRow], page: 2, limit: 50, total: 51, totalPages: 2 } };
+    }
+    // After the answer the open queue holds fifty, which is one page.
+    const total = api.post.mock.calls.length > 0 ? 50 : 51;
+    return {
+      data: { requests: pageOfFifty, page: 1, limit: 50, total, totalPages: Math.ceil(total / 50) },
+    };
+  });
+  api.post.mockResolvedValue({ data: {} });
+
+  render(<HelpRequestsPage />);
+  await screen.findAllByTestId("help-request-row");
+
+  fireEvent.click(screen.getByRole("button", { name: "Next" }));
+  await waitFor(() => expect(screen.getAllByTestId("help-request-row")).toHaveLength(1));
+
+  fireEvent.click(screen.getByText("I will help"));
+
+  // Back on page one with its rows, not on an empty page with no pager.
+  await waitFor(() => expect(screen.getAllByTestId("help-request-row")).toHaveLength(50));
+  expect(api.get).toHaveBeenLastCalledWith("/order/api/seller/help-requests?page=1");
+  expect(screen.getByTestId("help-requests-count").textContent).toBe(
+    "50 open requests, newest first"
+  );
+  // The empty card is the thing that must not appear: it says nothing is waiting
+  // while fifty requests still are. The pager itself is gone here only because the
+  // queue now fits one page, which is the honest reason for it to be gone.
+  expect(screen.queryByTestId("help-requests-empty")).toBeNull();
+  expect(screen.queryByTestId("help-requests-pager")).toBeNull();
+});
+
+it("shows the empty state when the last row of the queue goes, not a page that claims rows it does not have", async () => {
+  api.get.mockResolvedValue({ data: { requests: [request], page: 1, total: 1, totalPages: 1 } });
+  api.post.mockResolvedValue({ data: {} });
+
+  render(<HelpRequestsPage />);
+  await screen.findByTestId("help-request-row");
+  fireEvent.click(screen.getByText("I will help"));
+
+  await screen.findByTestId("help-requests-empty");
+  // Nothing left to page through, and nothing left to count.
+  expect(screen.queryByTestId("help-requests-pager")).toBeNull();
+  expect(screen.queryByTestId("help-requests-count")).toBeNull();
+  // It did not go looking for a page that does not exist.
+  expect(api.get).toHaveBeenCalledTimes(1);
+});
+
+it("steps back when the service answers an empty page above the first, because rows were answered elsewhere", async () => {
+  // The same trap from the other direction: another tab answers the rows, so page
+  // two comes back empty while the queue still holds some.
+  api.get.mockImplementation(async (url: string) => {
+    if (String(url).includes("page=2")) {
+      return { data: { requests: [], page: 2, limit: 50, total: 51, totalPages: 2 } };
+    }
+    return {
+      data: { requests: pageOfFifty, page: 1, limit: 50, total: 51, totalPages: 2 },
+    };
+  });
+
+  render(<HelpRequestsPage />);
+  await screen.findAllByTestId("help-request-row");
+  fireEvent.click(screen.getByRole("button", { name: "Next" }));
+
+  await waitFor(() => expect(screen.getAllByTestId("help-request-row")).toHaveLength(50));
+  expect(api.get).toHaveBeenLastCalledWith("/order/api/seller/help-requests?page=1");
+  expect(screen.queryByTestId("help-requests-empty")).toBeNull();
+});
