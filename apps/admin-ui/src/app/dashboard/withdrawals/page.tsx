@@ -378,6 +378,14 @@ const WithdrawalsQueuePage = () => {
                 </TableCell>
                 <TableCell className="whitespace-nowrap text-right font-medium tabular-nums text-gray-900">
                   {egp(row.amountMinor, row.currency)}
+                  {/* The queue printed the request only, so a payout the rail settled short
+                      read here as the amount asked for. The ledger debits the settled
+                      figure, so the row says what arrived when the two disagree. */}
+                  {row.status === "paid" && row.settledMinor != null && row.settledMinor !== row.amountMinor ? (
+                    <span className="mt-0.5 block text-xs font-normal text-amber-700">
+                      {egp(row.settledMinor, row.currency)} paid
+                    </span>
+                  ) : null}
                 </TableCell>
                 <TableCell className="text-gray-600">
                   {/* What the shop can be paid right now, from the same derivation the
