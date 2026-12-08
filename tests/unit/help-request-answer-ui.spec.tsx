@@ -125,3 +125,146 @@ describe("the system line in both inboxes", () => {
     );
   });
 });
+
+// The queue's own count, and the pager's disabled state (row 494 follow-up).
+//
+// Two things a rendered page showed that a passing spec had not: the count lived
+// only at the bottom, so on a long queue nothing at the top said there was more,
+// and a dead button looked like a live one that happened to be faint. jsdom does
+// not compute styles, so the styling half is asserted as the classes that make the
+// difference - the render is what proves it looks like a dead button.
+const many = Array.from({ length: 50 }, (_, index) => ({
+  ...request,
+  id: `req-${index + 1}`,
+  orderRef: `#B9C0${String(index + 1).padStart(2, "0")}`,
+}));
+
+it("says how many requests there are beside the title, and gives a dead button a flat shape", async () => {
+  api.get.mockResolvedValue({
+    data: { requests: many, page: 1, limit: 50, total: 51, totalPages: 2 },
+  });
+
+  render(<HelpRequestsPage />);
+  await screen.findAllByTestId("help-request-row");
+
+  // Beside the title, in the same words the pager uses.
+  const count = screen.getByTestId("help-requests-count");
+  expect(count.textContent).toBe("51 open requests, newest first");
+  // The pager still says the same sentence at the bottom, and stays where it was.
+  const pager = screen.getByTestId("help-requests-pager");
+  expect(pager.textContent).toContain("51 open requests");
+  expect(pager.textContent).toContain("Page 1 of 2");
+
+  const previous = screen.getByRole("button", { name: "Previous" }) as HTMLButtonElement;
+  const next = screen.getByRole("button", { name: "Next" }) as HTMLButtonElement;
+
+  expect(previous.disabled).toBe(true);
+  expect(next.disabled).toBe(false);
+  // The dead one is a different shape, not the live pill at half opacity: no fill,
+  // a hairline border and a lighter label.
+  expect(previous.className).toContain("disabled:bg-transparent");
+  expect(previous.className).toContain("disabled:border-gray-200");
+  expect(previous.className).toContain("disabled:text-gray-400");
+  expect(previous.className).not.toContain("disabled:opacity-50");
+  // The live one keeps the pill it had.
+  expect(next.className).toContain("bg-gray-100");
+});
+
+it("counts one request in the singular and says nothing at all when the queue is empty", async () => {
+  api.get.mockResolvedValue({ data: { requests: [request], page: 1, total: 1, totalPages: 1 } });
+
+  const first = render(<HelpRequestsPage />);
+  await screen.findByTestId("help-request-row");
+  expect(screen.getByTestId("help-requests-count").textContent).toBe(
+    "1 open request, newest first"
+  );
+  first.unmount();
+
+  // Zero is the empty card's sentence, not a count above it.
+  api.get.mockResolvedValue({ data: { requests: [], page: 1, total: 0, totalPages: 1 } });
+  render(<HelpRequestsPage />);
+  await screen.findByTestId("help-requests-empty");
+  expect(screen.queryByTestId("help-requests-count")).toBeNull();
+});
+
+// The edge the render caught (row 494, follow-up): the pager renders with the rows,
+// so answering the only card on a page above the first took Previous and Next off
+// the screen with it. The count kept printing the queue while the card said nothing
+// was waiting, and a reload was the only way back to the other pages.
+const pageOfFifty = Array.from({ length: 50 }, (_, index) => ({
+  ...request,
+  id: `req-${index + 1}`,
+  orderRef: `#B9C0${String(index + 1).padStart(2, "0")}`,
+}));
+
+it("steps back a page when an answer empties it, instead of taking the pager with the last card", async () => {
+  const lastRow = { ...request, id: "req-51", orderRef: "#B9C051" };
+  api.get.mockImplementation(async (url: string) => {
+    if (String(url).includes("page=2")) {
+      return { data: { requests: [lastRow], page: 2, limit: 50, total: 51, totalPages: 2 } };
+    }
+    // After the answer the open queue holds fifty, which is one page.
+    const total = api.post.mock.calls.length > 0 ? 50 : 51;
+    return {
+      data: { requests: pageOfFifty, page: 1, limit: 50, total, totalPages: Math.ceil(total / 50) },
+    };
+  });
+  api.post.mockResolvedValue({ data: {} });
+
+  render(<HelpRequestsPage />);
+  await screen.findAllByTestId("help-request-row");
+
+  fireEvent.click(screen.getByRole("button", { name: "Next" }));
+  await waitFor(() => expect(screen.getAllByTestId("help-request-row")).toHaveLength(1));
+
+  fireEvent.click(screen.getByText("I will help"));
+
+  // Back on page one with its rows, not on an empty page with no pager.
+  await waitFor(() => expect(screen.getAllByTestId("help-request-row")).toHaveLength(50));
+  expect(api.get).toHaveBeenLastCalledWith("/order/api/seller/help-requests?page=1");
+  expect(screen.getByTestId("help-requests-count").textContent).toBe(
+    "50 open requests, newest first"
+  );
+  // The empty card is the thing that must not appear: it says nothing is waiting
+  // while fifty requests still are. The pager itself is gone here only because the
+  // queue now fits one page, which is the honest reason for it to be gone.
+  expect(screen.queryByTestId("help-requests-empty")).toBeNull();
+  expect(screen.queryByTestId("help-requests-pager")).toBeNull();
+});
+
+it("shows the empty state when the last row of the queue goes, not a page that claims rows it does not have", async () => {
+  api.get.mockResolvedValue({ data: { requests: [request], page: 1, total: 1, totalPages: 1 } });
+  api.post.mockResolvedValue({ data: {} });
+
+  render(<HelpRequestsPage />);
+  await screen.findByTestId("help-request-row");
+  fireEvent.click(screen.getByText("I will help"));
+
+  await screen.findByTestId("help-requests-empty");
+  // Nothing left to page through, and nothing left to count.
+  expect(screen.queryByTestId("help-requests-pager")).toBeNull();
+  expect(screen.queryByTestId("help-requests-count")).toBeNull();
+  // It did not go looking for a page that does not exist.
+  expect(api.get).toHaveBeenCalledTimes(1);
+});
+
+it("steps back when the service answers an empty page above the first, because rows were answered elsewhere", async () => {
+  // The same trap from the other direction: another tab answers the rows, so page
+  // two comes back empty while the queue still holds some.
+  api.get.mockImplementation(async (url: string) => {
+    if (String(url).includes("page=2")) {
+      return { data: { requests: [], page: 2, limit: 50, total: 51, totalPages: 2 } };
+    }
+    return {
+      data: { requests: pageOfFifty, page: 1, limit: 50, total: 51, totalPages: 2 },
+    };
+  });
+
+  render(<HelpRequestsPage />);
+  await screen.findAllByTestId("help-request-row");
+  fireEvent.click(screen.getByRole("button", { name: "Next" }));
+
+  await waitFor(() => expect(screen.getAllByTestId("help-request-row")).toHaveLength(50));
+  expect(api.get).toHaveBeenLastCalledWith("/order/api/seller/help-requests?page=1");
+  expect(screen.queryByTestId("help-requests-empty")).toBeNull();
+});

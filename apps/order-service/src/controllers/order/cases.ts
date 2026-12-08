@@ -181,20 +181,36 @@ export const getHelpRequest = async (req: Request, res: Response, next: NextFunc
  * read. "Open" means no answer yet. A case on the request does not take it off
  * this list: the case is waiting on the same answer, and hiding the request from
  * the only person who can give it is what let the sweep call a seller silent.
+ *
+ * It pages (row 494). It used to read the newest fifty and answer with no total,
+ * so a shop that fell behind lost sight of the requests that had waited longest -
+ * the ones nearest their case window, which is the deadline this screen prints.
+ * The order stays newest-first because the newest ask is the one a seller can
+ * still answer in time; paging is what puts the older end within reach, and the
+ * total is what tells a seller the queue is longer than the page.
  */
 export const listSellerHelpRequests = async (req: any, res: Response, next: NextFunction) => {
   try {
     const shop = await prisma.shops.findUnique({ where: { sellerId: req.seller?.id } });
     if (!shop) return sendApiError(res, 404, "Shop not found.");
 
-    const requests = await prisma.help_requests.findMany({
-      where: {
-        shopId: shop.id,
-        AND: [unset("sellerFirstReplyAt")],
-      },
-      orderBy: { createdAt: "desc" },
-      take: 50,
-    });
+    const page = Math.max(1, Number(req.query?.page ?? 1) || 1);
+    // Fifty is what this list showed before it paged, kept as the page size so a
+    // shop that was used to one screen of requests still gets one.
+    const limit = Math.min(50, Math.max(1, Number(req.query?.limit ?? 50) || 50));
+    const where = {
+      shopId: shop.id,
+      AND: [unset("sellerFirstReplyAt")],
+    };
+    const [requests, total] = await Promise.all([
+      prisma.help_requests.findMany({
+        where,
+        orderBy: { createdAt: "desc" },
+        skip: (page - 1) * limit,
+        take: limit,
+      }),
+      prisma.help_requests.count({ where }),
+    ]);
 
     const orderIds = [...new Set(requests.map((row: any) => row.orderId))];
     const orders = orderIds.length
@@ -221,6 +237,10 @@ export const listSellerHelpRequests = async (req: any, res: Response, next: Next
           caseUnlockedAt: row.caseUnlockedAt ?? null,
         };
       }),
+      page,
+      limit,
+      total,
+      totalPages: Math.max(1, Math.ceil(total / limit)),
     });
   } catch (error: any) {
     return next(error);
