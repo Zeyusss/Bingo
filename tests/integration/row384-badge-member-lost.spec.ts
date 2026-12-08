@@ -53,12 +53,6 @@ const startRedis = async () => {
   throw new Error("redis did not start");
 };
 
-const stopRedis = async () => {
-  redisProc?.kill("SIGKILL");
-  redisProc = null;
-  await wait(200);
-};
-
 const openSocket = (token: string, who: string): Promise<WebSocket> =>
   new Promise((resolve, reject) => {
     const ws = new WebSocket(`ws://127.0.0.1:${port}`, {
