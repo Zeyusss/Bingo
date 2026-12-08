@@ -115,7 +115,7 @@ const makePrisma = (
   };
   // Prisma hands the callback a transaction client and runs everything in it
   // against the same store. The sweeps pass whichever client they are given.
-  prisma.$transaction = async (fn: any) => fn(prisma);
+  (prisma as any).$transaction = async (fn: any) => fn(prisma);
   return { prisma, store };
 };
 
