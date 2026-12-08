@@ -1,0 +1,110 @@
+// The wallet's available figure and the request route's cap are the same subtraction.
+//
+// A pending request is money spoken for. If the wallet screen offers the balance without
+// taking it off, the seller is invited to ask for money twice; if the screen takes it off
+// itself, there are two subtractions and one of them will drift. So the endpoint does it,
+// once, and this case pins that it does.
+jest.mock("@packages/libs/prisma", () => ({
+  __esModule: true,
+  default: {
+    shops: { findUnique: jest.fn() },
+    withdrawal_requests: { findMany: jest.fn() },
+  },
+}));
+jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
+  __esModule: true,
+  readShopLedger: jest.fn(),
+  heldMinorForShop: jest.fn(),
+  paidDirectlyToSellerMinor: jest.fn(),
+  unattributedMinorForShop: jest.fn(),
+  feeUnknownForShop: jest.fn(),
+  discountMinorForShop: jest.fn(),
+  syncSellerLedgerForOrder: jest.fn(),
+}));
+jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
+  __esModule: true,
+  logger: { info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() },
+}));
+
+import prisma from "@packages/libs/prisma";
+import {
+  discountMinorForShop,
+  feeUnknownForShop,
+  heldMinorForShop,
+  paidDirectlyToSellerMinor,
+  readShopLedger,
+  unattributedMinorForShop,
+} from "../../apps/order-service/src/utils/seller-ledger-write";
+import { getSellerWallet } from "../../apps/order-service/src/controllers/order/wallet";
+
+const db = prisma as any;
+
+const response = () => {
+  const res: any = { statusCode: 0, body: null };
+  res.status = (code: number) => {
+    res.statusCode = code;
+    return res;
+  };
+  res.json = (body: any) => {
+    res.body = body;
+    return res;
+  };
+  return res;
+};
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  db.shops.findUnique.mockResolvedValue({ id: "shop_1" });
+  db.withdrawal_requests.findMany.mockResolvedValue([]);
+  (readShopLedger as jest.Mock).mockResolvedValue([
+    {
+      direction: "credit",
+      entryType: "sale_earning",
+      amountMinor: 500_000,
+      availableAt: new Date("2026-12-01T00:00:00.000Z"),
+    },
+  ]);
+  (heldMinorForShop as jest.Mock).mockResolvedValue(0);
+  (paidDirectlyToSellerMinor as jest.Mock).mockResolvedValue(0);
+  (unattributedMinorForShop as jest.Mock).mockResolvedValue({ minor: 0, count: 0, orderIds: [] });
+  (feeUnknownForShop as jest.Mock).mockResolvedValue({ count: 0, orderIds: [] });
+  (discountMinorForShop as jest.Mock).mockResolvedValue(0);
+});
+
+describe("the wallet's available figure", () => {
+  it("is what the seller has, and a pending request is already off it", async () => {
+    db.withdrawal_requests.findMany.mockResolvedValue([{ amountMinor: 100_000 }]);
+    const res = response();
+
+    await getSellerWallet({ seller: { id: "seller_1" } }, res, jest.fn());
+
+    expect(res.statusCode).toBe(200);
+    expect(res.body.wallet.grossEarnedMinor).toBe(500_000);
+    expect(res.body.wallet.pendingRequestMinor).toBe(100_000);
+    expect(res.body.wallet.availableMinor).toBe(400_000);
+    // Read in the statuses the caps count, which is what makes the two agree.
+    expect(db.withdrawal_requests.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { shopId: "shop_1", status: { in: ["pending", "approved"] } },
+      }),
+    );
+  });
+
+  it("offers the whole balance when nothing has been asked for", async () => {
+    const res = response();
+    await getSellerWallet({ seller: { id: "seller_1" } }, res, jest.fn());
+    expect(res.body.wallet.availableMinor).toBe(500_000);
+    expect(res.body.wallet.pendingRequestMinor).toBe(0);
+  });
+
+  it("adds up several pending requests rather than reading the first", async () => {
+    db.withdrawal_requests.findMany.mockResolvedValue([
+      { amountMinor: 100_000 },
+      { amountMinor: 50_000 },
+    ]);
+    const res = response();
+    await getSellerWallet({ seller: { id: "seller_1" } }, res, jest.fn());
+    expect(res.body.wallet.pendingRequestMinor).toBe(150_000);
+    expect(res.body.wallet.availableMinor).toBe(350_000);
+  });
+});
