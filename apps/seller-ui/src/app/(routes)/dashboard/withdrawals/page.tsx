@@ -258,9 +258,12 @@ const WithdrawalsPage = () => {
   // that subtraction once. Subtracting the pending sum again here would offer less than the
   // request route allows, which is the same bug pointing the other way.
   const availableMinor = Number(wallet.data?.availableMinor ?? 0);
-  // How far the balance is under zero, in minor units. The endpoint never sends a negative
-  // available figure; it sends the shortfall on its own line so the two numbers cannot
-  // disagree with the form that offers zero.
+  // What the shop owes, in minor units: its debits, each netted against that order's own
+  // unreleased credit first, plus a hold, less the credits the shop has already released,
+  // floored at zero. Not how far `availableMinor` is under zero - a pending request lowers
+  // what can be asked for without being a debt - and the floor means there is no negative
+  // balance for it to express. The endpoint sends it on its own line so the two numbers
+  // cannot disagree with the form that offers zero.
   const owedMinor = Number(wallet.data?.owedMinor ?? 0);
   // The seller's share of refunds that are committed but have not settled. Already taken
   // out of `availableMinor` by the endpoint, so this is a figure to explain, never one to
