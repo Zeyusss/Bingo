@@ -1135,6 +1135,33 @@ describe("createPaymentIntent", () => {
     });
   });
 
+  it("reads the destination, not the fee, when a reused intent carries a transfer and no fee", async () => {
+    // The case that separates the destination read from the fee proxy it replaced:
+    // a fee that floored to zero left application_fee_amount at 0, so the old test
+    // called this intent the platform's while Stripe was still transferring the
+    // sale to the seller. Reverting the read to the application-fee test makes this
+    // case fail, which is the point of it.
+    mockedRedis.get.mockResolvedValue(
+      JSON.stringify({ ...session, paymentIntentId: "pi_existing" }),
+    );
+    (globalThis as any).__stripe.paymentIntents.retrieve.mockResolvedValue({
+      id: "pi_existing",
+      status: "requires_confirmation",
+      amount: 20000,
+      application_fee_amount: 0,
+      transfer_data: { destination: "acct_seller" },
+      client_secret: "secret_existing",
+    });
+
+    db.orders.findMany.mockResolvedValue([{ id: "order-1", total: 200 }]);
+    await call(validBody);
+
+    expect(db.orders.updateMany).toHaveBeenCalledWith({
+      where: { id: "order-1", status: "pending_payment" },
+      data: { platformFeeMinor: 2000, fundsHeldBy: "seller" },
+    });
+  });
+
   it("records the new fee when a reused intent minted after this change has its amount updated", async () => {
     // No application_fee_amount: this intent was minted by the code below, so
     // the only fee it carries is the metadata the update rewrites.

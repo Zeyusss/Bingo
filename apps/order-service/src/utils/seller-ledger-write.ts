@@ -389,7 +389,15 @@ export const discountMinorForShop = async (shopId: string): Promise<number> => {
   if (ids.length === 0) return 0;
 
   const orders = (await prisma.orders.findMany({
-    where: { id: { in: ids } },
+    where: {
+      id: { in: ids },
+      // A refunded order's coupon is not a deduction the seller is still carrying:
+      // the earning was reversed, so counting its discount again would show a cost
+      // for money that never stayed with them.
+      AND: [
+        { OR: [{ refundStatus: null }, { refundStatus: { not: "refunded" } }] },
+      ],
+    },
     select: { discountAmount: true },
   })) as Array<{ discountAmount: number | null }>;
   return orders.reduce(
@@ -407,6 +415,10 @@ export const unattributedMinorForShop = async (
   // order in the shop's history would land in the report on day one, which would
   // make the figure useless and the read unbounded.
   const since = await ledgerStartOf(shopId);
+  // No ledger rows means this shop's wallet has never counted anything, so there
+  // is no scope to report a gap against and the read would be every Paid order the
+  // shop ever had. Nothing to place, nothing to report.
+  if (!since) return { minor: 0, count: 0, orderIds: [] };
   const orders = (await prisma.orders.findMany({
     where: {
       shopId,
@@ -419,16 +431,19 @@ export const unattributedMinorForShop = async (
 
   const orderIds: string[] = [];
   let minor = 0;
+  let count = 0;
   for (const order of orders) {
     if (isCashOnDelivery(order.paymentMethod)) continue;
     if (order.fundsHeldBy === "platform" || order.fundsHeldBy === "seller") continue;
     const earning = sellerEarningMinorOf(order);
     if (!earning || earning <= 0) continue;
     minor += earning;
-    // The count is the whole figure; the ids are a sample an admin can act on.
-    // Capping the list keeps one shop with a bad week from turning a response into
-    // thousands of ids while the count still says how many there are.
+    // `count` is every match; `orderIds` is a sample an admin can act on. Capping
+    // the list keeps one shop with a bad week from turning a response into
+    // thousands of ids, and counting the capped list would have reported 20 for a
+    // shop with 500.
+    count += 1;
     if (orderIds.length < 20) orderIds.push(order.id);
   }
-  return { minor, count: orderIds.length, orderIds };
+  return { minor, count, orderIds };
 };

@@ -264,8 +264,13 @@ export type LedgerRow = {
 };
 
 export type WalletBalance = {
-  /** Everything the shop has earned, net of reversals and chargebacks, in piastres. */
-  earnedMinor: number;
+  /**
+   * Everything the shop has earned, gross: every credit, less the reversals and
+   * chargebacks that took part of it back. It still CONTAINS what has not been
+   * released yet and what the courier still holds - see the two figures below -
+   * so it is a ceiling, not money in hand, and the name says gross.
+   */
+  grossEarnedMinor: number;
   /**
    * What the shop can be paid right now: dated credits that have matured, less
    * every debit, less what a case is holding and what a pending request has
@@ -274,9 +279,9 @@ export type WalletBalance = {
    * needs to see.
    */
   availableMinor: number;
-  /** Earned and dated, but the release has not come round yet. */
+  /** Earned and dated, but the release has not come round yet. Part of grossEarnedMinor. */
   pendingReleaseMinor: number;
-  /** Money that is not a promise yet, so it is not in any of the figures above. */
+  /** Earned but not a promise yet - a cash order waiting on its remittance. Part of grossEarnedMinor. */
   awaitingRemittanceMinor: number;
   /** Already paid out. */
   withdrawnMinor: number;
@@ -352,7 +357,7 @@ export const walletBalanceOf = (
   const availableDebits = debits - againstPending;
 
   return {
-    earnedMinor: credits - reversed - chargedBack,
+    grossEarnedMinor: credits - reversed - chargedBack,
     availableMinor: availableCredits - availableDebits - heldMinor - pendingRequestMinor,
     pendingReleaseMinor: pendingReleaseNet,
     awaitingRemittanceMinor: awaitingRemittance,

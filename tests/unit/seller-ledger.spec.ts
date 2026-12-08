@@ -241,8 +241,8 @@ describe("the balance", () => {
     );
     expect(beforeRelease.pendingReleaseMinor).toBe(25000);
     expect(beforeRelease.availableMinor).toBe(0);
-    expect(beforeRelease.earnedMinor).toBe(25000);
-    expect(balance.earnedMinor).toBe(75000);
+    expect(beforeRelease.grossEarnedMinor).toBe(25000);
+    expect(balance.grossEarnedMinor).toBe(75000);
   });
 
   it("takes every debit off what is available", () => {
@@ -259,7 +259,7 @@ describe("the balance", () => {
     expect(balance.reversedMinor).toBe(18000);
     expect(balance.chargedBackMinor).toBe(5000);
     expect(balance.withdrawnMinor).toBe(10000);
-    expect(balance.earnedMinor).toBe(22000);
+    expect(balance.grossEarnedMinor).toBe(22000);
   });
 
   it("counts a credit with no date as money that is not a promise yet", () => {

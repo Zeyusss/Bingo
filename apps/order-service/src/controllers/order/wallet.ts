@@ -84,7 +84,7 @@ export const getSellerWallet = async (req: any, res: Response, next: any) => {
         // (`pendingReleaseMinor`) and money the courier still has
         // (`awaitingRemittanceMinor`). Those are subsets, not siblings, and the
         // name says so because a number called "earned" reads as money in hand.
-        grossEarnedMinor: balance.earnedMinor,
+        grossEarnedMinor: balance.grossEarnedMinor,
         // What the shop's coupons cost it, on the orders it earned on. Its own
         // line: a discount comes out of the seller's money, and folding it into
         // the gross would hide the deduction on exactly the orders that carried it.
@@ -106,6 +106,8 @@ export const getSellerWallet = async (req: any, res: Response, next: any) => {
         // Orders whose destination was never recorded. Excluded from every figure
         // above rather than guessed into one, and named so they can be chased.
         unattributedMinor: unattributed.minor,
+        // Every match, not the length of the capped list below.
+        unattributedCount: unattributed.count,
         unattributedOrderIds: unattributed.orderIds,
         // The wallet is a record, not an offer: withdrawals do not open until the
         // debits that this balance is built from are written.

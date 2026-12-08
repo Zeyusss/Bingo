@@ -339,7 +339,7 @@ describe("the balance the seller reads", () => {
     // 2026-12-20 one releases on the 27th and is not.
     expect(balance.availableMinor).toBe(45000);
     expect(balance.pendingReleaseMinor).toBe(45000);
-    expect(balance.earnedMinor).toBe(90000);
+    expect(balance.grossEarnedMinor).toBe(90000);
     expect(balance.heldMinor).toBe(0);
   });
 
@@ -475,7 +475,7 @@ describe("re-deriving the ledger from the orders", () => {
     });
     expect(balance.availableMinor).toBe(96000);
     expect(balance.pendingReleaseMinor).toBe(18000);
-    expect(balance.earnedMinor).toBe(114000);
+    expect(balance.grossEarnedMinor).toBe(114000);
     expect(balance.reversedMinor).toBe(9000);
   });
 });
@@ -556,5 +556,55 @@ describe("keying a reversal on the refund's own id", () => {
 
     const reversals = (await rowsFor(orderId)).filter((row) => row.entryType === "sale_reversal");
     expect(reversals.map((row) => row.amountMinor).sort((a, b) => a - b)).toEqual([9000, 27000]);
+  });
+});
+
+describe("racing syncs on different refund totals", () => {
+  it("keeps both debits, so the order's reversals add up to the money that went back", async () => {
+    // The case the earlier race test could not bite: both racers there carried the
+    // same total, so a loser that dropped its debit looked identical to a winner
+    // that had already written it. Here the second refund is larger, and the pair
+    // of reversals has to add up to what the buyer got back.
+    const fresh = await makeShop();
+    const orderId = await makeOrder({ shopId: fresh.shopId, deliveredAt: "2026-11-25T10:00:00Z" });
+    await syncSellerLedgerForOrder(orderId);
+
+    await setOrder(orderId, { refundedMinor: 10000, refundStatus: "refunded" });
+    await Promise.all([syncSellerLedgerForOrder(orderId), syncSellerLedgerForOrder(orderId)]);
+
+    await setOrder(orderId, { refundedMinor: 40000, refundStatus: "refunded" });
+    await Promise.all([syncSellerLedgerForOrder(orderId), syncSellerLedgerForOrder(orderId)]);
+
+    const reversals = (await rowsFor(orderId)).filter((row) => row.entryType === "sale_reversal");
+    expect(reversals.map((row) => row.amountMinor).sort((a, b) => a - b)).toEqual([9000, 27000]);
+    expect(reversals.reduce((sum, row) => sum + row.amountMinor, 0)).toBe(36000);
+  });
+});
+
+describe("the unattributed gap report", () => {
+  it("reports nothing for a shop whose ledger never started", async () => {
+    // No ledger rows means the wallet has never counted anything for this shop, so
+    // there is no scope to report a gap against - and the unbounded read over every
+    // Paid order the shop ever had is exactly what this case exists to prevent.
+    const fresh = await makeShop();
+    const orderId = await makeOrder({ shopId: fresh.shopId, deliveredAt: "2026-11-25T10:00:00Z" });
+    const gap = await unattributedMinorForShop(fresh.shopId);
+    expect(gap).toEqual({ minor: 0, count: 0, orderIds: [] });
+    expect(orderId).toBeTruthy();
+  });
+
+  it("counts every match while capping the ids it returns", async () => {
+    const fresh = await makeShop();
+    // One earned order starts the ledger; then a run of orders whose destination
+    // was never recorded.
+    const earningOrder = await makeOrder({ shopId: fresh.shopId, deliveredAt: "2026-11-25T10:00:00Z" });
+    await syncSellerLedgerForOrder(earningOrder);
+    for (let i = 0; i < 25; i += 1) {
+      await makeOrder({ shopId: fresh.shopId, fundsHeldBy: null, deliveredAt: "2026-11-25T10:00:00Z" });
+    }
+    const gap = await unattributedMinorForShop(fresh.shopId);
+    expect(gap.count).toBe(25);
+    expect(gap.orderIds).toHaveLength(20);
+    expect(gap.minor).toBe(25 * 45000);
   });
 });
