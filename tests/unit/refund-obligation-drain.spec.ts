@@ -515,7 +515,7 @@ describe("row 820: the writes decide on the row's state at the write, not at the
 
     expect(store[0].status).toBe("Cancelled");
     expect(store[0].refundStatus).toBe("pending");
-    expect(store[0].refundNote).toContain("the refund is queued");
+    expect((store[0] as { refundNote?: string }).refundNote).toContain("the refund is queued");
   });
 
   it("keeps the read's clause permissive, so a pending order still reaches the close", async () => {
