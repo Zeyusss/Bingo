@@ -86,6 +86,24 @@ const NOT_REFUNDED_OR_OWED = {
   ],
 };
 
+// Two writes now: the reconciliation stamp on every order of the payment, and the
+// "disputed" state only where there is no refund state to keep. The cases about
+// the refund state read the second one; the cases about the stamp read the first.
+const disputedWrite = () =>
+  db.orders.updateMany.mock.calls
+    .map((call: any) => call[0])
+    .find((args: any) => args?.data && "refundStatus" in args.data);
+const stampWrite = () =>
+  db.orders.updateMany.mock.calls
+    .map((call: any) => call[0])
+    .find((args: any) => args?.data && "needsReconciliationAt" in args.data);
+
+import { unset } from "@packages/libs/mongo/unset";
+import {
+  DEFAULT_RECONCILIATION_REASON,
+  DISPUTE_RECONCILIATION_REASON,
+} from "@packages/utils/reconciliation-reason";
+
 describe("charge.dispute.created", () => {
   it("blocks shipping by marking the orders disputed", async () => {
     await run("charge.dispute.created", {
@@ -102,6 +120,38 @@ describe("charge.dispute.created", () => {
     });
   });
 
+  it("stamps every order of the payment, including one whose refund is already queued", async () => {
+    // The hole this closes: the "disputed" write below skips a queued refund, so
+    // nothing marked that order and the settle job paid it while the bank was
+    // pulling the money back. The stamp is what the queue, the claim filters and
+    // the settle job read, so it goes on every order of the payment.
+    db.orders.findMany.mockResolvedValue([{ ...order, status: "Cancelled", refundStatus: "pending" }]);
+
+    await run("charge.dispute.created", {
+      id: "dp_1",
+      payment_intent: "pi_1",
+      reason: "fraudulent",
+      amount: 25000,
+      currency: "egp",
+    });
+
+    expect(stampWrite().where).toEqual({
+      paymentIntentId: "pi_1",
+      // A soft-deleted order is stamped into a queue it can never appear in.
+      isDeleted: false,
+      // And a row that already waits keeps its stamp: re-stamping would move its
+      // timestamp to now, and the queue sorts oldest first.
+      AND: [unset("needsReconciliationAt"), unset("chargebackLostAt")],
+    });
+    expect(stampWrite().data.needsReconciliationAt).toBeInstanceOf(Date);
+    // The stamp carries why it was written: that is what a won dispute reads to
+    // decide which stamps are its to take off, so a stamp for another reason
+    // (an order whose stock was released) survives a dispute about this payment.
+    expect(stampWrite().data.reconciliationReason).toBe(DISPUTE_RECONCILIATION_REASON);
+    // And the refund it found is still there to resume if the dispute is won.
+    expect(disputedWrite().data.refundStatus).toBe("disputed");
+  });
+
   it("does not mark an order that was already refunded as disputed", async () => {
     await run("charge.dispute.created", {
       id: "dp_1",
@@ -111,7 +161,9 @@ describe("charge.dispute.created", () => {
       currency: "egp",
     });
 
-    const where = db.orders.updateMany.mock.calls[0][0].where;
+    // #993 widened the list this handler refuses to overwrite, so the write below
+    // now skips "manual_pending" too; the stamp is what marks those orders.
+    const where = disputedWrite().where;
     expect(JSON.stringify(where)).toContain('"refundStatus":{"notIn":["refunded","pending","manual","manual_pending"]}');
     expect(JSON.stringify(where)).toContain('"refundStatus":{"isSet":false}');
   });
@@ -128,7 +180,7 @@ describe("charge.dispute.created", () => {
       amount: 25000,
       currency: "egp",
     });
-    const where = JSON.stringify(db.orders.updateMany.mock.calls[0][0].where);
+    const where = JSON.stringify(disputedWrite().where);
     expect(where).toContain('"pending"');
     expect(where).toContain('"manual"');
   });
@@ -186,7 +238,9 @@ describe("charge.dispute.created", () => {
       currency: "egp",
     });
 
-    const where = db.orders.updateMany.mock.calls[0][0].where;
+    // The stamp write now comes first, so the refund-state write is found by what
+    // it sets rather than by its position.
+    const where = disputedWrite().where;
     expect(JSON.stringify(where)).toContain(
       '"notIn":["refunded","pending","manual","manual_pending"]',
     );
@@ -245,6 +299,100 @@ describe("charge.dispute.closed", () => {
     });
   });
 
+  it("clears the stamp when the dispute is won, so the refund it paused resumes", async () => {
+    await run("charge.dispute.closed", {
+      id: "dp_1",
+      payment_intent: "pi_1",
+      status: "won",
+      amount: 25000,
+    });
+
+    expect(stampWrite().where).toEqual({
+      paymentIntentId: "pi_1",
+      reconciliationReason: DISPUTE_RECONCILIATION_REASON,
+    });
+    expect(stampWrite().data.needsReconciliationAt).toBeNull();
+    expect(stampWrite().data.reconciliationReason).toBeNull();
+  });
+
+  it("clears the stamp on every order the dispute stamped, a paid one included", async () => {
+    // The dead end the first cut of this left: a paid order was stamped on the
+    // loss and cleared on the win only where its refundStatus was "pending", so
+    // it kept a stamp that nothing would take off, in a queue it cannot be
+    // closed from. Matching the reason this handler writes finds every stamp the
+    // dispute put down - the paid order and the queued refund alike - and leaves
+    // every other stamp where it is.
+    await run("charge.dispute.closed", {
+      id: "dp_1",
+      payment_intent: "pi_1",
+      status: "won",
+      amount: 25000,
+    });
+
+    const where = stampWrite().where as any;
+    const rows = [
+      { id: "paid", paymentIntentId: "pi_1", refundStatus: null, reconciliationReason: DISPUTE_RECONCILIATION_REASON },
+      { id: "queued", paymentIntentId: "pi_1", refundStatus: "pending", reconciliationReason: DISPUTE_RECONCILIATION_REASON },
+      { id: "stock", paymentIntentId: "pi_1", refundStatus: null, reconciliationReason: DEFAULT_RECONCILIATION_REASON },
+      { id: "other-payment", paymentIntentId: "pi_2", refundStatus: null, reconciliationReason: DISPUTE_RECONCILIATION_REASON },
+    ];
+    const cleared = rows.filter(
+      (o) =>
+        o.paymentIntentId === where.paymentIntentId &&
+        o.reconciliationReason === where.reconciliationReason,
+    );
+    expect(cleared.map((o) => o.id)).toEqual(["paid", "queued"]);
+    // By reason alone: no refund state narrows it, which is what took the paid
+    // order out of the dead end.
+    expect(where).not.toHaveProperty("refundStatus");
+    expect(where).not.toHaveProperty("needsReconciliationAt");
+  });
+
+  it("leaves a stamp written for a stock reason through a won dispute", async () => {
+    // An order stamped paid-without-stock when its stock was released is
+    // abandoned with no refund state. Clearing its stamp would leave it
+    // abandoned, unstamped and unrefunded, and the intent sweep would then pay a
+    // full refund the dispute system has just decided the buyer was not owed.
+    await run("charge.dispute.closed", {
+      id: "dp_1",
+      payment_intent: "pi_1",
+      status: "won",
+      amount: 25000,
+    });
+
+    const where = stampWrite().where as any;
+    const stockStamped = {
+      id: "stock",
+      paymentIntentId: "pi_1",
+      reconciliationReason: DEFAULT_RECONCILIATION_REASON,
+    };
+    // The reason is the whole guard: a clear that matched the payment alone would
+    // take this stamp with it.
+    expect(
+      stockStamped.paymentIntentId === where.paymentIntentId &&
+        stockStamped.reconciliationReason === where.reconciliationReason,
+    ).toBe(false);
+    expect(where.reconciliationReason).toBe(DISPUTE_RECONCILIATION_REASON);
+  });
+
+  it("leaves the stamp on a lost dispute, so the row stays in the reconciliation queue", async () => {
+    // Nothing closes it automatically: the settle job skips a stamped order and
+    // the clear route refuses it, which is the cost the row accepts - a row a
+    // person can see and cannot close.
+    await run("charge.dispute.closed", {
+      id: "dp_1",
+      payment_intent: "pi_1",
+      status: "lost",
+      amount: 25000,
+    });
+
+    expect(stampWrite().data.needsReconciliationAt).toBeInstanceOf(Date);
+    const cleared = db.orders.updateMany.mock.calls
+      .map((call: any) => call[0])
+      .find((args: any) => args?.data?.needsReconciliationAt === null);
+    expect(cleared).toBeUndefined();
+  });
+
   it("keeps the order blocked when the dispute is lost", async () => {
     await run("charge.dispute.closed", {
       id: "dp_1",
@@ -253,7 +401,7 @@ describe("charge.dispute.closed", () => {
       amount: 25000,
     });
 
-    expect(db.orders.updateMany.mock.calls[0][0].data.refundStatus).toBe("disputed");
+    expect(disputedWrite().data.refundStatus).toBe("disputed");
     expect(db.notifications.create.mock.calls[0][0].data.title).toBe("Chargeback lost");
   });
 
@@ -295,8 +443,8 @@ describe("charge.dispute.closed", () => {
       amount: 25000,
     });
 
-    expect(db.orders.updateMany.mock.calls[0][0].where).toEqual({ paymentIntentId: "pi_1", AND: [NOT_REFUNDED_OR_OWED] });
-    expect(db.orders.updateMany.mock.calls[0][0].data.refundStatus).toBe("disputed");
+    expect(disputedWrite().where).toEqual({ paymentIntentId: "pi_1", AND: [NOT_REFUNDED_OR_OWED] });
+    expect(disputedWrite().data.refundStatus).toBe("disputed");
     expect(db.notifications.create.mock.calls[0][0].data.title).toBe("Chargeback closed");
   });
 });

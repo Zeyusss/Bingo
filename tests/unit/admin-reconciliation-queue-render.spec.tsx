@@ -22,7 +22,10 @@ jest.mock("apps/admin-ui/src/utils/axiosInstance", () => ({
 }));
 
 import axiosInstance from "apps/admin-ui/src/utils/axiosInstance";
-import { DEFAULT_RECONCILIATION_REASON } from "@packages/utils/reconciliation-reason";
+import {
+  DEFAULT_RECONCILIATION_REASON,
+  DISPUTE_RECONCILIATION_REASON,
+} from "@packages/utils/reconciliation-reason";
 import ReconciliationQueuePage from "../../apps/admin-ui/src/app/dashboard/reconciliation/page";
 
 const http = axiosInstance as any;
@@ -233,6 +236,64 @@ describe("the reconciliation queue screen", () => {
 
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(row().id));
     await waitFor(() => expect(screen.getByText("Copied")).toBeTruthy());
+  });
+
+  // Row 977 / #998: a lost chargeback left a Paid order stamped for good, and the
+  // only control the row drew was the dead "Refund on record" span, because
+  // "disputed" is one of the states a close is refused in. The money is the
+  // bank's, so the row offers the third outcome instead.
+  const chargebackRow = () =>
+    row({
+      status: "Paid",
+      refundStatus: "disputed",
+      reconciliationReason: DISPUTE_RECONCILIATION_REASON,
+    });
+
+  it("offers the chargeback close on a row whose payment lost a chargeback", async () => {
+    respondWith([chargebackRow()]);
+    render(<ReconciliationQueuePage />);
+
+    await waitFor(() => expect(screen.getByText("Record chargeback loss")).toBeTruthy());
+    // Not the dead end it used to be, and not a completion the clear route refuses.
+    expect(screen.queryByText("Refund on record")).toBeNull();
+    expect(screen.queryByText("Complete order")).toBeNull();
+  });
+
+  it("sends what the bank took, in minor units, to the chargeback route", async () => {
+    respondWith([chargebackRow()]);
+    const prompt = jest.spyOn(window, "prompt");
+    prompt.mockReturnValueOnce("487").mockReturnValueOnce("Stripe shows the dispute closed as lost");
+    http.post.mockResolvedValue({ data: { success: true, message: "The chargeback loss is recorded." } });
+    render(<ReconciliationQueuePage />);
+
+    fireEvent.click(await waitFor(() => screen.getByText("Record chargeback loss")));
+
+    await waitFor(() => expect(http.post).toHaveBeenCalledTimes(1));
+    expect(http.post.mock.calls[0][0]).toBe(
+      "/order/api/admin-close-lost-chargeback/ord_01HZX9ABCDEFGH"
+    );
+    // EGP in the prompt, minor units on the wire: the route records piastres, and
+    // 487 EGP is 48700 of them.
+    expect(http.post.mock.calls[0][1]).toEqual({
+      amountMinor: 48700,
+      reason: "Stripe shows the dispute closed as lost",
+    });
+    prompt.mockRestore();
+  });
+
+  it("sends nothing when the amount is more than the order charged", async () => {
+    respondWith([chargebackRow()]);
+    const prompt = jest.spyOn(window, "prompt");
+    prompt.mockReturnValueOnce("500").mockReturnValueOnce("Stripe shows the dispute closed as lost");
+    render(<ReconciliationQueuePage />);
+
+    fireEvent.click(await waitFor(() => screen.getByText("Record chargeback loss")));
+
+    await waitFor(() =>
+      expect(screen.getByText(/more than the order charged/)).toBeTruthy()
+    );
+    expect(http.post).not.toHaveBeenCalled();
+    prompt.mockRestore();
   });
 
   it("draws an empty queue as a sentence, without a table or a pager", async () => {

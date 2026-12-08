@@ -529,7 +529,17 @@ const ALLOW = [
       "prisma.orders.updateMany({ where: { id: order.id, status: \"abandoned\", AND: [unset(\"needsReconciliationAt\")], }, data: { status: \"Cancelled\", ...refundRecord(refunded, order.total), paymentIntentId: paymentIntent.id, }, })",
     reason:
       "Deliberate: a stamped order belongs to the person reconciling it, not to this handler, and the comment says so. The refund did happen; the order's books are the person's to close.",
-    fnHash: "ae48ffab1468cb0d",
+    fnHash: "3a8562678147630e",
+  },
+  {
+    rule: "A",
+    file: "apps/order-service/src/controllers/order/orders.ts",
+    fn: "createOrder",
+    stmt:
+      "prisma.orders.updateMany({ where: won ? { paymentIntentId: intentId, reconciliationReason: DISPUTE_RECONCILIATION_REASON, } : chargebackLossStampWhere(intentId), data: { ...(won ? chargebackWinClearData() : { needsReconciliationAt: now, reconciliationReason: DISPUTE_RECONCILIATION_REASON, }), updatedAt: now, }, })",
+    reason:
+      "Both arms say what a dispute does to the orders of one payment, and repeating the same event changes nothing: the lost arm (chargebackLossStampWhere) stamps only an order that carries no stamp and whose loss is not already recorded (both unset guards, and a soft-deleted order is left alone because the queue read filters it out, so a stamp on one is never seen), and the won arm (chargebackWinClearData) clears only the stamps this handler itself wrote, matched by its own dispute reason, together with the loss that close recorded. Zero on the lost arm therefore means every order of the payment is already stamped, already closed as a loss, or is not one the queue can show; zero on the won arm means none is left to clear. The count is not the handler's signal either way - the notice it sends is counted from the orders it read and from the write below, which reads its own count for the orders it blocked.",
+    fnHash: "3a8562678147630e",
   },
   {
     rule: "A",

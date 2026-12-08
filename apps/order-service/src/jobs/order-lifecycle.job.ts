@@ -996,12 +996,21 @@ export const reconcileRefundsJob = scheduleJob('order-reconcile-refunds', '*/30 
         status: 'Cancelled',
         refundStatus: 'pending',
         updatedAt: { lt: checkAfter },
+        // A stamped order is one a person has to look at before it moves, and a
+        // dispute stamps every order of its payment (orders.ts:1199-1231). Paying
+        // a disputed refund unattended is the one thing that must not happen:
+        // the bank is already pulling that money back.
+        //
         // A case that holds the money is the only path allowed to refund it.
         // A cancelled order cannot normally also have a case open - the case
         // route refuses a cancelled order and the cancel route refuses a frozen
         // one - but this job refunds unattended, so it skips a held order
         // instead of trusting the invariant.
-        ...noCaseHoldsTheMoney(),
+        //
+        // Both of these are OR clauses of their own - unset() returns one - so
+        // they go in an AND array. Spread side by side at the top level the
+        // second replaced the first, and the sweep kept paying stamped orders.
+        AND: [notAwaitingReconciliation(), noCaseHoldsTheMoney()],
       },
       select: {
         id: true,

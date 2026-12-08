@@ -5,7 +5,10 @@ import { NotFoundError, ValidationError } from "@packages/error-handler";
 import { sendApiError } from "@packages/error-handler/send-api-error";
 import prisma from "@packages/libs/prisma";
 import { adminRecipient } from "@packages/libs/notify/admins";
-import { DEFAULT_RECONCILIATION_REASON } from "@packages/utils/reconciliation-reason";
+import {
+  DEFAULT_RECONCILIATION_REASON,
+  DISPUTE_RECONCILIATION_REASON,
+} from "@packages/utils/reconciliation-reason";
 import { DELIVERY_STATUSES, isDeliveryStatus } from "@packages/utils/delivery-status";
 import { NET_MONEY_SELECT, ORDER_STATUSES, countsAsSale, isOrderStatus } from "@packages/utils/order-status";
 import { orderMoneyOf } from "@packages/utils/order-money";
@@ -17,6 +20,10 @@ import { heldUnitsByProduct, releaseReservation } from "../../utils/stock-reserv
 import { couponLimitRefusal, giveBackCouponUse, retakeCouponUse } from "../../utils/coupon-claim";
 import { recordReconciliation, refundIsUnsettled } from "../../utils/reconciliation-queue";
 import { unset } from "@packages/libs/mongo/unset";
+import {
+  chargebackLossStampWhere,
+  chargebackWinClearData,
+} from "@packages/utils/reconciliation-chargeback";
 import { pathParam } from "@packages/middleware/params";
 import { isCashOnDelivery as isCashOnDeliveryOrder } from "../../utils/payment-method";
 import { escapeRegex } from "@packages/libs/validation/escape-regex";
@@ -1180,9 +1187,61 @@ export const createOrder = async (
       const won = closed && (status === "won" || status === "warning_closed" || status === "prevented");
       const lost = closed && status === "lost";
 
+      // The reconciliation stamp goes on every order of the payment, whatever
+      // refund state it carries, and it carries the reason it was written for.
+      // That reason is what tells a won dispute which stamps are its to take off.
+      // A stamp is what the reconciliation queue reads (order-list-filters.ts:59)
+      // and what the claim filters refuse to complete (order-claim-filters.ts:32),
+      // and the refund settle job skips a stamped order (order-lifecycle.job.ts:942),
+      // so an order whose refund was already queued stops being paid while the
+      // bank is pulling the money back. That was the hole: the write below skips a
+      // queued refund, so nothing marked such an order and the settle job paid it.
+      const now = new Date();
+      await prisma.orders.updateMany({
+        where: won
+          ? {
+              paymentIntentId: intentId,
+              // By reason alone, whatever the order's refund state. Narrowing
+              // this to a queued refund left a paid order - stamped, with no
+              // refund to resume - holding a stamp nothing would ever clear,
+              // which is a row a person can see and cannot close. An order
+              // stamped for another reason keeps its stamp and the person it is
+              // waiting for: one stamped paid-without-stock when its stock was
+              // released is abandoned, unstamped and unrefunded the moment this
+              // clears, and the intent sweep then pays a full refund the dispute
+              // system has just decided the buyer was not owed.
+              reconciliationReason: DISPUTE_RECONCILIATION_REASON,
+            }
+          : // The stamp is the queue's only age signal - it sorts oldest first and
+            // drives the dark row - so re-stamping a row that already waits would
+            // move its timestamp to now and a row three days old would read "0 m"
+            // exactly when a person needs it first. The unset() arm leaves an
+            // existing stamp, and its reason, where it is. The second arm is the
+            // close's marker: a lost chargeback already recorded keeps its figure
+            // instead of being re-stamped and closed again over it.
+            chargebackLossStampWhere(intentId),
+        data: {
+          // A win clears the loss the close recorded, not only the stamp: the marker means
+          // "the loss currently recorded for this payment", and leaving it behind would keep
+          // a later chargeback on the same payment out of the queue for good. The history of
+          // the earlier loss is the audit row the close wrote.
+          ...(won
+            ? chargebackWinClearData()
+            : {
+                needsReconciliationAt: now,
+                reconciliationReason: DISPUTE_RECONCILIATION_REASON,
+              }),
+          updatedAt: now,
+        },
+      });
+
       // "disputed" is a refundStatus the shipping guard already refuses to
-      // ship on, so the goods stop moving without a new column. A won dispute
-      // hands the money back, and only the orders this marked are cleared.
+      // ship on, and it is the state the clear route reads its sentence from (the
+      // REFUND_DECIDED_STATES list at reconciliation-money.ts:46). It is written
+      // only where the order has no refund state to keep: overwriting a queued
+      // refund with it would lose the refund a won dispute has to resume. A won
+      // dispute hands the money back - this state cleared where it was written,
+      // and the stamp above cleared by the reason it was written for.
       const changed = await prisma.orders.updateMany({
         where: won
           ? { paymentIntentId: intentId, refundStatus: "disputed" }
@@ -1207,7 +1266,7 @@ export const createOrder = async (
                 ],
               }],
             },
-        data: { refundStatus: won ? null : "disputed", updatedAt: new Date() },
+        data: { refundStatus: won ? null : "disputed", updatedAt: now },
       });
 
       // Only the orders this actually blocked: a refunded order, and one whose

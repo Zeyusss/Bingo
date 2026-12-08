@@ -44,6 +44,7 @@ import {
   settleRefund,
   clearUnattributedRefund,
   clearReconciliation,
+  closeLostChargeback,
 } from "../controllers/order";
 import { hasUserAccount, isAdmin, isSeller } from "@packages/middleware/authorizeRoles";
 import { rateLimit, ipKeyGenerator } from "express-rate-limit";
@@ -499,6 +500,30 @@ router.post(
   isAuthenticatedFresh,
   isAdmin,
   reconciliationAdminRateLimiter, adminCsrf, recordCashRemittance
+);
+// The third outcome for a stamped order: the chargeback was lost, so the money is
+// the bank's and there is nothing to complete and nothing to refund. It records
+// what the bank took and clears the stamp, and its own bucket on the same
+// per-account limiter the clear uses - a day of closing losses must not spend the
+// allowance that completes orders.
+const lostChargebackAdminRateLimiter = rateLimit({
+  windowMs: ADMIN_CASE_LIMIT.windowMs,
+  max: ADMIN_CASE_LIMIT.max,
+  store: new RedisRateLimitStore("order-admin-close-lost-chargeback"),
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: ADMIN_CASE_LIMIT.key,
+  message: {
+    success: false,
+    message: "Too many chargeback closes. Please wait a minute before trying again.",
+    retryAfter: 60,
+  },
+});
+router.post(
+  "/admin-close-lost-chargeback/:orderId",
+  isAuthenticatedFresh,
+  isAdmin,
+  lostChargebackAdminRateLimiter, adminCsrf, closeLostChargeback
 );
 router.get("/analytics/seller-abandonment", isAuthenticated, isSeller, getSellerAbandonmentAnalytics);
 router.get("/analytics/admin-abandonment", isAuthenticated, isAdmin, getAdminAbandonmentAnalytics);
