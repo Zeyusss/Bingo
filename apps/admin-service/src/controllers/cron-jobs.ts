@@ -148,6 +148,15 @@ const JOB_DISPLAY: Record<string, JobDisplay> = {
     frequency: "Every 30 minutes",
     category: "Payments",
   },
+  // chatting-service. Not a schedule: the chat message consumer records this run
+  // only when its drop breaker trips, so a Failed run here means the consumer
+  // stopped taking messages on purpose rather than on a timer.
+  chat_message_writer: {
+    name: "Chat Message Writer",
+    description: "Records a chat message the consumer could not store; it is not a scheduled job, so it shows as unregistered, and the offsets in the details are still in the topic under retention while the partition has moved on",
+    frequency: "When the drop breaker trips",
+    category: "Support",
+  },
 };
 
 const UNDESCRIBED = "Undescribed";
