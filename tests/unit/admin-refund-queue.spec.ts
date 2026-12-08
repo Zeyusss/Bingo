@@ -511,6 +511,42 @@ describe("the refund queue table", () => {
     expect(html).not.toContain("0.00 EGP");
   });
 
+  it("tells the person which job a settleable row is, in the button and in the reason", () => {
+    // Row 905. "manual" and a stuck "pending" are two different jobs - pay a buyer
+    // nothing was sent to, or confirm a payout that may already have gone - and one
+    // button reading "Mark settled" left the difference to a note a person wrote.
+    const manual = renderToStaticMarkup(
+      React.createElement(RefundsTable, {
+        rows: [{ ...row, settleKind: "pay_by_hand", refundNote: null }],
+        onSettle: () => {},
+      }),
+    );
+    expect(manual).toContain("Record a hand payout");
+    // Cash on delivery: no provider refund was attempted, so the row says that and not
+    // that one was refused - and it never asks for a provider check it cannot answer.
+    expect(manual).toContain("no provider refund was attempted");
+    expect(manual).not.toContain("Nothing was sent");
+    expect(manual).not.toContain("Confirm, then record it");
+
+    const pending = renderToStaticMarkup(
+      React.createElement(RefundsTable, {
+        rows: [
+          {
+            ...row,
+            refundStatus: "pending",
+            refundAttempts: 4,
+            settleKind: "confirm_provider_first",
+            refundNote: null,
+          },
+        ],
+        onSettle: () => {},
+      }),
+    );
+    expect(pending).toContain("Confirm, then record it");
+    expect(pending).toContain("Check it at the provider");
+    expect(pending).not.toContain("Record a hand payout");
+  });
+
   it("hands the settle action the row's own status, so the page asks the right question", () => {
     // The wiring this test exists for: the page chooses its wording from the
     // status argument, so a table that passed only the id asked a stuck pending
@@ -599,6 +635,73 @@ describe("which queue rows a person can settle", () => {
     const res = await call();
 
     expect(body(res).orders.map((order: any) => order.canSettle)).toEqual([false, false, false]);
+  });
+
+  it("names which job a settleable row is, by rail, and nothing for the rest", async () => {
+    // Row 905: canSettle answers one question - may this be settled from here - and it
+    // is true for two different jobs. The field is what tells a person whether they are
+    // paying a buyer nothing was sent to, or confirming a payout that may already have
+    // gone, without reading a note.
+    db.orders.findMany.mockResolvedValue([
+      queueRow({
+        refundStatus: "manual",
+        refundAttempts: 1,
+        paymentMethod: "Cash on Delivery",
+      }),
+      queueRow({ refundStatus: "manual", refundAttempts: 1, paymentMethod: "Credit Card" }),
+      queueRow({
+        refundStatus: "pending",
+        refundAttempts: REFUND_QUEUE_STUCK_ATTEMPTS,
+        paymentMethod: "Credit Card",
+      }),
+      queueRow({ refundStatus: "pending", refundAttempts: REFUND_QUEUE_STUCK_ATTEMPTS - 1 }),
+      queueRow({ refundStatus: "manual_pending", refundAttempts: 2 }),
+    ]);
+
+    const res = await call();
+
+    expect(body(res).orders.map((order: any) => order.settleKind)).toEqual([
+      "pay_by_hand",
+      "confirm_provider_first",
+      "confirm_provider_first",
+      null,
+      null,
+    ]);
+    // The flag agrees with the field, so a row cannot be settleable with no job named.
+    expect(body(res).orders.map((order: any) => order.canSettle)).toEqual([
+      true,
+      true,
+      true,
+      false,
+      false,
+    ]);
+  });
+
+  it("gives a card row parked by the day-later sweep the provider check, not a hand payout", async () => {
+    // settle-pending-refund.ts writes "manual" on a card order whose refund it could not
+    // confirm at the provider for more than a day. Nothing about that row says the money
+    // did not move, so it must not be offered as a hand payout.
+    db.orders.findMany.mockResolvedValue([
+      queueRow({ refundStatus: "manual", refundAttempts: 3, paymentMethod: "Credit Card" }),
+    ]);
+
+    const res = await call();
+
+    expect(body(res).orders[0].settleKind).toBe("confirm_provider_first");
+    expect(body(res).orders[0].settleKind).not.toBe("pay_by_hand");
+  });
+
+  it("keeps a cash on delivery row a hand payout, and never sends it to a provider check", async () => {
+    // The COD dispute path never attempted a provider refund, so there is nothing at the
+    // provider to check and a confirm-first row would ask for an answer that cannot exist.
+    db.orders.findMany.mockResolvedValue([
+      queueRow({ refundStatus: "manual", refundAttempts: 1, paymentMethod: "Cash on Delivery" }),
+    ]);
+
+    const res = await call();
+
+    expect(body(res).orders[0].settleKind).toBe("pay_by_hand");
+    expect(body(res).orders[0].settleKind).not.toBe("confirm_provider_first");
   });
 });
 
@@ -1272,6 +1375,20 @@ describe("the refund queue page", () => {
     expect(page).toContain("overflow-x-auto");
   });
 
+  it("asks the two jobs different questions in the dialog, before the write", () => {
+    // The last sentence a person reads before the write. A confirm-first row asked "have
+    // you already paid the buyer by hand" tells an admin to have done the one thing that
+    // is wrong for that row.
+    const hand = settleConfirmText("manual", "pay_by_hand");
+    const confirmFirst = settleConfirmText("manual", "confirm_provider_first");
+    expect(hand).not.toBe(confirmFirst);
+    expect(confirmFirst).not.toMatch(/paid the buyer by hand/i);
+    expect(confirmFirst).toMatch(/Check it at the provider/i);
+    expect(hand).toMatch(/by hand/i);
+    // A row that arrives without a kind still gets the status switch it always had.
+    expect(settleConfirmText("pending")).toMatch(/may still be sending this refund/i);
+  });
+
   it("asks a pending row a different question from a manual one", () => {
     // The copy itself, called the way the page calls it.
     expect(settleConfirmText("pending")).toMatch(/may still be sending this refund/i);
@@ -1280,8 +1397,8 @@ describe("the refund queue page", () => {
     expect(settleConfirmText(null)).toMatch(/Have you already sent this refund\?/);
     // The page chooses its words from the status it is handed, and says so when
     // the provider had already refunded the order.
-    expect(page).toMatch(/settleConfirmText\(refundStatus\)/);
-    expect(page).toMatch(/onSettle=\{\(id, status\) =>/);
+    expect(page).toMatch(/settleConfirmText\(refundStatus, settleKind\)/);
+    expect(page).toMatch(/onSettle=\{\(id, status, kind\) =>/);
     expect(page).toMatch(/providerRefund/);
   });
 

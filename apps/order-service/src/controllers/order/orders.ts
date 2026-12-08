@@ -4218,6 +4218,28 @@ export const getRefundsNeedingAttention = async (
         // Lost or merely open: the row says which, because only one of the two
         // means the money has actually gone back.
         handPayoutBlockedLost: disputeBlock.blocked ? disputeBlock.lost : null,
+        // Which job this row is, as a field rather than as a sentence. "manual" has
+        // three writers and they are not one job: the COD dispute path, where no
+        // provider refund was ever attempted because the money went as cash; the
+        // refund webhook parking a row whose state it could not read; and the day-later
+        // sweep parking a card refund it could not confirm. Only the cash one is work a
+        // person does by hand. The other two are both "find out what the provider did,
+        // then record it", and a row that says "pay the buyer by hand" over money the
+        // provider may already have refunded is a money risk rather than a wording one.
+        // The rail is the split the settle route itself makes, so it is the same
+        // question asked in the same place (row 905).
+        settleKind: !disputeBlock.blocked
+          ? order.refundStatus === "manual"
+            ? isCashOnDeliveryOrder(order.paymentMethod)
+              ? "pay_by_hand"
+              : "confirm_provider_first"
+            : order.refundStatus === "pending" &&
+                Number(order.refundAttempts ?? 0) >= REFUND_QUEUE_STUCK_ATTEMPTS
+              ? "confirm_provider_first"
+              : null
+          : null,
+        // Kept, and derived, so the button and the route cannot disagree: a row is
+        // settleable exactly when it has one of the two jobs above.
         canSettle:
           !disputeBlock.blocked &&
           (order.refundStatus === "manual" ||

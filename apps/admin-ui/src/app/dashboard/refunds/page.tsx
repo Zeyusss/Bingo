@@ -72,8 +72,12 @@ const RefundsNeedingAttentionPage = () => {
   // what this records is a payout the person made by hand. "Have you already sent
   // this refund?" reads on a pending row as "yes, the provider sent it", which is
   // the opposite of what the route writes.
-  const settle = async (id: string, refundStatus?: string | null) => {
-    const sure = window.confirm(settleConfirmText(refundStatus));
+  const settle = async (
+    id: string,
+    refundStatus?: string | null,
+    settleKind?: RefundQueueRow["settleKind"],
+  ) => {
+    const sure = window.confirm(settleConfirmText(refundStatus, settleKind));
     if (!sure) return;
     setSettling(id);
     setSettleError("");
@@ -146,7 +150,7 @@ const RefundsNeedingAttentionPage = () => {
           rows={rows}
           loading={loading}
           error={error}
-          onSettle={(id, status) => void settle(id, status)}
+          onSettle={(id, status, kind) => void settle(id, status, kind)}
           settling={settling}
         />
       </div>
