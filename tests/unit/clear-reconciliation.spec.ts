@@ -424,7 +424,8 @@ describe("clearing a reconciliation stamp", () => {
         reconciliationClearedBy: "admin-1",
         reconciliationClearedReason: "Seller restocked the two missing units",
         reconciliationClearedAt: expect.any(Date),
-        refundNote: expect.stringContaining("EGP 300.00"),
+        // The shared formatter's spelling: amount first, code after.
+        refundNote: expect.stringContaining("300.00 EGP"),
       }),
     });
     // Nothing was completed: the buyer has the money back.

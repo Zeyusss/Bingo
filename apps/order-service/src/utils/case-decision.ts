@@ -343,7 +343,7 @@ export const settleManualRefund = async (input: {
   // generation: a case decided, reopened and then settled must write under the
   // decision's key, or a later legitimate settlement collides with it.
   const key =
-    (orderCase as any).refundKey || caseRefundKey(input.caseId, caseGeneration(orderCase.reopenedAt));
+    orderCase.refundKey || caseRefundKey(input.caseId, caseGeneration(orderCase.reopenedAt));
 
   // The decision recorded this amount as a reservation before the payout, so the
   // cap was already applied there and the money is already on the order. Settling
@@ -708,7 +708,7 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
     return { ok: false, code: 404, reason: "order_missing", message: "The order this case is about no longer exists." };
   }
 
-  const alreadyRefunded = Math.max(0, Math.round((order as any).refundedMinor ?? 0));
+  const alreadyRefunded = Math.max(0, Math.round(order.refundedMinor ?? 0));
   const orderTotalMinor = toMinor(order.total ?? 0);
   const check = validateDecision({
     outcome: input.outcome,
@@ -744,8 +744,8 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
   // a dispute debit does not raise it (https://docs.stripe.com/api/charges/object):
   // the amount ceiling cannot stand in for this check.
   if (check.refunds) {
-    const state = (order as any).refundStatus;
-    const unattributed = (order as any).refundUnattributedAt;
+    const state = order.refundStatus;
+    const unattributed = order.refundUnattributedAt;
     // "refunded" is not blocked on its own, on purpose. A case that refunded part
     // of an order leaves exactly that status behind, and reopening it must be
     // able to pay what is left: refusing every refunding outcome once the status
@@ -759,7 +759,7 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
     // asking a provider to refund an exhausted charge fails the decision and
     // strands the order behind it.
     const refundedWithNoAmount =
-      state === "refunded" && !(Number((order as any).refundedMinor ?? 0) > 0);
+      state === "refunded" && !(Number(order.refundedMinor ?? 0) > 0);
     const blocked =
       state === "disputed" ||
       state === "manual" ||

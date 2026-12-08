@@ -23,8 +23,10 @@ describe("refundOutcome", () => {
     if (outcome.kind !== "refunded_in_full") throw new Error("unreachable");
     expect(outcome.refundedMinor).toBe(30000);
     expect(outcome.totalMinor).toBe(30000);
-    // The note is what goes on the order, so it has to state the money.
-    expect(outcome.note).toMatch(/EGP 300\.00/);
+    // The note is what goes on the order, so it has to state the money - and in the
+    // shared format, which puts the code after the amount so the sentence and the
+    // column beside it read as one figure rather than two.
+    expect(outcome.note).toMatch(/300\.00 EGP/);
   });
 
   it("closes it when the provider shows the refund the order does not know about", () => {
@@ -44,7 +46,7 @@ describe("refundOutcome", () => {
     expect(outcome.kind).toBe("refused");
     if (outcome.kind !== "refused") throw new Error("unreachable");
     expect(outcome.reason).toBe("partial");
-    expect(outcome.completionRefusal).toMatch(/came back in part: EGP 100\.00 of EGP 300\.00/);
+    expect(outcome.completionRefusal).toMatch(/came back in part: 100\.00 EGP of the 300\.00 EGP taken/);
   });
 
   it("refuses a refund it cannot measure against a total", () => {
