@@ -437,17 +437,23 @@ export const sweepExpiredCouponClaimsForCoupon = async ({
   prisma,
   couponId,
   now = Date.now(),
+  inTransaction = false,
 }: {
   prisma: any;
   couponId: string;
   now?: number;
+  // Same fact, same rule: the caller says whether its client is a transaction. The
+  // only caller holds the root prisma and says false, so each claim gets its own
+  // transaction here - and it says it rather than leaning on the default, because
+  // an unstated default is how the flag came to be assumed in the first place.
+  inTransaction?: boolean;
 }): Promise<number> => {
   const expired = await prisma.coupon_claims.findMany({
     where: { couponId, expiresAt: { lte: new Date(now) } },
     select: { sessionId: true, couponId: true, userId: true },
   });
   if (expired.length === 0) return 0;
-  return releaseExpiredClaims({ prisma, expired });
+  return releaseExpiredClaims({ prisma, expired, inTransaction });
 };
 
 /**

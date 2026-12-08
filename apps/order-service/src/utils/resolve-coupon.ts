@@ -76,9 +76,11 @@ export async function resolveCouponFromDb(
       // stalled job would call this code finished while a checkout with it would
       // still go through. Ask again after handing back what has expired, and
       // only then refuse.
+      // The root client, before any transaction of the caller's: state it.
       const swept = await sweepExpiredCouponClaimsForCoupon({
         prisma,
         couponId: discount.id,
+        inTransaction: false,
       });
       if (swept > 0) {
         held = await countHeldCouponClaims({
