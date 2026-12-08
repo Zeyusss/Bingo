@@ -44,6 +44,18 @@ describe("approve", () => {
     });
   });
 
+  it("stores the fee answer exactly as it was given, in both directions", () => {
+    // The column means "the fee came out of what the seller received" (schema.prisma:1354),
+    // so a checked "the seller bears the fees" has to arrive as true and an unchecked one as
+    // false. Nothing reads this field to compute money yet, which is why it has to be right
+    // now: it is the record someone will trust when payouts open.
+    for (const answer of [true, false]) {
+      const decision = decideWithdrawal(base({ customerBearsFees: answer }));
+      expect(decision.ok).toBe(true);
+      if (decision.ok) expect(decision.update.customerBearsFees).toBe(answer);
+    }
+  });
+
   it("refuses without the promise it would have to store, and without who pays the fees", () => {
     const noPromise = decideWithdrawal(base({ settlementExpectation: "   " }));
     expect(noPromise.ok).toBe(false);
