@@ -27,6 +27,7 @@ import { unset } from "@packages/libs/mongo/unset";
 // line arithmetic and the rounding itself live in utils/money, so this file and
 // the session total cannot round the same sums two different ways.
 import { platformFeeMinorUnits } from "@packages/utils/platform-fee";
+import { currentPlatformFeeRate } from "../../utils/platform-fee-rate";
 
 import Stripe from "stripe";
 
@@ -458,15 +459,24 @@ export const createPaymentIntent = async (
     // would be 80 and the platform would quietly fund a fifth of a discount it
     // never gave.
     //
-    // The number put on the intent is also written onto the session's orders
-    // below (platformFeeMinor), so income is read from an order instead of being
-    // rebuilt from a rate that may change. Capped at the charge: an application
-    // fee cannot be larger than the amount it is taken from, and a code deep
-    // enough to put ten percent of the pre-coupon value above the whole charge -
-    // a 950 code on a 1,000 order, which this checkout's 50 floor allows - would
-    // otherwise be refused by the provider.
+    // The rate is the admin setting, read here once per charge; the arithmetic is
+    // still packages/utils/platform-fee's, so the fee the intent carries and the
+    // fee the seller screens show cannot round differently. The number put on the
+    // intent is also written onto the session's orders below (platformFeeMinor),
+    // so income is read from an order and a later rate change never rewrites one
+    // already paid. Capped at the charge: the fee cannot be larger than the amount
+    // it is taken from, and a code deep enough to put ten percent of the
+    // pre-coupon value above the whole charge - a 950 code on a 1,000 order,
+    // which this checkout's 50 floor allows - would otherwise record a fee bigger
+    // than the charge.
     const preCouponTotal = expectedTotal + Number(session.coupon?.discountAmount ?? 0);
-    const platformFee = Math.min(platformFeeMinorUnits(preCouponTotal), customerAmount);
+    const platformFee = Math.min(
+      platformFeeMinorUnits(
+        preCouponTotal,
+        await currentPlatformFeeRate(session.sellers?.[0]?.sellerId ?? null),
+      ),
+      customerAmount,
+    );
     // The fee the intent charges is the whole checkout's; an order is one shop's
     // part of it. Writing the session fee onto every order made the column a
     // number about the cart read as a number about the order: two shops of 1,000
@@ -543,7 +553,18 @@ export const createPaymentIntent = async (
             // is holding this money is a fact about the intent, and the wallet
             // reads it to decide whether an order may ever earn. Written in this
             // update rather than a second one so the two can never disagree.
-            data: { platformFeeMinor: share.feeMinor, fundsHeldBy },
+            //
+            // The fee marker rides the same write for the same reason. A fee
+            // written without it reads as unknown and under-reports the shop's
+            // earning; a marker without the fee reads as a waived commission and
+            // credits the shop the whole order; and either order of two separate
+            // statements can fail between them. Both fields or neither: a failed
+            // write leaves 0 and no marker, which is "unknown".
+            data: {
+              platformFeeMinor: share.feeMinor,
+              platformFeeRecordedAt: new Date(),
+              fundsHeldBy,
+            },
           });
         }
       } catch (feeError: any) {

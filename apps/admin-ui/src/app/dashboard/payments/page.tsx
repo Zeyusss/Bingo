@@ -6,6 +6,7 @@ import { Button, Input, Table, TableBody, TableCell, TableHead, TableHeader, Tab
 
 
 import HelpModal, { HelpSection } from "../../shared/components/HelpModal";
+import { CommissionRateCard } from "../../shared/components/CommissionRateCard";
 import HelpButton from "../../shared/components/HelpButton";
 import { formatEgp, orderStatusClass } from "@/utils/format-currency";
 import { ORDER_STATUSES } from "@packages/utils/order-status";
@@ -247,6 +248,10 @@ const PaymentsPage = () => {
           </select>
         </div>
       </div>
+      {/* The rate this page's fee column is computed from, where an admin can
+          change it. Above the table, because the fee beside every row comes
+          from it. */}
+      <CommissionRateCard />
       <div className="bg-white rounded-lg border border-gray-200 overflow-hidden">
         <Table>
           <TableHeader>

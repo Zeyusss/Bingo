@@ -136,6 +136,10 @@ export const NET_MONEY_SELECT = {
   // reason the column is the record and a rate applied at render time is not. A reader that narrowed its projection would report every order at no
   // fee, which reads as the shop keeping the platform's cut.
   platformFeeMinor: true,
+  // The marker that says the number above was written, because the column
+  // defaults to 0 and a waived commission is also 0. Without it in the
+  // projection every zero-fee order would read as "never recorded".
+  platformFeeRecordedAt: true,
   // `paymentMethod` is here because orderMoneyOf reads it to decide the cash
   // branch: a cash order carries no platform fee. It used to arrive by accident,
   // because the shared ORDER_LINE_VIEW happens to select it for every audience,

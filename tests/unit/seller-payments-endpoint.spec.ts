@@ -53,9 +53,9 @@ const pageOrder = (id: string, total: number, paymentMethod = "Credit Card") => 
   total,
   paymentMethod,
   // What payment.ts writes when it mints the intent: the same number the intent
-  // carries as `application_fee_amount`. A fixture without it would be an order
-  // whose fee was never recorded, which is its own case below.
-  platformFeeMinor: platformFeeMinorUnits(total),
+  // carries in metadata. A fixture without it would be an order whose fee was
+  // never recorded, which is its own case below.
+  platformFeeMinor: platformFeeMinorUnits(total, PLATFORM_FEE_RATE),
   status: "Paid",
   createdAt: new Date("2026-12-01T10:00:00.000Z"),
   user: { name: "Buyer" },
@@ -313,6 +313,50 @@ describe("the fee is the one recorded on the order, not the current rate", () =>
     expect(res.body.payments[0].platformFee).not.toBe(1000 * PLATFORM_FEE_RATE);
   });
 
+  // Zero is a rate an admin can set - a waived commission - so a card order can
+  // carry a recorded zero. The marker the fee write puts down with it is what
+  // says so: the shop keeps the whole total, and the order belongs in the totals
+  // rather than in the count of orders whose fee is unknown.
+  it("reads a marked zero commission as a recorded zero, not an unknown fee", async () => {
+    const rows = [
+      {
+        ...pageOrder("waived", 1000),
+        platformFeeMinor: 0,
+        platformFeeRecordedAt: new Date("2026-12-01T10:00:05.000Z"),
+      },
+    ];
+    db.orders.findMany.mockImplementation(async (args: any) => (args?.take ? rows : rows));
+
+    const { res } = await call();
+
+    expect(res.body.payments[0].feeRecorded).toBe(true);
+    expect(res.body.payments[0].platformFee).toBe(0);
+    expect(res.body.payments[0].sellerEarning).toBe(1000);
+    expect(res.body.summary.unrecordedFeePayments).toBe(0);
+    expect(res.body.summary.platformFeeTotal).toBe(0);
+    // The full 1,000, not 0: a null earning used to drop the order out of this
+    // total, which is the collapse this case exists to stop.
+    expect(res.body.summary.sellerEarnings).toBe(1000);
+  });
+
+  // The same column without the marker is a fee that was never written - a
+  // legacy row, or a write that failed and was logged. It stays unknown: the row
+  // says so, its revenue still counts, and it stays out of the fee and earning
+  // totals rather than crediting the shop the platform's cut.
+  it("still reports an unmarked zero as not recorded", async () => {
+    const rows = [{ ...pageOrder("legacy", 1000), platformFeeMinor: 0 }];
+    db.orders.findMany.mockImplementation(async (args: any) => (args?.take ? rows : rows));
+
+    const { res } = await call();
+
+    expect(res.body.payments[0].feeRecorded).toBe(false);
+    expect(res.body.payments[0].platformFee).toBeNull();
+    expect(res.body.payments[0].sellerEarning).toBeNull();
+    expect(res.body.summary.unrecordedFeePayments).toBe(1);
+    expect(res.body.summary.sellerEarnings).toBe(0);
+    expect(res.body.summary.totalRevenue).toBe(1000);
+  });
+
   // The coupon comes out of the shop's share, so the fee on a coupon order is
   // taken on what the order was worth before the code, and the shop is left
   // exactly the discount short. Two orders of the same pre-coupon value, one of
@@ -325,7 +369,7 @@ describe("the fee is the one recorded on the order, not the current rate", () =>
     const coded = {
       ...pageOrder("coded", 800),
       discountAmount: 200,
-      platformFeeMinor: platformFeeMinorUnits(800 + 200),
+      platformFeeMinor: platformFeeMinorUnits(800 + 200, PLATFORM_FEE_RATE),
     };
     const plain = pageOrder("plain", 1000);
     const rows = [coded, plain];

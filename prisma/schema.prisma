@@ -191,6 +191,12 @@ model site_config {
   subCategories Json
   logo          String?
   banner        String?
+  // The platform's commission on a card payment, as a fraction (0.1 = 10%).
+  // Nullable on purpose: a database that has never had it set charges the
+  // default in packages/utils/platform-fee, and null is the only value that
+  // means "never set". A zero that arrived by absence would be free commission
+  // on every order until somebody noticed.
+  platformFeeRate Float?
 }
 
 // Where a sweep that has to read "everything since last time" keeps its place.
@@ -552,6 +558,13 @@ model orders {
   // only once somebody has counted the money.
   cashRemittedAt          DateTime?
   cashRemittedBy          String?       @db.ObjectId
+  // When the fee above was written. The column defaults to 0 and is not
+  // nullable, so a zero cannot be told apart from "never written" - and since
+  // the commission rate became an admin setting, zero is a rate an admin can
+  // choose (a waived commission). This marker rides the same update as the fee,
+  // so the two cannot disagree: present means the number above is the platform's
+  // own answer, absent means it is unknown. Nullable, no default.
+  platformFeeRecordedAt   DateTime?
   // Set when a paid order could not be completed because the units it was
   // holding had already been given back - the sweep released them when it
   // abandoned the order. The stamp records that; it does not change the status
