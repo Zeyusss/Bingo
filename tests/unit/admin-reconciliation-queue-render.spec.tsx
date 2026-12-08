@@ -330,9 +330,9 @@ describe("a lost-claim order", () => {
     expect(paragraph).toBeTruthy();
     const text = paragraph?.textContent ?? "";
     // Every fact survives, and each is checked as its own sentence.
-    expect(text).toContain("The payment was captured");
+    expect(text).toContain("Payment captured");
     expect(text).toContain("Nothing was completed and nothing refunded");
-    expect(text).toContain("A person decides whether to complete or refund");
+    expect(text).toContain("A person decides: complete or refund");
     expect(text).toContain(
       "Completing asks the provider first and can close the order as Cancelled instead",
     );
@@ -353,7 +353,7 @@ describe("a lost-claim order", () => {
     expect(orderLink).toBeTruthy();
     const orderCell = orderLink?.closest("td") ?? null;
     expect(orderCell).toBeTruthy();
-    expect(orderCell?.textContent ?? "").not.toContain("The payment was captured");
+    expect(orderCell?.textContent ?? "").not.toContain("Payment captured");
   });
 
   it("leaves every other row's action explanation where it was", async () => {

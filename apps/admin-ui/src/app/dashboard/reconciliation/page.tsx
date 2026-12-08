@@ -148,9 +148,9 @@ const onRecordRefusal = (row: ReconciliationQueueRow) =>
 // Cancelled instead; and the provider may have already paid the buyer back. The opening
 // clause is gone because the label above already says the completion did not go through.
 const LOST_CLAIM_ROW_SENTENCE =
-  "The payment was captured. Nothing was completed and nothing refunded. A person decides " +
-  "whether to complete or refund. Completing asks the provider first and can close the " +
-  "order as Cancelled instead. The provider may have already paid the buyer back.";
+  "Payment captured. Nothing was completed and nothing refunded. A person decides: complete " +
+  "or refund. Completing asks the provider first and can close the order as Cancelled " +
+  "instead. The provider may have already paid the buyer back.";
 
 // The date in the row, so an admin on the phone can say "the order from
 // 2 December, e0f001" and paste the id from the copy control.
