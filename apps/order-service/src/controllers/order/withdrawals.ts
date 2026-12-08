@@ -24,6 +24,7 @@ import {
   startOfBusinessMonthIn,
   startOfDayIn,
 } from "@packages/utils/day-window";
+import { decideWithdrawalById } from "../../utils/withdrawal-decide";
 
 // The seller asking to be paid.
 //
@@ -469,3 +470,80 @@ const withdrawalView = (row: any) =>
         settledAt: row.settledAt ?? null,
       }
     : null;
+
+/**
+ * The platform's decision on one request: approve, decline, pay, or record that the payout
+ * the rail was asked for did not arrive. Each action is legal from exactly one state, and
+ * the write is a conditional update on that state, so two admins pressing at once produce
+ * one transition and the second reads "already ..." instead of overwriting the first.
+ */
+export const adminDecideWithdrawal = async (req: any, res: Response, next: any) => {
+  try {
+    const id = String(req.params.id ?? "").trim();
+    if (!id) return sendApiError(res, 400, "Which request? Nothing was changed.");
+    const body = req.body ?? {};
+    const outcome = await decideWithdrawalById({
+      id,
+      action: String(body.action ?? "").trim() as any,
+      actor: "admin",
+      actorId: req.admin?.id ? String(req.admin.id) : null,
+      note: body.note ?? null,
+      settledMinor: body.settledMinor ?? null,
+      payoutReference: body.payoutReference ?? null,
+      settlementExpectation: body.settlementExpectation ?? null,
+      customerBearsFees:
+        typeof body.customerBearsFees === "boolean" ? body.customerBearsFees : null,
+    });
+    if (!outcome.ok) {
+      if (outcome.reason === "lost-claim") {
+        return sendApiError(
+          res,
+          409,
+          "This request changed while you were deciding it. Reload the queue and decide again. Nothing was changed by this click.",
+        );
+      }
+      return sendApiError(res, outcome.status, outcome.message);
+    }
+    return res.status(200).json({ success: true, withdrawal: withdrawalView(outcome.withdrawal) });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+/** The seller's own way out of a request they no longer want: only their own, only pending. */
+export const sellerCancelWithdrawal = async (req: any, res: Response, next: any) => {
+  try {
+    const shopId = await shopIdFor(req);
+    const id = String(req.params.id ?? "").trim();
+    if (!shopId) return sendApiError(res, 403, "This account has no shop to withdraw from.");
+    if (!id) return sendApiError(res, 400, "Which request? Nothing was changed.");
+    const row = await prisma.withdrawal_requests.findUnique({
+      where: { id },
+      select: { id: true, shopId: true },
+    });
+    if (!row) return sendApiError(res, 404, "That request does not exist.");
+    if (String(row.shopId) !== String(shopId)) {
+      // The same words as a missing row: another shop's request is not this caller's to see.
+      return sendApiError(res, 404, "That request does not exist.");
+    }
+    const outcome = await decideWithdrawalById({
+      id,
+      action: "cancel",
+      actor: "seller",
+      actorId: req.seller?.id ? String(req.seller.id) : null,
+    });
+    if (!outcome.ok) {
+      if (outcome.reason === "lost-claim") {
+        return sendApiError(
+          res,
+          409,
+          "This request changed while you were cancelling it. Reload your withdrawals to see where it stands.",
+        );
+      }
+      return sendApiError(res, outcome.status, outcome.message);
+    }
+    return res.status(200).json({ success: true, withdrawal: withdrawalView(outcome.withdrawal) });
+  } catch (error) {
+    return next(error);
+  }
+};
