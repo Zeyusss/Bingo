@@ -18,13 +18,17 @@
 // both are checked as the service starts and a missing one stops it.
 type RawClient = { $runCommandRaw: (command: any) => PromiseLike<any> };
 
-const listIndexes = async (prisma: RawClient, collection: string): Promise<any[]> => {
+const listIndexes = async (
+  prisma: RawClient,
+  collection: string,
+  why = "The withdrawal cap needs the collection and its unique index",
+): Promise<any[]> => {
   try {
     const answer: any = await prisma.$runCommandRaw({ listIndexes: collection });
     return answer?.cursor?.firstBatch ?? [];
   } catch (error) {
     throw new Error(
-      `${collection} cannot be listed (${(error as Error)?.message ?? error}). The withdrawal cap needs the collection and its unique index; run \`npx prisma db push\` before starting the service.`,
+      `${collection} cannot be listed (${(error as Error)?.message ?? error}). ${why}; run \`npx prisma db push\` before starting the service.`,
       { cause: error },
     );
   }
@@ -81,3 +85,35 @@ export const assertWithdrawalIndexes = async (
   return { holds: String(hold.name ?? ""), requests: String(requests.name ?? "") };
 };
 
+/**
+ * Throws unless `ledger_entries` carries a unique index on exactly `idempotencyKey`.
+ * Returns the index name it found.
+ *
+ * Every money movement in the tree leans on that key: the seller ledger sync, the reversal a
+ * refund or a chargeback writes, and the withdrawal debit all insert with a key that names
+ * the movement, and the second insert of the same movement is refused by the database rather
+ * than by a read that raced. The deploy creates the index (`npx prisma db push`), not the
+ * image, so a database never pushed since the line existed boots and serves with the guard
+ * absent.
+ *
+ * What that leaves open is narrow, which is exactly why it is easy to miss: the crash window
+ * between the debit and the status update that records it. Paying a withdrawal claims the
+ * status first, so an ordinary second pay is still stopped - but the retry after a lost
+ * update inserts a second debit cleanly, and the shop is paid twice with nothing to refuse
+ * it. Refusing to start is the cheap half of that trade.
+ */
+export const assertLedgerEntryIndex = async (prisma: RawClient): Promise<string> => {
+  const indexes = await listIndexes(
+    prisma,
+    "ledger_entries",
+    "The ledger's idempotency guard needs the collection and its unique index",
+  );
+  const unique = indexes.find(isUniqueOn(["idempotencyKey"]));
+  if (!unique) {
+    const names = indexes.map((index: any) => index?.name).filter(Boolean).join(", ");
+    throw new Error(
+      `ledger_entries has no unique index on (idempotencyKey) - found ${names || "none"}. Without it the second write of the same movement is inserted instead of refused, so the retry that follows a lost status update pays the shop a second time. Run \`npx prisma db push\` before starting the service.`,
+    );
+  }
+  return String(unique.name ?? "");
+};
