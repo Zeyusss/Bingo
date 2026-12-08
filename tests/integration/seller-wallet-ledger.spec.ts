@@ -14,6 +14,16 @@
  * Needs a replica set:
  *   MONGO_TEST_URL='mongodb://localhost:27017/bingo_test?replicaSet=rs0&directConnection=true' npm run test:integration
  */
+// The route is driven for real: a real database, a real claim transaction, a real
+// ledger write. Only the provider is stubbed, because there is no Stripe here and
+// the question is what the order and the wallet end up saying, not what Stripe
+// answers.
+jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
+  processRefund: jest.fn(async () => ({ refunded: true, pending: false, message: "ok" })),
+  refundAlreadyIssued: jest.fn(async () => true),
+  refundStateAtProvider: jest.fn(async () => "succeeded"),
+}));
+
 const url = process.env.MONGO_TEST_URL ?? "";
 
 let prisma: any;
@@ -643,6 +653,51 @@ describe("the coupon discount line", () => {
 });
 
 describe("a partial refund on an order that is not marked refunded", () => {
+  it("reverses the earning when the dispute route itself refunds a delivered order", async () => {
+    // The route, not the writer: this case fails if the sync in
+    // resolveDeliveryDispute is removed, which is the one thing the unit case with
+    // a stubbed writer cannot prove.
+    const fresh = await makeShop();
+    const orderId = await makeOrder({
+      shopId: fresh.shopId,
+      deliveredAt: "2026-11-25T10:00:00Z",
+      paymentMethod: "Card",
+    });
+    await setOrder(orderId, {
+      paymentIntentId: "pi_dispute",
+      fundsHeldBy: "platform",
+      deliveryDisputedAt: new Date(),
+      status: "Paid",
+      deliveryStatus: "Delivered",
+    });
+    await syncSellerLedgerForOrder(orderId);
+    expect((await rowsFor(orderId)).filter((row) => row.entryType === "sale_earning")).toHaveLength(1);
+
+    const { resolveDeliveryDispute } = require("../../apps/order-service/src/controllers/order/orders");
+    const res: any = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() };
+    const next = jest.fn();
+    await resolveDeliveryDispute(
+      { params: { orderId }, body: { resolution: "cancel-refund" }, user: { id: "admin-1" } } as any,
+      res,
+      next,
+    );
+    expect(next).not.toHaveBeenCalled();
+
+    const rows = await rowsFor(orderId);
+    const reversals = rows.filter((row) => row.entryType === "sale_reversal");
+    expect(reversals).toHaveLength(1);
+    expect(reversals[0].amountMinor).toBe(45000);
+    expect(reversals[0].idempotencyKey).toBe(`order:${orderId}:reversal:delivery-dispute`);
+
+    const balance = walletBalanceOf(await readShopLedger(fresh.shopId), {
+      now: new Date("2026-12-20T00:00:00Z"),
+      heldMinor: 0,
+      pendingRequestMinor: 0,
+    });
+    expect(balance.grossEarnedMinor).toBe(0);
+    expect(balance.reversedMinor).toBe(45000);
+  });
+
   it("reverses the earning of a delivered order refunded through the dispute route, once", async () => {
     // What the delivery-dispute route does to a delivered order: it writes
     // refundStatus "refunded" and refundedMinor as the total, then hands the order
