@@ -244,3 +244,59 @@ describe("a movement the ledger owes and cannot compute", () => {
     expect(mockDb.refusals[0].movementKey).toBe("order:order_1:chargeback");
   });
 });
+
+describe("a recorded loss on an order a case had reserved", () => {
+  // The dispute handler never stamps "disputed" on an order carrying a refund state, and a
+  // case reservation is one of those on purpose, so the debit on this path is derived from
+  // the loss the close records rather than from the status. That makes the won-dispute
+  // credit's own gate the one that matters: it reads anything that is not "disputed" as a
+  // resolved dispute, and a reservation is not resolved.
+  //
+  // The fixture uses a whole loss, so the debit is the whole earning both before and after
+  // the chargeback debit is apportioned: these cases are about the credit that cancelled
+  // it, not about its size.
+  const reservedWithLoss = (over: Record<string, unknown> = {}) =>
+    setOrder({
+      total: 800,
+      platformFeeMinor: 8000,
+      refundStatus: "manual_pending",
+      chargebackLostAt: new Date("2026-12-07T09:00:00Z"),
+      chargebackLostMinor: 80_000,
+      ...over,
+    });
+
+  it("keeps the debit and writes no won-dispute credit", async () => {
+    setOrder({ total: 800, platformFeeMinor: 8000 });
+    await syncSellerLedgerForOrder(ORDER_ID);
+    expect(balance().availableMinor).toBe(72_000);
+
+    reservedWithLoss();
+    const result = await syncSellerLedgerForOrder(ORDER_ID);
+
+    expect(result.written).toEqual(["order:order_1:chargeback"]);
+    expect(mockDb.ledger.filter((row) => row.entryType === "chargeback_won")).toHaveLength(0);
+    const debits = mockDb.ledger.filter((row) => row.entryType === "chargeback_loss");
+    expect(debits).toHaveLength(1);
+    expect(debits[0].amountMinor).toBe(72_000);
+    expect(debits[0].idempotencyKey).toBe("order:order_1:chargeback");
+    // The loss is carried: the seller is short by the debit, which is the whole point of
+    // the marker gate. Before the guard this read 72_000 again, because the credit undid
+    // the debit inside the same call.
+    expect(balance().availableMinor).toBe(0);
+    expect(balance().chargedBackMinor).toBe(72_000);
+  });
+
+  it("writes nothing on a second sync, so the state is stable rather than a race", async () => {
+    setOrder({ total: 800, platformFeeMinor: 8000 });
+    await syncSellerLedgerForOrder(ORDER_ID);
+    reservedWithLoss();
+    await syncSellerLedgerForOrder(ORDER_ID);
+
+    const again = await syncSellerLedgerForOrder(ORDER_ID);
+
+    expect(again.written).toEqual([]);
+    expect(mockDb.ledger.filter((row) => row.entryType === "chargeback_loss")).toHaveLength(1);
+    expect(mockDb.ledger.filter((row) => row.entryType === "chargeback_won")).toHaveLength(0);
+    expect(balance().availableMinor).toBe(0);
+  });
+});

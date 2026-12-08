@@ -15,6 +15,7 @@ import {
   DEFAULT_RELEASE_DELAY_DAYS,
   SELLER_ENTRY,
   chargebackEntryFor,
+  chargebackWonEntryFor,
   earningEntryFor,
   earningKeyOf,
   releaseAtOf,
@@ -202,6 +203,36 @@ describe("what the bank takes", () => {
 
   it("writes nothing for an order that is not disputed", () => {
     expect(chargebackEntryFor(order())).toBeNull();
+  });
+});
+
+describe("what a won dispute gives back", () => {
+  it("credits the debit it can see, once the order is no longer disputed", () => {
+    const entry = chargebackWonEntryFor(order({ refundStatus: null }), 45_000)!;
+    expect(entry.entryType).toBe(SELLER_ENTRY.chargebackReversal);
+    expect(entry.direction).toBe("credit");
+    expect(entry.amountMinor).toBe(45_000);
+    expect(entry.idempotencyKey).toBe(`order:${order().id}:chargeback:won`);
+  });
+
+  it("gives nothing back while the dispute is still open", () => {
+    expect(chargebackWonEntryFor(order({ refundStatus: "disputed" }), 45_000)).toBeNull();
+  });
+
+  it("gives nothing back on an order that carries a recorded loss", () => {
+    // A won dispute clears both marker columns with chargebackWinClearData, so a marker
+    // still on the order means the dispute was lost. Crediting it back here would cancel
+    // the debit on the case-reserved path - where the handler never stamps "disputed" -
+    // and the seller would keep an earning the bank took.
+    const lostAt = new Date("2026-12-07T09:00:00Z");
+    expect(
+      chargebackWonEntryFor(order({ refundStatus: "manual_pending", chargebackLostAt: lostAt }), 45_000),
+    ).toBeNull();
+    expect(
+      chargebackWonEntryFor(order({ refundStatus: "manual_pending", chargebackLostMinor: 45_000 }), 45_000),
+    ).toBeNull();
+    // A zero is not a recorded loss, so the ordinary won credit still fires.
+    expect(chargebackWonEntryFor(order({ refundStatus: null, chargebackLostMinor: 0 }), 45_000)).not.toBeNull();
   });
 });
 
