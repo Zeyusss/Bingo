@@ -55,9 +55,13 @@ const baseOrder = {
 
 afterEach(cleanup);
 
+// The shape a delivered order really has: the ship step sets deliveryStatus
+// "Delivered" and leaves status "Paid", which is what orders.ts writes when an
+// order reaches the buyer. A fixture with status "Delivered" would not mirror any
+// row the database holds.
 it("does not present the promise as still to come once the order is delivered", async () => {
   getMock.mockResolvedValue({
-    data: { order: { ...baseOrder, status: "Delivered", deliveryStatus: "Delivered" } },
+    data: { order: { ...baseOrder, status: "Paid", deliveryStatus: "Delivered" } },
   });
 
   render(<OrderPage />);
@@ -77,4 +81,20 @@ it("still shows the promise while the order is on its way", async () => {
 
   await waitFor(() => expect(screen.getByText(/Estimated delivery/)).toBeTruthy());
   expect(screen.getByText(/5 Dec 2026/)).toBeTruthy();
+});
+
+// A cancelled order keeps its estimate: nothing in the repo clears
+// `estimatedDeliveryAt`, and both cancel paths - the dispute resolution and the
+// case-decision cancel, which accepts a shipped order - write deliveryStatus
+// "Cancelled" and leave the date in place. So the page printed "Cancelled", a
+// refund line, and a delivery promise for a parcel that is not coming.
+it("does not present the promise on a cancelled order", async () => {
+  getMock.mockResolvedValue({
+    data: { order: { ...baseOrder, status: "Cancelled", deliveryStatus: "Cancelled" } },
+  });
+
+  render(<OrderPage />);
+
+  await waitFor(() => expect(screen.getByText(/200 EGP/)).toBeTruthy());
+  expect(screen.queryByText(/Estimated delivery/)).toBeNull();
 });

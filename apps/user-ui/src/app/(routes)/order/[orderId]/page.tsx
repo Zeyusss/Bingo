@@ -432,12 +432,26 @@ const page = () => {
           })}
         </div>
       </div>
-      {order?.estimatedDeliveryAt && order?.deliveryStatus !== "Delivered" ? (
+      {order?.estimatedDeliveryAt &&
+      order?.deliveryStatus !== "Delivered" &&
+      order?.deliveryStatus !== "Cancelled" ? (
         // The date the seller promised when they shipped. Written on the order,
         // so the buyer can hold the promise rather than guess at it - but only
-        // while the order is on its way (row 520). Once it is delivered the
-        // promise has been kept, and printing it under a stepper that already
-        // says Delivered reads as though the parcel is still coming.
+        // while the order is on its way (row 520).
+        //
+        // Delivered: the promise has been kept, and printing it under a stepper
+        // that already says Delivered reads as though the parcel is still coming.
+        //
+        // Cancelled: nothing in the repo clears `estimatedDeliveryAt` - its only
+        // writer is the ship step - and both cancel paths write `deliveryStatus`
+        // "Cancelled" and leave the estimate in place: the dispute resolution and
+        // the case-decision cancel, whose claim matches the order's own
+        // deliveryStatus so it accepts a shipped order. A cancelled order would
+        // otherwise print "Cancelled", a refund line, and a delivery promise for
+        // a parcel that is not coming.
+        //
+        // "Returned" is deliberately not here: nothing in apps or packages writes
+        // it, so it is not a live state to guard against.
         <p className="mb-4 text-sm text-gray-700">
           Estimated delivery:{" "}
           <span className="font-medium">
