@@ -148,6 +148,46 @@ describe("a refund a decision explains comes off its own products", () => {
   });
 });
 
+describe("a partial refund of a line", () => {
+  it("takes only what went back off the product, not the whole line", async () => {
+    // Order 1,000, line A 500, a decision of 200 against line A. A product's
+    // deduction is in EGP while a decision stores minor units, so losing the
+    // division turns 200 into 20000, the cap saturates at the line's gross, and A
+    // reads as having earned nothing. Every case above refunds a line in full,
+    // where the cap returns the right number by accident: this is the ordinary
+    // partial return that tells the two apart.
+    const deductions = await read({
+      order: { total: 1_000, refundedMinor: 200_00 },
+      lines: twoLines,
+      decisions: [
+        { amountMinor: 200_00, lines: [{ lineId: "line-a", productId: "product-a", amountMinor: 200_00 }] },
+      ],
+    });
+
+    expect(deductions.get("product-a")).toBe(200);
+    expect(deductions.get("product-b") ?? 0).toBe(0);
+  });
+
+  it("adds the coupon's share to a partial allocation, on the paid base", async () => {
+    // The coupon order, where the cap saturates first: 1,000 of lines, a 100
+    // coupon, so A and B paid 450 each, and 200 of A came back. A keeps 250, B keeps
+    // 450, and the card totals 700 - the 900 paid less the 200 refunded.
+    const deductions = await read({
+      order: { total: 900, discountAmount: 100, refundedMinor: 200_00 },
+      lines: twoLines,
+      decisions: [
+        { amountMinor: 200_00, lines: [{ lineId: "line-a", productId: "product-a", amountMinor: 200_00 }] },
+      ],
+    });
+
+    expect(deductions.get("product-a")).toBe(250);
+    expect(deductions.get("product-b")).toBe(50);
+    expect(
+      1_000 - (deductions.get("product-a") ?? 0) - (deductions.get("product-b") ?? 0),
+    ).toBe(700);
+  });
+});
+
 describe("a refund the decisions do not explain keeps the old spread", () => {
   it("spreads an order with no recorded decisions over every line, exactly as before", async () => {
     // The legacy row: a refund recorded on the order, decided before a decision

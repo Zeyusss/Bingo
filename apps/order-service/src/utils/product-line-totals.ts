@@ -324,10 +324,14 @@ export const fetchRefundedLineDeductions = async (
         // lines, plus what the decisions gave back on them. The cap is the
         // product's own gross on this order, so a row that says something the order
         // no longer agrees with cannot take more off a card than the card put on it.
-        const deduction = Math.min(
-          gross,
-          Math.max(0, gross - paid + (allocated.get(productId) ?? 0)),
-        );
+        //
+        // Units, because this expression mixes two and it only means anything when
+        // they agree: `gross` and `paid` are EGP (`paidByProduct` is linePaidMinor
+        // divided by 100), while `allocated` holds what the decision stored - minor
+        // units, summed per product in `allocatedByOrder`. The allocation is
+        // divided here, once, and every other term stays major.
+        const givenBack = (allocated.get(productId) ?? 0) / 100;
+        const deduction = Math.min(gross, Math.max(0, gross - paid + givenBack));
         deductions.set(productId, (deductions.get(productId) ?? 0) + deduction);
       }
       continue;

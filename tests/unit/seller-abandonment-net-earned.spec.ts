@@ -196,6 +196,39 @@ describe("Revenue Earned follows the lines a decision refunded (row 804)", () =>
     expect(body.totalRevenueEarned).toBe(450);
   });
 
+  it("takes a partial refund off its own line, on the paid base", async () => {
+    // The combination that hid the units bug: a coupon order with a partial return.
+    // 1,000 of lines, a 100 coupon, A and B paid 450 each, and 200 of A came back.
+    // A keeps 250, B keeps 450, and the card totals the 700 the shop kept.
+    state.orders = [
+      {
+        id: "o1",
+        shopId: "shop-1",
+        status: "Paid",
+        isDeleted: false,
+        total: 900,
+        discountAmount: 100,
+        refundedMinor: 200_00,
+        refundStatus: "refunded",
+      },
+    ];
+    twoProducts();
+    state.cases = [{ id: "c1", orderId: "o1" }];
+    state.decisions = [
+      {
+        caseId: "c1",
+        amountMinor: 200_00,
+        metadata: { lines: [{ lineId: "line-1", productId: "p-1", amountMinor: 200_00 }] },
+      },
+    ];
+
+    const body = await run();
+
+    expect(earnedOf(body, "p-1")).toBe(250);
+    expect(earnedOf(body, "p-2")).toBe(450);
+    expect(body.totalRevenueEarned).toBe(700);
+  });
+
   it("reads a coupon order nothing was refunded on at what the buyer paid", async () => {
     state.orders = [
       { id: "o1", shopId: "shop-1", status: "Paid", isDeleted: false, total: 900, discountAmount: 100 },
