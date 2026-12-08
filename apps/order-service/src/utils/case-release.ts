@@ -232,6 +232,26 @@ export const releaseOrderMoneyAfterCommit = async (input: ReleaseAttempt): Promi
   }
 };
 
+/**
+ * The instant this mechanism went live, read from the environment at deploy.
+ *
+ * Everything decided before it is out of the sweep's scope, and that is deliberate:
+ * those orders' money was handled by the time-based earning path, and whether it was
+ * paid, held or stranded was never measured. Stamping them released would assert a
+ * fact about money that nothing checked. The historical set is a report instead -
+ * `releaseSweepBacklog` - and backfilling it is a decision, not a side effect of a
+ * cron.
+ *
+ * Unset means the sweep takes nothing and says so, which is the safe direction: a
+ * deploy that forgets to set it leaves a release unrecorded (the guard makes a later
+ * run safe) rather than rewriting history.
+ */
+export const releaseSweepStart = (raw: string | undefined = process.env.CASE_RELEASE_SWEEP_START): Date | null => {
+  if (!raw) return null;
+  const parsed = new Date(raw);
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+};
+
 /** How many decided cases one sweep run reads while it looks for work. */
 export const RELEASE_SWEEP_PAGE = 200;
 
@@ -270,6 +290,8 @@ export const releaseClosedCaseOrders = async (input: {
   now?: Date;
   limit?: number;
   transaction?: ReleaseTransaction;
+  /** The instant this mechanism went live; cases decided before it are out of scope. */
+  start?: Date | null;
   /** The attempt itself, injectable so a spec can answer per order. */
   attempt?: (input: ReleaseAttempt) => Promise<ReleaseOutcome>;
 } = {}): Promise<ReleaseSweepResult> => {
@@ -277,12 +299,21 @@ export const releaseClosedCaseOrders = async (input: {
   const db = input.db ?? prismaClient();
   const now = input.now ?? new Date();
   const limit = input.limit ?? RELEASE_SWEEP_BATCH;
+  const start = input.start === undefined ? releaseSweepStart() : input.start;
+  if (!start) {
+    logger.warning(
+      "[case-release-sweep] CASE_RELEASE_SWEEP_START is not set, so this run took nothing: a case decided before this mechanism existed must not be stamped released by a cron",
+    );
+    return { released: [], skipped: [] };
+  }
 
   const orders: string[] = [];
   let cursor: string | undefined;
   for (let page = 0; page < RELEASE_SWEEP_MAX_PAGES && orders.length < limit; page += 1) {
     const decided = await db.order_cases.findMany({
-      where: { status: "decided" },
+      // Only cases decided since the mechanism went live. Age is not the filter -
+      // the bound is the deploy instant, and it is a constant, not a window.
+      where: { status: "decided", decidedAt: { gte: start } },
       orderBy: [{ decidedAt: "asc" }, { id: "asc" }],
       take: RELEASE_SWEEP_PAGE,
       ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
@@ -334,4 +365,74 @@ export const releaseClosedCaseOrders = async (input: {
     else result.skipped.push({ orderId, reason: outcome.reason });
   }
   return result;
+};
+
+/**
+ * The historical set, as a report and nothing else.
+ *
+ * Read-only on purpose: it lists the orders whose last case closed before this
+ * mechanism existed and whose money was never released by it, with the three facts a
+ * person needs to judge them - when the order was delivered, whether it is still
+ * frozen, and whether the ledger already carries its earning row. Nothing here
+ * writes, and the sweep will not take these orders because its own bound stops it.
+ */
+export type ReleaseBacklogRow = {
+  orderId: string;
+  caseId: string;
+  decidedAt: Date | null;
+  deliveredAt: Date | null;
+  frozen: boolean;
+  /** "recorded" when the ledger already carries the order's earning row. */
+  earning: "recorded" | "missing" | "unknown";
+};
+
+export const releaseSweepBacklog = async (input: {
+  db?: any;
+  before?: Date | null;
+  limit?: number;
+} = {}): Promise<ReleaseBacklogRow[]> => {
+  const db = input.db ?? prismaClient();
+  const before = input.before === undefined ? releaseSweepStart() : input.before;
+  const limit = input.limit ?? RELEASE_SWEEP_BATCH;
+  if (!before) return [];
+
+  const decided = await db.order_cases.findMany({
+    where: { status: "decided", decidedAt: { lt: before } },
+    orderBy: [{ decidedAt: "asc" }, { id: "asc" }],
+    take: limit,
+    select: { id: true, orderId: true, decidedAt: true },
+  });
+
+  const rows: ReleaseBacklogRow[] = [];
+  for (const row of decided ?? []) {
+    if (!row?.orderId || !row?.id) continue;
+    const order = await db.orders.findUnique({
+      where: { id: row.orderId },
+      select: { id: true, deliveredAt: true, fundsFrozenAt: true, releasedMinor: true },
+    });
+    if (!order) {
+      rows.push({ orderId: row.orderId, caseId: row.id, decidedAt: row.decidedAt ?? null, deliveredAt: null, frozen: false, earning: "unknown" });
+      continue;
+    }
+    if (order.releasedMinor !== null && order.releasedMinor !== undefined) continue;
+    let earning: ReleaseBacklogRow["earning"] = "unknown";
+    try {
+      const entry = await db.ledger_entries.findFirst({
+        where: { orderId: row.orderId, entryType: "earning" },
+        select: { id: true },
+      });
+      earning = entry ? "recorded" : "missing";
+    } catch (error: any) {
+      earning = "unknown";
+    }
+    rows.push({
+      orderId: row.orderId,
+      caseId: row.id,
+      decidedAt: row.decidedAt ?? null,
+      deliveredAt: order.deliveredAt ?? null,
+      frozen: order.fundsFrozenAt !== null && order.fundsFrozenAt !== undefined,
+      earning,
+    });
+  }
+  return rows;
 };

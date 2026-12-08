@@ -227,7 +227,7 @@ describe("the release sweep", () => {
       return outcomes[input.orderId];
     });
 
-    const result = await releaseClosedCaseOrders({ db, now: NOW, attempt });
+    const result = await releaseClosedCaseOrders({ db, now: NOW, start: new Date(0), attempt });
 
     expect(result.released).toEqual([{ orderId: "order-b", amountMinor: 90_00 }]);
     expect(result.skipped).toEqual([{ orderId: "order-c", reason: "cases_open" }]);
@@ -241,7 +241,7 @@ describe("the release sweep", () => {
     // decidedAt, oldest first, and the orders query is the one that drops the
     // released ones rather than letting them take slots in the batch.
     const page = db.order_cases.findMany.mock.calls[0][0];
-    expect(page.where).toEqual({ status: "decided" });
+    expect(page.where).toEqual({ status: "decided", decidedAt: { gte: new Date(0) } });
     expect(page.orderBy).toEqual([{ decidedAt: "asc" }, { id: "asc" }]);
     expect(db.orders.findMany.mock.calls[0][0].where.releasedMinor).toBeNull();
   });
@@ -273,12 +273,49 @@ describe("the release sweep", () => {
       return { released: true, amountMinor: 90_00, reason: "released" };
     });
 
-    const result = await releaseClosedCaseOrders({ db, now: NOW, limit: 1, attempt });
+    const result = await releaseClosedCaseOrders({ db, now: NOW, start: new Date(0), limit: 1, attempt });
 
     expect(asked).toEqual([{ orderId: "order-z", caseId: "case-z1" }]);
     expect(result.released).toEqual([{ orderId: "order-z", amountMinor: 90_00 }]);
     // It asked the store for the next page rather than giving up on a short batch.
     expect(db.order_cases.findMany.mock.calls[1][0].cursor).toEqual({ id: "case-a199" });
+  });
+});
+
+describe("the release sweep's start bound", () => {
+  const { releaseClosedCaseOrders } = require("../../apps/order-service/src/utils/case-release");
+
+  it("takes nothing when the deploy instant is not set, and says so", async () => {
+    const attempt = jest.fn();
+    const db = {
+      order_cases: { findMany: jest.fn(async () => [{ id: "case-1", orderId: "order-1" }]) },
+      orders: { findMany: jest.fn(async () => [{ id: "order-1" }]) },
+    };
+
+    // No start anywhere: not passed, and not in the environment.
+    const saved = process.env.CASE_RELEASE_SWEEP_START;
+    delete process.env.CASE_RELEASE_SWEEP_START;
+    const result = await releaseClosedCaseOrders({ db, now: NOW, attempt });
+    if (saved !== undefined) process.env.CASE_RELEASE_SWEEP_START = saved;
+
+    // A case decided before this mechanism existed must not be stamped released by a
+    // cron, so an unconfigured deploy records nothing rather than rewriting history.
+    expect(result).toEqual({ released: [], skipped: [] });
+    expect(attempt).not.toHaveBeenCalled();
+    expect(db.order_cases.findMany).not.toHaveBeenCalled();
+  });
+
+  it("bounds the selection on the deploy instant rather than on age", async () => {
+    const start = new Date("2026-12-01T00:00:00Z");
+    const attempt = jest.fn(async () => ({ released: true, amountMinor: 90_00, reason: "released" }));
+    const db = {
+      order_cases: { findMany: jest.fn(async () => [{ id: "case-1", orderId: "order-1" }]) },
+      orders: { findMany: jest.fn(async () => [{ id: "order-1" }]) },
+    };
+
+    await releaseClosedCaseOrders({ db, now: NOW, start, attempt });
+
+    expect(db.order_cases.findMany.mock.calls[0][0].where.decidedAt).toEqual({ gte: start });
   });
 });
 
@@ -292,7 +329,7 @@ describe("the release sweep with no attempt injected", () => {
     };
     const transaction = jest.fn(async (work: any) => work(txFor({ openCases: 0, writeCount: 1 })));
 
-    const result = await releaseClosedCaseOrders({ db, now: NOW, transaction });
+    const result = await releaseClosedCaseOrders({ db, now: NOW, start: new Date(0), transaction });
 
     expect(result.released).toEqual([{ orderId: "order-1", amountMinor: 90_00 }]);
     expect(transaction).toHaveBeenCalledTimes(1);

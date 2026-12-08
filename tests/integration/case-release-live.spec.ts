@@ -21,6 +21,10 @@ const crypto = require("crypto");
 
 const NOW = new Date("2026-12-08T09:00:00Z");
 const EARNING_MINOR = 90_00;
+// The instant the mechanism went live, for these cases: thirty days before NOW, so
+// every case this spec creates is in the sweep's scope and the bound is exercised
+// rather than bypassed.
+const SWEEP_START = new Date(NOW.getTime() - 30 * 24 * 60 * 60 * 1000);
 
 let prisma: any;
 let releaseOrderMoneyIfLastCaseClosed: any;
@@ -301,7 +305,7 @@ it("reaches a case decided long before any window, because its order has no rele
     data: { decidedAt: new Date(NOW.getTime() - 8 * 24 * 60 * 60 * 1000) },
   });
 
-  await releaseClosedCaseOrders({ now: NOW, limit: 500 });
+  await releaseClosedCaseOrders({ now: NOW, start: SWEEP_START, limit: 500 });
 
   const after = await readOrder(order.id);
   expect(after.releasedMinor).toBe(EARNING_MINOR);
@@ -321,7 +325,7 @@ it("keeps reaching older orders when the batch is smaller than the backlog", asy
   // the next runs must find it. The first version took the newest cases and let
   // released orders eat the batch, so the oldest were never reached at all.
   for (let run = 0; run < 4; run += 1) {
-    await releaseClosedCaseOrders({ now: NOW, limit: 2 });
+    await releaseClosedCaseOrders({ now: NOW, start: SWEEP_START, limit: 2 });
   }
 
   for (const order of orders) {
