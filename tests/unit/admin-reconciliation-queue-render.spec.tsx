@@ -317,19 +317,21 @@ describe("the reconciliation queue screen", () => {
 // has to stay scannable: at 1280 that cell is about 106px wide and the 139-character
 // dispute sentence already ran to thirteen lines there.
 describe("a lost-claim order", () => {
-  it("labels the row in the action cell and keeps the long sentence out of the Order column", async () => {
+  it("says the state and the whole reason in the action cell, and keeps the Order column clean", async () => {
     respondWith([row({ reconciliationReason: LOST_CLAIM_RECONCILIATION_REASON })]);
     render(<ReconciliationQueuePage />);
 
-    // The label is what the row says, and the whole sentence is on the control, where
-    // a tooltip can hold it.
+    // The state, in a line.
     await waitFor(() => expect(screen.getByText("Completion did not go through")).toBeTruthy());
-    const titled = Array.from(document.querySelectorAll("[title]")).some(
-      (el) => el.getAttribute("title") === LOST_CLAIM_RECONCILIATION_REASON,
-    );
-    expect(titled).toBe(true);
-    // And the column does not print it. Asserted as text, not as a substring: a cell
-    // that showed the sentence would match the tooltip otherwise.
-    expect(screen.queryByText(LOST_CLAIM_RECONCILIATION_REASON)).toBeNull();
+    // And the whole sentence as text a person can read, not as a title only a mouse can
+    // find: a touch screen and a keyboard cannot hover, which is what row 1059 was about.
+    expect(screen.getByText(LOST_CLAIM_RECONCILIATION_REASON)).toBeTruthy();
+    // The Order column is the cell carrying the order's id, and it holds the id and the
+    // date and nothing else.
+    const orderLink = document.querySelector('a[href="/order/ord_01HZX9ABCDEFGH"]');
+    expect(orderLink).toBeTruthy();
+    const orderCell = orderLink?.closest("td") ?? null;
+    expect(orderCell).toBeTruthy();
+    expect(orderCell?.textContent ?? "").not.toContain(LOST_CLAIM_RECONCILIATION_REASON);
   });
 });

@@ -400,10 +400,13 @@ const ReconciliationQueuePage = () => {
                             <span className="text-xs text-green-700">Copied</span>
                           )}
                         </div>
-                        <div className="mt-0.5 text-xs text-gray-500">
+                        <div className="mt-0.5 whitespace-nowrap text-xs text-gray-500">
                           {orderDate(row.createdAt)}
                         </div>
-                        {ownReason(row.reconciliationReason) && (
+                        {/* A lost-chargeback row says the same thing in the action cell,
+                            in a column wide enough to read. Printing it here too put a
+                            13-line sliver beside the sentence that repeats it. */}
+                        {ownReason(row.reconciliationReason) && !lostChargebackCloseable(row).ok && (
                           <div className="mt-1 max-w-xs text-xs text-gray-500">
                             {ownReason(row.reconciliationReason)}
                           </div>
@@ -444,58 +447,109 @@ const ReconciliationQueuePage = () => {
                       >
                         {waitingFor(row.needsReconciliationAt)}
                       </td>
+                      {/* Rows 1058 and 1059. Three actions used to be drawn
+                          identically - same outline, same AlertTriangle - so the one
+                          that writes money off to the bank looked exactly like the
+                          routine one. The write-off is the only filled, heavy action
+                          here; the two that move nothing are quiet outlines.
+                          Every explanation used to live in a title attribute, which a
+                          touch screen never shows and a keyboard cannot reach, so each
+                          action now carries its reason as text under it, and the button
+                          names that text with aria-describedby. The sentences are
+                          shorter than the titles were so the queue stays scannable; no
+                          fact is dropped from them. */}
                       <td className="px-4 py-3 text-right">
+                        {/* Rows 482 and 483. The lost-claim sentence runs to 205 characters,
+                            so the Order column cannot carry it - but a title attribute puts
+                            it out of reach of a touch screen and a keyboard, which is the
+                            fault row 1059 named for the actions. So the row says the state
+                            in a line and the whole sentence as visible text under it, the
+                            same way each action carries its reason. The Order column keeps
+                            the id and the date, and nothing else. */}
                         {isLostClaimReconciliationReason(row.reconciliationReason) && (
-                          <div
-                            className="mb-1 text-xs text-gray-500"
-                            title={row.reconciliationReason ?? undefined}
-                          >
-                            Completion did not go through
+                          <div className="mb-1 max-w-[18rem] text-[11px] leading-snug text-gray-500">
+                            <span className="block font-medium text-gray-700">
+                              Completion did not go through
+                            </span>
+                            {row.reconciliationReason}
                           </div>
                         )}
                         {lostChargebackCloseable(row).ok ? (
-                          <button
-                            onClick={() => void recordChargebackLoss(row)}
-                            disabled={clearing === row.id}
-                            title="The chargeback was lost, so the money is the bank's. This records what the bank took and clears the stamp; the order keeps its status, its stock and its refunded amount."
-                            className="inline-flex items-center gap-2 whitespace-nowrap rounded-lg border border-gray-300 px-3 py-1.5 text-xs font-medium text-gray-700 hover:border-gray-900 hover:bg-gray-900 hover:text-white focus:border-gray-900 focus:bg-gray-900 focus:text-white disabled:opacity-50"
-                          >
-                            <AlertTriangle size={14} />
-                            {clearing === row.id ? "Recording..." : "Record chargeback loss"}
-                          </button>
+                          <div className="flex flex-col items-end gap-1">
+                            <button
+                              onClick={() => void recordChargebackLoss(row)}
+                              disabled={clearing === row.id}
+                              aria-describedby={`action-why-${row.id}`}
+                              className="inline-flex items-center gap-2 whitespace-nowrap rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700 focus:bg-red-700 disabled:opacity-50"
+                            >
+                              <AlertTriangle size={14} />
+                              {clearing === row.id ? "Recording..." : "Record chargeback loss"}
+                            </button>
+                            <p
+                              id={`action-why-${row.id}`}
+                              className="max-w-[18rem] text-[11px] leading-snug text-gray-500"
+                            >
+                              The chargeback was lost, so the money is the bank&apos;s. This records
+                              what the bank took and clears the stamp; the order keeps its status,
+                              its stock and its refunded amount.
+                              This order is held until that is recorded.
+                            </p>
+                          </div>
                         ) : rowMoney(row) === "full" ? (
-                          <button
-                            onClick={() => void clear(row, "close")}
-                            disabled={clearing === row.id}
-                            title="The money has already gone back in full, so this closes the order as Cancelled. Nothing is completed and no money is moved."
-                            className="inline-flex items-center gap-2 whitespace-nowrap rounded-lg border border-gray-300 px-3 py-1.5 text-xs font-medium text-gray-700 hover:border-gray-900 hover:bg-gray-900 hover:text-white focus:border-gray-900 focus:bg-gray-900 focus:text-white disabled:opacity-50"
-                          >
-                            <AlertTriangle size={14} />
-                            {clearing === row.id ? "Closing..." : "Close as refunded"}
-                          </button>
+                          <div className="flex flex-col items-end gap-1">
+                            <button
+                              onClick={() => void clear(row, "close")}
+                              disabled={clearing === row.id}
+                              aria-describedby={`action-why-${row.id}`}
+                              className="inline-flex items-center gap-2 whitespace-nowrap rounded-lg border border-gray-300 px-3 py-1.5 text-xs font-medium text-gray-700 hover:border-gray-900 hover:bg-gray-900 hover:text-white focus:border-gray-900 focus:bg-gray-900 focus:text-white disabled:opacity-50"
+                            >
+                              {clearing === row.id ? "Closing..." : "Close as refunded"}
+                            </button>
+                            <p
+                              id={`action-why-${row.id}`}
+                              className="max-w-[18rem] text-[11px] leading-snug text-gray-500"
+                            >
+                              The money has already gone back in full, so this closes the order as
+                              Cancelled. Nothing is completed and no money is moved.
+                            </p>
+                          </div>
                         ) : rowMoney(row) === "partial" ? (
-                          <span
-                            className="whitespace-nowrap text-xs text-gray-500"
-                            title="The money came back in part, so the order is still open: closing it would say the buyer got all of it back."
-                          >
-                            Refunded in part
-                          </span>
+                          <div className="flex flex-col items-end gap-1">
+                            <span className="whitespace-nowrap text-xs font-semibold text-gray-900">Refunded in part</span>
+                            <p className="max-w-[18rem] text-[11px] leading-snug text-gray-500">
+                              The money came back in part, so the order is still open: closing it
+                              would say the buyer got all of it back.
+                            </p>
+                          </div>
                         ) : rowMoney(row) === "onRecord" ? (
-                          <span
-                            className="whitespace-nowrap text-xs text-gray-500"
-                            title={onRecordRefusal(row)}
-                          >
-                            {onRecordLabel(row)}
-                          </span>
+                          <div className="flex flex-col items-end gap-1">
+                            <span className="whitespace-nowrap text-xs font-semibold text-gray-900">
+                              {onRecordLabel(row)}
+                            </span>
+                            <p className="max-w-[18rem] text-[11px] leading-snug text-gray-500">
+                              {onRecordRefusal(row)}
+                            </p>
+                          </div>
                         ) : (
-                          <button
-                            onClick={() => void clear(row)}
-                            disabled={clearing === row.id}
-                            className="inline-flex items-center gap-2 whitespace-nowrap rounded-lg border border-gray-300 px-3 py-1.5 text-xs font-medium text-gray-700 hover:border-gray-900 hover:bg-gray-900 hover:text-white focus:border-gray-900 focus:bg-gray-900 focus:text-white disabled:opacity-50"
-                          >
-                            <AlertTriangle size={14} />
-                            {clearing === row.id ? "Completing..." : "Complete order"}
-                          </button>
+                          <div className="flex flex-col items-end gap-1">
+                            <button
+                              onClick={() => void clear(row)}
+                              disabled={clearing === row.id}
+                              aria-describedby={`action-why-${row.id}`}
+                              className="inline-flex items-center gap-2 whitespace-nowrap rounded-lg border border-gray-300 px-3 py-1.5 text-xs font-medium text-gray-700 hover:border-gray-900 hover:bg-gray-900 hover:text-white focus:border-gray-900 focus:bg-gray-900 focus:text-white disabled:opacity-50"
+                            >
+                              {clearing === row.id ? "Completing..." : "Complete order"}
+                            </button>
+                            <p
+                              id={`action-why-${row.id}`}
+                              className="max-w-[18rem] text-[11px] leading-snug text-gray-500"
+                            >
+                              This asks the payment provider first. If the buyer has already been
+                              paid back in full, the order is closed as Cancelled, not completed.
+                              Otherwise it checks the units again and, if they are back, completes
+                              the order and clears the stamp.
+                            </p>
+                          </div>
                         )}
                       </td>
                     </tr>
