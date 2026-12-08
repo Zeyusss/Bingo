@@ -41,6 +41,29 @@ const page = () => {
   const [cancelling, setCancelling] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [disputing, setDisputing] = useState(false);
+  // The ask the buyer sends the seller, and what the server says about it. The
+  // request is the record of asking; the case, if one opens, comes later.
+  const [helpRequest, setHelpRequest] = useState<any>(null);
+  const [caseOpen, setCaseOpen] = useState<any>(null);
+  const [helpForm, setHelpForm] = useState<null | { type: string; message: string }>(null);
+
+  // A failed read leaves the button as it was rather than inventing a state: the
+  // form is still the honest thing to show when this page does not know whether
+  // an ask already exists, and the server refuses a second one on an open case.
+  useEffect(() => {
+    let cancelled = false;
+    axiosInstance
+      .get(`/order/api/help-request/${orderId}`)
+      .then((res) => {
+        if (cancelled) return;
+        setHelpRequest(res.data?.helpRequest ?? null);
+        setCaseOpen(res.data?.openCase ?? null);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [orderId, reloadKey]);
 
   const isPendingCod =
     order?.status === "Pending" && /cash on delivery/i.test(order?.paymentMethod || "");
@@ -63,6 +86,21 @@ const page = () => {
   // One figure and the reason it can be smaller than the coupon's face value.
   // The applied amount is printed with the currency; this is the note beside it.
   const discountNote = order ? discountReason(order.discountAmount, order.couponCode) : null;
+  // A delivered order can carry a problem report whether or not it is cash on
+  // delivery. The ask is the seller's to answer, and a card buyer with a damaged
+  // or missing parcel had no route to it at all. Cancelled, refunded and already
+  // reported orders are left out: there is nothing on them left to report.
+  // Once an ask exists the case screen is the one control on this page: a second
+  // report button beside the link to it would be a live button over an ask that
+  // has already been made.
+  const canReportProblem =
+    Boolean(order) &&
+    order?.deliveryStatus === "Delivered" &&
+    !order?.deliveryDisputedAt &&
+    order?.status !== "Cancelled" &&
+    !refundState &&
+    !helpRequest &&
+    !caseOpen;
   const awaitingReceiptConfirm =
     isPendingCod && order?.deliveryStatus === "Delivered" && !order?.deliveryDisputedAt;
 
@@ -90,36 +128,70 @@ const page = () => {
     }
   };
 
-  const handleDispute = async () => {
-    const note = window.prompt(
-      "What went wrong with the delivery? (optional)"
-    );
-    if (note === null) return;
+  // One entry point, two writes, in the order they matter (row 831). The ask is
+  // what the buyer came to make: it creates the help request the seller answers
+  // and the case unlocks from. The dispute stamp is the second write, and it is
+  // what stops the order being marked received on its own.
+  //
+  // A stamp that fails after the ask landed must not read to the buyer as "your
+  // message did not go": the request is already their record of asking, and the
+  // seller has been notified for it. The page says the ask is saved and leaves
+  // the stamp to the server, whose retry sweep is the thing that can still act.
+  const submitProblem = async () => {
+    const message = (helpForm?.message ?? "").trim();
+    if (message.length < 5) {
+      toast.error("Say what happened, so the seller can answer.");
+      return;
+    }
     try {
       setDisputing(true);
-      await axiosInstance.post(`/order/api/dispute-delivery/${orderId}`, { note });
+      const res = await axiosInstance.post(`/order/api/help-request`, {
+        orderId,
+        type: helpForm?.type,
+        message,
+      });
+      setHelpRequest(res.data?.helpRequest ?? null);
+      setHelpForm(null);
+      // The stamp's route refuses anything that is not a pending cash-on-delivery
+      // order (orders.ts:3285), and auto-receive only exists for those, so on a
+      // card order there is no stamp to write and nothing to claim about one.
+      const stampApplies =
+        order?.status === "Pending" && /cash on delivery/i.test(order?.paymentMethod || "");
+      let stamped = false;
+      try {
+        if (!stampApplies) throw new Error("no stamp on this order");
+        await axiosInstance.post(`/order/api/dispute-delivery/${orderId}`, { note: message });
+        stamped = true;
+        setOrder((prev: any) => ({
+          ...prev,
+          deliveryDisputedAt: new Date().toISOString(),
+        }));
+      } catch {
+        // The ask is on record; only the stamp failed. Read the order back so the
+        // screen shows whatever the server actually holds, and say nothing: an
+        // error here would read as "your message did not go" about a request that
+        // did. The stamp is the server's to retry, not the buyer's to re-click.
+        if (stampApplies) setReloadKey((key) => key + 1);
+      }
+      // Saved, not sent: whether the seller was told is the server's best-effort
+      // write and its own retry, and this page cannot see the outcome. The
+      // auto-receive sentence is printed only when the stamp that causes it
+      // actually landed.
       toast.success(
-        "We reported the problem to the seller. They will be in touch, and the order will not be marked as received automatically."
+        stamped
+          ? "Your problem is recorded, and the order will not be marked as received automatically."
+          : "Your problem is recorded."
       );
-      setOrder((prev: any) => ({
-        ...prev,
-        deliveryDisputedAt: new Date().toISOString(),
-      }));
     } catch (error: any) {
       if (!(error as any)?.__timeoutToastShown) {
-        toast.error(error?.response?.data?.message || "Could not report the problem. Try again.");
+        toast.error(error?.response?.data?.message || "Could not send your message. Try again.");
       }
-      // A failed request leaves this page not knowing what happened: the problem
-      // may already have been reported, the click may have landed before its
-      // answer was lost, or the gateway may have given up waiting on work that
-      // then completed. The order is the only thing that knows, so ask it. Without
-      // this the refusal left the page exactly as it was, so "There's a problem"
-      // stayed live and every further click bought another refusal.
       setReloadKey((key) => key + 1);
     } finally {
       setDisputing(false);
     }
   };
+
   const canCancel =
     (order?.status === "Paid" || isPendingCod) &&
     (!order?.deliveryStatus || order?.deliveryStatus === "Ordered");
@@ -377,8 +449,9 @@ const page = () => {
           </span>
         </p>
       ) : null}
-      {awaitingReceiptConfirm && (
+      {(awaitingReceiptConfirm || canReportProblem) && (
         <div className="mb-4 flex flex-wrap items-center gap-3">
+          {awaitingReceiptConfirm && (
           <button
             onClick={handleConfirmReceived}
             disabled={confirming || disputing}
@@ -387,24 +460,107 @@ const page = () => {
             {confirming && <Loader2 className="w-4 h-4 animate-spin" />}
             {confirming ? "Confirming..." : "Received the order"}
           </button>
+          )}
+          {canReportProblem && (
           <button
-            onClick={handleDispute}
+            onClick={() => setHelpForm({ type: "", message: "" })}
             disabled={confirming || disputing}
             className="flex items-center gap-2 px-4 py-2 bg-amber-50 text-amber-700 border border-amber-200 rounded-lg hover:bg-amber-100 transition-colors text-sm font-medium disabled:opacity-50"
           >
             {disputing && <Loader2 className="w-4 h-4 animate-spin" />}
             {disputing ? "Reporting..." : "There's a problem"}
           </button>
+          )}
+          {awaitingReceiptConfirm && (
           <p className="text-xs text-gray-500 w-full">
             Confirming releases the payment to the seller. If you do nothing,
             the order is marked as received automatically 7 days after delivery.
           </p>
+          )}
         </div>
       )}
       {order?.deliveryDisputedAt && isPendingCod && (
         <div className="mb-4 text-sm text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-4 py-2">
           You reported a problem with this delivery. The order will not be
           marked as received automatically until our team resolves it.
+        </div>
+      )}
+      {order && (
+        <div className="mb-4">
+          {caseOpen || helpRequest ? (
+            // The case screen reads the same order, so the link only appears once
+            // there is something there: an ask, or a case opened from it.
+            <div>
+              <Link
+                href={`/order/${orderId}/case`}
+                className="inline-flex items-center gap-2 px-4 py-2 bg-gray-50 text-gray-700 border border-gray-200 rounded-lg hover:bg-gray-100 transition-colors text-sm font-medium"
+              >
+                {caseOpen ? "See your case" : "See your request"}
+              </Link>
+              {helpRequest?.sellerNotifiedAt ? (
+                // Both halves are on the request row and both are true: the notice
+                // was written, and the unlock date is the one the case route reads.
+                <p className="mt-2 text-sm text-gray-700">
+                  The seller has been told.
+                  {/* The date is printed only while it is still ahead: a stored
+                      date in the past would promise an unlock that already went,
+                      and the case page says why the case cannot open instead. */}
+                  {helpRequest.caseUnlockedAt &&
+                  new Date(helpRequest.caseUnlockedAt).getTime() > Date.now()
+                    ? ` A case can open on ${new Date(helpRequest.caseUnlockedAt).toLocaleDateString("en-GB", { timeZone: "UTC", day: "numeric", month: "short", year: "numeric" })}.`
+                    : ""}
+                </p>
+              ) : null}
+            </div>
+          ) : helpForm ? (
+            <div className="rounded-lg border border-gray-200 bg-gray-50 p-4">
+              <label className="block text-sm font-medium text-gray-700 mb-2" htmlFor="help-type">
+                What went wrong?
+              </label>
+              <select
+                id="help-type"
+                value={helpForm.type}
+                onChange={(e) => setHelpForm({ ...helpForm, type: e.target.value })}
+                className="mb-3 w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm"
+              >
+                {/* No default: the page already says whether the order arrived,
+                    and pre-selecting "never arrived" invites a claim that
+                    contradicts it. */}
+                <option value="">Choose what went wrong</option>
+                <option value="not_received">The parcel never arrived</option>
+                <option value="damaged">It arrived damaged</option>
+                <option value="not_as_described">It is not as described</option>
+                <option value="other">Something else</option>
+              </select>
+              <label className="block text-sm font-medium text-gray-700 mb-2" htmlFor="help-message">
+                What happened?
+              </label>
+              <textarea
+                id="help-message"
+                value={helpForm.message}
+                onChange={(e) => setHelpForm({ ...helpForm, message: e.target.value })}
+                rows={3}
+                className="mb-3 w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm"
+              />
+              <div className="flex items-center gap-3">
+                <button
+                  onClick={submitProblem}
+                  disabled={disputing || !helpForm.type}
+                  className="flex items-center gap-2 px-4 py-2 bg-amber-50 text-amber-700 border border-amber-200 rounded-lg hover:bg-amber-100 transition-colors text-sm font-medium disabled:opacity-50"
+                >
+                  {disputing && <Loader2 className="w-4 h-4 animate-spin" />}
+                  {disputing ? "Sending..." : "Send to the seller"}
+                </button>
+                <button
+                  onClick={() => setHelpForm(null)}
+                  disabled={disputing}
+                  className="text-sm text-gray-600 underline disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          ) : null}
         </div>
       )}
       {canCancel && (

@@ -1,0 +1,346 @@
+/**
+ * @jest-environment jsdom
+ */
+// The buyer's case screen (row 831).
+//
+// Nothing in the buyer's app read the case endpoints before this page, so a
+// buyer whose refund needed a case had no screen to open one from and no screen
+// to see it on. What this pins is the words: each state says only what the state
+// machine does, and no case state offers the buyer a button, because there is
+// nothing the buyer can do in one.
+import { render, screen, cleanup, waitFor, fireEvent } from "@testing-library/react";
+
+jest.mock("next/navigation", () => ({
+  useParams: () => ({ orderId: "64b7f0f0f0f0f0f0f0f0f0f0" }),
+}));
+jest.mock("next/link", () => ({
+  __esModule: true,
+  default: ({ href, children, ...rest }: any) => (
+    <a href={typeof href === "string" ? href : "#"} {...rest}>
+      {children}
+    </a>
+  ),
+}));
+jest.mock("react-hot-toast", () => ({
+  __esModule: true,
+  default: { success: jest.fn(), error: jest.fn() },
+  toast: { success: jest.fn(), error: jest.fn() },
+}));
+
+const getMock = jest.fn();
+const postMock = jest.fn();
+jest.mock("apps/user-ui/src/utils/axiosInstance", () => ({
+  __esModule: true,
+  default: { get: (...args: any[]) => getMock(...args), post: (...args: any[]) => postMock(...args) },
+}));
+
+import CasePage from "../../apps/user-ui/src/app/(routes)/order/[orderId]/case/page";
+
+const ORDER_ID = "64b7f0f0f0f0f0f0f0f0f0f0";
+
+const ASK = {
+  helpRequest: { id: "h1", createdAt: "2026-12-01T10:00:00Z" },
+  openCase: null,
+  canOpenCase: false,
+  reason: "locked",
+  unlockAt: "2026-12-03T10:00:00Z",
+  // The sentence is the server's, written beside the reason in case-rules.ts.
+  reasonSentence:
+    "A case opens 48 hours after you first message the seller, or once the parcel was due.",
+};
+
+// One payload per test: the ask read answers first, and the case read only when
+// that payload says a case exists.
+const serve = (ask: any, orderCase?: any, order?: any) => {
+  getMock.mockImplementation((url: string) => {
+    if (String(url).includes("/get-order-details/")) return Promise.resolve({ data: { order: order ?? null } });
+    if (String(url).includes("/help-request/")) return Promise.resolve({ data: ask });
+    if (String(url).includes("/cases/")) return Promise.resolve({ data: { case: orderCase } });
+    return Promise.reject(new Error(`unexpected read ${url}`));
+  });
+};
+
+beforeEach(() => jest.clearAllMocks());
+afterEach(cleanup);
+
+it("says nothing about cases to a buyer who has not asked", async () => {
+  serve({ helpRequest: null, openCase: null, canOpenCase: false, reason: "no_help_request", unlockAt: null });
+
+  render(<CasePage />);
+
+  await waitFor(() => expect(screen.getByText("You have not asked the seller about this order.")).toBeTruthy());
+  expect(screen.queryByRole("button")).toBeNull();
+});
+
+it("prints the ask date while the window is still running, and no case button", async () => {
+  serve(ASK);
+
+  render(<CasePage />);
+
+  await waitFor(() =>
+    expect(screen.getByText(/You asked the seller about this order on/)).toBeTruthy()
+  );
+  expect(screen.getByText(/You can open a case on/)).toBeTruthy();
+  expect(screen.queryByRole("button")).toBeNull();
+});
+
+it("offers the case once the seller's window has passed, and posts to the case route", async () => {
+  serve({ ...ASK, canOpenCase: true, reason: null });
+  postMock.mockResolvedValue({ data: { case: { id: "c1", status: "awaiting_seller" } } });
+
+  render(<CasePage />);
+
+  fireEvent.click(await screen.findByRole("button", { name: /open a case/i }));
+
+  await waitFor(() =>
+    expect(postMock).toHaveBeenCalledWith("/order/api/cases", { orderId: ORDER_ID })
+  );
+});
+
+const caseState = (status: string) => ({ ...ASK, openCase: { id: "c1", status }, canOpenCase: false, reason: "case_already_open" });
+
+it("says the seller has 48 hours while the case waits on them", async () => {
+  serve(caseState("awaiting_seller"), { id: "c1", status: "awaiting_seller", openedAt: "2026-12-03T10:00:00Z" });
+
+  render(<CasePage />);
+
+  await waitFor(() =>
+    expect(screen.getByText("We have asked the seller for an answer. They have 48 hours to reply.")).toBeTruthy()
+  );
+  expect(screen.queryByRole("button")).toBeNull();
+});
+
+it("says an admin looks before anything is decided while the case is open", async () => {
+  serve(caseState("open"), { id: "c1", status: "open", openedAt: "2026-12-03T10:00:00Z" });
+
+  render(<CasePage />);
+
+  await waitFor(() =>
+    expect(
+      screen.getByText("Your case is open. An admin will look at it before anything is decided.")
+    ).toBeTruthy()
+  );
+  expect(screen.queryByRole("button")).toBeNull();
+});
+
+it("says a decided case has been decided, and promises nothing about money", async () => {
+  serve(caseState("decided"), { id: "c1", status: "decided", openedAt: "2026-12-03T10:00:00Z" });
+
+  render(<CasePage />);
+
+  await waitFor(() => expect(screen.getByText("Your case has been decided.")).toBeTruthy());
+  // No amount, no refund promise, no window: the decision screen says what happened.
+  expect(screen.queryByText(/refund/i)).toBeNull();
+  expect(screen.queryByRole("button")).toBeNull();
+});
+
+it("says only an admin can reopen a closed case", async () => {
+  serve(caseState("closed"), { id: "c1", status: "closed", openedAt: "2026-12-03T10:00:00Z" });
+
+  render(<CasePage />);
+
+  // A decided case ends closed, so the closed state carries the outcome too.
+  await waitFor(() =>
+    expect(
+      screen.getByText("Your case has been decided. This case is closed. Only an admin can reopen it.")
+    ).toBeTruthy()
+  );
+  expect(screen.queryByRole("button")).toBeNull();
+});
+
+it("names the decision, without an amount or a date", async () => {
+  serve(caseState("decided"), {
+    id: "c1",
+    status: "decided",
+    decisionOutcome: "partial_refund",
+    openedAt: "2026-12-03T10:00:00Z",
+  });
+
+  render(<CasePage />);
+
+  await waitFor(() =>
+    expect(
+      screen.getByText("Your case has been decided. The decision is a partial refund of this order.")
+    ).toBeTruthy()
+  );
+  expect(screen.queryByText(/EGP|days|window/i)).toBeNull();
+});
+
+it("says why a case cannot open, without sending the buyer to a support route that does not exist", async () => {
+  serve({
+    ...ASK,
+    reason: "no_estimate",
+    unlockAt: null,
+    reasonSentence:
+      "This order has no delivery date yet, so a case for a parcel that never arrived cannot open.",
+  });
+
+  render(<CasePage />);
+
+  await waitFor(() =>
+    expect(
+      screen.getByText(
+        "This order has no delivery date yet, so a case for a parcel that never arrived cannot open."
+      )
+    ).toBeTruthy()
+  );
+  expect(screen.queryByText(/support/i)).toBeNull();
+  expect(screen.queryByRole("button")).toBeNull();
+});
+
+it("says the seller answered, and when, without inventing a link", async () => {
+  serve({
+    ...ASK,
+    helpRequest: { ...ASK.helpRequest, sellerFirstReplyAt: "2026-12-02T09:00:00Z" },
+  });
+
+  render(<CasePage />);
+
+  await waitFor(() =>
+    expect(screen.getByText(/The seller answered on 2 Dec 2026\./)).toBeTruthy()
+  );
+});
+
+it("finds a decided case the open-case read cannot see, and names the outcome", async () => {
+  // The route's openCase only matches open and awaiting_seller, so a decided case
+  // arrives as a request with caseOpenedAt set. Before this, the page rendered the
+  // waiting copy and the outcome sentences never appeared in the normal path.
+  serve(
+    {
+      helpRequest: { id: "h1", createdAt: "2026-12-01T10:00:00Z", caseOpenedAt: "2026-12-03T10:00:00Z" },
+      openCase: null,
+      canOpenCase: false,
+      reason: "case_already_open",
+      unlockAt: null,
+      reasonSentence: "This order already has a case open.",
+    },
+    { id: "c1", status: "decided", decisionOutcome: "full_refund", openedAt: "2026-12-03T10:00:00Z" }
+  );
+
+  render(<CasePage />);
+
+  await waitFor(() =>
+    expect(
+      screen.getByText("Your case has been decided. The decision is a full refund of this order.")
+    ).toBeTruthy()
+  );
+  expect(screen.queryByText(/already has a case open/)).toBeNull();
+});
+
+it("says where the money stands, in the order page's own words, and prints the amount only once it settled", async () => {
+  serve(
+    caseState("decided"),
+    {
+      id: "c1",
+      status: "decided",
+      decisionOutcome: "partial_refund",
+      decisionAmountMinor: 5000,
+      decidedAt: "2026-12-04T10:00:00Z",
+      openedAt: "2026-12-03T10:00:00Z",
+    },
+    { status: "Paid", paymentMethod: "Credit Card", refundStatus: "refunded" }
+  );
+
+  render(<CasePage />);
+
+  await waitFor(() =>
+    expect(screen.getByText(/It has been issued to your payment method/)).toBeTruthy()
+  );
+  // The amount is part of the decision, so it is named whether or not the money
+  // has moved; the refund line is what says where the money stands.
+  expect(
+    screen.getByText("Your case has been decided. The decision is a partial refund of 50.00 EGP.")
+  ).toBeTruthy();
+  expect(screen.getByText(/Decided on 4 Dec 2026\./)).toBeTruthy();
+});
+
+it("names the money state without a number while the refund has not settled", async () => {
+  serve(
+    caseState("decided"),
+    {
+      id: "c1",
+      status: "decided",
+      decisionOutcome: "partial_refund",
+      decisionAmountMinor: 5000,
+      openedAt: "2026-12-03T10:00:00Z",
+    },
+    { status: "Paid", paymentMethod: "Credit Card", refundStatus: "pending" }
+  );
+
+  render(<CasePage />);
+
+  await waitFor(() => expect(screen.getByText(/Refund:/)).toBeTruthy());
+  // The awarded amount is still printed, because the decision awarded it; what is
+  // not claimed is that the money moved.
+  expect(
+    screen.getByText("Your case has been decided. The decision is a partial refund of 50.00 EGP.")
+  ).toBeTruthy();
+  expect(screen.queryByText(/The decision refunded/)).toBeNull();
+});
+
+it("reads the case row's own refund status for a cash order, and walks all four", async () => {
+  // refundStatusOf answers null for a cash order, so the order says nothing about
+  // the money and the case row is the only place it is described. The case row
+  // says manual_pending, manual_settled, refunded or failed - the first two are
+  // states the order's refundStatus can never hold - so a page that reads the
+  // order's three words prints nothing for a cash buyer, and a refund the team has
+  // already paid by hand reads exactly like one it has not touched.
+  const expected: Array<[string, string]> = [
+    [
+      "manual_pending",
+      "You will still be refunded; our team has been told and will review it. We will arrange the refund with you.",
+    ],
+    ["manual_settled", "Our team has paid this refund to you."],
+    ["refunded", "Our team has paid this refund to you."],
+    [
+      "failed",
+      "You will still be refunded; our team has been told and will review it. We will arrange the refund with you.",
+    ],
+  ];
+
+  for (const [status, sentence] of expected) {
+    serve(
+      caseState("decided"),
+      {
+        id: "c1",
+        status: "decided",
+        decisionOutcome: "full_refund",
+        decidedAt: "2026-12-04T10:00:00Z",
+        refundStatus: status,
+        openedAt: "2026-12-03T10:00:00Z",
+      },
+      // A cash order carries no refund status of its own.
+      { status: "Cancelled", paymentMethod: "Cash on Delivery", refundStatus: null }
+    );
+
+    render(<CasePage />);
+
+    await waitFor(() => expect(screen.getByText(`Refund: ${sentence}`)).toBeTruthy());
+    // The card voice must not reach a cash order: nothing here went through a
+    // provider and nothing appears on a statement.
+    expect(screen.queryByText(/statement/)).toBeNull();
+    expect(screen.queryByText(/payment method/)).toBeNull();
+    cleanup();
+  }
+});
+
+it("says nothing about the money when a cash case row has no refund status of its own", async () => {
+  serve(
+    caseState("decided"),
+    {
+      id: "c1",
+      status: "decided",
+      decisionOutcome: "full_refund",
+      decidedAt: "2026-12-04T10:00:00Z",
+      refundStatus: null,
+      openedAt: "2026-12-03T10:00:00Z",
+    },
+    { status: "Cancelled", paymentMethod: "Cash on Delivery", refundStatus: null }
+  );
+
+  render(<CasePage />);
+
+  await waitFor(() => expect(screen.getByText(/Decided on 4 Dec 2026\./)).toBeTruthy());
+  // No state, no sentence: the page does not guess where the money is.
+  expect(screen.queryByText(/Refund:/)).toBeNull();
+});

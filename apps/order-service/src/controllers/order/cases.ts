@@ -14,6 +14,7 @@ import {
   caseEligibility,
   caseUnlockAt,
   canTransition,
+  buyerReasonSentence,
 } from "../../utils/case-rules";
 import { createLogger } from "@packages/libs/logs/structured-logger";
 import { unset } from "@packages/libs/mongo/unset";
@@ -154,6 +155,9 @@ export const getHelpRequest = async (req: Request, res: Response, next: NextFunc
       openCase,
       canOpenCase: eligibility.allowed,
       reason: eligibility.reason ?? null,
+      // The buyer's sentence for that reason, written once beside the reason
+      // itself rather than again in each screen that shows it.
+      reasonSentence: buyerReasonSentence(eligibility.reason),
       // Only a locked case is waiting for a date. Every other refusal is waiting for
       // something else - the carrier, an admin, a new order - and the stored
       // caseUnlockedAt (max of the seller's 48 hours and the estimate) would show a

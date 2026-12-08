@@ -146,6 +146,36 @@ export type EligibilityReason =
   | "no_estimate"
   | "in_transit";
 
+/**
+ * What the buyer is told about a refusal, kept next to the reason that produces
+ * it.
+ *
+ * The copy lives here so a screen cannot invent its own wording for the same
+ * state - two copies of a buyer-facing sentence is how the two drift apart
+ * (row 834). Two of the refusal messages in the controllers end by telling the
+ * buyer to contact support, and the buyer's app has no support route, so the
+ * sentences here end where the truth ends.
+ */
+export const BUYER_REASON_SENTENCES: Record<EligibilityReason, string> = {
+  no_help_request: "Message the seller first: a case opens 48 hours after you do.",
+  locked: "A case opens 48 hours after you first message the seller, or once the parcel was due.",
+  past_window: "The window for opening a case on this order has closed.",
+  order_cancelled: "This order was cancelled, so there is nothing to claim for.",
+  order_refunded: "This order was already refunded.",
+  case_already_open: "This order already has a case open.",
+  funds_frozen: "This order already has money held for a case.",
+  no_estimate:
+    "This order has no delivery date yet, so a case for a parcel that never arrived cannot open.",
+  // Nothing advances a stalled shipment: no job treats a parcel as lost, so the
+  // old second half promised an unlock that never comes.
+  in_transit: "The carrier still has this parcel, so a case cannot open yet.",
+};
+
+export const buyerReasonSentence = (reason?: string | null): string | null =>
+  reason && reason in BUYER_REASON_SENTENCES
+    ? BUYER_REASON_SENTENCES[reason as EligibilityReason]
+    : null;
+
 export type Eligibility = {
   allowed: boolean;
   reason?: EligibilityReason;
