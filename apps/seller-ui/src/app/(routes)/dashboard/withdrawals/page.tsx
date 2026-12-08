@@ -84,6 +84,9 @@ const WithdrawalsPage = () => {
   });
 
   const open = wallet.data?.withdrawalsOpen === true;
+  // Already net of what this seller has asked for and nobody has decided: the endpoint does
+  // that subtraction once. Subtracting the pending sum again here would offer less than the
+  // request route allows, which is the same bug pointing the other way.
   const availableMinor = Number(wallet.data?.availableMinor ?? 0);
   const currency = wallet.data?.currency ?? "EGP";
 
