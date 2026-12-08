@@ -1098,6 +1098,7 @@ describe("createPaymentIntent", () => {
       status: "requires_confirmation",
       amount: 20000,
       application_fee_amount: 1500,
+      transfer_data: { destination: "acct_seller" },
       client_secret: "secret_existing",
     });
 
@@ -1173,6 +1174,7 @@ describe("createPaymentIntent", () => {
       status: "requires_confirmation",
       amount: 20000,
       application_fee_amount: 1500,
+      transfer_data: { destination: "acct_seller" },
       metadata: { platformFeeMinor: "2000" },
       client_secret: "secret_existing",
     });
@@ -1199,6 +1201,7 @@ describe("createPaymentIntent", () => {
       status: "requires_confirmation",
       amount: 15000,
       application_fee_amount: 1500,
+      transfer_data: { destination: "acct_seller" },
       client_secret: "secret_existing",
     });
 
@@ -1224,6 +1227,7 @@ describe("createPaymentIntent", () => {
       status: "requires_confirmation",
       amount: 15000,
       application_fee_amount: 1500,
+      transfer_data: { destination: "acct_seller" },
       client_secret: "secret_existing",
     });
 

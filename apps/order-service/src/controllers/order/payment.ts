@@ -636,7 +636,7 @@ export const createPaymentIntent = async (
             // destination and still pays the seller at capture, so reading the fee
             // as a proxy would record "platform" for money the platform never
             // holds.
-            (existing as any).transfer_data?.destination ? "seller" : "platform"
+            existing.transfer_data?.destination ? "seller" : "platform"
           );
           return res.send({ clientSecret: existing.client_secret });
         }
