@@ -572,3 +572,32 @@ it("leaves a movement another writer already wrote alone, and repairs it when it
   expect(repaired).toHaveLength(1);
   expect(repaired[0].idempotencyKey).toBe(`order:${orderId}:reversal:1`);
 }, 30000);
+
+it("reverses the refunded share of a card order whose earning row was missing, because the card arm runs before the reversal arm", async () => {
+  // The one shape where the order of the two arms decides the money. The order was delivered
+  // with a partial refund recorded on it and no `refundStatus` written - the shape a partial
+  // refund leaves - and its earning row was never written, so the card arm has to credit it.
+  // The card arm reads the order as it stands, where a refund that is not marked settled is a
+  // reservation and the order is still worth its full 45000. The reversal arm runs after it and
+  // asks what the seller may keep, which is 27000 once the 20000 refund is counted. So the two
+  // rows are a 45000 credit and an 18000 debit, and the wallet nets to the kept share.
+  //
+  // Swap the arms and the reversal arm runs first, reads an empty ledger, computes what is owed
+  // as 0 - 0 - 27000 and declines for want of anything to take back; the credit then lands on
+  // its own and the seller keeps the 18000 the buyer was given. That is the failure this case
+  // exists to catch, and it is invisible unless both arms run in one pass over one order.
+  const { shop } = await makeShop();
+  const orderId = await makeCardOrder(shop, { refundedMinor: 20000 });
+  expect(await rowsFor(orderId)).toHaveLength(0);
+
+  await repairSellerLedger();
+
+  const rows = await rowsFor(orderId);
+  const credits = rows.filter((row) => row.entryType === "sale_earning");
+  const debits = rows.filter((row) => row.entryType === "sale_reversal");
+  expect(credits).toHaveLength(1);
+  expect(credits[0].amountMinor).toBe(45000);
+  expect(debits).toHaveLength(1);
+  expect(debits[0].amountMinor).toBe(18000);
+  expect(credits[0].amountMinor - debits[0].amountMinor).toBe(27000);
+}, 30000);
