@@ -15,7 +15,10 @@ import {
 import { completeOrders, CouponCapReachedError, OutOfStockError } from "./shared";
 import { stampedOrderStatuses } from "../../utils/reconciliation-statuses";
 import { DISPUTE_RECONCILIATION_REASON } from "@packages/utils/reconciliation-reason";
-import { lostChargebackCloseable } from "@packages/utils/reconciliation-chargeback";
+import {
+  chargebackCloseReceipt,
+  lostChargebackCloseable,
+} from "@packages/utils/reconciliation-chargeback";
 import { refundOutcome } from "../../utils/reconciliation-money";
 import { providerRefundWrite } from "../../utils/reconciliation-refund-write";
 import { syncSellerLedgerInTransaction } from "../../utils/seller-ledger-write";
@@ -748,7 +751,24 @@ export const closeLostChargeback = async (
 
     return res.status(200).json({
       success: true,
-      message: `The chargeback loss is recorded on the order: the bank took ${egp(amountMinor)} of the ${egp(totalMinor)} it charged. The order keeps its status, its stock and its refunded amount, nothing was moved, and it is no longer in the reconciliation queue.`,
+      // One receipt per path. On a row whose refund was still pending this close cancelled
+      // a refund the buyer was owed, and the sentence that says "nothing was moved" cannot
+      // be the only confirmation of that: it is true of the money and false of the decision.
+      message: chargebackCloseReceipt({
+        lost: egp(amountMinor),
+        total: egp(totalMinor),
+        cancelledRefund: abandonedRefund ? egp(abandonedRefund.owedMinor) : null,
+      }),
+      // The same fact as a field, so a caller does not have to parse the sentence to know
+      // a refund was cancelled and for how much.
+      ...(abandonedRefund
+        ? {
+            refundAbandoned: {
+              amountMinor: abandonedRefund.owedMinor,
+              status: abandonedRefund.status,
+            },
+          }
+        : {}),
       order: {
         id: order.id,
         status: order.status,

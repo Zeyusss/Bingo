@@ -1,0 +1,73 @@
+// One act, one word: the four places that describe a lost-chargeback close which cancels a
+// queued refund.
+//
+// The act is one decision with two outcomes. On a row whose refund is still pending the
+// close asks the provider and, when nothing is live there, ends the refund; on every other
+// row it records the loss and moves nothing. Four things describe it and each is asserted
+// here, because three of them agreeing is still a screen that contradicts itself: the
+// control's label, the sentence under it, the refusal reason the screen prints verbatim,
+// and the receipt the operator sees after the close.
+//
+// Every case fails if its change is reverted, and the last two fail if the two paths are
+// given one sentence again.
+import {
+  chargebackCloseLabel,
+  chargebackCloseNote,
+  chargebackCloseReceipt,
+  lostChargebackCloseable,
+} from "@packages/utils/reconciliation-chargeback";
+import { DISPUTE_RECONCILIATION_REASON } from "@packages/utils/reconciliation-reason";
+
+const pendingRow = {
+  status: "paid",
+  refundStatus: "pending",
+  refundedMinor: 0,
+  reconciliationReason: DISPUTE_RECONCILIATION_REASON,
+};
+
+describe("the lost-chargeback close that cancels a queued refund", () => {
+  it("labels the control with what it will do, and only on the row where it does it", () => {
+    // The pending row ends a refund, so the label says so.
+    expect(chargebackCloseLabel(true)).toBe("Record loss, cancel refund");
+    // The row where nothing is queued keeps the wording it had: no refund of the buyer's
+    // is cancelled there, and saying it was would be a false receipt before the fact.
+    expect(chargebackCloseLabel(false)).toBe("Record chargeback loss");
+  });
+
+  it("uses the button's word for the act in the sentence under it", () => {
+    const note = chargebackCloseNote(true);
+    expect(note).toContain("the queued refund is cancelled");
+    // The word the button and the sentence used to disagree about.
+    expect(note).not.toMatch(/abandon/i);
+
+    const other = chargebackCloseNote(false);
+    expect(other).not.toMatch(/cancel|abandon/i);
+  });
+
+  it("refuses the close with the same word, in the string the screen prints verbatim", () => {
+    const check = lostChargebackCloseable(pendingRow);
+    expect(check.ok).toBe(false);
+    const reason = String((check as { reason?: string }).reason ?? "");
+    expect(reason).toContain("the queued refund is cancelled");
+    expect(reason).not.toMatch(/abandon/i);
+  });
+
+  it("tells the operator what it cancelled and for how much on the pending path", () => {
+    const receipt = chargebackCloseReceipt({
+      lost: "EGP 487.00",
+      total: "EGP 487.00",
+      cancelledRefund: "EGP 250.00",
+    });
+    expect(receipt).toContain("EGP 250.00");
+    expect(receipt).toContain("cancelled and will not be sent");
+    // The sentence that was the only confirmation of a cancelled refund and said the
+    // opposite of what happened.
+    expect(receipt).not.toContain("nothing was moved");
+  });
+
+  it("keeps the sentence it had on the path that moves nothing", () => {
+    const receipt = chargebackCloseReceipt({ lost: "EGP 487.00", total: "EGP 487.00" });
+    expect(receipt).toContain("nothing was moved");
+    expect(receipt).not.toMatch(/cancel/i);
+  });
+});

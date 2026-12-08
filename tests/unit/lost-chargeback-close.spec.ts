@@ -134,6 +134,10 @@ describe("closing a lost chargeback", () => {
     expect(write.data.reconciliationClearedAt).toBeInstanceOf(Date);
     // The response names the two figures so the operator can see what landed.
     expect(refusal(res)).toContain("EGP 487.00");
+    // No refund was queued on this row, so nothing was cancelled and the receipt says
+    // nothing was moved. The field that names a cancelled refund is absent, not zero.
+    expect(refusal(res)).toContain("nothing was moved");
+    expect(bodyOf(res).refundAbandoned).toBeUndefined();
   });
 
   it("writes no status, no stock, no refunded amount and no refund state", async () => {
@@ -209,10 +213,10 @@ describe("closing a lost chargeback", () => {
     expect(db.orders.updateMany.mock.calls[0][0].data.chargebackLostAt).toBeInstanceOf(Date);
   });
 
-  it("asks the provider about a pending refund and closes when nothing is live, abandoning it", async () => {
+  it("asks the provider about a pending refund and closes when nothing is live, cancelling it", async () => {
     // Row 1102: the order says a refund is in the refund path. If nothing is live at the
     // provider, that refund is not owed - the bank already returned the buyer's money -
-    // so the loss is the whole story and the queued refund is abandoned.
+    // so the loss is the whole story and the queued refund is cancelled by this close.
     refundStateAtProvider.mockResolvedValue("none");
     const { res } = await call(
       undefined,
@@ -245,6 +249,16 @@ describe("closing a lost chargeback", () => {
     });
     // The seller's debit lands in the same commit as the loss.
     expect(syncSellerLedgerInTransaction).toHaveBeenCalledWith(ORDER_ID, db);
+
+    // The receipt, which on this path is the only thing the operator sees about a refund
+    // that will never be sent: it names the refund and its amount, and it does not tell
+    // them nothing was moved when a decision was reversed.
+    const body = bodyOf(res);
+    expect(body.message).toContain("cancelled and will not be sent");
+    expect(body.message).toContain("EGP 487.00");
+    expect(body.message).not.toContain("nothing was moved");
+    // The same fact as a field, so a caller need not read the sentence.
+    expect(body.refundAbandoned).toMatchObject({ amountMinor: 48700, status: "pending" });
   });
 
   it("refuses while the provider still shows the refund moving", async () => {
