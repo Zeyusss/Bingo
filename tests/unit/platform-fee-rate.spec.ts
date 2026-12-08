@@ -98,6 +98,20 @@ describe("the rate a new charge uses", () => {
     expect(PLATFORM_FEE_RATE).toBeGreaterThan(0);
   });
 
+  // The other half of "never zero": zero is a rate an admin can choose, so it has
+  // to be charged as zero rather than read as absence and replaced by the
+  // default. Absent and zero are the same value to a truthiness test, and this is
+  // the one site where that would turn a waived commission into a 10% one.
+  it("charges a stored zero as zero, not as the default", async () => {
+    db.site_config.findFirst.mockResolvedValue({ platformFeeRate: 0 });
+
+    const rate = await currentPlatformFeeRate();
+
+    expect(rate).toBe(0);
+    // And the charge follows it: nothing is taken on a 200 EGP order.
+    expect(platformFeeMinorUnits(200, rate)).toBe(0);
+  });
+
   it("is the default when the stored value is not a rate", async () => {
     // 10 typed where 0.10 was meant. Charging it would take 1000% of an order.
     db.site_config.findFirst.mockResolvedValue({ platformFeeRate: 10 });
