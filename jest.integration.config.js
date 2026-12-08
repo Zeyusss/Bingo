@@ -4,6 +4,9 @@
 //
 // Not part of `npm run test:unit` (that suite mocks Prisma and needs no database).
 // Run with: MONGO_TEST_URL='mongodb://localhost:27017/bingo_test?replicaSet=rs0&directConnection=true' npm run test:integration
+// Or let scripts/integration-with-mongo.js start a single-node set and fill that URL in:
+// `npm run test:integration:mongo`. The database name in the URL is not optional -
+// createIndexes answers InvalidNamespace (code 73) without one.
 module.exports = {
   testEnvironment: "node",
   roots: ["<rootDir>/tests/integration"],

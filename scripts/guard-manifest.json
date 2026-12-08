@@ -83,6 +83,10 @@
       "kind": "library",
       "why": "The checks the type-check gate makes, shared by scripts/typecheck.js and tests/unit/typecheck-gate.spec.ts so the local gate and ci.yml cannot drift. Not runnable on its own."
     },
+    "integration-with-mongo.js": {
+      "kind": "tool",
+      "why": "Starts a single-node replica set and runs the specs that need one. It is a local runner rather than a build check: ci.yml runs the unit suite and does not run tests/integration, so wiring this in would add a MongoDB server and the whole integration config to every build for a gate the build has not been asked to make."
+    },
     "postinstall.js": {
       "kind": "tool",
       "why": "Runs from package.json's postinstall and exits 0 on every path by design: a failing postinstall fails npm ci, which would stop every Docker image build."
