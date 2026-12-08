@@ -36,7 +36,11 @@ const RefundsTable = ({
   rows: RefundQueueRow[];
   loading?: boolean;
   error?: string;
-  onSettle?: (id: string, refundStatus?: string | null) => void;
+  onSettle?: (
+    id: string,
+    refundStatus?: string | null,
+    settleKind?: RefundQueueRow["settleKind"],
+  ) => void;
   settling?: string;
 }) => (
   <ul className="divide-y divide-gray-100">
@@ -121,7 +125,7 @@ const RefundsTable = ({
               ) : row.canSettle ? (
                 onSettle && (
                   <button
-                    onClick={() => onSettle(row.id, row.refundStatus)}
+                    onClick={() => onSettle(row.id, row.refundStatus, row.settleKind)}
                     disabled={settling === row.id}
                     className="rounded-lg border border-gray-300 px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50"
                   >

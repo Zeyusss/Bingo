@@ -4218,15 +4218,21 @@ export const getRefundsNeedingAttention = async (
         // Lost or merely open: the row says which, because only one of the two
         // means the money has actually gone back.
         handPayoutBlockedLost: disputeBlock.blocked ? disputeBlock.lost : null,
-        // Which of two different jobs this row is, as a field rather than as a
-        // sentence: "manual" means the provider refused and nothing has been sent, so
-        // a person pays the buyer; a stuck "pending" means the provider took the
-        // refund and may still be sending it, so a person confirms before recording a
-        // payout. A single "can settle" flag read as one action, and the difference
-        // lived in prose in refundNote, which is a note somebody wrote (row 905).
+        // Which job this row is, as a field rather than as a sentence. "manual" has
+        // three writers and they are not one job: the COD dispute path, where no
+        // provider refund was ever attempted because the money went as cash; the
+        // refund webhook parking a row whose state it could not read; and the day-later
+        // sweep parking a card refund it could not confirm. Only the cash one is work a
+        // person does by hand. The other two are both "find out what the provider did,
+        // then record it", and a row that says "pay the buyer by hand" over money the
+        // provider may already have refunded is a money risk rather than a wording one.
+        // The rail is the split the settle route itself makes, so it is the same
+        // question asked in the same place (row 905).
         settleKind: !disputeBlock.blocked
           ? order.refundStatus === "manual"
-            ? "pay_by_hand"
+            ? isCashOnDeliveryOrder(order.paymentMethod)
+              ? "pay_by_hand"
+              : "confirm_provider_first"
             : order.refundStatus === "pending" &&
                 Number(order.refundAttempts ?? 0) >= REFUND_QUEUE_STUCK_ATTEMPTS
               ? "confirm_provider_first"
