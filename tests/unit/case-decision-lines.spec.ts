@@ -1,0 +1,232 @@
+// Row 804, the decision path: a refunding decision records which lines it gave
+// back and the money each one took, and refuses to record a refund that cannot be
+// tied to the lines it names.
+//
+// The read that spends these allocations is proved in case-refunded-line-caps; this
+// file is about what the decision writes, because a card is only as right as the
+// record underneath it.
+jest.mock("@packages/libs/prisma", () => {
+  const tx = {
+    order_cases: { update: jest.fn(), updateMany: jest.fn() },
+    orders: { update: jest.fn(), findUnique: jest.fn(), updateMany: jest.fn() },
+    case_events: { create: jest.fn() },
+    ledger_entries: { create: jest.fn() },
+  };
+  const prisma: any = {
+    order_cases: { findUnique: jest.fn(), findMany: jest.fn(), update: jest.fn() },
+    orders: { findUnique: jest.fn() },
+    order_items: { findMany: jest.fn() },
+    case_events: { create: jest.fn(), findMany: jest.fn() },
+    notifications: { create: jest.fn() },
+    shops: { findUnique: jest.fn() },
+    users: { findUnique: jest.fn() },
+    ledger_entries: { findFirst: jest.fn() },
+    $transaction: jest.fn(async (fn: any) => fn(tx)),
+  };
+  prisma.__tx = tx;
+  return { __esModule: true, default: prisma };
+});
+
+jest.mock("@packages/libs/redis", () => ({
+  __esModule: true,
+  default: { set: jest.fn(), del: jest.fn(), eval: jest.fn() },
+}));
+
+jest.mock("../../apps/order-service/src/utils/payment-provider", () => ({
+  resolveProvider: jest.fn(),
+}));
+
+jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
+  __esModule: true,
+  completeOrders: jest.fn(),
+}));
+
+const prisma = require("@packages/libs/prisma").default;
+const redis = require("@packages/libs/redis").default;
+const { resolveProvider } = require("../../apps/order-service/src/utils/payment-provider");
+const { decideCase } = require("../../apps/order-service/src/utils/case-decision");
+
+const openCase = {
+  id: "case-1",
+  orderId: "order-1",
+  userId: "buyer-1",
+  shopId: "shop-1",
+  status: "open",
+  decidedAt: null,
+  decisionAmountMinor: null,
+  decisionLines: null,
+  refundStatus: null,
+  autoDecidedAt: null,
+  reopenedAt: null,
+};
+
+// Two products at 500 each, so the order is worth 1,000 before any coupon.
+const lineA = { id: "line-a", productId: "product-a", quantity: 1, price: 500 };
+const lineB = { id: "line-b", productId: "product-b", quantity: 1, price: 500 };
+const order = {
+  id: "order-1",
+  total: 1_000,
+  paymentMethod: "Credit Card",
+  paymentIntentId: "pi_1",
+  refundStatus: null,
+  refundedMinor: null,
+};
+
+const decidedData = () => {
+  const call = [...prisma.__tx.order_cases.updateMany.mock.calls]
+    .map(([arg]: any[]) => arg)
+    .find((arg: any) => arg?.data?.status === "decided");
+  return call?.data ?? null;
+};
+const decisionEvent = () => {
+  const call = [...prisma.__tx.case_events.create.mock.calls]
+    .map(([arg]: any[]) => arg?.data)
+    .find((data: any) => data?.kind === "decision" || data?.kind === "auto_decision");
+  return call ?? null;
+};
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  prisma.$transaction.mockImplementation(async (fn: any) => fn(prisma.__tx));
+  prisma.order_cases.findUnique.mockResolvedValue({ ...openCase });
+  prisma.order_cases.findMany.mockResolvedValue([{ id: "case-1" }]);
+  prisma.orders.findUnique.mockResolvedValue({ ...order });
+  prisma.order_items.findMany.mockResolvedValue([lineA, lineB]);
+  prisma.case_events.findMany.mockResolvedValue([]);
+  prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: null });
+  prisma.__tx.orders.updateMany.mockResolvedValue({ count: 1 });
+  prisma.__tx.order_cases.updateMany.mockResolvedValue({ count: 1 });
+  prisma.ledger_entries.findFirst.mockResolvedValue(null);
+  prisma.shops.findUnique.mockResolvedValue({ sellerId: "seller-1" });
+  redis.set.mockResolvedValue("OK");
+  redis.del.mockResolvedValue(1);
+  redis.eval.mockResolvedValue(1);
+  resolveProvider.mockReturnValue({
+    ok: true,
+    provider: {
+      name: "stripe",
+      refund: async () => ({ provider: "stripe", refunded: true, pending: false, message: "refunded" }),
+    },
+  });
+});
+
+describe("what a decision records about the lines it refunded", () => {
+  it("writes the money each line took, on the case and on its event", async () => {
+    const result = await decideCase({
+      caseId: "case-1",
+      actorId: "admin-1",
+      outcome: "partial_refund",
+      amountMinor: 500_00,
+      lineIds: ["line-a"],
+    });
+
+    expect(result).toMatchObject({ ok: true, amountMinor: 500_00 });
+    expect(decidedData().decisionLines).toEqual([
+      { lineId: "line-a", productId: "product-a", amountMinor: 500_00 },
+    ]);
+    // The event is the per-decision history: a reopened case overwrites the case
+    // row, and this is what a later read and a wallet ledger read instead.
+    expect(decisionEvent()).toMatchObject({
+      amountMinor: 500_00,
+      actorType: "admin",
+      actorId: "admin-1",
+      metadata: { lines: [{ lineId: "line-a", productId: "product-a", amountMinor: 500_00 }] },
+    });
+  });
+
+  it("splits a refund across the lines it names, in whole piasters", async () => {
+    // 600 back over two 500 lines: 300 each, and the two parts add up to the
+    // amount the buyer was refunded.
+    const result = await decideCase({
+      caseId: "case-1",
+      actorId: "admin-1",
+      outcome: "partial_refund",
+      amountMinor: 600_00,
+      lineIds: ["line-a", "line-b"],
+    });
+
+    expect(result).toMatchObject({ ok: true });
+    const allocations = decidedData().decisionLines;
+    expect(allocations.map((row: any) => row.amountMinor)).toEqual([300_00, 300_00]);
+    expect(allocations.map((row: any) => row.productId)).toEqual(["product-a", "product-b"]);
+  });
+
+  it("names every line for a full refund, so no product keeps revenue for a line that came back", async () => {
+    const result = await decideCase({
+      caseId: "case-1",
+      actorId: "admin-1",
+      outcome: "full_refund",
+    });
+
+    expect(result).toMatchObject({ ok: true, amountMinor: 1_000_00 });
+    expect(decidedData().decisionLines).toEqual([
+      { lineId: "line-a", productId: "product-a", amountMinor: 500_00 },
+      { lineId: "line-b", productId: "product-b", amountMinor: 500_00 },
+    ]);
+  });
+
+  it("records no lines when the decision moves no money", async () => {
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "no_refund" });
+
+    expect(result).toMatchObject({ ok: true, amountMinor: 0 });
+    expect(decidedData().decisionLines).toBeNull();
+    expect(decisionEvent().metadata).toBeUndefined();
+  });
+});
+
+describe("what a decision refuses before it reaches the provider", () => {
+  it("refuses a partial refund that names no line", async () => {
+    const result = await decideCase({
+      caseId: "case-1",
+      actorId: "admin-1",
+      outcome: "partial_refund",
+      amountMinor: 500_00,
+    });
+
+    expect(result).toMatchObject({ ok: false, code: 400, reason: "lines_required" });
+    expect(result.message).toContain("name the order lines");
+    // Nothing moved: the provider was never asked, and no case row was written.
+    expect(resolveProvider).not.toHaveBeenCalled();
+    expect(decidedData()).toBeNull();
+  });
+
+  it("refuses more than the buyer paid for the named lines, and says the number", async () => {
+    // A 100 coupon: the order is worth 900, so line A was paid at 450 and a refund
+    // of 500 for it is more money than the buyer handed over.
+    prisma.orders.findUnique.mockResolvedValue({ ...order, total: 900 });
+
+    const result = await decideCase({
+      caseId: "case-1",
+      actorId: "admin-1",
+      outcome: "partial_refund",
+      amountMinor: 500_00,
+      lineIds: ["line-a"],
+    });
+
+    expect(result).toMatchObject({ ok: false, code: 400, reason: "amount_above_lines" });
+    expect(result.message).toContain("450.00");
+    expect(resolveProvider).not.toHaveBeenCalled();
+  });
+
+  it("caps a second decision at what the first one left on the line", async () => {
+    // A reopened case decides again about the same order. The first decision's
+    // allocation is read from its event, so the second cannot give back the same
+    // money twice.
+    prisma.case_events.findMany.mockResolvedValue([
+      { metadata: { lines: [{ lineId: "line-a", productId: "product-a", amountMinor: 500_00 }] } },
+    ]);
+    prisma.orders.findUnique.mockResolvedValue({ ...order, refundedMinor: 500_00, refundStatus: "refunded" });
+
+    const result = await decideCase({
+      caseId: "case-1",
+      actorId: "admin-1",
+      outcome: "partial_refund",
+      amountMinor: 100_00,
+      lineIds: ["line-a"],
+    });
+
+    expect(result).toMatchObject({ ok: false, code: 400, reason: "amount_above_lines" });
+    expect(result.message).toContain("nothing left");
+    expect(resolveProvider).not.toHaveBeenCalled();
+  });
+});

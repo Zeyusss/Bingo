@@ -11,9 +11,12 @@ jest.mock("@packages/libs/prisma", () => {
     ledger_entries: { create: jest.fn() },
   };
   const prisma: any = {
-    order_cases: { findUnique: jest.fn(), update: jest.fn() },
+    order_cases: { findUnique: jest.fn(), findMany: jest.fn(), update: jest.fn() },
     orders: { findUnique: jest.fn() },
-    case_events: { create: jest.fn() },
+    // Row 804: a refunding decision names the order lines it gives back, so the
+    // path reads the order's lines and the allocations earlier decisions made.
+    order_items: { findMany: jest.fn() },
+    case_events: { create: jest.fn(), findMany: jest.fn() },
     notifications: { create: jest.fn() },
     // The seller's copy of the decision is resolved through their shop.
     shops: { findUnique: jest.fn() },
@@ -96,6 +99,14 @@ beforeEach(() => {
   prisma.$transaction.mockImplementation(async (fn: any) => fn(prisma.__tx));
   prisma.order_cases.findUnique.mockResolvedValue({ ...openCase });
   prisma.orders.findUnique.mockResolvedValue({ ...order });
+  // The order's lines. One line worth the order's own total, so a decision has a
+  // line to name and its cap is the order's remaining amount - which is what
+  // these cases were written against before a refund had to name its lines.
+  prisma.order_items.findMany.mockResolvedValue([
+    { id: "line-1", productId: "product-1", quantity: 1, price: 80 },
+  ]);
+  prisma.order_cases.findMany.mockResolvedValue([{ id: "case-1" }]);
+  prisma.case_events.findMany.mockResolvedValue([]);
   // the guarded increment reads the order inside the transaction
   prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: null });
   prisma.__tx.orders.updateMany.mockResolvedValue({ count: 1 });
@@ -487,6 +498,7 @@ describe("a cash refund holds its amount from the decision", () => {
       actorId: "admin-1",
       outcome: "partial_refund",
       amountMinor: 20_00,
+      lineIds: ["line-1"],
     } as any);
     expect(partial).toMatchObject({ ok: false, code: 409, reason: "amount_above_total" });
     expect(partial.message).toContain("10.00 EGP left to refund");
@@ -794,6 +806,7 @@ describe("a refunding decision refuses money that already moved outside the case
       actorId: "admin-1",
       outcome: "partial_refund",
       amountMinor: 300_00,
+      lineIds: ["line-1"],
     });
 
     expect(result).toMatchObject({ ok: true, amountMinor: 300_00 });
@@ -819,6 +832,7 @@ describe("a refunding decision refuses money that already moved outside the case
       actorId: "admin-1",
       outcome: "partial_refund",
       amountMinor: 300_00,
+      lineIds: ["line-1"],
     });
 
     expect(result).toMatchObject({ ok: true, amountMinor: 300_00 });
@@ -839,6 +853,7 @@ describe("a refunding decision refuses money that already moved outside the case
       actorId: "admin-1",
       outcome: "partial_refund",
       amountMinor: 300_00,
+      lineIds: ["line-1"],
     });
     expect(first).toMatchObject({ ok: true });
 
@@ -850,6 +865,7 @@ describe("a refunding decision refuses money that already moved outside the case
       actorId: "admin-1",
       outcome: "partial_refund",
       amountMinor: 300_00,
+      lineIds: ["line-1"],
     });
 
     expect(second).toMatchObject({ ok: true });
@@ -876,6 +892,7 @@ describe("a refunding decision refuses money that already moved outside the case
       actorId: "admin-1",
       outcome: "partial_refund",
       amountMinor: 300_00,
+      lineIds: ["line-1"],
     });
 
     expect(result).toMatchObject({ ok: true, amountMinor: 300_00 });

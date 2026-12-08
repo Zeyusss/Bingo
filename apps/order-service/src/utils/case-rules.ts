@@ -309,6 +309,233 @@ export const validateDecision = (input: {
   return { ok: true, amountMinor: 0, refunds: false };
 };
 
+/**
+ * A line of the order a decision can name.
+ *
+ * The money is read from the line the order holds, not from the product: `price`
+ * is what this line was sold at, which is what a refund is measured against, and
+ * a product can be re-priced or deleted long before anyone decides the case.
+ */
+export type DecisionLine = {
+  id: string;
+  productId: string;
+  quantity: number;
+  price: number;
+};
+
+/**
+ * One line's share of a refund, in minor units: the shape a decision stores.
+ *
+ * `lineId` says which line came back, `productId` says whose product it is, and
+ * `amountMinor` is the money that line took off the shop. It is deliberately the
+ * shape a ledger wants - one debit per line, in the unit the ledger writes - so
+ * the record a decision leaves behind is the record a wallet ledger can read,
+ * rather than a number it would have to split again from an order that has moved
+ * on since.
+ */
+export type DecisionLineAllocation = {
+  lineId: string;
+  productId: string;
+  amountMinor: number;
+};
+
+export type DecisionLinesCheck =
+  | { ok: true; allocations: DecisionLineAllocation[] }
+  | {
+      ok: false;
+      reason: "lines_required" | "unknown_line" | "amount_above_lines";
+      /** What the named lines still hold, in minor units, so the refusal can say it. */
+      capMinor: number;
+    };
+
+/**
+ * What the buyer actually paid for each line.
+ *
+ * `order.total` is what the buyer was charged, rounded once for the order, and it
+ * is the line subtotal minus the coupon (resolve-cart-pricing.ts). The lines hold
+ * gross prices, so the two differ on every coupon order, and a refund of a line
+ * cannot give back more than the buyer handed over for it.
+ *
+ * The difference is allocated across the lines by value, because that is all the
+ * order's own record supports: it stores the shop's discount as one number and
+ * not which lines it landed on. Where a coupon discounted only some products the
+ * split is therefore an allocation rather than a fact, and the sum is exact even
+ * when the per-line figures are not - the same trade the card itself makes, named
+ * rather than hidden.
+ */
+export const linePaidMinor = (
+  lines: DecisionLine[],
+  orderTotalMinor: number,
+): Map<string, number> => {
+  const grossMinor = new Map<string, number>();
+  let subtotalMinor = 0;
+  for (const line of lines) {
+    const lineMinor = Math.round(line.price * line.quantity * 100);
+    grossMinor.set(line.id, lineMinor);
+    subtotalMinor += lineMinor;
+  }
+  const paid = new Map<string, number>();
+  for (const [lineId, lineMinor] of grossMinor) {
+    // A free order (every line at zero) has nothing to allocate: every line paid
+    // zero, and a refund of it can only be zero.
+    paid.set(
+      lineId,
+      subtotalMinor > 0 ? Math.round((lineMinor * orderTotalMinor) / subtotalMinor) : 0,
+    );
+  }
+  return paid;
+};
+
+/**
+ * Splits an amount over weighted lines in whole piasters, losing none and
+ * inventing none.
+ *
+ * Rounding each line on its own would leave the parts a piaster or two away from
+ * the amount that was actually refunded, and a card built from the parts would
+ * carry that difference for as long as the order exists. So the floors are taken
+ * first and the remainder is handed out one piaster at a time to the largest
+ * fractional parts; ties go to the lower line id, so the same decision always
+ * splits the same way and a replayed one cannot land differently.
+ */
+const splitByWeightMinor = (
+  amountMinor: number,
+  weights: Array<{ id: string; weight: number }>,
+): Map<string, number> => {
+  const split = new Map<string, number>();
+  for (const row of weights) split.set(row.id, 0);
+  const totalWeight = weights.reduce((sum, row) => sum + Math.max(0, row.weight), 0);
+  const amount = Math.max(0, Math.round(amountMinor));
+  if (amount === 0 || totalWeight <= 0) return split;
+
+  const capped = Math.min(amount, totalWeight);
+  const parts = weights.map((row) => {
+    const raw = (capped * Math.max(0, row.weight)) / totalWeight;
+    const floor = Math.floor(raw);
+    return { id: row.id, floor, fraction: raw - floor };
+  });
+  let left = capped - parts.reduce((sum, part) => sum + part.floor, 0);
+  const byFraction = [...parts].sort(
+    (a, b) => b.fraction - a.fraction || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+  );
+  for (const part of byFraction) {
+    if (left <= 0) break;
+    part.floor += 1;
+    left -= 1;
+  }
+  for (const part of parts) split.set(part.id, part.floor);
+  return split;
+};
+
+/** The allocations a case row or a case event stores, read back as written. */
+export const storedAllocations = (value: unknown): DecisionLineAllocation[] => {
+  if (value === null || value === undefined) return [];
+  // The stored shape is this code's own write, so anything else is a row that
+  // cannot be read rather than a row with nothing in it. Skipping it would take
+  // less money off a product than the refund actually took, which on a revenue
+  // card is indistinguishable from a product that earned it.
+  if (!Array.isArray(value)) {
+    throw new Error(`a recorded refund allocation is not a list: ${JSON.stringify(value)}`);
+  }
+  return value.map((row) => {
+    const candidate = row as Partial<DecisionLineAllocation> | null;
+    const lineId = typeof candidate?.lineId === "string" ? candidate.lineId : "";
+    const productId = typeof candidate?.productId === "string" ? candidate.productId : "";
+    const amountMinor = Number(candidate?.amountMinor);
+    if (!lineId || !productId || !Number.isFinite(amountMinor)) {
+      throw new Error(`a recorded refund allocation cannot be read: ${JSON.stringify(row)}`);
+    }
+    return { lineId, productId, amountMinor: Math.round(amountMinor) };
+  });
+};
+
+/**
+ * What earlier decisions on an order already took off each line.
+ *
+ * Read from the stored allocations and not recomputed: the split a decision wrote
+ * is the record of what that refund was, and recomputing it from today's order
+ * would move an old decision every time a total is corrected.
+ */
+export const takenMinorFromDecisions = (
+  decisions: Array<{ metadata?: unknown }>,
+): Map<string, number> => {
+  const taken = new Map<string, number>();
+  for (const decision of decisions) {
+    const lines = (decision.metadata as { lines?: unknown } | null)?.lines;
+    for (const allocation of storedAllocations(lines)) {
+      taken.set(allocation.lineId, (taken.get(allocation.lineId) ?? 0) + allocation.amountMinor);
+    }
+  }
+  return taken;
+};
+
+/**
+ * Which lines a decision refunded, and the money each one took.
+ *
+ * A refund belongs to the lines that came back, not to the order. The seller's
+ * Revenue Earned card is per product, and an order-level amount can only be
+ * spread over every line, which is how a product whose line was fully refunded
+ * kept showing revenue (row 804). So a refunding decision names its lines: a
+ * partial refund must name at least one, and a full refund names them all - the
+ * order is coming back whole, so the lines a caller sends with it are ignored
+ * rather than trusted to be complete.
+ *
+ * Each named line gives back at most what the buyer paid for it, less anything an
+ * earlier decision on the same order already took from it. That cap is the whole
+ * point: it is what makes a fully refunded line reach zero and stops two
+ * decisions on one order from taking the same money twice.
+ *
+ * A decision that moves no money names no lines. `no_refund` and `replacement`
+ * are decisions about the order, and recording lines for them would tell a later
+ * reader that money went back for a product it never did.
+ */
+export const allocateDecisionLines = (input: {
+  outcome: string;
+  refunds: boolean;
+  amountMinor: number;
+  lineIds?: string[] | null;
+  lines: DecisionLine[];
+  orderTotalMinor: number;
+  /** Minor units earlier decisions on this order already took off each line. */
+  takenMinor?: Map<string, number>;
+}): DecisionLinesCheck => {
+  if (!input.refunds) return { ok: true, allocations: [] };
+
+  const paid = linePaidMinor(input.lines, input.orderTotalMinor);
+  const taken = input.takenMinor ?? new Map<string, number>();
+  const remaining = (lineId: string): number =>
+    Math.max(0, (paid.get(lineId) ?? 0) - (taken.get(lineId) ?? 0));
+
+  const named =
+    input.outcome === "full_refund"
+      ? input.lines.map((line) => line.id)
+      : [...new Set((input.lineIds ?? []).map((lineId) => String(lineId)))];
+  if (named.length === 0) return { ok: false, reason: "lines_required", capMinor: 0 };
+
+  const known = new Set(input.lines.map((line) => line.id));
+  if (named.some((lineId) => !known.has(lineId))) {
+    return { ok: false, reason: "unknown_line", capMinor: 0 };
+  }
+
+  // The order's own line order, so the split does not depend on the order the
+  // caller happened to list the ids in.
+  const namedLines = input.lines.filter((line) => named.includes(line.id));
+  const weights = namedLines.map((line) => ({ id: line.id, weight: remaining(line.id) }));
+  const capMinor = weights.reduce((sum, row) => sum + row.weight, 0);
+  if (input.amountMinor > capMinor) {
+    return { ok: false, reason: "amount_above_lines", capMinor };
+  }
+
+  const split = splitByWeightMinor(input.amountMinor, weights);
+  return {
+    ok: true,
+    allocations: namedLines.map((line) => ({
+      lineId: line.id,
+      productId: line.productId,
+      amountMinor: split.get(line.id) ?? 0,
+    })),
+  };
+};
+
 const TRANSITIONS: Record<CaseStatus, CaseStatus[]> = {
   // A fresh case waits for an admin. Asking the seller starts their clock, and
   // asking again from awaiting_seller is allowed: it resets the due date, which

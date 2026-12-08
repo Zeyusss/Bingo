@@ -20,7 +20,15 @@ import { createLogger } from "@packages/libs/logs/structured-logger";
 import { claimLease } from "@packages/libs/cron-lock";
 import { unset } from "@packages/libs/mongo/unset";
 import { resolveProvider } from "./payment-provider";
-import { canTransition, caseGeneration, caseRefundKey, validateDecision } from "./case-rules";
+import {
+  allocateDecisionLines,
+  canTransition,
+  caseGeneration,
+  caseRefundKey,
+  takenMinorFromDecisions,
+  validateDecision,
+  type DecisionLineAllocation,
+} from "./case-rules";
 import { orderMarkClearWhere } from "./case-order-filters";
 import { orderRef } from "./help-request-answer";
 import {
@@ -182,6 +190,14 @@ export type DecideInput = {
   actorType?: "admin" | "system";
   outcome: string;
   amountMinor?: number | null;
+  /**
+   * The order lines this decision gives back, by order_items id.
+   *
+   * Required for a partial refund and ignored for a full one, which names every
+   * line because the whole order is coming back. See allocateDecisionLines for
+   * why a refund is tied to lines at all (row 804).
+   */
+  lineIds?: string[] | null;
   reasonCode?: string | null;
   note?: string | null;
   /** Set by the sweep, so a case decided without a person says when. */
@@ -762,6 +778,59 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
     }
   }
 
+  // Which lines this decision is giving back, and what each one took. Resolved
+  // before the refund-state guard and before any provider call, so a line list
+  // that cannot be paid out is refused without moving money.
+  //
+  // The allocations earlier decisions on this order already made are read from
+  // their case events rather than from the case row: a reopened case keeps only
+  // its latest decision in decisionLines, and its earlier one is the event. The
+  // event is written once per decision in the transaction that decides it, so a
+  // replayed decision cannot add a second allocation here.
+  let decisionLines: DecisionLineAllocation[] = [];
+  if (check.refunds) {
+    const lines = await prisma.order_items.findMany({
+      where: { orderId: existing.orderId },
+      select: { id: true, productId: true, quantity: true, price: true },
+    });
+    const cases = await prisma.order_cases.findMany({
+      where: { orderId: existing.orderId },
+      select: { id: true },
+    });
+    const earlierDecisions = cases.length
+      ? await prisma.case_events.findMany({
+          where: {
+            caseId: { in: cases.map((row) => row.id) },
+            kind: { in: ["decision", "auto_decision"] },
+          },
+          select: { metadata: true },
+        })
+      : [];
+    const resolved = allocateDecisionLines({
+      outcome: input.outcome,
+      refunds: check.refunds,
+      amountMinor: check.amountMinor,
+      lineIds: input.lineIds ?? null,
+      lines,
+      orderTotalMinor,
+      takenMinor: takenMinorFromDecisions(earlierDecisions),
+    });
+    if (!resolved.ok) {
+      await release();
+      const cap = (resolved.capMinor / 100).toFixed(2);
+      const message =
+        resolved.reason === "lines_required"
+          ? "A partial refund has to name the order lines it gives back, so the money comes off the products that returned and not off every product in the order."
+          : resolved.reason === "unknown_line"
+            ? "One of the lines this refund names is not a line of this order."
+            : cap === "0.00"
+              ? "The lines this refund names have nothing left to refund: what the buyer paid for them has already been given back."
+              : `The lines this refund names hold ${cap} EGP that has not been refunded, so a refund of them cannot be more than that.`;
+      return { ok: false, code: 400, reason: resolved.reason, message };
+    }
+    decisionLines = resolved.allocations;
+  }
+
   // The key belongs to this decision, not to the case: a reopened case is a new
   // decision and must be able to refund again, while a retry of one decision
   // replays instead of refunding twice.
@@ -944,6 +1013,9 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
           autoDecidedAt: input.auto ? now : existing.autoDecidedAt ?? null,
           decisionOutcome: input.outcome,
           decisionAmountMinor: check.amountMinor,
+          // The current decision's allocation. The per-decision history is the
+          // case event written below, which is what a reopen leaves behind.
+          decisionLines: decisionLines.length > 0 ? (decisionLines as any) : null,
           reasonCode: input.reasonCode ?? null,
           refundStatus,
           refundProvider: providerName,
@@ -975,6 +1047,12 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
           fromStatus: existing.status,
           toStatus: "decided",
           amountMinor: check.refunds ? check.amountMinor : null,
+          // The audit trail of what this decision gave back, per line, in the
+          // shape a ledger reads. The event already carries who decided, when,
+          // the amount and the reason; this adds which lines and how the money
+          // landed on them, so the allocation can be re-read years later without
+          // recomputing it from an order that may have moved on.
+          metadata: decisionLines.length > 0 ? ({ lines: decisionLines } as any) : undefined,
           reasonCode: input.reasonCode ?? null,
           note: input.note ?? null,
         },

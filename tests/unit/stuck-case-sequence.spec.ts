@@ -29,6 +29,8 @@ jest.mock("@packages/libs/prisma", () => {
   const store: Record<string, Row[]> = {
     orders: [],
     order_cases: [],
+    // Row 804: a refunding decision names the order lines it gives back.
+    order_items: [],
     case_events: [],
     ledger_entries: [],
     notifications: [],
@@ -118,6 +120,7 @@ jest.mock("@packages/libs/prisma", () => {
   const prisma: any = {
     orders: collection("orders"),
     order_cases: collection("order_cases"),
+    order_items: collection("order_items"),
     case_events: collection("case_events"),
     ledger_entries: collection("ledger_entries"),
     notifications: collection("notifications"),
@@ -210,6 +213,13 @@ beforeEach(() => {
     decisionAmountMinor: null,
     refundStatus: null,
     autoDecidedAt: null,
+  });
+  store.order_items.push({
+    id: "line-1",
+    orderId: "order-1",
+    productId: "product-1",
+    quantity: 1,
+    price: 500,
   });
   store.users.push({ id: "admin-1", email: "admin@example.com", role: "admin" });
   store.shops.push({ id: "shop-1", sellerId: "seller-1" });

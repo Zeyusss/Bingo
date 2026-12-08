@@ -11,6 +11,7 @@ import {
   noCaseHoldsTheMoney,
   returnWindowDaysOf,
   validateDecision,
+  allocateDecisionLines,
 } from "../../apps/order-service/src/utils/case-rules";
 
 const HOUR = 60 * 60 * 1000;
@@ -354,5 +355,136 @@ describe("a not-received case needs a promise and a parcel that is not still mov
     expect(result.allowed).toBe(false);
     expect(result.reason).toBe("locked");
     expect(result.unlockAt?.toISOString()).toBe(at("2026-04-01T12:00:00Z").toISOString());
+  });
+});
+
+// Row 804: a refund belongs to the lines that came back.
+//
+// The seller's Revenue Earned card is per product, so an order-level amount can
+// only be spread over every line of the order - which is how a product whose line
+// was fully refunded kept showing revenue. These are the rules a decision follows
+// to say which lines it gave back and how the money landed on them.
+describe("a refund names the lines it gives back (row 804)", () => {
+  const lineA = { id: "line-a", productId: "product-a", quantity: 1, price: 500 };
+  const lineB = { id: "line-b", productId: "product-b", quantity: 1, price: 500 };
+  const twoLines = [lineA, lineB];
+  const orderTotalMinor = 1_000_00;
+
+  const resolve = (over: Record<string, unknown> = {}) =>
+    allocateDecisionLines({
+      outcome: "partial_refund",
+      refunds: true,
+      amountMinor: 500_00,
+      lineIds: ["line-a"],
+      lines: twoLines,
+      orderTotalMinor,
+      ...over,
+    } as any);
+
+  it("takes the whole line off the product that came back and nothing off the other", () => {
+    // The case the row was filed with: A 500 + B 500, line A refunded in full. A
+    // must read zero and B must keep its 500, which is only possible if the refund
+    // is tied to A's line.
+    expect(resolve()).toEqual({
+      ok: true,
+      allocations: [{ lineId: "line-a", productId: "product-a", amountMinor: 500_00 }],
+    });
+  });
+
+  it("names every line for a full refund, whatever the caller sent", () => {
+    // A full refund is the whole order coming back. Trusting a caller's list would
+    // leave a product reading revenue for a line the buyer was refunded for.
+    const result = resolve({ outcome: "full_refund", amountMinor: 1_000_00, lineIds: ["line-a"] });
+    expect(result).toEqual({
+      ok: true,
+      allocations: [
+        { lineId: "line-a", productId: "product-a", amountMinor: 500_00 },
+        { lineId: "line-b", productId: "product-b", amountMinor: 500_00 },
+      ],
+    });
+  });
+
+  it("refuses a partial refund that names no line", () => {
+    // An amount with no line is the defect itself: nothing can say which product
+    // gave the money back, so the only honest answer is to ask for the lines.
+    expect(resolve({ lineIds: null })).toEqual({ ok: false, reason: "lines_required", capMinor: 0 });
+    expect(resolve({ lineIds: [] })).toEqual({ ok: false, reason: "lines_required", capMinor: 0 });
+  });
+
+  it("refuses a line that is not on this order", () => {
+    // A refund recorded against another order's line would take money off a
+    // product that never returned anything.
+    expect(resolve({ lineIds: ["line-a", "line-from-another-order"] })).toEqual({
+      ok: false,
+      reason: "unknown_line",
+      capMinor: 0,
+    });
+  });
+
+  it("caps a line at what the buyer paid for it, not at its price, when a coupon discounted the order", () => {
+    // A 100 coupon on two 500 lines: the buyer paid 900, so 450 for each line. A
+    // refund of A's line cannot give back the 500 it was priced at.
+    const couponed = resolve({ amountMinor: 500_00, orderTotalMinor: 900_00 });
+    expect(couponed).toEqual({ ok: false, reason: "amount_above_lines", capMinor: 450_00 });
+
+    const allowed = resolve({ amountMinor: 450_00, orderTotalMinor: 900_00 });
+    expect(allowed).toEqual({
+      ok: true,
+      allocations: [{ lineId: "line-a", productId: "product-a", amountMinor: 450_00 }],
+    });
+  });
+
+  it("splits an amount over two lines in whole piasters that add up to the amount", () => {
+    // 333.33 over two equal lines cannot be halved in piasters. Rounding each line
+    // on its own would give 166.67 twice - one piaster more than was refunded -
+    // and a card built from those parts would carry the difference forever.
+    const result = resolve({ amountMinor: 333_33, lineIds: ["line-a", "line-b"] });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const parts = result.allocations.map((allocation) => allocation.amountMinor);
+    expect(parts.reduce((sum, part) => sum + part, 0)).toBe(333_33);
+    expect(Math.max(...parts) - Math.min(...parts)).toBeLessThanOrEqual(1);
+    // Ties go to the lower line id, so a replayed decision cannot land differently.
+    expect(parts).toEqual([166_67, 166_66]);
+  });
+
+  it("leaves nothing on a line an earlier decision already gave back", () => {
+    // A reopened case or a second case on the same order must not refund the same
+    // money twice. What the earlier decision took is read, not recomputed.
+    const taken = new Map([["line-a", 500_00]]);
+    expect(resolve({ amountMinor: 1, takenMinor: taken })).toEqual({
+      ok: false,
+      reason: "amount_above_lines",
+      capMinor: 0,
+    });
+    // and the line that was not refunded still holds its own money
+    expect(resolve({ amountMinor: 500_00, lineIds: ["line-b"], takenMinor: taken })).toMatchObject({
+      ok: true,
+      allocations: [{ lineId: "line-b", amountMinor: 500_00 }],
+    });
+  });
+
+  it("records no lines for a decision that moves no money", () => {
+    // no_refund and replacement are decisions about the order. Recording lines
+    // would tell a later reader money went back for a product it never did.
+    expect(resolve({ outcome: "no_refund", refunds: false, amountMinor: 0 })).toEqual({
+      ok: true,
+      allocations: [],
+    });
+  });
+
+  it("gives back nothing on an order whose lines were free", () => {
+    // Every line at zero: there is no money to allocate, and a refund of it can
+    // only be zero.
+    const free = [{ id: "line-a", productId: "product-a", quantity: 2, price: 0 }];
+    expect(
+      allocateDecisionLines({
+        outcome: "full_refund",
+        refunds: true,
+        amountMinor: 0,
+        lines: free,
+        orderTotalMinor: 0,
+      }),
+    ).toEqual({ ok: true, allocations: [{ lineId: "line-a", productId: "product-a", amountMinor: 0 }] });
   });
 });

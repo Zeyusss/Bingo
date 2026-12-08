@@ -744,12 +744,17 @@ export const requestSellerAnswer = async (req: Request, res: Response, next: Nex
 export const decide = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const adminId = String((req as any).user?.id);
-    const { outcome, amountMinor, reasonCode, note } = req.body ?? {};
+    const { outcome, amountMinor, reasonCode, note, lineIds } = req.body ?? {};
     const result = await decideCase({
       caseId: String(req.params.id),
       actorId: adminId,
       outcome: String(outcome ?? ""),
       amountMinor: amountMinor === undefined || amountMinor === null ? null : Number(amountMinor),
+      // The order lines the refund gives back (row 804). Not coerced from a
+      // single value: a caller that sends one line id as a bare string would be
+      // read as a list of characters, and the decision would refuse a line of
+      // "l" rather than refund what it named.
+      lineIds: Array.isArray(lineIds) ? lineIds.map((id: unknown) => String(id)) : null,
       reasonCode: reasonCode ? String(reasonCode) : null,
       note: note ? String(note).slice(0, 1000) : null,
     });

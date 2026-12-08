@@ -23,9 +23,19 @@ jest.mock("@packages/libs/prisma", () => {
     order_cases: { update: jest.fn(), updateMany: jest.fn(), findMany: jest.fn(async () => []) },
   };
   const prisma: any = {
-    order_cases: { findUnique: jest.fn(), update: jest.fn(), updateMany: jest.fn() },
+    order_cases: {
+      findUnique: jest.fn(),
+      findMany: jest.fn(async () => [{ id: "case-1" }]),
+      update: jest.fn(),
+      updateMany: jest.fn(),
+    },
     orders: { findUnique: jest.fn() },
-    case_events: { create: jest.fn() },
+    // Row 804: a refunding decision names the order lines it gives back, and the
+    // allocations earlier decisions made are read from their case events.
+    order_items: {
+      findMany: jest.fn(async () => [{ id: "line-1", productId: "product-1", quantity: 1, price: 100 }]),
+    },
+    case_events: { create: jest.fn(), findMany: jest.fn(async () => []) },
     notifications: { create: jest.fn() },
     shops: { findUnique: jest.fn() },
     ledger_entries: { findFirst: jest.fn(), create: jest.fn() },
