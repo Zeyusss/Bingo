@@ -98,10 +98,24 @@ export const destinationAgeLabel = (
  */
 export const settledParts = (
   row: QueueRow,
-): { figure: string; on: string | null; ref: string | null } | null => {
+): { figure: string; on: string | null; ref: string | null; settledShort: boolean } | null => {
   if (row.status !== "paid") return null;
   return {
     figure: typeof row.settledMinor === "number" ? formatEgp(row.settledMinor / 100) : "\u2014",
+    // Whether the rail sent less than the seller asked for. The figure is already on the row
+    // either way; this is what lets it point instead of merely not lying. Computed here, beside
+    // the figure it qualifies, so the screen cannot highlight one reading of a row and print
+    // another. A row whose settled figure was never recorded is not short: absent is not a
+    // shortfall, and painting a dash amber would report one nothing measured. The comparison is
+    // strict rather than a difference, and it is written down here as a defence: the pay arm of
+    // `seller-withdrawal-decision.ts` refuses a missing figure (:252-261, 400) and a figure above
+    // the request (:262-268, 409), and `withdrawal-decide.ts:77` feeds the request's own
+    // amountMinor into that decision, so for every row it can write `!==` and `<` agree. What the
+    // strict form buys is that the rule is stated where a later edit can see it, and that a page
+    // subtracting in one direction cannot print a negative the first time a row arrives from
+    // outside that path - a manual correction, a future writer, a restored backup.
+    settledShort:
+      typeof row.settledMinor === "number" && row.settledMinor < row.amountMinor,
     // The date is its own clause and it is dropped when there is none: a row paid before the
     // settled time was recorded still says how much and under which reference, and printing
     // "on" with nothing after it reads as a missing value where there is simply no date.
@@ -555,7 +569,14 @@ const WithdrawalsQueuePage = () => {
                     // column broke "TRX-7710" at its own hyphen. The date is held together the
                     // same way, and the leading amount may wrap where it needs to.
                     <div className="text-sm text-gray-700">
-                      {`settled ${settled.figure}`}
+                      {/* The clause carries the amber when the rail settled short, and only
+                          then. The date and the reference stay muted: they read the same on a
+                          short row as on an exact one, so colouring them would say the timing
+                          or the reference was the problem. One clause, one figure, one
+                          spelling - the shared formatter's. */}
+                      <span className={settled.settledShort ? "font-medium text-amber-700" : undefined}>
+                        {`settled ${settled.figure}`}
+                      </span>
                       {settled.on ? (
                         <>
                           {" "}
