@@ -334,7 +334,13 @@ export const readShopLedger = async (
  */
 export const heldMinorForShop = async (shopId: string): Promise<number> => {
   const frozen = (await prisma.orders.findMany({
-    where: { shopId, fundsFrozenAt: { isSet: true } },
+    // `not: null`, not `isSet: true`: Prisma's isSet matches a field that holds an
+    // explicit null, and the release writes exactly that (case-decision.ts sets
+    // fundsFrozenAt: null). A released case kept its earning in this figure for the
+    // life of the order, and the wallet showed a seller money a case was holding when
+    // nothing was held. Measured on a real mongod: absent is matched by isSet:false
+    // and not by isSet:true; explicit null is matched by isSet:true.
+    where: { shopId, fundsFrozenAt: { not: null } },
     select: { id: true },
   })) as Array<{ id: string }>;
   if (frozen.length === 0) return 0;

@@ -977,3 +977,31 @@ describe("a cash refund settled through a case", () => {
     expect(after).toHaveLength(1);
   });
 });
+
+describe("a hold that is released", () => {
+  it("releases the hold when the case releases it, rather than holding it for the life of the order", async () => {
+    // The release writes fundsFrozenAt: null (case-decision.ts), and Prisma's
+    // isSet: true matches an explicitly-null field. Measured on a real mongod: a doc
+    // with the field absent is matched by isSet: false and not by isSet: true, and a
+    // doc holding explicit null is matched by isSet: true. So a released case kept its
+    // earning in heldMinor forever, and the wallet told the seller a case was holding
+    // money that nothing was holding.
+    const fresh = await makeShop();
+    const orderId = await makeOrder({
+      shopId: fresh.shopId,
+      deliveredAt: "2026-11-18T10:00:00Z",
+      total: 500,
+      platformFeeMinor: 5000,
+    });
+    await setOrder(orderId, { paymentIntentId: "pi_hold", fundsHeldBy: "platform" });
+    await syncSellerLedgerForOrder(orderId);
+    const { heldMinorForShop } = require("../../apps/order-service/src/utils/seller-ledger-write");
+    expect(await heldMinorForShop(fresh.shopId)).toBe(0);
+
+    await setOrder(orderId, { fundsFrozenAt: new Date("2026-11-20T10:00:00Z") });
+    expect(await heldMinorForShop(fresh.shopId)).toBe(45000);
+
+    await setOrder(orderId, { fundsFrozenAt: null });
+    expect(await heldMinorForShop(fresh.shopId)).toBe(0);
+  });
+});
