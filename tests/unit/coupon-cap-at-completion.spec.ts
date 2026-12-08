@@ -244,13 +244,18 @@ describe("a claim the sweep returned before the money arrived", () => {
     // count - otherwise the count stays one low for good, because the seed only
     // runs when the document does not exist.
     db.coupon_claims.deleteMany.mockResolvedValue({ count: 0 });
+    // The redemption this completion writes is one of the rows the allowance counts,
+    // so the ceiling read for the take-back is one use and the count the sweep handed
+    // back sits below it. The limit check before the write reads the rows without it:
+    // no redemption yet, which is why this order may still complete.
+    db.coupon_redemptions.count.mockResolvedValueOnce(0).mockResolvedValue(1);
 
     const completed = await complete(order({ sessionId: "session-a" }));
 
     expect(completed.map((o: any) => o.id)).toEqual(["order-1"]);
     expect(db.coupon_redemptions.create).toHaveBeenCalledTimes(1);
     expect(db.coupon_user_usage.updateMany).toHaveBeenCalledWith({
-      where: { couponId: "d1", userId: "buyer-1" },
+      where: { couponId: "d1", userId: "buyer-1", count: { lt: 1 } },
       data: { count: { increment: 1 } },
     });
   });

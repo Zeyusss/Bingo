@@ -10,7 +10,11 @@ const tx = {
     findFirst: jest.fn().mockResolvedValue(null),
     deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
     create: jest.fn().mockResolvedValue({}),
+    // The take-back reads the rows that justify a use before it moves the count:
+    // the redemption the undo just put back is one of them.
+    count: jest.fn().mockResolvedValue(1),
   },
+  coupon_claims: { count: jest.fn().mockResolvedValue(0) },
   discount_codes: { updateMany: jest.fn().mockResolvedValue({ count: 1 }), findUnique: jest.fn() },
   coupon_user_usage: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
 };
@@ -344,10 +348,15 @@ describe("cancelOrder", () => {
       where: { couponId: "code-1", userId: "user-1", count: { gt: 0 } },
       data: { count: { decrement: 1 } },
     });
-    expect(tx.coupon_user_usage.updateMany).toHaveBeenCalledWith({
-      where: { couponId: "code-1", userId: "user-1" },
-      data: { count: { increment: 1 } },
-    });
+    // The allowance took the use again. What is asserted is that the increment
+    // landed on this buyer's row, not the whole where: the take-back now carries a
+    // ceiling, and pinning the object here would go red on any future guard while
+    // the increment still landed. The ceiling itself is pinned by its own case.
+    const tookBack = tx.coupon_user_usage.updateMany.mock.calls.filter(
+      (call: any[]) => call[0]?.data?.count?.increment === 1,
+    );
+    expect(tookBack).toHaveLength(1);
+    expect(tookBack[0][0].where).toMatchObject({ couponId: "code-1", userId: "user-1" });
   });
 
   it("leaves the counter alone but still re-takes the redemption when the code is at its last use", async () => {

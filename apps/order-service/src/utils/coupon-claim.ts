@@ -426,8 +426,15 @@ export const retakeCouponUse = async ({
   userId: string;
 }) => {
   if (!userId) return;
+  // The ceiling is the number of rows that justify a use, read rather than
+  // assumed: a redemption row or a claim row is what the allowance counts (see
+  // heldUseWhere), so a stored count already at that number is not one short of
+  // anything and this call has nothing to add. Both callers write the redemption
+  // row this follows in the same transaction, so the read sees it, and the count
+  // is then at most the rows behind it however many times it is called.
+  const held = await countHeldCouponUses({ prisma, couponId, userId });
   await prisma.coupon_user_usage.updateMany({
-    where: { couponId, userId },
+    where: { couponId, userId, count: { lt: held } },
     data: { count: { increment: 1 } },
   });
 };

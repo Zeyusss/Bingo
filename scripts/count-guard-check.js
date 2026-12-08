@@ -426,10 +426,10 @@ const ALLOW = [
     file: "apps/order-service/src/utils/coupon-claim.ts",
     fn: "retakeCouponUse",
     stmt:
-      "prisma.coupon_user_usage.updateMany({ where: { couponId, userId }, data: { count: { increment: 1 } }, })",
+      "prisma.coupon_user_usage.updateMany({ where: { couponId, userId, count: { lt: held } }, data: { count: { increment: 1 } }, })",
     reason:
-      "A miss self-heals on the next claim: an absent allowance document is seeded from the buyer's redemption rows, and the row this call follows is already one of them. Reading the count would give nobody anything to act on.",
-    fnHash: "f4c75ed22ee03d0b",
+      "Bounded by the rows that justify a use: the allowance is read from the redemption and claim rows first, and this write only lands while the stored count is below that number, so a repeated call for the same use adds nothing and the count cannot be pushed above the rows behind it. A miss is still harmless - an absent allowance document is seeded from the buyer's redemption rows on the next claim.",
+    fnHash: "eb4fcad5041c8841",
   },
   {
     rule: "A",
