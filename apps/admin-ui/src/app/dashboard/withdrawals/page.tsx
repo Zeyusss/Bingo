@@ -101,7 +101,11 @@ export const settledLine = (row: QueueRow): string | null => {
   const figure =
     typeof row.settledMinor === "number" ? formatEgp(row.settledMinor / 100) : "\u2014";
   const ref = row.payoutReference ? ` \u00b7 ref ${row.payoutReference}` : "";
-  return `settled ${figure} on ${when(row.settledAt)}${ref}`;
+  // The date is its own clause and it is dropped when there is none: a row paid before the
+  // settled time was recorded still says how much and under which reference, and printing
+  // "on" with nothing after it reads as a missing value where there is simply no date.
+  const on = row.settledAt ? ` on ${when(row.settledAt)}` : "";
+  return `settled ${figure}${on}${ref}`;
 };
 
 const when = (value?: string | null) =>

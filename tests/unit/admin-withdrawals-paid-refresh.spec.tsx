@@ -104,3 +104,10 @@ it("refreshes the paid list when a payout is recorded from this screen", async (
   expect(invalidated).toHaveBeenCalledWith({ queryKey: ["admin-withdrawal-paid-queue"] });
 });
 
+it("drops the date clause for a row paid before the settled time was recorded", () => {
+  // No date to print: the line says what left and under which reference, and leaves the date
+  // clause out rather than printing the word "on" with nothing after it.
+  const line = settledLine({ ...paidRow, settledAt: null } as any);
+  expect(line).toBe("settled 445.00 EGP \u00b7 ref TRX-8891");
+  expect(line).not.toMatch(/\bon\b/);
+});
