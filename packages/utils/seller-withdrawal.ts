@@ -41,6 +41,8 @@ export const isWalletIssuer = (value: unknown): boolean =>
 export const isBankIssuer = (value: unknown): boolean =>
   typeof value === "string" && (BANK_ISSUERS as readonly string[]).includes(value);
 
+import { formatEgp } from "./currency";
+
 /** One EGP, in the minor units every amount here is stated in. */
 const EGP = 100;
 
@@ -161,8 +163,6 @@ export const WALLET_CAP_MINOR = {
   perMonth: 200_000 * EGP,
 } as const;
 
-const egp = (minor: number): string => (minor / EGP).toFixed(2);
-
 export type WithdrawalAmountInput = {
   issuer?: string | null;
   amountMinor: number;
@@ -202,23 +202,23 @@ export const withdrawalAmountRefusal = (input: WithdrawalAmountInput): string | 
 
   const minimum = MINIMUM_MINOR_BY_ISSUER[input.issuer];
   if (minimum !== undefined && amount < minimum) {
-    return `The smallest payout on this channel is ${egp(minimum)} EGP.`;
+    return `The smallest payout on this channel is ${formatEgp(minimum / 100)}.`;
   }
 
   if (!isWalletIssuer(input.issuer)) return null;
 
   if (amount > WALLET_CAP_MINOR.perTransaction) {
-    return `A wallet payout is capped at ${egp(WALLET_CAP_MINOR.perTransaction)} EGP.`;
+    return `A wallet payout is capped at ${formatEgp(WALLET_CAP_MINOR.perTransaction / 100)}.`;
   }
   const today = Math.max(0, Math.round(Number(input.sentTodayMinor ?? 0)));
   if (today + amount > WALLET_CAP_MINOR.perDay) {
     const left = Math.max(0, WALLET_CAP_MINOR.perDay - today);
-    return `This wallet has ${egp(today)} EGP committed today and can take ${egp(left)} EGP more before the daily cap of ${egp(WALLET_CAP_MINOR.perDay)} EGP.`;
+    return `This wallet has ${formatEgp(today / 100)} committed today and can take ${formatEgp(left / 100)} more before the daily cap of ${formatEgp(WALLET_CAP_MINOR.perDay / 100)}.`;
   }
   const month = Math.max(0, Math.round(Number(input.sentThisMonthMinor ?? 0)));
   if (month + amount > WALLET_CAP_MINOR.perMonth) {
     const left = Math.max(0, WALLET_CAP_MINOR.perMonth - month);
-    return `This wallet has ${egp(month)} EGP committed this month and can take ${egp(left)} EGP more before the monthly cap of ${egp(WALLET_CAP_MINOR.perMonth)} EGP.`;
+    return `This wallet has ${formatEgp(month / 100)} committed this month and can take ${formatEgp(left / 100)} more before the monthly cap of ${formatEgp(WALLET_CAP_MINOR.perMonth / 100)}.`;
   }
   return null;
 };
