@@ -355,3 +355,20 @@ describe("the refund event identity", () => {
     expect(refundEventIdOf([{ id: "  " }, {}])).toBeUndefined();
   });
 });
+
+describe("a ledger row written before the direction column existed", () => {
+  const now = new Date("2026-12-08T00:00:00Z");
+
+  it("counts as a credit, because every row was a credit then", () => {
+    // The column arrived with the wallet; rows before it carry no direction at all. Read
+    // as "anything that is not a credit is a debit", the seller's own money is subtracted
+    // from their balance, and a guard that asks whether re-holding an order would create
+    // a debt answers yes when nothing is owed.
+    const balance = walletBalanceOf(
+      [{ entryType: SELLER_ENTRY.earning, amountMinor: 45000, availableAt: new Date("2026-12-07T00:00:00Z") } as any],
+      { now },
+    );
+    expect(balance.availableMinor).toBe(45000);
+    expect(balance.withdrawnMinor).toBe(0);
+  });
+});

@@ -906,7 +906,11 @@ export const reopenCase = async (req: Request, res: Response, next: NextFunction
           // amount alone treats a debit as a credit: a debit earning - the shape row
           // 1053's writer produces when the fee share comes out negative - would be
           // added here and the reopen refused for money the order never had.
-          const signed = row?.direction === "credit" ? amount : -amount;
+          // Anything that is not a debit is a credit: rows written before the
+          // direction column existed carry none, and every row was a credit then. A
+          // legacy credit read as a debit nets the take-back to zero and lets the reopen
+          // through, which is the unsafe direction.
+          const signed = row?.direction === "debit" ? -amount : amount;
           if (row?.entryType === SELLER_ENTRY.reversal || row?.entryType === SELLER_ENTRY.chargeback) {
             // Money already gone, so it nets whether or not the credit matured, which is
             // the rule heldMinorForShop follows once the row is frozen.

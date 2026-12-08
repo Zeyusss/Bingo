@@ -163,6 +163,25 @@ describe("reopening a case when the seller's money may already be gone", () => {
     expect(r.json).toHaveBeenCalledWith({ reopened: true, reservationReleased: true });
   });
 
+  it("refuses on a legacy credit row that carries no direction at all", async () => {
+    // Rows written before the direction column existed carry none, and before it existed
+    // every row was a credit. Read as "anything not credit is a debit", a legacy credit
+    // nets the take-back to zero and the reopen goes through with money to take back -
+    // the unsafe direction. The default is therefore credit, here and in walletBalanceOf.
+    ledgerWrite.readShopLedger.mockResolvedValue([
+      { orderId: "order-1", entryType: "sale_earning", amountMinor: 90_00, availableAt: daysAgo(9) },
+      withdrawal(90_00),
+    ]);
+
+    const r = await run();
+
+    expect(r.status).toHaveBeenCalledWith(409);
+    expect(r.json.mock.calls[0][0].message).toBe(
+      `The seller's wallet holds ${formatEgp(0)} of the ${formatEgp(90)} this order's earning would take back if it were held again, short by ${formatEgp(90)}. Reopening would put the wallet into debt for money the seller no longer holds, so the case was not reopened and nothing was changed.`,
+    );
+    expect(prisma.__tx.order_cases.updateMany).not.toHaveBeenCalled();
+  });
+
   it("refuses when the wallet holds no earning row for the order", async () => {
     // Not zero: unknown. Nothing can say what a re-hold would take, and case-release
     // refuses the same state as earning_unknown rather than writing a zero.
