@@ -1,0 +1,50 @@
+import prisma from "@packages/libs/prisma";
+import { walletBalanceOf } from "@packages/utils/seller-ledger";
+import { COUNTED_TOWARD_CAPS } from "@packages/utils/seller-withdrawal";
+import {
+  heldMinorForShop,
+  reservedRefundHoldMinorForShop,
+  readShopLedger,
+} from "./seller-ledger-write";
+import type { ShopWalletFigures } from "./withdrawal-queue-figures";
+
+/**
+ * What a shop holds right now, in the same terms the seller's own screen uses.
+ *
+ * The subtraction itself is not repeated here: `walletBalanceOf` is the one place a balance is
+ * derived, and this only gathers the three facts it needs beyond the ledger rows - what a case
+ * is holding, what refunds have reserved, and what the seller has already asked for and nobody
+ * has decided. Both this and the seller's wallet route call that function with those facts, so
+ * the admin's figure and the seller's figure cannot drift apart.
+ *
+ * Read-only and per shop. A caller with a page of rows reads each distinct shop once, never
+ * once per row.
+ */
+export const shopWalletFigures = async (shopId: string): Promise<ShopWalletFigures> => {
+  const [rows, heldMinor, refundReservedMinor, pendingRequests] = await Promise.all([
+    readShopLedger(shopId),
+    heldMinorForShop(shopId),
+    reservedRefundHoldMinorForShop(shopId),
+    prisma.withdrawal_requests.findMany({
+      where: { shopId, status: { in: [...COUNTED_TOWARD_CAPS] } },
+      select: { amountMinor: true },
+    }),
+  ]);
+  const pendingRequestMinor = pendingRequests.reduce(
+    (sum: number, row: any) => sum + Math.max(0, Math.round(Number(row.amountMinor) || 0)),
+    0,
+  );
+  const balance = walletBalanceOf(rows, {
+    now: new Date(),
+    heldMinor,
+    pendingRequestMinor,
+    refundReservedMinor,
+  });
+  return {
+    availableMinor: Math.max(0, balance.availableMinor),
+    owedMinor: Math.max(0, -(balance.availableMinor + balance.refundReservedMinor)),
+    heldMinor,
+    pendingRequestMinor,
+    refundReservedMinor,
+  };
+};

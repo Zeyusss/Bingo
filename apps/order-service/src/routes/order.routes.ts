@@ -480,8 +480,9 @@ router.post(
   requestWithdrawal
 );
 // The queue of what is waiting to be paid. Read-only and masked: an admin cannot edit a
-// destination anywhere in this service, and this read cannot hand them an identifier to
-// edit because it never selects one.
+// destination anywhere in this service. The handler selects each row's methodId only to
+// look up how old the destination is, and strips it before answering, so the payload carries
+// the age and never the id, and no route acts on a destination id from an admin.
 router.get(
   "/admin/seller-withdrawals",
   isAuthenticated,

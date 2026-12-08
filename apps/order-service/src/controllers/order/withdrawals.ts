@@ -26,6 +26,9 @@ import {
   startOfDayIn,
 } from "@packages/utils/day-window";
 import { decideWithdrawalById } from "../../utils/withdrawal-decide";
+import { withShopAndSellerNames } from "../../utils/withdrawal-queue-names";
+import { shopWalletFigures } from "../../utils/shop-wallet-figures";
+import { attachDestinationAge, attachShopFigures } from "../../utils/withdrawal-queue-figures";
 
 // The seller asking to be paid.
 //
@@ -443,13 +446,17 @@ export const adminWithdrawalQueue = async (_req: any, res: Response, next: any) 
     const rows = await prisma.withdrawal_requests.findMany({
       where: { status: { in: ["pending", "approved"] } },
       orderBy: { requestedAt: "asc" },
-      take: 100,
+      // One more than the page shows: with exactly 100 waiting requests `rows.length >= 100`
+      // claimed the list had been cut and the screen promised a rest that was empty. The
+      // 101st row is read only to answer that question and is not returned.
+      take: 101,
       select: {
         id: true,
         shopId: true,
         sellerId: true,
         amountMinor: true,
         currency: true,
+        methodId: true,
         methodType: true,
         methodMasked: true,
         status: true,
@@ -458,11 +465,65 @@ export const adminWithdrawalQueue = async (_req: any, res: Response, next: any) 
         decidedBy: true,
         decisionNote: true,
         payoutReference: true,
+        // The promise stored at approval. The seller reads it; the admin paying had no way to
+        // see it again, so the one screen that has to honour it could not read it.
+        settlementExpectation: true,
       },
     });
+    const page = rows.length > 100 ? rows.slice(0, 100) : rows;
+    // Two batched reads for the whole page, never one per row: the queue is up to 100 rows
+    // and a per-row lookup is 200 round trips on the screen an admin pays from.
+    const shopIds = [...new Set(page.map((row) => String(row.shopId)))];
+    const sellerIds = [...new Set(page.map((row) => String(row.sellerId)))];
+    const methodIds = [...new Set(page.map((row) => String(row.methodId)))];
+    const [shops, sellers, methods] = await Promise.all([
+      prisma.shops.findMany({ where: { id: { in: shopIds } }, select: { id: true, name: true } }),
+      prisma.sellers.findMany({
+        where: { id: { in: sellerIds } },
+        select: { id: true, name: true },
+      }),
+      prisma.seller_payout_methods.findMany({
+        where: { id: { in: methodIds } },
+        select: { id: true, createdAt: true },
+      }),
+    ]);
+    // What each shop holds, read once per distinct shop on the page rather than once per row,
+    // so an admin deciding whether to send money sees the figure at the moment they decide.
+    // A shop whose read fails carries null and the screen shows a dash: a missing figure must
+    // read as missing, not as zero, on the screen that releases money.
+    const figuresByShop = new Map<
+      string,
+      Awaited<ReturnType<typeof shopWalletFigures>> | null
+    >();
+    // Eight shops at a time rather than all of them at once: the page has nobody waiting on
+    // it, and opening a hundred ledgers and their holds simultaneously to save a second of
+    // wall clock is how one page becomes everyone's load.
+    for (let start = 0; start < shopIds.length; start += 8) {
+      await Promise.all(
+        shopIds.slice(start, start + 8).map(async (shopId) => {
+          try {
+            figuresByShop.set(shopId, await shopWalletFigures(shopId));
+          } catch (error) {
+            console.error("admin withdrawal queue: shop figures unread", shopId, error);
+            figuresByShop.set(shopId, null);
+          }
+        }),
+      );
+    }
     return res.status(200).json({
       success: true,
-      withdrawals: rows,
+      withdrawals: attachDestinationAge(
+        attachShopFigures(withShopAndSellerNames(page, shops, sellers), figuresByShop),
+        methods,
+      ),
+      // Every figure on this page was read in this one request, so one timestamp covers them
+      // all. The screen prints it, because a balance read at page load is a decision aid that
+      // goes stale while the tab sits open - and it can never be the guard.
+      figuresAsOf: new Date().toISOString(),
+      // The queue takes the 100 oldest waiting requests. Saying so is the difference between a
+      // list that is complete and a list nobody can tell was cut - and the extra row read above
+      // is what makes the sentence true rather than a guess.
+      hasMore: rows.length > 100,
     });
   } catch (error) {
     return next(error);
