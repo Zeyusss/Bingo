@@ -143,7 +143,7 @@ const Page = () => {
                 {/* Whether the cap is real, said plainly: the server counts the
                     same codes with the same rule when a code is saved (row 447),
                     so this is a limit and not a hint on this screen. */}
-                <p className="text-xs text-gray-400 mt-1">
+                <p className="text-xs text-gray-500 mt-1">
                   Checked when a code is saved, not only on this page
                 </p>
               </div>

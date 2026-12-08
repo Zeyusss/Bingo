@@ -86,11 +86,14 @@ it("keeps a stored discount when the request does not mention the sale price", a
 });
 
 it("refuses a value that is not a price, and says how to end the sale", async () => {
+  // The sentence is the seller's, in the same words as the hint beside the field:
+  // no column name, and it says what the field takes rather than naming a rule
+  // they did not break.
   const { next } = await save({ sale_price: "abc" });
 
   expect(db.products.updateMany).not.toHaveBeenCalled();
   expect(next.mock.calls[0][0].message).toBe(
-    "sale_price must be a number greater than 0, or empty to end the sale",
+    "Sale price must be above 0, or leave it empty to end the sale",
   );
 });
 
@@ -98,5 +101,5 @@ it("refuses zero the same way, because zero is not a price either", async () => 
   const { next } = await save({ sale_price: 0 });
 
   expect(db.products.updateMany).not.toHaveBeenCalled();
-  expect(next.mock.calls[0][0].message).toMatch(/or empty to end the sale/);
+  expect(next.mock.calls[0][0].message).toMatch(/leave it empty to end the sale/);
 });

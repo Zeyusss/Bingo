@@ -340,7 +340,7 @@ export const applyProductUpdate = async (
     ) {
       return next(
         new ValidationError(
-          "sale_price must be a number greater than 0, or empty to end the sale",
+          "Sale price must be above 0, or leave it empty to end the sale",
         ),
       );
     }
