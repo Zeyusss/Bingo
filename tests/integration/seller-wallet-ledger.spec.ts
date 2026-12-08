@@ -30,7 +30,12 @@ let prisma: any;
 let syncSellerLedgerForOrder: (
   orderId: string,
   options?: { refundEventId?: string; refundSettled?: boolean },
-) => Promise<{ written: string[]; skipped: string; dropped?: string | null }>;
+) => Promise<{
+  written: string[];
+  skipped: string;
+  dropped?: string | null;
+  refusals?: Array<{ orderId: string; movementKey: string; reason: string }>;
+}>;
 let readShopLedger: (shopId: string, options?: { limit?: number }) => Promise<any[]>;
 let heldMinorForShop: (shopId: string) => Promise<number>;
 let paidDirectlyToSellerMinor: (shopId: string) => Promise<number>;
@@ -40,6 +45,20 @@ let unattributedMinorForShop: (
 let discountMinorForShop: (shopId: string) => Promise<number>;
 let getSellerWallet: (req: any, res: any, next: any) => Promise<any>;
 let walletBalanceOf: any;
+let commitWithdrawalRequest: (
+  data: Record<string, unknown>,
+  idempotencyKey: string,
+  options: { shopId: string; capMinor: number },
+  client?: any,
+  hooks?: { afterPendingRead?: () => Promise<void> },
+) => Promise<{
+  ok: boolean;
+  reason?: string;
+  row?: any;
+  replay?: boolean;
+  pendingMinor?: number;
+  attempts: number;
+}>;
 
 const hexId = () =>
   Array.from({ length: 24 }, () => "0123456789abcdef"[Math.floor(Math.random() * 16)]).join("");
@@ -153,6 +172,18 @@ const rowsFor = async (orderId: string) =>
     orderBy: { idempotencyKey: "asc" },
   })) as any[];
 
+/**
+ * The shop's wallet as the seller reads it, at one fixed moment: the ledger summed,
+ * with what a case holds taken off. The moment matters - a release that has not
+ * happened yet is not available - so it is named here rather than left to now().
+ */
+const walletFor = async (shop: string) =>
+  walletBalanceOf(await readShopLedger(shop), {
+    now: new Date("2026-12-08T12:00:00Z"),
+    heldMinor: await heldMinorForShop(shop),
+    pendingRequestMinor: 0,
+  });
+
 const setOrder = async (orderId: string, data: Record<string, unknown>) => {
   await prisma.orders.update({ where: { id: orderId }, data });
 };
@@ -179,6 +210,25 @@ beforeAll(async () => {
     createIndexes: "ledger_entries",
     indexes: [{ key: { idempotencyKey: 1 }, name: "idempotencyKey_1", unique: true }],
   });
+  // A refusal is recorded once per order, movement and reason, and that is also an
+  // index rather than a check: the sync runs on every transition and on a schedule,
+  // and two runs can reach the same uncomputable movement at once.
+  // One hold row per shop: the document two commits collide on, so a second row would
+  // make the serialization point ambiguous.
+  await prisma.$runCommandRaw({
+    createIndexes: "withdrawal_holds",
+    indexes: [{ key: { shopId: 1 }, name: "shopId_1", unique: true }],
+  });
+  await prisma.$runCommandRaw({
+    createIndexes: "ledger_refusals",
+    indexes: [
+      {
+        key: { orderId: 1, movementKey: 1, reason: 1 },
+        name: "orderId_movementKey_reason",
+        unique: true,
+      },
+    ],
+  });
   const writer = require("../../apps/order-service/src/utils/seller-ledger-write");
   syncSellerLedgerForOrder = writer.syncSellerLedgerForOrder;
   readShopLedger = writer.readShopLedger;
@@ -188,6 +238,7 @@ beforeAll(async () => {
   discountMinorForShop = writer.discountMinorForShop;
   getSellerWallet = require("../../apps/order-service/src/controllers/order/wallet").getSellerWallet;
   walletBalanceOf = require("../../packages/utils/seller-ledger").walletBalanceOf;
+  commitWithdrawalRequest = require("../../apps/order-service/src/utils/withdrawal-commit").commitWithdrawalRequest;
 
   ({ shopId } = await makeShop());
 });
@@ -548,6 +599,391 @@ describe("a dispute before the seller earned anything", () => {
     const chargebacks = (await rowsFor(orderId)).filter((row) => row.entryType === "chargeback_loss");
     expect(chargebacks).toHaveLength(1);
     expect(chargebacks[0].amountMinor).toBe(45000);
+  });
+});
+
+describe("a dispute that is won", () => {
+  it("credits back exactly what the chargeback took, once", async () => {
+    // The debit is right when the bank takes the money. When the dispute is won the
+    // money comes back to the platform and it is the seller's again, so the debit
+    // has to be reversed - otherwise the wallet carries a loss that no longer exists
+    // and the seller stays short by it for good.
+    const fresh = await makeShop();
+    const orderId = await makeOrder({ shopId: fresh.shopId, deliveredAt: "2026-11-25T10:00:00Z" });
+    await syncSellerLedgerForOrder(orderId);
+    expect((await walletFor(fresh.shopId)).availableMinor).toBe(45000);
+
+    await setOrder(orderId, { refundStatus: "disputed" });
+    await syncSellerLedgerForOrder(orderId);
+    expect((await walletFor(fresh.shopId)).availableMinor).toBe(0);
+
+    // Won: the order stops being disputed, and the money is the seller's again.
+    await setOrder(orderId, { refundStatus: null });
+    const first = await syncSellerLedgerForOrder(orderId);
+    const replay = await syncSellerLedgerForOrder(orderId);
+
+    const credits = (await rowsFor(orderId)).filter((row) => row.entryType === "chargeback_won");
+    expect(credits).toHaveLength(1);
+    expect(credits[0].amountMinor).toBe(45000);
+    expect(credits[0].idempotencyKey).toBe(`order:${orderId}:chargeback:won`);
+    expect(first.written).toEqual([`order:${orderId}:chargeback:won`]);
+    // The same won dispute again is the same movement: the unique key refuses it.
+    expect(replay.written).toEqual([]);
+
+    const balance = await walletFor(fresh.shopId);
+    expect(balance.availableMinor).toBe(45000);
+    expect(balance.grossEarnedMinor).toBe(45000);
+    expect(balance.chargedBackMinor).toBe(45000);
+  });
+});
+
+describe("the same refund processed twice", () => {
+  it("writes one reversal and leaves the balance where it was", async () => {
+    const fresh = await makeShop();
+    const orderId = await makeOrder({ shopId: fresh.shopId, deliveredAt: "2026-11-25T10:00:00Z" });
+    await syncSellerLedgerForOrder(orderId);
+    await setOrder(orderId, { refundedMinor: 10000, refundStatus: "refunded" });
+
+    const first = await syncSellerLedgerForOrder(orderId, {
+      refundEventId: "re_twice",
+      refundSettled: true,
+    });
+    const afterFirst = await walletFor(fresh.shopId);
+    const second = await syncSellerLedgerForOrder(orderId, {
+      refundEventId: "re_twice",
+      refundSettled: true,
+    });
+    const afterSecond = await walletFor(fresh.shopId);
+
+    expect(first.written).toEqual([`order:${orderId}:reversal:re_twice`]);
+    expect(second.written).toEqual([]);
+    // 500.00 less a 100.00 refund leaves 400.00 kept, so a 40.00 fee and 360.00 for
+    // the seller. The second processing of the same refund changes neither.
+    expect(afterFirst.availableMinor).toBe(36000);
+    expect(afterSecond.availableMinor).toBe(36000);
+    expect((await rowsFor(orderId)).filter((row) => row.entryType === "sale_reversal")).toHaveLength(1);
+  });
+});
+
+describe("a refund the ledger cannot compute", () => {
+  it("records one refusal for the movement, even when two syncs race", async () => {
+    // The order's platform fee was never recorded, so neither the earning nor a
+    // settled refund's share can be computed. The money went back and the wallet
+    // cannot say how much of it was the seller's: that is a recorded refusal, not a
+    // skip, and two runs racing it still leave one row.
+    const fresh = await makeShop();
+    const orderId = await makeOrder({ shopId: fresh.shopId, deliveredAt: "2026-11-25T10:00:00Z" });
+    await prisma.orders.update({
+      where: { id: orderId },
+      // 0 is the state a card order is in when its fee was never recorded: the
+      // column defaults to 0 and the write that records the fee never ran.
+      data: { platformFeeMinor: 0, refundedMinor: 10000, refundStatus: "refunded" },
+    });
+
+    const results = await Promise.all([
+      syncSellerLedgerForOrder(orderId, { refundEventId: "re_unknown", refundSettled: true }),
+      syncSellerLedgerForOrder(orderId, { refundEventId: "re_unknown", refundSettled: true }),
+    ]);
+
+    const refusals = await prisma.ledger_refusals.findMany({ where: { orderId } });
+    expect(refusals).toHaveLength(1);
+    expect(refusals[0].reason).toBe("earning-unknown");
+    expect(refusals[0].movementKey).toBe(`order:${orderId}:reversal`);
+    // Both runs report it, because both refused to write the movement.
+    expect(
+      results.flatMap((result) => (result.refusals ?? []).map((refusal) => refusal.reason)),
+    ).toEqual(["earning-unknown", "earning-unknown"]);
+    // Nothing was credited: with no recorded fee there is no earning to write.
+    expect(await rowsFor(orderId)).toHaveLength(0);
+  });
+});
+
+describe("two withdrawal requests at once", () => {
+  it("commits one and refuses the other, because the balance check and the insert cannot be separated", async () => {
+    // The hole this closes: the decision reads the balance once, so two requests made
+    // together both see 100.00 available and both pass "amount <= available". Two distinct
+    // idempotency keys are two distinct requests, so the unique key does not stop the
+    // second - 200.00 would be committed against a 100.00 balance. The commit bumps the
+    // shop's hold document inside the transaction, Mongo aborts one of the two, and the
+    // retry re-reads the pending rows and refuses.
+    const fresh = await makeShop();
+    // A cash order whose money reached the platform: the seller's 100.00 is available now.
+    const orderId = await makeOrder({
+      shopId: fresh.shopId,
+      total: 100,
+      platformFeeMinor: 0,
+      paymentMethod: "Cash on Delivery",
+      fundsHeldBy: null,
+      cashRemittedAt: "2026-11-20T10:00:00Z",
+    });
+    await syncSellerLedgerForOrder(orderId);
+
+    const capMinor = (await walletFor(fresh.shopId)).availableMinor;
+    expect(capMinor).toBe(10000);
+
+    const request = (idempotencyKey: string) => ({
+      shopId: fresh.shopId,
+      sellerId: fresh.sellerId,
+      amountMinor: 10000,
+      currency: "EGP",
+      methodId: hexId(),
+      methodType: "vodafone",
+      methodIdentifierHash: "hash_race",
+      methodMasked: "•••• 5678",
+      status: "pending",
+      requestedAt: new Date(),
+      idempotencyKey,
+    });
+
+    const [first, second] = await Promise.all([
+      commitWithdrawalRequest(request("race-key-0001"), "race-key-0001", {
+        shopId: fresh.shopId,
+        capMinor,
+      }),
+      commitWithdrawalRequest(request("race-key-0002"), "race-key-0002", {
+        shopId: fresh.shopId,
+        capMinor,
+      }),
+    ]);
+
+    const outcomes = [first, second];
+    expect(outcomes.filter((outcome) => outcome.ok)).toHaveLength(1);
+    expect(outcomes.filter((outcome) => !outcome.ok)).toHaveLength(1);
+    expect(outcomes.find((outcome) => !outcome.ok)?.reason).toBe("no-headroom");
+
+    const rows = await prisma.withdrawal_requests.findMany({ where: { shopId: fresh.shopId } });
+    expect(rows).toHaveLength(1);
+    expect(rows[0].amountMinor).toBe(10000);
+
+    // And the wallet agrees: the one committed request is what stands between the seller
+    // and the balance, so nothing is available to ask for again.
+    const after = walletBalanceOf(await readShopLedger(fresh.shopId), {
+      now: new Date("2026-12-08T12:00:00Z"),
+      heldMinor: await heldMinorForShop(fresh.shopId),
+      pendingRequestMinor: 10000,
+    });
+    expect(after.availableMinor).toBe(0);
+  });
+});
+
+describe("a burst of withdrawal requests with room for all of them", () => {
+  it("accepts every request a seller's own burst produces, and tells none to come back", async () => {
+    // This guards the per-process queue and the seller's experience, NOT the hold
+    // document. The ten run one at a time inside this process, each read sees the previous
+    // insert, and the serialization point is never touched - delete the bump and this case
+    // still passes. The case that guards the hold document is the tight-cap one below
+    // ("commits one and refuses the other, because the balance check and the insert cannot
+    // be separated"), which forces the overlap through the barrier hook.
+    //
+    // What it is for: with the money there and the requests colliding, the losers used to
+    // exhaust their attempts and be told "another withdrawal request for this shop is being
+    // written right now". Ten requests of 100.00 against 1000.00 available must all commit,
+    // and a seller must never be told to come back when the answer is simply yes.
+    //
+    // The queue is per process, and that is the caveat to carry: in a deployment with
+    // several, one seller's burst splits across them, the queue does not apply, and what is
+    // left is the hold document plus the retry backoff. This case is one process, so it
+    // cannot say anything about that.
+    const fresh = await makeShop();
+    const orderId = await makeOrder({
+      shopId: fresh.shopId,
+      total: 1000,
+      platformFeeMinor: 0,
+      paymentMethod: "Cash on Delivery",
+      fundsHeldBy: null,
+      cashRemittedAt: "2026-11-20T10:00:00Z",
+    });
+    await syncSellerLedgerForOrder(orderId);
+    const capMinor = (await walletFor(fresh.shopId)).availableMinor;
+    expect(capMinor).toBe(100000);
+
+    const request = (index: number) => ({
+      shopId: fresh.shopId,
+      sellerId: fresh.sellerId,
+      amountMinor: 10000,
+      currency: "EGP",
+      methodId: hexId(),
+      methodType: "vodafone",
+      methodIdentifierHash: "hash_burst",
+      methodMasked: "•••• 5678",
+      status: "pending",
+      requestedAt: new Date(),
+      idempotencyKey: `burst-key-000${index}`,
+    });
+
+    const outcomes = await Promise.all(
+      Array.from({ length: 10 }, (_unused, index) =>
+        commitWithdrawalRequest(request(index), `burst-key-000${index}`, {
+          shopId: fresh.shopId,
+          capMinor,
+        }),
+      ),
+    );
+
+    const refused = outcomes.filter((outcome) => !outcome.ok);
+    expect(refused.map((outcome) => outcome.reason)).toEqual([]);
+    expect(outcomes.filter((outcome) => outcome.ok)).toHaveLength(10);
+
+    const rows = await prisma.withdrawal_requests.findMany({ where: { shopId: fresh.shopId } });
+    expect(rows).toHaveLength(10);
+    const committed = rows.reduce((total: number, row: any) => total + Number(row.amountMinor), 0);
+    expect(committed).toBe(100000);
+    expect(committed).toBeLessThanOrEqual(capMinor);
+  });
+});
+
+describe("twenty forced contenders at one shop", () => {
+  it("commits all twenty, and never past the cap", async () => {
+    // Twenty at a size no seller produces, with the queue bypassed so every transaction's
+    // snapshot precedes every commit: the worst shape this design can be asked to carry,
+    // and the shape the attempt count was measured against. At eight attempts 19 runs of 20
+    // refused at least one of them busy; at sixteen all twenty commit, so this asserts all
+    // twenty rather than the money invariant alone. The invariant is asserted too - the
+    // committed total must never pass the cap.
+    const fresh = await makeShop();
+    const orderId = await makeOrder({
+      shopId: fresh.shopId,
+      total: 2000,
+      platformFeeMinor: 0,
+      paymentMethod: "Cash on Delivery",
+      fundsHeldBy: null,
+      cashRemittedAt: "2026-11-20T10:00:00Z",
+    });
+    await syncSellerLedgerForOrder(orderId);
+    const capMinor = (await walletFor(fresh.shopId)).availableMinor;
+    expect(capMinor).toBe(200000);
+
+    const contenders = 20;
+    const request = (index: number) => ({
+      shopId: fresh.shopId,
+      sellerId: fresh.sellerId,
+      amountMinor: 10000,
+      currency: "EGP",
+      methodId: hexId(),
+      methodType: "vodafone",
+      methodIdentifierHash: "hash_storm",
+      methodMasked: "•••• 5678",
+      status: "pending",
+      requestedAt: new Date(),
+      idempotencyKey: `storm-key-${String(index).padStart(4, "0")}`,
+    });
+
+    let arrived = 0;
+    let release: (() => void) | null = null;
+    const allIn = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const barrier = async () => {
+      arrived += 1;
+      if (arrived > contenders) return; // a retry passes straight through
+      if (arrived === contenders) release?.();
+      await allIn;
+    };
+
+    const outcomes = await Promise.all(
+      Array.from({ length: contenders }, (_unused, index) =>
+        commitWithdrawalRequest(
+          request(index),
+          `storm-key-${String(index).padStart(4, "0")}`,
+          { shopId: fresh.shopId, capMinor },
+          undefined,
+          { afterPendingRead: barrier },
+        ),
+      ),
+    );
+
+    const rows = await prisma.withdrawal_requests.findMany({ where: { shopId: fresh.shopId } });
+    const committed = rows.reduce((total: number, row: any) => total + Number(row.amountMinor), 0);
+    const accepted = outcomes.filter((outcome) => outcome.ok).length;
+
+    expect(committed).toBeLessThanOrEqual(capMinor);
+    expect(rows).toHaveLength(accepted);
+    // Nothing was committed that the caller was told had failed, and nothing was told it
+    // succeeded without a row.
+    expect(accepted).toBe(rows.length);
+    // And with sixteen attempts, every one of them is accepted: none is told to come back
+    // later when the money is there for it.
+    expect(outcomes.filter((outcome) => !outcome.ok).map((outcome) => outcome.reason)).toEqual([]);
+    expect(accepted).toBe(contenders);
+    expect(rows).toHaveLength(contenders);
+    expect(committed).toBe(contenders * 10000);
+  });
+});
+
+describe("two withdrawal requests that read before either writes", () => {
+  it("commits one, because the bump is what stops the second - not the timing", async () => {
+    // The case above usually passes without the serialization point, and that is why this
+    // one exists: two calls made in a row are offset by the round trip that creates the
+    // shop's hold row, so the loser reads a pending total that already includes the winner
+    // and refuses for the ordinary reason. Deleting the bump would leave that case green.
+    //
+    // Here both transactions are held after their pending read until each has read, so
+    // both snapshots precede both commits. Only the bump can then stop the second: its
+    // write collides with the winner's committed version, Mongo aborts it, and the retry
+    // re-reads and refuses. Remove the bump and this case writes two rows every run.
+    const fresh = await makeShop();
+    const orderId = await makeOrder({
+      shopId: fresh.shopId,
+      total: 100,
+      platformFeeMinor: 0,
+      paymentMethod: "Cash on Delivery",
+      fundsHeldBy: null,
+      cashRemittedAt: "2026-11-20T10:00:00Z",
+    });
+    await syncSellerLedgerForOrder(orderId);
+    const capMinor = (await walletFor(fresh.shopId)).availableMinor;
+    expect(capMinor).toBe(10000);
+
+    const request = (idempotencyKey: string) => ({
+      shopId: fresh.shopId,
+      sellerId: fresh.sellerId,
+      amountMinor: 10000,
+      currency: "EGP",
+      methodId: hexId(),
+      methodType: "vodafone",
+      methodIdentifierHash: "hash_overlap",
+      methodMasked: "•••• 5678",
+      status: "pending",
+      requestedAt: new Date(),
+      idempotencyKey,
+    });
+
+    let arrived = 0;
+    let release: (() => void) | null = null;
+    const bothRead = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const barrier = async () => {
+      arrived += 1;
+      if (arrived > 2) return; // a retry passes straight through
+      if (arrived === 2) release?.();
+      await bothRead;
+    };
+
+    const [first, second] = await Promise.all([
+      commitWithdrawalRequest(request("overlap-key-0001"), "overlap-key-0001", {
+        shopId: fresh.shopId,
+        capMinor,
+      }, undefined, { afterPendingRead: barrier }),
+      commitWithdrawalRequest(request("overlap-key-0002"), "overlap-key-0002", {
+        shopId: fresh.shopId,
+        capMinor,
+      }, undefined, { afterPendingRead: barrier }),
+    ]);
+
+    expect(arrived).toBeGreaterThanOrEqual(2);
+    const winners = [first, second].filter((outcome) => outcome.ok);
+    const losers = [first, second].filter((outcome) => !outcome.ok);
+    expect(winners).toHaveLength(1);
+    expect(losers).toHaveLength(1);
+    expect(losers[0].reason).toBe("no-headroom");
+    // The loser lost the conflict and retried: an attempt count of one would mean it was
+    // refused by its own read, which is the timing this case exists to rule out.
+    expect(losers[0].attempts).toBeGreaterThanOrEqual(2);
+
+    const rows = await prisma.withdrawal_requests.findMany({ where: { shopId: fresh.shopId } });
+    expect(rows).toHaveLength(1);
+    expect(rows[0].amountMinor).toBe(10000);
   });
 });
 

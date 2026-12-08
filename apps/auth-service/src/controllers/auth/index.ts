@@ -11,7 +11,7 @@ export { sellerForgetPassword } from "./password";
 export { verifySellerForgetPasswordOtp } from "./password";
 export { sellerResetPassword } from "./password";
 export { updateUserPassword } from "./password";
-export { updateSellerPassword } from "./password";
+export { updateSellerPassword, reAuthSeller } from "./password";
 export { registerSeller } from "./seller";
 export { verifySeller } from "./seller";
 export { createShop } from "./seller";

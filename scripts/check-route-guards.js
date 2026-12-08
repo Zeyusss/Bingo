@@ -110,6 +110,14 @@ const NON_GUARD_NAMES = new Set([
   // reads a session. A parser, never a guard: it makes req.cookies readable and
   // decides nothing about who sent the request.
   "cookieParser",
+  // The seller's password re-entry check on the payout destination writes
+  // (packages/middleware/requireRecentReauth.ts). It is not an identity guard: the
+  // session has already been established by isAuthenticated and isSeller, and this
+  // decides only whether that session re-entered the password recently enough to
+  // move where the money goes. It refuses on its own (403 REAUTH_REQUIRED, or 503
+  // when the marker cannot be read), so a route carrying it without a session guard
+  // is still a route with no session guard, which the mount and path rules catch.
+  "requireRecentReauth",
 ]);
 
 // A rate limiter, by name. Anchored at the end of the identifier, unlike the

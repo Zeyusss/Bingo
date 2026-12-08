@@ -30,6 +30,7 @@ import './jobs/case-sweep.job';
 import './jobs/seller-ledger-repair.schedule';
 import { applyExpress4Compat } from "@packages/middleware/express4-compat";
 import { assertCouponUsageIndex } from './utils/coupon-usage-index';
+import { assertLedgerEntryIndex, assertWithdrawalIndexes } from "./utils/withdrawal-index";
 import { createOrderLimiter } from './utils/create-order-limiter';
 import { parseTrustProxy } from '@packages/utils/trust-proxy';
 
@@ -104,6 +105,20 @@ const port = process.env.PORT || 6004;
 const start = async () => {
   const indexName = await assertCouponUsageIndex(prisma);
   console.log(`coupon_user_usage unique index in place: ${indexName}`);
+  // The withdrawal cap rests on two unique indexes the deploy creates, not the
+  // image. A database without them serves withdrawals that can be requested twice
+  // and never committed, or answered with another shop's row, so the service
+  // refuses to start rather than open the flag over them.
+  const withdrawalIndexes = await assertWithdrawalIndexes(prisma);
+  console.log(
+    `withdrawal indexes in place: ${withdrawalIndexes.holds}, ${withdrawalIndexes.requests}`,
+  );
+  // The ledger's idempotency guard is the same kind of index and the same kind of gap: a
+  // database that was never pushed since `idempotencyKey` became unique serves healthy, and
+  // the retry that follows a lost status update inserts a second debit instead of being
+  // refused. Narrow, invisible, and a shop paid twice.
+  const ledgerIndex = await assertLedgerEntryIndex(prisma);
+  console.log(`ledger_entries unique index in place: ${ledgerIndex}`);
   const server = app.listen(port, () => {
     console.log(`Order ServiceListening at http://localhost:${port}/api`);
   });

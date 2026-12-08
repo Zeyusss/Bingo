@@ -1,0 +1,246 @@
+// The seller's withdrawable number, driven the whole way: a sale, a refund, a chargeback, a
+// chargeback won, and then the wallet read.
+//
+// This is the one number in the system that must not be approximately right, so the test
+// runs the real writer and the real balance function over an in-memory database rather than
+// re-implementing either. The fake carries the one property the real database carries and a
+// mock usually does not: the ledger's unique idempotency key, so "the same movement cannot be
+// written twice" is tested rather than assumed.
+//
+// The numbers are worked out by hand from the fixture, not by calling the module that writes
+// them, using the one rule the money has (`orderMoneyOf`): the recorded fee is split by the
+// share of the charge that was kept, so a 500.00 order with a 50.00 fee leaves the seller
+// 450.00, and a 100.00 refund leaves 400.00 kept, a 40.00 fee and 360.00 for the seller.
+const mockDb = {
+  orders: new Map<string, any>(),
+  ledger: [] as any[],
+  refusals: [] as any[],
+  keys: new Set<string>(),
+};
+
+jest.mock("@packages/libs/prisma", () => ({
+  __esModule: true,
+  default: {
+    orders: {
+      findUnique: async ({ where }: any) => mockDb.orders.get(where.id) ?? null,
+      findMany: async ({ where }: any) =>
+        [...mockDb.orders.values()].filter(
+          (order) => !where?.id || order.id === where.id,
+        ),
+      updateMany: async ({ where, data }: any) => {
+        const order = mockDb.orders.get(where.id);
+        if (!order) return { count: 0 };
+        Object.assign(order, data);
+        return { count: 1 };
+      },
+    },
+    shops: {
+      findUnique: async () => ({ sellers: { releaseDelayDays: 0 } }),
+    },
+    ledger_entries: {
+      create: async ({ data }: any) => {
+        if (mockDb.keys.has(data.idempotencyKey)) {
+          throw Object.assign(new Error("duplicate key"), { code: "P2002" });
+        }
+        mockDb.keys.add(data.idempotencyKey);
+        const row = { id: `le_${mockDb.ledger.length + 1}`, createdAt: new Date(), ...data };
+        mockDb.ledger.push(row);
+        return row;
+      },
+      findMany: async ({ where }: any) =>
+        mockDb.ledger.filter(
+          (row) =>
+            (where?.orderId ? row.orderId === where.orderId : true) &&
+            (where?.account ? row.account === where.account : true) &&
+            (where?.shopId ? row.shopId === where.shopId : true),
+        ),
+      findFirst: async ({ where }: any) =>
+        mockDb.ledger.find((row) => row.idempotencyKey === where.idempotencyKey) ?? null,
+    },
+    ledger_refusals: {
+      create: async ({ data }: any) => {
+        const key = `${data.orderId}:${data.movementKey}:${data.reason}`;
+        if (mockDb.keys.has(`refusal:${key}`)) {
+          throw Object.assign(new Error("duplicate key"), { code: "P2002" });
+        }
+        mockDb.keys.add(`refusal:${key}`);
+        mockDb.refusals.push(data);
+        return data;
+      },
+      findMany: async () => mockDb.refusals,
+    },
+  },
+}));
+
+import { syncSellerLedgerForOrder } from "../../apps/order-service/src/utils/seller-ledger-write";
+import { walletBalanceOf } from "@packages/utils/seller-ledger";
+
+const ORDER_ID = "order_1";
+const SHOP_ID = "shop_1";
+
+const balance = () =>
+  walletBalanceOf(
+    mockDb.ledger.filter((row) => row.account === "seller"),
+    { now: new Date(), heldMinor: 0, pendingRequestMinor: 0 },
+  );
+
+const setOrder = (overrides: Record<string, unknown> = {}) => {
+  mockDb.orders.set(ORDER_ID, {
+    id: ORDER_ID,
+    shopId: SHOP_ID,
+    status: "Paid",
+    isDeleted: false,
+    paymentMethod: "Card",
+    total: 500,
+    platformFeeMinor: 5000,
+    refundedMinor: 0,
+    refundStatus: null,
+    fundsHeldBy: "platform",
+    deliveryStatus: "Delivered",
+    deliveredAt: new Date(Date.now() - 30 * 24 * 60 * 60 * 1000),
+    ...overrides,
+  });
+};
+
+beforeEach(() => {
+  mockDb.orders.clear();
+  mockDb.ledger.length = 0;
+  mockDb.refusals.length = 0;
+  mockDb.keys.clear();
+});
+
+describe("a sale, then a refund, then the wallet", () => {
+  it("counts the sale, then takes it back when the refund settles", async () => {
+    setOrder();
+
+    // 1. The sale. 500.00 less the platform's 50.00, released: 450.00 is the seller's.
+    await syncSellerLedgerForOrder(ORDER_ID);
+    expect(balance().availableMinor).toBe(45_000);
+    expect(balance().grossEarnedMinor).toBe(45_000);
+
+    // 2. The refund settles, in full, through the provider.
+    setOrder({ refundedMinor: 50_000, refundStatus: "refunded" });
+    const settled = await syncSellerLedgerForOrder(ORDER_ID, {
+      refundEventId: "re_1",
+      refundSettled: true,
+    });
+    expect(settled.written).toEqual(["order:order_1:reversal:re_1"]);
+
+    // Nothing is left to take out: the number a seller could withdraw is zero.
+    expect(balance().availableMinor).toBe(0);
+    expect(balance().grossEarnedMinor).toBe(0);
+    expect(balance().reversedMinor).toBe(45_000);
+  });
+
+  it("writes nothing when the same refund is processed twice", async () => {
+    setOrder();
+    await syncSellerLedgerForOrder(ORDER_ID);
+    setOrder({ refundedMinor: 50_000, refundStatus: "refunded" });
+
+    const first = await syncSellerLedgerForOrder(ORDER_ID, {
+      refundEventId: "re_1",
+      refundSettled: true,
+    });
+    const second = await syncSellerLedgerForOrder(ORDER_ID, {
+      refundEventId: "re_1",
+      refundSettled: true,
+    });
+
+    expect(first.written).toHaveLength(1);
+    expect(second.written).toEqual([]);
+    // One debit, not two: the balance is the same number after the replay.
+    expect(mockDb.ledger.filter((row) => row.entryType === "sale_reversal")).toHaveLength(1);
+    expect(balance().availableMinor).toBe(0);
+  });
+
+  it("takes back only the second refund's share on a second partial refund", async () => {
+    setOrder();
+    await syncSellerLedgerForOrder(ORDER_ID);
+
+    // A 100.00 refund, settled: 400.00 kept, so 40.00 of the fee and 360.00 for the seller.
+    setOrder({ refundedMinor: 10_000, refundStatus: "refunded" });
+    await syncSellerLedgerForOrder(ORDER_ID, { refundEventId: "re_1", refundSettled: true });
+    expect(balance().availableMinor).toBe(36_000);
+
+    // A second 100.00 refund: 300.00 kept, so 30.00 of the fee and 270.00 for the seller.
+    // The fee comes back with the refunded share, so the debit is 90.00 and not 100.00.
+    setOrder({ refundedMinor: 20_000 });
+    await syncSellerLedgerForOrder(ORDER_ID, { refundEventId: "re_1+re_2", refundSettled: true });
+    expect(balance().availableMinor).toBe(27_000);
+    expect(mockDb.ledger.filter((row) => row.entryType === "sale_reversal")).toHaveLength(2);
+  });
+});
+
+describe("a chargeback", () => {
+  it("takes the sale back when the bank opens it, once, however often it is processed", async () => {
+    setOrder();
+    await syncSellerLedgerForOrder(ORDER_ID);
+    expect(balance().availableMinor).toBe(45_000);
+
+    setOrder({ refundStatus: "disputed" });
+    await syncSellerLedgerForOrder(ORDER_ID);
+    const replay = await syncSellerLedgerForOrder(ORDER_ID);
+
+    expect(replay.written).toEqual([]);
+    expect(mockDb.ledger.filter((row) => row.entryType === "chargeback_loss")).toHaveLength(1);
+    expect(balance().availableMinor).toBe(0);
+    expect(balance().chargedBackMinor).toBe(45_000);
+  });
+
+  it("gives the money back when the dispute is won, once", async () => {
+    setOrder();
+    await syncSellerLedgerForOrder(ORDER_ID);
+    setOrder({ refundStatus: "disputed" });
+    await syncSellerLedgerForOrder(ORDER_ID);
+    expect(balance().availableMinor).toBe(0);
+
+    // The dispute is won: the order is no longer disputed and the money is the seller's.
+    setOrder({ refundStatus: null });
+    await syncSellerLedgerForOrder(ORDER_ID);
+    const replay = await syncSellerLedgerForOrder(ORDER_ID);
+
+    expect(replay.written).toEqual([]);
+    expect(mockDb.ledger.filter((row) => row.entryType === "chargeback_won")).toHaveLength(1);
+    expect(balance().availableMinor).toBe(45_000);
+    expect(balance().grossEarnedMinor).toBe(45_000);
+  });
+});
+
+describe("a movement the ledger owes and cannot compute", () => {
+  it("is recorded as a refusal instead of skipped, once per movement", async () => {
+    // A card order whose platform fee was never recorded: the seller's share is unknown,
+    // so neither the earning nor the refund's reversal can be computed. 0 is what the
+    // column actually holds in that state - it defaults to 0 and the write that would
+    // record the fee never ran - and `orderMoneyOf` reads 0 on a card order as "not
+    // recorded" rather than as a fee of nothing.
+    setOrder({ platformFeeMinor: 0, refundedMinor: 50_000, refundStatus: "refunded" });
+
+    const result = await syncSellerLedgerForOrder(ORDER_ID, {
+      refundEventId: "re_1",
+      refundSettled: true,
+    });
+    await syncSellerLedgerForOrder(ORDER_ID, { refundEventId: "re_1", refundSettled: true });
+
+    expect(result.refusals.map((refusal: any) => refusal.reason)).toContain("earning-unknown");
+    // Recorded once, not once per sync.
+    expect(mockDb.refusals).toHaveLength(1);
+    expect(mockDb.refusals[0]).toMatchObject({
+      orderId: ORDER_ID,
+      shopId: SHOP_ID,
+      reason: "earning-unknown",
+    });
+    expect(mockDb.ledger).toHaveLength(0);
+  });
+
+  it("records a chargeback it cannot compute the same way", async () => {
+    setOrder({ platformFeeMinor: 0 });
+    await syncSellerLedgerForOrder(ORDER_ID);
+    // The fee is still the one this order never recorded: setOrder rebuilds the whole
+    // row, so a fixture that dropped it here would hand the writer a known fee.
+    setOrder({ platformFeeMinor: 0, refundStatus: "disputed" });
+    const result = await syncSellerLedgerForOrder(ORDER_ID);
+
+    expect(result.refusals.map((refusal: any) => refusal.reason)).toContain("chargeback-unknown");
+    expect(mockDb.refusals[0].movementKey).toBe("order:order_1:chargeback");
+  });
+});

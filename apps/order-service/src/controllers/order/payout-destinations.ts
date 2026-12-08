@@ -1,0 +1,263 @@
+import { Response } from "express";
+import prisma from "@packages/libs/prisma";
+import { sendApiError } from "@packages/error-handler/send-api-error";
+import {
+  encryptIdentifier,
+  identifierHashOf,
+  lastFourOf,
+} from "@packages/libs/crypto/payout-field-crypto";
+import {
+  DESTINATION_COOLING_MINUTES,
+  destinationAuditEntry,
+  destinationCapabilities,
+  destinationCapability,
+  destinationEditRefusal,
+  destinationRefusal,
+  destinationSummaryOf,
+  maskIdentifier,
+} from "@packages/utils/seller-payout-destinations";
+import { logger } from "./shared";
+import { writePayoutDestination } from "../../utils/payout-default-guard";
+
+// A seller's payout destinations: where their money can be sent.
+//
+// Three routes, and what each of them is careful about:
+//
+//   list     returns the masked form and the rail table, and nothing that opens a value.
+//            The ciphertext and the hash never leave the database through this path, and
+//            neither does the plaintext - the row keeps a last four and a mask.
+//   create   refuses a destination no one could pay, encrypts the identifier before it is
+//            written, starts the cooling period, writes the audit row and tells the seller
+//            on their own notifications. Re-authentication is a guard in front of it
+//            (packages/middleware/requireRecentReauth.ts), not a check inside it.
+//   archive  the only way to retire a destination, because a request points at the row and
+//            a deleted destination would leave a payout record pointing at nothing. It is
+//            frozen while a withdrawal on it is open.
+//
+// No provider client is called from here, and none exists in this slice.
+
+const shopIdFor = async (sellerId: string): Promise<string | null> => {
+  const shop = await prisma.shops.findUnique({
+    where: { sellerId },
+    select: { id: true },
+  });
+  return shop?.id ?? null;
+};
+
+/** The seller's own list, plus the rails and whether each one can be paid today. */
+export const listPayoutDestinations = async (req: any, res: Response, next: any) => {
+  try {
+    const shopId = await shopIdFor(req.seller.id);
+    if (!shopId) return sendApiError(res, 404, "Shop not found");
+
+    const rows = await prisma.seller_payout_methods.findMany({
+      where: { shopId },
+      orderBy: { createdAt: "desc" },
+    });
+    // Filtered here rather than in the where clause: archivedAt is an optional column, and
+    // Prisma on Mongo does not match `{ archivedAt: null }` against a row where the field
+    // was never written (packages/libs/mongo/unset.ts). Reading the shop's few rows and
+    // dropping the archived ones is the version that cannot silently hide a live row.
+    const live = rows.filter((row: any) => !row.archivedAt);
+
+    return res.status(200).json({
+      success: true,
+      destinations: live.map((row: any) => destinationSummaryOf(row)),
+      // Every rail, so the screen can show the ones the seller cannot use yet with the
+      // reason instead of a dead option.
+      rails: destinationCapabilities().map((entry) => ({
+        type: entry.type,
+        name: entry.name,
+        family: entry.family,
+        state: entry.state,
+        payable: entry.payable,
+        reason: entry.reason,
+      })),
+      coolingMinutes: DESTINATION_COOLING_MINUTES,
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+/**
+ * Save a destination.
+ *
+ * Saving is allowed for a rail that cannot be paid yet - the seller keeps the address and
+ * the capability decides what may be done with it - so a refusal here is about the shape of
+ * the destination, not about whether the money can move today.
+ */
+export const createPayoutDestination = async (req: any, res: Response, next: any) => {
+  try {
+    const shopId = await shopIdFor(req.seller.id);
+    if (!shopId) return sendApiError(res, 404, "Shop not found");
+
+    const body = req.body ?? {};
+    const refusal = destinationRefusal(body);
+    if (refusal) return sendApiError(res, 400, refusal);
+
+    const capability = destinationCapability(body.type);
+    if (!capability) return sendApiError(res, 400, "Choose where the money should go.");
+    if (capability.state === "unsupported") {
+      return sendApiError(res, 400, capability.reason ?? "This payout method is not available.");
+    }
+
+    const identifier = String(body.identifier).trim();
+    let sealed: string;
+    let hash: string;
+    let last4: string;
+    try {
+      sealed = encryptIdentifier(identifier);
+      hash = identifierHashOf(identifier);
+      last4 = lastFourOf(identifier);
+    } catch (error: any) {
+      // The crypto module's messages name the field and never the value. Nothing more
+      // specific is returned to the client: a misconfigured key is our problem.
+      logger.error(
+        `Could not seal a payout identifier for shop ${shopId}: ${error?.message || error}`,
+      );
+      return sendApiError(res, 500, "Payout destinations are not available right now.");
+    }
+
+    // The cooling period starts now, for every type: a new identifier is the thing a
+    // takeover changes, so it is never payable in the same minute it appears.
+    const payableAfter = new Date(Date.now() + DESTINATION_COOLING_MINUTES * 60 * 1000);
+
+    // One write, with the shop's default flag settled: the guard row inside
+    // writePayoutDestination is what makes two concurrent creates that both ask to be the
+    // default unable to both win. A transaction alone does not - see that file for the
+    // measurement and the mechanism.
+    const written = await writePayoutDestination(
+      {
+        shopId,
+        sellerId: String(req.seller.id),
+        type: String(body.type),
+        holderName: String(body.holderName).trim(),
+        label: String(body.label).trim(),
+        identifierCiphertext: sealed,
+        identifierHash: hash,
+        identifierLast4: last4,
+        bankCode: body.bankCode ? String(body.bankCode).trim() : null,
+        bankTransactionType: body.bankTransactionType
+          ? String(body.bankTransactionType).trim()
+          : null,
+        verifiedStatus: "unverified",
+        payableAfter,
+        isDefault: body.isDefault === true,
+      },
+      { shopId, wantsDefault: body.isDefault === true },
+    );
+    if (!written.ok) {
+      return sendApiError(
+        res,
+        409,
+        "Another change to your payout destinations is being saved right now. Try again in a moment.",
+      );
+    }
+    const row = written.row;
+
+    const masked = maskIdentifier(String(body.type), identifier);
+    await prisma.seller_payout_audit.create({
+      data: destinationAuditEntry({
+        action: "added",
+        shopId,
+        sellerId: String(req.seller.id),
+        actorId: String(req.seller.id),
+        actorRole: "seller",
+        methodId: String(row.id),
+        type: String(body.type),
+        changedFields: ["type", "holderName", "label", "identifier"],
+        beforeMasked: null,
+        afterMasked: masked,
+      }),
+    });
+
+    // The seller hears about it on their own notifications, which is the same path the rest
+    // of the seller notifications use. A failure here is logged and does not undo the
+    // destination: the audit row already records the change, the cooling period still holds
+    // the money, and a failed notice is a support message rather than a reason to leave the
+    // seller with a row the request said had failed.
+    try {
+      await prisma.notifications.create({
+        data: {
+          title: "Payout destination added",
+          message: `A payout destination was added to your shop: ${capability.name} ${masked}. It can be paid in 24 hours. If this was not you, change your password and contact support.`,
+          creatorId: String(req.seller.id),
+          receiverId: String(req.seller.id),
+          redirect_link: "/seller/wallet",
+        },
+      });
+    } catch (error: any) {
+      logger.error(
+        `Could not notify seller ${req.seller.id} that payout destination ${row.id} was added: ${error?.message || error}`,
+      );
+    }
+
+    return res.status(201).json({
+      success: true,
+      destination: destinationSummaryOf(row as any),
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+/** Retire a destination. Refused while a withdrawal on it is open. */
+export const archivePayoutDestination = async (req: any, res: Response, next: any) => {
+  try {
+    const shopId = await shopIdFor(req.seller.id);
+    if (!shopId) return sendApiError(res, 404, "Shop not found");
+
+    const methodId = String(req.params.id ?? "");
+    if (!methodId) return sendApiError(res, 400, "Choose the destination to remove.");
+
+    const row = await prisma.seller_payout_methods.findFirst({
+      where: { id: methodId, shopId },
+    });
+    if (!row) return sendApiError(res, 404, "That payout destination was not found.");
+    if ((row as any).archivedAt) {
+      return res.status(200).json({
+        success: true,
+        destination: destinationSummaryOf(row as any),
+      });
+    }
+
+    // C5: the row is the record of where a withdrawal's money is going, so it is frozen
+    // while one is pending or approved-not-settled. Not a warning: a refusal.
+    const open = await prisma.withdrawal_requests.findMany({
+      where: { methodId, status: { in: ["pending", "approved"] } },
+      select: { id: true, status: true },
+    });
+    const frozen = destinationEditRefusal({ openWithdrawals: open as any });
+    if (frozen) return sendApiError(res, 409, frozen);
+
+    const archivedAt = new Date();
+    const updated = await prisma.seller_payout_methods.update({
+      where: { id: methodId },
+      data: { archivedAt },
+    });
+
+    await prisma.seller_payout_audit.create({
+      data: destinationAuditEntry({
+        action: "archived",
+        shopId,
+        sellerId: String(req.seller.id),
+        actorId: String(req.seller.id),
+        actorRole: "seller",
+        methodId,
+        type: String((row as any).type),
+        changedFields: ["archivedAt"],
+        beforeMasked: destinationSummaryOf(row as any).masked,
+        afterMasked: null,
+        at: archivedAt,
+      }),
+    });
+
+    return res.status(200).json({
+      success: true,
+      destination: destinationSummaryOf(updated as any),
+    });
+  } catch (error) {
+    return next(error);
+  }
+};

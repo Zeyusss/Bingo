@@ -1230,6 +1230,8 @@ model ledger_entries {
   //   sale_reversal    the same sync, when a settled refund takes part of an
   //                    earning back
   //   chargeback_loss  the same sync, when the bank took the order's money
+  //   chargeback_won   the same sync, when a dispute was won and the money came
+  //                    back: the credit that reverses chargeback_loss
   //   refund           a case decision, or a manual refund (case-decision.ts)
   //   cod_settlement   a cash order settled: the decision, or the admin's confirm
   //                    (case-decision.ts, orders.ts)
@@ -1261,6 +1263,236 @@ model ledger_entries {
   @@index([caseId])
   // The wallet's read: one shop's rows, newest first.
   @@index([shopId, createdAt])
+}
+
+// Where a seller can be paid, in the terms the payout rail speaks: an issuer and the
+// identifiers that issuer needs. There is no provider-side account on this row and no
+// onboarding beyond the identifiers being checked - the platform holds one merchant
+// account and sends money out of it, so a seller connects nothing and hands back no
+// provider id.
+//
+// The destination is stored as the seller typed it, because a person reads it to send the
+// money, and it is copied onto each request when the request is made: editing or
+// archiving a destination later cannot rewrite where an older payout went.
+model seller_payout_methods {
+  id         String   @id @default(auto()) @map("_id") @db.ObjectId
+  shopId     String   @db.ObjectId
+  sellerId   String   @db.ObjectId
+  // One of the fifteen rails in packages/utils/seller-payout-destinations.ts: Paymob
+  // (vodafone, etisalat, orange, bank_wallet, bank_card, instant_bank, post), global
+  // (paypal, payoneer, wise, stripe_connect), cash and agent (western_union, moneygram),
+  // swift_wire, and manual_bank_transfer. A string and not an enum, so a new rail is an
+  // entry in that file and never a migration of the rows that already exist: the
+  // capability state and the settlement promise hang off the type, not off this row.
+  type       String
+  // The name on the account, as the seller wrote it. Money sent to a wallet number with
+  // the wrong name is a refund waiting to happen, so it is required for every type.
+  holderName String
+  // What the seller calls it, so two of their own numbers are told apart in a list.
+  label      String
+  // The identifier itself - a wallet number, an IBAN, a national ID, a PayPal address, a
+  // Payoneer payee, a Wise address, a Stripe acct_ id, a cash-pickup mobile -
+  // encrypted at the field level before it is written (packages/libs/crypto/
+  // payout-field-crypto.ts). The database never holds the plaintext, and no read path
+  // returns it: the row keeps the last four for display and a keyed hash for grouping.
+  identifierCiphertext String
+  // HMAC of the identifier, so a recipient's daily and monthly caps sum over every payout
+  // to the same wallet without the plaintext being comparable. Deterministic by design,
+  // and useless without the key.
+  identifierHash       String
+  // The last four characters, for the display mask. Null for a national ID, which is
+  // masked whole because its last four are a date of birth.
+  identifierLast4      String?
+  // The rail's own bank code and its word for the payout type. Not personal data, and the
+  // person sending the money has to read them.
+  bankCode            String?
+  bankTransactionType String?
+  // unverified | verified | rejected. A destination nobody has checked can still be saved;
+  // a payout to it waits for this to be verified, and that wait is stated rather than
+  // discovered.
+  verifiedStatus String    @default("unverified")
+  verifiedAt     DateTime?
+  // When a new or changed identifier becomes payable: the destination-swap cooling
+  // period. A payout requested before it is refused with the time it opens.
+  payableAfter   DateTime?
+  // At most one row per shop carries this, and the writer is what makes that true: every
+  // destination create bumps a per-shop guard row inside its transaction
+  // (payout-default-guard.ts), so two concurrent creates that both ask to be the default cannot
+  // both commit - the loser is retried, and its clear then sees the winner's row. A transaction
+  // without that guard does not do it: the two share no document, and Mongo aborts only on a
+  // write conflict. Nothing routes money on this field yet; it is closed before the first
+  // reader arrives, because a `findFirst({ isDefault: true })` would have inherited two
+  // candidates with no error to notice. No unique index stands behind this either - a partial
+  // one cannot be expressed by Prisma on Mongo and would not build on a shop that already holds
+  // two defaults. The guarantee is the guard row.
+  isDefault      Boolean   @default(false)
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+  // Archived rather than deleted: a request points at it, and a deleted destination would
+  // leave a payout record pointing at nothing.
+  archivedAt     DateTime?
+
+  @@index([shopId, archivedAt])
+  // The recipient's caps and the duplicate check: one wallet, one row per shop.
+  @@index([identifierHash, archivedAt])
+}
+
+model withdrawal_requests {
+  id          String @id @default(auto()) @map("_id") @db.ObjectId
+  shopId      String @db.ObjectId
+  sellerId    String @db.ObjectId
+  // The amount in minor units of `currency` below, never of a currency assumed from the
+  // rail: the same number means different money in EGP and USD.
+  amountMinor Int
+  // The currency the amount is stated in. EGP by default because every Paymob channel pays
+  // Egyptian pounds, and a rail that pays something else sets this when it goes live. The
+  // request route refuses a currency the destination's rail cannot pay rather than
+  // converting: a conversion is a rate nothing in this repository can quote.
+  currency String @default("EGP")
+  // The destination as it read at request time: the row, its type, the hash the caps sum
+  // over, and the masked line a person reads before sending it. This snapshot is the only
+  // thing the send path may read, so editing a destination after the request cannot
+  // redirect money that is already moving.
+  methodId             String @db.ObjectId
+  methodType           String
+  methodIdentifierHash String
+  methodMasked         String
+  // pending | approved | declined | cancelled
+  status String @default("pending")
+  // What the channel promised when the request was approved: instant | hours |
+  // working_days | cutoff. A cut-off is its own kind because Egypt Post settles by the
+  // time of day the payout was submitted, not by a duration. Null until approval, because
+  // before that there is nothing to promise.
+  settlementExpectation String?
+  // When the channel said the money was final.
+  settledAt     DateTime?
+  requestedAt   DateTime  @default(now())
+  decidedAt     DateTime?
+  decidedBy     String?   @db.ObjectId
+  // Why it was declined, in the words the seller needs. A request refused with no reason
+  // is a support message waiting to happen.
+  decisionNote  String?
+  // The rail's own transaction_id from the disburse response - written by the send path
+  // and not typed by a person. An approval that records no reference is a claim that money
+  // moved with nothing behind it.
+  payoutReference String?
+  payoutAt        DateTime?
+  cancelledAt     DateTime?
+  // Whether the fee came out of what the seller received. Null is "nobody has decided":
+  // the rail charges fees and VAT to our balance unless the payout asks otherwise, and
+  // which side pays is a product decision, so this column has no default and the payout
+  // path refuses to send while it is null.
+  customerBearsFees Boolean?
+  // Unique per shop: a retried request, a double click and a resubmitted form name the same
+  // action once inside one shop, and the database refuses the second rather than a read
+  // another request can slip past. Scoped to the shop because the key is the client's own
+  // value: a global key makes two shops collide, and the row a collision returns would be
+  // the other shop's - its amount, its destination, its status, answered as a success.
+  idempotencyKey String
+  updatedAt      DateTime @updatedAt
+
+  // The idempotency guard, per shop.
+  @@unique([shopId, idempotencyKey])
+
+  // The seller's own list, newest first.
+  @@index([shopId, status])
+  // The queue of what is waiting, oldest first.
+  @@index([status, requestedAt])
+  // The recipient's caps: a wallet is capped per day and per month across every payout to
+  // the same number, so that sum runs over this index and not over one shop's rows.
+  @@index([methodIdentifierHash, status, payoutAt])
+}
+
+// Every add, edit, archive and re-authentication on a payout destination, append-only.
+//
+// Nothing updates or deletes a row here: the point of the trail is that a change to where a
+// seller's money goes can be read afterwards, by a person, without asking the code what it
+// did. Identifiers are recorded masked - an audit table holding plaintext wallet numbers
+// would be the leak it exists to detect.
+model seller_payout_audit {
+  id            String   @id @default(auto()) @map("_id") @db.ObjectId
+  shopId        String   @db.ObjectId
+  sellerId      String   @db.ObjectId
+  // added | edited | archived | reauth | payout_refused
+  action        String
+  methodId      String?  @db.ObjectId
+  // The destination type at the time of the action.
+  type          String?
+  // The account that did it, and in what capacity: a seller, an admin, or the system.
+  actorId       String
+  actorRole     String
+  // Which fields changed, by name, sorted. Empty for an action that changed nothing.
+  changedFields String[]
+  beforeMasked  String?
+  afterMasked   String?
+  at            DateTime @default(now())
+
+  @@index([shopId, at])
+  @@index([methodId, at])
+}
+
+// The document a withdrawal request has to touch before it can commit, one per shop.
+//
+// It carries no money and its `serial` means nothing: the write to this document is the
+// serialization point. Two requests made at the same moment both read the same pending
+// total, both pass "amount <= available", and the unique idempotency key does not stop
+// them because they are two different requests with two different keys - so 100.00
+// available and two 100.00 requests committed 200.00. Making every commit bump this
+// document inside the same transaction makes Mongo abort one of the two, and the loser
+// re-reads the pending rows, now including the winner, and refuses.
+//
+// One row per shop, unique, so the bump always targets exactly one document.
+model withdrawal_holds {
+  id        String   @id @default(auto()) @map("_id") @db.ObjectId
+  shopId    String   @unique @db.ObjectId
+  // Bumped by every committed request. Not money, not a total: a counter that only has
+  // to change so the two transactions collide.
+  serial    Int      @default(0)
+  updatedAt DateTime @updatedAt
+}
+
+// One row per shop, written only to serialize the write that decides which payout destination
+// is the default. Two transactions that bump the same document cannot both commit, so a pair of
+// concurrent creates cannot both end up flagged default. It holds no money and its counter
+// means nothing - only the write matters. Created on first use, and the unique index on shopId
+// keeps it one row per shop (`npx prisma db push` creates it); if that index is ever missing the
+// bump still conflicts, it just matches more than one row.
+model payout_default_guards {
+  id     String @id @default(auto()) @map("_id") @db.ObjectId
+  shopId String @unique @db.ObjectId
+  serial Int    @default(0)
+}
+
+// A movement the ledger owes and could not write or compute, append-only.
+//
+// Every row here is a hole in the seller's balance that a person has to close: a
+// refund that settled on an order whose platform fee was never recorded, a
+// chargeback on the same, or a reversal the writer could not land. The rule is that
+// nothing is skipped silently - a movement that cannot be written is recorded here
+// and logged, because a balance that is wrong without saying so is the failure this
+// whole ledger exists to prevent.
+//
+// Unique per order, movement and reason: the sync runs on every transition and on a
+// schedule, so the same gap must record once rather than on every pass.
+model ledger_refusals {
+  id          String   @id @default(auto()) @map("_id") @db.ObjectId
+  orderId     String   @db.ObjectId
+  shopId      String?  @db.ObjectId
+  // The idempotency key the movement would have carried, such as order:<id>:reversal.
+  movementKey String
+  // The row type the wallet is missing: sale_reversal, chargeback_loss.
+  entryType   String
+  // What the movement is worth when that is known, in minor units. Zero when the
+  // amount itself is what cannot be computed.
+  amountMinor Int      @default(0)
+  // earning-unknown | reversal-unwritable | chargeback-unknown
+  reason      String
+  // Why, in words a person can act on.
+  detail      String
+  at          DateTime @default(now())
+
+  @@unique([orderId, movementKey, reason])
+  @@index([reason, at])
 }
 
 // A paid session whose completion was refused while a case held the money. That

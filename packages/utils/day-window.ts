@@ -91,6 +91,22 @@ const startOfMonthIn = (timeZone: string, year: number, month: number): Date => 
   return new Date(second);
 };
 
+/**
+ * The instant the clock in `timeZone` reads 00:00 on the first of the month `now`
+ * falls in.
+ *
+ * The chart's `businessMonthsIn` needs month windows for labels; the wallet's
+ * monthly payout cap needs the same instant on its own, and a second copy of this
+ * arithmetic is how one of them ends up on UTC again.
+ */
+export const startOfBusinessMonthIn = (
+  timeZone: string = BUSINESS_TIME_ZONE,
+  now: Date = new Date(),
+): Date => {
+  const p = partsIn(now, timeZone);
+  return startOfMonthIn(timeZone, p.year, p.month);
+};
+
 /** One business month: the label a chart prints, and the window it stands for. */
 export type BusinessMonth = { label: string; start: Date; end: Date };
 

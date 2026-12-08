@@ -1,0 +1,691 @@
+// Asking to be paid: the refusals, in the order a seller meets them, and the one write.
+//
+// The decision is a pure function, so every branch below is the rule itself rather than a
+// mock's idea of it. The last test drives the route and proves it uses the same availability
+// constant the wallet read uses - the amount is not offered by one and refused by the other.
+jest.mock("@packages/libs/prisma", () => ({
+  __esModule: true,
+  default: {
+    shops: { findUnique: jest.fn() },
+    seller_payout_methods: { findFirst: jest.fn() },
+    withdrawal_requests: {
+      findUnique: jest.fn(),
+      findMany: jest.fn(),
+      create: jest.fn(),
+    },
+    withdrawal_holds: { create: jest.fn() },
+    $transaction: jest.fn(),
+  },
+}));
+jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
+  __esModule: true,
+  readShopLedger: jest.fn(),
+  heldMinorForShop: jest.fn(),
+}));
+
+import prisma from "@packages/libs/prisma";
+import {
+  heldMinorForShop,
+  readShopLedger,
+} from "../../apps/order-service/src/utils/seller-ledger-write";
+import {
+  IDEMPOTENCY_KEY_MIN,
+  decideWithdrawalRequest,
+  requestWithdrawal,
+} from "../../apps/order-service/src/controllers/order/withdrawals";
+import {
+  commitWithdrawalRequest,
+  withdrawalRetryDelayMsFor,
+} from "../../apps/order-service/src/utils/withdrawal-commit";
+import {
+  WITHDRAWALS_CLOSED_REASON,
+  WITHDRAWALS_OPEN,
+} from "@packages/utils/seller-payout-destinations";
+
+const NOW = new Date("2026-12-10T12:00:00Z");
+
+const destination = (overrides: Record<string, any> = {}) => ({
+  id: "pm_1",
+  type: "vodafone",
+  masked: "•••• 5678",
+  identifierHash: "hash_5678",
+  payableAfter: new Date("2026-12-09T12:00:00Z"),
+  archivedAt: null,
+  ...overrides,
+});
+
+const base = (overrides: Record<string, any> = {}) => ({
+  now: NOW,
+  shopId: "shop_1",
+  sellerId: "seller_1",
+  idempotencyKey: "wd-key-0001",
+  currency: "EGP",
+  amountMinor: 50_000,
+  destination: destination(),
+  existingForKey: null,
+  availableMinor: 500_000,
+  sentTodayMinor: 0,
+  sentThisMonthMinor: 0,
+  withdrawalsOpen: true,
+  ...overrides,
+});
+
+const refusalOf = (overrides: Record<string, any> = {}) => {
+  const decision = decideWithdrawalRequest(base(overrides));
+  return decision.ok ? null : { status: decision.status, message: decision.message };
+};
+
+describe("the request that is written", () => {
+  it("carries the destination as it read, and the currency the amount is in", () => {
+    const decision = decideWithdrawalRequest(base());
+    expect(decision).toMatchObject({ ok: true, status: 201, replay: false });
+    if (!decision.ok) throw new Error("expected a create");
+    expect(decision.create).toMatchObject({
+      shopId: "shop_1",
+      sellerId: "seller_1",
+      amountMinor: 50_000,
+      currency: "EGP",
+      methodId: "pm_1",
+      methodType: "vodafone",
+      methodIdentifierHash: "hash_5678",
+      methodMasked: "•••• 5678",
+      status: "pending",
+      idempotencyKey: "wd-key-0001",
+    });
+    // The snapshot is the destination, not a pointer to it: no live read is needed to send.
+    expect(decision.create).not.toHaveProperty("destination");
+  });
+
+  it("defaults the currency to EGP when the request says nothing", () => {
+    const decision = decideWithdrawalRequest(base({ currency: null }));
+    if (!decision.ok) throw new Error("expected a create");
+    expect(decision.create?.currency).toBe("EGP");
+  });
+});
+
+describe("the same request twice", () => {
+  it("is answered with the row that already exists, not a second one", () => {
+    const decision = decideWithdrawalRequest(
+      base({
+        existingForKey: {
+          id: "wd_1",
+          shopId: "shop_1",
+          amountMinor: 50_000,
+          currency: "EGP",
+          methodId: "pm_1",
+        },
+      }),
+    );
+    expect(decision).toMatchObject({ ok: true, status: 200, replay: true });
+  });
+
+  it("is refused when the same key names a different amount", () => {
+    expect(
+      refusalOf({
+        existingForKey: {
+          id: "wd_1",
+          shopId: "shop_1",
+          amountMinor: 40_000,
+          currency: "EGP",
+          methodId: "pm_1",
+        },
+      }),
+    ).toMatchObject({ status: 409 });
+  });
+
+  it("is refused when the same key names another destination", () => {
+    expect(
+      refusalOf({
+        existingForKey: {
+          id: "wd_1",
+          shopId: "shop_1",
+          amountMinor: 50_000,
+          currency: "EGP",
+          methodId: "pm_other",
+        },
+      }),
+    ).toMatchObject({ status: 409 });
+  });
+
+  it("needs a key at all", () => {
+    expect(refusalOf({ idempotencyKey: "short" })).toMatchObject({ status: 400 });
+    expect(IDEMPOTENCY_KEY_MIN).toBe(8);
+  });
+
+});
+
+// The cap is enforced by the commit, not by the decision: the decision reads the balance
+// once, so two requests made together both pass it. These cases drive the retry-and-refuse
+// path against a client that stands in for the database; whether two transactions really
+// cannot both commit is a claim about Mongo, and the integration spec is where that is
+// measured.
+describe("the commit that enforces the cap", () => {
+  const commitClient = (options: { pending?: number[]; keys?: string[]; conflictOnce?: boolean } = {}) => {
+    const state = {
+      pending: [...(options.pending ?? [])],
+      // Keyed the way the unique index is: per shop. A bare key set would make the fake
+      // refuse a collision the database no longer has, and would hide the cross-shop case
+      // these cases exist for.
+      keys: new Set<string>((options.keys ?? []).map((key) => `shop_1::${key}`)),
+      conflict: options.conflictOnce === true,
+    };
+    const tx = {
+      withdrawal_holds: {
+        updateMany: jest.fn(async () => {
+          if (state.conflict) {
+            state.conflict = false;
+            throw Object.assign(new Error("WriteConflict"), { code: "P2034" });
+          }
+          return { count: 1 };
+        }),
+      },
+      withdrawal_requests: {
+        findMany: jest.fn(async () => state.pending.map((amountMinor) => ({ amountMinor }))),
+        create: jest.fn(async ({ data }: any) => {
+          const composite = `${String(data.shopId)}::${String(data.idempotencyKey)}`;
+          if (state.keys.has(composite)) {
+            throw Object.assign(new Error("duplicate key"), { code: "P2002" });
+          }
+          state.keys.add(composite);
+          state.pending.push(Number(data.amountMinor));
+          return { id: `wd_${state.pending.length}`, ...data };
+        }),
+      },
+    };
+    const client = {
+      withdrawal_holds: {
+        create: jest.fn(async () => {
+          if (state.keys.has("hold")) throw Object.assign(new Error("duplicate"), { code: "P2002" });
+          state.keys.add("hold");
+          return { id: "hold_1" };
+        }),
+      },
+      withdrawal_requests: {
+        ...tx.withdrawal_requests,
+        findUnique: jest.fn(async ({ where }: any) => {
+          const composite = where?.shopId_idempotencyKey;
+          if (!composite) return null;
+          const key = `${String(composite.shopId)}::${String(composite.idempotencyKey)}`;
+          return state.keys.has(key)
+            ? {
+                id: "wd_1",
+                shopId: String(composite.shopId),
+                idempotencyKey: String(composite.idempotencyKey),
+                amountMinor: 10_000,
+              }
+            : null;
+        }),
+        findFirst: jest.fn(async () => null),
+      },
+      $transaction: jest.fn(async (cb: any) => cb(tx)),
+    };
+    return { client, state, tx };
+  };
+
+  const request = (amountMinor: number, idempotencyKey: string) => ({
+    shopId: "shop_1",
+    sellerId: "seller_1",
+    amountMinor,
+    currency: "EGP",
+    status: "pending",
+    idempotencyKey,
+  });
+
+  it("writes the request when the shop has the headroom", async () => {
+    const { client } = commitClient();
+    const committed = await commitWithdrawalRequest(
+      request(10_000, "wd-key-0001"),
+      "wd-key-0001",
+      { shopId: "shop_1", capMinor: 10_000 },
+      client as any,
+    );
+    expect(committed.ok).toBe(true);
+    expect((committed as any).replay).toBe(false);
+    expect(client.$transaction).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses a second request that no longer fits, after the conflict is retried", async () => {
+    // The shape of the race: the first request committed 100.00 of a 100.00 balance, and
+    // the second was aborted on the shared document. Its retry re-reads the pending rows -
+    // now including the winner - and refuses instead of committing a second 100.00.
+    const { client } = commitClient({ pending: [10_000], conflictOnce: true });
+    const committed = await commitWithdrawalRequest(
+      request(10_000, "wd-key-0002"),
+      "wd-key-0002",
+      { shopId: "shop_1", capMinor: 10_000 },
+      client as any,
+    );
+    expect(committed).toMatchObject({ ok: false, reason: "no-headroom", pendingMinor: 10_000 });
+    // Two attempts: the first lost the conflict, the second read the winner's row.
+    expect((committed as any).attempts).toBe(2);
+    expect(client.$transaction).toHaveBeenCalledTimes(2);
+    expect(client.withdrawal_requests.create).not.toHaveBeenCalled();
+  });
+
+  it("answers a key that was written by another request with that row, not a second one", async () => {
+    const { client } = commitClient({ keys: ["wd-key-0001"] });
+    const committed = await commitWithdrawalRequest(
+      request(10_000, "wd-key-0001"),
+      "wd-key-0001",
+      { shopId: "shop_1", capMinor: 10_000 },
+      client as any,
+    );
+    expect(committed.ok).toBe(true);
+    expect((committed as any).replay).toBe(true);
+    expect((committed as any).row.idempotencyKey).toBe("wd-key-0001");
+  });
+
+  it("refuses a row that belongs to another shop instead of answering it as a replay", async () => {
+    // The hole the composite index closes, tested at the layer that would still be wrong
+    // if the index were missing: the duplicate was against shop_2's key, and the row it
+    // collided with carries shop_2's amount, destination and status. Answering it as a
+    // replay would hand shop_1 another shop's withdrawal and tell it its request landed.
+    const { client, tx } = commitClient();
+    // The collision itself: the create hits a key the database already holds.
+    (tx.withdrawal_requests.create as jest.Mock).mockRejectedValueOnce(
+      Object.assign(new Error("duplicate key"), { code: "P2002" }),
+    );
+    (client.withdrawal_requests.findUnique as jest.Mock).mockResolvedValueOnce({
+      id: "wd_other",
+      shopId: "shop_2",
+      idempotencyKey: "wd-key-0001",
+      amountMinor: 999_000,
+    });
+
+    const committed = await commitWithdrawalRequest(
+      request(10_000, "wd-key-0001"),
+      "wd-key-0001",
+      { shopId: "shop_1", capMinor: 10_000 },
+      client as any,
+    );
+
+    expect(committed).toEqual({ ok: false, reason: "key-conflict", attempts: 1 });
+    expect((committed as any).row).toBeUndefined();
+  });
+
+  it("refuses when the composite index is not pushed and the collision is another shop's", async () => {
+    // A database still carrying the old global key: the (shop, key) read finds nothing of
+    // this shop's, and the bare-key read finds the other shop's row.
+    const { client, tx } = commitClient();
+    (tx.withdrawal_requests.create as jest.Mock).mockRejectedValueOnce(
+      Object.assign(new Error("duplicate key"), { code: "P2002" }),
+    );
+    (client.withdrawal_requests.findUnique as jest.Mock).mockResolvedValueOnce(null);
+    (client.withdrawal_requests.findFirst as jest.Mock).mockResolvedValueOnce({
+      id: "wd_other",
+      shopId: "shop_2",
+      idempotencyKey: "wd-key-0001",
+      amountMinor: 999_000,
+    });
+
+    const committed = await commitWithdrawalRequest(
+      request(10_000, "wd-key-0001"),
+      "wd-key-0001",
+      { shopId: "shop_1", capMinor: 10_000 },
+      client as any,
+    );
+
+    expect(committed).toEqual({ ok: false, reason: "key-conflict", attempts: 1 });
+  });
+
+  it("rethrows a vanished row's collision instead of answering it as a replay", async () => {
+    // Both reads come back empty: the (shop, key) pair found nothing of this shop's, and
+    // the bare key found nothing at all. The row the write collided with is gone, so
+    // nothing of this shop's was written - and answering as a replay would tell the seller
+    // their request landed and hand back a row that is not there. The failure is the
+    // caller's to see.
+    const { client, tx } = commitClient();
+    (tx.withdrawal_requests.create as jest.Mock).mockRejectedValueOnce(
+      Object.assign(new Error("duplicate key"), { code: "P2002" }),
+    );
+    (client.withdrawal_requests.findUnique as jest.Mock).mockResolvedValue(null);
+    (client.withdrawal_requests.findFirst as jest.Mock).mockResolvedValue(null);
+
+    await expect(
+      commitWithdrawalRequest(request(10_000, "wd-key-0004"), "wd-key-0004", {
+        shopId: "shop_1",
+        capMinor: 10_000,
+      }, client as any),
+    ).rejects.toThrow("duplicate key");
+    expect((client.withdrawal_requests.findFirst as jest.Mock)).toHaveBeenCalledWith({
+      where: { idempotencyKey: "wd-key-0004" },
+    });
+  });
+
+  it("lets a real write failure through instead of reporting a replay", async () => {
+    const { client, tx } = commitClient();
+    (tx.withdrawal_requests.create as jest.Mock).mockRejectedValueOnce(new Error("write failed"));
+    await expect(
+      commitWithdrawalRequest(request(10_000, "wd-key-0003"), "wd-key-0003", {
+        shopId: "shop_1",
+        capMinor: 10_000,
+      }, client as any),
+    ).rejects.toThrow("write failed");
+    expect(client.withdrawal_requests.findUnique).not.toHaveBeenCalled();
+  });
+
+  it("refuses loudly when the conflict does not clear instead of committing anyway", async () => {
+    const { client, tx } = commitClient();
+    (tx.withdrawal_holds.updateMany as jest.Mock).mockRejectedValue(
+      Object.assign(new Error("WriteConflict"), { code: "P2034" }),
+    );
+    const committed = await commitWithdrawalRequest(
+      request(10_000, "wd-key-0004"),
+      "wd-key-0004",
+      { shopId: "shop_1", capMinor: 10_000 },
+      client as any,
+    );
+    expect(committed).toMatchObject({ ok: false, reason: "busy" });
+    expect(client.withdrawal_requests.create).not.toHaveBeenCalled();
+  });
+
+  it("answers with the headroom, not with contention, when the total already refuses the amount", async () => {
+    // Ten requests at one shop used to split their answers between "busy" and "no
+    // headroom", and the busy ones sent the seller to retry a request that could never
+    // fit. The final read outside the retry loop settles it on the facts.
+    const { client, tx } = commitClient({ pending: [10_000] });
+    (tx.withdrawal_holds.updateMany as jest.Mock).mockRejectedValue(
+      Object.assign(new Error("WriteConflict"), { code: "P2034" }),
+    );
+    const committed = await commitWithdrawalRequest(
+      request(10_000, "wd-key-0005"),
+      "wd-key-0005",
+      { shopId: "shop_1", capMinor: 10_000 },
+      client as any,
+    );
+    expect(committed).toMatchObject({ ok: false, reason: "no-headroom", pendingMinor: 10_000 });
+    expect(client.withdrawal_requests.create).not.toHaveBeenCalled();
+  });
+
+  it("queues two requests from one process instead of letting them collide", async () => {
+    // A double click is two requests in the same process. They are serialized here so the
+    // second reads the first's committed row, instead of both colliding on the hold
+    // document and spending their retries on each other.
+    const { client, tx } = commitClient();
+    let inFlight = 0;
+    let overlaps = 0;
+    const transaction = client.$transaction;
+    client.$transaction = jest.fn(async (cb: any) => {
+      inFlight += 1;
+      if (inFlight > 1) overlaps += 1;
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 2));
+        return await transaction(cb);
+      } finally {
+        inFlight -= 1;
+      }
+    });
+
+    const outcomes = await Promise.all([
+      commitWithdrawalRequest(request(10_000, "wd-key-0010"), "wd-key-0010", {
+        shopId: "shop_1",
+        capMinor: 20_000,
+      }, client as any),
+      commitWithdrawalRequest(request(10_000, "wd-key-0011"), "wd-key-0011", {
+        shopId: "shop_1",
+        capMinor: 20_000,
+      }, client as any),
+    ]);
+
+    expect(outcomes.every((outcome) => outcome.ok)).toBe(true);
+    expect(outcomes.map((outcome: any) => outcome.attempts)).toEqual([1, 1]);
+    expect(overlaps).toBe(0);
+    expect(tx.withdrawal_requests.create).toHaveBeenCalledTimes(2);
+  });
+
+  it("waits a randomised, growing, capped pause before each retry", () => {
+    // Two immediate retries put every loser back in the same order at the same moment, so
+    // they collide again and exhaust together. The pause has to grow, stay small, and vary
+    // or it just moves the lockstep.
+    for (let attempt = 1; attempt <= 8; attempt += 1) {
+      const draws = Array.from({ length: 200 }, () => withdrawalRetryDelayMsFor(attempt));
+      const ceiling = Math.min(40, 4 * 2 ** (attempt - 1));
+      expect(Math.max(...draws)).toBeLessThanOrEqual(ceiling);
+      expect(Math.min(...draws)).toBeGreaterThanOrEqual(0);
+      expect(new Set(draws.map((draw) => draw.toFixed(3))).size).toBeGreaterThan(1);
+    }
+    // Growing, and capped so a refusal never becomes a wait a seller would notice.
+    expect(withdrawalRetryDelayMsFor(1)).toBeLessThanOrEqual(4);
+    expect(withdrawalRetryDelayMsFor(20)).toBeLessThanOrEqual(40);
+  });
+
+  it("holds both transactions at the read when a hook asks it to", async () => {
+    // The seam the integration case uses to force the overlap. It has to run between the
+    // pending read and the bump, which is the only place the conflict can be provoked.
+    const { client, tx } = commitClient();
+    const order: string[] = [];
+    (tx.withdrawal_requests.findMany as jest.Mock).mockImplementation(async () => {
+      order.push("read");
+      return [];
+    });
+    (tx.withdrawal_holds.updateMany as jest.Mock).mockImplementation(async () => {
+      order.push("bump");
+      return { count: 1 };
+    });
+    await commitWithdrawalRequest(
+      request(10_000, "wd-key-0006"),
+      "wd-key-0006",
+      { shopId: "shop_1", capMinor: 10_000 },
+      client as any,
+      { afterPendingRead: async () => { order.push("barrier"); } },
+    );
+    expect(order).toEqual(["read", "barrier", "bump"]);
+  });
+});
+
+describe("what is refused, in the order it is refused", () => {
+  it("a destination that is not there, or is archived", () => {
+    expect(refusalOf({ destination: null })).toMatchObject({ status: 404 });
+    expect(refusalOf({ destination: destination({ archivedAt: NOW }) })).toMatchObject({
+      status: 404,
+    });
+  });
+
+  it("a rail this platform cannot pay, with the rail's own reason", () => {
+    const refusal = refusalOf({
+      destination: destination({ type: "paypal", masked: "•••• test" }),
+    });
+    expect(refusal).toMatchObject({ status: 409 });
+    expect(refusal?.message).toMatch(/Egypt is not one of them/);
+  });
+
+  it("a currency the destination's rail cannot pay", () => {
+    const refusal = refusalOf({ currency: "USD" });
+    expect(refusal).toMatchObject({ status: 400 });
+    expect(refusal?.message).toMatch(/paid in EGP/);
+    expect(refusalOf({ currency: "usd" })).toMatchObject({ status: 400 });
+    expect(refusalOf({ currency: "pounds" })).toMatchObject({ status: 400 });
+  });
+
+  it("a payout inside the cooling period, with the time it opens", () => {
+    const refusal = refusalOf({
+      destination: destination({ payableAfter: new Date("2026-12-11T12:00:00Z") }),
+    });
+    expect(refusal).toMatchObject({ status: 409 });
+    expect(refusal?.message).toMatch(/can be paid in 24 hours/);
+  });
+
+  it("an amount below the rail's minimum, and one above the wallet's cap", () => {
+    expect(refusalOf({ amountMinor: 0 })).toMatchObject({ status: 400 });
+    expect(
+      refusalOf({ destination: destination({ type: "bank_card" }), amountMinor: 400 }),
+    ).toMatchObject({ status: 400 });
+    const capped = refusalOf({ amountMinor: 6_000_001 });
+    expect(capped).toMatchObject({ status: 400 });
+    expect(capped?.message).toMatch(/capped at 60000.00 EGP/);
+  });
+
+  it("an amount the wallet does not have", () => {
+    const refusal = refusalOf({ amountMinor: 300_000, availableMinor: 250_000 });
+    expect(refusal).toMatchObject({ status: 409 });
+    expect(refusal?.message).toBe("You can request up to 2500.00 EGP right now.");
+  });
+
+  it("everything when withdrawals are not open, and that is the shared constant", () => {
+    expect(WITHDRAWALS_OPEN).toBe(false);
+    const refusal = refusalOf({ withdrawalsOpen: WITHDRAWALS_OPEN });
+    expect(refusal).toMatchObject({ status: 409 });
+    expect(refusal?.message).toBe(WITHDRAWALS_CLOSED_REASON);
+  });
+});
+
+describe("the route", () => {
+  const response = () => {
+    const res: any = { statusCode: 0, body: null };
+    res.status = (code: number) => {
+      res.statusCode = code;
+      return res;
+    };
+    res.json = (body: any) => {
+      res.body = body;
+      return res;
+    };
+    return res;
+  };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    (prisma.shops.findUnique as jest.Mock).mockResolvedValue({ id: "shop_1" });
+    (prisma.seller_payout_methods.findFirst as jest.Mock).mockResolvedValue({
+      id: "pm_1",
+      type: "vodafone",
+      identifierHash: "hash_5678",
+      identifierLast4: "5678",
+      // Already through its cooling period: these two tests are about what comes after.
+      payableAfter: new Date(Date.now() - 60 * 60 * 1000),
+      archivedAt: null,
+    });
+    (prisma.withdrawal_requests.findUnique as jest.Mock).mockResolvedValue(null);
+    (prisma.withdrawal_requests.findMany as jest.Mock).mockResolvedValue([]);
+    (readShopLedger as jest.Mock).mockResolvedValue([
+      {
+        direction: "credit",
+        entryType: "earning",
+        amountMinor: 500_000,
+        availableAt: new Date("2026-12-01T00:00:00Z"),
+      },
+    ]);
+    (heldMinorForShop as jest.Mock).mockResolvedValue(0);
+  });
+
+  it("refuses with the wallet's own reason and writes no request", async () => {
+    const res = response();
+    await requestWithdrawal(
+      {
+        seller: { id: "seller_1" },
+        body: { methodId: "pm_1", amountMinor: 50_000, idempotencyKey: "wd-key-0001" },
+      },
+      res,
+      jest.fn(),
+    );
+    expect(res.statusCode).toBe(409);
+    expect(res.body.message).toBe(WITHDRAWALS_CLOSED_REASON);
+    expect(prisma.withdrawal_requests.create).not.toHaveBeenCalled();
+  });
+
+  it("reads an existing key scoped to this shop, never by the key alone", async () => {
+    // The key is the client's own value, so two shops can choose the same one. A read by
+    // key alone answered the second shop with the first shop's withdrawal - its amount,
+    // its masked destination - as a replay.
+    const res = response();
+    await requestWithdrawal(
+      {
+        seller: { id: "seller_1" },
+        body: { methodId: "pm_1", amountMinor: 50_000, idempotencyKey: "wd-key-0003" },
+      },
+      res,
+      jest.fn(),
+    );
+
+    expect(prisma.withdrawal_requests.findUnique).toHaveBeenCalledWith({
+      where: { shopId_idempotencyKey: { shopId: "shop_1", idempotencyKey: "wd-key-0003" } },
+    });
+  });
+
+  it("counts the recipient's caps over Cairo's day and month, not UTC's", async () => {
+    // 00:30 on 9 December in Cairo. A UTC window would sum from 00:00 UTC on the 9th and
+    // let a payout made at 23:30 Cairo count against the rail's next day.
+    jest.useFakeTimers().setSystemTime(new Date("2026-12-08T22:30:00Z"));
+    try {
+      const res = response();
+      await requestWithdrawal(
+        {
+          seller: { id: "seller_1" },
+          body: { methodId: "pm_1", amountMinor: 50_000, idempotencyKey: "wd-key-0005" },
+        },
+        res,
+        jest.fn(),
+      );
+
+      const capReads = (prisma.withdrawal_requests.findMany as jest.Mock).mock.calls
+        .map(([args]: any[]) => args.where)
+        .filter((where: any) => where?.methodIdentifierHash);
+      expect(capReads).toHaveLength(2);
+      const since = capReads
+        .map((where: any) => new Date(where.requestedAt.gte).toISOString())
+        .sort();
+      // Cairo midnight on the 9th, and Cairo midnight on the 1st.
+      expect(since).toEqual(["2026-11-30T22:00:00.000Z", "2026-12-08T22:00:00.000Z"]);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it("counts a pending request toward the recipient's daily cap, before the rail refuses it", async () => {
+    // Three pending 60,000 requests to one wallet all passed this check while only approved
+    // rows were summed, and the rail refused the second at send time. The fake answers the
+    // cap sum by the statuses the code asks for, so removing "pending" from the list makes
+    // this case red instead of passing on a fake that answers everything.
+    (prisma.withdrawal_requests.findMany as jest.Mock).mockImplementation(
+      ({ where }: any) => {
+        if (where.methodIdentifierHash && Array.isArray(where.status?.in)) {
+          return Promise.resolve(
+            where.status.in.includes("pending") ? [{ amountMinor: 5_900_000 }] : [],
+          );
+        }
+        return Promise.resolve([]);
+      },
+    );
+    const res = response();
+    await requestWithdrawal(
+      {
+        seller: { id: "seller_1" },
+        body: { methodId: "pm_1", amountMinor: 200_000, idempotencyKey: "wd-key-0004" },
+      },
+      res,
+      jest.fn(),
+    );
+
+    expect(res.statusCode).toBe(400);
+    expect(res.body.message).toMatch(/before the daily cap of 60000.00 EGP/);
+  });
+
+  it("counts the shop's pending and approved requests against what is available", async () => {
+    // The row is approved and nobody has paid it yet. Approval writes no debit - on this
+    // branch nothing writes SELLER_ENTRY.withdrawal at all, the debit-on-pay arrives with
+    // the decision slice - so an approved request is money the shop has already spoken for
+    // and the next one must be measured against what is left. The fake answers the status
+    // set the query asks for, so narrowing it back to "pending" returns nothing here and
+    // this case goes red.
+    (prisma.withdrawal_requests.findMany as jest.Mock).mockImplementation(
+      ({ where }: any) => {
+        const wanted: string[] =
+          typeof where.status === "string" ? [where.status] : where.status?.in ?? [];
+        return Promise.resolve(
+          wanted.includes("approved") ? [{ amountMinor: 490_000 }] : [],
+        );
+      },
+    );
+    const res = response();
+    await requestWithdrawal(
+      {
+        seller: { id: "seller_1" },
+        body: { methodId: "pm_1", amountMinor: 50_000, idempotencyKey: "wd-key-0002" },
+      },
+      res,
+      jest.fn(),
+    );
+    expect(res.statusCode).toBe(409);
+    expect(res.body.message).toBe("You can request up to 100.00 EGP right now.");
+  });
+});

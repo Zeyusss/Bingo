@@ -1,0 +1,164 @@
+/**
+ * Where a seller can be paid, and how much of their balance they can ask for, without a
+ * database.
+ *
+ * The rail sends money to an issuer plus that issuer's identifiers, and it refuses a
+ * payout for reasons a screen should have caught first: a wallet number of the wrong
+ * length, a bank payout with no bank code, an amount under the channel's minimum, a
+ * recipient who has already taken their daily or monthly cap. Each of those is a case
+ * here, because the seller reads the answer before the money is asked for rather than
+ * after the rail refuses it.
+ */
+import {
+  BANK_ISSUERS,
+  COUNTED_TOWARD_CAPS,
+  MINIMUM_MINOR_BY_ISSUER,
+  PAYOUT_ISSUERS,
+  WALLET_CAP_MINOR,
+  WALLET_ISSUERS,
+  isBankIssuer,
+  isPayoutIssuer,
+  isWalletIssuer,
+  settlementForIssuer,
+  withdrawalAmountRefusal,
+} from "../../packages/utils/seller-withdrawal";
+
+describe("the seven issuers", () => {
+  it("are the rail's own names, split into wallets and banks", () => {
+    expect([...PAYOUT_ISSUERS]).toEqual([
+      "vodafone",
+      "etisalat",
+      "orange",
+      "bank_wallet",
+      "bank_card",
+      "instant_bank",
+      "post",
+    ]);
+    expect([...WALLET_ISSUERS]).toEqual(["vodafone", "etisalat", "orange", "bank_wallet"]);
+    expect([...BANK_ISSUERS]).toEqual(["bank_card", "instant_bank"]);
+    expect(isWalletIssuer("bank_wallet")).toBe(true);
+    expect(isWalletIssuer("bank_card")).toBe(false);
+    expect(isBankIssuer("instant_bank")).toBe(true);
+    expect(isPayoutIssuer("instapay")).toBe(false);
+  });
+});
+
+describe("each channel promises its own speed", () => {
+  it("says a wallet is final on the spot and a card takes working days", () => {
+    expect(settlementForIssuer("vodafone").kind).toBe("instant");
+    expect(settlementForIssuer("bank_wallet").kind).toBe("instant");
+    expect(settlementForIssuer("bank_card")).toEqual({
+      kind: "working_days",
+      days: 3,
+      label: "Arrives within 3 working days",
+    });
+    expect(settlementForIssuer("instant_bank").kind).toBe("hours");
+  });
+
+  it("gives Egypt Post its 2:00 PM cut-off instead of flattening it to a day count", () => {
+    // A cut-off is not a duration: before 2:00 PM it is the next business day, after it the
+    // channel takes two. Promising "next business day" to an afternoon request would be a
+    // speed the rail does not keep.
+    expect(settlementForIssuer("post")).toEqual({
+      kind: "cutoff",
+      cutoffHour: 14,
+      label: "Submitted before 2:00 PM: next business day. After 2:00 PM: within 2 business days.",
+    });
+    expect(settlementForIssuer("post").days).toBeUndefined();
+  });
+});
+
+describe("the channel's own minimums", () => {
+  it("are 1 EGP on wallets, 5 on a card payout or a Post payout, and 112 on instant bank", () => {
+    expect(MINIMUM_MINOR_BY_ISSUER.vodafone).toBe(100);
+    expect(MINIMUM_MINOR_BY_ISSUER.bank_wallet).toBe(100);
+    expect(MINIMUM_MINOR_BY_ISSUER.bank_card).toBe(500);
+    expect(MINIMUM_MINOR_BY_ISSUER.post).toBe(500);
+    expect(MINIMUM_MINOR_BY_ISSUER.instant_bank).toBe(11200);
+    // Every issuer has a figure, so no channel falls through a missing minimum.
+    for (const issuer of PAYOUT_ISSUERS) expect(MINIMUM_MINOR_BY_ISSUER[issuer]).toBeGreaterThan(0);
+  });
+
+  it("refuse an amount below them, with the figure in the message", () => {
+    expect(
+      withdrawalAmountRefusal({ issuer: "instant_bank", amountMinor: 11199 }),
+    ).toBe("The smallest payout on this channel is 112.00 EGP.");
+    expect(withdrawalAmountRefusal({ issuer: "instant_bank", amountMinor: 11200 })).toBeNull();
+    expect(withdrawalAmountRefusal({ issuer: "bank_card", amountMinor: 499 })).toBe(
+      "The smallest payout on this channel is 5.00 EGP.",
+    );
+    expect(withdrawalAmountRefusal({ issuer: "bank_card", amountMinor: 500 })).toBeNull();
+    expect(withdrawalAmountRefusal({ issuer: "orange", amountMinor: 99 })).toBe(
+      "The smallest payout on this channel is 1.00 EGP.",
+    );
+    expect(withdrawalAmountRefusal({ issuer: "post", amountMinor: 499 })).toBe(
+      "The smallest payout on this channel is 5.00 EGP.",
+    );
+  });
+});
+
+describe("the wallet caps, which are per recipient and not per shop", () => {
+  it("caps one payout at 60,000 EGP", () => {
+    expect(WALLET_CAP_MINOR.perTransaction).toBe(6_000_000);
+    expect(withdrawalAmountRefusal({ issuer: "vodafone", amountMinor: 6_000_001 })).toBe(
+      "A wallet payout is capped at 60000.00 EGP.",
+    );
+    expect(withdrawalAmountRefusal({ issuer: "vodafone", amountMinor: 6_000_000 })).toBeNull();
+  });
+
+  it("counts what the recipient has already taken today", () => {
+    expect(
+      withdrawalAmountRefusal({
+        issuer: "etisalat",
+        amountMinor: 100,
+        sentTodayMinor: 5_999_950,
+      }),
+    ).toBe(
+      "This wallet has 59999.50 EGP committed today and can take 0.50 EGP more before the daily cap of 60000.00 EGP.",
+    );
+    // Exactly at the cap is allowed; one piastre more is not. 100 is the channel's own
+    // 1 EGP minimum, so this is a payout the rail would otherwise accept.
+    expect(
+      withdrawalAmountRefusal({ issuer: "etisalat", amountMinor: 100, sentTodayMinor: 5_999_900 }),
+    ).toBeNull();
+  });
+
+  it("counts the month as well, at 200,000 EGP", () => {
+    expect(
+      withdrawalAmountRefusal({
+        issuer: "bank_wallet",
+        amountMinor: 200,
+        sentThisMonthMinor: 19_999_900,
+      }),
+    ).toBe(
+      "This wallet has 199999.00 EGP committed this month and can take 1.00 EGP more before the monthly cap of 200000.00 EGP.",
+    );
+  });
+
+  it("does not apply a wallet cap to a bank payout", () => {
+    expect(
+      withdrawalAmountRefusal({
+        issuer: "bank_card",
+        amountMinor: 20_000_000,
+        sentTodayMinor: 20_000_000,
+        sentThisMonthMinor: 80_000_000,
+      }),
+    ).toBeNull();
+  });
+
+  it("refuses a zero or negative amount before any channel rule", () => {
+    expect(withdrawalAmountRefusal({ issuer: "vodafone", amountMinor: 0 })).toBe(
+      "Enter an amount greater than zero.",
+    );
+    expect(withdrawalAmountRefusal({ issuer: "vodafone", amountMinor: -500 })).toBe(
+      "Enter an amount greater than zero.",
+    );
+  });
+
+  it("counts a pending request toward the caps, because the rail will send it", () => {
+    // Only approved rows were counted, so three pending 60,000 requests to one wallet all
+    // passed this check and the rail refused the second at send time. A declined or
+    // cancelled row stops counting by its own status, so the headroom comes back.
+    expect([...COUNTED_TOWARD_CAPS]).toEqual(["pending", "approved"]);
+  });
+});
