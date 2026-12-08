@@ -50,9 +50,20 @@ export type DecideWithdrawalRequest = {
 /** The ledger key of a payout's debit. One request, one debit, however many retries. */
 export const withdrawalLedgerKey = (id: string): string => `withdrawal:${id}`;
 
+/**
+ * A seam for the one case that has to prove the serialization point, and for nothing else:
+ * the live race case holds the payout between its balance read and its write so the reversal
+ * can commit in that gap. Production passes no hooks, so the callback is never installed
+ * there - the same shape, and the same reason, as withdrawal-commit.ts's afterPendingRead.
+ */
+export type WithdrawalPayHooks = {
+  afterBalanceRead?: (attempt: number) => Promise<void>;
+};
+
 export const decideWithdrawalById = async (
   request: DecideWithdrawalRequest,
   client: any = prisma,
+  hooks: WithdrawalPayHooks = {},
 ): Promise<DecideWithdrawalOutcome> => {
   const row = await client.withdrawal_requests.findUnique({ where: { id: request.id } });
   if (!row) {
@@ -92,7 +103,10 @@ export const decideWithdrawalById = async (
   // written under the same conditional claim as the status, so the two cannot disagree.
   const settled = Number(decision.update.settledMinor);
   try {
-    const payOnce = () => client.$transaction(async (tx: any) => {
+    let attemptNumber = 0;
+    const payOnce = () =>
+      client.$transaction(async (tx: any) => {
+      attemptNumber += 1;
       // What the shop holds at this moment, read through the transaction's own client so
       // the figure cannot come from outside it. The request's own amount is added back
       // because an approved request is already subtracted from available: the question is
@@ -121,6 +135,7 @@ export const decideWithdrawalById = async (
         pendingRequestMinor,
         refundReservedMinor,
       }).availableMinor;
+      if (hooks.afterBalanceRead) await hooks.afterBalanceRead(attemptNumber);
       // The shop's barrier, taken after the reads above and before any write: a reversal
       // that commits between this transaction's snapshot and this bump makes the bump
       // conflict, this transaction abort, and the retry re-read the balance - which now
@@ -150,8 +165,8 @@ export const decideWithdrawalById = async (
       if (claimed?.count !== 1) {
         // The claim matched nothing. Either another writer holds the row - the truth is
         // "lost" - or this transaction is the one that committed while the client saw the
-        // abort, in which case the row is paid and saying "lost" would be false. The P2002
-        // arm below re-reads for the same reason; this is that read.
+        // abort, in which case the row is paid and answering "lost" would be false about a
+        // payout that did land. The P2002 arm below re-reads for the same reason.
         const after = await tx.withdrawal_requests.findUnique({ where: { id: request.id } });
         if (after && String(after.status) === String(decision.update.status ?? "paid")) {
           return after;
