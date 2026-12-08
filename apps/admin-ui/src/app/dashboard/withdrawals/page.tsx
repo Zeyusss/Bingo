@@ -29,6 +29,8 @@ type QueueRow = {
   decidedAt?: string | null;
   decisionNote?: string | null;
   payoutReference?: string | null;
+  shopName?: string | null;
+  sellerName?: string | null;
 };
 
 type Action = "approve" | "decline" | "pay" | "fail";
@@ -204,7 +206,15 @@ const WithdrawalsQueuePage = () => {
                     <Clock3 className="h-3.5 w-3.5 text-gray-400" />
                     {when(row.requestedAt)}
                   </div>
-                  <div className="mt-0.5 text-xs text-gray-400">shop {row.shopId.slice(-6)}</div>
+                  {/* Whose money this is. The queue used to print the last six characters of
+                      the shop id, which told an admin nothing they could act on. The id
+                      fragment stays as the fallback for a shop or seller that is gone. */}
+                  <div className="mt-0.5 text-xs text-gray-600">
+                    {row.shopName ?? `shop ${row.shopId.slice(-6)}`}
+                  </div>
+                  {row.sellerName ? (
+                    <div className="text-xs text-gray-400">{row.sellerName}</div>
+                  ) : null}
                 </TableCell>
                 <TableCell className="font-medium text-gray-900">
                   {egp(row.amountMinor, row.currency)}

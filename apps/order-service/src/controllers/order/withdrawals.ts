@@ -26,6 +26,7 @@ import {
   startOfDayIn,
 } from "@packages/utils/day-window";
 import { decideWithdrawalById } from "../../utils/withdrawal-decide";
+import { withShopAndSellerNames } from "../../utils/withdrawal-queue-names";
 
 // The seller asking to be paid.
 //
@@ -460,9 +461,20 @@ export const adminWithdrawalQueue = async (_req: any, res: Response, next: any) 
         payoutReference: true,
       },
     });
+    // Two batched reads for the whole page, never one per row: the queue is up to 100 rows
+    // and a per-row lookup is 200 round trips on the screen an admin pays from.
+    const shopIds = [...new Set(rows.map((row) => String(row.shopId)))];
+    const sellerIds = [...new Set(rows.map((row) => String(row.sellerId)))];
+    const [shops, sellers] = await Promise.all([
+      prisma.shops.findMany({ where: { id: { in: shopIds } }, select: { id: true, name: true } }),
+      prisma.sellers.findMany({
+        where: { id: { in: sellerIds } },
+        select: { id: true, name: true },
+      }),
+    ]);
     return res.status(200).json({
       success: true,
-      withdrawals: rows,
+      withdrawals: withShopAndSellerNames(rows, shops, sellers),
     });
   } catch (error) {
     return next(error);
