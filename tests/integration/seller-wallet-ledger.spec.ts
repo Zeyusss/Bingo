@@ -859,3 +859,69 @@ describe("a partial refund on an order that is not marked refunded", () => {
     expect(balance.reversedMinor).toBe(9000);
   });
 });
+
+describe("a cash refund settled through a case", () => {
+  it("takes the earning back when the settlement clears the order", async () => {
+    // The COD case settlement. A cash order earns at the courier's remittance, so an
+    // order that earned and was then settled through a case keeps its earning unless
+    // the settlement syncs: the platform's debit is written, the order is cleared with
+    // refundStatus "refunded" and the wallet still holds the money. A COD order pays
+    // no platform fee, so the earning is the whole 50000.
+    const fresh = await makeShop();
+    const orderId = await makeOrder({
+      shopId: fresh.shopId,
+      paymentMethod: "Cash on Delivery",
+      platformFeeMinor: 0,
+      fundsHeldBy: null,
+      total: 500,
+      deliveredAt: "2026-11-25T10:00:00Z",
+    });
+    await setOrder(orderId, { cashRemittedAt: new Date("2026-11-26T09:00:00Z") });
+    await syncSellerLedgerForOrder(orderId);
+    const earned = (await rowsFor(orderId)).filter((row) => row.entryType === "sale_earning");
+    expect(earned).toHaveLength(1);
+    expect(earned[0].amountMinor).toBe(50000);
+
+    // What the case recorded before the payout: the amount reserved on the order and
+    // the case left manual_pending for an admin to settle.
+    const hex = () => require("crypto").randomBytes(12).toString("hex");
+    const caseId = hex();
+    await prisma.order_cases.create({
+      data: {
+        id: caseId,
+        orderId,
+        helpRequestId: hex(),
+        userId: hex(),
+        shopId: fresh.shopId,
+        type: "not_received",
+        status: "decided",
+        decisionOutcome: "full_refund",
+        refundStatus: "manual_pending",
+        decisionAmountMinor: 50000,
+        openedAt: new Date("2026-12-01T09:00:00Z"),
+      } as any,
+    });
+    await setOrder(orderId, { refundStatus: "manual_pending", refundedMinor: 50000 });
+
+    const { settleManualRefund } = require("../../apps/order-service/src/utils/case-decision");
+    const settled = await settleManualRefund({ caseId, adminId: "admin_1", reference: "VC-1" });
+    expect(settled.ok).toBe(true);
+
+    const reversals = (await rowsFor(orderId)).filter((row) => row.entryType === "sale_reversal");
+    expect(reversals).toHaveLength(1);
+    expect(reversals[0].amountMinor).toBe(50000);
+    expect(reversals[0].idempotencyKey).toBe(`order:${orderId}:reversal:case-settled`);
+    const balance = walletBalanceOf(await readShopLedger(fresh.shopId), {
+      now: new Date("2026-12-20T00:00:00Z"),
+      heldMinor: 0,
+      pendingRequestMinor: 0,
+    });
+    expect(balance.grossEarnedMinor).toBe(0);
+
+    // A repeat of the same call is refused and writes nothing more.
+    const again = await settleManualRefund({ caseId, adminId: "admin_1", reference: "VC-1" });
+    expect(again.ok).toBe(false);
+    const after = (await rowsFor(orderId)).filter((row) => row.entryType === "sale_reversal");
+    expect(after).toHaveLength(1);
+  });
+});

@@ -30,6 +30,7 @@ import {
   type DecisionLineAllocation,
 } from "./case-rules";
 import { orderMarkClearWhere } from "./case-order-filters";
+import { syncSellerLedgerQuietly } from "./seller-ledger-write";
 import { orderRef } from "./help-request-answer";
 import {
   isDuplicateKey,
@@ -526,6 +527,13 @@ export const settleManualRefund = async (input: {
         : refundedMinorRefusal(refusal);
     return { ok: false, code: 409, reason: refusal.reason, message };
   }
+  // The seller's side of a refund settled by hand. A cash order earns at the
+  // courier's remittance, so an order that earned, was decided through a case and
+  // then settled here keeps its earning unless the wallet is told: the platform's
+  // debit is written above, and this is the row that takes the same money out of
+  // the seller's balance. Its own key, so a repeat settles instead of writing a
+  // second reversal.
+  await syncSellerLedgerQuietly(orderCase.orderId, logger, { refundEventId: "case-settled" });
   return { ok: true };
 };
 
