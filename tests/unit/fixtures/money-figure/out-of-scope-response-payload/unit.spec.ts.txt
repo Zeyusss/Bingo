@@ -1,0 +1,6 @@
+// A sum over a response, with no selection on an enumerated column.
+it("adds the rows up to the summary", async () => {
+  const res = await call();
+  const rowsSum = res.body.payments.reduce((sum: number, p: any) => sum + p.sellerEarning, 0);
+  expect(rowsSum).toBe(1440);
+});

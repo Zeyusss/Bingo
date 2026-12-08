@@ -1,0 +1,9 @@
+// Derived by hand, then compared against another figure rather than a literal: a
+// disagreement fails loudly, so condition (c) keeps it out.
+const rows: any[] = [];
+const balance = () => rows.filter((row) => row.entryType === "sale_earning").reduce((sum, row) => sum + row.amountMinor, 0);
+
+it("agrees with the wallet", async () => {
+  const expected = await readWallet();
+  expect(balance()).toBe(expected);
+});

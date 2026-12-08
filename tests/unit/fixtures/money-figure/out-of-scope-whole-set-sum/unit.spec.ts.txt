@@ -1,0 +1,7 @@
+// Every row, no selection: a row nobody expected changes the number and the assertion
+// fails, so there is nothing silent to guard.
+it("sums every withdrawal", async () => {
+  const rows = await prisma.withdrawal_requests.findMany({});
+  const committed = rows.reduce((total: number, row: any) => total + Number(row.amountMinor), 0);
+  expect(committed).toBe(100000);
+});

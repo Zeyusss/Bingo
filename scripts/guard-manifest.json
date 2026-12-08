@@ -49,6 +49,12 @@
       "covers": "The Node the unit suite runs on, as the prefix of npm run test:unit.",
       "doesNotCover": "npx jest, which walks past the prefix, and CI's own runs, which take the version from .nvmrc."
     },
+    "money-figure-check.js": {
+      "kind": "guard",
+      "step": "Money figures in tests come from the function that owns them",
+      "covers": "Money figures derived in tests/unit and tests/integration by reducing rows that were selected by an equality or inequality on an enumerated column (entryType, direction, status, kind, refundStatus, role, paymentMethod, paymentType, fundsHeldBy), when the figure is then asserted against a numeric literal. On 5f4e2aac: 6 findings, 5 argued, 1 known defect, 0 unlisted.",
+      "doesNotCover": "The *100 rounding family, the major-to-integer-minor conversion at create-payment-session.spec.ts:1943, and accumulation outside reduce (a for-of with sum +=). tests/e2e is outside its roots. `account` is left off the column list because every ledger sum selects one. A hand figure compared against another figure rather than a literal is out of scope by the assertion condition: that shape is the loud one, not the silent one."
+    },
     "typecheck-specs.js": {
       "kind": "guard",
       "step": "The specs type-check against a recorded baseline",
