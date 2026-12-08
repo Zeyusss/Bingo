@@ -1,5 +1,5 @@
-// Money that never reached the seller, and a seller whose payouts stopped
-// working, both used to be acknowledged and dropped.
+// Money that never reached the seller used to be acknowledged and dropped:
+// transfer.failed and payout.failed carry it now.
 jest.mock("stripe", () => class StripeMock {}, { virtual: true });
 jest.mock("@packages/libs/redis", () => ({
   __esModule: true,
@@ -9,7 +9,6 @@ jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
     orders: { findMany: jest.fn(), findFirst: jest.fn(), updateMany: jest.fn() },
-    sellers: { findFirst: jest.fn() },
     users: { findUnique: jest.fn(), findFirst: jest.fn() },
     notifications: { create: jest.fn() },
   },
@@ -58,7 +57,6 @@ beforeEach(() => {
   cache.get.mockResolvedValue(null);
   cache.set.mockResolvedValue("OK");
   db.users.findFirst.mockResolvedValue({ id: "admin-1" });
-  db.sellers.findFirst.mockResolvedValue({ id: "seller-1", email: "seller@example.com" });
 });
 
 describe("a transfer or payout that failed", () => {
@@ -86,30 +84,43 @@ describe("a transfer or payout that failed", () => {
   });
 });
 
-describe("an account that lost the ability to sell", () => {
-  it("tells the seller and an admin, once", async () => {
-    await run("account.updated", { id: "acct_1", charges_enabled: false, payouts_enabled: true });
-
-    const receivers = db.notifications.create.mock.calls.map((c: any) => c[0].data.receiverId);
-    expect(receivers).toContain("seller-1");
-    expect(receivers).toContain("admin-1");
-    expect(cache.set).toHaveBeenCalledWith("stripe-account-disabled:acct_1", "1", "EX", 604800);
-  });
-
-  it("does not message again inside the week", async () => {
-    cache.get.mockImplementation(async (key: string) =>
-      key.startsWith("stripe-account-disabled:") ? "1" : null,
-    );
-
-    await run("account.updated", { id: "acct_1", charges_enabled: false, payouts_enabled: false });
-
-    expect(db.notifications.create).not.toHaveBeenCalled();
-  });
-
-  it("says nothing while the account is healthy", async () => {
-    await run("account.updated", { id: "acct_1", charges_enabled: true, payouts_enabled: true });
+// The seller's Stripe account no longer gates a card sale: the platform collects
+// every card payment, so nothing in the product reads charges_enabled or
+// payouts_enabled any more - payment.ts's checkout guard went with the
+// destination charge, and stripe-connect-status reads the account live from
+// Stripe for the one screen that shows it. The webhook answered this event by
+// telling the seller their card orders could not be placed and sending an admin
+// to chase it. Both sentences stopped being true the moment card checkout
+// stopped asking the account, and the branch writes nothing anyone reads, so it
+// is gone rather than reworded.
+describe("an account whose Stripe profile is limited", () => {
+  it("notifies nobody, because nothing consults the account", async () => {
+    const { res } = await run("account.updated", {
+      id: "acct_1",
+      charges_enabled: false,
+      payouts_enabled: false,
+    });
 
     expect(db.notifications.create).not.toHaveBeenCalled();
-    expect(db.sellers.findFirst).not.toHaveBeenCalled();
+    // Marked processed, so a redelivery inside the day is a no-op rather than a
+    // second trip through the handler.
+    expect(cache.set).toHaveBeenCalledWith("stripe-event:evt_x1", "processed", "EX", 86400);
+    expect(res.status).toHaveBeenCalledWith(200);
+  });
+
+  // Pins the acknowledgement, not the deletion: this case passes with the
+  // branch removed and with it put back, because a healthy account notified
+  // nobody either way. What it protects is the 200 - Stripe must stop retrying -
+  // so it is here as a contract, and the case above is the one that carries the
+  // behaviour.
+  it("is still acknowledged rather than retried", async () => {
+    const { res } = await run("account.updated", {
+      id: "acct_1",
+      charges_enabled: true,
+      payouts_enabled: true,
+    });
+
+    expect(db.notifications.create).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(200);
   });
 });
