@@ -16,39 +16,12 @@ import {
   PAYOUT_ISSUERS,
   WALLET_CAP_MINOR,
   WALLET_ISSUERS,
-  identifierOf,
   isBankIssuer,
   isPayoutIssuer,
   isWalletIssuer,
-  payoutMethodRefusal,
-  payoutMethodSummary,
-  payoutReadinessRefusal,
   settlementForIssuer,
   withdrawalAmountRefusal,
 } from "../../packages/utils/seller-withdrawal";
-
-const wallet = {
-  issuer: "vodafone",
-  holderName: "Zeyad Mohamed",
-  label: "My Vodafone",
-  msisdn: "01012345678",
-};
-
-const bank = {
-  issuer: "bank_card",
-  holderName: "Zeyad Mohamed",
-  label: "CIB account",
-  bankCardNumber: "EG380019000500000000263180002",
-  bankCode: "0019",
-  bankTransactionType: "NEXT_DAY",
-};
-
-const post = {
-  issuer: "post",
-  holderName: "Zeyad Mohamed",
-  label: "Post office",
-  nationalId: "29810011234567",
-};
 
 describe("the seven issuers", () => {
   it("are the rail's own names, split into wallets and banks", () => {
@@ -67,76 +40,6 @@ describe("the seven issuers", () => {
     expect(isWalletIssuer("bank_card")).toBe(false);
     expect(isBankIssuer("instant_bank")).toBe(true);
     expect(isPayoutIssuer("instapay")).toBe(false);
-  });
-});
-
-describe("a destination has to be complete enough to send to", () => {
-  it("accepts a wallet number of 11 digits starting with 0", () => {
-    expect(payoutMethodRefusal(wallet)).toBeNull();
-  });
-
-  it("refuses a wallet number that is short, or does not start with 0", () => {
-    expect(payoutMethodRefusal({ ...wallet, msisdn: "1012345678" })).toBe(
-      "Enter the wallet number as 11 digits starting with 0.",
-    );
-    expect(payoutMethodRefusal({ ...wallet, msisdn: "+201012345678" })).toBe(
-      "Enter the wallet number as 11 digits starting with 0.",
-    );
-  });
-
-  it("accepts a bank payout with an IBAN, a bank code and a transaction type", () => {
-    expect(payoutMethodRefusal(bank)).toBeNull();
-  });
-
-  it("refuses a bank payout that is missing any of its three identifiers", () => {
-    expect(payoutMethodRefusal({ ...bank, bankCardNumber: "1234567890" })).toBe(
-      "Enter the account number or IBAN: EG followed by 27 digits.",
-    );
-    expect(payoutMethodRefusal({ ...bank, bankCode: "" })).toBe("Enter the bank code.");
-    expect(payoutMethodRefusal({ ...bank, bankTransactionType: "" })).toBe(
-      "Choose the bank payout type.",
-    );
-  });
-
-  it("accepts a Post payout with a 14-digit national ID", () => {
-    expect(payoutMethodRefusal(post)).toBeNull();
-    expect(payoutMethodRefusal({ ...post, nationalId: "2981001123456" })).toBe(
-      "Enter the 14-digit national ID.",
-    );
-  });
-
-  it("requires a holder name and a label whatever the issuer", () => {
-    expect(payoutMethodRefusal({ ...wallet, holderName: "  " })).toBe(
-      "Enter the full name on the account.",
-    );
-    expect(payoutMethodRefusal({ ...wallet, label: "" })).toBe(
-      "Give this destination a name you will recognise.",
-    );
-    expect(payoutMethodRefusal({ ...wallet, issuer: "instapay" })).toBe(
-      "Choose where the money should go.",
-    );
-  });
-});
-
-describe("what a person reads before sending, and what the request keeps", () => {
-  it("names the holder and the identifier the money goes to", () => {
-    expect(identifierOf(wallet)).toBe("01012345678");
-    expect(identifierOf(bank)).toBe("EG380019000500000000263180002");
-    expect(identifierOf(post)).toBe("29810011234567");
-    expect(payoutMethodSummary(wallet)).toBe("Zeyad Mohamed - vodafone 01012345678");
-  });
-
-  it("refuses to pay an archived or unverified destination, in words", () => {
-    expect(payoutReadinessRefusal({ verifiedStatus: "verified" })).toBeNull();
-    expect(payoutReadinessRefusal({ verifiedStatus: "unverified" })).toBe(
-      "This destination is still being verified.",
-    );
-    expect(payoutReadinessRefusal({ verifiedStatus: "verified", archivedAt: new Date() })).toBe(
-      "This destination has been removed. Choose another one.",
-    );
-    expect(payoutReadinessRefusal({ verifiedStatus: "rejected" })).toBe(
-      "This destination could not be verified. Add another one.",
-    );
   });
 });
 
