@@ -106,6 +106,10 @@ const ChatPageInner = () => {
   const [selectedChat, setSelectedChat] = useState<any | null>(null);
   const [message, setMessage] = useState("");
   const [sendError, setSendError] = useState<string | null>(null);
+  // A refused delete used to leave the page through window.alert, which a seller can
+  // dismiss without reading and which no test can assert on. It is a line in the page
+  // now, beside the send error, and it clears when the next delete is attempted.
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   // Page and hasMore belong to the thread, not to the page. As single states
   // they outlived a switch of thread: open A, load an older page of A, then
   // click a thread B that is still in the cache - B is not fetched again, so the
@@ -439,6 +443,7 @@ const ChatPageInner = () => {
   // pushes MESSAGE_DELETED, which removes it from every open tab; it is also
   // removed here straight away so the click feels instant.
   const handleDeleteMessage = async (messageId: string) => {
+    setDeleteError(null);
     if (!window.confirm("Delete this message for everyone?")) return;
     try {
       await axiosInstance.delete(`/chatting/api/message/${messageId}`);
@@ -448,7 +453,7 @@ const ChatPageInner = () => {
       );
       queryClient.invalidateQueries({ queryKey: ["conversations"] });
     } catch {
-      window.alert("Could not delete the message. Try again.");
+      setDeleteError("Could not delete the message. Try again.");
     }
   };
 
@@ -1030,6 +1035,7 @@ const ChatPageInner = () => {
                 </div>
 
                 {sendError && <div role="alert" className="px-4 py-3 text-sm text-red-700">{sendError}</div>}
+                {deleteError && <div role="alert" className="px-4 py-3 text-sm text-red-700">{deleteError}</div>}
                 <ChatInput
                   message={message}
                   setMessage={setMessage}

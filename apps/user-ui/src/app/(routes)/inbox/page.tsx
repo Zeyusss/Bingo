@@ -65,6 +65,10 @@ const Page = () => {
   const [selectedChat, setSelectedChat] = useState<any | null>(null);
   const [message, setMessage] = useState("");
   const [sendError, setSendError] = useState<string | null>(null);
+  // A refused delete used to leave the page through window.alert, which a buyer can
+  // dismiss without reading and which no test can assert on. It is a line in the page
+  // now, beside the send error, and it clears when the next delete is attempted.
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const conversationId = searchParams.get("conversationId");
   // Page and hasMore belong to the thread, not to the page. As single states they
   // outlived a switch of thread: open A, load an older page of A, then click a
@@ -252,6 +256,7 @@ const Page = () => {
   // pushes MESSAGE_DELETED, which removes it from every open tab; it is also
   // removed here straight away so the click feels instant.
   const handleDeleteMessage = async (messageId: string) => {
+    setDeleteError(null);
     if (!window.confirm("Delete this message for everyone?")) return;
     try {
       await axiosInstance.delete(`/chatting/api/message/${messageId}`);
@@ -261,7 +266,7 @@ const Page = () => {
       );
       queryClient.invalidateQueries({ queryKey: ["conversations"] });
     } catch {
-      window.alert("Could not delete the message. Try again.");
+      setDeleteError("Could not delete the message. Try again.");
     }
   };
 
@@ -1073,6 +1078,18 @@ const Page = () => {
                     <button
                       type="button"
                       onClick={() => setSendError(null)}
+                      className="shrink-0 text-red-500 hover:text-red-700"
+                    >
+                      Dismiss
+                    </button>
+                  </div>
+                )}
+                {deleteError && (
+                  <div role="alert" className="mx-4 mb-2 flex items-start justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
+                    <span>{deleteError}</span>
+                    <button
+                      type="button"
+                      onClick={() => setDeleteError(null)}
                       className="shrink-0 text-red-500 hover:text-red-700"
                     >
                       Dismiss
