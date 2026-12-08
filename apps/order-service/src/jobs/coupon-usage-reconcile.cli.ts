@@ -10,6 +10,10 @@
 //   ... --apply   # writes the corrected counters
 //   ... --apply --max-fixes 200   # raise the per-run ceiling for a backlog
 //
+// The repair path needs the database to be a replica set: Prisma wraps updateMany
+// in a transaction, so a standalone mongod fails every --apply with P2031, while
+// the report path works either way.
+//
 // Bundled rather than run through ts-node: TypeScript 6 in this repo rejects the
 // module/compiler-options override ts-node needs (TS5011/TS5110).
 //
