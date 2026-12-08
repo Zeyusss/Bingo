@@ -489,16 +489,21 @@ export const adminWithdrawalQueue = async (_req: any, res: Response, next: any) 
       string,
       Awaited<ReturnType<typeof shopWalletFigures>> | null
     >();
-    await Promise.all(
-      shopIds.map(async (shopId) => {
-        try {
-          figuresByShop.set(shopId, await shopWalletFigures(shopId));
-        } catch (error) {
-          console.error("admin withdrawal queue: shop figures unread", shopId, error);
-          figuresByShop.set(shopId, null);
-        }
-      }),
-    );
+    // Eight shops at a time rather than all of them at once: the page has nobody waiting on
+    // it, and opening a hundred ledgers and their holds simultaneously to save a second of
+    // wall clock is how one page becomes everyone's load.
+    for (let start = 0; start < shopIds.length; start += 8) {
+      await Promise.all(
+        shopIds.slice(start, start + 8).map(async (shopId) => {
+          try {
+            figuresByShop.set(shopId, await shopWalletFigures(shopId));
+          } catch (error) {
+            console.error("admin withdrawal queue: shop figures unread", shopId, error);
+            figuresByShop.set(shopId, null);
+          }
+        }),
+      );
+    }
     return res.status(200).json({
       success: true,
       withdrawals: attachShopFigures(withShopAndSellerNames(page, shops, sellers), figuresByShop),

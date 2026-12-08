@@ -194,7 +194,7 @@ const WithdrawalsQueuePage = () => {
               <TableHead>Asked</TableHead>
               <TableHead>Amount</TableHead>
               <TableHead>
-                Shop holds
+                Left after this request
                 {figuresAsOfLabel ? (
                   <span className="ml-1 font-normal text-gray-400">as of {figuresAsOfLabel}</span>
                 ) : null}
@@ -247,9 +247,19 @@ const WithdrawalsQueuePage = () => {
                   {typeof row.availableMinor === "number" ? (
                     <>
                       <div>{egp(row.availableMinor, row.currency)}</div>
+                      {/* The figure above already has every pending and approved request
+                          taken off it, this row's included, so it is what is left AFTER paying
+                          this one - not the shop's balance before it. Nothing here compares it
+                          with the amount, because that comparison would be the wrong one: 0.00
+                          beside a 450.00 request means "nothing left afterwards", not "nothing
+                          to pay it with". */}
                       {typeof row.owedMinor === "number" && row.owedMinor > 0 ? (
                         <div className="mt-0.5 text-xs text-amber-700">
-                          {egp(row.owedMinor, row.currency)} under zero
+                          wallet is {egp(row.owedMinor, row.currency)} under zero
+                        </div>
+                      ) : typeof row.availableMinor === "number" && row.availableMinor === 0 ? (
+                        <div className="mt-0.5 text-xs text-gray-500">
+                          nothing left after this request
                         </div>
                       ) : null}
                     </>
@@ -305,6 +315,10 @@ const WithdrawalsQueuePage = () => {
             ))}
           </TableBody>
         </Table>
+        <p className="mt-3 px-4 text-xs text-gray-500">
+          Each figure already has the shop&apos;s waiting requests taken off it, including the
+          one on its own row.
+        </p>
         {queue.data?.hasMore ? (
           <p className="mt-3 px-4 text-xs text-gray-500">
             Showing the 100 oldest waiting requests. The rest appear here as these are decided.

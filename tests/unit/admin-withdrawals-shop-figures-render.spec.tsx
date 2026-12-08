@@ -72,7 +72,17 @@ it("says when the shop is under zero, rather than showing a bare figure", async 
 
   const { container } = renderPage();
 
-  await waitFor(() => expect(holdsCell(container)).toContain("200.00 EGP under zero"));
+  await waitFor(() => expect(holdsCell(container)).toContain("wallet is 200.00 EGP under zero"));
+});
+
+it("says nothing is left after the request when the figure is zero and the wallet is not under", async () => {
+  serve([{ ...baseRow, availableMinor: 0, owedMinor: 0 }]);
+
+  const { container } = renderPage();
+
+  await waitFor(() =>
+    expect(holdsCell(container)).toContain("nothing left after this request"),
+  );
 });
 
 it("shows a dash, not zero, when the figure could not be read", async () => {
@@ -82,6 +92,43 @@ it("shows a dash, not zero, when the figure could not be read", async () => {
 
   await waitFor(() => expect(holdsCell(container)).toContain("—"));
   expect(holdsCell(container)).not.toContain("0.00 EGP");
+});
+
+it("never compares the figure with the amount, because the figure is already after it", async () => {
+  // The old line said "needs 330.00 EGP more" here. It was wrong: the figure has this row's
+  // request already subtracted, so 120.00 beside a 450.00 request means 120.00 is what is left
+  // once it is paid - the request is covered, and there is nothing more to need.
+  serve([{ ...baseRow, availableMinor: 12000, owedMinor: 0 }]);
+
+  const { container } = renderPage();
+
+  await waitFor(() => expect(holdsCell(container)).toContain("120.00 EGP"));
+  expect(holdsCell(container)).not.toContain("more");
+  expect(holdsCell(container)).not.toContain("needs");
+});
+
+it("says nothing extra when there is money left after the request", async () => {
+  serve([{ ...baseRow, amountMinor: 45000, availableMinor: 90000, owedMinor: 0 }]);
+
+  const { container } = renderPage();
+
+  await waitFor(() => expect(holdsCell(container)).toContain("900.00 EGP"));
+  expect(holdsCell(container)).not.toContain("more");
+  expect(holdsCell(container)).not.toContain("nothing left");
+});
+
+it("names the column for what the figure is: what is left after this request", async () => {
+  serve([{ ...baseRow, availableMinor: 12000, owedMinor: 0 }]);
+
+  const { container } = renderPage();
+
+  await waitFor(() =>
+    expect(container.querySelector("thead")?.textContent).toContain("Left after this request"),
+  );
+  // Not "Shop holds": the figure is net of this row's own request, so calling it the shop's
+  // balance invites reading 0.00 as "nothing to pay with" when it means "nothing left after".
+  expect(container.querySelector("thead")?.textContent).not.toContain("Shop holds");
+  expect(container.textContent).toContain("including the one on its own row");
 });
 
 it("stamps the header with when the figures were read", async () => {
