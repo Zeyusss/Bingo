@@ -10,7 +10,8 @@
 //   requests.
 // - The same session with the token derived from its own jti reaches the handler, which is what
 //   pins the role list, the cookie name and the derivation together. Change ["user"] to
-//   ["admin"] and only that case goes red.
+//   ["admin"] and two cases go red, not one: the 403 arm and the 200 arm, because both carry a
+//   user session through the same role-scoped check.
 import http from "http";
 import express from "express";
 import crypto from "crypto";
