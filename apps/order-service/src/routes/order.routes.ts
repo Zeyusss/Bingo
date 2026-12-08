@@ -381,7 +381,7 @@ const withdrawalRequestLimiter = rateLimit({
   message: {
     success: false,
     message:
-      "You have asked to withdraw ten times this hour. Wait an hour, or cancel a request you no longer need, before asking again.",
+      "You have tried to withdraw ten times this hour. Wait an hour before trying again.",
     retryAfter: 3600,
   },
 });
