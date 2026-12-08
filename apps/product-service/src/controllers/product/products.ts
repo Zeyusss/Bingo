@@ -1,12 +1,16 @@
 import { checkProductUpdate } from "../../utils/check-product-update";
 import { resolveSalePrice, salePriceIsCleared } from "../../utils/sale-price";
 import { visibleShopIds } from "../../utils/shop-visibility";
+import { returnWindowDaysOf } from "@packages/utils/return-window";
 import { AuthError, NotFoundError, ValidationError } from "@packages/error-handler";
 import prisma from "@packages/libs/prisma";
 import { sanitizeRichHtml } from "@packages/libs/validation/sanitizeHtml";
 import { sendZodValidationError } from "@packages/libs/validation/zodValidation";
 import { NextFunction, Request, Response } from "express";
-import { createProductSchema } from "../../schemas/product.schemas";
+import {
+  createProductSchema,
+  returnWindowDaysField,
+} from "../../schemas/product.schemas";
 import { Prisma } from "@prisma/client";
 import { escapeRegex } from "@packages/libs/validation/escape-regex";
 import { withProductNotDeleted } from "@packages/libs/mongo/unset";
@@ -58,6 +62,7 @@ export const createProduct = async (
       starting_date,
       ending_date,
       personalizationEnabled,
+      returnWindowDays,
       personalizationInstructions,
       personalizationRequired,
     } = parsed.data;
@@ -138,6 +143,11 @@ export const createProduct = async (
         custom_specifications: (custom_specifications ??
           {}) as Prisma.InputJsonValue,
         deletedAt: null,
+        // Written only when the seller chose one: absent leaves the column's own
+        // default, which is the number the case rules fall back to.
+        ...(returnWindowDays !== undefined
+          ? { returnWindowDays: Number(returnWindowDays) }
+          : {}),
         personalizationEnabled: Boolean(personalizationEnabled),
         personalizationInstructions,
         personalizationRequired: Boolean(personalizationRequired),
@@ -321,6 +331,7 @@ export const applyProductUpdate = async (
       tags,
       starting_date,
       ending_date,
+      returnWindowDays,
     } = body;
 
     if (
@@ -412,6 +423,46 @@ export const applyProductUpdate = async (
           : existingProduct.ending_date,
       updatedAt: new Date(),
     };
+    // The seller's own return window. Validated here as well as in the create
+    // schema because this path is checked inline: a number that is not a whole
+    // day between 1 and 365 would decide a buyer's case deadline, and a string
+    // written into an Int column is a runtime error rather than a refusal.
+    if (
+      Object.prototype.hasOwnProperty.call(body, "returnWindowDays") &&
+      returnWindowDays !== undefined
+    ) {
+      // An edit that sends null or "" is asking to clear the field, and this
+      // route cannot do that: the column's default is the platform's number, and
+      // a cleared window would fall back to it silently. Refused rather than
+      // answered with a 200 that changed nothing.
+      if (returnWindowDays === null || returnWindowDays === "") {
+        return next(
+          new ValidationError(
+            "A return window cannot be cleared. Send a whole number of days between 1 and 30, or leave the field out to keep the current one.",
+          ),
+        );
+      }
+      const parsedWindow = returnWindowDaysField.safeParse(returnWindowDays);
+      if (!parsedWindow.success) {
+        return next(
+          new ValidationError("returnWindowDays must be a whole number of days between 1 and 30"),
+        );
+      }
+      // The field's own preprocess trims a string and maps "" to undefined, so a
+      // whitespace-only value arrives here defined and parses to undefined, which
+      // z.number().optional() accepts. Left alone, the update is issued with the key
+      // present and undefined, Prisma drops it, and the seller is answered 200 while
+      // the window does not move - the silent no-op the empty string above is
+      // refused for, one space away from it.
+      if (parsedWindow.data === undefined) {
+        return next(
+          new ValidationError(
+            "A return window cannot be cleared. Send a whole number of days between 1 and 30, or leave the field out to keep the current one.",
+          ),
+        );
+      }
+      updateData.returnWindowDays = parsedWindow.data;
+    }
     if (stock !== undefined) {
       updateData.stock = { increment: stockDelta };
     }
@@ -600,6 +651,11 @@ export const getProductDetails = async (
         ...product,
         ratingsCount,
         reviewsCount: publicReviews,
+        // The window the buyer's page shows, resolved on the server: the
+        // product's own number when the seller chose one, otherwise the default
+        // defined once in packages/utils/return-window. The page renders this
+        // field and writes no number of its own.
+        effectiveReturnWindowDays: returnWindowDaysOf(product),
         detailed_description: sanitizeRichHtml(product.detailed_description),
       },
     });

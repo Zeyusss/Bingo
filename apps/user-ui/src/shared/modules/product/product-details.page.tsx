@@ -600,17 +600,21 @@ const ProductDetails = ({ productDetails }: { productDetails: any }) => {
                   </div>
                   <div className="flex items-center space-x-2">
                     <Package size={16} />
-                    {/* No window and no guarantee (row 219). This line said "7 Days
-                        Returns", hardcoded, reading no product field. Nothing
-                        implements seven days: the case rule the order service
-                        enforces is 30 days from the estimated delivery date
-                        (case-rules.ts), the product's own column defaults to 14 and
-                        no API can set it, and the buyer policy says 180 days while
-                        also telling the buyer each seller sets their own policy.
-                        Row 221 owns which of those is the real number, so this line
-                        names the route that exists until that is decided - the same
-                        sentence the cart's payment panel carries. */}
-                    <span>Returns and refunds are decided case by case by our team.</span>
+{/* Row 221, on the line #1007 left for it: #1007 removed the hardcoded
+                        number from this spot because a literal could not be trusted, and
+                        named row 221 as the owner of the real one. The product now carries
+                        the window the seller set, resolved on the server by the same
+                        function the order service enforces, so the number printed here is
+                        the number that decides when a case can be opened - and the sentence
+                        says what it is counted from, which is the estimated delivery date.
+                        The else arm cannot fire, because the resolver always answers a
+                        number (14 when nothing is set); it stays as the shape of the
+                        expression rather than as a claim. */}
+                    <span>
+                      {typeof productDetails?.effectiveReturnWindowDays === "number"
+                        ? `Returns can be requested within ${productDetails.effectiveReturnWindowDays} days of the estimated delivery date.`
+                        : "See the shop's return policy"}
+                    </span>
                   </div>
                 </div>
               </details>
