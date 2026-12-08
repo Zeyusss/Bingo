@@ -57,6 +57,11 @@ export const orphanedFeeWriteWhere = (id: string) => ({
  *
  * This is the closest reconstruction available after the fact, not an exact one: the denominator
  * is "rows with no fee plus rows carrying this intent", not "rows that were pending at mint".
+ * One limit, found in review: with two genuinely paid intents on one session, the first arm admits any
+ * unrecorded row, including one on a different intent, and once intent A's pass has written its row,
+ * that row is recorded and on another intent, so it drops out of B's denominator and B's row is split
+ * over fewer rows than the checkout used. No checkout path producing two paid intents on one session
+ * was found, so this is a limit and not a defect.
  *
  * No status arm: the checkout filtered on `pending_payment` because it ran at mint, and this
  * repair runs after the buyer paid, so that arm selects nothing for every order it exists for.
