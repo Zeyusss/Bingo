@@ -533,3 +533,28 @@ describe("a dispute before the seller earned anything", () => {
     expect(chargebacks[0].amountMinor).toBe(45000);
   });
 });
+
+describe("keying a reversal on the refund's own id", () => {
+  it("writes one row per refund event and none for a replay", async () => {
+    const fresh = await makeShop();
+    const orderId = await makeOrder({ shopId: fresh.shopId, deliveredAt: "2026-11-25T10:00:00Z" });
+    await syncSellerLedgerForOrder(orderId);
+    await setOrder(orderId, { refundedMinor: 10000, refundStatus: "refunded" });
+
+    const first = await syncSellerLedgerForOrder(orderId, { refundEventId: "re_aaa" });
+    expect(first.written).toEqual([`order:${orderId}:reversal:re_aaa`]);
+
+    // The same event again is the same movement: the unique key refuses it.
+    const replay = await syncSellerLedgerForOrder(orderId, { refundEventId: "re_aaa" });
+    expect(replay.written).toEqual([]);
+
+    // A second, larger refund of the same payment is a different event with its
+    // own id, so it gets its own row and its own amount.
+    await setOrder(orderId, { refundedMinor: 40000, refundStatus: "refunded" });
+    const second = await syncSellerLedgerForOrder(orderId, { refundEventId: "re_bbb" });
+    expect(second.written).toEqual([`order:${orderId}:reversal:re_bbb`]);
+
+    const reversals = (await rowsFor(orderId)).filter((row) => row.entryType === "sale_reversal");
+    expect(reversals.map((row) => row.amountMinor).sort((a, b) => a - b)).toEqual([9000, 27000]);
+  });
+});

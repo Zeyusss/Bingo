@@ -529,7 +529,7 @@ const ALLOW = [
       "prisma.orders.updateMany({ where: { id: order.id, status: \"abandoned\", AND: [unset(\"needsReconciliationAt\")], }, data: { status: \"Cancelled\", ...refundRecord(refunded, order.total), paymentIntentId: paymentIntent.id, }, })",
     reason:
       "Deliberate: a stamped order belongs to the person reconciling it, not to this handler, and the comment says so. The refund did happen; the order's books are the person's to close.",
-    fnHash: "8a09fe6bcbc62729",
+    fnHash: "7e34c0ef0d26852d",
   },
   {
     rule: "A",

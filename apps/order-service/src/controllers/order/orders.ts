@@ -1212,6 +1212,18 @@ export const createOrder = async (
       // Only the orders this actually blocked: a refunded order, and one whose
       // refund is still owed, are skipped above.
       const settledOrOwed = new Set(["refunded", "pending", "manual", "manual_pending"]);
+
+      // The bank took the money, so the seller's wallet carries the loss now. Only
+      // on a dispute that opened or was lost: a won dispute hands the money back,
+      // and nothing here writes a credit for that yet (named in the PR body). The
+      // writer refuses on its own when the order has no earning row, so an order
+      // disputed before delivery is skipped by the rule and not by this loop.
+      if (!won) {
+        for (const disputed of disputedOrders) {
+          if (settledOrOwed.has(disputed.refundStatus ?? "")) continue;
+          await syncSellerLedgerQuietly(disputed.id, logger);
+        }
+      }
       const total = disputedOrders
         .filter((order) => !settledOrOwed.has(order.refundStatus ?? ""))
         .reduce((sum, order) => sum + Number(order.total ?? 0), 0);
@@ -1415,6 +1427,16 @@ export const createOrder = async (
             });
           });
           changed.count += result.count;
+          if (result.count > 0) {
+            // The money is back on this order, so the seller's ledger owes the
+            // reversal now. The key is the provider refunds themselves: one
+            // identity per refund, sorted and joined, so a second partial refund of
+            // the same payment produces a different set and its own row, while a
+            // replay of the same webhook produces the same set and writes nothing.
+            await syncSellerLedgerQuietly(order.id, logger, {
+              refundEventId: refundEventIdOf(refundsNow),
+            });
+          }
         }
       } else if (fullyRefunded) {
         // The charge says the whole amount came back, but the refunds say it has
@@ -3871,6 +3893,23 @@ export const getRefundsNeedingAttention = async (
 // pending refund it cannot confirm to "manual" without asking again. Recording a
 // hand payout over a refund the provider sent, or may still send, pays the buyer
 // twice.
+/**
+ * The identity of the refunds that settled a charge: their provider ids, sorted
+ * and joined.
+ *
+ * Sorted so the same set of refunds always produces the same key whatever order
+ * Stripe lists them in - a replay of the same webhook must write nothing - and
+ * joined so a second partial refund of the same payment, which adds an id to the
+ * set, produces a different key and its own ledger row.
+ */
+const refundEventIdOf = (refunds: Array<{ id?: string | null }> | null): string | undefined => {
+  const ids = (refunds ?? [])
+    .map((refund) => String(refund?.id ?? "").trim())
+    .filter((id) => id.length > 0)
+    .sort();
+  return ids.length > 0 ? ids.join("+") : undefined;
+};
+
 export const settleManualOrderRefund = async (
   req: any,
   res: Response,

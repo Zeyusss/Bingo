@@ -111,7 +111,10 @@ export type SyncResult = { written: string[]; skipped: string };
  * what that row credited and what the order is worth now, so a reversal cannot be
  * written for an order that never earned.
  */
-export const syncSellerLedgerForOrder = async (orderId: string): Promise<SyncResult> => {
+export const syncSellerLedgerForOrder = async (
+  orderId: string,
+  options: { refundEventId?: string } = {},
+): Promise<SyncResult> => {
   const order = (await prisma.orders.findUnique({
     where: { id: orderId },
     select: ORDER_LEDGER_SELECT,
@@ -185,6 +188,7 @@ export const syncSellerLedgerForOrder = async (orderId: string): Promise<SyncRes
     if (totals.credited <= 0) break;
     const reversal = reversalEntryFor(order, totals.credited - totals.reversed, {
       reversalSeq: totals.reversals + 1,
+      refundEventId: options.refundEventId,
     });
     if (!reversal) break;
     const outcome = await writePlanned(shopId, order.id, reversal);
@@ -225,9 +229,10 @@ export const syncSellerLedgerForOrder = async (orderId: string): Promise<SyncRes
 export const syncSellerLedgerQuietly = async (
   orderId: string,
   log: { error: (message: string) => void },
+  options: { refundEventId?: string } = {},
 ): Promise<void> => {
   try {
-    await syncSellerLedgerForOrder(orderId);
+    await syncSellerLedgerForOrder(orderId, options);
   } catch (error: any) {
     log.error(
       `[seller-ledger] could not write the ledger for order ${orderId}: ${error?.message}. The reconcile pass will write it.`,

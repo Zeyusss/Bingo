@@ -206,21 +206,29 @@ export const earningEntryFor = (
 export const reversalEntryFor = (
   order: OrderForLedger,
   recordedNetMinor: number,
-  options: { reversalSeq: number },
+  options: { reversalSeq: number; refundEventId?: string | null },
 ): PlannedEntry | null => {
   if (order.refundStatus !== "refunded") return null;
   const current = sellerEarningMinorOf(order);
   if (current === null) return null;
   const owed = Math.round(recordedNetMinor) - current;
   if (owed <= 0) return null;
-  const seq = Math.max(1, Math.round(Number(options.reversalSeq) || 1));
+  // The event's own identity when the caller has one: two partial refunds of the
+  // same payment are two provider refunds with two ids, so they write two rows, and
+  // a replay of one carries the same id and writes nothing. The sequence is the
+  // fallback for the one path with no event behind it - a hand payout, where the
+  // admin queue is a filtered read over orders and has no row of its own.
+  const eventId = String(options.refundEventId ?? "").trim();
+  const marker = eventId
+    ? eventId
+    : String(Math.max(1, Math.round(Number(options.reversalSeq) || 1)));
   return {
     entryType: SELLER_ENTRY.reversal,
     direction: "debit",
     amountMinor: owed,
     availableAt: null,
     memo: `Refund on order ${order.id}`,
-    idempotencyKey: `order:${order.id}:reversal:${seq}`,
+    idempotencyKey: `order:${order.id}:reversal:${marker}`,
   };
 };
 
