@@ -1012,6 +1012,30 @@ describe("createPaymentIntent", () => {
     });
   });
 
+  // A waived commission is a rate of zero, and every order in the cart has to be
+  // told so. Skipping a zero share as if there were nothing to write would leave
+  // the row unmarked, which reads as an unknown fee and keeps the shop's whole
+  // earning out of its wallet.
+  it("writes a waived commission's zero onto every order in the cart", async () => {
+    db.site_config.findFirst.mockResolvedValueOnce({ platformFeeRate: 0 });
+    mockedRedis.get.mockResolvedValue(JSON.stringify({ ...session, totalAmount: 2000 }));
+    db.orders.findMany.mockResolvedValue([
+      { id: "order-a", total: 1000 },
+      { id: "order-b", total: 1000 },
+    ]);
+
+    await call({ ...validBody, amount: 2000 });
+
+    const create = (globalThis as any).__stripe.paymentIntents.create.mock.calls[0][0];
+    expect(create.metadata.platformFeeMinor).toBe("0");
+    for (const id of ["order-a", "order-b"]) {
+      expect(db.orders.updateMany).toHaveBeenCalledWith({
+        where: { id, status: "pending_payment" },
+        data: { platformFeeRecordedAt: expect.any(Date), platformFeeMinor: 0, fundsHeldBy: "platform" },
+      });
+    }
+  });
+
   // The reuse path records the fee the intent was minted with, read from its
   // metadata stamp, not a fee recomputed at the rate in force now. A waived
   // commission minted as "0" therefore stays a recorded zero after the admin
