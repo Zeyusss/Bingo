@@ -9,6 +9,9 @@ interface FilterControlsProps {
   sortBy: string
   onSortChange: (value: string) => void
   sortOrder: 'asc' | 'desc'
+  // Only the fields the page's own endpoint will order by. One hardcoded list
+  // for every page offered sorts the handler silently replaced with createdAt.
+  sortOptions?: { value: string; label: string }[]
   onSortOrderChange: (value: 'asc' | 'desc') => void
   filters?: {
     status?: {
@@ -55,6 +58,7 @@ const FilterControls: React.FC<FilterControlsProps> = ({
   sortBy,
   onSortChange,
   sortOrder,
+  sortOptions = [{ value: 'createdAt', label: 'Date Created' }],
   onSortOrderChange,
   filters,
   onClearFilters,
@@ -94,12 +98,11 @@ const FilterControls: React.FC<FilterControlsProps> = ({
             onChange={(e) => onSortChange(e.target.value)}
             className="px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 w-40"
           >
-            <option value="createdAt">Date Created</option>
-            <option value="updatedAt">Last Updated</option>
-            <option value="name">Name</option>
-            <option value="total">Total</option>
-            <option value="stock">Stock</option>
-            <option value="sale_price">Price</option>
+            {sortOptions.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
+            ))}
           </select>
 
           <select

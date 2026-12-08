@@ -26,6 +26,18 @@ const personalizedItems = (order: any): any[] =>
     (item: any) => item.personalizationData && Object.keys(item.personalizationData).length > 0
   )
 
+const ORDER_SORT_OPTIONS = [
+  { value: "createdAt", label: "Date Created" },
+  { value: "total", label: "Total" },
+  // Status and delivery status group the rows by the column the seller is
+  // looking at. The handler orders them by the stored string, so the groups come
+  // out in the order those strings sort in rather than in lifecycle order, but
+  // every row of a status lands together, which is what the sort is for.
+  { value: "status", label: "Status" },
+  { value: "deliveryStatus", label: "Delivery Status" },
+];
+
+
 const fetchOrders = async (queryString: string) => {
   const res = await axiosInstance.get(`/order/api/get-seller-orders?${queryString}`)
   return res.data
@@ -233,6 +245,7 @@ const OrdersTable = () => {
           searchValue={search}
           onSearchChange={setSearch}
           sortBy={sortBy}
+          sortOptions={ORDER_SORT_OPTIONS}
           onSortChange={setSortBy}
           sortOrder={sortOrder}
           onSortOrderChange={setSortOrder}

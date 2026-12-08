@@ -22,6 +22,12 @@ import { formatEgp } from "@packages/utils/currency";
 import { formatDay } from "@packages/utils/date";
 import { IMAGE_FALLBACK, onImageError } from "@packages/utils/image-fallback";
 
+const EVENT_SORT_OPTIONS = [
+  { value: "createdAt", label: "Date Created" },
+  { value: "stock", label: "Stock" },
+];
+
+
 const fetchEvents = async (queryString: string, shopId: string) => {
   if (!shopId) throw new Error('Shop ID is required');
   
@@ -320,6 +326,7 @@ const SellerEvents = () => {
         searchValue={search}
         onSearchChange={setSearch}
         sortBy={sortBy}
+          sortOptions={EVENT_SORT_OPTIONS}
         onSortChange={setSortBy}
         sortOrder={sortOrder}
         onSortOrderChange={setSortOrder}
