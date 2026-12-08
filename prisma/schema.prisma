@@ -1018,6 +1018,19 @@ model order_cases {
   // so the decision and the ledger cannot disagree by a rounding step. Converted
   // once, where the decision is written.
   decisionAmountMinor Int?
+  // The lines this decision refunded, and the money each one took:
+  // [{ lineId, productId, amountMinor }], in minor units.
+  //
+  // A refund belongs to the lines that came back, not to the order: the seller's
+  // Revenue Earned card is per product, and an order-level amount can only be
+  // spread over every line, which credits a product whose line was fully
+  // refunded. Recording the lines is what lets that card take the money off the
+  // product that returned it, capped at what the buyer paid for that line.
+  //
+  // This is the current decision's allocation. The per-decision history lives in
+  // case_events (kind decision / auto_decision, metadata.lines), which is what a
+  // reopened case leaves behind: a second decision overwrites this field.
+  decisionLines     Json?
   reasonCode        String?
   // The provider's answer, kept apart from the decision: a case can be decided
   // and the refund still outstanding, and saying "refunded" before the provider
