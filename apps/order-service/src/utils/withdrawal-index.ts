@@ -1,0 +1,69 @@
+// The withdrawal cap is held by two unique indexes, and nothing else.
+//
+// The bump on the shop's `withdrawal_holds` row is the serialization point: two
+// transactions that touch the same document cannot both commit. That only works
+// while there is exactly ONE hold row per shop, and the unique index on `shopId`
+// is what makes it one. Without it `ensureHold` writes a second row, the bump's
+// updateMany matches more than one and every request retries to exhaustion, so the
+// shop is refused busy for good - and by then the index cannot be built either,
+// because the duplicates are already there.
+//
+// The idempotency guard is the second: `(shopId, idempotencyKey)` unique. The key
+// is a value the client chooses, so a global key makes two shops collide, and the
+// row a collision returns is the other shop's.
+//
+// Neither index is created by the image: the deploy runs `npx prisma db push`
+// before the new image serves (DEPLOY.md), and that is a step a person performs.
+// A service that boots without them looks healthy and pays the wrong seller, so
+// both are checked as the service starts and a missing one stops it.
+type RawClient = { $runCommandRaw: (command: any) => PromiseLike<any> };
+
+const listIndexes = async (prisma: RawClient, collection: string): Promise<any[]> => {
+  try {
+    const answer: any = await prisma.$runCommandRaw({ listIndexes: collection });
+    return answer?.cursor?.firstBatch ?? [];
+  } catch (error) {
+    throw new Error(
+      `${collection} cannot be listed (${(error as Error)?.message ?? error}). The withdrawal cap needs the collection and its unique index; run \`npx prisma db push\` before starting the service.`,
+      { cause: error },
+    );
+  }
+};
+
+// Matched by shape, not by name: what the cap needs is a unique key on exactly
+// these fields, whatever `db push` or a person happened to call it. The dotted
+// `shopId_1_idempotencyKey_1` form is what a hand-written createIndex produces; a
+// pushed database carries `withdrawal_requests_shopId_idempotencyKey_key`.
+const isUniqueOn = (fields: string[]) => (index: any) => {
+  if (index?.unique !== true || !index?.key) return false;
+  const keyed = Object.keys(index.key);
+  return keyed.length === fields.length && fields.every((field) => index.key[field] === 1);
+};
+
+/**
+ * Throws unless the shop's hold row is unique on `shopId` and the requests are
+ * unique on `(shopId, idempotencyKey)`. Returns the two index names it found.
+ */
+export const assertWithdrawalIndexes = async (
+  prisma: RawClient,
+): Promise<{ holds: string; requests: string }> => {
+  const holdsIndexes = await listIndexes(prisma, "withdrawal_holds");
+  const hold = holdsIndexes.find(isUniqueOn(["shopId"]));
+  if (!hold) {
+    const names = holdsIndexes.map((index) => index?.name).filter(Boolean).join(", ");
+    throw new Error(
+      `withdrawal_holds has no unique index on (shopId) - found ${names || "none"}. Without it a shop can hold more than one hold row, the cap's serialization point matches more than one document, and every withdrawal request for that shop is refused busy for good. Run \`npx prisma db push\` before starting the service.`,
+    );
+  }
+
+  const requestIndexes = await listIndexes(prisma, "withdrawal_requests");
+  const requests = requestIndexes.find(isUniqueOn(["shopId", "idempotencyKey"]));
+  if (!requests) {
+    const names = requestIndexes.map((index) => index?.name).filter(Boolean).join(", ");
+    throw new Error(
+      `withdrawal_requests has no unique index on (shopId, idempotencyKey) - found ${names || "none"}. Without it a key the client chose is unique across every shop: two shops that pick the same key collide, and the row a collision returns belongs to the other shop. Run \`npx prisma db push\` before starting the service.`,
+    );
+  }
+
+  return { holds: String(hold.name ?? ""), requests: String(requests.name ?? "") };
+};
