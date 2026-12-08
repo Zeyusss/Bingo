@@ -195,14 +195,6 @@ export const noRefundReasonClause = (reason?: string | null): string | null => {
 };
 
 /**
- * The one sentence a buyer is shown when their case decided no refund, with the
- * reason's clause appended when the decision recorded one.
- *
- * The order page and the case page both read this, so the same decision cannot be
- * described two ways on two screens. With no reason, or one this build does not
- * know, it is the plain sentence and nothing else.
- */
-/**
  * The route out of a refusal: the words, and where the link goes.
  *
  * A no_refund decision is the one thing a buyer reads that leaves them with nothing
@@ -230,6 +222,14 @@ export const noRefundOrderLine = (reason?: string | null): string | null => {
   return "The order stands as it was.";
 };
 
+/**
+ * The one sentence a buyer is shown when their case decided no refund, with the
+ * reason's clause appended when the decision recorded one.
+ *
+ * The order page and the case page both read this, so the same decision cannot be
+ * described two ways on two screens. With no reason, or one this build does not
+ * know, it is the plain sentence and nothing else.
+ */
 export const noRefundSentence = (reason?: string | null): string => {
   const sentence = "Your case was reviewed and no refund is due on this order.";
   const clause = noRefundReasonClause(reason);
