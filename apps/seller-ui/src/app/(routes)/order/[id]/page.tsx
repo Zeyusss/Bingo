@@ -45,6 +45,12 @@ interface Order {
   shippingAddress?: ShippingAddress;
   // A refunded order has had the money taken back, so it is not paid either.
   refundStatus?: string | null;
+  // The date promised to the buyer when this order shipped. The server fills it
+  // from the seller's input, or seven days from the moment of shipping when the
+  // seller left it empty.
+  estimatedDeliveryAt?: string | null;
+  // Who set that date: "seller", "admin_override" or "platform_default".
+  estimatedDeliverySource?: string | null;
   items: OrderItem[];
 }
 
@@ -330,6 +336,43 @@ const Page = () => {
                 <Loader2 className="animate-spin w-4 h-4 text-orange-500 ml-2" />
               )}
             </div>
+            {/* The date promised to the buyer. The page wrote it on Shipped and
+                never read it back, so the one person who could not check the
+                promise was the person who made it (row 513). */}
+            {order.estimatedDeliveryAt ? (
+              <p className="mt-4 text-sm text-gray-700 font-[Work Sans]">
+                Promised delivery:{" "}
+                <span className="font-semibold">
+                  {new Date(order.estimatedDeliveryAt).toLocaleDateString("en-GB", {
+                    // A promise is a calendar date, so it is read in UTC: a
+                    // seller west of UTC used to see the day before for the
+                    // same promise.
+                    timeZone: "UTC",
+                    day: "numeric",
+                    month: "short",
+                    year: "numeric",
+                  })}
+                </span>
+                {/* The seller did not always choose this date: when they leave
+                    the field empty the platform promises seven days, and an
+                    admin can override it. Saying so is the difference between a
+                    promise the seller made and one they are being held to.
+                    Every arm is named. The bare line is the seller's own promise
+                    and nothing else, because a null source is not a seller's
+                    promise: the server normalises any unrecognised stored value
+                    to null on the way out (deliverySourceOf), and a row written
+                    before the column existed carries no source at all. Printing
+                    the bare line for those would tell the seller they promised a
+                    date that may have been the platform's or an admin's. */}
+                {order.estimatedDeliverySource === "platform_default"
+                  ? " (set by the platform when you shipped)"
+                  : order.estimatedDeliverySource === "admin_override"
+                    ? " (set by an admin)"
+                    : order.estimatedDeliverySource === "seller"
+                      ? null
+                      : " (who set this date is not recorded on this order)"}
+              </p>
+            ) : null}
           </div>
         </section>
 
