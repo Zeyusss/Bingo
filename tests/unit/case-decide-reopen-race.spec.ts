@@ -8,6 +8,10 @@
 // card decision the provider call has already happened, so the money it moved is
 // recorded in a fresh transaction under the key it computed - and a duplicate-key
 // conflict there is the answer ("the winner recorded it"), not an error.
+jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
+  syncSellerLedgerQuietly: jest.fn(async () => {}),
+}));
+
 jest.mock("@packages/libs/prisma", () => {
   const tx = {
     orders: {
@@ -289,4 +293,64 @@ it("a decision whose order moved to another case leaves the obligation alone", a
 
   expect(prisma.__tx.refund_obligations.findUnique).not.toHaveBeenCalled();
   expect(prisma.__tx.refund_obligations.updateMany).not.toHaveBeenCalled();
+});
+
+it("writes the seller's reversal in the same request the refund settles in", async () => {
+  const { syncSellerLedgerQuietly } = require("../../apps/order-service/src/utils/seller-ledger-write");
+  const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+  expect(result).toMatchObject({ ok: true, refundStatus: "refunded" });
+  // The row that closes the seller's earning is written now, not by the sweep half an hour
+  // later: inside that window the wallet still counts the money as the seller's.
+  expect(syncSellerLedgerQuietly).toHaveBeenCalledTimes(1);
+  expect(syncSellerLedgerQuietly).toHaveBeenCalledWith("order-1", expect.anything(), {
+    refundEventId: "case-decision:case-1",
+  });
+});
+
+it("gives a reopened case's second reversal its own event id, so it is not dropped as a retry", async () => {
+  const { syncSellerLedgerQuietly } = require("../../apps/order-service/src/utils/seller-ledger-write");
+  const first = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+  expect(first).toMatchObject({ ok: true, refundStatus: "refunded" });
+
+  // The case reopens and is decided again, with part of the order already refunded so the
+  // second refund is a different amount. A reopened case is a new decision: the provider key
+  // carries the generation so it may refund again, and the ledger event has to carry it too.
+  const reopenedAt = new Date("2026-12-08T09:00:00.000Z");
+  prisma.order_cases.findUnique.mockResolvedValue({ ...openCase, reopenedAt });
+  prisma.orders.findUnique.mockResolvedValue({ ...order, refundedMinor: 1000 });
+  prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: 1000, refundStatus: null });
+
+  const second = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+  expect(second).toMatchObject({ ok: true, refundStatus: "refunded" });
+
+  expect(syncSellerLedgerQuietly).toHaveBeenCalledTimes(2);
+  const eventIds = syncSellerLedgerQuietly.mock.calls.map((call: any[]) => call[2].refundEventId);
+  expect(eventIds[0]).toBe("case-decision:case-1");
+  expect(eventIds[1]).toBe(`case-decision:case-1:${reopenedAt.getTime()}`);
+  expect(new Set(eventIds).size).toBe(2);
+
+  // And it agrees with the provider key, which is the rule both ids follow: two decisions,
+  // two keys, so neither reversal can be mistaken for a retry of the other.
+  const keys = prisma.__tx.ledger_entries.create.mock.calls.map((call: any[]) => call[0].data.idempotencyKey);
+  expect(keys[0]).toBe("case-refund-case-1");
+  expect(keys[1]).toBe(`case-refund-case-1-${reopenedAt.getTime()}`);
+  expect(new Set(keys).size).toBe(2);
+});
+
+it("leaves the seller's ledger alone for a hand refund, which is a reservation", async () => {
+  resolveProvider.mockReturnValue({
+    ok: true,
+    provider: {
+      name: "stripe",
+      refund: async () => ({ provider: "stripe", refunded: false, pending: false, manual: true, message: "hand" }),
+    },
+  });
+  const { syncSellerLedgerQuietly } = require("../../apps/order-service/src/utils/seller-ledger-write");
+  const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+  expect(result.refundStatus).toBe("manual_pending");
+  // No money has moved, so no debit may be written: the writer would refuse it, and asking
+  // it to is how a reservation becomes a debit.
+  expect(syncSellerLedgerQuietly).not.toHaveBeenCalled();
 });
