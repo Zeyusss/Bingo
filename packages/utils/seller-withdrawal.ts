@@ -157,12 +157,12 @@ export const withdrawalAmountRefusal = (input: WithdrawalAmountInput): string | 
   const today = Math.max(0, Math.round(Number(input.sentTodayMinor ?? 0)));
   if (today + amount > WALLET_CAP_MINOR.perDay) {
     const left = Math.max(0, WALLET_CAP_MINOR.perDay - today);
-    return `This wallet has taken ${egp(today)} EGP today and can take ${egp(left)} EGP more before the daily cap of ${egp(WALLET_CAP_MINOR.perDay)} EGP.`;
+    return `This wallet has ${egp(today)} EGP committed today and can take ${egp(left)} EGP more before the daily cap of ${egp(WALLET_CAP_MINOR.perDay)} EGP.`;
   }
   const month = Math.max(0, Math.round(Number(input.sentThisMonthMinor ?? 0)));
   if (month + amount > WALLET_CAP_MINOR.perMonth) {
     const left = Math.max(0, WALLET_CAP_MINOR.perMonth - month);
-    return `This wallet has taken ${egp(month)} EGP this month and can take ${egp(left)} EGP more before the monthly cap of ${egp(WALLET_CAP_MINOR.perMonth)} EGP.`;
+    return `This wallet has ${egp(month)} EGP committed this month and can take ${egp(left)} EGP more before the monthly cap of ${egp(WALLET_CAP_MINOR.perMonth)} EGP.`;
   }
   return null;
 };
@@ -171,5 +171,14 @@ export const withdrawalAmountRefusal = (input: WithdrawalAmountInput): string | 
 export const WITHDRAWAL_STATUSES = ["pending", "approved", "declined", "cancelled"] as const;
 export type WithdrawalStatus = (typeof WITHDRAWAL_STATUSES)[number];
 
-/** The statuses that count against a recipient's daily and monthly caps. */
-export const COUNTED_TOWARD_CAPS: readonly WithdrawalStatus[] = ["approved"];
+/**
+ * The statuses that count against a recipient's daily and monthly caps.
+ *
+ * Pending as well as approved, because a pending request is money this recipient will be
+ * sent unless it is declined, and the cap is what the rail will refuse at send time. With
+ * only approved rows counted, three pending 60,000 requests to one wallet all passed the
+ * check and the rail refused the second one at send time - the refusal this check exists to
+ * make before the seller asks. A declined or cancelled request stops counting by its own
+ * status, so the headroom comes back without a second write.
+ */
+export const COUNTED_TOWARD_CAPS: readonly WithdrawalStatus[] = ["pending", "approved"];

@@ -163,7 +163,10 @@ describe("the commit that enforces the cap", () => {
   const commitClient = (options: { pending?: number[]; keys?: string[]; conflictOnce?: boolean } = {}) => {
     const state = {
       pending: [...(options.pending ?? [])],
-      keys: new Set<string>(options.keys ?? []),
+      // Keyed the way the unique index is: per shop. A bare key set would make the fake
+      // refuse a collision the database no longer has, and would hide the cross-shop case
+      // these cases exist for.
+      keys: new Set<string>((options.keys ?? []).map((key) => `shop_1::${key}`)),
       conflict: options.conflictOnce === true,
     };
     const tx = {
@@ -179,10 +182,11 @@ describe("the commit that enforces the cap", () => {
       withdrawal_requests: {
         findMany: jest.fn(async () => state.pending.map((amountMinor) => ({ amountMinor }))),
         create: jest.fn(async ({ data }: any) => {
-          if (state.keys.has(String(data.idempotencyKey))) {
+          const composite = `${String(data.shopId)}::${String(data.idempotencyKey)}`;
+          if (state.keys.has(composite)) {
             throw Object.assign(new Error("duplicate key"), { code: "P2002" });
           }
-          state.keys.add(String(data.idempotencyKey));
+          state.keys.add(composite);
           state.pending.push(Number(data.amountMinor));
           return { id: `wd_${state.pending.length}`, ...data };
         }),
@@ -198,11 +202,20 @@ describe("the commit that enforces the cap", () => {
       },
       withdrawal_requests: {
         ...tx.withdrawal_requests,
-        findUnique: jest.fn(async ({ where }: any) =>
-          state.keys.has(String(where.idempotencyKey))
-            ? { id: "wd_1", idempotencyKey: where.idempotencyKey, amountMinor: 10_000 }
-            : null,
-        ),
+        findUnique: jest.fn(async ({ where }: any) => {
+          const composite = where?.shopId_idempotencyKey;
+          if (!composite) return null;
+          const key = `${String(composite.shopId)}::${String(composite.idempotencyKey)}`;
+          return state.keys.has(key)
+            ? {
+                id: "wd_1",
+                shopId: String(composite.shopId),
+                idempotencyKey: String(composite.idempotencyKey),
+                amountMinor: 10_000,
+              }
+            : null;
+        }),
+        findFirst: jest.fn(async () => null),
       },
       $transaction: jest.fn(async (cb: any) => cb(tx)),
     };
@@ -260,6 +273,59 @@ describe("the commit that enforces the cap", () => {
     expect(committed.ok).toBe(true);
     expect((committed as any).replay).toBe(true);
     expect((committed as any).row.idempotencyKey).toBe("wd-key-0001");
+  });
+
+  it("refuses a row that belongs to another shop instead of answering it as a replay", async () => {
+    // The hole the composite index closes, tested at the layer that would still be wrong
+    // if the index were missing: the duplicate was against shop_2's key, and the row it
+    // collided with carries shop_2's amount, destination and status. Answering it as a
+    // replay would hand shop_1 another shop's withdrawal and tell it its request landed.
+    const { client, tx } = commitClient();
+    // The collision itself: the create hits a key the database already holds.
+    (tx.withdrawal_requests.create as jest.Mock).mockRejectedValueOnce(
+      Object.assign(new Error("duplicate key"), { code: "P2002" }),
+    );
+    (client.withdrawal_requests.findUnique as jest.Mock).mockResolvedValueOnce({
+      id: "wd_other",
+      shopId: "shop_2",
+      idempotencyKey: "wd-key-0001",
+      amountMinor: 999_000,
+    });
+
+    const committed = await commitWithdrawalRequest(
+      request(10_000, "wd-key-0001"),
+      "wd-key-0001",
+      { shopId: "shop_1", capMinor: 10_000 },
+      client as any,
+    );
+
+    expect(committed).toEqual({ ok: false, reason: "key-conflict", attempts: 1 });
+    expect((committed as any).row).toBeUndefined();
+  });
+
+  it("refuses when the composite index is not pushed and the collision is another shop's", async () => {
+    // A database still carrying the old global key: the (shop, key) read finds nothing of
+    // this shop's, and the bare-key read finds the other shop's row.
+    const { client, tx } = commitClient();
+    (tx.withdrawal_requests.create as jest.Mock).mockRejectedValueOnce(
+      Object.assign(new Error("duplicate key"), { code: "P2002" }),
+    );
+    (client.withdrawal_requests.findUnique as jest.Mock).mockResolvedValueOnce(null);
+    (client.withdrawal_requests.findFirst as jest.Mock).mockResolvedValueOnce({
+      id: "wd_other",
+      shopId: "shop_2",
+      idempotencyKey: "wd-key-0001",
+      amountMinor: 999_000,
+    });
+
+    const committed = await commitWithdrawalRequest(
+      request(10_000, "wd-key-0001"),
+      "wd-key-0001",
+      { shopId: "shop_1", capMinor: 10_000 },
+      client as any,
+    );
+
+    expect(committed).toEqual({ ok: false, reason: "key-conflict", attempts: 1 });
   });
 
   it("lets a real write failure through instead of reporting a replay", async () => {
@@ -491,6 +557,83 @@ describe("the route", () => {
     expect(res.statusCode).toBe(409);
     expect(res.body.message).toBe(WITHDRAWALS_CLOSED_REASON);
     expect(prisma.withdrawal_requests.create).not.toHaveBeenCalled();
+  });
+
+  it("reads an existing key scoped to this shop, never by the key alone", async () => {
+    // The key is the client's own value, so two shops can choose the same one. A read by
+    // key alone answered the second shop with the first shop's withdrawal - its amount,
+    // its masked destination - as a replay.
+    const res = response();
+    await requestWithdrawal(
+      {
+        seller: { id: "seller_1" },
+        body: { methodId: "pm_1", amountMinor: 50_000, idempotencyKey: "wd-key-0003" },
+      },
+      res,
+      jest.fn(),
+    );
+
+    expect(prisma.withdrawal_requests.findUnique).toHaveBeenCalledWith({
+      where: { shopId_idempotencyKey: { shopId: "shop_1", idempotencyKey: "wd-key-0003" } },
+    });
+  });
+
+  it("counts the recipient's caps over Cairo's day and month, not UTC's", async () => {
+    // 00:30 on 9 December in Cairo. A UTC window would sum from 00:00 UTC on the 9th and
+    // let a payout made at 23:30 Cairo count against the rail's next day.
+    jest.useFakeTimers().setSystemTime(new Date("2026-12-08T22:30:00Z"));
+    try {
+      const res = response();
+      await requestWithdrawal(
+        {
+          seller: { id: "seller_1" },
+          body: { methodId: "pm_1", amountMinor: 50_000, idempotencyKey: "wd-key-0005" },
+        },
+        res,
+        jest.fn(),
+      );
+
+      const capReads = (prisma.withdrawal_requests.findMany as jest.Mock).mock.calls
+        .map(([args]: any[]) => args.where)
+        .filter((where: any) => where?.methodIdentifierHash);
+      expect(capReads).toHaveLength(2);
+      const since = capReads
+        .map((where: any) => new Date(where.requestedAt.gte).toISOString())
+        .sort();
+      // Cairo midnight on the 9th, and Cairo midnight on the 1st.
+      expect(since).toEqual(["2026-11-30T22:00:00.000Z", "2026-12-08T22:00:00.000Z"]);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it("counts a pending request toward the recipient's daily cap, before the rail refuses it", async () => {
+    // Three pending 60,000 requests to one wallet all passed this check while only approved
+    // rows were summed, and the rail refused the second at send time. The fake answers the
+    // cap sum by the statuses the code asks for, so removing "pending" from the list makes
+    // this case red instead of passing on a fake that answers everything.
+    (prisma.withdrawal_requests.findMany as jest.Mock).mockImplementation(
+      ({ where }: any) => {
+        if (where.methodIdentifierHash && Array.isArray(where.status?.in)) {
+          return Promise.resolve(
+            where.status.in.includes("pending") ? [{ amountMinor: 5_900_000 }] : [],
+          );
+        }
+        return Promise.resolve([]);
+      },
+    );
+    const res = response();
+    await requestWithdrawal(
+      {
+        seller: { id: "seller_1" },
+        body: { methodId: "pm_1", amountMinor: 200_000, idempotencyKey: "wd-key-0004" },
+      },
+      res,
+      jest.fn(),
+    );
+
+    expect(res.statusCode).toBe(400);
+    expect(res.body.message).toMatch(/before the daily cap of 60000.00 EGP/);
   });
 
   it("counts the shop's pending requests against what is available", async () => {

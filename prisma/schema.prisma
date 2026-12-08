@@ -1349,11 +1349,16 @@ model withdrawal_requests {
   // which side pays is a product decision, so this column has no default and the payout
   // path refuses to send while it is null.
   customerBearsFees Boolean?
-  // Unique: a retried request, a double click and a resubmitted form name the same action
-  // once, and the database refuses the second rather than a read another request can slip
-  // past.
-  idempotencyKey String   @unique
+  // Unique per shop: a retried request, a double click and a resubmitted form name the same
+  // action once inside one shop, and the database refuses the second rather than a read
+  // another request can slip past. Scoped to the shop because the key is the client's own
+  // value: a global key makes two shops collide, and the row a collision returns would be
+  // the other shop's - its amount, its destination, its status, answered as a success.
+  idempotencyKey String
   updatedAt      DateTime @updatedAt
+
+  // The idempotency guard, per shop.
+  @@unique([shopId, idempotencyKey])
 
   // The seller's own list, newest first.
   @@index([shopId, status])

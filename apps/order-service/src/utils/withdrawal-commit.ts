@@ -110,7 +110,10 @@ const isWriteConflict = (error: any): boolean =>
 export type WithdrawalCommitOutcome =
   | { ok: true; row: any; replay: boolean; attempts: number }
   | { ok: false; reason: "no-headroom"; pendingMinor: number; attempts: number }
-  | { ok: false; reason: "busy"; attempts: number };
+  | { ok: false; reason: "busy"; attempts: number }
+  // The key collided with a row that is not this shop's. Nothing of this shop's was
+  // written, so the caller must refuse rather than report a replay.
+  | { ok: false; reason: "key-conflict"; attempts: number };
 
 /**
  * A seam for the one case that has to prove the serialization point, and for nothing else.
@@ -214,12 +217,33 @@ const commitWithRetries = async (
       });
     } catch (error: any) {
       // The same key from another request: the transaction wrote nothing, so answer with
-      // the row that request wrote. Read it outside the aborted transaction.
+      // the row that request wrote. Read it outside the aborted transaction, and read it by
+      // (shop, key) - the pair the unique index is on - because the key is a value the
+      // client chose and another shop may have chosen the same one.
       if (isDuplicateKey(error)) {
         const raced = await client.withdrawal_requests.findUnique({
+          where: { shopId_idempotencyKey: { shopId, idempotencyKey } },
+        });
+        if (raced) {
+          // Second layer, kept because the composite index is a deploy step (prisma db
+          // push): a database still carrying the old global index can hand this read a
+          // row from another shop. Answering with it would be a cross-tenant read - that
+          // shop's amount, currency, masked destination and status - delivered as a 200
+          // telling the caller its request landed when nothing was written for it.
+          if (String(raced.shopId) !== shopId) {
+            return { ok: false, reason: "key-conflict", attempts: attempt };
+          }
+          return { ok: true, row: raced, replay: true, attempts: attempt };
+        }
+        // The index has not been pushed yet, so the collision can only have been against a
+        // row this shop does not own. Read the bare key to tell that apart from a row that
+        // vanished, and refuse either way: nothing of this shop's was written.
+        const foreign = await client.withdrawal_requests.findFirst({
           where: { idempotencyKey },
         });
-        if (raced) return { ok: true, row: raced, replay: true, attempts: attempt };
+        if (foreign && String(foreign.shopId) !== shopId) {
+          return { ok: false, reason: "key-conflict", attempts: attempt };
+        }
         throw error;
       }
       if (error?.retryable === true || isWriteConflict(error)) {
