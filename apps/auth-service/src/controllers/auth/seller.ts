@@ -273,7 +273,7 @@ export const createStripeConnectLink = async (
       if (!STRIPE_CONNECT_COUNTRIES.has(countryCode)) {
         return next(
           new ValidationError(
-            `Stripe cannot open a payout account in ${countryNameFor(countryCode)} yet, so a Stripe account cannot be connected for this shop.`,
+            `Card payments are not available in ${countryNameFor(countryCode)} yet: Stripe cannot open a payout account there. Your shop can still sell with cash on delivery.`,
           ),
         );
       }
