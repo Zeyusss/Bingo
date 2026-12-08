@@ -85,12 +85,21 @@ export const getSellerWallet = async (req: any, res: Response, next: any) => {
         // Minor units, the unit the ledger and the provider both use. The screen
         // formats; it does not divide by a hundred and round on its own.
         //
-        // `availableMinor` is deliberately not in this response yet. Nothing
-        // writes a reversal when a refund settles or a chargeback when a dispute
-        // opens, so every figure here is an upper bound: the shop's gross
-        // earnings, with refunds and chargebacks appearing only once a delivery or
-        // a remittance happens to run the sync again. A withdrawable number built
-        // on that would be an offer to pay out money that may already be gone.
+        // These are sums over the shop's ledger rows, and the rows for refunds and
+        // chargebacks are written when the event is processed, not when some later sweep
+        // happens to run: the dispute handler syncs every order of the payment as it opens,
+        // wins or loses (orders.ts:1242), a settled refund syncs under the refunds' own key
+        // (orders.ts:1457), and the pending-refund job catches a refund whose own route did
+        // not sync (settle-pending-refund.ts:24). A refund or chargeback the platform has
+        // processed is therefore already in these figures; one it has not processed yet is
+        // not, and that is the only gap left.
+        //
+        // `availableMinor` below is what a seller may ask for, and the subtraction is done
+        // here rather than on the page: it nets out what a case holds and what the seller
+        // has already requested and nobody has decided, over the same statuses the request
+        // route enforces. A screen that subtracted either one again would offer less than
+        // the route allows; a screen that subtracted neither would offer money already
+        // spoken for. Use it as given.
         // Gross of the two figures below, not net of them: `grossEarnedMinor`
         // includes money still waiting for its release date
         // (`pendingReleaseMinor`) and money the courier still has
