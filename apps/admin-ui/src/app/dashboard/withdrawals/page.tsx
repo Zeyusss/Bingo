@@ -221,6 +221,12 @@ const WithdrawalsQueuePage = () => {
       setSettled("");
       setReference("");
       queryClient.invalidateQueries({ queryKey: ["admin-withdrawal-queue"] });
+      // The paid list is its own key, and react-query matches keys by equality rather than by
+      // prefix: invalidating the waiting queue alone left the paid rows as they were at page
+      // load, so an admin who recorded a payout and then pressed Paid read a list that still
+      // held the row just paid, and a count to match. Display only - no money moves from a
+      // stale list - but the paid screen is the one this exists for, so it is refreshed here.
+      queryClient.invalidateQueries({ queryKey: ["admin-withdrawal-paid-queue"] });
     },
     onError: (error: any) => {
       const message = error?.response?.data?.message ?? "Nothing was changed.";
@@ -243,6 +249,8 @@ const WithdrawalsQueuePage = () => {
       toast.success("Account check recorded.");
       setChecked(true);
       queryClient.invalidateQueries({ queryKey: ["admin-withdrawal-queue"] });
+      // The check is a fact a paid row prints too, so the paid list is refreshed with it.
+      queryClient.invalidateQueries({ queryKey: ["admin-withdrawal-paid-queue"] });
     },
     onError: (error: any) => {
       toast.error(error?.response?.data?.message ?? "Nothing was recorded.");
