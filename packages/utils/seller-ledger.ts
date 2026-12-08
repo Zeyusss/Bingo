@@ -147,7 +147,7 @@ export const releaseAtOf = (
  * It is a rule about money rather than a filter detail, and it has two consumers with two
  * different jobs:
  *
- *   the repair sweep's exclusion   `seller-ledger-repair-filters.ts:45` and `:123` - a
+ *   the repair sweep's exclusion   `seller-ledger-repair-filters.ts:39` and `:117` - a
  *                                  reserved refund is neither a hold nor a debit, so neither
  *                                  arm may treat the order as settled money.
  *   the wallet's hold population   `seller-ledger-write.ts:527`, explained at `:505` - the
