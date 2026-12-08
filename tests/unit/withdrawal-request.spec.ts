@@ -13,6 +13,8 @@ jest.mock("@packages/libs/prisma", () => ({
       findMany: jest.fn(),
       create: jest.fn(),
     },
+    withdrawal_holds: { create: jest.fn() },
+    $transaction: jest.fn(),
   },
 }));
 jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
@@ -30,8 +32,8 @@ import {
   IDEMPOTENCY_KEY_MIN,
   decideWithdrawalRequest,
   requestWithdrawal,
-  writeWithdrawalRequest,
 } from "../../apps/order-service/src/controllers/order/withdrawals";
+import { commitWithdrawalRequest } from "../../apps/order-service/src/utils/withdrawal-commit";
 import {
   WITHDRAWALS_CLOSED_REASON,
   WITHDRAWALS_OPEN,
@@ -147,35 +149,139 @@ describe("the same request twice", () => {
     expect(IDEMPOTENCY_KEY_MIN).toBe(8);
   });
 
-  it("writes once when two requests race, and answers the loser with the winner's row", async () => {
-    const existing = { id: "wd_1", amountMinor: 50_000, status: "pending" };
-    const client = {
+});
+
+// The cap is enforced by the commit, not by the decision: the decision reads the balance
+// once, so two requests made together both pass it. These cases drive the retry-and-refuse
+// path against a client that stands in for the database; whether two transactions really
+// cannot both commit is a claim about Mongo, and the integration spec is where that is
+// measured.
+describe("the commit that enforces the cap", () => {
+  const commitClient = (options: { pending?: number[]; keys?: string[]; conflictOnce?: boolean } = {}) => {
+    const state = {
+      pending: [...(options.pending ?? [])],
+      keys: new Set<string>(options.keys ?? []),
+      conflict: options.conflictOnce === true,
+    };
+    const tx = {
+      withdrawal_holds: {
+        updateMany: jest.fn(async () => {
+          if (state.conflict) {
+            state.conflict = false;
+            throw Object.assign(new Error("WriteConflict"), { code: "P2034" });
+          }
+          return { count: 1 };
+        }),
+      },
       withdrawal_requests: {
-        create: jest.fn().mockRejectedValue({ code: "P2002" }),
-        findUnique: jest.fn().mockResolvedValue(existing),
+        findMany: jest.fn(async () => state.pending.map((amountMinor) => ({ amountMinor }))),
+        create: jest.fn(async ({ data }: any) => {
+          if (state.keys.has(String(data.idempotencyKey))) {
+            throw Object.assign(new Error("duplicate key"), { code: "P2002" });
+          }
+          state.keys.add(String(data.idempotencyKey));
+          state.pending.push(Number(data.amountMinor));
+          return { id: `wd_${state.pending.length}`, ...data };
+        }),
       },
     };
-    const written = await writeWithdrawalRequest(
-      { shopId: "shop_1", idempotencyKey: "wd-key-0001" },
+    const client = {
+      withdrawal_holds: {
+        create: jest.fn(async () => {
+          if (state.keys.has("hold")) throw Object.assign(new Error("duplicate"), { code: "P2002" });
+          state.keys.add("hold");
+          return { id: "hold_1" };
+        }),
+      },
+      withdrawal_requests: {
+        ...tx.withdrawal_requests,
+        findUnique: jest.fn(async ({ where }: any) =>
+          state.keys.has(String(where.idempotencyKey))
+            ? { id: "wd_1", idempotencyKey: where.idempotencyKey, amountMinor: 10_000 }
+            : null,
+        ),
+      },
+      $transaction: jest.fn(async (cb: any) => cb(tx)),
+    };
+    return { client, state, tx };
+  };
+
+  const request = (amountMinor: number, idempotencyKey: string) => ({
+    shopId: "shop_1",
+    sellerId: "seller_1",
+    amountMinor,
+    currency: "EGP",
+    status: "pending",
+    idempotencyKey,
+  });
+
+  it("writes the request when the shop has the headroom", async () => {
+    const { client } = commitClient();
+    const committed = await commitWithdrawalRequest(
+      request(10_000, "wd-key-0001"),
       "wd-key-0001",
+      { shopId: "shop_1", capMinor: 10_000 },
       client as any,
     );
-    expect(written.replay).toBe(true);
-    expect(written.row).toBe(existing);
-    expect(client.withdrawal_requests.create).toHaveBeenCalledTimes(1);
+    expect(committed.ok).toBe(true);
+    expect((committed as any).replay).toBe(false);
+    expect(client.$transaction).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses a second request that no longer fits, after the conflict is retried", async () => {
+    // The shape of the race: the first request committed 100.00 of a 100.00 balance, and
+    // the second was aborted on the shared document. Its retry re-reads the pending rows -
+    // now including the winner - and refuses instead of committing a second 100.00.
+    const { client } = commitClient({ pending: [10_000], conflictOnce: true });
+    const committed = await commitWithdrawalRequest(
+      request(10_000, "wd-key-0002"),
+      "wd-key-0002",
+      { shopId: "shop_1", capMinor: 10_000 },
+      client as any,
+    );
+    expect(committed).toEqual({ ok: false, reason: "no-headroom", pendingMinor: 10_000 });
+    expect(client.$transaction).toHaveBeenCalledTimes(2);
+    expect(client.withdrawal_requests.create).not.toHaveBeenCalled();
+  });
+
+  it("answers a key that was written by another request with that row, not a second one", async () => {
+    const { client } = commitClient({ keys: ["wd-key-0001"] });
+    const committed = await commitWithdrawalRequest(
+      request(10_000, "wd-key-0001"),
+      "wd-key-0001",
+      { shopId: "shop_1", capMinor: 10_000 },
+      client as any,
+    );
+    expect(committed.ok).toBe(true);
+    expect((committed as any).replay).toBe(true);
+    expect((committed as any).row.idempotencyKey).toBe("wd-key-0001");
   });
 
   it("lets a real write failure through instead of reporting a replay", async () => {
-    const client = {
-      withdrawal_requests: {
-        create: jest.fn().mockRejectedValue(new Error("write failed")),
-        findUnique: jest.fn(),
-      },
-    };
+    const { client, tx } = commitClient();
+    (tx.withdrawal_requests.create as jest.Mock).mockRejectedValueOnce(new Error("write failed"));
     await expect(
-      writeWithdrawalRequest({ shopId: "shop_1" }, "wd-key-0001", client as any),
+      commitWithdrawalRequest(request(10_000, "wd-key-0003"), "wd-key-0003", {
+        shopId: "shop_1",
+        capMinor: 10_000,
+      }, client as any),
     ).rejects.toThrow("write failed");
     expect(client.withdrawal_requests.findUnique).not.toHaveBeenCalled();
+  });
+
+  it("refuses loudly when the conflict does not clear instead of committing anyway", async () => {
+    const { client, tx } = commitClient();
+    (tx.withdrawal_holds.updateMany as jest.Mock).mockRejectedValue(
+      Object.assign(new Error("WriteConflict"), { code: "P2034" }),
+    );
+    const committed = await commitWithdrawalRequest(
+      request(10_000, "wd-key-0004"),
+      "wd-key-0004",
+      { shopId: "shop_1", capMinor: 10_000 },
+      client as any,
+    );
+    expect(committed).toEqual({ ok: false, reason: "busy" });
+    expect(client.withdrawal_requests.create).not.toHaveBeenCalled();
   });
 });
 

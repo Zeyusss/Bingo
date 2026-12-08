@@ -209,8 +209,11 @@ describe("a chargeback", () => {
 describe("a movement the ledger owes and cannot compute", () => {
   it("is recorded as a refusal instead of skipped, once per movement", async () => {
     // A card order whose platform fee was never recorded: the seller's share is unknown,
-    // so neither the earning nor the refund's reversal can be computed.
-    setOrder({ platformFeeMinor: null, refundedMinor: 50_000, refundStatus: "refunded" });
+    // so neither the earning nor the refund's reversal can be computed. 0 is what the
+    // column actually holds in that state - it defaults to 0 and the write that would
+    // record the fee never ran - and `orderMoneyOf` reads 0 on a card order as "not
+    // recorded" rather than as a fee of nothing.
+    setOrder({ platformFeeMinor: 0, refundedMinor: 50_000, refundStatus: "refunded" });
 
     const result = await syncSellerLedgerForOrder(ORDER_ID, {
       refundEventId: "re_1",
@@ -230,11 +233,11 @@ describe("a movement the ledger owes and cannot compute", () => {
   });
 
   it("records a chargeback it cannot compute the same way", async () => {
-    setOrder({ platformFeeMinor: null });
+    setOrder({ platformFeeMinor: 0 });
     await syncSellerLedgerForOrder(ORDER_ID);
     // The fee is still the one this order never recorded: setOrder rebuilds the whole
     // row, so a fixture that dropped it here would hand the writer a known fee.
-    setOrder({ platformFeeMinor: null, refundStatus: "disputed" });
+    setOrder({ platformFeeMinor: 0, refundStatus: "disputed" });
     const result = await syncSellerLedgerForOrder(ORDER_ID);
 
     expect(result.refusals.map((refusal: any) => refusal.reason)).toContain("chargeback-unknown");

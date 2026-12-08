@@ -51,7 +51,6 @@ export {
   listShopWithdrawals,
   adminWithdrawalQueue,
   decideWithdrawalRequest,
-  writeWithdrawalRequest,
   IDEMPOTENCY_KEY_MIN,
   IDEMPOTENCY_KEY_MAX,
 } from "./withdrawals";

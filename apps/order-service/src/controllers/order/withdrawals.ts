@@ -18,6 +18,7 @@ import {
   heldMinorForShop,
   readShopLedger,
 } from "../../utils/seller-ledger-write";
+import { commitWithdrawalRequest } from "../../utils/withdrawal-commit";
 
 // The seller asking to be paid.
 //
@@ -314,52 +315,49 @@ export const requestWithdrawal = async (req: any, res: Response, next: any) => {
       });
     }
 
-    const written = await writeWithdrawalRequest(
+    // The decision above read the balance once, and two requests made at the same moment
+    // both read it. The commit is what enforces the cap: it re-reads this shop's pending
+    // total inside a transaction no other request for the same shop can commit alongside,
+    // and refuses the one that no longer fits. The idempotency key is a different guard -
+    // it stops the same request being written twice, not two requests.
+    const headroomCapMinor = walletBalanceOf(rows, {
+      now,
+      heldMinor,
+      pendingRequestMinor: 0,
+    }).availableMinor;
+    const committed = await commitWithdrawalRequest(
       decision.create as Record<string, unknown>,
       idempotencyKey,
+      { shopId, capMinor: headroomCapMinor },
     );
-    if (written.replay) {
+    if (!committed.ok) {
+      if (committed.reason === "busy") {
+        return sendApiError(
+          res,
+          409,
+          "Another withdrawal request for this shop is being written right now. Try again in a moment.",
+        );
+      }
+      const headroom = Math.max(0, headroomCapMinor - committed.pendingMinor);
+      const currency = String((decision.create as any).currency ?? "EGP");
+      return sendApiError(res, 409, `You can request up to ${egp(headroom)} ${currency} right now.`);
+    }
+    // Two literal statuses rather than one computed one: the error census reads this file
+    // and a computed status it cannot resolve reads as a failure with no message.
+    if (committed.replay) {
       return res.status(200).json({
         success: true,
         replay: true,
-        withdrawal: withdrawalView(written.row as any),
+        withdrawal: withdrawalView(committed.row as any),
       });
     }
     return res.status(201).json({
       success: true,
       replay: false,
-      withdrawal: withdrawalView(written.row as any),
+      withdrawal: withdrawalView(committed.row as any),
     });
   } catch (error) {
     return next(error);
-  }
-};
-
-/**
- * Write the request, once.
- *
- * The unique idempotency key is the real guard: two requests that pass the decision above at
- * the same moment both reach the database, and the second is refused there. A retry is then
- * answered with the row the first one wrote - the same row, not a second one - because that
- * is what the key means. The caller's own check catches the ordinary retry before this; this
- * is the one the database decides.
- */
-export const writeWithdrawalRequest = async (
-  data: Record<string, unknown>,
-  idempotencyKey: string,
-  client: any = prisma,
-): Promise<{ row: unknown; replay: boolean }> => {
-  try {
-    const row = await client.withdrawal_requests.create({ data });
-    return { row, replay: false };
-  } catch (error: any) {
-    if (error?.code === "P2002") {
-      const raced = await client.withdrawal_requests.findUnique({
-        where: { idempotencyKey },
-      });
-      if (raced) return { row: raced, replay: true };
-    }
-    throw error;
   }
 };
 
