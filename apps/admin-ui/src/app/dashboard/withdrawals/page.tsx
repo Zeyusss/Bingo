@@ -206,7 +206,7 @@ const WithdrawalsQueuePage = () => {
                   widened this column and took the room from Amount, which then broke
                   "250.00 EGP" across two lines on the figure an admin pays against. */}
               <TableHead className="w-[168px]">
-                <div className="whitespace-nowrap">After this request</div>
+                <div>After this request</div>
                 {figuresAsOfLabel ? (
                   <div className="text-xs font-normal whitespace-nowrap text-gray-400">
                     as of {figuresAsOfLabel}
@@ -265,7 +265,7 @@ const WithdrawalsQueuePage = () => {
                     // replaces the figure instead, so each row carries one number about the
                     // shop and, when it applies, the sentence that explains it.
                     typeof row.owedMinor === "number" && row.owedMinor > 0 ? (
-                      <div className="whitespace-nowrap text-amber-700">
+                      <div className="text-amber-700">
                         wallet is {egp(row.owedMinor, row.currency)} under zero
                       </div>
                     ) : (
