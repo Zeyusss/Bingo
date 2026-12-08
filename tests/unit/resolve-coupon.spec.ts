@@ -347,6 +347,21 @@ it("still calls a code fully used when the claims filling it are live", async ()
   expect(rows()).toHaveLength(1);
 });
 
+it("says the code is finished rather than the buyer's limit when both are reached", async () => {
+  // The order the two refusals are asked in, pinned on this path. The buyer has
+  // redeemed their one use and the code has none left: the sentence is about the
+  // code, because that is true for everybody, and it is the same sentence the
+  // next buyer gets. If the per-user block ran first the buyer would be told
+  // "You have already used this coupon." instead.
+  findUnique.mockResolvedValue(code({ maxUses: 1, usedCount: 1, perUserLimit: 1 }));
+  countRedemptions.mockResolvedValue(1);
+  claimRows([]);
+
+  await expect(resolveCouponFromDb("SAVE10", [line()], "user-1")).rejects.toThrow(
+    "This coupon has been fully used.",
+  );
+});
+
 it("hands an expired claim back inside a transaction this code opens, on the coupon path", async () => {
   // resolveCouponFromDb holds the root client - the cart, the payment step and the
   // checkout all reach it before any transaction of theirs - so nobody else is

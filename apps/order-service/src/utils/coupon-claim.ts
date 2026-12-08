@@ -97,6 +97,58 @@ export const CLAIM_TTL_MS = 20 * 60 * 1000;
 // checkout it belongs to can still be paid.
 export const CLAIM_GRACE_MS = 5 * 60 * 1000;
 
+// Which limit refuses a use, decided in one place.
+//
+// The comparison was written out at nine places across four files: this claim,
+// the coupon validation the cart and the payment step share, the completion path
+// that converts a claim into a redemption, and the undo path that asks whether a
+// cancelled order's use may be counted again. They did not agree about the
+// order. Two of them answered the buyer's own allowance before asking whether the
+// code had a use left, so a buyer who was over both was told it was their limit,
+// while the next buyer to ask the same exhausted code was told it was finished:
+// the same state, two answers, decided by who asked. Neither answer let a use
+// through, so nothing was oversold - what was wrong is that the sentence is a
+// fact about the code and it changed with the buyer.
+//
+// The order is the rule: the cap first, then the buyer's own allowance. A code
+// with no uses left is finished for everybody, and telling one buyer it is their
+// personal limit sends them to support to argue about a code that has none left.
+//
+// This is a comparison, not a query. Every caller still counts with the readers
+// above, because what a held use is, and whether a sweep has to run before
+// refusing, are per-caller facts: a claim counts for the cap and for the buyer,
+// the completion path has the counter in its own transaction, and the undo path
+// is asking whether the code is full rather than refusing anyone.
+export type CouponLimitRefusal = "cap" | "per-user" | "no-user" | null;
+
+export const couponLimitRefusal = ({
+  usedCount,
+  heldForCode,
+  maxUses,
+  usedByBuyer,
+  perUserLimit,
+}: {
+  /** Every redemption of the code. */
+  usedCount?: number | null;
+  /** Uses other checkouts are holding, which the code's cap counts too. */
+  heldForCode?: number | null;
+  maxUses?: number | null;
+  /**
+   * The buyer's held uses, or null when no buyer was identified - which is
+   * "no-user", not zero uses. A caller that only asks about the code passes
+   * perUserLimit: null, and this is never read.
+   */
+  usedByBuyer?: number | null;
+  perUserLimit?: number | null;
+}): CouponLimitRefusal => {
+  if (maxUses != null && Number(usedCount ?? 0) + Number(heldForCode ?? 0) >= maxUses) {
+    return "cap";
+  }
+  if (perUserLimit == null) return null;
+  if (usedByBuyer == null) return "no-user";
+  return usedByBuyer >= perUserLimit ? "per-user" : null;
+};
+
 // "no-user" is not a limit being hit: the claim cannot be attributed to a
 // buyer at all. It is a separate answer so the checkout can say what is true.
 export type ClaimRefusal = "per-user" | "cap" | "no-user";
@@ -552,6 +604,10 @@ export const claimCouponForCheckout = async ({
   const ownSessions = [sessionId, replacedSessionId].filter(
     (id): id is string => Boolean(id),
   );
+  // The buyer's held uses, counted in the block below because the sweep that
+  // runs first is what makes the number right. Null means not counted, which is
+  // only the case when the code has no per-user limit to check.
+  let usedByBuyer: number | null = null;
   if (perUserLimit != null) {
     // A buyer's expired claim is a use they no longer hold, and the count that
     // decides below is the stored one. Waiting for the cron sweep would let a
@@ -569,16 +625,39 @@ export const claimCouponForCheckout = async ({
     // only use was an expired claim the sweep had not reached yet: this check
     // admitted them and the allowance refused them, and after the document
     // drifted it could be the other way round.
-    const used = await countHeldCouponUses({
+    usedByBuyer = await countHeldCouponUses({
       prisma,
       couponId,
       userId,
       ownSessions,
     });
-    if (used >= perUserLimit) {
-      return { ok: false, reason: "per-user" };
-    }
+  }
 
+  // The claim half of the definition, not the redemptions: usedCount is already
+  // every redemption of the code. The caller's own claims are excluded here too:
+  // a buyer replacing their own checkout must not be told the code is used up
+  // because of it.
+  //
+  // Counted after the buyer's sweep above, and that order matters: the sweep
+  // hands back this buyer's expired claims, and one of them counted here would
+  // read as a use somebody is holding and refuse a code that has room.
+  const heldForCode =
+    maxUses != null ? await countHeldCouponClaims({ prisma, couponId, ownSessions }) : null;
+
+  // Both limits in one comparison, cap first, and before anything is written:
+  // the buyer's own allowance is refused here rather than by the conditional
+  // increment below, so a buyer who is over both is told the code is finished.
+  const refusal = couponLimitRefusal({
+    usedCount,
+    heldForCode,
+    maxUses,
+    usedByBuyer,
+    perUserLimit,
+  });
+  if (refusal === "cap") return { ok: false, reason: "cap" };
+  if (refusal === "per-user") return { ok: false, reason: "per-user" };
+
+  if (perUserLimit != null) {
     // The counts above answer quickly and cannot see a checkout that is
     // committing at this moment, so they are not the guarantee. The allowance
     // document is: the use is taken from it with a conditional increment, and
@@ -620,17 +699,6 @@ export const claimCouponForCheckout = async ({
         perUserLimit,
       });
       if (!taken) return { ok: false, reason: "per-user" };
-    }
-  }
-
-  if (maxUses != null) {
-    // The claim half of the definition, not the redemptions: usedCount is
-    // already every redemption of the code. The caller's own claims are
-    // excluded here too: a buyer replacing their own checkout must not be told
-    // the code is used up because of it.
-    const held = await countHeldCouponClaims({ prisma, couponId, ownSessions });
-    if (Number(usedCount ?? 0) + held >= maxUses) {
-      return { ok: false, reason: "cap" };
     }
   }
 
