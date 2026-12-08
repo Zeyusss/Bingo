@@ -461,6 +461,9 @@ export const adminWithdrawalQueue = async (_req: any, res: Response, next: any) 
         decidedBy: true,
         decisionNote: true,
         payoutReference: true,
+        // The promise stored at approval. The seller reads it; the admin paying had no way to
+        // see it again, so the one screen that has to honour it could not read it.
+        settlementExpectation: true,
       },
     });
     // Two batched reads for the whole page, never one per row: the queue is up to 100 rows
@@ -495,6 +498,13 @@ export const adminWithdrawalQueue = async (_req: any, res: Response, next: any) 
     return res.status(200).json({
       success: true,
       withdrawals: attachShopFigures(withShopAndSellerNames(rows, shops, sellers), figuresByShop),
+      // Every figure on this page was read in this one request, so one timestamp covers them
+      // all. The screen prints it, because a balance read at page load is a decision aid that
+      // goes stale while the tab sits open - and it can never be the guard.
+      figuresAsOf: new Date().toISOString(),
+      // The queue takes the 100 oldest waiting requests. Saying so is the difference between a
+      // list that is complete and a list nobody can tell was cut.
+      hasMore: rows.length >= 100,
     });
   } catch (error) {
     return next(error);

@@ -33,6 +33,7 @@ type QueueRow = {
   sellerName?: string | null;
   availableMinor?: number | null;
   owedMinor?: number | null;
+  settlementExpectation?: string | null;
 };
 
 type Action = "approve" | "decline" | "pay" | "fail";
@@ -99,7 +100,11 @@ const WithdrawalsQueuePage = () => {
     queryKey: ["admin-withdrawal-queue"],
     queryFn: async () => {
       const res = await axiosInstance.get("/order/api/admin/seller-withdrawals");
-      return (res.data?.withdrawals ?? []) as QueueRow[];
+      return {
+        rows: (res.data?.withdrawals ?? []) as QueueRow[],
+        asOf: (res.data?.figuresAsOf ?? null) as string | null,
+        hasMore: res.data?.hasMore === true,
+      };
     },
   });
 
@@ -149,7 +154,14 @@ const WithdrawalsQueuePage = () => {
     setOpen({ row, action });
   };
 
-  const rows = queue.data ?? [];
+  const rows = queue.data?.rows ?? [];
+  // When the figures beside each row were read. They are computed at page load and nothing
+  // re-reads them, so the screen says when - a stale figure that looks current is worse than
+  // one that is marked as old.
+  const figuresAsOf = queue.data?.asOf ?? null;
+  const figuresAsOfLabel = figuresAsOf
+    ? new Date(figuresAsOf).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })
+    : null;
   const pending = rows.filter((row) => row.status === "pending");
   const approved = rows.filter((row) => row.status === "approved");
 
@@ -181,7 +193,12 @@ const WithdrawalsQueuePage = () => {
             <TableRow>
               <TableHead>Asked</TableHead>
               <TableHead>Amount</TableHead>
-              <TableHead>Shop holds</TableHead>
+              <TableHead>
+                Shop holds
+                {figuresAsOfLabel ? (
+                  <span className="ml-1 font-normal text-gray-400">as of {figuresAsOfLabel}</span>
+                ) : null}
+              </TableHead>
               <TableHead>Destination</TableHead>
               <TableHead>Status</TableHead>
               <TableHead className="text-right">Decision</TableHead>
@@ -232,7 +249,16 @@ const WithdrawalsQueuePage = () => {
                       <div>{egp(row.availableMinor, row.currency)}</div>
                       {typeof row.owedMinor === "number" && row.owedMinor > 0 ? (
                         <div className="mt-0.5 text-xs text-amber-700">
-                          {egp(row.owedMinor, row.currency)} short
+                          {egp(row.owedMinor, row.currency)} under zero
+                        </div>
+                      ) : null}
+                      {/* Headroom: how much more this request needs than the shop holds, said
+                          only when it needs more. A fact about the two numbers, not a verdict
+                          on the button. */}
+                      {typeof row.availableMinor === "number" &&
+                      row.availableMinor < row.amountMinor ? (
+                        <div className="mt-0.5 text-xs text-amber-700">
+                          needs {egp(row.amountMinor - row.availableMinor, row.currency)} more
                         </div>
                       ) : null}
                     </>
@@ -288,6 +314,11 @@ const WithdrawalsQueuePage = () => {
             ))}
           </TableBody>
         </Table>
+        {queue.data?.hasMore ? (
+          <p className="mt-3 px-4 text-xs text-gray-500">
+            Showing the 100 oldest waiting requests. The rest appear here as these are decided.
+          </p>
+        ) : null}
       </div>
 
       <Modal
@@ -301,6 +332,11 @@ const WithdrawalsQueuePage = () => {
             <div className="rounded-xl bg-gray-50 px-4 py-3 text-sm text-gray-700">
               {egp(open.row.amountMinor, open.row.currency)} to {open.row.methodMasked ?? "the destination"}
             </div>
+            {open.row.settlementExpectation ? (
+              <p className="text-xs text-gray-600">
+                Promised to the seller at approval: {open.row.settlementExpectation}
+              </p>
+            ) : null}
 
             {ACTIONS[open.action].needs === "promise" ? (
               <>

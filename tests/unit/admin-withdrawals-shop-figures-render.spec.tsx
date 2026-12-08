@@ -16,15 +16,17 @@ jest.mock("next/navigation", () => ({
 jest.mock("react-hot-toast", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
 
 import React from "react";
-import { render, waitFor, cleanup } from "@testing-library/react";
+import { render, waitFor, cleanup, fireEvent, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import axiosInstance from "apps/admin-ui/src/utils/axiosInstance";
 import AdminWithdrawalsPage from "../../apps/admin-ui/src/app/dashboard/withdrawals/page";
 
 const http = axiosInstance as any;
 
-const serve = (withdrawals: any[]) => {
-  http.get.mockImplementation(() => Promise.resolve({ data: { success: true, withdrawals } }));
+const serve = (withdrawals: any[], body: Record<string, any> = {}) => {
+  http.get.mockImplementation(() =>
+    Promise.resolve({ data: { success: true, withdrawals, ...body } }),
+  );
 };
 
 const renderPage = () => {
@@ -70,7 +72,7 @@ it("says when the shop is under zero, rather than showing a bare figure", async 
 
   const { container } = renderPage();
 
-  await waitFor(() => expect(holdsCell(container)).toContain("200.00 EGP short"));
+  await waitFor(() => expect(holdsCell(container)).toContain("200.00 EGP under zero"));
 });
 
 it("shows a dash, not zero, when the figure could not be read", async () => {
@@ -80,4 +82,61 @@ it("shows a dash, not zero, when the figure could not be read", async () => {
 
   await waitFor(() => expect(holdsCell(container)).toContain("—"));
   expect(holdsCell(container)).not.toContain("0.00 EGP");
+});
+
+it("says how much more a request needs than the shop holds", async () => {
+  serve([{ ...baseRow, availableMinor: 12000, owedMinor: 0 }]);
+
+  const { container } = renderPage();
+
+  await waitFor(() => expect(holdsCell(container)).toContain("needs 330.00 EGP more"));
+});
+
+it("says nothing about headroom when the shop holds enough", async () => {
+  serve([{ ...baseRow, amountMinor: 45000, availableMinor: 90000, owedMinor: 0 }]);
+
+  const { container } = renderPage();
+
+  await waitFor(() => expect(holdsCell(container)).toContain("900.00 EGP"));
+  expect(holdsCell(container)).not.toContain("more");
+});
+
+it("stamps the header with when the figures were read", async () => {
+  serve([{ ...baseRow, availableMinor: 12000, owedMinor: 0 }], {
+    figuresAsOf: "2026-12-14T09:52:00.000Z",
+  });
+
+  const { container } = renderPage();
+
+  await waitFor(() => expect(container.textContent).toMatch(/as of \d{2}:\d{2}/));
+});
+
+it("says the list was cut when it hit the hundred", async () => {
+  serve([{ ...baseRow, availableMinor: 12000, owedMinor: 0 }], { hasMore: true });
+
+  const { container } = renderPage();
+
+  await waitFor(() => expect(container.textContent).toContain("Showing the 100 oldest"));
+});
+
+it("echoes the promise stored at approval in the pay dialog", async () => {
+  serve([
+    {
+      ...baseRow,
+      status: "approved",
+      availableMinor: 90000,
+      owedMinor: 0,
+      settlementExpectation: "Settles next business day when submitted before 2:00 PM",
+    },
+  ]);
+
+  renderPage();
+
+  await waitFor(() => expect(screen.getByText("Mark paid")).toBeTruthy());
+  fireEvent.click(screen.getByText("Mark paid"));
+
+  await waitFor(() =>
+    expect(screen.getByText(/Promised to the seller at approval/)).toBeTruthy(),
+  );
+  expect(screen.getByText(/Settles next business day/)).toBeTruthy();
 });
