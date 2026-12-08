@@ -13,7 +13,19 @@
 import { unset } from "../libs/mongo/unset";
 import { isDisputeReconciliationReason } from "./reconciliation-reason";
 
-export type LostChargebackCheck = { ok: true } | { ok: false; reason: string };
+export type LostChargebackCheck =
+  | { ok: true }
+  | {
+      ok: false;
+      reason: string;
+      /**
+       * True on the one refusal this function cannot answer by itself: the order says
+       * a refund is in the refund path, and whether that money is still moving is at
+       * the payment provider. The close asks; the queue offers the control instead of
+       * a sentence that can never change.
+       */
+      needsProviderCheck?: boolean;
+    };
 
 export const lostChargebackCloseable = (order: {
   status?: string | null;
@@ -72,10 +84,21 @@ export const lostChargebackCloseable = (order: {
   // "manual_pending" is the cash decision's own status and the provider is never asked
   // for it, so it is a reservation and the arm that closes the case releases it. What
   // still refuses is money the provider is moving right now.
+  // "pending" is the one answer this function cannot give on its own. The order says
+  // a refund is in the refund path; whether that money is still moving is at the
+  // provider, and the two answers need opposite things. Live, and closing this as a
+  // loss would record a loss over a refund the buyer may still receive. Nothing live,
+  // and the refund is not owed at all - the bank already returned the buyer's money -
+  // so refusing leaves the row in the queue for good behind a sentence nobody can act
+  // on. So the row is marked rather than refused: the close asks the provider (row
+  // 1102, #1083) and answers with what it finds, and the queue offers the control so
+  // a person can reach that answer.
   if (refundStatus === "pending") {
     return {
       ok: false,
-      reason: `This order's refund is in the refund path (${refundStatus}), so the money is owed back to the buyer as well as disputed: settle that first. Nothing was changed.`,
+      needsProviderCheck: true,
+      reason:
+        "This order's refund is in the refund path (pending), and whether it is still live is at the payment provider rather than on this order. Recording the loss asks the provider: if nothing is live there, the loss is recorded and the queued refund is abandoned; if the money is still moving, nothing is written.",
     };
   }
   return { ok: true };

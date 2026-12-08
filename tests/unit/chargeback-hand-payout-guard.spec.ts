@@ -56,3 +56,43 @@ describe("handPayoutBlockedByDispute", () => {
     expect(handPayoutBlockedByDispute({ needsReconciliationAt: null, chargebackLostMinor: 0 }).blocked).toBe(false);
   });
 });
+
+describe("lostChargebackCloseable", () => {
+  const { lostChargebackCloseable } = require("@packages/utils/reconciliation-chargeback");
+  const paidStamped = () => ({
+    status: "Paid",
+    refundedMinor: 0,
+    refundStatus: null,
+    needsReconciliationAt: new Date(),
+    reconciliationReason: DISPUTE_RECONCILIATION_REASON,
+  });
+
+  it("closes a paid stamped row with no refund on it", () => {
+    expect(lostChargebackCloseable(paidStamped())).toEqual({ ok: true });
+  });
+
+  it("marks a pending refund as needing the provider rather than refusing it", () => {
+    // The order says a refund is in the refund path; whether the money is still moving
+    // is at the provider, and the two answers need opposite things. A flat refusal here
+    // is the sentence nobody could act on.
+    const check = lostChargebackCloseable({ ...paidStamped(), refundStatus: "pending" });
+
+    expect(check.ok).toBe(false);
+    if (check.ok) throw new Error("unreachable");
+    expect(check.needsProviderCheck).toBe(true);
+    expect(check.reason).toContain("payment provider");
+  });
+
+  it("still refuses a refund that really moved, with no provider question", () => {
+    const check = lostChargebackCloseable({
+      ...paidStamped(),
+      refundStatus: "refunded",
+      refundedMinor: 10000,
+    });
+
+    expect(check.ok).toBe(false);
+    if (check.ok) throw new Error("unreachable");
+    expect(check.needsProviderCheck).toBeUndefined();
+    expect(check.reason).toContain("refund is already recorded");
+  });
+});

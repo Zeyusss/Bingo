@@ -91,6 +91,15 @@ const tellBuyerAboutTheDecision = async (
     // Decided, not closed: an admin can reopen a case on new facts, and telling
     // the buyer it is closed would make a later reopen look like a mistake.
     message = "Your case was reviewed and decided with no refund. It is on your order page.";
+  } else if (refundStatus === "manual_settled") {
+    // Nothing was sent, and the generic refund copy would say it was: it renders
+    // "Your refund was issued" over a payment the bank has already taken back, or
+    // "A refund of 500.00 EGP was agreed" with the decision's own figure left in.
+    // The money came back through the bank, so this says only that and where the
+    // decision is.
+    title = "Your case was decided";
+    message =
+      "No refund was sent for this order. The payment was already returned to you through your bank, so there is nothing left to refund. You can see the decision on your order page.";
   } else {
     // The same words the cancellation and the reconcile job use, with this
     // path's own opening clause: a case decided an amount, and no order was
@@ -158,6 +167,12 @@ const tellSellerAboutTheDecision = async (
   } else if (outcome === "no_refund") {
     title = "A case on your order was decided";
     message = `The case on order ${ref} was reviewed and decided with no refund.`;
+  } else if (refundStatus === "manual_settled") {
+    // The seller is reading this to find out what it means for their money, so it says
+    // that as well as where the buyer's went: the debit this close writes is why the
+    // sale stops counting.
+    title = "A case on your order was decided";
+    message = `Order ${ref} was closed without a refund: the buyer's bank reversed the payment through a chargeback, so the money went back to the buyer and this sale is no longer counted as earnings.`;
   } else if (refundStatus === "manual_pending") {
     title = "A case on your order was decided";
     message = `A refund of ${amount} EGP was agreed for order ${ref}, and it is paid out to the buyer by hand. No action is needed from you.`;
@@ -218,6 +233,11 @@ export type DecideResult =
       alreadyDecided: boolean;
       amountMinor: number;
       refundStatus: string;
+      /**
+       * Set when the decision closed the case without sending anything because the
+       * bank had already returned the buyer's money through a chargeback.
+       */
+      closedWithoutPayout?: "chargeback";
     }
   | { ok: false; code: 400 | 404 | 409 | 502; reason: string; message: string };
 
@@ -909,6 +929,10 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
   // (https://docs.stripe.com/refunds). And amount_refunded counts refunds only, so
   // a dispute debit does not raise it (https://docs.stripe.com/api/charges/object):
   // the amount ceiling cannot stand in for this check.
+  // A refunding decision on an order whose chargeback the shop lost: the bank has
+  // already returned the buyer's money, so the decision closes the case without a
+  // payout instead of refunding at the provider.
+  let lostChargeback = false;
   if (check.refunds) {
     const state = order.refundStatus;
     const unattributed = order.refundUnattributedAt;
@@ -926,6 +950,47 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
     // strands the order behind it.
     const refundedWithNoAmount =
       state === "refunded" && !(Number(order.refundedMinor ?? 0) > 0);
+    // A chargeback outranks a refunding decision, and this order's own refund status
+    // cannot say so: the dispute handler leaves a queued refund's status alone so a
+    // won dispute can resume it, and a cash decision's "manual_pending" is not in the
+    // list below on purpose - it is the reservation this lane writes. So a case
+    // reopened on a chargeback the shop lost could still refund at the provider on a
+    // payment the bank had already returned to the buyer: the buyer paid twice and the
+    // seller's wallet once (row 1102). The guard is the one the two hand-payout routes
+    // use, so all three lanes answer this state the same way.
+    const disputeBlock = handPayoutBlockedByDispute(order as any);
+    if (disputeBlock.blocked && !disputeBlock.lost) {
+      await release();
+      return { ok: false, code: 409, reason: "chargeback_dispute", message: disputeBlock.message };
+    }
+    if (disputeBlock.blocked && disputeBlock.lost) {
+      // The bank returned the buyer's money, so no refund is owed on this order and
+      // none may be sent. What the decision can still do is close the case on that
+      // fact - except where the order's own refund state says money may still move or
+      // has already moved, which is not a loss to write off but a person's problem.
+      if (state === "pending" || state === "manual") {
+        await release();
+        return {
+          ok: false,
+          code: 409,
+          reason: "chargeback_dispute",
+          message: `The bank has taken this payment back through a chargeback, so the buyer already has the money and no refund is owed on this order. The refund the order still carries is ${
+            state === "pending" ? "in the refund path" : "in a person's hands"
+          }, so nothing was decided and nothing was sent: settle that refund's record first, then decide this case as no refund.`,
+        };
+      }
+      if (state === "refunded") {
+        await release();
+        return {
+          ok: false,
+          code: 409,
+          reason: "chargeback_dispute",
+          message:
+            "The bank has taken this payment back through a chargeback and the payment provider has already refunded this order, so the buyer has the money twice. Nothing was sent: the refund has to be recovered first.",
+        };
+      }
+      lostChargeback = true;
+    }
     const blocked =
       state === "disputed" ||
       state === "manual" ||
@@ -1016,8 +1081,22 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
   let providerName: string | null = null;
   let providerReference: string | undefined;
   let providerError: string | null = null;
+  // Set inside the transaction when the lost-chargeback close cannot release the
+  // reservation it found; the refusal is returned after the rollback. A box rather
+  // than a bare let: the write happens inside a callback, and TypeScript's flow
+  // analysis reads a let that no code in this scope assigns as always null.
+  const lostRefusal: { current: { reason: string; message: string } | null } = { current: null };
+  if (lostChargeback) {
+    // The case's own record: settled without a payout, because the bank returned the
+    // buyer's money. Not "refunded" - nothing was refunded - and not the reservation's
+    // "manual_pending", which would put the order back in the refund queue asking for
+    // a payout that will never happen.
+    refundStatus = "manual_settled";
+    providerReference =
+      "not paid by hand: the bank returned this payment to the buyer through a chargeback";
+  }
 
-  if (check.refunds) {
+  if (check.refunds && !lostChargeback) {
     const lookup = resolveProvider(order.paymentMethod);
     if (!lookup.ok) {
       await release();
@@ -1040,6 +1119,35 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
     // direction, and it is why this check is not inside the transaction, where an
     // unreachable Redis would leave the decision unable to tell whether it owns the
     // case at all.
+    // A chargeback can land between the guard read above and this call, and this is
+    // the call that moves money. So the guard is asked again immediately before the
+    // provider is touched: a loss recorded in that window refuses the decision with
+    // nothing sent. It cannot close the window - only a lock on the order could - but
+    // this is the last point where sending a refund on a payment the bank has just
+    // returned is still preventable, and after it the money is out and the only honest
+    // thing left is to record it.
+    const beforeProvider = await prisma.orders.findUnique({
+      where: { id: existing.orderId },
+      select: {
+        needsReconciliationAt: true,
+        reconciliationReason: true,
+        chargebackLostAt: true,
+        chargebackLostMinor: true,
+      },
+    });
+    const disputeBeforeProvider = handPayoutBlockedByDispute(beforeProvider as any);
+    if (disputeBeforeProvider.blocked) {
+      await release();
+      return {
+        ok: false,
+        code: 409,
+        reason: "chargeback_dispute",
+        message: disputeBeforeProvider.lost
+          ? "A chargeback was recorded on this payment while this decision was being made, so the bank has already returned the buyer's money and no refund was sent."
+          : disputeBeforeProvider.message,
+      };
+    }
+
     const stillOurs = await claim.stillOurs().catch(() => false);
     const extended = stillOurs ? await claim.extend(PROVIDER_CLAIM_MS).catch(() => false) : false;
     if (!stillOurs || !extended) {
@@ -1113,12 +1221,92 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
       let outcome: any = null;
       try {
         outcome = await prisma.$transaction(async (tx: any) => {
+          if (lostChargeback) {
+            // Nothing is refunded here, so nothing is recorded as refunded. What the
+            // reservation an earlier decision on this case left on the order claims is
+            // a payout that will never happen, so it is released - under the same rule
+            // the hand-settle route uses: only when this case is the order's only one
+            // holding money, because refundedMinor is a pooled figure and releasing
+            // "this case's amount" out of it could take another case's money with it.
+            const otherHolding = await tx.order_cases.count({
+              where: {
+                orderId: existing.orderId,
+                id: { not: input.caseId },
+                OR: [
+                  { status: { in: [...HOLDING_CASE_STATUSES] } },
+                  { refundStatus: { in: ["pending", "manual", "manual_pending"] } },
+                ],
+              },
+            });
+            if (Number(otherHolding) > 0) {
+              lostRefusal.current = {
+                reason: "reservation_not_attributable",
+                message:
+                  "This order has more than one case open, so the amount it records as refunded cannot be attributed to this one. Nothing was written: releasing it here could take another case's reservation with it. Settle or close the other case first, then close this one.",
+              };
+              return;
+            }
+            const freshOrder = await tx.orders.findUnique({
+              where: { id: existing.orderId },
+              select: { refundedMinor: true, refundStatus: true },
+            });
+            const reserved = Math.max(0, Math.round(Number(freshOrder?.refundedMinor ?? 0)));
+            // The amount this case recorded, not the whole pooled figure: a real refund
+            // recorded before this case keeps its own status, and what this case kept
+            // is exactly its last decision's amount.
+            const releaseMinor = Math.min(
+              reserved,
+              Math.max(0, Math.round(Number(existing.decisionAmountMinor ?? 0))),
+            );
+            if (releaseMinor > 0) {
+              const releasedReservation = await tx.orders.updateMany({
+                where: { id: existing.orderId, refundedMinor: reserved },
+                data: {
+                  refundedMinor: reserved - releaseMinor,
+                  refundOwedMinor: null,
+                  refundNote: null,
+                },
+              });
+              if (releasedReservation.count !== 1) {
+                throw new Error(
+                  "the order this case reserved money on moved while the case was being closed, so nothing was written",
+                );
+              }
+            }
+            // The order stops asking for a refund that will never be sent. Matched on
+            // the value this transaction read rather than on the literal the gate trims
+            // to: a stored "manual_pending " passes a trim and misses a literal, and the
+            // transaction would then carry on to record the loss and the debit over an
+            // order still sitting in the refund queue asking for money that is never
+            // coming - the dead end this arm exists to close, in a second place. With
+            // the value in the clause this is a compare-and-set, so a zero count means
+            // the row is not the one this transaction read, and the whole close rolls
+            // back rather than half-committing.
+            const refundStatusRead = freshOrder?.refundStatus ?? null;
+            if (String(refundStatusRead ?? "").trim() === "manual_pending") {
+              const cleared = await tx.orders.updateMany({
+                where: { id: existing.orderId, refundStatus: refundStatusRead },
+                data: { refundStatus: null },
+              });
+              if (cleared.count !== 1) {
+                throw new Error(
+                  `the refund status on order ${existing.orderId} was not the one this transaction read, so nothing was written`,
+                );
+              }
+            }
+            // The seller's side of the loss. The debit is derived from the loss the
+            // reconciliation close recorded on the order, its key is one per order, so
+            // an order that already carries the row writes nothing.
+            await syncSellerLedgerInTransaction(existing.orderId, tx, {
+              refundEventId: "chargeback-lost",
+            });
+          }
           // refundedMinor is a running total that another caller - a case's manual
           // clear, the webhook - may have moved since the read before the provider
           // call, and on a card refund that read is a network round trip old. The
           // add is therefore guarded inside the transaction and the total is read
           // there, so the sum is the sum and not the later value.
-          if (check.refunds) {
+          if (check.refunds && !lostChargeback) {
             const recorded = await recordRefundedMinor({
               tx,
               orderId: existing.orderId,
@@ -1221,7 +1409,7 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
           kind: input.auto ? "auto_decision" : "decision",
           fromStatus: existing.status,
           toStatus: "decided",
-          amountMinor: check.refunds ? check.amountMinor : null,
+          amountMinor: check.refunds && !lostChargeback ? check.amountMinor : null,
           // The audit trail of what this decision gave back, per line, in the
           // shape a ledger reads. The event already carries who decided, when,
           // the amount and the reason; this adds which lines and how the money
@@ -1229,13 +1417,17 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
           // recomputing it from an order that may have moved on.
           metadata: decisionLines.length > 0 ? ({ lines: decisionLines } as any) : undefined,
           reasonCode: input.reasonCode ?? null,
-          note: input.note ?? null,
+          note: lostChargeback
+            ? `Not paid: the bank returned this payment to the buyer through a chargeback, so no refund was sent${
+                input.note ? ` - ${input.note}` : ""
+              }`.slice(0, 1000)
+            : input.note ?? null,
         },
       });
       // The ledger records money that moved. A provider refund moved it now; a
       // cash payout has not happened yet, so its row is written when an admin
-      // settles it, not here.
-      if (check.refunds && refundStatus !== "manual_pending") {
+      // settles it, not here - and a lost chargeback moved nothing at all.
+      if (check.refunds && !lostChargeback && refundStatus !== "manual_pending") {
         await tx.ledger_entries.create({
           data: {
             orderId: existing.orderId,
@@ -1274,7 +1466,7 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
               openCaseId: null,
               // refundedMinor was written by recordRefundedMinor above, as an
               // increment, so nothing here assigns over it.
-              ...(check.refunds ? { refundStatus } : {}),
+              ...(check.refunds && !lostChargeback ? { refundStatus } : {}),
               // A hand refund is the case the queue exists for, so it carries
               // its reason on the order rather than only on the case.
               ...(check.refunds && refundStatus === "manual_pending"
@@ -1376,6 +1568,18 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
           message: refundedMinorRefusal(outcome.capRefusal),
         };
       }
+      const lostBlock = lostRefusal.current;
+      if (lostBlock) {
+        // The transaction rolled back on the way out of the arm that set this, so the
+        // case is untouched and the claim goes back with the refusal.
+        await release();
+        return {
+          ok: false,
+          code: 409,
+          reason: lostBlock.reason,
+          message: lostBlock.message,
+        };
+      }
       break;
     }
     // Row 693, the release half: the attempt inside the transaction above is the fast
@@ -1469,9 +1673,11 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
       // settles it.
       message: !check.refunds
         ? `The decision could not be recorded. Nothing changed and no money moved. The case is still open; retrying is safe.`
-        : refundStatus === "manual_pending"
-          ? `The decision could not be recorded. No money has been paid out: a cash refund moves when an admin settles it. Retrying records the decision, and the payout is settled by hand afterwards.`
-          : `The refund was issued, but the decision could not be recorded. The case is still open. Retrying is safe: the same decision reuses the same refund key, so nothing is refunded twice. Check the provider before paying this out by hand.`,
+        : lostChargeback
+          ? `The decision could not be recorded. No refund was sent and no money moved: the bank had already returned the payment. The case is still open; retrying is safe.`
+          : refundStatus === "manual_pending"
+            ? `The decision could not be recorded. No money has been paid out: a cash refund moves when an admin settles it. Retrying records the decision, and the payout is settled by hand afterwards.`
+            : `The refund was issued, but the decision could not be recorded. The case is still open. Retrying is safe: the same decision reuses the same refund key, so nothing is refunded twice. Check the provider before paying this out by hand.`,
     };
   }
 
@@ -1516,15 +1722,23 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
   await tellBuyerAboutTheDecision(
     existing,
     input.outcome,
-    check.refunds ? check.amountMinor : 0,
+    check.refunds && !lostChargeback ? check.amountMinor : 0,
     refundStatus,
     order.paymentMethod,
   );
   await tellSellerAboutTheDecision(
     existing,
     input.outcome,
-    check.refunds ? check.amountMinor : 0,
+    check.refunds && !lostChargeback ? check.amountMinor : 0,
     refundStatus,
   );
-  return { ok: true, alreadyDecided: false, amountMinor: check.amountMinor, refundStatus };
+  return {
+    ok: true,
+    alreadyDecided: false,
+    // Nothing was paid, so the amount a screen shows as refunded is zero; what the
+    // decision asked for is on the case row and in its event.
+    amountMinor: lostChargeback ? 0 : check.amountMinor,
+    refundStatus,
+    ...(lostChargeback ? { closedWithoutPayout: "chargeback" as const } : {}),
+  };
 };

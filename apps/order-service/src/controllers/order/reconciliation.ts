@@ -18,6 +18,7 @@ import { DISPUTE_RECONCILIATION_REASON } from "@packages/utils/reconciliation-re
 import { lostChargebackCloseable } from "@packages/utils/reconciliation-chargeback";
 import { refundOutcome } from "../../utils/reconciliation-money";
 import { providerRefundWrite } from "../../utils/reconciliation-refund-write";
+import { syncSellerLedgerInTransaction } from "../../utils/seller-ledger-write";
 
 const logger = createLogger("order-service");
 
@@ -488,10 +489,12 @@ const egp = (minor: number) => `EGP ${(minor / 100).toFixed(2)}`;
  *     the buyer, so writing it into refundedMinor would put a refund on the record
  *     that no buyer received and every refund total would count it.
  *
- * Nothing here asks the provider and nothing here moves money. The debit a lost
- * chargeback means for the seller is the ledger's own chargeback entry, filed
- * where the money is recorded; this is the order's record of the decision, and
- * the queue's way to close the row.
+ * It asks the provider in one state and no other: a row whose refund is still
+ * marked pending, where whether that money is still moving decides whether the loss
+ * is the whole story (row 1102). A refund nothing is live behind is abandoned here
+ * and the row says so; the seller's debit is the ledger's own chargeback entry,
+ * written in the same commit, because a row that never carried "disputed" had
+ * nothing write it. This action still moves no money.
  */
 export const closeLostChargeback = async (
   req: any,
@@ -546,7 +549,52 @@ export const closeLostChargeback = async (
     // one definition: the stamp is a chargeback's, the order is Paid, and no refund
     // is recorded or on its way, so the loss is the whole story.
     const closeable = lostChargebackCloseable(order);
-    if (!closeable.ok) {
+    // The one refusal this route answers instead of repeating. Whether a pending
+    // refund is still live is at the provider, and the two answers need opposite
+    // things, so the question is asked here rather than left to a sentence that can
+    // never change (row 1102).
+    let abandonedRefund: { status: string; owedMinor: number } | null = null;
+    if (!closeable.ok && closeable.needsProviderCheck) {
+      // Required here rather than imported at the top: processRefund builds a Stripe
+      // client at module load, and a deployment with no card key must still be able
+      // to load this controller. Same pattern as the clear above.
+      // eslint-disable-next-line @typescript-eslint/no-var-requires
+      const { refundStateAtProvider } = require("../../utils/processRefund");
+      const providerState = await refundStateAtProvider({
+        id: order.id,
+        paymentMethod: order.paymentMethod ?? null,
+        paymentIntentId: order.paymentIntentId ?? null,
+        total: Number(order.total ?? 0),
+      });
+      if (providerState === "inflight") {
+        return sendApiError(
+          res,
+          409,
+          "A refund on this order is still in flight at the payment provider, so recording the loss now would write it off over money that may still reach the buyer. Nothing was changed. Let the refund settle, then record what the bank took.",
+        );
+      }
+      if (providerState === "succeeded") {
+        return sendApiError(
+          res,
+          409,
+          "The payment provider shows this order's payment refunded and the bank has taken it back too, so the buyer has the money twice. Recording this as a lost chargeback would close the row over money that has to be recovered, not written off. Nothing was changed: the refund has to be recovered first.",
+        );
+      }
+      if (providerState === "unknown") {
+        return sendApiError(
+          res,
+          409,
+          "The payment provider could not be read, so whether this order's pending refund is still live cannot be checked, and that is what decides whether the loss is the whole story. Nothing was changed. Try again, or check the refund in the provider first.",
+        );
+      }
+      // "none": nothing is live and nothing was ever paid. The refund is not owed -
+      // the bank already returned the buyer's money - so the queued one is abandoned
+      // here rather than left asking a person to send it.
+      abandonedRefund = {
+        status: String(order.refundStatus ?? "").trim(),
+        owedMinor: Math.max(0, Math.round(Number((order as any).refundOwedMinor ?? 0))),
+      };
+    } else if (!closeable.ok) {
       return sendApiError(res, 409, closeable.reason);
     }
 
@@ -573,52 +621,93 @@ export const closeLostChargeback = async (
     // status change, a second clear or a won dispute that took the stamp off in
     // between makes it match nothing, and the caller is told to reload rather
     // than recording a loss over a decision someone else made.
+    //
+    // The loss and the seller's debit are one commit. The debit is derived from the
+    // loss this action writes, and a row whose refund was still pending carries
+    // neither "disputed" nor a loss, so no earlier sync has written it: without this
+    // the seller's wallet keeps the earning on money the bank took. The abandoned
+    // refund is in the same commit for the same reason - a row must not end up with
+    // the loss recorded and the refund still asking to be paid.
     const now = new Date();
-    const closed = await prisma.orders.updateMany({
-      where: {
-        id: order.id,
-        // The status this read, not a literal: the guard above accepted it as a
-        // paid order, and matching its own value keeps the write a compare-and-set
-        // on the row that was read.
-        status: order.status,
-        needsReconciliationAt: { not: null },
-        reconciliationReason: DISPUTE_RECONCILIATION_REASON,
-      },
-      data: {
-        needsReconciliationAt: null,
-        reconciliationClearedAt: now,
-        reconciliationClearedBy: req.user.id,
-        reconciliationClearedReason: reason.slice(0, 500),
-        chargebackLostMinor: amountMinor,
-        chargebackLostAt: now,
-      },
+    let movedOn = false;
+    await prisma.$transaction(async (tx: any) => {
+      const closed = await tx.orders.updateMany({
+        where: {
+          id: order.id,
+          // The status this read, not a literal: the guard above accepted it as a
+          // paid order, and matching its own value keeps the write a compare-and-set
+          // on the row that was read.
+          status: order.status,
+          needsReconciliationAt: { not: null },
+          reconciliationReason: DISPUTE_RECONCILIATION_REASON,
+          // The refund state this action read, for the same reason, when that state is
+          // the one being abandoned: a refund that settled in between writes
+          // "refunded" and makes this match nothing.
+          ...(abandonedRefund ? { refundStatus: abandonedRefund.status } : {}),
+        },
+        data: {
+          needsReconciliationAt: null,
+          reconciliationClearedAt: now,
+          reconciliationClearedBy: req.user.id,
+          reconciliationClearedReason: reason.slice(0, 500),
+          chargebackLostMinor: amountMinor,
+          chargebackLostAt: now,
+          // The queued refund ends here. Nothing is sent and nothing is owed: the
+          // provider holds no refund on this payment, and the buyer's money came back
+          // through the bank. Left behind, the status would keep the row in the refund
+          // queue asking a person to pay money the bank already returned.
+          ...(abandonedRefund
+            ? {
+                refundStatus: null,
+                refundOwedMinor: null,
+                refundNote:
+                  `The refund queued on this order was not sent: the bank took the payment back through a chargeback and the payment provider shows no refund on it. Abandoned by the reconciliation close: ${reason}`.slice(
+                    0,
+                    500,
+                  ),
+              }
+            : {}),
+        },
+      });
+      if (closed.count !== 1) {
+        movedOn = true;
+        return;
+      }
+
+      // The dispute's own status goes with the stamp. This close cleared the stamp and
+      // wrote no refundStatus, so an order the dispute handler had marked "disputed"
+      // kept it: the case route went on refusing with "record what the bank decided on
+      // the reconciliation queue first" over a queue row that was gone. Scoped to
+      // "disputed", so a reservation or a real refund state is never erased here, and
+      // guarded on the value this action read: a zero match means the row moved after
+      // the loss was written, and that rolls the whole close back rather than leaving
+      // an order still marked disputed with a loss on it - the same dead end in a
+      // smaller form.
+      if (String(order.refundStatus ?? "").trim() === "disputed") {
+        const unstamped = await tx.orders.updateMany({
+          where: { id: order.id, refundStatus: "disputed" },
+          data: { refundStatus: null },
+        });
+        if (unstamped.count !== 1) {
+          throw new Error(
+            `the row moved while the chargeback loss was being recorded on order ${order.id}, so its disputed refund status was not cleared and nothing was written`,
+          );
+        }
+      }
+
+      // The seller's side of the loss. The writer derives the debit from the fields
+      // just written, its key is one per order, and an order the dispute handler had
+      // already marked "disputed" has the row from that sync - so this writes nothing
+      // twice and is the only thing that writes it at all on a row whose refund was
+      // still pending.
+      await syncSellerLedgerInTransaction(order.id, tx);
     });
-    if (closed.count !== 1) {
+    if (movedOn) {
       return sendApiError(
         res,
         409,
         "This order is no longer waiting for reconciliation: it may have been closed, refunded or won since it was read. Nothing was changed. Reload it before acting again.",
       );
-    }
-
-    // The dispute's own status goes with the stamp. This close cleared the stamp and
-    // wrote no refundStatus, so an order the dispute handler had marked "disputed"
-    // kept it: the case route went on refusing with "record what the bank decided on
-    // the reconciliation queue first" over a queue row that was gone. Scoped to
-    // "disputed", so a reservation or a real refund state is never erased here, and
-    // guarded on the value this action read: a zero match means the row moved after
-    // the loss was written, and that is thrown rather than left as an order still
-    // marked disputed with a loss on it - the same dead end in a smaller form.
-    if (String(order.refundStatus ?? "").trim() === "disputed") {
-      const unstamped = await prisma.orders.updateMany({
-        where: { id: order.id, refundStatus: "disputed" },
-        data: { refundStatus: null },
-      });
-      if (unstamped.count !== 1) {
-        throw new Error(
-          `the chargeback loss was recorded on order ${order.id} but its disputed refund status was not cleared, so the order still reads as disputed; a person has to clear it`,
-        );
-      }
     }
 
     await writeAuditLog({
@@ -637,8 +726,18 @@ export const closeLostChargeback = async (
         chargebackLostMinor: amountMinor,
         totalMinor,
         // Named so a reader can see this action took no money and moved none.
-        providerAsked: false,
+        providerAsked: abandonedRefund !== null,
         moneyMoved: false,
+        // The refund that was expected on this order and will never be sent. This is
+        // the only record that one was ever owed: the order's own fields are cleared
+        // by the same commit, and nothing else was written when the refund was queued.
+        ...(abandonedRefund
+          ? {
+              refundAbandoned: true,
+              refundAbandonedMinor: abandonedRefund.owedMinor,
+              refundAbandonedStatus: abandonedRefund.status,
+            }
+          : {}),
       },
       requestId: req.requestId ?? null,
     });

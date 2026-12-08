@@ -1,0 +1,211 @@
+/**
+ * Row 1102: a lost chargeback closed on an order whose refund was still queued.
+ *
+ * This is the half of the row that only a real database can answer. The close writes
+ * the loss and asks the ledger writer for the seller's debit in one transaction, the
+ * writer derives that debit from the fields the same commit wrote, and the wallet is
+ * the ledger summed - three steps that a mocked Prisma can only agree with whatever
+ * the code believes. Measured here on a replica set, with the order, the ledger rows
+ * and the balance read back.
+ *
+ * Only the provider is stubbed, because there is no Stripe in this box and the question
+ * is what the order and the wallet end up saying, not what Stripe answers. The answer
+ * is the one the close acts on when nothing is live: the queued refund is not owed.
+ *
+ * Needs a replica set:
+ *   MONGO_TEST_URL='mongodb://localhost:27017/bingo_test?replicaSet=rs0&directConnection=true' npm run test:integration
+ */
+jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
+  refundStateAtProvider: jest.fn(async () => "none"),
+}));
+
+process.env.DATABASE_URL = process.env.MONGO_TEST_URL;
+
+const hexId = () =>
+  Array.from({ length: 24 }, () => "0123456789abcdef"[Math.floor(Math.random() * 16)]).join("");
+
+// The stamp the dispute handler writes, verbatim: the close matches it by reason, and a
+// paraphrase would be refused as a stamp some other decision wrote.
+const DISPUTE_REASON =
+  "A chargeback was opened on this payment. This order is held, and nothing moves on it, until the bank's decision is recorded.";
+
+let prisma: any;
+let closeLostChargeback: any;
+let walletBalanceOf: any;
+let readShopLedger: any;
+
+const insert = async (collection: string, document: Record<string, unknown>) => {
+  const result: any = await prisma.$runCommandRaw({ insert: collection, documents: [document] });
+  if (result.n !== 1) throw new Error(`insert into ${collection} failed: ${JSON.stringify(result)}`);
+};
+
+const makeShop = async () => {
+  const seller = hexId();
+  const shop = hexId();
+  const now = new Date();
+  await insert("sellers", {
+    _id: { $oid: seller },
+    name: "Chargeback Close Spec Seller",
+    email: `chargeback-close-${seller}@example.test`,
+    phone_number: `+2001${seller.slice(0, 8)}`,
+    country: "EG",
+    password: "x",
+    createdAt: { $date: now.toISOString() },
+    updatedAt: { $date: now.toISOString() },
+  });
+  await insert("shops", {
+    _id: { $oid: shop },
+    name: `Chargeback Close Spec Shop ${shop.slice(0, 6)}`,
+    slug: `chargeback-close-${shop}`,
+    category: [],
+    address: "Cairo",
+    socialLinks: [],
+    sellerId: { $oid: seller },
+    createdAt: { $date: now.toISOString() },
+    updatedAt: { $date: now.toISOString() },
+  });
+  return { shopId: shop };
+};
+
+/**
+ * A paid order the bank has taken back, whose refund was still in the refund path.
+ *
+ * 500.00 charged with a 50.00 fee leaves the seller 450.00 - 45000 piastres - which is
+ * the amount the debit has to be, so the arithmetic can be checked by hand.
+ */
+const makeOrder = async (shopId: string) => {
+  const id = hexId();
+  const now = new Date();
+  await insert("orders", {
+    _id: { $oid: id },
+    shopId: { $oid: shopId },
+    userId: { $oid: hexId() },
+    products: [],
+    total: 500,
+    status: "Paid",
+    paymentMethod: "Card",
+    paymentIntentId: `pi_${id}`,
+    platformFeeMinor: 5000,
+    platformFeeRecordedAt: { $date: now.toISOString() },
+    deliveryStatus: "Delivered",
+    deliveredAt: { $date: "2026-11-25T10:00:00Z" },
+    fundsHeldBy: "platform",
+    isDeleted: false,
+    refundStatus: "pending",
+    refundedMinor: 0,
+    refundOwedMinor: 20000,
+    needsReconciliationAt: { $date: "2026-12-06T08:00:00Z" },
+    reconciliationReason: DISPUTE_REASON,
+    createdAt: { $date: now.toISOString() },
+    updatedAt: { $date: now.toISOString() },
+  });
+  return id;
+};
+
+const response = () => {
+  const res: any = {};
+  res.status = (code: number) => {
+    res.code = code;
+    return res;
+  };
+  res.json = (body: any) => {
+    res.body = body;
+    return res;
+  };
+  return res;
+};
+
+const close = async (orderId: string, amountMinor = 50000) => {
+  const res = response();
+  const next = jest.fn();
+  await closeLostChargeback(
+    {
+      params: { orderId },
+      body: { reason: "Stripe shows the dispute closed as lost", amountMinor },
+      user: { id: hexId(), role: "admin" },
+      requestId: "req-chargeback-close",
+    },
+    res,
+    next,
+  );
+  if (next.mock.calls.length) throw next.mock.calls[0][0];
+  return res;
+};
+
+const ledgerRowsFor = (orderId: string) =>
+  prisma.ledger_entries.findMany({
+    where: { orderId },
+    select: { entryType: true, direction: true, amountMinor: true, idempotencyKey: true },
+    orderBy: { idempotencyKey: "asc" },
+  });
+
+beforeAll(async () => {
+  prisma = require("@packages/libs/prisma").default;
+  await prisma.$connect();
+  // The idempotency key is the whole reason the debit cannot be written twice, and it is
+  // an index rather than a convention, so the index is what this file needs.
+  await prisma.$runCommandRaw({
+    createIndexes: "ledger_entries",
+    indexes: [{ key: { idempotencyKey: 1 }, name: "idempotencyKey_1", unique: true }],
+  });
+  closeLostChargeback = require("../../apps/order-service/src/controllers/order/reconciliation")
+    .closeLostChargeback;
+  ({ walletBalanceOf } = require("@packages/utils/seller-ledger"));
+  ({ readShopLedger } = require("../../apps/order-service/src/utils/seller-ledger-write"));
+}, 60000);
+
+afterAll(async () => {
+  await prisma.$disconnect();
+});
+
+it("records the loss, abandons the queued refund, and takes the earning out of the wallet", async () => {
+  const { shopId } = await makeShop();
+  const orderId = await makeOrder(shopId);
+
+  const res = await close(orderId);
+  expect(res.code).toBe(200);
+
+  const order = await prisma.orders.findUnique({ where: { id: orderId } });
+  expect(order.chargebackLostMinor).toBe(50000);
+  expect(order.chargebackLostAt).toBeInstanceOf(Date);
+  expect(order.needsReconciliationAt).toBeNull();
+  // The refund that was queued is gone from the order, and says why: nothing is going
+  // to be sent, so a refund queue that still listed it would be asking for money the
+  // bank already returned.
+  expect(order.refundStatus).toBeNull();
+  expect(order.refundOwedMinor).toBeNull();
+  expect(String(order.refundNote)).toContain("was not sent");
+
+  const rows = await ledgerRowsFor(orderId);
+  const chargebacks = rows.filter((row: any) => row.entryType === "chargeback_loss");
+  expect(chargebacks).toHaveLength(1);
+  expect(chargebacks[0]).toMatchObject({ direction: "debit", amountMinor: 45000 });
+  // The earning is still there at its full amount, and no won-dispute credit cancels the
+  // debit. Two different states leave the balance at zero - the debit took the earning,
+  // or the earning row was removed - and only the first is the design.
+  const earnings = rows.filter((row: any) => row.entryType === "sale_earning");
+  expect(earnings).toHaveLength(1);
+  expect(earnings[0].amountMinor).toBe(45000);
+  expect(rows.filter((row: any) => row.entryType === "chargeback_won")).toHaveLength(0);
+
+  const wallet = walletBalanceOf(await readShopLedger(shopId), {
+    now: new Date("2026-12-08T12:00:00Z"),
+    heldMinor: 0,
+    pendingRequestMinor: 0,
+  });
+  expect(wallet.availableMinor).toBe(0);
+  expect(wallet.chargedBackMinor).toBe(45000);
+}, 60000);
+
+it("writes no second debit when the same close runs again", async () => {
+  const { shopId } = await makeShop();
+  const orderId = await makeOrder(shopId);
+
+  expect((await close(orderId)).code).toBe(200);
+  // The stamp is gone, so the second call is refused before it writes anything.
+  const again = await close(orderId);
+  expect(again.code).toBe(409);
+
+  const rows = await ledgerRowsFor(orderId);
+  expect(rows.filter((row: any) => row.entryType === "chargeback_loss")).toHaveLength(1);
+}, 60000);

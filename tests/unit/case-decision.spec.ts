@@ -2065,3 +2065,188 @@ describe("the seller's loss on a lost chargeback", () => {
     expect(balance()).toBe(0);
   });
 });
+
+// Row 1102: a chargeback outranks a refunding decision.
+//
+// The dispute handler leaves a queued refund's status alone so a won dispute can
+// resume it, and a cash decision's "manual_pending" is deliberately not in the
+// refund-state block list - it is the reservation this lane writes. So a case
+// reopened on a chargeback the shop lost could still refund at the provider on a
+// payment the bank had already returned to the buyer.
+describe("a chargeback outranks a refunding decision", () => {
+  const { DISPUTE_RECONCILIATION_REASON } = require("@packages/utils/reconciliation-reason");
+  const { syncSellerLedgerInTransaction } = require("../../apps/order-service/src/utils/seller-ledger-write");
+
+  const disputed = () => ({
+    ...order,
+    needsReconciliationAt: new Date(),
+    reconciliationReason: DISPUTE_RECONCILIATION_REASON,
+  });
+
+  it("refuses a refunding decision while the payment is in an open dispute, and calls no provider", async () => {
+    prisma.orders.findUnique.mockResolvedValue(disputed());
+    const refund = jest.fn();
+    provider(refund);
+
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+    expect(result).toMatchObject({ ok: false, code: 409, reason: "chargeback_dispute" });
+    expect(refund).not.toHaveBeenCalled();
+    expect(prisma.__tx.order_cases.updateMany).not.toHaveBeenCalled();
+    expect(prisma.__tx.ledger_entries.create).not.toHaveBeenCalled();
+    expectClaimReleased();
+  });
+
+  it("closes without a payout when the chargeback was lost, releases the reservation, and sends nothing", async () => {
+    prisma.order_cases.findUnique.mockResolvedValue({
+      ...openCase,
+      status: "open",
+      refundStatus: "manual_pending",
+      decisionAmountMinor: 30_00,
+    });
+    prisma.orders.findUnique.mockResolvedValue({
+      ...order,
+      refundedMinor: 30_00,
+      chargebackLostAt: new Date(),
+      chargebackLostMinor: 80_00,
+    });
+    prisma.__tx.orders.findUnique.mockResolvedValue({
+      refundedMinor: 30_00,
+      refundStatus: "manual_pending",
+    });
+    const refund = jest.fn();
+    provider(refund);
+
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+    expect(result).toMatchObject({
+      ok: true,
+      closedWithoutPayout: "chargeback",
+      amountMinor: 0,
+      refundStatus: "manual_settled",
+    });
+    // Nothing was sent, so there is no provider refund and no platform refund row.
+    expect(refund).not.toHaveBeenCalled();
+    expect(prisma.__tx.ledger_entries.create).not.toHaveBeenCalled();
+    // The reservation this case held is released, and the order stops asking for a
+    // refund that will never be sent.
+    const writes = prisma.__tx.orders.updateMany.mock.calls.map((c: any[]) => c[0]);
+    expect(writes.some((w: any) => w.data?.refundedMinor === 0)).toBe(true);
+    expect(
+      writes.some((w: any) => w.where?.refundStatus === "manual_pending" && w.data?.refundStatus === null),
+    ).toBe(true);
+    const caseWrite = prisma.__tx.order_cases.updateMany.mock.calls[0][0];
+    expect(caseWrite.data.refundStatus).toBe("manual_settled");
+    expect(String(caseWrite.data.refundReference)).toContain("not paid by hand");
+    // The seller's debit is asked for in the transaction that closed the case.
+    expect(syncSellerLedgerInTransaction).toHaveBeenCalledWith("order-1", prisma.__tx, {
+      refundEventId: "chargeback-lost",
+    });
+  });
+
+  it("asks the guard again immediately before the provider call, and sends nothing when it landed", async () => {
+    prisma.orders.findUnique
+      .mockResolvedValueOnce({ ...order })
+      .mockResolvedValueOnce({ ...order, chargebackLostAt: new Date(), chargebackLostMinor: 80_00 });
+    const refund = jest.fn();
+    provider(refund);
+
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+    expect(result).toMatchObject({ ok: false, code: 409, reason: "chargeback_dispute" });
+    // What the transaction did, not that it threw: nothing.
+    expect(refund).not.toHaveBeenCalled();
+    expect(prisma.__tx.order_cases.updateMany).not.toHaveBeenCalled();
+    expect(prisma.__tx.orders.updateMany).not.toHaveBeenCalled();
+    expect(prisma.__tx.ledger_entries.create).not.toHaveBeenCalled();
+    expectClaimReleased();
+  });
+});
+
+describe("the lost-chargeback close reads the count of every write it guards", () => {
+  const { syncSellerLedgerInTransaction } = require("../../apps/order-service/src/utils/seller-ledger-write");
+
+  // The order's status clear is a compare-and-set on the value the transaction read,
+  // so the double answers the way a database would: a write scoped to a refundStatus
+  // lands only on a row whose stored status is that exact string. Keying the answer on
+  // the clause and not on one particular literal is the point - a double that counted 1
+  // for "manual_pending" would supply the match the code is supposed to supply, and the
+  // case would stay green on a clause that never matched the row.
+  const matchesStored = (stored: string | null) => async (args: any) =>
+    args?.where && "refundStatus" in args.where
+      ? { count: args.where.refundStatus === stored ? 1 : 0 }
+      : { count: 1 };
+
+  // The state both cases start from: a lost chargeback on a decided case whose refund
+  // is still queued at the order, which is the arm this close exists for.
+  const lostCase = () => {
+    prisma.order_cases.findUnique.mockResolvedValue({
+      ...openCase,
+      status: "open",
+      refundStatus: "manual_pending",
+      decisionAmountMinor: 30_00,
+    });
+    prisma.orders.findUnique.mockResolvedValue({
+      ...order,
+      refundedMinor: 30_00,
+      chargebackLostAt: new Date(),
+      chargebackLostMinor: 80_00,
+    });
+  };
+
+  it("rolls the whole close back when the status clear matches no row", async () => {
+    // A zero count there means the row is not the one this decision read, and carrying
+    // on would record the loss and the debit over an order still asking for a refund
+    // that is never sent. The write matches nothing here whatever clause it carries:
+    // this case is about the count being read at all.
+    lostCase();
+    prisma.__tx.orders.findUnique.mockResolvedValue({
+      refundedMinor: 30_00,
+      refundStatus: "manual_pending",
+    });
+    prisma.__tx.orders.updateMany.mockImplementation(async (args: any) =>
+      args?.where && "refundStatus" in args.where ? { count: 0 } : { count: 1 },
+    );
+
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+    expect(result).toMatchObject({ ok: false, code: 409, reason: "decision_not_recorded" });
+    expect(String((result as any).message)).toContain("No refund was sent");
+    expect(prisma.__tx.order_cases.updateMany).not.toHaveBeenCalled();
+    expect(prisma.__tx.ledger_entries.create).not.toHaveBeenCalled();
+    expectClaimReleased();
+  });
+
+  it("clears the status on the value the transaction read, not the literal the gate trims to", async () => {
+    // The gate trims and the clause must not. A stored "manual_pending " passes
+    // String(x).trim() === "manual_pending" and misses a clause written as the literal,
+    // and the close would then go on to record the loss and the debit over an order
+    // still sitting in the refund queue asking for money that is never sent. The double
+    // here counts 1 only for a clause carrying that exact stored string, so the literal
+    // clause clears nothing and the close refuses instead of finishing.
+    const stored = "manual_pending ";
+    lostCase();
+    prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: 30_00, refundStatus: stored });
+    prisma.__tx.orders.updateMany.mockImplementation(matchesStored(stored));
+
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+    expect(result).toMatchObject({
+      ok: true,
+      closedWithoutPayout: "chargeback",
+      amountMinor: 0,
+      refundStatus: "manual_settled",
+    });
+    // The clause carried what the transaction read, and that is why the write landed.
+    const clearWrite = prisma.__tx.orders.updateMany.mock.calls
+      .map((c: any[]) => c[0])
+      .find((w: any) => w.data?.refundStatus === null);
+    expect(clearWrite?.where).toEqual({ id: "order-1", refundStatus: stored });
+    // And the rest of the close ran on the back of it: a clear that refused would have
+    // rolled the transaction back before either of these.
+    expect(prisma.__tx.order_cases.updateMany).toHaveBeenCalledTimes(1);
+    expect(syncSellerLedgerInTransaction).toHaveBeenCalledWith("order-1", prisma.__tx, {
+      refundEventId: "chargeback-lost",
+    });
+  });
+});
