@@ -1,11 +1,25 @@
 // Reopening a decided case says its payout is not happening, so the amount the
 // decision held against the order has to come back off. When it cannot, that is
 // money the order still counts as refunded for nothing, and it is recorded.
+// The reopen asks the wallet whether re-holding the order would take back money the
+// shop no longer holds. These scenarios are about the case row, so the wallet answers
+// "nothing held, nothing to take back".
+jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
+  readShopLedger: jest.fn(async () => []),
+  heldMinorForShop: jest.fn(async () => 0),
+  reservedRefundHoldMinorForShop: jest.fn(async () => 0),
+  syncSellerLedgerQuietly: jest.fn(async () => {}),
+}));
+
 jest.mock("@packages/libs/prisma", () => {
   const tx = {
     order_cases: { update: jest.fn(), updateMany: jest.fn() },
     orders: { findUnique: jest.fn(), updateMany: jest.fn() },
     case_events: { create: jest.fn() },
+    // The seller-side guard reads the ledger and the shop's payouts; nothing
+    // released and nothing paid in this scenario.
+    ledger_entries: { findFirst: jest.fn(async () => null) },
+    withdrawal_requests: { findFirst: jest.fn(async () => null), findMany: jest.fn(async () => []) },
   };
   const prisma: any = {
     order_cases: { findUnique: jest.fn(), update: jest.fn() },

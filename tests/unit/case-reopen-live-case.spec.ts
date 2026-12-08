@@ -21,6 +21,16 @@ const match = (doc: any, where: any): boolean =>
     return cond === null ? value == null : value === cond;
   });
 
+// The reopen asks the wallet whether re-holding the order would take back money the
+// shop no longer holds. These scenarios are about the case row, so the wallet answers
+// "nothing held, nothing to take back".
+jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
+  readShopLedger: jest.fn(async () => []),
+  heldMinorForShop: jest.fn(async () => 0),
+  reservedRefundHoldMinorForShop: jest.fn(async () => 0),
+  syncSellerLedgerQuietly: jest.fn(async () => {}),
+}));
+
 jest.mock("@packages/libs/prisma", () => {
   const g: any = global;
   const build = (state: () => Store) => ({
@@ -42,6 +52,8 @@ jest.mock("@packages/libs/prisma", () => {
       update: jest.fn(async ({ data }: any) => Object.assign(state().order, data)),
     },
     case_events: { create: jest.fn(async () => ({})) },
+    ledger_entries: { findFirst: jest.fn(async () => null) },
+    withdrawal_requests: { findFirst: jest.fn(async () => null), findMany: jest.fn(async () => []) },
   });
   const prisma: any = {
     order_cases: { findUnique: jest.fn(async () => ({ ...g.__store.case })) },

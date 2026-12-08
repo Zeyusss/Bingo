@@ -14,6 +14,11 @@ jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
   // asked for it by the name that says so. Mocked here for the same reason the quiet
   // one is: this file is about the case row's guards, not the ledger's arithmetic.
   syncSellerLedgerInTransaction: jest.fn(async () => ({ written: [], skipped: "", refusals: [] })),
+  // Row 1079: a reopen asks the shop's wallet whether re-holding the order would put
+  // it into debt. Empty ledger, nothing held, nothing reserved: no shortfall here.
+  readShopLedger: jest.fn(async () => []),
+  heldMinorForShop: jest.fn(async () => 0),
+  reservedRefundHoldMinorForShop: jest.fn(async () => 0),
 }));
 
 jest.mock("@packages/libs/prisma", () => {
@@ -26,7 +31,8 @@ jest.mock("@packages/libs/prisma", () => {
       findMany: jest.fn(async ({ select }: any) => (select && select.id ? [{ id: "o9" }] : [])),
     },
     case_events: { create: jest.fn() },
-    ledger_entries: { create: jest.fn(), findMany: jest.fn(async () => []) },
+    ledger_entries: { create: jest.fn(), findMany: jest.fn(async () => []), findFirst: jest.fn(async () => null) },
+    withdrawal_requests: { findFirst: jest.fn(async () => null) },
     refund_obligations: { findUnique: jest.fn(), updateMany: jest.fn() },
     // Row 693: the decision counts the order's holding cases before it releases.
     // Zero here, and an order this double returns without a fee, leaves the release
