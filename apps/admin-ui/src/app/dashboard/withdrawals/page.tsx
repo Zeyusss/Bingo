@@ -101,7 +101,11 @@ export const settledLine = (row: QueueRow): string | null => {
   const figure =
     typeof row.settledMinor === "number" ? formatEgp(row.settledMinor / 100) : "\u2014";
   const ref = row.payoutReference ? ` \u00b7 ref ${row.payoutReference}` : "";
-  return `settled ${figure} on ${when(row.settledAt)}${ref}`;
+  // The date is its own clause and it is dropped when there is none: a row paid before the
+  // settled time was recorded still says how much and under which reference, and printing
+  // "on" with nothing after it reads as a missing value where there is simply no date.
+  const on = row.settledAt ? ` on ${when(row.settledAt)}` : "";
+  return `settled ${figure}${on}${ref}`;
 };
 
 const when = (value?: string | null) =>
@@ -221,6 +225,14 @@ const WithdrawalsQueuePage = () => {
       setSettled("");
       setReference("");
       queryClient.invalidateQueries({ queryKey: ["admin-withdrawal-queue"] });
+      // The paid list is its own key, and it is not a child of the waiting one: the two differ
+      // in their first element, so invalidating ["admin-withdrawal-queue"] can never reach
+      // ["admin-withdrawal-paid-queue"] whatever react-query's matching does. Left alone, the
+      // paid rows stayed as they were at page load, so an admin who recorded a payout and then
+      // pressed Paid read a list that still held the row just paid, and a count to match.
+      // Display only - no money moves from a stale list - but the paid screen is the one this
+      // exists for, so it is refreshed here.
+      queryClient.invalidateQueries({ queryKey: ["admin-withdrawal-paid-queue"] });
     },
     onError: (error: any) => {
       const message = error?.response?.data?.message ?? "Nothing was changed.";
@@ -243,6 +255,8 @@ const WithdrawalsQueuePage = () => {
       toast.success("Account check recorded.");
       setChecked(true);
       queryClient.invalidateQueries({ queryKey: ["admin-withdrawal-queue"] });
+      // The check is a fact a paid row prints too, so the paid list is refreshed with it.
+      queryClient.invalidateQueries({ queryKey: ["admin-withdrawal-paid-queue"] });
     },
     onError: (error: any) => {
       toast.error(error?.response?.data?.message ?? "Nothing was recorded.");
