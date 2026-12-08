@@ -192,12 +192,42 @@ type CompoundUniqueWhere = {
   conversationId_clientMessageId?: { conversationId?: string; clientMessageId?: string };
 };
 
+// A compound-unique input names one row only when it carries every field of the
+// key. Given one of the two, the translation below would have dropped the other
+// and answered with the first message in that conversation - a wrong row
+// returned as if it were the right one, which is worse than an error because the
+// caller has no way to notice. The type already requires both fields, so a typed
+// caller cannot write this; the door is the place that decides what a read
+// means, so it refuses here rather than trusting the type it was handed.
+export class MessageReadValidationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "MessageReadValidationError";
+  }
+}
+
+const COMPOUND_KEY_FIELDS = ["conversationId", "clientMessageId"] as const;
+
 const uniqueWhereToFilter = (
   where: Prisma.messageWhereUniqueInput,
 ): Prisma.messageWhereInput => {
   const { conversationId_clientMessageId, ...rest } = where as
     Prisma.messageWhereUniqueInput & CompoundUniqueWhere;
   if (!conversationId_clientMessageId) return rest as Prisma.messageWhereInput;
+
+  const missing = COMPOUND_KEY_FIELDS.filter((field) => {
+    const value = conversationId_clientMessageId[field];
+    return typeof value !== "string" || value.length === 0;
+  });
+  if (missing.length > 0) {
+    throw new MessageReadValidationError(
+      `readMessage: conversationId_clientMessageId needs ${COMPOUND_KEY_FIELDS.join(" and ")}, ` +
+        `and was given ${COMPOUND_KEY_FIELDS.length - missing.length} of them ` +
+        `(missing ${missing.join(" and ")}). A partial compound key is not a filter: ` +
+        "it would match every message in the conversation and return the first one.",
+    );
+  }
+
   return {
     ...(rest as Prisma.messageWhereInput),
     ...conversationId_clientMessageId,

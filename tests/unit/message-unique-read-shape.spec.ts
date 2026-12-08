@@ -97,6 +97,32 @@ it("leaves a plain-field where as it was written", async () => {
   expect(findMany).toHaveBeenCalledWith({ where: { id: "m1" }, take: 1, omit: { content: true } });
 });
 
+it("refuses a compound key carrying only one of its fields", async () => {
+  // The measured case: { conversationId_clientMessageId: { conversationId } }
+  // used to degrade into a plain conversation filter and answer with the first
+  // message in that conversation - a wrong row returned as if it were the right
+  // one. The type already forbids the input, so this is the door refusing it,
+  // not a caller being fixed.
+  await expect(
+    readMessage({ where: { conversationId_clientMessageId: { conversationId: "c1" } } as any }),
+  ).rejects.toMatchObject({ name: "MessageReadValidationError" });
+
+  // Refused before any query: nothing was read, so nothing could be returned.
+  expect(findMany).not.toHaveBeenCalled();
+});
+
+it("names the field that is missing, so the refusal can be acted on", async () => {
+  await expect(
+    readMessage({
+      where: { conversationId_clientMessageId: { clientMessageId: "k1" } } as any,
+    }),
+  ).rejects.toThrow(/missing conversationId/);
+
+  await expect(
+    readMessage({ where: { conversationId_clientMessageId: { conversationId: "" } } as any }),
+  ).rejects.toThrow(/missing conversationId and clientMessageId/);
+});
+
 it("translates every compound unique the message model has", async () => {
   const uniques = compoundUniques();
   expect(uniques.length).toBeGreaterThan(0);
