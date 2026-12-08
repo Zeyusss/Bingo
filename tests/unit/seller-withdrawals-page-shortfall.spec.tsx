@@ -111,7 +111,7 @@ it("says nothing extra when the grey reserved-refunds sentence already explains 
 
   renderPage();
 
-  await waitFor(() => expect(screen.getByText(/still going back to buyers/)).toBeTruthy());
+  await waitFor(() => expect(screen.getByText(/is going back to buyers/)).toBeTruthy());
   expect(screen.queryByText(/is on hold while we settle a case/)).toBeNull();
   expect(screen.queryByText(/not released yet/)).toBeNull();
 });
