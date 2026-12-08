@@ -1336,7 +1336,7 @@ export const createOrder = async (
             // existing stamp, and its reason, where it is. The second arm is the
             // close's marker: a lost chargeback already recorded keeps its figure
             // instead of being re-stamped and closed again over it.
-            chargebackLossStampWhere(intentId),
+            chargebackLossStampWhere(intentId, dispute.id),
         data: {
           // A win clears the loss the close recorded, not only the stamp: the marker means
           // "the loss currently recorded for this payment", and leaving it behind would keep
@@ -1347,6 +1347,9 @@ export const createOrder = async (
             : {
                 needsReconciliationAt: now,
                 reconciliationReason: DISPUTE_RECONCILIATION_REASON,
+                // The loss record's identity, so the stamp can tell this dispute from
+                // the next one on the same payment, and from its own re-delivery.
+                chargebackDisputeId: dispute.id,
               }),
           updatedAt: now,
         },

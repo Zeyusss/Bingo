@@ -171,12 +171,39 @@ export const handPayoutBlockedByDispute = (order: {
  *
  * `chargebackLostAt` is written only by the close, so its absence is the marker.
  */
-export const chargebackLossStampWhere = (paymentIntentId: string) => ({
+// Typed loosely on purpose: this package is shared with the browser apps and cannot
+// import Prisma's where types, and the arms below are unions of unset() and a field
+// filter that the client's generated type will not infer from an object literal.
+export const chargebackLossStampWhere = (
+  paymentIntentId: string,
+  chargebackId?: string | null,
+): Record<string, any> => ({
   paymentIntentId,
   // A soft-deleted order is stamped into a queue it can never appear in, because
   // the queue read filters it out.
   isDeleted: false,
-  AND: [unset("needsReconciliationAt"), unset("chargebackLostAt")],
+  AND: [
+    unset("needsReconciliationAt"),
+    // Two questions that used to be one. Without an id the old arm stands: an order
+    // carrying a recorded loss is left alone. With one, the loss record answers for
+    // itself - an order with no loss is stamped, an order whose loss is another
+    // dispute's is stamped again, and a re-delivery of the dispute already recorded
+    // matches nothing.
+    //
+    // A row stamped before the field existed carries no id, and the isSet arm leaves
+    // it alone rather than guessing: there is no backfill, and re-stamping a closed
+    // order to catch a second dispute that may not exist is the worse of the two
+    // errors. The cost is that a second dispute on a payment whose first loss
+    // predates this field is not queued, which is what every row does today.
+    chargebackId
+      ? {
+          OR: [
+            unset("chargebackLostAt"),
+            { chargebackDisputeId: { isSet: true, not: chargebackId } },
+          ],
+        }
+      : unset("chargebackLostAt"),
+  ],
 });
 
 /**
@@ -200,6 +227,9 @@ export const chargebackWinClearData = () => ({
   reconciliationReason: null,
   chargebackLostMinor: null,
   chargebackLostAt: null,
+  // The identity goes with the loss it belonged to. Left behind, it would make a
+  // later dispute on this payment read as a re-delivery of the one that was won.
+  chargebackDisputeId: null,
 });
 
 /**

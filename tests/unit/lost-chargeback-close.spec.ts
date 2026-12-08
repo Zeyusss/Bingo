@@ -453,15 +453,62 @@ const matchesWhere = (where: any, doc: Record<string, any>): boolean => {
       if (doc[key] !== null) return false;
       continue;
     }
-    if (value && typeof value === "object" && "isSet" in (value as any)) {
-      const isSet = doc[key] !== undefined;
-      if ((value as any).isSet !== isSet) return false;
+    if (
+      value &&
+      typeof value === "object" &&
+      ("isSet" in (value as any) || "not" in (value as any))
+    ) {
+      const filter = value as any;
+      // Prisma on Mongo: isSet false matches null or absent, and not is an inequality
+      // that an absent field satisfies - which is why the identity arm carries both.
+      if ("isSet" in filter) {
+        const isSet = doc[key] !== undefined && doc[key] !== null;
+        if (filter.isSet !== isSet) return false;
+      }
+      if ("not" in filter && doc[key] === filter.not) return false;
       continue;
     }
     if (doc[key] !== value) return false;
   }
   return true;
 };
+
+describe("a second chargeback on a payment that already lost one", () => {
+  // The loss record had no identity, so the stamp could not tell a re-delivered
+  // event from a second, distinct dispute: it refused both. The record now carries
+  // the dispute it belongs to, and the stamp reads it.
+  const closedFor = (disputeId: string | null) => ({
+    ...lostChargebackOrder(),
+    needsReconciliationAt: null,
+    chargebackLostMinor: 20_000,
+    chargebackLostAt: new Date("2026-12-06T09:00:00.000Z"),
+    ...(disputeId ? { chargebackDisputeId: disputeId } : {}),
+  });
+
+  it("stamps a distinct second dispute, which used to match no order at all", () => {
+    // The row this row is about: the bank took money again on the same payment, and
+    // the queue never saw it.
+    expect(matchesWhere(chargebackLossStampWhere("pi_1", "dp_2"), closedFor("dp_1"))).toBe(true);
+  });
+
+  it("stamps nothing when the same dispute is delivered again", () => {
+    // The assertion that fails if the identity is dropped from the where and every
+    // stamped row is let through: a re-delivery would reopen a closed order.
+    expect(matchesWhere(chargebackLossStampWhere("pi_1", "dp_1"), closedFor("dp_1"))).toBe(false);
+  });
+
+  it("leaves a loss recorded before the identity existed alone", () => {
+    // No backfill: a row stamped without an id is read as already recorded rather
+    // than re-stamped, because reopening a closed order on a guess is the worse
+    // error of the two.
+    expect(matchesWhere(chargebackLossStampWhere("pi_1", "dp_2"), closedFor(null))).toBe(false);
+  });
+
+  it("still stamps an order that carries no loss at all", () => {
+    const { needsReconciliationAt: _unstamped, ...fresh } = lostChargebackOrder();
+    expect(matchesWhere(chargebackLossStampWhere("pi_1", "dp_1"), fresh)).toBe(true);
+  });
+});
 
 describe("a chargeback loss that is delivered twice", () => {
   it("cannot be stamped again once the close has recorded what the bank took", () => {
