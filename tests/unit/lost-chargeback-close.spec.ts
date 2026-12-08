@@ -133,11 +133,30 @@ describe("closing a lost chargeback", () => {
     expect(write.data.reconciliationClearedReason).toBe("Stripe shows the dispute closed as lost");
     expect(write.data.reconciliationClearedAt).toBeInstanceOf(Date);
     // The response names the two figures so the operator can see what landed.
-    expect(refusal(res)).toContain("EGP 487.00");
+    expect(refusal(res)).toContain("487.00 EGP");
     // No refund was queued on this row, so nothing was cancelled and the receipt says
     // nothing was moved. The field that names a cancelled refund is absent, not zero.
     expect(refusal(res)).toContain("nothing was moved");
     expect(bodyOf(res).refundAbandoned).toBeUndefined();
+  });
+
+  // The receipt is the one screen an admin reads to decide the figures match, so the
+  // numbers on it come from the shared formatter and nothing else: same spelling
+  // ("12,345.67 EGP", not "EGP 12345.67"), same grouping. A local copy of the
+  // formatter, or a hand-rolled toFixed, changes this string and reds here.
+  it("prints the receipt figures the way the shared formatter prints them", async () => {
+    const { res } = await call(
+      { reason: "Stripe shows the dispute closed as lost", amountMinor: 1234567 },
+      lostChargebackOrder({ total: 12345.67 }),
+    );
+
+    expect(statusOf(res)).toBe(200);
+    expect(refusal(res)).toBe(
+      "The chargeback loss is recorded on the order: the bank took 12,345.67 EGP of the 12,345.67 EGP it charged. The order keeps its status, its stock and its refunded amount, nothing was moved, and it is no longer in the reconciliation queue.",
+    );
+    // The spelling the local copy used to print, so a copy that comes back is caught
+    // on the figure itself rather than on a sentence that happens to change too.
+    expect(refusal(res)).not.toContain("EGP 12345.67");
   });
 
   it("writes no status, no stock, no refunded amount and no refund state", async () => {
@@ -255,7 +274,7 @@ describe("closing a lost chargeback", () => {
     // them nothing was moved when a decision was reversed.
     const body = bodyOf(res);
     expect(body.message).toContain("cancelled and will not be sent");
-    expect(body.message).toContain("EGP 487.00");
+    expect(body.message).toContain("487.00 EGP");
     expect(body.message).not.toContain("nothing was moved");
     // The same fact as a field, so a caller need not read the sentence.
     expect(body.refundAbandoned).toMatchObject({ amountMinor: 48700, status: "pending" });

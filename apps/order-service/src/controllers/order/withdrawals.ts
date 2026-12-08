@@ -1,4 +1,5 @@
 import { Response } from "express";
+import { formatEgp } from "@packages/utils/currency";
 import prisma from "@packages/libs/prisma";
 import { sendApiError } from "@packages/error-handler/send-api-error";
 import { walletBalanceOf } from "@packages/utils/seller-ledger";
@@ -106,8 +107,6 @@ export type WithdrawalRequestInput = {
   withdrawalsOpen?: boolean;
 };
 
-const EGP = 100;
-const egp = (minor: number): string => (minor / EGP).toFixed(2);
 
 export const IDEMPOTENCY_KEY_MIN = 8;
 export const IDEMPOTENCY_KEY_MAX = 128;
@@ -200,7 +199,7 @@ export const decideWithdrawalRequest = (
     return {
       ok: false,
       status: 409,
-      message: `You can request up to ${egp(Math.max(0, available))} ${currency} right now.`,
+      message: `You can request up to ${formatEgp(Math.max(0, available) / 100)} right now.`,
     };
   }
 
@@ -408,8 +407,7 @@ export const requestWithdrawal = async (req: any, res: Response, next: any) => {
         );
       }
       const headroom = Math.max(0, headroomCapMinor - committed.pendingMinor);
-      const currency = String((decision.create as any).currency ?? "EGP");
-      return sendApiError(res, 409, `You can request up to ${egp(headroom)} ${currency} right now.`);
+      return sendApiError(res, 409, `You can request up to ${formatEgp(headroom / 100)} right now.`);
     }
     // Two literal statuses rather than one computed one: the error census reads this file
     // and a computed status it cannot resolve reads as a failure with no message.

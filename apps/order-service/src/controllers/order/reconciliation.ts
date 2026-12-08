@@ -1,4 +1,5 @@
 import { Response, NextFunction } from "express";
+import { formatEgp } from "@packages/utils/currency";
 import prisma from "@packages/libs/prisma";
 import { pathParam } from "@packages/middleware/params";
 import { NotFoundError, ValidationError } from "@packages/error-handler";
@@ -466,8 +467,6 @@ const chargebackAmountMinorOf = (value: unknown): number | null => {
   return null;
 };
 
-const egp = (minor: number) => `EGP ${(minor / 100).toFixed(2)}`;
-
 /**
  * The way out for a chargeback the shop lost (row 977, #998).
  *
@@ -618,7 +617,7 @@ export const closeLostChargeback = async (
       return sendApiError(
         res,
         409,
-        `The amount the bank took (${egp(amountMinor)}) is more than this order charged (${egp(totalMinor)}), so it cannot be this order's loss. Nothing was changed.`,
+        `The amount the bank took (${formatEgp(amountMinor / 100)}) is more than this order charged (${formatEgp(totalMinor / 100)}), so it cannot be this order's loss. Nothing was changed.`,
       );
     }
 
@@ -748,7 +747,7 @@ export const closeLostChargeback = async (
     });
 
     logger.warning(
-      `Reconciliation closed as a lost chargeback for order ${order.id} by admin ${req.user.id}: ${egp(amountMinor)} of ${egp(totalMinor)} taken, status left ${order.status}. Reason: ${reason.slice(0, 200)}`,
+      `Reconciliation closed as a lost chargeback for order ${order.id} by admin ${req.user.id}: ${formatEgp(amountMinor / 100)} of ${formatEgp(totalMinor / 100)} taken, status left ${order.status}. Reason: ${reason.slice(0, 200)}`,
     );
 
     return res.status(200).json({
@@ -757,9 +756,9 @@ export const closeLostChargeback = async (
       // a refund the buyer was owed, and the sentence that says "nothing was moved" cannot
       // be the only confirmation of that: it is true of the money and false of the decision.
       message: chargebackCloseReceipt({
-        lost: egp(amountMinor),
-        total: egp(totalMinor),
-        cancelledRefund: abandonedRefund ? egp(abandonedRefund.owedMinor) : null,
+        lost: formatEgp(amountMinor / 100),
+        total: formatEgp(totalMinor / 100),
+        cancelledRefund: abandonedRefund ? formatEgp(abandonedRefund.owedMinor / 100) : null,
       }),
       // The same fact as a field, so a caller does not have to parse the sentence to know
       // a refund was cancelled and for how much.
