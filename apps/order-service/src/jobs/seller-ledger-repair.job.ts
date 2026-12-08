@@ -156,8 +156,26 @@ export const repairSellerLedger = async (): Promise<RepairResult> => {
       isDeleted: false,
       // Either the status says the refund happened (a full refund, where refundedMinor
       // can still be null because the whole order went back) or the refunded total is
-      // above zero (a partial refund, which deliberately leaves the status alone).
-      OR: [{ refundStatus: "refunded" }, { refundedMinor: { gt: 0 } }],
+      // above zero and the order is not sitting in a reservation state.
+      //
+      // That second clause is the whole safety of this arm. `refundedMinor` counts a
+      // refund the moment the provider creates it, and it is ALSO the reservation a
+      // manual cash refund writes before anybody is paid (recordRefundedMinor with
+      // moneyMoved: false). A reservation is not money the buyer has back, and the
+      // writer's own gate says so - reversalEntryFor refuses to fire on refundedMinor
+      // alone because "a debit fired on it could not be taken back". This pass was
+      // handing the writer `refundSettled: true` for every one of those rows, which is
+      // the caller lying to a correct gate: a manual_pending order with a 50000
+      // reservation and a 45000 earning was debited 45000, the buyer was never paid,
+      // and nothing reverses it - the settle finds nothing left owed and a reopen
+      // releases the reservation while the debit stays.
+      OR: [
+        { refundStatus: "refunded" },
+        {
+          refundedMinor: { gt: 0 },
+          NOT: { refundStatus: { in: ["manual_pending", "pending", "manual"] } },
+        },
+      ],
     },
     async (order) => {
       await guarded(

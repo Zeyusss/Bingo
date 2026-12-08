@@ -274,3 +274,65 @@ it("answers the remittance of an order that cannot earn yet without calling it a
   expect(second.status).toBe(200);
   expect((await rowsFor(orderId)).length).toBe(1);
 }, 30000);
+
+it("does not debit a refund that is still pending at the provider", async () => {
+  const { shop } = await makeShop();
+  const orderId = await makeCashOrder(shop, { cashRemittedAt: { $date: "2026-12-06T09:00:00Z" } });
+  await repairSellerLedger();
+  expect((await rowsFor(orderId))[0].amountMinor).toBe(50000);
+
+  // refundedMinor counts a refund the moment the provider creates it, so a pending
+  // refund is money on its way and not money the buyer has back. The order's status
+  // stays "pending" until every contributing refund settles.
+  await prisma.orders.update({
+    where: { id: orderId },
+    data: { refundStatus: "pending", refundedMinor: 10000 },
+  });
+  await repairSellerLedger();
+  const reversals = (await rowsFor(orderId)).filter((r) => r.entryType === "sale_reversal");
+  expect(reversals).toHaveLength(0);
+}, 30000);
+
+it("does not debit a refund that failed", async () => {
+  const { shop } = await makeShop();
+  const orderId = await makeCashOrder(shop, { cashRemittedAt: { $date: "2026-12-06T09:00:00Z" } });
+  await repairSellerLedger();
+
+  // A failed refund never moves money back, and nothing lowers refundedMinor for it
+  // because there is no charge.refund.updated handler. The status never says
+  // "refunded", and that is the only settled evidence the order record carries.
+  await prisma.orders.update({
+    where: { id: orderId },
+    data: { refundStatus: null, refundedMinor: 10000 },
+  });
+  await repairSellerLedger();
+  const reversals = (await rowsFor(orderId)).filter((r) => r.entryType === "sale_reversal");
+  expect(reversals).toHaveLength(0);
+}, 30000);
+
+it("does not debit the reservation a manual cash refund writes before anybody is paid", async () => {
+  const { shop } = await makeShop();
+  const orderId = await makeCashOrder(shop, {
+    total: 450,
+    cashRemittedAt: { $date: "2026-12-06T09:00:00Z" },
+  });
+  await repairSellerLedger();
+  expect((await rowsFor(orderId))[0].amountMinor).toBe(45000);
+
+  // What a manual cash-refund decision leaves: a reservation on the order and no money
+  // moved yet. refundedMinor is 50000 here only because the reservation is written with
+  // moneyMoved: false; the buyer has nothing back.
+  await prisma.orders.update({
+    where: { id: orderId },
+    data: { refundStatus: "manual_pending", refundedMinor: 50000 },
+  });
+  await repairSellerLedger();
+  const reversals = (await rowsFor(orderId)).filter((r) => r.entryType === "sale_reversal");
+  expect(reversals).toHaveLength(0);
+  const order: any = await prisma.orders.findUnique({
+    where: { id: orderId },
+    select: { refundStatus: true, refundedMinor: true },
+  });
+  expect(order.refundStatus).toBe("manual_pending");
+  expect(order.refundedMinor).toBe(50000);
+}, 30000);
