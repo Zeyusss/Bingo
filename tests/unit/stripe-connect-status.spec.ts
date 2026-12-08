@@ -41,8 +41,82 @@ describe("summarizeStripeAccount", () => {
     const status = summarizeStripeAccount(null);
     expect(status.connected).toBe(false);
     expect(status.canTakePayments).toBe(false);
+    expect(status.state).toBe("never_connected");
+    expect(status.heading).toBe("No Stripe account connected");
     expect(status.message).toMatch(/no Stripe account/i);
     expect(status.message).not.toMatch(/card payments/i);
+  });
+
+  it("tells an account Stripe has lost apart from one that was never connected (row 969)", () => {
+    // Both are `connected: false`, so the booleans alone made the page print
+    // "No Stripe account connected" over a sentence saying the shop's account
+    // could no longer be found.
+    const never = summarizeStripeAccount(null);
+    const gone = summarizeStripeAccount(null, { accountGone: true });
+    expect(gone.state).toBe("account_gone");
+    expect(gone.connected).toBe(false);
+    expect(never.connected).toBe(false);
+    expect(gone.heading).not.toBe(never.heading);
+    expect(gone.heading).toMatch(/not found/i);
+    expect(gone.message).toMatch(/can no longer be found/i);
+    expect(never.heading).toBe("No Stripe account connected");
+  });
+
+  it("pins the state and the heading for every shape a shop can be in", () => {
+    // The heading is what a seller reads first, and the page no longer derives
+    // it: it prints `status.heading`. One assertion per state, so an edit to the
+    // message chain cannot quietly move a heading without this failing.
+    const shape = (account: any) => summarizeStripeAccount(account);
+    const paused = shape({
+      charges_enabled: false,
+      payouts_enabled: false,
+      details_submitted: true,
+      requirements: { currently_due: [], disabled_reason: "requirements.past_due" },
+    });
+    const missingInfo = shape({
+      charges_enabled: false,
+      payouts_enabled: false,
+      details_submitted: true,
+      requirements: { currently_due: ["external_account"] },
+    });
+    const neverFinished = shape({
+      charges_enabled: false,
+      payouts_enabled: false,
+      details_submitted: false,
+      requirements: { currently_due: [] },
+    });
+    const reviewing = shape({
+      charges_enabled: false,
+      payouts_enabled: false,
+      details_submitted: true,
+      requirements: { currently_due: [], disabled_reason: null },
+    });
+    const ready = shape({
+      charges_enabled: true,
+      payouts_enabled: true,
+      details_submitted: true,
+      requirements: { currently_due: [], disabled_reason: null },
+    });
+    const gone = summarizeStripeAccount(null, { accountGone: true });
+    const never = summarizeStripeAccount(null);
+
+    expect([gone.state, never.state, paused.state, missingInfo.state, neverFinished.state, reviewing.state, ready.state]).toEqual([
+      "account_gone",
+      "never_connected",
+      "paused",
+      "incomplete",
+      "incomplete",
+      "reviewing",
+      "ready",
+    ]);
+
+    expect(gone.heading).toBe("Stripe account not found");
+    expect(never.heading).toBe("No Stripe account connected");
+    expect(paused.heading).toBe("Card payments are not available yet");
+    expect(missingInfo.heading).toBe("Card payments are not available yet");
+    expect(neverFinished.heading).toBe("Card payments are not available yet");
+    expect(reviewing.heading).toBe("Card payments are not available yet");
+    expect(ready.heading).toBe("Card payments are on");
   });
 
   it("counts an account as payable only when charges and payouts are both on", () => {
@@ -55,6 +129,8 @@ describe("summarizeStripeAccount", () => {
     expect(ready.canTakePayments).toBe(true);
     expect(ready.message).toMatch(/done checking/i);
     expect(ready.message).not.toMatch(/card payments/i);
+    expect(ready.state).toBe("ready");
+    expect(ready.heading).toBe("Card payments are on");
 
     const chargesOnly = summarizeStripeAccount({
       charges_enabled: true,
@@ -197,6 +273,8 @@ describe("getStripeConnectStatus", () => {
     await getStripeConnectStatus({ seller: { id: "seller-1" } } as any, res, jest.fn());
     const body = res.json.mock.calls[0][0];
     expect(body.stripe.connected).toBe(false);
+    expect(body.stripe.state).toBe("account_gone");
+    expect(body.stripe.heading).not.toBe("No Stripe account connected");
     expect(body.stripe.message).toMatch(/can no longer be found/i);
   });
 });

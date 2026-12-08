@@ -10,6 +10,8 @@ import { withCsrfRetry } from "@packages/libs/auth/csrf-client";
 // shown is Stripe's own account record, not the fact that the browser came back.
 
 type StripeStatus = {
+  state: string;
+  heading: string;
   connected: boolean;
   canTakePayments: boolean;
   chargesEnabled: boolean;
@@ -108,17 +110,10 @@ const PaymentsSettingsPage = () => {
 
       {!loading && status && (
         <div className="rounded border border-gray-200 p-4">
-          <p className="text-sm font-medium text-gray-900">
-            {/* The page exists to answer "can this shop take card payments",
-                and `connected` alone does not answer it: an account Stripe is
-                still checking, has paused, or is missing details for is
-                connected and cannot take a payment. */}
-            {status.canTakePayments
-              ? "Card payments are on"
-              : status.connected
-                ? "Card payments are not available yet"
-                : "No Stripe account connected"}
-          </p>
+          {/* The heading belongs to the state, not to the booleans: an account
+              Stripe has lost and one that was never connected are both
+              `connected: false`, and only one of them should say so. */}
+          <p className="text-sm font-medium text-gray-900">{status.heading}</p>
           <p className="mt-2 text-sm text-gray-700">{status.message}</p>
 
           {status.requirementsDue.length > 0 && (
