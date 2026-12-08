@@ -1,9 +1,11 @@
 "use client";
 import React, { useState } from "react";
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import axiosInstance from "apps/seller-ui/src/utils/axiosInstance";
 import { toast } from "react-hot-toast";
 import { toastErrorOnce } from "apps/seller-ui/src/utils/error-toast";
+import useSeller from "apps/seller-ui/src/hooks/useSeller";
+import { createQueryKey } from "apps/seller-ui/src/utils/queryConfig";
 
 
 interface DeleteShopModalProps {
@@ -224,6 +226,15 @@ const RestoreShopModal: React.FC<RestoreShopModalProps> = ({
 const SettingsPage: React.FC = () => {
   const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
   const [isRestoreModalOpen, setIsRestoreModalOpen] = useState(false);
+  const { seller } = useSeller();
+  const queryClient = useQueryClient();
+  // The restore endpoint refuses when nothing is scheduled ("Shop is not
+  // scheduled for deletion. Nothing to restore."), so the control stays inert
+  // until there is a deletion to cancel instead of walking the seller into that
+  // error behind a typed confirmation.
+  const deletionScheduled = Boolean(
+    (seller as { deletedAt?: string | null } | undefined)?.deletedAt,
+  );
 
 
   const deleteShopMutation = useMutation({
@@ -240,6 +251,11 @@ const SettingsPage: React.FC = () => {
     onSuccess: () => {
       toast.success("Shop deletion scheduled successfully. You can restore it before the deletion date if needed.");
       setIsDeleteModalOpen(false);
+      // The panel behind this modal reads the same cached seller the toast is now contradicting: it
+      // would keep saying "Available only after you schedule a deletion" over a disabled Restore
+      // until a reload, five minutes of staleTime later at best. The gate is the seller's own
+      // deletedAt, so the query is what has to move for the control to agree with the message.
+      queryClient.invalidateQueries({ queryKey: createQueryKey("seller") });
     },
     onError: (error: any) => {
       toastErrorOnce(error, "Failed to schedule shop deletion");
@@ -254,6 +270,10 @@ const SettingsPage: React.FC = () => {
     },
     onSuccess: () => {
       toast.success("Shop restored successfully! Your shop is now active again.");
+      // The mirror of the delete: without this the cache still says a deletion is scheduled, so the
+      // row keeps offering to cancel one and the button stays enabled, which walks the seller back
+      // into the 403 the gate exists to stop.
+      queryClient.invalidateQueries({ queryKey: createQueryKey("seller") });
     },
     onError: (error: any) => {
       toastErrorOnce(error, "Failed to restore shop");
@@ -301,7 +321,9 @@ const SettingsPage: React.FC = () => {
                 </h2>
                 <p className="text-sm text-red-700 mb-4">
                   Your shop closes on the date you choose, and you can restore it
-                  until then. Please be certain before proceeding.
+                  until then. That date can be up to 28 days away; past it the shop
+                  stays closed and cannot be restored from here. Please be certain
+                  before proceeding.
                 </p>
                 
                 <div className="space-y-4">
@@ -329,12 +351,14 @@ const SettingsPage: React.FC = () => {
                         Restore Shop
                       </h3>
                       <p className="text-sm text-green-600">
-                        Cancel scheduled deletion and restore your shop
+                        {deletionScheduled
+                          ? "Cancel the scheduled deletion and reopen your shop"
+                          : "Available only after you schedule a deletion"}
                       </p>
                     </div>
                     <button
                       onClick={() => setIsRestoreModalOpen(true)}
-                      disabled={restoreShopMutation.isPending}
+                      disabled={!deletionScheduled || restoreShopMutation.isPending}
                       className="px-4 py-2 text-sm font-medium text-white bg-green-600 border border-transparent rounded-md hover:bg-green-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-green-500 disabled:opacity-50"
                     >
                       {restoreShopMutation.isPending ? "Restoring..." : "Restore Shop"}
