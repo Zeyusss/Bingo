@@ -5,13 +5,26 @@ import { RedisRateLimitStore } from "@packages/libs/redis/rate-limit-store";
 import isAuthenticated from "@packages/middleware/isAuthenticated";
 import { hasUserAccount } from "@packages/middleware/authorizeRoles";
 import { requireBrowserOrigin } from "@packages/middleware/require-browser-origin";
+import { requireCsrf } from "@packages/middleware/csrf";
 import { getRecommendedProducts } from "../controllers/recommendation";
 
 const router: Router = express.Router();
 
-// A read that writes: the handler rewrites the caller's cached picks
-// (prisma.userAnalytics.update) on every request, so it carries its own origin
-// check - the backstop passes GET by design. See packages/middleware/require-browser-origin.ts.
+const userCsrf = requireCsrf(["user"]);
+
+// A POST, because it writes: the handler rewrites the caller's cached picks
+// (prisma.userAnalytics.update) on every request. It was a GET, which nothing
+// between the client and the server may cache or replay, and the write was
+// reachable by a top-level navigation on a Lax cookie. The method is the fix; the
+// checks below are what the method change then obliges.
+//
+// Two origin-and-token checks, and neither is vestigial. requireBrowserOrigin stays
+// because this service mounts no origin backstop at all - main.ts has the parsers,
+// checkInternalToken and this router, and nothing else - so the route-level check is
+// the only origin control the service has. userCsrf is the check a state-changing
+// route on a cookie session carries here, the same one chatting-service's writes
+// carry, and it is placed after the guards so it verifies a token against an
+// identified session rather than answering an anonymous request.
 // Sixty a minute per account. The handler scores the catalogue and rewrites the
 // caller's cached picks, so an authenticated loop here is a full table read and a
 // write each time; a person loading the home page a few times is nowhere near it.
@@ -25,12 +38,13 @@ const router: Router = express.Router();
 // app-level parsing put every handler, including the root route and the health
 // routes, behind cookie middleware it did not need. Scoping it here is what the
 // service actually does.
-router.get(
+router.post(
   "/get-recommendation-products",
   cookieParser(),
   isAuthenticated,
   hasUserAccount,
   requireBrowserOrigin,
+  userCsrf,
   rateLimit({
     windowMs: 60 * 1000,
     max: 60,

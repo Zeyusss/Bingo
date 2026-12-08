@@ -18,7 +18,9 @@ const RecommendedProducts = () => {
     try {
       setLoading(true);
       setError(null);
-      const { data } = await axiosInstance.get("/recommendation/api/get-recommendation-products");
+      // A POST: the route writes the caller's cached picks, so it is a write on the wire
+      // too. The axios interceptor attaches the CSRF header for a mutating method.
+      const { data } = await axiosInstance.post("/recommendation/api/get-recommendation-products");
       setProducts(data.recommendations || []);
     } catch (error: any) {
       console.error("Failed to fetch recommended products:", error);

@@ -1,7 +1,7 @@
 // Row 299: the recommendation service's cookie parsing is scoped to the one route
 // that reads a session, instead of being mounted on the whole app.
 //
-// The service has exactly one route, a GET behind isAuthenticated, and nothing
+// The service has exactly one route, a POST behind isAuthenticated, and nothing
 // else it serves reads a cookie - not the root handler, not the health routes.
 // An app-level `app.use(cookieParser())` therefore put every handler behind
 // cookie middleware it did not need, which is what CodeQL reports as cookie
@@ -55,7 +55,7 @@ const MAIN_FILE = join(__dirname, "../../apps/recommendation-service/src/main.ts
 
 const get = (port: number, path: string, headers: Record<string, string>) =>
   new Promise<number>((resolve, reject) => {
-    const req = http.request({ host: "127.0.0.1", port, path, method: "GET", headers }, (res) => {
+    const req = http.request({ host: "127.0.0.1", port, path, method: "POST", headers }, (res) => {
       res.resume();
       res.on("end", () => resolve(res.statusCode ?? 0));
     });
