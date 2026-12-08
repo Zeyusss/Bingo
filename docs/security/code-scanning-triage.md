@@ -29,22 +29,30 @@ On 2026-12-08 two alerts from the CSRF rule sit on a mount rather than on a
 handler: one in apps/chatting-service/src/main.ts where the router is mounted at
 /api, and one in apps/recommendation-service/src/routes/recommendation.routes.ts
 where the cookie parser is mounted on a single route. Both services do accept
-cookie sessions - packages/middleware/isAuthenticated.ts tries the Authorization
-header and then every name in ACCESS_TOKEN_COOKIE_NAMES off req.cookies - so
-neither alert is a bearer-only false positive, and neither is a gap. Read the
+cookie sessions - packages/middleware/isAuthenticated.ts builds a candidate from
+every name in ACCESS_TOKEN_COOKIE_NAMES off req.cookies, appends the Authorization
+bearer last, and takes the first live candidate as the request's identity, so the
+cookies are tried first - so neither alert is a bearer-only false positive, and
+neither is a gap. Read the
 routes rather than the alert's line:
 
 chatting-service has one route file, src/routes/chat.routes.ts, and six routes.
 The two that mutate both carry a CSRF check from packages/middleware/csrf.ts:
 POST /create-user-conversationGroup runs isAuthenticated, hasUserAccount, userCsrf
 and then its own limiter; DELETE /message/:messageId runs isAuthenticated and
-anyCsrf, which is the right check for a route that admits any authenticated role
-rather than being narrowed to one. The other four are GETs and read only.
+anyCsrf, which is requireCsrf(["user", "seller"]) - narrowed on purpose, so an
+admin's token is not accepted on a buyer's or seller's request. The route admits any
+authenticated role; the check does not. The other four are GETs and read only.
 
 recommendation-service has one route in its whole routes directory:
 GET /get-recommendation-products, running cookieParser, isAuthenticated,
 hasUserAccount, requireBrowserOrigin and its own limiter. There is no mutating
 route under that mount, which is why the alert lands on the parser.
+
+Six routes are all this service serves under the mount. One root GET in main.ts
+sits outside it, returns a static string and writes nothing, so there is no route
+outside the mount with a session or a write on it - which is the question the
+enumeration above would otherwise leave open.
 
 So neither alert is closed as a gap and neither is dismissed as noise. They stay
 open with this enumeration as the record, and the recommendation one closes when
