@@ -381,9 +381,18 @@ export const syncSellerLedgerForOrder = async (
  * job that has already done the thing the money is about: a delivery is marked, a
  * refund has settled. A 500 there would leave the seller unable to mark anything
  * delivered because the books were briefly unreachable, so the failure is logged
- * instead - and logged loudly, naming the order and the movement, because there is
- * no scheduled writer that will come back for it. The only job touching this ledger
- * is the lifecycle job, which syncs one order on a delivery transition.
+ * instead - and logged loudly, naming the order and the movement, because the row is
+ * lost until something rewrites it. Two things can. This writer will, on the order's
+ * next transition, and the repair sweep in jobs/seller-ledger-repair.job.ts will
+ * whether or not there is one: it re-derives the rows an order record implies and
+ * writes the ones that are missing. A movement the order record cannot derive is
+ * still a person's problem, and the log line says which one it was.
+ *
+ * One path writes a refund and never calls this file at all: `decideCase`
+ * (utils/case-decision.ts:662) refunds at the provider, turns the answer into
+ * `refundStatus` at :901 and writes it at :1099-1110, and the sync at :536 in that
+ * module is the completion path's, not the decision's. The reversal that decision owes
+ * is written by the sweep's reversal arm.
  */
 export const syncSellerLedgerQuietly = async (
   orderId: string,
@@ -410,7 +419,7 @@ export const syncSellerLedgerQuietly = async (
     log.error(
       `[seller-ledger] LOST MOVEMENT: could not write the ledger for order ${orderId}` +
         `${options.refundEventId ? ` (refund event ${options.refundEventId})` : ""}: ${error?.message}. ` +
-        `No repair pass exists yet - this needs a person or the reconcile slice.`,
+        `The repair sweep (jobs/seller-ledger-repair.job.ts) rewrites what the order record can derive; a movement it cannot derive still needs a person.`,
     );
   }
 };
