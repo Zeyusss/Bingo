@@ -170,6 +170,11 @@ const BUYER_KEYS = [
   "estimatedDeliverySource",
   "id",
   "items",
+  // Row 1184: the buyer's page has to stop promising that a declined order closes
+  // itself once a person is holding it. This boolean is the only thing that tells it:
+  // the stamp's name, its timestamp and its reason stay server-side, and nothing the
+  // page renders names reconciliation.
+  "underReview",
   "paymentMethod",
   // How the refund was paid and whether it failed: the buyer's page says "cash"
   // or "card" from the settlement row and reads the case's refundStatus for a
@@ -189,6 +194,8 @@ const STAFF_KEYS = BUYER_KEYS.filter(
     key !== "sessionId" &&
     key !== "shippingAddressId" &&
     key !== "deliveryDisputedAt" &&
+    // Row 1184: only the buyer's page makes the promise this field corrects.
+    key !== "underReview" &&
     // The refund's method and failure are the buyer's own page: staff screens
     // read the order's refundStatus and the case, not these two.
     key !== "refundMethod" &&
@@ -297,6 +304,9 @@ describe("the order a buyer gets", () => {
     const keys = Object.keys(order);
 
     for (const internal of [
+      // Row 1184: the buyer is told `underReview` and nothing else. The stamp itself,
+      // the case's reason and the rest of the bookkeeping stay on the row and off the
+      // buyer's payload.
       "needsReconciliationAt",
       "reconciliationReason",
       "refundNote",
@@ -357,11 +367,32 @@ describe("the order a buyer gets", () => {
     const select = db.orders.findUnique.mock.calls[0][0].select;
     expect(select).not.toHaveProperty("user");
     expect(select).not.toHaveProperty("refundNote");
-    expect(select).not.toHaveProperty("needsReconciliationAt");
+    // In the query and not in the response: it decides one sentence on the buyer's
+    // page, and the response carries `underReview` instead of the stamp.
+    expect(select).toHaveProperty("needsReconciliationAt", true);
     expect(select.items.select).not.toHaveProperty("personalizationData");
     // Read to decide the answer, so it is in the query and not in the response.
     expect(select).toHaveProperty("shopId", true);
     expect(select).toHaveProperty("userId", true);
+  });
+
+  // Row 1184. One fact for one sentence, in the buyer's words: the stamp says it, the
+  // buyer's payload carries the boolean and neither the stamp nor the case's reason.
+  it("says an order is under review without naming the stamp, and says it is not when nobody is holding it", async () => {
+    const held = await runDetail("user");
+
+    expect(held.underReview).toBe(true);
+    expect(held).not.toHaveProperty("needsReconciliationAt");
+    expect(held).not.toHaveProperty("reconciliationReason");
+
+    db.orders.findUnique.mockResolvedValue({
+      ...fullOrderRow(),
+      needsReconciliationAt: null,
+      reconciliationReason: null,
+    });
+    const free = await runDetail("user");
+
+    expect(free.underReview).toBe(false);
   });
 });
 
@@ -583,6 +614,9 @@ describe("the projection itself", () => {
     // is open, which is what decides if the page still offers the report button.
     expect(Object.keys(buyer).filter((key) => !(key in seller)).sort()).toEqual([
       "deliveryDisputedAt",
+      // Row 1184 added no column here: the stamp is read for every audience and
+      // the buyer's response derives `underReview` from it, so the queries differ
+      // only where they already did.
       "sessionId",
     ]);
     expect(Object.keys(seller).sort()).toEqual(Object.keys(admin).sort());

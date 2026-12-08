@@ -52,3 +52,47 @@ export const isDisputeReconciliationReason = (reason?: string | null): boolean =
  */
 export const isLostClaimReconciliationReason = (reason?: string | null): boolean =>
   (reason ?? "").trim() === LOST_CLAIM_RECONCILIATION_REASON;
+
+// Row 1184. The sentence an order carries when a case kept its money and the order did
+// not complete.
+//
+// Every refusing arm of completeTheOrderTheCaseKept used to write a case event and
+// nothing else, so the order sat in pending_payment with the money kept and no sweep,
+// no queue and no person holding it: the abandonment sweep moves it on and the refund
+// sweep pays the seller nothing, unless the intent reads succeeded, in which case the
+// first sweep skips it for good. The stamp is what hands it to a person.
+//
+// It does not say the money was captured, because at the moment it is written that is
+// exactly what the case could not establish - the provider may have been unreadable, or
+// the payment never taken - and a sentence that claimed a capture would send an operator
+// looking for money the platform may not hold. What it does say is what is true on every
+// arm: nothing was completed, nothing was refunded, and a person decides.
+//
+// It names no second action. The queue screen's only action is Complete order, and a
+// sentence that offered "complete it or cancel it" sent an operator looking for a cancel
+// this route does not have. When a cancel route exists, the sentence gains it here and both
+// surfaces say it; until then the omission is the decision on the record.
+//
+// It does not say the case kept the money either, and that is not a softening: on the two
+// arms where nothing was ever taken - no payment intent, and a provider that reports the
+// payment was not captured - the case kept nothing, so "the shop has this money" would send
+// an operator pressing a button that answers "the payment was never taken". What is true on
+// every arm is that a refund was refused, nothing was completed, nothing was refunded, and
+// a person decides. The queue row's lead names the state - "The order did not complete" - and
+// the sentence gives the cause and the decision, so the two sit deliberately close: the lead
+// says which state the order is in, the sentence says a case decided no refund was owed and
+// that a person decides what happens to it.
+export const COMPLETION_REFUSED_RECONCILIATION_REASON =
+  "A case decided no refund was owed, nothing was completed and nothing refunded, and a person decides what happens to it.";
+
+/**
+ * Whether a stamp was written by a completion the case could not finish.
+ *
+ * The clear route reads this to decide whether to ask the provider for a capture state
+ * before completing, and the queue screen reads it to say the sentence where the row's
+ * action is. A stamp written for another reason - stock released, a lost claim, a
+ * dispute - is a different fact about money the platform already holds, and asking the
+ * capture question on those rows would refuse work that is the queue's whole purpose.
+ */
+export const isCompletionRefusedReconciliationReason = (reason?: string | null): boolean =>
+  (reason ?? "").trim() === COMPLETION_REFUSED_RECONCILIATION_REASON;

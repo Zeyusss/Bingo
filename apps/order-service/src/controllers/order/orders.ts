@@ -2674,6 +2674,11 @@ const ORDER_INTERNAL_FIELDS = {
   shippingAddressId: true,
   couponCode: true,
   shippingAddressSnapshot: true,
+  // Row 1184. Read to decide one sentence on the buyer's page and never sent: the buyer's
+  // response carries `underReview` instead. The stamp's name and its reason are operator
+  // vocabulary - the reason names a case decision and the timestamp names an internal
+  // queue - and a buyer reading a payload should learn neither.
+  needsReconciliationAt: true,
 } as const;
 
 // Who promised the delivery date. `String?` on Mongo enforces null versus string
@@ -2918,6 +2923,13 @@ export const getOrderDetails = async (
         // back; a failed case says the automatic refund did not happen.
         ...(audience === "buyer"
           ? {
+              // Row 1184. The buyer's page promised that an order waiting on a declined
+              // payment closes on its own, and that stopped being true the moment a case
+              // kept the order's money: the abandonment sweep excludes a stamped order from
+              // its page filter and from its claim, so nothing automatic closes it. The page
+              // cannot see the stamp - it is operator vocabulary, and it is not in this
+              // response - so it is told the one fact it needs, in the buyer's terms.
+              underReview: Boolean(order.needsReconciliationAt),
               refundMethod: refundLedgerRow ? "cash" : "card",
               refundFailed: refundCase?.refundStatus === "failed",
               // The decision this order's case reached, when it reached one. Null

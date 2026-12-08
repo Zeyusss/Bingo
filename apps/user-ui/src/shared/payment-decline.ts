@@ -13,6 +13,11 @@ type DeclinedOrder = {
   status?: string | null;
   lastPaymentError?: string | null;
   paymentFailureCount?: number | null;
+  // Row 1184. What the order endpoint says instead of the reconciliation stamp: a person is
+  // deciding about this order, so nothing automatic will close it. A boolean, because the
+  // stamp's name, its timestamp and its reason are operator vocabulary the buyer's payload
+  // does not carry.
+  underReview?: boolean | null;
 };
 
 // The webhook stores "<code>: <message>", or just "<code>" when Stripe sent no
@@ -43,7 +48,21 @@ export const declineReason = (raw?: string | null): string | null => {
   return /[.!?]$/.test(sentence) ? sentence : `${sentence}.`;
 };
 
-export type PaymentDecline = { reason: string | null; line: string } | null;
+export type PaymentDecline = {
+  reason: string | null;
+  line: string;
+  /**
+   * Whether the page may still say the order closes on its own if the buyer does not pay.
+   *
+   * It may not when the order is under review: a case kept the decision and the order is a
+   * person's to finish, so nothing automatic will close it. The decline itself is still true
+   * and is still shown; only the promise about what happens next is dropped, because it is
+   * false on exactly the rows this field marks. It keys off the flag and not off the status,
+   * which stays pending_payment on these rows - that is why the promise was true before and
+   * is false now.
+   */
+  closesOnItsOwn: boolean;
+} | null;
 
 /**
  * The line to show on the buyer's order, or null when there is nothing to say.
@@ -86,5 +105,5 @@ export const paymentDeclineOf = (order: DeclinedOrder): PaymentDecline => {
   const line = reason
     ? `Your card payment did not go through${times}. ${reason}`
     : `Your card payment did not go through${times}, and no reason was given.`;
-  return { reason, line };
+  return { reason, line, closesOnItsOwn: !order.underReview };
 };

@@ -14,6 +14,7 @@
 // where it was, with the failure recorded, so the same decision can be retried
 // under the same key.
 import { handPayoutBlockedByDispute } from "@packages/utils/reconciliation-chargeback";
+import { COMPLETION_REFUSED_RECONCILIATION_REASON } from "@packages/utils/reconciliation-reason";
 import { captureStateAtProvider } from "./payment-capture";
 import prisma from "@packages/libs/prisma";
 import { buyerRefundCopy, refundMethodFor } from "./buyer-refund-copy";
@@ -21,6 +22,7 @@ import redis from "@packages/libs/redis";
 import { createLogger } from "@packages/libs/logs/structured-logger";
 import { claimLease } from "@packages/libs/cron-lock";
 import { unset } from "@packages/libs/mongo/unset";
+import { stampedOrderStatuses } from "./reconciliation-statuses";
 import { resolveProvider } from "./payment-provider";
 import {
   allocateDecisionLines,
@@ -748,7 +750,10 @@ export const completeTheOrderTheCaseKept = async (input: {
   caseId: string;
   now: Date;
 }): Promise<void> => {
-  const record = async (why: string) => {
+  // `readStatus` is the status this attempt read the order in. The stamp below compares
+  // against it, so an order that moved between the read and the stamp is left alone rather
+  // than stamped on the strength of a stale read.
+  const record = async (why: string, readStatus?: string | null) => {
     logger.error(
       `Case ${input.caseId} kept the money on order ${input.orderId}, but the order did not complete: ${why}. It is left as it was, so a person can complete or cancel it deliberately.`,
     );
@@ -770,7 +775,51 @@ export const completeTheOrderTheCaseKept = async (input: {
         `Case ${input.caseId}: could not record why order ${input.orderId} did not complete: ${error}`,
       );
     }
+
+    // The order is stamped for a person in the same swallow as the note above, and for the
+    // same reason: the decision is already committed, so a stamp that fails must not turn it
+    // into an error someone would retry. Two things it does not do. It does not touch
+    // status, because the order has to stay where the sweeps and the queue can see it as it
+    // was read. And it does not overwrite a stamp that is already there: the compare-and-set
+    // only matches an order with no stamp, so the first writer's reason is the one a person
+    // reads, and a second refusal on the same order cannot replace it.
+    //
+    // Only the statuses the clear action completes from are stamped - the same list, not a
+    // second literal - so a stamp cannot land on a status the queue would offer an action
+    // the clearer then refuses.
+    if (readStatus && stampedOrderStatuses().includes(readStatus)) {
+      try {
+        const stamped = await prisma.orders.updateMany({
+          where: {
+            id: input.orderId,
+            status: readStatus,
+            AND: [unset("needsReconciliationAt")],
+          },
+          data: {
+            needsReconciliationAt: input.now,
+            reconciliationReason: COMPLETION_REFUSED_RECONCILIATION_REASON,
+          },
+        });
+        if (stamped.count !== 1) {
+          // Not an error: the order moved out of the status this attempt read, or another
+          // writer stamped it first. Both leave it where a person can find it, and the case
+          // event above already records why this attempt did not complete.
+          logger.error(
+            `Case ${input.caseId}: order ${input.orderId} was not stamped for reconciliation: it left ${readStatus}, or already carries a stamp.`,
+          );
+        }
+      } catch (error) {
+        logger.error(
+          `Case ${input.caseId}: could not stamp order ${input.orderId} for reconciliation: ${error}`,
+        );
+      }
+    }
   };
+
+  // The status the order was read in, kept outside the try so the catch arm can stamp the
+  // order as well: an exception out of completeOrders leaves the order exactly as it was,
+  // with the money kept, which is the state this stamp exists to hand to a person.
+  let readStatus: string | null = null;
 
   try {
     // Read fresh, with the lines completion works from: the order was read at the
@@ -781,10 +830,15 @@ export const completeTheOrderTheCaseKept = async (input: {
       include: { items: true },
     });
     if (!fresh) return record("the order no longer exists");
+    // From here the order exists, and this is the status the stamp compares against.
+    readStatus = fresh.status;
     // Another path completed it. That is the outcome this wanted.
     if (fresh.status === "Paid") return;
     if (fresh.status !== "pending_payment") {
-      return record(`the order is ${fresh.status}, so it is not waiting for a completion`);
+      return record(
+        `the order is ${fresh.status}, so it is not waiting for a completion`,
+        fresh.status,
+      );
     }
     // What this proves is that no payment was ever attempted for this order, and
     // that is all it proves: paymentIntentId is written when the intent is
@@ -802,6 +856,7 @@ export const completeTheOrderTheCaseKept = async (input: {
     if (!fresh.paymentIntentId) {
       return record(
         "the order records no payment: it carries no payment intent, so nothing was ever charged for it",
+        fresh.status,
       );
     }
     // An intent that exists is not a payment that landed. The check above refuses an order
@@ -819,26 +874,32 @@ export const completeTheOrderTheCaseKept = async (input: {
       // blocked on a missing check rather than on anything the provider said.
       return record(
         "the capture check is not implemented for this order's payment rail (Paymob), so whether the money was taken cannot be asked, and a sale is not recorded without an answer",
+        fresh.status,
       );
     }
     if (capture === "unknown") {
       return record(
         "the provider could not be read, so whether this order's money was taken is unknown, and a sale is not recorded on a guess",
+        fresh.status,
       );
     }
     if (capture === "not-captured") {
       return record(
         "the order's payment was never taken: the provider does not report its intent as succeeded, so there is no sale to stand",
+        fresh.status,
       );
     }
     if (!fresh.userId) {
-      return record("the order has no buyer recorded, so completion has nothing to file the cart and the coupon against");
+      return record(
+        "the order has no buyer recorded, so completion has nothing to file the cart and the coupon against",
+        fresh.status,
+      );
     }
     const buyer = await prisma.users.findUnique({
       where: { id: fresh.userId },
       select: { id: true, name: true, email: true },
     });
-    if (!buyer) return record("the buyer's account is gone");
+    if (!buyer) return record("the buyer's account is gone", fresh.status);
     // Loaded here rather than at the top of the file, because shared.ts builds a
     // Stripe client as it loads and the case sweep imports this module with no
     // provider key. reconciliation-queue.ts requires it lazily for the same
@@ -868,9 +929,12 @@ export const completeTheOrderTheCaseKept = async (input: {
       after?.needsReconciliationAt
         ? "the order is stamped for reconciliation, and only an admin clearing that stamp may complete it"
         : `the order is ${after?.status ?? "gone"}, so the completion claimed nothing`,
+      // A gone order has nothing to stamp, and the stamp write refuses a status it does
+      // not recognise, so passing what was read is safe whichever way this went.
+      after?.status ?? null,
     );
   } catch (error: any) {
-    return record(`completion refused: ${String(error?.message ?? error)}`);
+    return record(`completion refused: ${String(error?.message ?? error)}`, readStatus);
   }
 };
 

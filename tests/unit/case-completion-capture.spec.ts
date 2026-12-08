@@ -96,7 +96,13 @@ describe("the completion asks the provider what became of the payment", () => {
     await run();
 
     expect(completeOrders).not.toHaveBeenCalled();
-    expect(db.orders.updateMany).not.toHaveBeenCalled();
+    // Nothing wrote a status. The refusal now stamps the order for a person (row 1184), so
+    // "no write at all" stopped being true here; what must stay true is that no write moved
+    // the order out of the state it was read in.
+    const statusWrites = db.orders.updateMany.mock.calls.filter(
+      (call: any[]) => call?.[0]?.data?.status !== undefined,
+    );
+    expect(statusWrites).toEqual([]);
     expect(refusals()[0]).toContain("could not be read");
   });
 

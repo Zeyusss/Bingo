@@ -680,7 +680,17 @@ const page = () => {
             <Link href="/cart" className="underline">
               try the payment again
             </Link>{" "}
-            from your cart; if you don&apos;t, this order will close on its own.
+            from your cart
+            {/* Row 1184. The promise is only made while it is true: an order under review
+                is one a person is deciding about, and nothing automatic closes it, so the
+                sentence would be false on exactly the rows that say so. Nothing is written
+                in its place - what the buyer should be told instead is a decision that is
+                not mine to make. */}
+            {decline.closesOnItsOwn ? (
+              <>; if you don&apos;t, this order will close on its own.</>
+            ) : (
+              "."
+            )}
           </p>
         </div>
       )}
