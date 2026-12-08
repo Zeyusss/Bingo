@@ -487,12 +487,6 @@ const connectStripe = async ()=>{
             </div>
             <span className="text-gray-700 font-medium">Secure payment processing</span>
           </div>
-          <div className="flex items-center justify-center gap-4 mb-4">
-            <div className="w-8 h-8 bg-green-100 rounded-full flex items-center justify-center">
-              <span className="text-green-600 font-bold text-sm">✓</span>
-            </div>
-            <span className="text-gray-700 font-medium">Automatic payouts to your bank</span>
-          </div>
           <div className="flex items-center justify-center gap-4">
             <div className="w-8 h-8 bg-green-100 rounded-full flex items-center justify-center">
               <span className="text-green-600 font-bold text-sm">✓</span>

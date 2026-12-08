@@ -266,14 +266,14 @@ export const createStripeConnectLink = async (
       if (!countryCode) {
         return next(
           new ValidationError(
-            `The country on this account (${seller.country || "none"}) is not a country we can pay out to. Update it and try again.`,
+            `The country on this account (${seller.country || "none"}) is not a country we can recognise. Update it and try again.`,
           ),
         );
       }
       if (!STRIPE_CONNECT_COUNTRIES.has(countryCode)) {
         return next(
           new ValidationError(
-            `Card payments are not available in ${countryNameFor(countryCode)} yet: Stripe cannot open a payout account there. Your shop can still sell with cash on delivery.`,
+            `Stripe cannot open a payout account in ${countryNameFor(countryCode)} yet, so a Stripe account cannot be connected for this shop.`,
           ),
         );
       }

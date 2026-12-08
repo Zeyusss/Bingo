@@ -6,9 +6,8 @@ import axios from "axios";
 import { withCsrfRetry } from "@packages/libs/auth/csrf-client";
 
 // Stripe sends the seller back here when they finish onboarding (stripe=return)
-// or when the onboarding link expired (stripe=refresh). Either way the answer to
-// "can this shop take card payments?" comes from Stripe's account record, not
-// from the fact that the browser came back.
+// or when the onboarding link expired (stripe=refresh). Either way the status
+// shown is Stripe's own account record, not the fact that the browser came back.
 
 type StripeStatus = {
   connected: boolean;
@@ -88,8 +87,8 @@ const PaymentsSettingsPage = () => {
     <div className="w-full p-6">
       <h1 className="text-2xl font-semibold text-gray-900 mb-2">Payouts</h1>
       <p className="text-sm text-gray-600 mb-6">
-        Card payments for this shop are collected by Stripe and paid out to the
-        bank account on file there.
+        Card payments for this shop are collected by Stripe. This page shows the
+        Stripe account connected to the shop, if there is one.
       </p>
 
       {stripeState === "refresh" && (
@@ -110,11 +109,9 @@ const PaymentsSettingsPage = () => {
       {!loading && status && (
         <div className="rounded border border-gray-200 p-4">
           <p className="text-sm font-medium text-gray-900">
-            {status.canTakePayments
-              ? "Card payments are on"
-              : status.connected
-                ? "Card payments are not available yet"
-                : "No Stripe account connected"}
+            {status.connected
+              ? "Stripe account connected"
+              : "No Stripe account connected"}
           </p>
           <p className="mt-2 text-sm text-gray-700">{status.message}</p>
 

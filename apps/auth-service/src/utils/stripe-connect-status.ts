@@ -31,8 +31,7 @@ export const summarizeStripeAccount = (account: any): StripeConnectStatus => {
       detailsSubmitted: false,
       requirementsDue: [],
       disabledReason: null,
-      message:
-        "This shop has no Stripe account yet, so it cannot take card payments. Start the setup to connect one.",
+      message: "This shop has no Stripe account connected.",
     };
   }
 
@@ -50,18 +49,15 @@ export const summarizeStripeAccount = (account: any): StripeConnectStatus => {
 
   let message: string;
   if (canTakePayments) {
-    message =
-      "Stripe is done checking this account. Card payments for this shop go to the seller's bank account.";
+    message = "Stripe is done checking this account.";
   } else if (disabledReason) {
-    message = `Stripe has paused this account (${disabledReason.replace(/_/g, " ")}). Card payments will fail until it is fixed.`;
+    message = `Stripe has paused this account (${disabledReason.replace(/_/g, " ")}).`;
   } else if (requirementsDue.length) {
-    message = `Stripe still needs more information: ${requirementsDue.map(requirementLabel).join(", ")}. Card payments will fail until it is added.`;
+    message = `Stripe still needs more information: ${requirementsDue.map(requirementLabel).join(", ")}.`;
   } else if (!detailsSubmitted) {
-    message =
-      "Stripe onboarding was not finished. Card payments will fail until the seller completes it.";
+    message = "Stripe onboarding was not finished.";
   } else {
-    message =
-      "Stripe is still reviewing this account. Card payments will fail until the review finishes.";
+    message = "Stripe is still reviewing this account.";
   }
 
   return {
