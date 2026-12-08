@@ -226,6 +226,11 @@ async function main() {
     await p.waitForURL(/checkout/, { timeout: 30000 });
 
     await p.getByText(/cash on delivery/i).first().waitFor({ timeout: 15000 });
+    // This run has no publishable key, so the card form cannot mount and the page
+    // has to say so. The COD heading above satisfies its own wait whether or not
+    // that sentence is there, so without this line the flow would stay green on a
+    // checkout that quietly lost the card state it is meant to show.
+    await p.getByText(/card payment is not available/i).first().waitFor({ timeout: 15000 });
     await p.getByText(/pay cash on delivery/i).first().click({ timeout: 15000 });
 
     // Pin the read to THIS checkout. The seed also creates a Pending cash on

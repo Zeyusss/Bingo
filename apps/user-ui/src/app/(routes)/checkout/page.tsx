@@ -10,7 +10,15 @@ import CheckoutForm from "apps/user-ui/src/shared/components/checkout/checkoutFo
 import OrderSummary from "apps/user-ui/src/shared/components/checkout/orderSummary";
 
 
-const stripePromise = loadStripe(process.env.NEXT_PUBLIC_STRIPE_PUBLIC_KEY!);
+// The publishable key decides whether a card form can exist at all, and it is
+// read once here rather than at the point of mounting: loadStripe called with an
+// empty string rejects with its own console error before any render guard could
+// run, so a deployment that lost the key produced an error nobody could act on
+// instead of the sentence below. Without a key the page keeps the
+// card-unavailable state and cash on delivery, which is what a buyer sees when a
+// seller has no payment account.
+const stripePublishableKey = process.env.NEXT_PUBLIC_STRIPE_PUBLIC_KEY;
+const stripePromise = stripePublishableKey ? loadStripe(stripePublishableKey) : null;
 
 // The sentence for a checkout that no longer exists. The server sends it with
 // the code, but the screen is guarded on the state being non-empty, so a refusal
@@ -106,6 +114,12 @@ function CheckoutContent() {
                 // Card payment can fail (e.g. the seller has no payment account yet).
                 // That should not block cash on delivery.
                 try {
+                    // No publishable key means no card form, so there is nothing an
+                    // intent could be paid by. Minting one anyway would put a charge
+                    // request on the provider for every buyer who opens a keyless
+                    // checkout, and none of them could complete it. The page already
+                    // shows the card-unavailable sentence in this state.
+                    if (!stripePublishableKey) return;
                     const sellerStripeAccountId = sellers[0].stripeAccountId;
                     const intentRes = await axiosInstance.post("/order/api/create-payment-intent",
                         {
@@ -364,7 +378,7 @@ Back to Cart
 
         <OrderSummary cartItems={cartItems} coupon={coupon} totalAmount={totalAmount} />
 
-        {clientSecret ? (
+        {clientSecret && stripePromise ? (
           <Elements
             stripe={stripePromise}
             options={{clientSecret,appearance}}
@@ -375,10 +389,10 @@ Back to Cart
             />
           </Elements>
         ) : (
-          cardUnavailable && (
+          (cardUnavailable || !stripePromise) && (
             <p className="rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-800">
               {cardUnavailableReason ?? "Card payment is not available for this order right now. Cash on delivery is still available."}{" "}
-              {cardNotHeld && (
+              {cardNotHeld && stripePromise && (
                 <button type="button" className="underline font-semibold" onClick={retryCardPayment}>
                   Try again
                 </button>

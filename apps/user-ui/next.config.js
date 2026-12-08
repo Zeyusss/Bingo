@@ -9,6 +9,24 @@ const { composePlugins, withNx } = require("@nx/next");
 // loads (build time for a production build), so set it before `next build`.
 const API_GATEWAY_URL = (process.env.API_GATEWAY_URL || "http://localhost:8080").replace(/\/+$/, "");
 
+// A deployment that lost the publishable key is not a broken site - the card
+// form does not mount, the checkout keeps its card-unavailable sentence and cash
+// on delivery still works - but nobody would ever learn why card payments
+// stopped. Say it once, at startup, naming the key. Logged rather than thrown:
+// a marketplace that still takes cash on delivery beats an outage over a
+// payment misconfiguration.
+// Only in a production build: a dev box without card payments is not news.
+// The sentence says the state is expected when card payments are not
+// configured, because the browser-check workflow builds and starts this app
+// with no key on purpose - it exercises the card-unavailable branch - and a
+// message that reads like a fault invites the next person to silence it by
+// putting a dummy key back.
+if (!process.env.NEXT_PUBLIC_STRIPE_PUBLIC_KEY && process.env.NODE_ENV === "production") {
+  console.error(
+    "[checkout] Card payments are not configured for this build: NEXT_PUBLIC_STRIPE_PUBLIC_KEY is unset, so the card form will not mount and buyers see the card-unavailable state. Expected when this environment does not take card payments; cash on delivery still works.",
+  );
+}
+
 const nextConfig = {
   // The contact route's limiter imports the repo's shared Redis counter, which
   // imports the structured logger, which imports kafkajs. Both are Node clients

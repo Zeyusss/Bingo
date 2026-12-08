@@ -47,6 +47,8 @@ jest.mock("apps/user-ui/src/utils/axiosInstance", () => ({
   },
 }));
 
+// A key before the page, so the card form and its retry can mount: see the file.
+import "./support/checkout-stripe-key";
 import CheckoutPage from "../../apps/user-ui/src/app/(routes)/checkout/page";
 
 const sessionBody = {
