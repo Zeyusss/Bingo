@@ -833,13 +833,13 @@ describe("a burst of withdrawal requests with room for all of them", () => {
 });
 
 describe("twenty forced contenders at one shop", () => {
-  it("never commits past the cap, however many of them are refused", async () => {
-    // The money invariant at a size no seller produces, with the queue bypassed so every
-    // transaction's snapshot precedes every commit. How many of the twenty are accepted at
-    // eight attempts is a measurement, not a claim: it is reported in the commit that added
-    // this case, and it is the number the attempt count would be raised on. What must hold
-    // at any size is that the committed total never passes the cap and no row exists
-    // without an accepted outcome.
+  it("commits all twenty, and never past the cap", async () => {
+    // Twenty at a size no seller produces, with the queue bypassed so every transaction's
+    // snapshot precedes every commit: the worst shape this design can be asked to carry,
+    // and the shape the attempt count was measured against. At eight attempts 19 runs of 20
+    // refused at least one of them busy; at sixteen all twenty commit, so this asserts all
+    // twenty rather than the money invariant alone. The invariant is asserted too - the
+    // committed total must never pass the cap.
     const fresh = await makeShop();
     const orderId = await makeOrder({
       shopId: fresh.shopId,
@@ -901,6 +901,12 @@ describe("twenty forced contenders at one shop", () => {
     // Nothing was committed that the caller was told had failed, and nothing was told it
     // succeeded without a row.
     expect(accepted).toBe(rows.length);
+    // And with sixteen attempts, every one of them is accepted: none is told to come back
+    // later when the money is there for it.
+    expect(outcomes.filter((outcome) => !outcome.ok).map((outcome) => outcome.reason)).toEqual([]);
+    expect(accepted).toBe(contenders);
+    expect(rows).toHaveLength(contenders);
+    expect(committed).toBe(contenders * 10000);
   });
 });
 
