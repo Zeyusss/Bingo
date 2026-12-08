@@ -442,7 +442,7 @@ describe("charge.refunded", () => {
   it("records a partial refund on the only order of the payment, without marking it unknown", async () => {
     charges.retrieve.mockResolvedValue({
       id: "ch_1",
-      refunds: { data: [{ id: "re_1", amount: 1000, metadata: {} }] },
+      refunds: { data: [{ id: "re_1", amount: 1000, status: "succeeded", metadata: {} }] },
     });
     await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 1000, currency: "egp" });
 
@@ -466,7 +466,7 @@ describe("charge.refunded", () => {
     mockSyncQuietly.mockClear();
     charges.retrieve.mockResolvedValue({
       id: "ch_1",
-      refunds: { data: [{ id: "re_1", amount: 1000, metadata: {} }] },
+      refunds: { data: [{ id: "re_1", amount: 1000, status: "succeeded", metadata: {} }] },
     });
     await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 1000, currency: "egp" });
 
@@ -515,7 +515,7 @@ describe("charge.refunded", () => {
     ]);
     charges.retrieve.mockResolvedValue({
       id: "ch_1",
-      refunds: { data: [{ id: "re_1", amount: 30000, metadata: { orderId: "o2" } }] },
+      refunds: { data: [{ id: "re_1", amount: 30000, status: "succeeded", metadata: { orderId: "o2" } }] },
     });
     await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 30000, currency: "egp" });
 
@@ -574,9 +574,14 @@ describe("charge.refunded", () => {
     ).toBe(0);
   });
 
-  it("does not mark an order refunded while the refund that covers it is still pending", async () => {
-    // The figure is recorded - the money is on its way - but Stripe's own status says
-    // it has not settled, and a status write here would tell the buyer it is back.
+  it("records nothing for a refund that is still pending, neither the figure nor a status", async () => {
+    // This case used to assert the opposite: that a pending refund recorded its
+    // figure while the status stayed unset, on the reasoning that the money was on
+    // its way and the figure tracks it. That record is what the row was about - the
+    // figure is the one a case decides its cap against, so a pending refund lowered
+    // a cap on money the buyer did not have, and a refund that failed afterwards
+    // left the figure standing over money that never came back. A refund counts when
+    // the provider says it succeeded; until then there is nothing to record.
     db.orders.findMany.mockResolvedValue([
       { ...order, id: "o1", total: 400 },
       { ...order, id: "o2", total: 400, shop: { sellerId: "seller-2" } },
@@ -588,9 +593,8 @@ describe("charge.refunded", () => {
     await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 40000, currency: "egp" });
 
     const writes = db.orders.updateMany.mock.calls.map((c: any) => c[0]);
-    const onO2 = writes.filter((w: any) => w.where?.id === "o2");
-    expect(onO2).toHaveLength(1);
-    expect(onO2[0].data).toEqual({ refundedMinor: 40000, updatedAt: expect.any(Date) });
+    expect(writes.filter((w: any) => w.where?.id === "o2")).toHaveLength(0);
+    expect(writes.some((w: any) => w.data?.refundedMinor !== undefined)).toBe(false);
   });
 
   it("does not mark an order refunded when the refund covers less than its total", async () => {
@@ -616,7 +620,7 @@ describe("charge.refunded", () => {
     ]);
     charges.retrieve.mockResolvedValue({
       id: "ch_1",
-      refunds: { data: [{ id: "re_1", amount: 30000, metadata: {} }] },
+      refunds: { data: [{ id: "re_1", amount: 30000, status: "succeeded", metadata: {} }] },
     });
     await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 30000, currency: "egp" });
 
@@ -688,6 +692,52 @@ describe("charge.refunded", () => {
 
     const writes = db.orders.updateMany.mock.calls.map((c: any) => c[0].data);
     expect(writes.map((d: any) => d.refundedMinor)).toEqual([1000]);
+  });
+
+  it("does not count a pending refund as money returned, so a case keeps its cap", async () => {
+    // The money is on its way back and can still fail. Placing it raises the order's
+    // refunded figure - the figure a case decides its cap against - on money the
+    // buyer does not have yet.
+    db.orders.findMany.mockResolvedValue([{ ...order, id: "o1", total: 250 }]);
+    charges.retrieve.mockResolvedValue({
+      id: "ch_1",
+      refunds: {
+        data: [
+          { id: "re_ok", amount: 1000, status: "succeeded", metadata: {} },
+          { id: "re_wait", amount: 4000, status: "pending", metadata: {} },
+        ],
+        has_more: false,
+      },
+    });
+    await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 1000, currency: "egp" });
+
+    const writes = db.orders.updateMany.mock.calls.map((c: any) => c[0].data);
+    expect(writes.map((d: any) => d.refundedMinor)).toEqual([1000]);
+  });
+
+  it("shows the same figures for a pending refund as for a failed one", async () => {
+    // The pair that says the rule is "settled", not "not failed": the two statuses
+    // are different in the provider and identical here, because neither is money the
+    // buyer has.
+    const figuresFor = async (status: string) => {
+      db.orders.updateMany.mockClear();
+      db.orders.findMany.mockResolvedValue([{ ...order, id: "o1", total: 250 }]);
+      charges.retrieve.mockResolvedValue({
+        id: "ch_1",
+        refunds: {
+          data: [
+            { id: "re_ok", amount: 1000, status: "succeeded", metadata: {} },
+            { id: "re_other", amount: 4000, status, metadata: {} },
+          ],
+          has_more: false,
+        },
+      });
+      await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 1000, currency: "egp" });
+      return db.orders.updateMany.mock.calls.map((c: any) => c[0].data.refundedMinor);
+    };
+
+    expect(await figuresFor("pending")).toEqual([1000]);
+    expect(await figuresFor("failed")).toEqual([1000]);
   });
 
   it("reads every page of a refund list rather than the first ten", async () => {
@@ -1041,7 +1091,7 @@ describe("charge.refunded", () => {
     db.orders.findMany.mockResolvedValue([{ ...order, id: "o1", total: 250, refundedMinor: 1000 }]);
     charges.retrieve.mockResolvedValue({
       id: "ch_1",
-      refunds: { data: [{ id: "re_1", amount: 1000, metadata: {} }] },
+      refunds: { data: [{ id: "re_1", amount: 1000, status: "succeeded", metadata: {} }] },
     });
     await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 1000, currency: "egp" });
 
@@ -1135,7 +1185,7 @@ describe("charge.refunded", () => {
     ]);
     charges.retrieve.mockResolvedValue({
       id: "ch_1",
-      refunds: { data: [{ id: "re_1", amount: 10000, metadata: {} }] },
+      refunds: { data: [{ id: "re_1", amount: 10000, status: "succeeded", metadata: {} }] },
     });
     await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 10000, currency: "egp" });
 
