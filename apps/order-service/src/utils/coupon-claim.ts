@@ -395,6 +395,26 @@ export const giveBackCouponUse = async ({
  * Unconditional and no insert: an absent document is seeded from the rows the
  * next time the buyer claims, and the row this call follows is already one of
  * them.
+ *
+ * If the per-user limit is ever re-keyed so it survives a delete - on the seller
+ * and the code text, so a code created again with the same text remembers its
+ * buyers - this call is the one that would have to resolve that key from a
+ * couponId alone, so it is where the two call sites differ.
+ *
+ * The undo-cancel call (orders.ts, on the redemption row it is restoring) can
+ * arrive after the seller deleted the code, and then the code row is gone. Its
+ * seller is still reachable through the order's shopId, and today that is the
+ * same value: a code is created with the seller's own id, shops.sellerId is
+ * unique, and no shop update rewrites it. So the key is recoverable, but through
+ * the order rather than through the coupon, and a later change to how a shop's
+ * seller is set would make that route wrong without failing anything.
+ *
+ * The completion call (shared.ts) is the safe one: it resolved the id and
+ * incremented that same row inside the same transaction, so the row is there.
+ *
+ * Under a re-keyed limit, a call that finds the row gone leaves the allowance
+ * alone rather than guess, and the give-back warning above then reads as expected
+ * on that path instead of as a bug.
  */
 export const retakeCouponUse = async ({
   prisma,
