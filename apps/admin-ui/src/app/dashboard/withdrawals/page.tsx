@@ -2,7 +2,7 @@
 import React, { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "react-hot-toast";
-import { CheckCircle2, Clock3, Send, XCircle } from "lucide-react";
+import { CheckCircle2, ChevronRight, Clock3, Send, XCircle } from "lucide-react";
 import axiosInstance from "apps/admin-ui/src/utils/axiosInstance";
 import { formatEgp } from "@packages/utils/currency";
 import {
@@ -96,16 +96,24 @@ export const destinationAgeLabel = (
  * spelling of its own. A row that has not been paid has no such line, and this returns null
  * for it rather than an empty string.
  */
-export const settledLine = (row: QueueRow): string | null => {
+export const settledParts = (
+  row: QueueRow,
+): { figure: string; on: string | null; ref: string | null } | null => {
   if (row.status !== "paid") return null;
-  const figure =
-    typeof row.settledMinor === "number" ? formatEgp(row.settledMinor / 100) : "\u2014";
-  const ref = row.payoutReference ? ` \u00b7 ref ${row.payoutReference}` : "";
-  // The date is its own clause and it is dropped when there is none: a row paid before the
-  // settled time was recorded still says how much and under which reference, and printing
-  // "on" with nothing after it reads as a missing value where there is simply no date.
-  const on = row.settledAt ? ` on ${when(row.settledAt)}` : "";
-  return `settled ${figure}${on}${ref}`;
+  return {
+    figure: typeof row.settledMinor === "number" ? formatEgp(row.settledMinor / 100) : "\u2014",
+    // The date is its own clause and it is dropped when there is none: a row paid before the
+    // settled time was recorded still says how much and under which reference, and printing
+    // "on" with nothing after it reads as a missing value where there is simply no date.
+    on: row.settledAt ? `on ${when(row.settledAt)}` : null,
+    ref: row.payoutReference ?? null,
+  };
+};
+
+export const settledLine = (row: QueueRow): string | null => {
+  const parts = settledParts(row);
+  if (!parts) return null;
+  return `settled ${parts.figure}${parts.on ? ` ${parts.on}` : ""}${parts.ref ? ` \u00b7 ref ${parts.ref}` : ""}`;
 };
 
 const when = (value?: string | null) =>
@@ -354,16 +362,22 @@ const WithdrawalsQueuePage = () => {
             type="button"
             aria-pressed={showingPaid}
             onClick={() => setScope(showingPaid ? "waiting" : "paid")}
-            className={`rounded-xl border px-4 py-2 text-center shadow-sm ${
+            className={`flex cursor-pointer items-center gap-1 rounded-xl border px-4 py-2 text-center shadow-sm transition focus:outline-none focus-visible:ring-2 focus-visible:ring-gray-900 focus-visible:ring-offset-2 ${
               showingPaid
-                ? "border-gray-900 bg-gray-900 text-white"
-                : "border-gray-200 bg-white text-gray-900"
+                ? "border-gray-900 bg-gray-900 text-white hover:border-gray-700 hover:bg-gray-800"
+                : "border-gray-200 bg-white text-gray-900 hover:border-gray-400 hover:bg-gray-50"
             }`}
           >
-            <div className={`text-xs ${showingPaid ? "text-gray-300" : "text-gray-500"}`}>Paid</div>
-            <div className="text-lg font-semibold">
-              {paidQueue.isError ? "\u2014" : paidRows.length}
+            <div>
+              <div className={`text-xs ${showingPaid ? "text-gray-300" : "text-gray-500"}`}>Paid</div>
+              <div className="text-lg font-semibold">
+                {paidQueue.isError ? "\u2014" : paidRows.length}
+              </div>
             </div>
+            {/* A chevron, a hover state and a focus ring: with none of them this sat in a row
+                of three static counts, same fill and same border, and the one control on the
+                screen read as a fourth number. */}
+            <ChevronRight className={`h-4 w-4 ${showingPaid ? "text-gray-300" : "text-gray-400"}`} />
           </button>
         </div>
       </div>
@@ -406,13 +420,13 @@ const WithdrawalsQueuePage = () => {
               </TableHead>
               <TableHead>Destination</TableHead>
               <TableHead>Status</TableHead>
-              <TableHead className="text-right">Decision</TableHead>
+              {showingPaid ? null : <TableHead className="text-right">Decision</TableHead>}
             </TableRow>
           </TableHeader>
           <TableBody>
             {tableBusy ? (
               <TableRow>
-                <TableCell colSpan={6} className="py-6 text-gray-500">
+                <TableCell colSpan={showingPaid ? 5 : 6} className="py-6 text-gray-500">
                   Loading the queue…
                 </TableCell>
               </TableRow>
@@ -425,14 +439,16 @@ const WithdrawalsQueuePage = () => {
                 table, and this sentence only renders once a read has succeeded. */}
             {!tableBusy && !tableFailed && tableRows.length === 0 ? (
               <TableRow>
-                <TableCell colSpan={6} className="py-10 text-center text-gray-500">
+                <TableCell colSpan={showingPaid ? 5 : 6} className="py-10 text-center text-gray-500">
                   {showingPaid
                     ? "Nothing has been paid yet. A request appears here once the rail has sent it."
                     : "Nothing is waiting. Requests appear here the moment a seller asks."}
                 </TableCell>
               </TableRow>
             ) : null}
-            {tableRows.map((row) => (
+            {tableRows.map((row) => {
+              const settled = settledParts(row);
+              return (
               <TableRow key={row.id}>
                 <TableCell className="text-gray-600">
                   <div className="flex items-center gap-2">
@@ -533,8 +549,28 @@ const WithdrawalsQueuePage = () => {
                       reference. The line replaces the pill rather than sitting under it, because
                       the pill's last arm says "Waiting" for any status that is not approved - a
                       paid row wearing one would read as the opposite of what happened. */}
-                  {settledLine(row) ? (
-                    <div className="text-sm text-gray-700">{settledLine(row)}</div>
+                  {settled ? (
+                    // The reference is one string an admin matches against a bank line, so it
+                    // is unbreakable and selected in one piece: plain text in this narrow
+                    // column broke "TRX-7710" at its own hyphen. The date is held together the
+                    // same way, and the leading amount may wrap where it needs to.
+                    <div className="text-sm text-gray-700">
+                      {`settled ${settled.figure}`}
+                      {settled.on ? (
+                        <>
+                          {" "}
+                          <span className="whitespace-nowrap">{settled.on}</span>
+                        </>
+                      ) : null}
+                      {settled.ref ? (
+                        <>
+                          {" \u00b7 ref "}
+                          <span className="select-all whitespace-nowrap font-medium text-gray-900">
+                            {settled.ref}
+                          </span>
+                        </>
+                      ) : null}
+                    </div>
                   ) : (
                   <>
                   <span
@@ -566,6 +602,9 @@ const WithdrawalsQueuePage = () => {
                   </>
                   )}
                 </TableCell>
+                {/* No decision column on the paid scope: every cell in it is empty, and a
+                    heading over nothing reads as a control that failed to load. */}
+                {showingPaid ? null : (
                 <TableCell className="text-right">
                   <div className="flex flex-wrap items-center justify-end gap-2">
                     {row.status === "paid" ? null : row.status === "pending" ? (
@@ -592,14 +631,21 @@ const WithdrawalsQueuePage = () => {
                     )}
                   </div>
                 </TableCell>
+                )}
               </TableRow>
-            ))}
+              );
+            })}
           </TableBody>
         </Table>
-        <p className="mt-3 px-4 text-xs text-gray-500">
-          Each figure already has the shop&apos;s waiting requests taken off it, including the
-          one on its own row.
-        </p>
+        {/* Only where there are figures to explain: on the paid scope every "After this
+            request" cell is a dash, and a footnote about figures under a column of dashes
+            describes something that is not on the screen. */}
+        {showingPaid ? null : (
+          <p className="mt-3 px-4 text-xs text-gray-500">
+            Each figure already has the shop&apos;s waiting requests taken off it, including the
+            one on its own row.
+          </p>
+        )}
         {tableHasMore ? (
           <p className="mt-3 px-4 text-xs text-gray-500">
             {showingPaid
