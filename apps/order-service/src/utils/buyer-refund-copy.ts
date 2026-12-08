@@ -1,4 +1,5 @@
 import { REFUND_WAITING_TIME } from "@packages/utils/refund-copy";
+import { formatEgp } from "@packages/utils/currency";
 import { isCashOnDelivery } from "./payment-method";
 import { MANUAL_REFUND_PROMISE_BUYER } from "@packages/utils/refund-copy";
 
@@ -120,7 +121,7 @@ const cashRefundSentence = (options: BuyerRefundCopyOptions): string => {
   }
   const paid =
     typeof options.amountMinor === "number" && options.amountMinor > 0
-      ? `${(options.amountMinor / 100).toFixed(2)} EGP was`
+      ? `${formatEgp(options.amountMinor / 100)} was`
       : "the money was";
   return `The payment was refunded: ${paid} handed back to you in cash, so there is nothing to wait for on a statement.`;
 };

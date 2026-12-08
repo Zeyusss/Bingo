@@ -14,6 +14,7 @@
 // marks: it writes refundedMinor from charge.amount_refunded directly.
 
 import prisma from "@packages/libs/prisma";
+import { formatEgp } from "@packages/utils/currency";
 
 /** An order's total in minor units, the unit the ledger, the provider and a case decision use. */
 export const orderTotalMinor = (total?: number | null): number =>
@@ -314,21 +315,25 @@ export const isDuplicateKey = (error: any): boolean => {
  * The one sentence each refusal says, so a third caller cannot drift back into
  * its own wording. `remaining` is in minor units.
  */
-export const refundedMinorRefusal = (
-  outcome: { reason: string; alreadyRefunded?: number; remaining?: number },
-  currency = "EGP",
-): string => {
-  const already = ((outcome.alreadyRefunded ?? 0) / 100).toFixed(2);
-  const remaining = ((outcome.remaining ?? 0) / 100).toFixed(2);
+export const refundedMinorRefusal = (outcome: {
+  reason: string;
+  alreadyRefunded?: number;
+  remaining?: number;
+}): string => {
+  // The shared formatter, so the figure in the refusal reads the way every other amount on
+  // the site reads. The currency argument this used to take was never passed by any caller,
+  // and a second way to name the currency is a second spelling waiting to happen.
+  const already = formatEgp((outcome.alreadyRefunded ?? 0) / 100);
+  const remaining = formatEgp((outcome.remaining ?? 0) / 100);
   switch (outcome.reason) {
     case "nothing_left":
       return "This order has already been refunded in full, so there is nothing left to refund.";
     case "amount_above_total":
-      return `This order has ${remaining} ${currency} left to refund, so a partial refund cannot be more than that.`;
+      return `This order has ${remaining} left to refund, so a partial refund cannot be more than that.`;
     case "conflict":
       return "This order's refund total kept changing while this was saving, so nothing was written. Reload and try again.";
     default:
-      return `This order already has ${already} ${currency} recorded as refunded.`;
+      return `This order already has ${already} recorded as refunded.`;
   }
 };
 
