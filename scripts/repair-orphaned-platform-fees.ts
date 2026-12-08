@@ -23,6 +23,14 @@
 //   npx ts-node -r tsconfig-paths/register scripts/repair-orphaned-platform-fees.ts --apply
 //   npx ts-node -r tsconfig-paths/register scripts/repair-orphaned-platform-fees.ts --session <id> --apply
 //
+// The repair refuses a row it would strand. The fee is the only thing this script writes, and
+// the seller's earning is written by the ledger, whose card arm reaches deliveries inside
+// CARD_EARNING_WINDOW_DAYS only. Recording the fee on a card order delivered before that window
+// takes the order out of feeUnknownForShop - the one report that names it - while the earning
+// still does not exist, so the money would appear in no figure at all. Those rows are declined
+// here, printed with the reason, and never written; the run exits 2 when any row was declined.
+// See feeRepairRefusal in platform-fee-repair-filters for the condition and why it is a refusal.
+//
 // Report-only is the default: a script that writes a money column does not write because
 // someone ran it to look. Every write is guarded on the marker still being null and the stored fee
 // still being zero, so a row repaired, completed or written by the checkout between the read
@@ -41,6 +49,7 @@ import {
   orphanedFeeWhere,
   orphanedFeeWriteWhere,
   sessionSplitRowsWhere,
+  splitFeeRepairWrites,
 } from "../apps/order-service/src/utils/platform-fee-repair-filters";
 
 const prisma = new PrismaClient();
@@ -69,6 +78,12 @@ type Row = {
   discountAmount: number | null;
   paymentMethod: string | null;
   paymentIntentId: string | null;
+  // Read for the refusal below: whether the order is delivered, and when. The card sweep dates
+  // its window from deliveredAt, so a row the repair cannot date is a row it cannot show to be
+  // inside the sweep's reach.
+  status: string | null;
+  deliveryStatus: string | null;
+  deliveredAt: Date | null;
 };
 
 const main = async () => {
@@ -81,6 +96,9 @@ const main = async () => {
       discountAmount: true,
       paymentMethod: true,
       paymentIntentId: true,
+      status: true,
+      deliveryStatus: true,
+      deliveredAt: true,
     },
     orderBy: { id: "asc" },
   })) as Row[];
@@ -101,6 +119,7 @@ const main = async () => {
   let repairable = 0;
   let unrepairable = 0;
   let written = 0;
+  const declinedAll: Array<{ id: string; reason: string }> = [];
 
   for (const [intentId, intentRows] of byIntent) {
     let intent;
@@ -151,8 +170,20 @@ const main = async () => {
         `shares ${shares.map((share) => `${share.id}=${share.feeMinor}`).join(" ")}`,
     );
 
+    // The refusal is decided and printed whether or not --apply was passed: a report run that
+    // stays silent about the rows it would decline is how someone reads "repairable" as "safe".
+    const { writes, declined } = splitFeeRepairWrites({
+      shares,
+      fundsHeldBy: plan.fundsHeldBy,
+      rows: intentRows,
+    });
+    for (const decline of declined) {
+      declinedAll.push(decline);
+      console.log(`  ${decline.id}: declined, fee not recorded - ${decline.reason}`);
+    }
+
     if (!apply) continue;
-    for (const share of shares) {
+    for (const share of writes) {
       // Guarded on both halves of the same fact the candidate query reads: still unmarked,
       // still zero. A fee the checkout wrote between the read and the write keeps its
       // number, a row written before the marker column shipped is never overwritten, and a
@@ -170,9 +201,20 @@ const main = async () => {
   }
 
   console.log(
-    `Repairable ${repairable}, unrepairable ${unrepairable}, rows written ${written}` +
+    `Repairable ${repairable}, unrepairable ${unrepairable}, rows written ${written}, ` +
+      `rows declined ${declinedAll.length}` +
       (apply ? "" : " (nothing written: report only)"),
   );
+  if (declinedAll.length > 0) {
+    // Not a crash: exit 2 says the run declined rows and left their fees unrecorded, so a
+    // caller cannot read a zero exit as "every candidate was repaired".
+    console.log(
+      "Declined rows keep their unknown fee on purpose: the ledger sweep can no longer write " +
+        "their earning, and recording the fee would remove them from feeUnknownForShop.",
+    );
+    for (const decline of declinedAll) console.log(`  ${decline.id}: ${decline.reason}`);
+    process.exitCode = 2;
+  }
 };
 
 main()

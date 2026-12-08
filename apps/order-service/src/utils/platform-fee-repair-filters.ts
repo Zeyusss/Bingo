@@ -13,6 +13,9 @@
 // the query already has, and their shape is asserted in
 // tests/unit/optional-column-filters.spec.ts.
 import { unset } from "@packages/libs/mongo/unset";
+// The card sweep's own window: the refusal below is the same fact read from the other side, so it
+// uses the sweep's constant rather than a second copy of 30.
+import { CARD_EARNING_WINDOW_DAYS, cardEarningWindowStart } from "./seller-ledger-repair-filters";
 
 /**
  * The orders the repair reads: card orders with an intent, no recorded fee and no marker.
@@ -77,3 +80,74 @@ export const sessionSplitRowsWhere = (sessionId: string, intentId: string) => ({
     { paymentIntentId: intentId },
   ],
 });
+
+/**
+ * Why the fee repair must not record a row's fee, or null when it may.
+ *
+ * The repair's only write is the fee on the order, and the seller's earning is written by the
+ * ledger: either at the delivery transition, or by the card arm of the repair sweep, and that
+ * arm reaches deliveries inside CARD_EARNING_WINDOW_DAYS only. So on a card order delivered
+ * before that window nothing left in the tree can ever write the earning. Recording the fee
+ * there takes the order out of `feeUnknownForShop` - the one report that names it - while the
+ * earning still does not exist, and the money appears in no figure at all. That turns "we know
+ * we owe this and cannot compute it" into "settled", which is the one direction a money repair
+ * must not move in. Hence a reason, and a caller that writes nothing.
+ *
+ * Null means the fee may be written:
+ *  - a destination charge paid the seller at capture and never had an earning to write, so
+ *    recording its fee costs nobody anything;
+ *  - an order that is not delivered yet earns at its delivery transition, and the ledger reads
+ *    the fee this repair recorded when it does.
+ */
+export const feeRepairRefusal = (
+  row: {
+    status?: string | null;
+    deliveryStatus?: string | null;
+    deliveredAt?: Date | string | null;
+  },
+  fundsHeldBy: string | null,
+  now: Date = new Date(),
+): string | null => {
+  if (fundsHeldBy !== "platform") return null;
+  if (row.status !== "Paid" || row.deliveryStatus !== "Delivered") return null;
+  if (!row.deliveredAt) {
+    return "delivered with no delivery date, and the card sweep dates its window from deliveredAt";
+  }
+  const delivered = new Date(row.deliveredAt);
+  const start = cardEarningWindowStart(now);
+  if (delivered.getTime() >= start.getTime()) return null;
+  return `delivered ${delivered.toISOString()}, before the ${CARD_EARNING_WINDOW_DAYS}-day card window that starts ${start.toISOString()}`;
+};
+
+export type FeeRepairShare = { id: string; feeMinor: number };
+
+/**
+ * Splits one intent's shares into the rows whose fee may be recorded and the rows the repair
+ * declines, so the decision is a pure function with a test rather than a condition inside the
+ * script's write loop. A row that was not in the candidate read is declined too: its delivery
+ * cannot be dated, so it cannot be shown to be inside the sweep's reach.
+ */
+export const splitFeeRepairWrites = (args: {
+  shares: FeeRepairShare[];
+  fundsHeldBy: string | null;
+  rows: Array<{
+    id: string;
+    status?: string | null;
+    deliveryStatus?: string | null;
+    deliveredAt?: Date | string | null;
+  }>;
+  now?: Date;
+}): { writes: FeeRepairShare[]; declined: Array<{ id: string; reason: string }> } => {
+  const byId = new Map(args.rows.map((row) => [row.id, row]));
+  const writes: FeeRepairShare[] = [];
+  const declined: Array<{ id: string; reason: string }> = [];
+  for (const share of args.shares) {
+    const row = byId.get(share.id);
+    const reason = row
+      ? feeRepairRefusal(row, args.fundsHeldBy, args.now)
+      : "not in the candidate read, so its delivery cannot be dated";
+    if (reason) declined.push({ id: share.id, reason });
+    else writes.push(share);
+  }
+  return { writes, declined };
+};
