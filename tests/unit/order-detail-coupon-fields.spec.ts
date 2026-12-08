@@ -192,3 +192,65 @@ describe("getOrderDetails refund method and failure", () => {
     expect(res.json.mock.calls[0][0].order.refundFailed).toBe(false);
   });
 });
+
+// Row: the buyer's page after a case decided no refund.
+describe("getOrderDetails case decision", () => {
+  it("carries the decision, because the order row cannot say it", async () => {
+    // A no_refund decision writes nothing on the order, so without this field the
+    // page has no way to know the question was answered - and the buyer waits for
+    // a refund that was already refused.
+    const decidedAt = new Date("2026-12-03T10:00:00.000Z");
+    db.order_cases.findFirst.mockResolvedValue({
+      refundStatus: "none",
+      decisionOutcome: "no_refund",
+      decidedAt,
+      reasonCode: "outside_window",
+    });
+
+    const { res, next } = await run();
+
+    expect(next).not.toHaveBeenCalled();
+    expect(res.json.mock.calls[0][0].order.caseDecision).toEqual({
+      outcome: "no_refund",
+      decidedAt,
+      reasonCode: "outside_window",
+    });
+    // The mock hands back the whole row whatever `select` says, so a projection that
+    // drops this column is invisible to every assertion above: the clause would vanish
+    // in production and this suite would stay green. The select on the call is the only
+    // thing a mocked client can pin, and it is what carries the reason to the page.
+    expect(db.order_cases.findFirst.mock.calls[0][0].select).toMatchObject({ reasonCode: true });
+  });
+
+  it("carries a null reason rather than dropping the key, because a decision without a reason is still a decision", async () => {
+    // The buyer's page reads the reason to append its clause. A missing key and a
+    // null reason would both mean "no reason" to a reader, but only the null one
+    // keeps the field's shape stable across the two screens.
+    const decidedAt = new Date("2026-12-03T10:00:00.000Z");
+    db.order_cases.findFirst.mockResolvedValue({
+      refundStatus: "none",
+      decisionOutcome: "no_refund",
+      decidedAt,
+    });
+
+    const { res } = await run();
+
+    expect(res.json.mock.calls[0][0].order.caseDecision).toEqual({
+      outcome: "no_refund",
+      decidedAt,
+      reasonCode: null,
+    });
+  });
+
+  it("is null for an order whose case is still open", async () => {
+    db.order_cases.findFirst.mockResolvedValue({
+      refundStatus: "pending",
+      decisionOutcome: null,
+      decidedAt: null,
+    });
+
+    const { res } = await run();
+
+    expect(res.json.mock.calls[0][0].order.caseDecision).toBeNull();
+  });
+});

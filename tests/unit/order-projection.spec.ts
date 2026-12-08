@@ -155,6 +155,9 @@ const runDetail = async (role: "user" | "seller" | "admin") => {
 };
 
 const BUYER_KEYS = [
+  // The decision the order's case reached: a no_refund decision writes nothing on
+  // the order, so the page could not tell an unanswered case from a refused one.
+  "caseDecision",
   "couponCode",
   "createdAt",
   // Whether a delivery case is open: the buyer's page decides from it whether
@@ -189,7 +192,9 @@ const STAFF_KEYS = BUYER_KEYS.filter(
     // The refund's method and failure are the buyer's own page: staff screens
     // read the order's refundStatus and the case, not these two.
     key !== "refundMethod" &&
-    key !== "refundFailed",
+    key !== "refundFailed" &&
+    // The decision is the buyer's own page too, for the same reason.
+    key !== "caseDecision",
 );
 
 const ADDRESS_KEYS = ["city", "country", "name", "phone", "street", "zip"];
@@ -454,6 +459,54 @@ describe("the buyer's order list", () => {
 
   // A row handed back wider than the select must still leave as the select,
   // which is what fails if the handler goes back to spreading the whole row.
+  it("carries a refused decision on the row it refused, and no key at all without one", async () => {
+    // The list's own row cannot say a case decided no refund - the decision writes
+    // nothing on the order - so the row carries it when it exists. Without one the
+    // key is absent rather than null, which keeps the list's shape its own.
+    db.order_cases.findMany.mockResolvedValue([
+      {
+        orderId: ORDER_ID,
+        refundStatus: "none",
+        decisionOutcome: "no_refund",
+        decidedAt: new Date("2026-12-03T10:00:00.000Z"),
+        reasonCode: "outside_window",
+      },
+    ]);
+
+    const orders = await runList();
+
+    expect(orders[0].caseDecision).toEqual({
+      outcome: "no_refund",
+      decidedAt: "2026-12-03T10:00:00.000Z",
+      reasonCode: "outside_window",
+    });
+    // As on the detail, the mock returns the whole row whatever the select says, so
+    // only the select itself can hold this projection: drop reasonCode from it and the
+    // clause disappears from the list with every case here still green.
+    expect(db.order_cases.findMany.mock.calls[0][0].select).toMatchObject({ reasonCode: true });
+  });
+
+  it("leaves a row alone for a decision that needs no line on it", async () => {
+    // The list narrows to no_refund, while the detail carries whatever outcome the case
+    // recorded. That is on purpose and this is where it is pinned: a full refund, a
+    // partial one or a replacement is already described by the row's own refund status,
+    // so the list has nothing to add, and the same field name therefore carries a
+    // narrower shape on this endpoint than on the detail.
+    db.order_cases.findMany.mockResolvedValue([
+      {
+        orderId: ORDER_ID,
+        refundStatus: "refunded",
+        decisionOutcome: "full_refund",
+        decidedAt: new Date("2026-12-03T10:00:00.000Z"),
+        reasonCode: null,
+      },
+    ]);
+
+    const orders = await runList();
+
+    expect(orders[0]).not.toHaveProperty("caseDecision");
+  });
+
   it("sends exactly the list fields even when the row is wider", async () => {
     const orders = await runList();
 

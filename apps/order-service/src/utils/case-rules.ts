@@ -96,6 +96,14 @@ export const DECISION_OUTCOMES = [
 ] as const;
 export type DecisionOutcome = (typeof DECISION_OUTCOMES)[number];
 
+// The vocabulary and the clause text live in @packages/utils/refund-copy, which is the
+// module the buyer's page also reads: it cannot import from apps, and the page must not
+// drag this service's mongo dependency into the browser bundle to read four strings.
+// Their own doc sits with them there, once. Re-exported here so every server import of
+// them keeps one address.
+export { NO_REFUND_REASONS, noRefundReasonClause } from "@packages/utils/refund-copy";
+export type { NoRefundReason } from "@packages/utils/refund-copy";
+
 // open            the case exists and no admin has asked the seller for anything
 // awaiting_seller the admin asked, and the seller's 48 hours are running
 // decided         a decision is recorded; the money has been dealt with or is owed

@@ -13,7 +13,7 @@ import { refundLine, refundStatusOf, type RefundStatus } from "apps/user-ui/src/
 // The case row's refund words are not the order's, and a cash order has no order
 // refund status at all, so the cash money line is read from the copy module that
 // owns both vocabularies rather than mapped across here.
-import { caseCashRefundLineFor } from "@packages/utils/refund-copy";
+import { caseCashRefundLineFor, noRefundSentence } from "@packages/utils/refund-copy";
 import { isCashOnDelivery } from "@packages/utils/payment-method";
 import { Loader2 } from "lucide-react";
 import Link from "next/link";
@@ -46,7 +46,11 @@ const dateWords = (iso: string) =>
 // The decision names its outcome, because "decided" alone tells the buyer
 // nothing about what was decided. No amount and no timing: the money's own state
 // is read from the refund rows, not from this screen.
-const decidedSentence = (outcome?: string | null, amountMinor?: number | null): string => {
+const decidedSentence = (
+  outcome?: string | null,
+  amountMinor?: number | null,
+  reasonCode?: string | null
+): string => {
   switch (outcome) {
     case "full_refund":
       return "Your case has been decided. The decision is a full refund of this order.";
@@ -58,7 +62,11 @@ const decidedSentence = (outcome?: string | null, amountMinor?: number | null): 
         ? `Your case has been decided. The decision is a partial refund of ${formatEgp(amountMinor / 100)}.`
         : "Your case has been decided. The decision is a partial refund of this order.";
     case "no_refund":
-      return "Your case has been decided. The decision is that no refund is owed.";
+      // The order page shows this same decision, so it reads the same sentence -
+      // and the same reason clause - from the shared copy module. Two screens
+      // describing one decision in two voices is how a buyer learns to distrust
+      // both.
+      return noRefundSentence(reasonCode);
     case "replacement":
       return "Your case has been decided. The decision is a replacement for this order.";
     default:
@@ -66,18 +74,23 @@ const decidedSentence = (outcome?: string | null, amountMinor?: number | null): 
   }
 };
 
-const caseSentence = (status: string, outcome?: string | null, amountMinor?: number | null): string => {
+const caseSentence = (
+  status: string,
+  outcome?: string | null,
+  amountMinor?: number | null,
+  reasonCode?: string | null
+): string => {
   switch (status) {
     case "open":
       return "Your case is open. An admin will look at it before anything is decided.";
     case "awaiting_seller":
       return "We have asked the seller for an answer. They have 48 hours to reply.";
     case "decided":
-      return decidedSentence(outcome, amountMinor);
+      return decidedSentence(outcome, amountMinor, reasonCode);
     case "closed":
       // A decided case ends closed, so the state it rests in has to carry the
       // outcome as well as the fact that it is closed.
-      return `${decidedSentence(outcome, amountMinor)} This case is closed. Only an admin can reopen it.`;
+      return `${decidedSentence(outcome, amountMinor, reasonCode)} This case is closed. Only an admin can reopen it.`;
     default:
       return "This case is with our team.";
   }
@@ -217,7 +230,7 @@ const page = () => {
         <p className="text-sm text-red-600">{loadError}</p>
       ) : orderCase ? (
         <div className="rounded-lg border border-gray-200 bg-white p-4">
-          <p className="text-sm text-gray-800">{caseSentence(String(orderCase.status), orderCase.decisionOutcome, orderCase.decisionAmountMinor)}</p>
+          <p className="text-sm text-gray-800">{caseSentence(String(orderCase.status), orderCase.decisionOutcome, orderCase.decisionAmountMinor, orderCase.reasonCode)}</p>
           {orderCase.decisionOutcome === "no_refund" ? (
             <p className="mt-2 text-sm text-gray-700">The order stands as it was.</p>
           ) : null}

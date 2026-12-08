@@ -155,3 +155,61 @@ export const caseCashRefundLineFor = (state: string | null | undefined): string 
 // reads as the money being gone.
 export const orderCashRefundLineFor = (state: string | null | undefined): string | null =>
   state === "manual" ? caseCashRefundLine.manual_pending : null;
+
+
+/**
+ * Why a no_refund decision was made.
+ *
+ * DECISION_OUTCOMES names what was decided and says nothing about why, so `reasonCode`
+ * was a free string: the only values in the tree came from other things entirely. The
+ * buyer's sentence appends the reason after a colon, and this is the whole set it may
+ * name. It is here beside the sentences it qualifies, in the package the order service
+ * and the buyer's page both read, so a screen cannot invent a fourth.
+ *
+ * The writer half - the decision screen that would make a person pick one - does not
+ * exist yet, so a row that carries none of these reads the sentence with no clause at
+ * all. That is deliberate: the reader lands ahead of the writer.
+ */
+export const NO_REFUND_REASONS = ["outside_policy", "claim_not_supported", "already_made_whole"] as const;
+export type NoRefundReason = (typeof NO_REFUND_REASONS)[number];
+
+/**
+ * The clause a no_refund decision appends after its colon, or null when there is nothing
+ * true to say.
+ *
+ * `already_made_whole` deliberately does not mention money: a case can be put right
+ * without a payout - the item replaced, the fault fixed, the two sides agreed - and a
+ * clause that claimed money moved would be the defect the refund copy exists to avoid.
+ */
+export const noRefundReasonClause = (reason?: string | null): string | null => {
+  switch ((reason ?? "").trim()) {
+    case "outside_policy":
+      return "this order is not covered by the return policy it was sold under";
+    case "claim_not_supported":
+      return "what the case said could not be shown for this order";
+    case "already_made_whole":
+      return "this order has already been put right";
+    default:
+      return null;
+  }
+};
+
+/**
+ * The one sentence a buyer is shown when their case decided no refund, with the
+ * reason's clause appended when the decision recorded one.
+ *
+ * The order page and the case page both read this, so the same decision cannot be
+ * described two ways on two screens. With no reason, or one this build does not
+ * know, it is the plain sentence and nothing else.
+ */
+export const noRefundSentence = (reason?: string | null): string => {
+  const sentence = "Your case was reviewed and no refund is due on this order.";
+  const clause = noRefundReasonClause(reason);
+  // slice(0, -1) drops the sentence's closing period so the clause can follow a
+  // colon, which means this depends on the plain sentence ending in one. Reword it
+  // without a full stop and the clause lands on a sentence that never ends; the
+  // byte-exact assertion in tests/unit/no-refund-sentence-voice.spec.ts goes red if
+  // that happens, but read that before rewording rather than after.
+  return clause ? `${sentence.slice(0, -1)}: ${clause}.` : sentence;
+};
+

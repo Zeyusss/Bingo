@@ -6,7 +6,7 @@ import { useParams } from "next/navigation";
 import React, { useEffect, useState } from "react";
 import { toast } from "react-hot-toast";
 import { formatEgp } from "@packages/utils/currency";
-import { orderAfterCancel, refundFailedLine, refundLine, refundStatusOf } from "apps/user-ui/src/shared/refund-status";
+import { caseRefusedLine, orderAfterCancel, refundFailedLine, refundLine, refundStatusOf } from "apps/user-ui/src/shared/refund-status";
 import { caseCashRefundLineFor, orderCashRefundLineFor } from "@packages/utils/refund-copy";
 import { isCashOnDelivery } from "@packages/utils/payment-method";
 import { orderStatusLabel } from "@packages/utils/order-status";
@@ -117,6 +117,10 @@ const page = () => {
       // from the copy module so this page and the case page cannot drift.
       caseCashRefundLineFor(orderCase?.refundStatus) ?? orderCashRefundLineFor(order?.refundStatus)
     : null;
+  // A case on this order decided that no refund is owed. refundStatusOf already
+  // returns null for one, so the refund line below cannot appear beside this; what
+  // this adds is the answer itself, which the page never showed.
+  const caseRefused = order ? caseRefusedLine(order) : null;
   // The case's automatic refund failed and the order still reads Paid: there is
   // no refund status to render, so without this the page shows a paid order and
   // says nothing about money that never came back. It is a caveat under the line
@@ -688,6 +692,19 @@ const page = () => {
           <span className="font-semibold">{paid ? "Total Paid" : "Order total"}</span>{" "}
           <span className="font-medium">{formatEgp(order.total)}</span>
         </p>
+        {caseRefused && (
+          <p>
+            <span className="font-semibold">Case decision:</span>{" "}
+            <span className="font-medium">
+              {caseRefused}{" "}
+              If you have another problem with this order,{" "}
+              <Link href="/contact" className="text-blue-600 underline whitespace-nowrap">
+                contact us
+              </Link>
+              .
+            </span>
+          </p>
+        )}
         {cashRefundLine ? (
           // A cash order: the case row is the only place its refund is described,
           // and the sentence is the copy module's, not a second one written here.
