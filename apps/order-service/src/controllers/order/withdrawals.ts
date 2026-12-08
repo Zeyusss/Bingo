@@ -469,11 +469,24 @@ export const listShopWithdrawals = async (req: any, res: Response, next: any) =>
  * reviewed identity documents - and a screen that shows a masked number without it asks
  * someone to send money to an account they cannot see the owner of.
  */
-export const adminWithdrawalQueue = async (_req: any, res: Response, next: any) => {
+export const adminWithdrawalQueue = async (req: any, res: Response, next: any) => {
   try {
+    // Two queues behind one route, named by the query rather than by a second path. The
+    // waiting queue is what the route answered before, so a caller that sends nothing reads
+    // exactly what it read; "paid" is the only other scope and it is the one no admin screen
+    // could reach: a row leaves the waiting queue the moment it is paid, so the answer to
+    // "what did we pay this shop, when, and under which reference" was nowhere.
+    const scope = String(req.query?.status ?? "waiting").trim().toLowerCase();
+    if (scope !== "waiting" && scope !== "paid") {
+      return sendApiError(res, 400, `Unknown queue scope "${scope}". Use waiting or paid.`);
+    }
+    const paid = scope === "paid";
     const rows = await prisma.withdrawal_requests.findMany({
-      where: { status: { in: ["pending", "approved"] } },
-      orderBy: { requestedAt: "asc" },
+      where: paid ? { status: "paid" } : { status: { in: ["pending", "approved"] } },
+      // Waiting rows are oldest first, because the oldest request has waited longest. A
+      // settled row is read the other way round: what was paid last is the row an admin
+      // checks against a bank line, so the paid scope reads newest first.
+      orderBy: paid ? { settledAt: "desc" } : { requestedAt: "asc" },
       // One more than the page shows: with exactly 100 waiting requests `rows.length >= 100`
       // claimed the list had been cut and the screen promised a rest that was empty. The
       // 101st row is read only to answer that question and is not returned.
@@ -499,6 +512,9 @@ export const adminWithdrawalQueue = async (_req: any, res: Response, next: any) 
         // What the rail actually paid. The refusal is decided on this figure, so a row that
         // settled below the request must print the same number the decision used.
         settledMinor: true,
+        // When the money left. The paid scope sorts on it and the row prints it, and it was
+        // never selected here - the waiting queue had no paid row to read it from.
+        settledAt: true,
         // Set when the pay transition refused because the wallet no longer covered it. The
         // request keeps its approved status, so this is the only thing on the row that says
         // the approval already failed to pay.
@@ -553,6 +569,9 @@ export const adminWithdrawalQueue = async (_req: any, res: Response, next: any) 
     }
     return res.status(200).json({
       success: true,
+      // Which queue this is, so the screen that asked for paid rows cannot print them under
+      // the heading of the waiting ones.
+      scope,
       withdrawals: attachDestinationFacts(
         attachShopFigures(withShopAndSellerNames(page, shops, sellers), figuresByShop),
         methods,
@@ -561,9 +580,10 @@ export const adminWithdrawalQueue = async (_req: any, res: Response, next: any) 
       // all. The screen prints it, because a balance read at page load is a decision aid that
       // goes stale while the tab sits open - and it can never be the guard.
       figuresAsOf: new Date().toISOString(),
-      // The queue takes the 100 oldest waiting requests. Saying so is the difference between a
-      // list that is complete and a list nobody can tell was cut - and the extra row read above
-      // is what makes the sentence true rather than a guess.
+      // The queue takes the 100 oldest waiting requests, or the 100 most recently settled ones.
+      // Saying so is the difference between a list that is complete and a list nobody can tell
+      // was cut - and the extra row read above is what makes the sentence true rather than a
+      // guess.
       hasMore: rows.length > 100,
     });
   } catch (error) {

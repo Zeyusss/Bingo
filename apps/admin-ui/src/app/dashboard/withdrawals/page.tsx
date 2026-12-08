@@ -46,6 +46,9 @@ type QueueRow = {
   owedMinor?: number | null;
   settlementExpectation?: string | null;
   settledMinor?: number | null;
+  // When the money left. The queue did not select it, so nothing on any screen could say when
+  // a payout happened - only that one had.
+  settledAt?: string | null;
   destinationAddedAt?: string | null;
   // Set when an approved payout reached the pay transition and the wallet no longer
   // covered it. The row keeps its approved status, so this is the only thing that says
@@ -82,6 +85,23 @@ export const destinationAgeLabel = (
     month: "short",
     year: "numeric",
   })}`;
+};
+
+/**
+ * What a paid row says instead of a status pill.
+ *
+ * A settled request answers the three questions an admin matching a bank line has: how much
+ * left, when, and under which reference. The figure goes through the shared money formatter,
+ * the same one every other amount on the site prints with, so a payout cannot read in a
+ * spelling of its own. A row that has not been paid has no such line, and this returns null
+ * for it rather than an empty string.
+ */
+export const settledLine = (row: QueueRow): string | null => {
+  if (row.status !== "paid") return null;
+  const figure =
+    typeof row.settledMinor === "number" ? formatEgp(row.settledMinor / 100) : "\u2014";
+  const ref = row.payoutReference ? ` \u00b7 ref ${row.payoutReference}` : "";
+  return `settled ${figure} on ${when(row.settledAt)}${ref}`;
 };
 
 const when = (value?: string | null) =>
@@ -144,6 +164,10 @@ const WithdrawalsQueuePage = () => {
   const [settled, setSettled] = useState("");
   const [reference, setReference] = useState("");
 
+  // Which queue the table is showing. Deciding is what this screen is for, so the waiting
+  // queue is the default; the paid rows are where a request goes when it leaves that queue.
+  const [scope, setScope] = useState<"waiting" | "paid">("waiting");
+
   const queue = useQuery({
     queryKey: ["admin-withdrawal-queue"],
     queryFn: async () => {
@@ -151,6 +175,17 @@ const WithdrawalsQueuePage = () => {
       return {
         rows: (res.data?.withdrawals ?? []) as QueueRow[],
         asOf: (res.data?.figuresAsOf ?? null) as string | null,
+        hasMore: res.data?.hasMore === true,
+      };
+    },
+  });
+
+  const paidQueue = useQuery({
+    queryKey: ["admin-withdrawal-paid-queue"],
+    queryFn: async () => {
+      const res = await axiosInstance.get("/order/api/admin/seller-withdrawals?status=paid");
+      return {
+        rows: (res.data?.withdrawals ?? []) as QueueRow[],
         hasMore: res.data?.hasMore === true,
       };
     },
@@ -250,6 +285,17 @@ const WithdrawalsQueuePage = () => {
   // some of them are waiting on money that is not there.
   const approved = rows.filter((row) => row.status === "approved" && !row.payRefusedAt);
   const refused = rows.filter((row) => row.status === "approved" && row.payRefusedAt);
+  // The paid queue is a second read, not a filter over the first: a settled row is not in the
+  // waiting rows at all, which is why it could not be shown here before the route learned a
+  // scope. Its own read also means the counts above stay counts of what is waiting.
+  const paidRows = paidQueue.data?.rows ?? [];
+  const showingPaid = scope === "paid";
+  const tableRows = showingPaid ? paidRows : rows;
+  const tableBusy = showingPaid ? paidQueue.isLoading : queue.isLoading;
+  const tableFailed = showingPaid ? paidQueue.isError : queue.isError;
+  const tableHasMore = showingPaid
+    ? paidQueue.data?.hasMore === true
+    : queue.data?.hasMore === true;
   // Whether the account in the open modal has been checked: either the row already says so, or
   // the admin recorded it from this modal a moment ago and the list has not re-rendered under
   // them yet. The decision is refused on the server either way; this only stops the button
@@ -264,8 +310,9 @@ const WithdrawalsQueuePage = () => {
         <div>
           <h1 className="text-2xl font-semibold text-gray-900">Seller withdrawals</h1>
           <p className="mt-1 text-sm text-gray-500">
-            The oldest requests waiting on a decision, up to a hundred at a time. Approve one,
-            decline it with a reason, or record what the rail paid.
+            {showingPaid
+              ? "What has already been paid, newest first, up to a hundred at a time. Each row says what was sent, when, and under which reference."
+              : "The oldest requests waiting on a decision, up to a hundred at a time. Approve one, decline it with a reason, or record what the rail paid."}
           </p>
         </div>
         <div className="flex gap-3">
@@ -284,19 +331,43 @@ const WithdrawalsQueuePage = () => {
             <div className="text-xs text-gray-500">Refused</div>
             <div className="text-lg font-semibold text-gray-900">{queue.isError ? "\u2014" : refused.length}</div>
           </div>
+          {/* The way in to the rows that already went out. It is a button as well as a count
+              because those rows are a different read: without it the settled figures are in
+              the database and reachable by no person. Pressing it shows the paid queue; the
+              line under the heading offers the way back, so a reader who arrives here by
+              accident is not stranded on a read they cannot decide from. */}
+          <button
+            type="button"
+            aria-pressed={showingPaid}
+            onClick={() => setScope(showingPaid ? "waiting" : "paid")}
+            className={`rounded-xl border px-4 py-2 text-center shadow-sm ${
+              showingPaid
+                ? "border-gray-900 bg-gray-900 text-white"
+                : "border-gray-200 bg-white text-gray-900"
+            }`}
+          >
+            <div className={`text-xs ${showingPaid ? "text-gray-300" : "text-gray-500"}`}>Paid</div>
+            <div className="text-lg font-semibold">
+              {paidQueue.isError ? "\u2014" : paidRows.length}
+            </div>
+          </button>
         </div>
       </div>
 
       {/* Above the table, not in it: inside the table's horizontal scroll the sentence is
           clipped at the right edge on a phone, and an error nobody can read without swiping
           sideways is the same as no error at all. */}
-      {queue.isError ? (
+      {tableFailed ? (
         <div
           className="mt-6 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700"
           role="alert"
         >
           Could not load the queue.{" "}
-          <button type="button" className="underline" onClick={() => queue.refetch()}>
+          <button
+            type="button"
+            className="underline"
+            onClick={() => (showingPaid ? paidQueue.refetch() : queue.refetch())}
+          >
             Try again
           </button>
         </div>
@@ -325,7 +396,7 @@ const WithdrawalsQueuePage = () => {
             </TableRow>
           </TableHeader>
           <TableBody>
-            {queue.isLoading ? (
+            {tableBusy ? (
               <TableRow>
                 <TableCell colSpan={6} className="py-6 text-gray-500">
                   Loading the queue…
@@ -338,14 +409,16 @@ const WithdrawalsQueuePage = () => {
                 its own limiter (30 a minute per admin, answering 429), so a refusal is
                 reachable with nothing else going wrong. The failure is stated above the
                 table, and this sentence only renders once a read has succeeded. */}
-            {!queue.isLoading && !queue.isError && rows.length === 0 ? (
+            {!tableBusy && !tableFailed && tableRows.length === 0 ? (
               <TableRow>
                 <TableCell colSpan={6} className="py-10 text-center text-gray-500">
-                  Nothing is waiting. Requests appear here the moment a seller asks.
+                  {showingPaid
+                    ? "Nothing has been paid yet. A request appears here once the rail has sent it."
+                    : "Nothing is waiting. Requests appear here the moment a seller asks."}
                 </TableCell>
               </TableRow>
             ) : null}
-            {rows.map((row) => (
+            {tableRows.map((row) => (
               <TableRow key={row.id}>
                 <TableCell className="text-gray-600">
                   <div className="flex items-center gap-2">
@@ -379,7 +452,10 @@ const WithdrawalsQueuePage = () => {
                       seller's own screen uses. A dash means the figure could not be read,
                       which is not the same as zero. Whether the button refuses, warns or pays
                       anyway is a decision that is not made on this screen. */}
-                  {typeof row.availableMinor === "number" ? (
+                  {/* A paid row is not waiting on this shop's balance, so the column that
+                      says what is left after the request reads as a dash rather than as a
+                      figure about a request that no longer waits. */}
+                  {row.status !== "paid" && typeof row.availableMinor === "number" ? (
                     // A wallet under zero means availableMinor is 0, so printing the figure and
                     // then the shortfall under it says one fact twice, and the "0.00 EGP" above
                     // the reason invites reading it as "nothing to pay with". The reason
@@ -439,6 +515,14 @@ const WithdrawalsQueuePage = () => {
                   ) : null}
                 </TableCell>
                 <TableCell>
+                  {/* A paid row answers a different question: what left, when, and under which
+                      reference. The line replaces the pill rather than sitting under it, because
+                      the pill's last arm says "Waiting" for any status that is not approved - a
+                      paid row wearing one would read as the opposite of what happened. */}
+                  {settledLine(row) ? (
+                    <div className="text-sm text-gray-700">{settledLine(row)}</div>
+                  ) : (
+                  <>
                   <span
                     className={`inline-flex items-center rounded-full px-2.5 py-1 text-xs font-medium ring-1 ring-inset ${
                       row.status === "approved"
@@ -465,10 +549,12 @@ const WithdrawalsQueuePage = () => {
                   {row.payoutReference ? (
                     <div className="mt-1 text-xs text-gray-400">{row.payoutReference}</div>
                   ) : null}
+                  </>
+                  )}
                 </TableCell>
                 <TableCell className="text-right">
                   <div className="flex flex-wrap items-center justify-end gap-2">
-                    {row.status === "pending" ? (
+                    {row.status === "paid" ? null : row.status === "pending" ? (
                       <>
                         <Button size="sm" onClick={() => start(row, "approve")}>
                           <CheckCircle2 className="mr-1 h-3.5 w-3.5" />
@@ -500,9 +586,11 @@ const WithdrawalsQueuePage = () => {
           Each figure already has the shop&apos;s waiting requests taken off it, including the
           one on its own row.
         </p>
-        {queue.data?.hasMore ? (
+        {tableHasMore ? (
           <p className="mt-3 px-4 text-xs text-gray-500">
-            Showing the 100 oldest waiting requests. The rest appear here as these are decided.
+            {showingPaid
+              ? "Showing the 100 most recently settled requests. Older ones are not on this page."
+              : "Showing the 100 oldest waiting requests. The rest appear here as these are decided."}
           </p>
         ) : null}
       </div>
