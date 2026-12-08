@@ -45,6 +45,12 @@ let unattributedMinorForShop: (
 let discountMinorForShop: (shopId: string) => Promise<number>;
 let getSellerWallet: (req: any, res: any, next: any) => Promise<any>;
 let walletBalanceOf: any;
+let commitWithdrawalRequest: (
+  data: Record<string, unknown>,
+  idempotencyKey: string,
+  options: { shopId: string; capMinor: number },
+  client?: any,
+) => Promise<{ ok: boolean; reason?: string; row?: any; replay?: boolean; pendingMinor?: number }>;
 
 const hexId = () =>
   Array.from({ length: 24 }, () => "0123456789abcdef"[Math.floor(Math.random() * 16)]).join("");
@@ -199,6 +205,12 @@ beforeAll(async () => {
   // A refusal is recorded once per order, movement and reason, and that is also an
   // index rather than a check: the sync runs on every transition and on a schedule,
   // and two runs can reach the same uncomputable movement at once.
+  // One hold row per shop: the document two commits collide on, so a second row would
+  // make the serialization point ambiguous.
+  await prisma.$runCommandRaw({
+    createIndexes: "withdrawal_holds",
+    indexes: [{ key: { shopId: 1 }, name: "shopId_1", unique: true }],
+  });
   await prisma.$runCommandRaw({
     createIndexes: "ledger_refusals",
     indexes: [
@@ -218,6 +230,7 @@ beforeAll(async () => {
   discountMinorForShop = writer.discountMinorForShop;
   getSellerWallet = require("../../apps/order-service/src/controllers/order/wallet").getSellerWallet;
   walletBalanceOf = require("../../packages/utils/seller-ledger").walletBalanceOf;
+  commitWithdrawalRequest = require("../../apps/order-service/src/utils/withdrawal-commit").commitWithdrawalRequest;
 
   ({ shopId } = await makeShop());
 });
@@ -654,7 +667,9 @@ describe("a refund the ledger cannot compute", () => {
     const orderId = await makeOrder({ shopId: fresh.shopId, deliveredAt: "2026-11-25T10:00:00Z" });
     await prisma.orders.update({
       where: { id: orderId },
-      data: { platformFeeMinor: null, refundedMinor: 10000, refundStatus: "refunded" },
+      // 0 is the state a card order is in when its fee was never recorded: the
+      // column defaults to 0 and the write that records the fee never ran.
+      data: { platformFeeMinor: 0, refundedMinor: 10000, refundStatus: "refunded" },
     });
 
     const results = await Promise.all([
@@ -672,6 +687,74 @@ describe("a refund the ledger cannot compute", () => {
     ).toEqual(["earning-unknown", "earning-unknown"]);
     // Nothing was credited: with no recorded fee there is no earning to write.
     expect(await rowsFor(orderId)).toHaveLength(0);
+  });
+});
+
+describe("two withdrawal requests at once", () => {
+  it("commits one and refuses the other, because the balance check and the insert cannot be separated", async () => {
+    // The hole this closes: the decision reads the balance once, so two requests made
+    // together both see 100.00 available and both pass "amount <= available". Two distinct
+    // idempotency keys are two distinct requests, so the unique key does not stop the
+    // second - 200.00 would be committed against a 100.00 balance. The commit bumps the
+    // shop's hold document inside the transaction, Mongo aborts one of the two, and the
+    // retry re-reads the pending rows and refuses.
+    const fresh = await makeShop();
+    // A cash order whose money reached the platform: the seller's 100.00 is available now.
+    const orderId = await makeOrder({
+      shopId: fresh.shopId,
+      total: 100,
+      platformFeeMinor: 0,
+      paymentMethod: "Cash on Delivery",
+      fundsHeldBy: null,
+      cashRemittedAt: "2026-11-20T10:00:00Z",
+    });
+    await syncSellerLedgerForOrder(orderId);
+
+    const capMinor = (await walletFor(fresh.shopId)).availableMinor;
+    expect(capMinor).toBe(10000);
+
+    const request = (idempotencyKey: string) => ({
+      shopId: fresh.shopId,
+      sellerId: fresh.sellerId,
+      amountMinor: 10000,
+      currency: "EGP",
+      methodId: hexId(),
+      methodType: "vodafone",
+      methodIdentifierHash: "hash_race",
+      methodMasked: "•••• 5678",
+      status: "pending",
+      requestedAt: new Date(),
+      idempotencyKey,
+    });
+
+    const [first, second] = await Promise.all([
+      commitWithdrawalRequest(request("race-key-0001"), "race-key-0001", {
+        shopId: fresh.shopId,
+        capMinor,
+      }),
+      commitWithdrawalRequest(request("race-key-0002"), "race-key-0002", {
+        shopId: fresh.shopId,
+        capMinor,
+      }),
+    ]);
+
+    const outcomes = [first, second];
+    expect(outcomes.filter((outcome) => outcome.ok)).toHaveLength(1);
+    expect(outcomes.filter((outcome) => !outcome.ok)).toHaveLength(1);
+    expect(outcomes.find((outcome) => !outcome.ok)?.reason).toBe("no-headroom");
+
+    const rows = await prisma.withdrawal_requests.findMany({ where: { shopId: fresh.shopId } });
+    expect(rows).toHaveLength(1);
+    expect(rows[0].amountMinor).toBe(10000);
+
+    // And the wallet agrees: the one committed request is what stands between the seller
+    // and the balance, so nothing is available to ask for again.
+    const after = walletBalanceOf(await readShopLedger(fresh.shopId), {
+      now: new Date("2026-12-08T12:00:00Z"),
+      heldMinor: await heldMinorForShop(fresh.shopId),
+      pendingRequestMinor: 10000,
+    });
+    expect(after.availableMinor).toBe(0);
   });
 });
 

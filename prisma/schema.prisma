@@ -1392,6 +1392,26 @@ model seller_payout_audit {
   @@index([methodId, at])
 }
 
+// The document a withdrawal request has to touch before it can commit, one per shop.
+//
+// It carries no money and its `serial` means nothing: the write to this document is the
+// serialization point. Two requests made at the same moment both read the same pending
+// total, both pass "amount <= available", and the unique idempotency key does not stop
+// them because they are two different requests with two different keys - so 100.00
+// available and two 100.00 requests committed 200.00. Making every commit bump this
+// document inside the same transaction makes Mongo abort one of the two, and the loser
+// re-reads the pending rows, now including the winner, and refuses.
+//
+// One row per shop, unique, so the bump always targets exactly one document.
+model withdrawal_holds {
+  id        String   @id @default(auto()) @map("_id") @db.ObjectId
+  shopId    String   @unique @db.ObjectId
+  // Bumped by every committed request. Not money, not a total: a counter that only has
+  // to change so the two transactions collide.
+  serial    Int      @default(0)
+  updatedAt DateTime @updatedAt
+}
+
 // A movement the ledger owes and could not write or compute, append-only.
 //
 // Every row here is a hole in the seller's balance that a person has to close: a
