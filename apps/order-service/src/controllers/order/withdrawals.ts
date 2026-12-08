@@ -19,6 +19,11 @@ import {
   readShopLedger,
 } from "../../utils/seller-ledger-write";
 import { commitWithdrawalRequest } from "../../utils/withdrawal-commit";
+import {
+  BUSINESS_TIME_ZONE,
+  startOfBusinessMonthIn,
+  startOfDayIn,
+} from "@packages/utils/day-window";
 
 // The seller asking to be paid.
 //
@@ -212,12 +217,17 @@ const shopIdFor = async (sellerId: string): Promise<string | null> => {
   return shop?.id ?? null;
 };
 
-const startOfDay = (now: Date): Date =>
-  new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
-const startOfMonth = (now: Date): Date =>
-  new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
-
-const sumApproved = async (
+// The window is the rail's own day and month, in the business's timezone, not UTC
+// midnight: the caps are Egyptian wallet limits, so a UTC window resets them at 02:00 or
+// 03:00 Cairo and lets a seller straddle the boundary the rail counts on. The arithmetic is
+// packages/utils/day-window.ts - row 418's, written for the dashboards' "today" - rather
+// than a second copy of it here.
+//
+// The statuses summed are every status that still means money going to this recipient:
+// pending as well as approved. Counting only approved ones let three pending requests to
+// one wallet pass this check and be refused by the rail at send time, which is exactly the
+// refusal this check exists to make early.
+const sumCountedTowardCaps = async (
   methodIdentifierHash: string,
   since: Date,
 ): Promise<number> => {
@@ -246,8 +256,14 @@ export const requestWithdrawal = async (req: any, res: Response, next: any) => {
     const currency = String(body.currency ?? "EGP").trim().toUpperCase();
     const methodId = typeof body.methodId === "string" ? body.methodId : "";
 
+    // Read by (shop, key), never by key alone: the key is the seller's own client-supplied
+    // value, so a key another shop happens to use is not this request's row. Reading it
+    // globally is how a sequential request from a second shop was answered with the first
+    // shop's withdrawal.
     const existing = idempotencyKey
-      ? await prisma.withdrawal_requests.findUnique({ where: { idempotencyKey } })
+      ? await prisma.withdrawal_requests.findUnique({
+          where: { shopId_idempotencyKey: { shopId, idempotencyKey } },
+        })
       : null;
 
     const destinationRow = methodId
@@ -270,8 +286,14 @@ export const requestWithdrawal = async (req: any, res: Response, next: any) => {
 
     const [sentTodayMinor, sentThisMonthMinor] = destinationRow
       ? await Promise.all([
-          sumApproved(String((destinationRow as any).identifierHash), startOfDay(now)),
-          sumApproved(String((destinationRow as any).identifierHash), startOfMonth(now)),
+          sumCountedTowardCaps(
+            String((destinationRow as any).identifierHash),
+            startOfDayIn(BUSINESS_TIME_ZONE, now),
+          ),
+          sumCountedTowardCaps(
+            String((destinationRow as any).identifierHash),
+            startOfBusinessMonthIn(BUSINESS_TIME_ZONE, now),
+          ),
         ])
       : [0, 0];
 
@@ -331,6 +353,11 @@ export const requestWithdrawal = async (req: any, res: Response, next: any) => {
       { shopId, capMinor: headroomCapMinor },
     );
     if (!committed.ok) {
+      if (committed.reason === "key-conflict") {
+        // The same words the sequential path uses for a key that names another request:
+        // which shop's row it collided with is not this caller's business.
+        return sendApiError(res, 409, "That request id is already used.");
+      }
       if (committed.reason === "busy") {
         return sendApiError(
           res,

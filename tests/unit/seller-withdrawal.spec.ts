@@ -114,7 +114,7 @@ describe("the wallet caps, which are per recipient and not per shop", () => {
         sentTodayMinor: 5_999_950,
       }),
     ).toBe(
-      "This wallet has taken 59999.50 EGP today and can take 0.50 EGP more before the daily cap of 60000.00 EGP.",
+      "This wallet has 59999.50 EGP committed today and can take 0.50 EGP more before the daily cap of 60000.00 EGP.",
     );
     // Exactly at the cap is allowed; one piastre more is not. 100 is the channel's own
     // 1 EGP minimum, so this is a payout the rail would otherwise accept.
@@ -131,7 +131,7 @@ describe("the wallet caps, which are per recipient and not per shop", () => {
         sentThisMonthMinor: 19_999_900,
       }),
     ).toBe(
-      "This wallet has taken 199999.00 EGP this month and can take 1.00 EGP more before the monthly cap of 200000.00 EGP.",
+      "This wallet has 199999.00 EGP committed this month and can take 1.00 EGP more before the monthly cap of 200000.00 EGP.",
     );
   });
 
@@ -155,7 +155,10 @@ describe("the wallet caps, which are per recipient and not per shop", () => {
     );
   });
 
-  it("counts an approved payout toward the caps, because its money has left", () => {
-    expect([...COUNTED_TOWARD_CAPS]).toEqual(["approved"]);
+  it("counts a pending request toward the caps, because the rail will send it", () => {
+    // Only approved rows were counted, so three pending 60,000 requests to one wallet all
+    // passed this check and the rail refused the second at send time. A declined or
+    // cancelled row stops counting by its own status, so the headroom comes back.
+    expect([...COUNTED_TOWARD_CAPS]).toEqual(["pending", "approved"]);
   });
 });

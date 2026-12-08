@@ -291,11 +291,14 @@ router.get(
 
 // Where a seller's money is paid to, and asking to be paid.
 //
-// The two writes that change a destination carry requireRecentReauth on top of the session:
-// a password re-entry inside the last fifteen minutes, recorded per session by
-// packages/libs/auth/recent-reauth.ts. Without one they refuse with REAUTH_REQUIRED, which
-// is the code the seller screen acts on by asking for the password. The check is a guard,
-// not a flag in a body, so a route added later cannot forget to look at it and pass.
+// The two writes that change a destination, and the one that asks for money, carry
+// requireRecentReauth on top of the session: a password re-entry inside the last fifteen
+// minutes, recorded per session by packages/libs/auth/recent-reauth.ts. Without one they
+// refuse with REAUTH_REQUIRED, which is the code the seller screen acts on by asking for the
+// password. The check is a guard, not a flag in a body, so a route added later cannot
+// forget to look at it and pass. The withdrawal request carries it for the same reason the
+// destination writes do: a stolen session must not be able to turn a balance into a payout
+// to a wallet it chose.
 //
 // Every route here carries the existing limiter helper (middleware/rateLimiter.ts), keyed on
 // the seller account rather than the address: two shops behind one office share an address,
@@ -375,6 +378,7 @@ router.post(
     keyGenerator: sellerPayoutKey,
   }),
   sellerCsrf,
+  requireRecentReauth,
   requestWithdrawal
 );
 // The queue of what is waiting to be paid. Read-only and masked: an admin cannot edit a
