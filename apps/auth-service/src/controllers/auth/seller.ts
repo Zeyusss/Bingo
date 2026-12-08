@@ -397,11 +397,7 @@ export const getStripeConnectStatus = async (
       );
       return res.status(200).json({
         status: "success",
-        stripe: {
-          ...summarizeStripeAccount(null),
-          message:
-            "The Stripe account this shop was connected to can no longer be found. Start the setup again to connect a new one.",
-        },
+        stripe: summarizeStripeAccount(null, { accountGone: true }),
       });
     }
 

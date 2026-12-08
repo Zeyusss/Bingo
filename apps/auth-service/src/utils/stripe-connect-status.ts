@@ -5,7 +5,23 @@
 // The status has to come from Stripe's own account record, not from the fact
 // that the browser came back.
 
+// The states a shop's Connect setup can be in. The booleans cannot tell "never
+// connected" from "was connected and the account is gone": both are
+// `connected: false`, and the page printed "No Stripe account connected" over a
+// sentence saying the shop's account could no longer be found (row 969). The
+// heading belongs to the state, and both are decided here, so the page never
+// guesses a sentence from a boolean.
+export type StripeConnectState =
+  | "never_connected"
+  | "account_gone"
+  | "paused"
+  | "incomplete"
+  | "reviewing"
+  | "ready";
+
 export type StripeConnectStatus = {
+  state: StripeConnectState;
+  heading: string;
   connected: boolean;
   canTakePayments: boolean;
   chargesEnabled: boolean;
@@ -21,9 +37,18 @@ const requirementLabel = (code: string) => code.replace(/\./g, " ").replace(/_/g
 // Stripe returns requirement codes ("individual.verification.document",
 // "external_account") that mean nothing to a seller. Say what is missing in
 // plain words and point them at the dashboard where they can fix it.
-export const summarizeStripeAccount = (account: any): StripeConnectStatus => {
+export const summarizeStripeAccount = (
+  account: any,
+  options: { accountGone?: boolean } = {},
+): StripeConnectStatus => {
   if (!account) {
+    // No account on the seller row is not the same as an account the seller had
+    // and Stripe no longer knows about. The caller is the only place that knows
+    // which one it is holding, so it says so and this decides the words.
+    const gone = options.accountGone === true;
     return {
+      state: gone ? "account_gone" : "never_connected",
+      heading: gone ? "Stripe account not found" : "No Stripe account connected",
       connected: false,
       canTakePayments: false,
       chargesEnabled: false,
@@ -31,7 +56,9 @@ export const summarizeStripeAccount = (account: any): StripeConnectStatus => {
       detailsSubmitted: false,
       requirementsDue: [],
       disabledReason: null,
-      message: "This shop has no Stripe account connected.",
+      message: gone
+        ? "The Stripe account this shop was connected to can no longer be found. Start the setup again to connect a new one."
+        : "This shop has no Stripe account connected.",
     };
   }
 
@@ -48,19 +75,33 @@ export const summarizeStripeAccount = (account: any): StripeConnectStatus => {
   const canTakePayments = chargesEnabled && payoutsEnabled && !disabledReason;
 
   let message: string;
+  let state: StripeConnectState;
   if (canTakePayments) {
+    state = "ready";
     message = "Stripe is done checking this account.";
   } else if (disabledReason) {
+    state = "paused";
     message = `Stripe has paused this account (${disabledReason.replace(/_/g, " ")}).`;
   } else if (requirementsDue.length) {
+    state = "incomplete";
     message = `Stripe still needs more information: ${requirementsDue.map(requirementLabel).join(", ")}.`;
   } else if (!detailsSubmitted) {
+    state = "incomplete";
     message = "Stripe onboarding was not finished.";
   } else {
+    state = "reviewing";
     message = "Stripe is still reviewing this account.";
   }
 
+  // Every state where the account exists answers the page's question the same
+  // way: it cannot take a card payment yet, and the message says which of the
+  // four reasons it is. Only the missing-account states need different words,
+  // and they are decided above.
+  const heading = state === "ready" ? "Card payments are on" : "Card payments are not available yet";
+
   return {
+    state,
+    heading,
     connected: true,
     canTakePayments,
     chargesEnabled,
