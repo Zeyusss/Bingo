@@ -19,6 +19,14 @@ import EditProductModal from "apps/seller-ui/src/shared/components/modals/EditPr
 import { formatEgp } from "@packages/utils/currency";
 import { SELLER_STATUS_FILTERS } from "@packages/utils/product-status";
 
+const PRODUCT_SORT_OPTIONS = [
+  { value: "createdAt", label: "Date Created" },
+  { value: "updatedAt", label: "Last Updated" },
+  { value: "name", label: "Name" },
+  { value: "stock", label: "Stock" },
+];
+
+
 const fetchProducts = async (queryString: string) => {
   const res = await axiosInstance.get(
     `/product/api/get-shop-products?${queryString}`
@@ -253,11 +261,17 @@ const AllProducts = () => {
         },
       },
       {
-        accessorKey: "price",
+        // The number a buyer pays: the sale price when there is one, the regular
+        // price otherwise. Keyed on "price" it sorted the rows by a field this
+        // cell never printed, and a product with no sale price printed nothing
+        // at all (row 1036). There is no price sort in the toolbar for the same
+        // reason: the endpoint can only order by a stored field, and neither one
+        // is this number.
+        id: "price",
         header: "Price",
         cell: ({ row }: any) => (
           <span className="block text-center text-slate-700 font-semibold">
-            {formatEgp(row.original.sale_price)}
+            {formatEgp(row.original.sale_price ?? row.original.regular_price)}
           </span>
         ),
       },
@@ -367,6 +381,7 @@ const AllProducts = () => {
         searchValue={search}
         onSearchChange={setSearch}
         sortBy={sortBy}
+          sortOptions={PRODUCT_SORT_OPTIONS}
         onSortChange={setSortBy}
         sortOrder={sortOrder}
         onSortOrderChange={setSortOrder}
