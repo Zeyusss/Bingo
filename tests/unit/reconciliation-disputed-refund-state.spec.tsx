@@ -81,7 +81,7 @@ describe("an order the bank is taking the money back on", () => {
     render(<ReconciliationQueuePage />);
 
     const label = await waitFor(() => screen.getByText("Under dispute"));
-    const why = label.getAttribute("title") ?? "";
+    const why = label.parentElement?.textContent ?? "";
     expect(why).toMatch(/dispute/i);
     // The other four states refuse a close for want of an amount. Saying that on
     // a chargeback row sends the operator to record an amount that changes nothing.
@@ -93,7 +93,7 @@ describe("an order the bank is taking the money back on", () => {
     render(<ReconciliationQueuePage />);
 
     const label = await waitFor(() => screen.getByText("Refund on record"));
-    expect(label.getAttribute("title") ?? "").toMatch(/amount is not recorded/i);
+    expect(label.parentElement?.textContent ?? "").toMatch(/amount is not recorded/i);
   });
 
   it("still offers to complete an order with no refund on it at all", async () => {
