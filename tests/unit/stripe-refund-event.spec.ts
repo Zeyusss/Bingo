@@ -21,8 +21,10 @@ jest.mock("@packages/libs/prisma", () => {
 // covered against a real database in the integration spec. A case that stubs the
 // call still fails the moment the call is removed, which is the defect this guards.
 const mockSyncQuietly = jest.fn();
+const mockSyncInTransaction = jest.fn();
 jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
   syncSellerLedgerQuietly: (...args: any[]) => mockSyncQuietly(...args),
+  syncSellerLedgerInTransaction: (...args: any[]) => mockSyncInTransaction(...args),
   syncSellerLedgerForOrder: jest.fn(),
   readShopLedger: jest.fn(),
   heldMinorForShop: jest.fn(),
@@ -474,6 +476,34 @@ describe("charge.refunded", () => {
       refundEventId: "re_1",
       refundSettled: true,
     });
+  });
+
+  it("hands the writer the event's own transaction, not the plain client", async () => {
+    // The status write and the reversal are one commit, or they are two: handed the plain
+    // client, the reversal lands separately and a ledger failure leaves the order marked
+    // refunded with no reversal behind it. Nothing downstream would notice - the quiet belt
+    // at the end of this event writes the same key after the commit, so the row appears
+    // either way and every other case here stays green. The transaction handle is the whole
+    // assertion, so the fake hands out one that is not the client.
+    const txHandle: any = { ...db, __isTransaction: true };
+    const before = db.$transaction;
+    db.$transaction = jest.fn((fn: any) => fn(txHandle));
+    mockSyncInTransaction.mockClear();
+    // The branch that writes the reversal: every refund on the charge settled, so the order
+    // is marked refunded inside the transaction and the reversal goes in with it.
+    charges.retrieve.mockResolvedValue({
+      id: "ch_1",
+      refunds: { data: [{ id: "re_1", amount: 25000, status: "succeeded", metadata: {} }], has_more: false },
+    });
+    try {
+      await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 25000, currency: "egp" });
+    } finally {
+      db.$transaction = before;
+    }
+
+    expect(mockSyncInTransaction).toHaveBeenCalled();
+    // (orderId, client, options): the second argument is the client the writer is handed.
+    expect(mockSyncInTransaction.mock.calls[0][1]).toBe(txHandle);
   });
 
   it("attributes a partial refund that names its order, on a payment covering several", async () => {

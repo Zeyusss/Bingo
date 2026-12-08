@@ -10,6 +10,10 @@
 // conflict there is the answer ("the winner recorded it"), not an error.
 jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
   syncSellerLedgerQuietly: jest.fn(async () => {}),
+  // The reversal now commits inside the decision's own transaction, so the module is
+  // asked for it by the name that says so. Mocked here for the same reason the quiet
+  // one is: this file is about the case row's guards, not the ledger's arithmetic.
+  syncSellerLedgerInTransaction: jest.fn(async () => ({ written: [], skipped: "", refusals: [] })),
 }));
 
 jest.mock("@packages/libs/prisma", () => {
@@ -22,7 +26,7 @@ jest.mock("@packages/libs/prisma", () => {
       findMany: jest.fn(async ({ select }: any) => (select && select.id ? [{ id: "o9" }] : [])),
     },
     case_events: { create: jest.fn() },
-    ledger_entries: { create: jest.fn() },
+    ledger_entries: { create: jest.fn(), findMany: jest.fn(async () => []) },
     refund_obligations: { findUnique: jest.fn(), updateMany: jest.fn() },
     // Row 693: the decision counts the order's holding cases before it releases.
     // Zero here, and an order this double returns without a fee, leaves the release

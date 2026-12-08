@@ -10,6 +10,13 @@ import prisma from "@packages/libs/prisma";
 import { formatEgp } from "@packages/utils/currency";
 import { SELLER_ENTRY, SELLER_LEDGER_ACCOUNT, walletBalanceOf } from "@packages/utils/seller-ledger";
 import {
+  WALLET_LOCK_RETRY_ATTEMPTS,
+  bumpWalletLock,
+  isWriteConflict,
+  sleep,
+  walletLockBackoffMsFor,
+} from "./wallet-lock";
+import {
   heldMinorForShop,
   readShopLedger,
   reservedRefundHoldMinorForShop,
@@ -43,9 +50,20 @@ export type DecideWithdrawalRequest = {
 /** The ledger key of a payout's debit. One request, one debit, however many retries. */
 export const withdrawalLedgerKey = (id: string): string => `withdrawal:${id}`;
 
+/**
+ * A seam for the one case that has to prove the serialization point, and for nothing else:
+ * the live race case holds the payout between its balance read and its write so the reversal
+ * can commit in that gap. Production passes no hooks, so the callback is never installed
+ * there - the same shape, and the same reason, as withdrawal-commit.ts's afterPendingRead.
+ */
+export type WithdrawalPayHooks = {
+  afterBalanceRead?: (attempt: number) => Promise<void>;
+};
+
 export const decideWithdrawalById = async (
   request: DecideWithdrawalRequest,
   client: any = prisma,
+  hooks: WithdrawalPayHooks = {},
 ): Promise<DecideWithdrawalOutcome> => {
   const row = await client.withdrawal_requests.findUnique({ where: { id: request.id } });
   if (!row) {
@@ -85,7 +103,10 @@ export const decideWithdrawalById = async (
   // written under the same conditional claim as the status, so the two cannot disagree.
   const settled = Number(decision.update.settledMinor);
   try {
-    const paid = await client.$transaction(async (tx: any) => {
+    let attemptNumber = 0;
+    const payOnce = () =>
+      client.$transaction(async (tx: any) => {
+      attemptNumber += 1;
       // What the shop holds at this moment, read through the transaction's own client so
       // the figure cannot come from outside it. The request's own amount is added back
       // because an approved request is already subtracted from available: the question is
@@ -114,6 +135,12 @@ export const decideWithdrawalById = async (
         pendingRequestMinor,
         refundReservedMinor,
       }).availableMinor;
+      if (hooks.afterBalanceRead) await hooks.afterBalanceRead(attemptNumber);
+      // The shop's barrier, taken after the reads above and before any write: a reversal
+      // that commits between this transaction's snapshot and this bump makes the bump
+      // conflict, this transaction abort, and the retry re-read the balance - which now
+      // includes the reversal and refuses the payout.
+      await bumpWalletLock(tx, shopId);
       if (settled > available) {
         const refusal: any = new Error("insufficient balance");
         refusal.code = "INSUFFICIENT_BALANCE";
@@ -135,7 +162,17 @@ export const decideWithdrawalById = async (
           payRefusedSettledMinor: null,
         },
       });
-      if (claimed?.count !== 1) return null;
+      if (claimed?.count !== 1) {
+        // The claim matched nothing. Either another writer holds the row - the truth is
+        // "lost" - or this transaction is the one that committed while the client saw the
+        // abort, in which case the row is paid and answering "lost" would be false about a
+        // payout that did land. The P2002 arm below re-reads for the same reason.
+        const after = await tx.withdrawal_requests.findUnique({ where: { id: request.id } });
+        if (after && String(after.status) === String(decision.update.status ?? "paid")) {
+          return after;
+        }
+        return null;
+      }
       await tx.ledger_entries.create({
         data: {
           orderId: null,
@@ -150,6 +187,30 @@ export const decideWithdrawalById = async (
       });
       return tx.withdrawal_requests.findUnique({ where: { id: request.id } });
     });
+
+    // The retry ships with the barrier, never after it: a lock without a retry turns a lost
+    // conflict into a 500 on a payout, which is worse than the race it fixes. Same shape and
+    // numbers as the request commit (withdrawal-commit.ts).
+    let paid: any = null;
+    for (let attempt = 1; attempt <= WALLET_LOCK_RETRY_ATTEMPTS; attempt += 1) {
+      try {
+        paid = await payOnce();
+        break;
+      } catch (error: any) {
+        if (!isWriteConflict(error)) throw error;
+        if (attempt === WALLET_LOCK_RETRY_ATTEMPTS) {
+          return {
+            ok: false,
+            reason: "refused",
+            status: 409,
+            message:
+              "The wallet kept changing while this payout was being recorded, so nothing was written. " +
+              "The request is still approved; reload and pay it again.",
+          };
+        }
+        await sleep(walletLockBackoffMsFor(attempt));
+      }
+    }
     if (!paid) return { ok: false, reason: "lost-claim" };
     return { ok: true, withdrawal: paid as Record<string, any> };
   } catch (error: any) {

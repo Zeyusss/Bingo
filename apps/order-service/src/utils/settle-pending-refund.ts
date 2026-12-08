@@ -14,15 +14,38 @@ const REFUND_MANUAL_AFTER_MS = 24 * 60 * 60 * 1000;
 // ago. After the last value the order waits for the 24h manual cutoff.
 const REFUND_RETRY_BACKOFF_MS = [0, 30 * 60 * 1000, 2 * 60 * 60 * 1000, 6 * 60 * 60 * 1000];
 
-// The seller's side of a refund this job settles. A delivered order refunded
-// through the delivery-dispute route is left Cancelled with refundStatus
-// "pending" (orders.ts:3129), so that route's own sync did not run: it only fires
-// when the refund settled at the moment the operator decided. The order now says
-// "refunded", so the writer takes the earning back out of the wallet, under this
-// job's own key so a repeat settles instead of writing a second reversal.
-const syncSellerWallet = async (orderId: string, logger: any): Promise<void> => {
-  const { syncSellerLedgerQuietly } = require("./seller-ledger-write");
-  await syncSellerLedgerQuietly(orderId, logger, { refundEventId: "reconciled" });
+// The seller's side of a refund this job settles, in the same commit as the status.
+//
+// A delivered order refunded through the delivery-dispute route is left Cancelled with
+// refundStatus "pending" (orders.ts:3129), so that route's own sync did not run: it only
+// fires when the refund settled at the moment the operator decided. The order then says
+// "refunded", the refund reservation hold stops, and the reversal is what replaces it.
+//
+// The two used to be separate writes: the status first, then a quiet sync that recorded its
+// own failure and left the row for the repair sweep - which runs every thirty minutes and
+// skips any order touched in the last thirty, so the shop could read the seller's share as
+// available for up to an hour. Both now commit together, and a ledger write that cannot land
+// rolls the status back with it: the order stays "pending", the sweep looks again on its next
+// run, and the provider is re-read rather than assumed.
+//
+// This is the one contract change in this file: the injected client must be able to open a
+// transaction (`$transaction`), because the status write and the reversal are one commit.
+// Every caller in the tree passes Prisma, which can.
+const recordSettledRefund = async (
+  db: any,
+  orderId: string,
+  data: Record<string, unknown>,
+): Promise<{ count: number }> => {
+  const { syncSellerLedgerInTransaction } = require("./seller-ledger-write");
+  return db.$transaction(async (tx: any) => {
+    const marked = await tx.orders.updateMany({
+      where: { id: orderId, refundStatus: "pending" },
+      data,
+    });
+    if (marked?.count !== 1) return marked ?? { count: 0 };
+    await syncSellerLedgerInTransaction(orderId, tx, { refundEventId: "reconciled" });
+    return marked;
+  });
 };
 
 export type PendingRefundOrder = {
@@ -232,20 +255,16 @@ export const settlePendingRefund = async (
 
   if (answer === 'issued' && paidOut === 'succeeded') {
     // The money did move; only the status write was lost.
-    const marked = await db.orders.updateMany({
-      where: { id: order.id, refundStatus: 'pending' },
+    const marked = await recordSettledRefund(db, order.id, {
       // The reservation and the note belong to a refund that was still waiting:
       // the money is back, so both go with it. The queue excludes refunded rows,
       // so no reader sees the residue today - this is the record, not a reader.
-      data: {
-        refundStatus: 'refunded',
-        refundedMinor: orderTotalMinor(order.total),
-        refundOwedMinor: null,
-        refundNote: null,
-      },
+      refundStatus: 'refunded',
+      refundedMinor: orderTotalMinor(order.total),
+      refundOwedMinor: null,
+      refundNote: null,
     });
     if (marked.count === 1) {
-      await syncSellerWallet(order.id, deps.logger);
       // The buyer was told we would say when it clears, so say it. Only the run
       // that actually flips the order writes, so this lands once.
       await notifyBuyer('refunded');
@@ -399,17 +418,14 @@ export const settlePendingRefund = async (
     }
 
     if (result.refunded) {
-      const recorded = await db.orders.updateMany({
-        where: { id: order.id, refundStatus: 'pending' },
+      const recorded = await recordSettledRefund(db, order.id, {
         // The order records how much of it was refunded, the same field a case
         // decision caps itself at. A settled refund that leaves it out would let
         // a later decision pay the order's whole total again.
-        data: {
-          refundStatus: 'refunded',
-          refundedMinor: orderTotalMinor(order.total),
-          refundOwedMinor: null,
-          refundNote: null,
-        },
+        refundStatus: 'refunded',
+        refundedMinor: orderTotalMinor(order.total),
+        refundOwedMinor: null,
+        refundNote: null,
       });
       // The money moved at the provider; whether this run is the one that records
       // it is a separate question, and this write is the answer to it. Another
@@ -427,7 +443,6 @@ export const settlePendingRefund = async (
         return { state: 'skipped' };
       }
       deps.logger.info(`[order-lifecycle] Retried the refund for order ${order.id}: issued.`);
-      await syncSellerWallet(order.id, deps.logger);
       await notifyBuyer('refunded');
       return { state: 'refunded' };
     }

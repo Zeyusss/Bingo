@@ -54,7 +54,7 @@ import {
   refundMethodFor,
 } from "../../utils/buyer-refund-copy";
 import { writeAuditLog } from "@packages/libs/audit/audit-log";
-import { syncSellerLedgerQuietly } from "../../utils/seller-ledger-write";
+import { syncSellerLedgerInTransaction, syncSellerLedgerQuietly } from "../../utils/seller-ledger-write";
 import { refundEventIdOf } from "@packages/utils/seller-ledger";
 
 // A charge's refunds, each with its own amount and the order it names.
@@ -1584,7 +1584,7 @@ export const createOrder = async (
                 : { refundStatus: status },
             });
             if (!raised.ok) return { count: 0 };
-            return tx.orders.updateMany({
+            const marked = await tx.orders.updateMany({
               where: {
                 id: order.id,
                 AND: [{
@@ -1605,6 +1605,19 @@ export const createOrder = async (
                 updatedAt: new Date(),
               },
             });
+            // The reversal commits with the status that stops the reservation hold. Written
+            // here rather than after the commit, because the hold dropping and the debit
+            // landing have to be one commit: between them the shop reads the seller's share
+            // as available when it is not, and a payout can be asked for in that window.
+            // A write that cannot land throws, the status write rolls back with it, and
+            // Stripe's redelivery of the same event re-runs the pair under the same keys.
+            if (marked?.count === 1) {
+              await syncSellerLedgerInTransaction(order.id, tx, {
+                refundEventId: refundEventIdOf(refundsNow),
+                refundSettled: true,
+              });
+            }
+            return marked;
           });
           changed.count += result.count;
           if (result.count > 0) {
@@ -4260,7 +4273,12 @@ export const settleManualOrderRefund = async (
               refundNote: null,
             },
           });
-          return marked.count === 1;
+          if (marked.count !== 1) return false;
+          // The reversal commits with the status: the refund reservation hold stops at this
+          // commit and the debit that replaces it lands at the same one. Outside it the shop
+          // reads the seller's share as available for as long as the writer takes.
+          await syncSellerLedgerInTransaction(orderId, tx);
+          return true;
         });
         if (!settled) {
           // Someone else settled or moved the row between the read and the write.
@@ -4405,6 +4423,10 @@ export const settleManualOrderRefund = async (
             },
           });
         }
+        // The seller's reversal, in this commit: the reservation hold stops here and the
+        // debit that replaces it is written here, so there is no window where the shop
+        // reads the seller's share as available.
+        await syncSellerLedgerInTransaction(orderId, tx, { refundSettled: true });
         wrote = true;
       });
     } catch (error: any) {

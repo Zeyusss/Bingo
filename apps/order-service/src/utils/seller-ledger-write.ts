@@ -20,6 +20,7 @@
 // the orders to prove it.
 import prisma from "@packages/libs/prisma";
 import { isCashOnDelivery } from "@packages/utils/payment-method";
+import { bumpWalletLock } from "./wallet-lock";
 import { orderMoneyOf } from "@packages/utils/order-money";
 import {
   DEFAULT_RELEASE_DELAY_DAYS,
@@ -75,9 +76,14 @@ const writePlanned = async (
   shopId: string,
   orderId: string,
   plan: PlannedEntry,
+  // The client is a parameter for the same reason `readShopLedger`'s is: a caller inside a
+  // transaction must write what that transaction sees and commit with it. A defaulted
+  // parameter the body ignored would look transactional and write outside it, which is the
+  // window this file is being taught to close.
+  client: any = prisma,
 ): Promise<"written" | "already"> => {
   try {
-    await prisma.ledger_entries.create({
+    await client.ledger_entries.create({
       data: {
         orderId,
         shopId,
@@ -98,8 +104,11 @@ const writePlanned = async (
 };
 
 /** The seller's release delay for a shop, or the platform default. */
-export const releaseDelayDaysForShop = async (shopId: string): Promise<number> => {
-  const shop = await prisma.shops.findUnique({
+export const releaseDelayDaysForShop = async (
+  shopId: string,
+  client: any = prisma,
+): Promise<number> => {
+  const shop = await client.shops.findUnique({
     where: { id: shopId },
     select: { sellers: { select: { releaseDelayDays: true } } },
   });
@@ -127,9 +136,12 @@ export type LedgerRefusal = {
   detail: string;
 };
 
-const recordRefusal = async (refusal: LedgerRefusal): Promise<LedgerRefusal> => {
+const recordRefusal = async (
+  refusal: LedgerRefusal,
+  client: any = prisma,
+): Promise<LedgerRefusal> => {
   try {
-    await prisma.ledger_refusals.create({ data: { ...refusal, at: new Date() } });
+    await client.ledger_refusals.create({ data: { ...refusal, at: new Date() } });
   } catch (error: any) {
     // Already recorded: the movement is still refused, and the caller still reports
     // it. Only the second row is what the key prevents.
@@ -168,9 +180,10 @@ export type SyncResult = {
  */
 export const syncSellerLedgerForOrder = async (
   orderId: string,
-  options: { refundEventId?: string; refundSettled?: boolean } = {},
+  options: { refundEventId?: string; refundSettled?: boolean; barrier?: boolean } = {},
+  client: any = prisma,
 ): Promise<SyncResult> => {
-  const order = (await prisma.orders.findUnique({
+  const order = (await client.orders.findUnique({
     where: { id: orderId },
     select: ORDER_LEDGER_SELECT,
   })) as OrderForLedger | null;
@@ -180,6 +193,15 @@ export const syncSellerLedgerForOrder = async (
 
   const written: string[] = [];
   const shopId = String(order.shopId);
+
+  // The shop's barrier, when this writer is running inside the caller's transaction. The
+  // order read above is this transaction's first read, so the snapshot is already taken:
+  // taking the barrier now means a payout that committed after it will make this write
+  // conflict, and the caller's retry re-reads the balance and refuses. Without it a reversal
+  // and a payout touch no common document and both commit from one snapshot.
+  if (options.barrier === true) {
+    await bumpWalletLock(client, shopId);
+  }
 
   // The earning first, and its row is read back rather than assumed: an order
   // that earned last week at a different release delay keeps the delay it
@@ -195,10 +217,12 @@ export const syncSellerLedgerForOrder = async (
     order.isDeleted !== true &&
     (isCashOnDelivery(order.paymentMethod) || order.fundsHeldBy === "platform");
   const earning = earningEntryFor(order, {
-    releaseDelayDays: canEarn ? await releaseDelayDaysForShop(shopId) : DEFAULT_RELEASE_DELAY_DAYS,
+    releaseDelayDays: canEarn
+      ? await releaseDelayDaysForShop(shopId, client)
+      : DEFAULT_RELEASE_DELAY_DAYS,
   });
   if (earning) {
-    if ((await writePlanned(shopId, order.id, earning)) === "written") {
+    if ((await writePlanned(shopId, order.id, earning, client)) === "written") {
       written.push(earning.idempotencyKey);
     }
   }
@@ -208,7 +232,7 @@ export const syncSellerLedgerForOrder = async (
   // against the original credit, or it would take back the first refund's share
   // again and leave the wallet short by it.
   const recordedRowsOf = async () =>
-    (await prisma.ledger_entries.findMany({
+    (await client.ledger_entries.findMany({
       where: { orderId: order.id, account: SELLER_LEDGER_ACCOUNT },
       select: { entryType: true, direction: true, amountMinor: true },
     })) as Array<{ entryType: string; direction: string; amountMinor: number }>;
@@ -268,7 +292,7 @@ export const syncSellerLedgerForOrder = async (
       refundEventId: options.refundEventId,
     });
     if (!reversal) break;
-    const outcome = await writePlanned(shopId, order.id, reversal);
+    const outcome = await writePlanned(shopId, order.id, reversal, client);
     if (outcome === "written") {
       written.push(reversal.idempotencyKey);
       break;
@@ -300,7 +324,7 @@ export const syncSellerLedgerForOrder = async (
   const chargebackRows = await recordedRowsOf();
   const chargebackTotals = totalsOf(chargebackRows);
   const chargeback = chargebackTotals.credited > 0 ? chargebackEntryFor(order) : null;
-  if (chargeback && (await writePlanned(shopId, order.id, chargeback)) === "written") {
+  if (chargeback && (await writePlanned(shopId, order.id, chargeback, client)) === "written") {
     written.push(chargeback.idempotencyKey);
   }
 
@@ -313,7 +337,7 @@ export const syncSellerLedgerForOrder = async (
     order,
     afterChargeback.chargedBack - afterChargeback.chargebackReversed,
   );
-  if (wonCredit && (await writePlanned(shopId, order.id, wonCredit)) === "written") {
+  if (wonCredit && (await writePlanned(shopId, order.id, wonCredit, client)) === "written") {
     written.push(wonCredit.idempotencyKey);
   }
 
@@ -339,7 +363,7 @@ export const syncSellerLedgerForOrder = async (
         reason: "earning-unknown",
         detail:
           "the platform fee was never recorded on this order, so neither the earning nor a settled refund's share can be computed",
-      }),
+      }, client),
     );
   }
   if (
@@ -357,7 +381,7 @@ export const syncSellerLedgerForOrder = async (
         reason: "chargeback-unknown",
         detail:
           "the platform fee was never recorded on this order, so the chargeback's debit cannot be computed",
-      }),
+      }, client),
     );
   }
   if (dropped) {
@@ -370,12 +394,35 @@ export const syncSellerLedgerForOrder = async (
         amountMinor: Math.max(0, stillOwed),
         reason: "reversal-unwritable",
         detail: dropped,
-      }),
+      }, client),
     );
   }
 
   return { written, skipped: "", dropped, refusals };
 };
+
+/**
+ * The same sync, for a caller that is already inside the transaction that moved the money.
+ *
+ * This is the entry point the refund paths use, and the difference from the quiet one is the
+ * whole point: it does not catch. A reversal that cannot be written throws, the transaction
+ * that wrote the order's refunded state rolls back with it, and the caller's retry (or the
+ * provider-backed sweep that re-reads the order) runs the pair again. The ledger and the
+ * order therefore commit together or not at all, and the window where a shop's reservation
+ * hold has stopped but the debit it becomes has not been written does not exist.
+ *
+ * What it costs: the transaction now carries the writer's reads (the order, the seller's
+ * release delay, the order's own rows) and its insert, so it holds a snapshot for longer and
+ * can lose a write conflict it would previously have won - and a ledger failure now fails a
+ * refund record instead of being logged and skipped. The money has already moved at the
+ * provider in every refunding path, so the failing side is the record, and the record is
+ * what re-runs: nothing is paid twice, because the keys are the database's.
+ */
+export const syncSellerLedgerInTransaction = async (
+  orderId: string,
+  tx: any,
+  options: { refundEventId?: string; refundSettled?: boolean } = {},
+): Promise<SyncResult> => syncSellerLedgerForOrder(orderId, { ...options, barrier: true }, tx);
 
 /**
  * Sync without ever failing the caller. Every caller of this is a request or a

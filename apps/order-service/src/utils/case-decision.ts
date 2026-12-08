@@ -30,7 +30,7 @@ import {
   type DecisionLineAllocation,
 } from "./case-rules";
 import { orderMarkClearWhere } from "./case-order-filters";
-import { syncSellerLedgerQuietly } from "./seller-ledger-write";
+import { syncSellerLedgerInTransaction, syncSellerLedgerQuietly } from "./seller-ledger-write";
 import { orderRef } from "./help-request-answer";
 import {
   isDuplicateKey,
@@ -488,6 +488,11 @@ export const settleManualRefund = async (input: {
         "the order this cash refund belongs to is no longer in the state the case recorded, so nothing was settled",
       );
     }
+    // The seller's reversal, in this transaction: the reservation hold stops at this commit
+    // and the debit that replaces it lands at the same one. Outside it, the shop reads the
+    // seller's share as available for as long as the writer takes - and forever if the
+    // writer never runs, because a settled order transitions again for nobody.
+    await syncSellerLedgerInTransaction(orderCase.orderId, tx, { refundEventId: "case-settled" });
     await tx.case_events.create({
       data: {
         caseId: input.caseId,
@@ -1150,6 +1155,19 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
               );
             }
           }
+          // The reversal, in the transaction that wrote "refunded": one commit, so the
+          // hold the refund reservation was standing in for stops at the same instant the
+          // debit that replaces it is written. The key is this decision's, exactly as the
+          // quiet sync below uses it, so the belt outside writes nothing and a retry of
+          // this decision answers already-settled instead of writing a second reversal.
+          if (check.refunds && refundStatus === "refunded" && released?.count === 1) {
+            await syncSellerLedgerInTransaction(existing.orderId, tx, {
+              refundEventId:
+                generation > 0
+                  ? `case-decision:${input.caseId}:${generation}`
+                  : `case-decision:${input.caseId}`,
+            });
+          }
           if (released?.count !== 1) {
             // The order moved on under this decision: its mark belongs to another
             // case now, so this decision leaves it alone. The case row it wrote is
@@ -1273,7 +1291,13 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
     // issued anywhere, and telling an admin a refund was issued there would send
     // them looking for one that does not exist.
     await release();
-    const detail = String(error?.message || error);
+    // The failure's own text stays on the server. It is Prisma's or the provider's, and it
+    // names collections, index names and file paths; cases.ts opens with the rule that an
+    // admin gets a sentence they can act on and the log keeps the rest. What the admin needs
+    // here is which of the three situations they are in, and that is decided below.
+    logger.error(
+      `Case ${input.caseId} was decided but not recorded (refunds: ${check.refunds ? String(refundStatus) : "no"}): ${String(error?.message || error)}`,
+    );
     return {
       ok: false,
       code: 409,
@@ -1283,10 +1307,10 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
       // retrying records the decision, and the payout happens when an admin
       // settles it.
       message: !check.refunds
-        ? `The decision could not be recorded: ${detail}. Nothing changed and no money moved. The case is still open; retrying is safe.`
+        ? `The decision could not be recorded. Nothing changed and no money moved. The case is still open; retrying is safe.`
         : refundStatus === "manual_pending"
-          ? `The decision could not be recorded: ${detail}. No money has been paid out: a cash refund moves when an admin settles it. Retrying records the decision, and the payout is settled by hand afterwards.`
-          : `The refund was issued, but the decision could not be recorded: ${detail}. The case is still open. Retrying is safe: the same decision reuses the same refund key, so nothing is refunded twice. Check the provider before paying this out by hand.`,
+          ? `The decision could not be recorded. No money has been paid out: a cash refund moves when an admin settles it. Retrying records the decision, and the payout is settled by hand afterwards.`
+          : `The refund was issued, but the decision could not be recorded. The case is still open. Retrying is safe: the same decision reuses the same refund key, so nothing is refunded twice. Check the provider before paying this out by hand.`,
     };
   }
 

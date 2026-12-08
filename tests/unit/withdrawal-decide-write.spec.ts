@@ -57,6 +57,9 @@ const fakeClient = (row: Record<string, any>, opts: { creditMinor?: number } = {
       findMany: jest.fn(async () => [{ id: state.row.id, amountMinor: state.row.amountMinor }]),
     },
     orders: { findMany: jest.fn(async () => []) },
+    wallet_locks: {
+      upsert: jest.fn(async () => ({ shopId: "shop_1", serial: 1 })),
+    },
     ledger_entries: {
       findMany: jest.fn(async () => walletRows()),
       create: jest.fn(async ({ data }: any) => {
@@ -319,5 +322,130 @@ describe("refusal", () => {
     // The pair belongs to the refusal; a paid row must not still carry it.
     expect(state.row.payRefusedAt).toBeNull();
     expect(state.row.payRefusedAvailableMinor).toBeNull();
+  });
+});
+
+describe("the shop barrier, and the retry that makes it usable", () => {
+  const conflict = () => Object.assign(new Error("WriteConflict"), { code: "P2034" });
+
+  it("takes the barrier inside the transaction, after the balance read", async () => {
+    const { client, tx } = fakeClient(approvedRow());
+    const outcome = await decideWithdrawalById(
+      { id: "wd_1", action: "pay", actor: "admin", settledMinor: 50_000, payoutReference: "PMB-1", now: NOW },
+      client as any,
+    );
+    expect(outcome.ok).toBe(true);
+    // The read comes first and the bump second: a bump that succeeds then proves no other
+    // money movement committed since this snapshot. Removing the bump leaves a payout and a
+    // reversal free to commit from one snapshot, which is the race this closes.
+    expect(tx.wallet_locks.upsert).toHaveBeenCalledTimes(1);
+    const readOrder = tx.ledger_entries.findMany.mock.invocationCallOrder[0];
+    const bumpOrder = tx.wallet_locks.upsert.mock.invocationCallOrder[0];
+    expect(bumpOrder).toBeGreaterThan(readOrder);
+  });
+
+  it("retries a write conflict instead of failing the payout", async () => {
+    const { client } = fakeClient(approvedRow());
+    const realTransaction = client.$transaction;
+    client.$transaction = jest
+      .fn()
+      .mockRejectedValueOnce(conflict())
+      .mockImplementation(realTransaction);
+    const outcome = await decideWithdrawalById(
+      { id: "wd_1", action: "pay", actor: "admin", settledMinor: 50_000, payoutReference: "PMB-1", now: NOW },
+      client as any,
+    );
+    expect(outcome.ok).toBe(true);
+    expect(client.$transaction).toHaveBeenCalledTimes(2);
+  });
+
+  it("answers with the paid row when an ambiguous commit left the claim matching nothing", async () => {
+    // The shape: the server committed this transaction and the client saw P2028, so the row
+    // is paid. The retry's claim then matches zero, because a paid row is not "approved" any
+    // more. Saying "lost-claim" there is a false answer about a payout that did land - not a
+    // double write, but the same kind of untrue sentence this whole gate exists to remove -
+    // so the claim's zero match re-reads the row and answers with it.
+    const { client, tx } = fakeClient(approvedRow());
+    const paidRow = { ...approvedRow(), status: "paid" };
+    tx.withdrawal_requests.updateMany.mockResolvedValue({ count: 0 });
+    tx.withdrawal_requests.findUnique.mockResolvedValue(paidRow);
+    const aborted = Object.assign(
+      new Error("Transaction API error: Transaction with { txnNumber: 7 } has been aborted."),
+      { code: "P2028" },
+    );
+    const realTransaction = client.$transaction;
+    let calls = 0;
+    client.$transaction = jest.fn(async (fn: any) => {
+      calls += 1;
+      if (calls === 1) {
+        // The server applied it; the client saw the abort.
+        await fn(tx);
+        throw aborted;
+      }
+      return fn(tx);
+    });
+
+    const outcome = await decideWithdrawalById(
+      { id: "wd_1", action: "pay", actor: "admin", settledMinor: 50_000, payoutReference: "PMB-1", now: NOW },
+      client as any,
+    );
+
+    expect(client.$transaction).toHaveBeenCalledTimes(2);
+    expect(outcome.ok).toBe(true);
+    expect(String((outcome as any).withdrawal?.status)).toBe("paid");
+    expect(client.$transaction).not.toBe(realTransaction);
+  });
+
+  it("retries the abort Prisma 6.10.1 actually raises for a lost transaction", async () => {
+    // The measured shape, not the documented one: P2028 with "has been aborted" in it and no
+    // "write conflict" anywhere. The case above uses a hand-made P2034 WriteConflict, which
+    // is what Prisma documents - so dropping the abort arm from isWriteConflict leaves that
+    // one green, and this is the case that pins the arm the fix actually rests on.
+    const { client } = fakeClient(approvedRow());
+    const realTransaction = client.$transaction;
+    const aborted = Object.assign(
+      new Error("Transaction API error: Transaction with { txnNumber: 3 } has been aborted."),
+      { code: "P2028" },
+    );
+    client.$transaction = jest
+      .fn()
+      .mockRejectedValueOnce(aborted)
+      .mockImplementation(realTransaction);
+    const outcome = await decideWithdrawalById(
+      { id: "wd_1", action: "pay", actor: "admin", settledMinor: 50_000, payoutReference: "PMB-1", now: NOW },
+      client as any,
+    );
+    expect(outcome.ok).toBe(true);
+    expect(client.$transaction).toHaveBeenCalledTimes(2);
+  });
+
+  it("says nothing was written when the conflicts never stop", async () => {
+    const { client } = fakeClient(approvedRow());
+    client.$transaction = jest.fn().mockRejectedValue(conflict());
+    const outcome = await decideWithdrawalById(
+      { id: "wd_1", action: "pay", actor: "admin", settledMinor: 50_000, payoutReference: "PMB-1", now: NOW },
+      client as any,
+    );
+    expect(outcome.ok).toBe(false);
+    expect((outcome as any).status).toBe(409);
+    expect((outcome as any).message).toContain("nothing was written");
+  }, 20000);
+});
+
+describe("the balance the payout reads is the transaction's", () => {
+  it("reads the shop ledger through the transaction client, not the plain one", async () => {
+    const { client, tx } = fakeClient(approvedRow());
+    const outcome = await decideWithdrawalById(
+      { id: "wd_1", action: "pay", actor: "admin", settledMinor: 50_000, payoutReference: "PMB-1", now: NOW },
+      client as any,
+    );
+    expect(outcome.ok).toBe(true);
+    // The refusal is only worth what its read is worth. Swapping tx for prisma at the
+    // readShopLedger call turns this red.
+    expect(tx.ledger_entries.findMany).toHaveBeenCalled();
+    // The module-level client is the one a read outside the transaction would use, and it
+    // is not read at all on this path.
+    const prismaMock = require("@packages/libs/prisma").default;
+    expect(prismaMock.ledger_entries.findMany).not.toHaveBeenCalled();
   });
 });
