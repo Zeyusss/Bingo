@@ -493,7 +493,7 @@ describe("a swept claim and its use", () => {
       seen.push(depth.value);
       return giveBack(args);
     });
-    prisma.$transaction = async (fn: any) => {
+    (prisma as any).$transaction = async (fn: any) => {
       depth.value += 1;
       try {
         return await fn(prisma);
@@ -518,7 +518,7 @@ describe("a swept claim and its use", () => {
     });
     store.usages.push({ couponId: "c1", userId: "u1", count: 1 });
     const transaction = jest.fn();
-    prisma.$transaction = transaction;
+    (prisma as any).$transaction = transaction;
 
     const claimed = await claimWith({ ...base, prisma, perUserLimit: 1 });
 
