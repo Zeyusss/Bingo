@@ -13,7 +13,14 @@ import { refundLine, refundStatusOf, type RefundStatus } from "apps/user-ui/src/
 // The case row's refund words are not the order's, and a cash order has no order
 // refund status at all, so the cash money line is read from the copy module that
 // owns both vocabularies rather than mapped across here.
-import { caseCashRefundLineFor, noRefundSentence } from "@packages/utils/refund-copy";
+import {
+  REFUSAL_FOLLOW_UP_HREF,
+  REFUSAL_FOLLOW_UP_LEAD,
+  REFUSAL_FOLLOW_UP_LINK,
+  caseCashRefundLineFor,
+  noRefundOrderLine,
+  noRefundSentence,
+} from "@packages/utils/refund-copy";
 import { isCashOnDelivery } from "@packages/utils/payment-method";
 import { Loader2 } from "lucide-react";
 import Link from "next/link";
@@ -230,9 +237,26 @@ const page = () => {
         <p className="text-sm text-red-600">{loadError}</p>
       ) : orderCase ? (
         <div className="rounded-lg border border-gray-200 bg-white p-4">
-          <p className="text-sm text-gray-800">{caseSentence(String(orderCase.status), orderCase.decisionOutcome, orderCase.decisionAmountMinor, orderCase.reasonCode)}</p>
-          {orderCase.decisionOutcome === "no_refund" ? (
-            <p className="mt-2 text-sm text-gray-700">The order stands as it was.</p>
+          <p className="text-sm text-gray-800">
+            {caseSentence(String(orderCase.status), orderCase.decisionOutcome, orderCase.decisionAmountMinor, orderCase.reasonCode)}
+            {orderCase.decisionOutcome === "no_refund" ? (
+              // A refusal is the one decision that leaves the buyer with nothing to do
+              // about it, so it carries the same offer, in the same words and to the
+              // same page, as the order page's own refusal line.
+              <>
+                {" "}
+                {REFUSAL_FOLLOW_UP_LEAD}{" "}
+                <Link href={REFUSAL_FOLLOW_UP_HREF} className="text-blue-600 underline whitespace-nowrap">
+                  {REFUSAL_FOLLOW_UP_LINK}
+                </Link>
+                .
+              </>
+            ) : null}
+          </p>
+          {orderCase.decisionOutcome === "no_refund" && noRefundOrderLine(orderCase.reasonCode) ? (
+            // Not printed under every refusal: the reason says what happened to the
+            // order, and one of the reasons says it was changed.
+            <p className="mt-2 text-sm text-gray-700">{noRefundOrderLine(orderCase.reasonCode)}</p>
           ) : null}
           {orderCase.decidedAt ? (
             <p className="mt-2 text-xs text-gray-500">Decided on {dateWords(orderCase.decidedAt)}.</p>

@@ -7,7 +7,13 @@ import React, { useEffect, useState } from "react";
 import { toast } from "react-hot-toast";
 import { formatEgp } from "@packages/utils/currency";
 import { caseRefusedLine, orderAfterCancel, refundFailedLine, refundLine, refundStatusOf } from "apps/user-ui/src/shared/refund-status";
-import { caseCashRefundLineFor, orderCashRefundLineFor } from "@packages/utils/refund-copy";
+import {
+  REFUSAL_FOLLOW_UP_HREF,
+  REFUSAL_FOLLOW_UP_LEAD,
+  REFUSAL_FOLLOW_UP_LINK,
+  caseCashRefundLineFor,
+  orderCashRefundLineFor,
+} from "@packages/utils/refund-copy";
 import { isCashOnDelivery } from "@packages/utils/payment-method";
 import { orderStatusLabel } from "@packages/utils/order-status";
 import { paymentDeclineOf } from "apps/user-ui/src/shared/payment-decline";
@@ -697,9 +703,9 @@ const page = () => {
             <span className="font-semibold">Case decision:</span>{" "}
             <span className="font-medium">
               {caseRefused}{" "}
-              If you have another problem with this order,{" "}
-              <Link href="/contact" className="text-blue-600 underline whitespace-nowrap">
-                contact us
+              {REFUSAL_FOLLOW_UP_LEAD}{" "}
+              <Link href={REFUSAL_FOLLOW_UP_HREF} className="text-blue-600 underline whitespace-nowrap">
+                {REFUSAL_FOLLOW_UP_LINK}
               </Link>
               .
             </span>

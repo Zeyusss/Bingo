@@ -195,6 +195,34 @@ export const noRefundReasonClause = (reason?: string | null): string | null => {
 };
 
 /**
+ * The route out of a refusal: the words, and where the link goes.
+ *
+ * A no_refund decision is the one thing a buyer reads that leaves them with nothing
+ * to do about it, so both screens that print it also offer the way to follow it up.
+ * The sentence is kept in pieces because the middle of it is a link: the buyer's page
+ * builds the anchor, and this module holds the words and the destination, so the two
+ * screens cannot drift into two different offers of the same help.
+ */
+export const REFUSAL_FOLLOW_UP_LEAD = "If you have another problem with this order,";
+export const REFUSAL_FOLLOW_UP_LINK = "contact us";
+export const REFUSAL_FOLLOW_UP_HREF = "/contact";
+
+/**
+ * What a refusal leaves the buyer with, or null when there is nothing true to say.
+ *
+ * This was one string printed under every no_refund decision. "this order has already
+ * been put right" is the one reason that says something happened to the order, so the
+ * unchanged line under it contradicted the clause directly above it: the buyer read
+ * that the order had been put right and that it stood as it was, in two consecutive
+ * lines. A case that was put right says so in its own clause and is not also told that
+ * nothing changed.
+ */
+export const noRefundOrderLine = (reason?: string | null): string | null => {
+  if ((reason ?? "").trim() === "already_made_whole") return null;
+  return "The order stands as it was.";
+};
+
+/**
  * The one sentence a buyer is shown when their case decided no refund, with the
  * reason's clause appended when the decision recorded one.
  *
