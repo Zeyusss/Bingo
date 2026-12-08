@@ -187,8 +187,15 @@ export const getAdminAbandonmentAnalytics = async (
       prisma.orders.count({
         where: { status: 'Paid', isDeleted: false, createdAt: { gte: thirtyDaysAgo } },
       }),
+      // Abandoned checkouts are counted whether or not the retention sweep has
+      // soft-deleted them (row 451). `isDeleted` records retention, not a
+      // correction of history: the seller handler's abandoned read above already
+      // keeps that asymmetry (row 271). Filtering it here took a swept row out
+      // of the denominator while its checkout still happened, so the rate drifted
+      // up for unchanged behaviour as the sweep ran - latent today only because
+      // the sweep's window and this one are both 30 days.
       prisma.orders.count({
-        where: { status: 'abandoned', isDeleted: false, createdAt: { gte: thirtyDaysAgo } },
+        where: { status: 'abandoned', createdAt: { gte: thirtyDaysAgo } },
       }),
       // The third bucket (row 410): a checkout that started and has not
       // finished - a session with no money behind it, or cash on delivery
@@ -210,7 +217,7 @@ export const getAdminAbandonmentAnalytics = async (
         where: { status: 'Paid', isDeleted: false, createdAt: { gte: sevenDaysAgo } },
       }),
       prisma.orders.count({
-        where: { status: 'abandoned', isDeleted: false, createdAt: { gte: sevenDaysAgo } },
+        where: { status: 'abandoned', createdAt: { gte: sevenDaysAgo } },
       }),
     ]);
 
@@ -224,8 +231,10 @@ export const getAdminAbandonmentAnalytics = async (
         where: { ...netSaleOrderWhere(), createdAt: { gte: thirtyDaysAgo } },
         select: NET_MONEY_SELECT,
       }),
+      // The same set the abandoned count above reads (row 451): money that never
+      // arrived does not come back when the retention sweep touches the row.
       prisma.orders.aggregate({
-        where: { status: 'abandoned', isDeleted: false, createdAt: { gte: thirtyDaysAgo } },
+        where: { status: 'abandoned', createdAt: { gte: thirtyDaysAgo } },
         _sum: { total: true },
       }),
     ]);
@@ -236,10 +245,11 @@ export const getAdminAbandonmentAnalytics = async (
 
     // Recovery email effectiveness
     const recoveryEmailsSent = await prisma.orders.count({
+      // `pendingRecovery` is totalAbandoned minus this figure, so it has to count
+      // the same abandoned set the funnel counts (row 451).
       where: {
         status: 'abandoned',
         recoveryEmailSentAt: { not: null },
-        isDeleted: false,
         createdAt: { gte: thirtyDaysAgo },
       },
     });
@@ -249,7 +259,6 @@ export const getAdminAbandonmentAnalytics = async (
       where: {
         order: {
           status: 'abandoned',
-          isDeleted: false,
           createdAt: { gte: thirtyDaysAgo },
         },
       },
@@ -290,9 +299,10 @@ export const getAdminAbandonmentAnalytics = async (
         // Every checkout that started: completed, abandoned, awaiting payment
         // and cancelled. The four add up to the first stage, and both rates are
         // over that same denominator (row 410). Abandoned rows are soft-deleted
-        // by the lifecycle sweep and this read filters isDeleted:false, so they
-        // leave the denominator as the sweep runs and the rate drifts up for
-        // unchanged behaviour; pre-existing, filed separately.
+        // by the lifecycle sweep on a retention timer; none of the abandoned
+        // reads here filter on that flag (row 451), so a swept row keeps its
+        // place in the denominator and the rate does not move for unchanged
+        // behaviour when the sweep's window changes.
         totalCheckoutsStarted: started,
         totalCompleted: totalPaid,
         totalAbandoned,
