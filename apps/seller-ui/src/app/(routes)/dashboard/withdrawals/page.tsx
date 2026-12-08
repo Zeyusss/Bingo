@@ -252,7 +252,7 @@ const WithdrawalsPage = () => {
           {owedMinor > 0 ? null : refundReservedMinor > 0 ? (
             <p className="mt-2 text-sm leading-relaxed text-gray-600">
               {heldMinor > 0
-                ? `${egp(refundReservedMinor, currency)} of your earnings is going back to buyers in refunds that have not finished processing, and ${egp(heldMinor, currency)} is on hold while we settle a case on one of your orders. Neither is part of the figure above.`
+                ? `${egp(refundReservedMinor, currency)} of your earnings is going back to buyers in refunds that have not finished processing, and ${egp(heldMinor, currency)} is on hold for an open case on one of your orders. Neither is part of the figure above.`
                 : `${egp(refundReservedMinor, currency)} of your earnings is going back to buyers in refunds that have not finished processing. It is not part of the figure above.`}
             </p>
           ) : availableClause ? (

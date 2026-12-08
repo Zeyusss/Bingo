@@ -129,7 +129,7 @@ it("names reserved refunds and a hold in one sentence when both are present", as
   await waitFor(() =>
     expect(
       screen.getByText(
-        /180\.00 EGP of your earnings is going back to buyers in refunds that have not finished processing, and 50\.00 EGP is on hold while we settle a case on one of your orders\. Neither is part of the figure above\./,
+        /180\.00 EGP of your earnings is going back to buyers in refunds that have not finished processing, and 50\.00 EGP is on hold for an open case on one of your orders\. Neither is part of the figure above\./,
       ),
     ).toBeTruthy(),
   );
