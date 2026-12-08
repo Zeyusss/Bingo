@@ -643,6 +643,76 @@ describe("the coupon discount line", () => {
 });
 
 describe("a partial refund on an order that is not marked refunded", () => {
+  it("reverses the earning of a delivered order refunded through the dispute route, once", async () => {
+    // What the delivery-dispute route does to a delivered order: it writes
+    // refundStatus "refunded" and refundedMinor as the total, then hands the order
+    // to this writer under the route's own event id. Two things have to hold, and
+    // the second is the one a repeat gets wrong: the reversal exists, and a second
+    // sync under the same id answers already-settled instead of writing a second
+    // row. A reversal applied twice would make the balance low, and nobody looks
+    // for that direction.
+    const fresh = await makeShop();
+    const orderId = await makeOrder({ shopId: fresh.shopId, deliveredAt: "2026-11-25T10:00:00Z" });
+    await syncSellerLedgerForOrder(orderId);
+    await setOrder(orderId, { refundStatus: "refunded", refundedMinor: 50000 });
+
+    await syncSellerLedgerForOrder(orderId, { refundEventId: "delivery-dispute" });
+    await syncSellerLedgerForOrder(orderId, { refundEventId: "delivery-dispute" });
+
+    const rows = await rowsFor(orderId);
+    const reversals = rows.filter((row) => row.entryType === "sale_reversal");
+    expect(reversals).toHaveLength(1);
+    expect(reversals[0].amountMinor).toBe(45000);
+    // The key is the order and the reversal kind, and it is not the earning row's
+    // key nor the hand-refund marker's: a key that collides with the earning would
+    // be read as the earning already written, which is how a movement disappears.
+    expect(reversals[0].idempotencyKey).toBe(`order:${orderId}:reversal:delivery-dispute`);
+    expect(rows.map((row) => row.idempotencyKey)).toContain(`order:${orderId}:earning`);
+    expect(new Set(rows.map((row) => row.idempotencyKey)).size).toBe(rows.length);
+    expect(reversals[0].idempotencyKey).not.toBe(`order:${orderId}:earning`);
+
+    const balance = walletBalanceOf(await readShopLedger(fresh.shopId), {
+      now: new Date("2026-12-20T00:00:00Z"),
+      heldMinor: 0,
+      pendingRequestMinor: 0,
+    });
+    expect(balance.grossEarnedMinor).toBe(0);
+    expect(balance.reversedMinor).toBe(45000);
+  });
+
+  it("writes no reversal for a manual refund the provider never sent", async () => {
+    // "manual" means the provider answered that it has no refund for this order.
+    // No money went back, so no money may come out of the wallet. This holds only
+    // because the writer's gate asks for the status to be exactly "refunded"; the
+    // day that widens to read refundedMinor instead, this case fails first.
+    const fresh = await makeShop();
+    const orderId = await makeOrder({ shopId: fresh.shopId, deliveredAt: "2026-11-25T10:00:00Z" });
+    await syncSellerLedgerForOrder(orderId);
+    await setOrder(orderId, { refundStatus: "manual", refundedMinor: 50000 });
+
+    await syncSellerLedgerForOrder(orderId, { refundEventId: "delivery-dispute" });
+
+    expect((await rowsFor(orderId)).filter((row) => row.entryType === "sale_reversal")).toHaveLength(0);
+    const balance = walletBalanceOf(await readShopLedger(fresh.shopId), {
+      now: new Date("2026-12-20T00:00:00Z"),
+      heldMinor: 0,
+      pendingRequestMinor: 0,
+    });
+    expect(balance.grossEarnedMinor).toBe(45000);
+  });
+
+  it("writes no earning and no reversal for an order cancelled before delivery", async () => {
+    // The negative guarantee: the cancel route only reaches orders that never
+    // delivered, so there is nothing to earn and nothing to take back.
+    const fresh = await makeShop();
+    const orderId = await makeOrder({ shopId: fresh.shopId, status: "Cancelled", deliveryStatus: "Cancelled" });
+    await setOrder(orderId, { refundStatus: "refunded", refundedMinor: 50000 });
+
+    await syncSellerLedgerForOrder(orderId, { refundEventId: "delivery-dispute" });
+
+    expect(await rowsFor(orderId)).toHaveLength(0);
+  });
+
   it("never turns a change in what the order is worth into a reversal", async () => {
     // The gate has to be observable, or it is a comment. A settled refund is one
     // way the money owed can open up; an order edited down after the seller was

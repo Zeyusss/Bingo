@@ -529,7 +529,7 @@ const ALLOW = [
       "prisma.orders.updateMany({ where: { id: order.id, status: \"abandoned\", AND: [unset(\"needsReconciliationAt\")], }, data: { status: \"Cancelled\", ...refundRecord(refunded, order.total), paymentIntentId: paymentIntent.id, }, })",
     reason:
       "Deliberate: a stamped order belongs to the person reconciling it, not to this handler, and the comment says so. The refund did happen; the order's books are the person's to close.",
-    fnHash: "cc0bce49727d4abd",
+    fnHash: "ae48ffab1468cb0d",
   },
   {
     rule: "A",
@@ -539,7 +539,7 @@ const ALLOW = [
       "prisma.orders.updateMany({ where: { id: share.id, status: \"pending_payment\" }, data: { platformFeeMinor: share.feeMinor, fundsHeldBy }, })",
     reason:
       "Writes the per-order fee share and who is holding the money, in one write so the two cannot disagree. A miss means the order completed or vanished between read and write; the intent-level fee is still recorded by recordPlatformFee and the admin list prints feeRecorded:false, so the gap is visible rather than silent. A missed fundsHeldBy is the same gap: the order reads as one paid before the switch, which keeps its money out of the seller's wallet rather than counting money the platform does not hold.",
-    fnHash: "1d0bf910bd355bf7",
+    fnHash: "4b562575cdf4b6c0",
   },
   {
     rule: "A",
@@ -549,7 +549,7 @@ const ALLOW = [
       "prisma.orders.updateMany({ where: { sessionId, status: \"pending_payment\", AND: [unset(\"paymentIntentId\")] }, data: { paymentIntentId: paymentIntent.id }, })",
     reason:
       "The attach lands once per session, so a miss means the orders already carry an intent or are no longer pending_payment. It can also mean a cancellation closed the orders between the Stripe mint and this write, which is why the live-order re-check after the mint counts pending and abandoned orders again and, when none is left to pay for, cancels the intent and answers 409 with checkout_closed, logging a cancel that fails because the intent is then payable and somebody has to know. Without that re-check the miss leaves a payable intent attached to nothing while the handler hands the buyer a client secret. The case is pinned by the spec case named \"cancels an intent it minted after the orders closed underneath it\" in tests/unit/create-payment-intent.spec.ts, which asserts paymentIntents.cancel with pi_1 and a 409; the name, not a line number, because the number drifts. The function also decides `fundsHeldBy` for the fee it records, now from the intent's own `transfer_data.destination` rather than from whether it carries an application fee: an intent minted before the charge moved onto the platform account can carry a fee that floored to zero and still transfer the sale to the seller, and reading the fee as a proxy recorded the platform as the holder of money it never holds.",
-    fnHash: "62230d3e15ca0243",
+    fnHash: "5cde562ad388cbbf",
   },
   {
     rule: "A",

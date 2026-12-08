@@ -3321,6 +3321,22 @@ export const resolveDeliveryDispute = async (
       if (!refundRecorded) {
         await alertAdminsRefundNotRecorded(order, refundOutcome);
       }
+      // The seller's side of this refund. The order is written "refunded" above, so
+      // the writer's ordinary gate takes the money back out of the wallet: a
+      // delivered order earned there at delivery, and this is the route a delivered
+      // order reaches, because the buyer's cancel route refuses anything already
+      // Packed, Shipped, Out for Delivery or Delivered and sends them here.
+      //
+      // The event id is the route's own, so a retry or a re-entered request answers
+      // already-settled instead of writing a second reversal. A reversal applied
+      // twice would make the balance low, and nobody looks for that direction.
+      //
+      // Only when the order could say the refund happened: the writer derives the
+      // reversal from the order's own status, and a record write that failed leaves
+      // it unwritten rather than guessed. That failure already alerts an admin.
+      if (refundOutcome === "refunded" && refundRecorded) {
+        await syncSellerLedgerQuietly(orderId, logger, { refundEventId: "delivery-dispute" });
+      }
     }
 
     const title = resolution === "delivered" ? "Delivery dispute closed" : "Delivery dispute: order cancelled";
