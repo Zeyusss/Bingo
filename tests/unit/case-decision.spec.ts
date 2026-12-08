@@ -254,6 +254,34 @@ describe("cash writes no ledger row until an admin settles it", () => {
     expect(orderRow.refundStatus).toBe("manual_pending");
   });
 
+  it("stamps the order when the hand refund starts, so it can age in the queue", async () => {
+    provider(async () => ({ provider: "cod", refunded: false, pending: false, manual: true, message: "by hand" }));
+    await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+    // The refunds queue orders by refundLastAttemptAt ascending, and a missing
+    // field sorts before every date, so a hand refund with no stamp sits on page
+    // one for as long as it is open and pushes the rows a person can settle
+    // behind it. The transition is the attempt: it is when a person has to start
+    // paying, and the field means "when the last try was", so it ages against the
+    // provider retries it shares the queue with.
+    const orderWrite = prisma.__tx.orders.updateMany.mock.calls
+      .map(([arg]: any[]) => arg)
+      .find((arg: any) => arg?.data?.refundStatus === "manual_pending");
+    expect(orderWrite).toBeTruthy();
+    expect(orderWrite.data.refundLastAttemptAt).toBeInstanceOf(Date);
+  });
+
+  it("leaves the attempt stamp alone when the provider sent the refund", async () => {
+    provider(async () => ({ provider: "stripe", refunded: true, pending: false, message: "refunded" }));
+    await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+    // A provider refund is not a hand payout: nothing has to be aged against a
+    // person's queue, and stamping it here would make the field mean two things.
+    const orderWrite = prisma.__tx.orders.updateMany.mock.calls
+      .map(([arg]: any[]) => arg)
+      .find((arg: any) => arg?.data?.refundStatus === "refunded");
+    expect(orderWrite).toBeTruthy();
+    expect(orderWrite.data.refundLastAttemptAt).toBeUndefined();
+  });
+
   it("tells the buyer the refund is still owed and with the team, not that it is done", async () => {
     provider(async () => ({ provider: "cod", refunded: false, pending: false, manual: true, message: "by hand" }));
     await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });

@@ -1109,6 +1109,16 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
                       : "A hand refund was started and has not been finished.",
                     // The decision's own amount is what the person has to send.
                     refundOwedMinor: check.amountMinor,
+                    // The refunds queue orders by this field ascending, and a
+                    // missing one sorts before every date: without a stamp here
+                    // a hand refund sits on the queue's first page for as long as
+                    // it is open, in front of the rows a person can settle. The
+                    // transition is the attempt - it is when someone has to start
+                    // paying - and the field means "when the last try was", so the
+                    // row ages against the provider retries beside it. The
+                    // reconciliation job claims only "pending" rows, so this
+                    // cannot make it try to send a cash refund.
+                    refundLastAttemptAt: new Date(),
                   }
                 : {}),
             },
