@@ -17,10 +17,11 @@
 // The split is packages/utils/platform-fee's splitSessionFee, the same function the
 // checkout writes with, so a repaired row cannot disagree with a row written live.
 //
-// Usage:
-//   npx ts-node scripts/repair-orphaned-platform-fees.ts              # report only (default)
-//   npx ts-node scripts/repair-orphaned-platform-fees.ts --apply      # write
-//   npx ts-node scripts/repair-orphaned-platform-fees.ts --session <id> --apply
+// Usage (the repo's path aliases need the register hook, or the import of the shared
+// stripe client fails on the first line):
+//   npx ts-node -r tsconfig-paths/register scripts/repair-orphaned-platform-fees.ts
+//   npx ts-node -r tsconfig-paths/register scripts/repair-orphaned-platform-fees.ts --apply
+//   npx ts-node -r tsconfig-paths/register scripts/repair-orphaned-platform-fees.ts --session <id> --apply
 //
 // Report-only is the default: a script that writes a money column does not write because
 // someone ran it to look. Every write is guarded on the marker still being null and the stored fee
@@ -36,6 +37,10 @@ import { planFeeRepair } from "../packages/utils/platform-fee";
 // nothing - which is a fee and a permanent marker written onto an order that never paid one.
 import { isCashOnDelivery } from "../packages/utils/payment-method";
 import { stripe } from "../apps/order-service/src/controllers/order/shared";
+import {
+  orphanedFeeWhere,
+  orphanedFeeWriteWhere,
+} from "../apps/order-service/src/utils/platform-fee-repair-filters";
 
 const prisma = new PrismaClient();
 const argv = process.argv.slice(2);
@@ -67,18 +72,7 @@ type Row = {
 
 const main = async () => {
   const rows = (await prisma.orders.findMany({
-    where: {
-      // Zero AND unmarked, not unmarked alone. The marker is nullable with no default and
-      // was added after the fee column, so every order paid before it shipped carries a
-      // real fee with no marker - already recorded, and the one thing this repair must
-      // never touch. A stored fee is the platform's own answer whether or not the marker
-      // exists; zero with no marker is the only pair that means "nobody knows".
-      platformFeeMinor: 0,
-      platformFeeRecordedAt: null,
-      paymentIntentId: { not: null },
-      isDeleted: false,
-      ...(sessionArg ? { sessionId: sessionArg } : {}),
-    },
+    where: orphanedFeeWhere(sessionArg) as any,
     select: {
       id: true,
       sessionId: true,
@@ -117,12 +111,17 @@ const main = async () => {
       continue;
     }
 
-    // The whole session's rows, not just the unmarked ones: the fee is split across the
-    // session, and the orders that did get their share are part of the denominator.
+    // The split's population is the session's rows as the live path read them when the fee
+    // was taken: every order in the session, with no isDeleted filter. The checkout's own
+    // rows query is `{ sessionId, status: "pending_payment" }`, so a sibling deleted since
+    // then was in the split at mint and keeps its share now. Filtering it out would move its
+    // share onto the survivor - 5000 minor of another order's fee - and the shares summing to
+    // less than the fee across the rows actually written is the correct outcome: the deleted
+    // order's share was never written and must not be moved.
     const sessionId = intentRows[0]?.sessionId ?? null;
-    const sessionRows = sessionId
+    const splitRows = sessionId
       ? ((await prisma.orders.findMany({
-          where: { sessionId, isDeleted: false },
+          where: { sessionId, status: "pending_payment" } as any,
           select: { id: true, total: true, discountAmount: true },
           orderBy: { id: "asc" },
         })) as Array<{ id: string; total: number | null; discountAmount: number | null }>)
@@ -132,12 +131,12 @@ const main = async () => {
     // is gone by now (the redis session expires), so it is rebuilt from the orders, which is
     // the same denominator splitSessionFee falls back to.
     const preCouponTotal =
-      sessionRows.reduce(
+      splitRows.reduce(
         (sum, row) => sum + Number(row.total ?? 0) + Number(row.discountAmount ?? 0),
         0,
       ) || 0;
 
-    const plan = planFeeRepair(intent as any, sessionRows, preCouponTotal);
+    const plan = planFeeRepair(intent as any, splitRows, preCouponTotal);
     if (!plan.ok) {
       unrepairable += 1;
       console.log(
@@ -162,7 +161,7 @@ const main = async () => {
       // number, a row written before the marker column shipped is never overwritten, and a
       // row a later run already repaired is left alone.
       const result = await prisma.orders.updateMany({
-        where: { id: share.id, platformFeeRecordedAt: null, platformFeeMinor: 0 },
+        where: orphanedFeeWriteWhere(share.id) as any,
         data: {
           platformFeeMinor: share.feeMinor,
           platformFeeRecordedAt: new Date(),

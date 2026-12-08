@@ -47,6 +47,10 @@ import { autoDecideWhere, sweepAttemptClaimWhere } from "../../apps/order-servic
 import { claimableCartWhere } from "../../apps/product-service/src/utils/cart-claim-filters";
 import { providerRefundWrite } from "../../apps/order-service/src/utils/reconciliation-refund-write";
 import { sellerLedgerReversalWhere } from "../../apps/order-service/src/utils/seller-ledger-repair-filters";
+import {
+  orphanedFeeWhere,
+  orphanedFeeWriteWhere,
+} from "../../apps/order-service/src/utils/platform-fee-repair-filters";
 import { RESERVATION_REFUND_STATES } from "@packages/utils/seller-ledger";
 
 // Every `{ field: null }` arm has to be paired with `{ field: { isSet: false } }`
@@ -481,5 +485,32 @@ describe("the seller ledger repair selection", () => {
   it("still reads a full refund, whose amount can be absent", () => {
     const where: any = sellerLedgerReversalWhere();
     expect(where.OR[0]).toEqual({ refundStatus: "refunded" });
+  });
+});
+
+describe("the platform-fee repair selection", () => {
+  // Measured on a twelve-row database: eleven rows with the marker absent and one hand-made
+  // explicit null. The plain `platformFeeRecordedAt: null` filter matched exactly one row -
+  // the hand-written null - so the repair printed the two nulls as its whole population and
+  // every real orphan stayed invisible. In report-only mode that reads as "nothing to
+  // repair" rather than "this query is broken", which is the worst way for it to fail.
+  it("matches an order whose marker was never written", () => {
+    const where: any = orphanedFeeWhere();
+    expect(where.AND).toContainEqual(unset("platformFeeRecordedAt"));
+    expect(where.AND).toContainEqual({ platformFeeMinor: 0 });
+    expect(bareNullArms(where)).toEqual([]);
+  });
+
+  it("guards the write on the same two facts it selected on", () => {
+    const where: any = orphanedFeeWriteWhere("o1");
+    expect(where.id).toBe("o1");
+    expect(where.AND).toContainEqual(unset("platformFeeRecordedAt"));
+    expect(where.AND).toContainEqual({ platformFeeMinor: 0 });
+    expect(bareNullArms(where)).toEqual([]);
+  });
+
+  it("narrows to one session only when it is asked to", () => {
+    expect((orphanedFeeWhere() as any).AND).not.toContainEqual({ sessionId: expect.anything() });
+    expect((orphanedFeeWhere("s1") as any).AND).toContainEqual({ sessionId: "s1" });
   });
 });
