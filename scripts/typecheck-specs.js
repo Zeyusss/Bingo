@@ -30,10 +30,30 @@
 // scroll past the part of the log that matters. A gate people skip has stopped
 // working whatever its exit code says.
 //
-// The heap flag is not optional. At Node's default heap the compiler aborts with
-// exit 134 after about half a minute and prints no error at all, which reads as
-// infrastructure rather than as a failure. Measured on a 2 GB box: 32s to the
-// abort, 18-19s to the report with 2048 MB.
+// The heap flag is not optional. At Node's default heap the compiler aborts after
+// about half a minute and prints no error at all, which reads as infrastructure
+// rather than as a failure. Measured on a 2 GB box with nothing else running: 32s to
+// the abort, 18-19s to the report with 2048 MB.
+//
+// A cap far above the machine is not itself the cause, and it is worth saying so
+// because it is the obvious guess. Measured on the same 2 GB box with no swap: 8192
+// returns rc 0 with 174 of 174 in 47s, and 1400 in 59s. The ceiling is only a
+// ceiling; this compiler's need sits under either. What aborts a run is a ceiling
+// that lets it grow past what the machine can back - which the default does - and
+// memory pressure from whatever else is running. So: run this gate alone, and pick a
+// cap the box can back rather than a large number, because a large number buys
+// nothing here and tells you nothing when the run dies.
+//
+// What an abort looks like, so it is not read as a moved baseline: a
+// COMPILER_DID_NOT_FINISH finding, and usually a STALE_BASELINE line about a file
+// the run's own change never touched, because a killed compiler prints part of a
+// list and the rest reads as errors that went away. Both together mean no result.
+// A real STALE_BASELINE comes with a compiler that finished.
+//
+// It comes in two shapes and both land in the same finding: an exit code of 134 from
+// the abort above, or a signal kill, which arrives as `tsc exited null`. Neither is a
+// flake to retry; the retry tells you the same thing until the memory the run needs is
+// actually available.
 const fs = require("node:fs");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
@@ -135,7 +155,9 @@ function audit({ rootDir = ROOT, output, status } = {}) {
     ...fixed.map((error) => ({ kind: "STALE_BASELINE", ...error })),
   ];
   // A compiler that did not finish is a finding of its own: the abort prints no
-  // error, so "no errors parsed" must never be read as "no errors".
+  // error, so "no errors parsed" must never be read as "no errors". It is not a
+  // flake to retry either - see the heap note at the top of this file. Fix the cap
+  // and run it again; do not quote a pass from the run that aborted.
   if (run.status !== 0 && run.status !== 2) {
     findings.push({
       kind: "COMPILER_DID_NOT_FINISH",
