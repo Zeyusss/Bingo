@@ -22,9 +22,13 @@ jest.mock("apps/user-ui/src/hooks/useUser", () => ({
   default: () => ({ user, isLoading: false }),
 }));
 
+// The route is a POST: it scores the catalogue and rewrites the caller's cached
+// picks, so the shelf asks for them with a body rather than a URL. Both verbs are
+// doubled because a mock with only `get` answers `undefined` to the call the
+// component actually makes, and the section then draws nothing at all.
 jest.mock("../../apps/user-ui/src/utils/axiosInstance", () => ({
   __esModule: true,
-  default: { get: jest.fn() },
+  default: { get: jest.fn(), post: jest.fn() },
 }));
 
 // The card and the animator are not what this asserts; the section's own choice
@@ -47,10 +51,10 @@ const elevenProducts = Array.from({ length: 11 }, (_, index) => ({
   title: `Product ${index + 1}`,
 }));
 
-const mockedGet = axiosInstance.get as jest.Mock;
+const mockedPost = axiosInstance.post as jest.Mock;
 
 beforeEach(() => {
-  mockedGet.mockResolvedValue({ data: { recommendations: elevenProducts } });
+  mockedPost.mockResolvedValue({ data: { recommendations: elevenProducts } });
 });
 
 afterEach(cleanup);

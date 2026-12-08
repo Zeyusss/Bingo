@@ -266,6 +266,11 @@ const CSRF_SCOPED_FILES = [
   "apps/product-service/src/routes/cart.routes.ts",
   "apps/product-service/src/routes/wishlist.routes.ts",
   "apps/product-service/src/routes/abandoned-cart.routes.ts",
+  // Row 1031: absent while its one route was a GET, which is outside
+  // CSRF_WRITE_METHODS. The route became a POST - the handler rewrites the caller's
+  // cached picks - so its writes are read here rather than exempted below, because
+  // the route carries userCsrf and an exemption would say it carries none.
+  "apps/recommendation-service/src/routes/recommendation.routes.ts",
 ];
 
 // Row 485: the register above is a list of files this rule reads, and a write in

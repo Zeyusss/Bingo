@@ -36,6 +36,16 @@ jest.mock("@packages/middleware/isAuthenticatedFresh", () => ({
     next();
   },
 }));
+// The route is a write now, so a CSRF check sits in front of its limiter. This file is
+// about the bucket and the ceiling, so the check passes through here rather than being
+// exercised: it is pinned by tests/unit/recommendation-route-is-a-write.spec.ts, which
+// drives the real chain and asserts the check's presence and its order. That spec is the
+// only thing standing between this stub and a route that carries no CSRF check at all, so
+// it moves with this file or not at all.
+jest.mock("@packages/middleware/csrf", () => ({
+  requireCsrf: () => (_req: any, _res: any, next: any) => next(),
+  CSRF_FAILURE_CODE: "CSRF_TOKEN_MISSING",
+}));
 jest.mock("@packages/middleware/authorizeRoles", () => ({
   isAdmin: (_req: any, _res: any, next: any) => next(),
   isSeller: (_req: any, _res: any, next: any) => next(),
@@ -82,7 +92,10 @@ describe("the recommendation read", () => {
     server = started.server;
     const base = started.base;
     call = () =>
-      fetch(`${base}/get-recommendation-products`, { headers: { origin: "http://localhost:3000" } });
+      fetch(`${base}/get-recommendation-products`, {
+        method: "POST",
+        headers: { origin: "http://localhost:3000" },
+      });
   });
 
   afterAll(() => server?.close());
