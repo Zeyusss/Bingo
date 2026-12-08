@@ -382,7 +382,13 @@ describe("settlePendingRefund", () => {
       deps.prisma.notifications.create.mock.calls
         .map((call: any[]) => call[0].data)
         .find((data: any) => data.receiverId === "user-1");
-    expect(buyerCopy(nothingToRefund)).toEqual(buyerCopy(waited));
+    // The day-long wait still tells the buyer the refund is still owed: the order's own
+    // state says the money has not gone back. A provider's nothing-to-refund answer is not
+    // that statement - it does not establish that the buyer ever paid - so that branch
+    // sends the buyer nothing at all rather than a promise it cannot keep or a denial it
+    // cannot prove. Cash keeps its promise, because there the money was certainly taken.
+    expect(buyerCopy(waited)).toBeDefined();
+    expect(buyerCopy(nothingToRefund)).toBeUndefined();
   });
 
   it("says a refund was issued, not that money is on its way", async () => {
@@ -471,24 +477,65 @@ describe("settlePendingRefund", () => {
     const result = await settlePendingRefund(makeOrder({ paymentIntentId: null }), deps);
 
     expect(result.state).toBe("manual");
-    expect(statusWrites(deps)).toEqual([
-      {
-        where: { id: "order-1", refundStatus: "pending" },
-        data: {
-          refundStatus: "manual",
-          refundedMinor: 100_00,
-          refundOwedMinor: 100_00,
-          refundNote:
-            "The payment provider has nothing to refund for this order (No paymentIntentId on record — process refund manually in Stripe dashboard.), so a person has to settle it.",
-        },
-      },
-    ]);
-    expect(titles(deps)).toEqual([
-      "Cancelled order refund needs manual settling",
-      "We still owe you this refund",
-    ]);
+    // The row keeps its status and its person, and stops recording money the answer
+    // cannot back: this branch used to write `refundedMinor` at the full total, which
+    // told every later reader the whole order had been refunded when nothing had moved,
+    // and `refundOwedMinor`, which told the queue the buyer was owed money that may never
+    // have been taken. "No paymentIntentId on record" is not evidence the buyer never
+    // paid - it is evidence this build cannot find out.
+    const [cardWrite] = statusWrites(deps);
+    expect(cardWrite.where).toEqual({ id: "order-1", refundStatus: "pending" });
+    expect(cardWrite.data).toMatchObject({
+      refundStatus: "manual",
+      refundNote:
+        "The payment provider has nothing to refund for this order (No paymentIntentId on record — process refund manually in Stripe dashboard.). That answer does not establish that the buyer was ever charged, so nothing is recorded as refunded or owed until a person checks.",
+    });
+    // Left untouched rather than written null: this branch is not the only writer, and
+    // `refundedMinor` is the cap the next decision reads.
+    expect(cardWrite.data).not.toHaveProperty("refundedMinor");
+    expect(cardWrite.data).not.toHaveProperty("refundOwedMinor");
+    // The admin is told to check. The buyer is told nothing: a manual promise here would
+    // commit the platform to money nobody has established is owed.
+    expect(titles(deps)).toEqual(["Cancelled order refund needs manual settling"]);
   });
 });
+
+  it("keeps a refund a card row already carries", async () => {
+    // The branch is not the only writer of `refundedMinor`: a hand-recorded or settled partial
+    // is money that really went back, and that column is the cap the next decision reads.
+    // Writing null here would let a later decision pay the order's whole total on top of it.
+    const deps = makeDeps({
+      processRefund: jest.fn().mockResolvedValue({ refunded: false, message: "No paymentIntentId on record." }),
+    });
+    await settlePendingRefund(makeOrder({ paymentIntentId: null, refundedMinor: 40_00 }), deps);
+
+    const row = statusWrites(deps)[0];
+    expect(row.data).toMatchObject({ refundStatus: "manual" });
+    expect(row.data).not.toHaveProperty("refundedMinor");
+    expect(row.data).not.toHaveProperty("refundOwedMinor");
+  });
+
+  it("records the amounts only on the rail that certainly took the money", async () => {
+    // The same branch, one field apart: a cash order's money was collected at the door, so
+    // the amount is owed and recorded; a card order's answer does not establish that
+    // anything was taken, so nothing is recorded. A regression that gave the card row the
+    // cash row's amounts, or the cash row the card row's nulls, fails here.
+    const cashDeps = makeDeps({
+      processRefund: jest.fn().mockResolvedValue({ refunded: false, message: "COD order — no payment to refund." }),
+    });
+    await settlePendingRefund(makeOrder({ paymentMethod: "COD" }), cashDeps);
+    const cashRow = statusWrites(cashDeps)[0];
+    expect(cashRow.data).toMatchObject({ refundStatus: "manual", refundedMinor: 100_00, refundOwedMinor: 100_00 });
+
+    const cardDeps = makeDeps({
+      processRefund: jest.fn().mockResolvedValue({ refunded: false, message: "No paymentIntentId on record." }),
+    });
+    await settlePendingRefund(makeOrder({ paymentIntentId: null }), cardDeps);
+    const cardRow = statusWrites(cardDeps)[0];
+    expect(cardRow.data).toMatchObject({ refundStatus: "manual" });
+    expect(cardRow.data).not.toHaveProperty("refundedMinor");
+    expect(cardRow.data).not.toHaveProperty("refundOwedMinor");
+  });
 
   it("keeps a refund the provider is still moving pending, and does not call it issued", async () => {
     // "Live at the provider" counts a pending or requires_action refund: the
@@ -648,9 +695,10 @@ describe("an admin alert with no admin account to receive it", () => {
     expect(statusWrites(deps)).toEqual([
       expect.objectContaining({ data: expect.objectContaining({ refundStatus: "manual" }) }),
     ]);
-    // The buyer is still told (their notice is the only one written); the admin
-    // notice is the one that had nowhere to go.
-    expect(titles(deps)).toEqual(["We still owe you this refund"]);
+    // Neither notice is written now: the admin notice is the one that had nowhere to go,
+    // and this branch sends the buyer nothing because the provider's answer does not
+    // establish that they ever paid.
+    expect(titles(deps)).toEqual([]);
     expect(deps.logger.warning).toHaveBeenCalledWith(
       expect.stringContaining("no admin account exists to tell"),
     );

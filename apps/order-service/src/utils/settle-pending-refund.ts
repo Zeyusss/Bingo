@@ -449,17 +449,28 @@ export const settlePendingRefund = async (
 
     // Nothing to refund at the provider (no payment intent on record): a person
     // settles it, and the buyer is not told a refund is coming.
+    // What this branch may claim is narrower than it used to write. `processRefund`
+    // answers "nothing to refund" for three different reasons - Paymob has no refund
+    // implementation, a Stripe order carries no paymentIntentId, and the provider holds
+    // no refund for it - and not one of them establishes that the buyer was never
+    // charged. So a card order keeps its status and its person, and stops carrying a
+    // commitment the answer cannot back: `refundedMinor` at the full total told every
+    // later reader the whole order had been refunded when nothing had moved, and
+    // `refundOwedMinor` told the queue the buyer was owed money that may never have
+    // been taken. Both are left untouched rather than written null, because this branch
+    // is not the only writer: a row that already carries a hand-recorded or settled
+    // partial has money that really went back, and `refundedMinor` is the cap the next
+    // decision reads - clearing it would let a later decision pay the order's whole total
+    // on top of a refund the buyer already has. Cash is different and stays as it was:
+    // that money was collected at the door, so it is certainly owed.
     const markedManual = await db.orders.updateMany({
       where: { id: order.id, refundStatus: 'pending' },
-      // "manual" still commits the whole order to a refund: a person owes the
-      // buyer that money, and a case must not decide it again on top.
       data: {
         refundStatus: 'manual',
-        refundedMinor: orderTotalMinor(order.total),
-        refundOwedMinor: owedMinor,
+        ...(cash ? { refundedMinor: orderTotalMinor(order.total), refundOwedMinor: owedMinor } : {}),
         refundNote: cash
           ? 'The money for this order was collected in cash, so no payment provider will refund it; a person has to hand it back and record it.'
-          : `The payment provider has nothing to refund for this order (${result.message}), so a person has to settle it.`,
+          : `The payment provider has nothing to refund for this order (${result.message}). That answer does not establish that the buyer was ever charged, so nothing is recorded as refunded or owed until a person checks.`,
       },
     });
     // The same guard the day-old branch uses: another writer may have moved the
@@ -469,15 +480,21 @@ export const settlePendingRefund = async (
     if (markedManual.count !== 1) return { state: 'skipped' };
 
     deps.logger.error(
-      `[order-lifecycle] Order ${order.id} has nothing to refund at the provider (${result.message}); marked refundStatus "manual".`,
+      `[order-lifecycle] Order ${order.id} has nothing to refund at the provider (${result.message}); marked refundStatus "manual"${
+        cash ? ' with the amount recorded as owed' : ' with whatever amounts it already carried left untouched'
+      }.`,
     );
-    // The buyer is about to be told the team has been told: tell it.
     await notifyAdminRefundNeedsManual(
       cash
         ? `Order ${order.id} was cancelled and its money was collected in cash, so there is nothing for the payment provider to refund. A person has to hand the cash back to the buyer and record it.`
-        : `Order ${order.id} was cancelled and the payment provider has nothing to refund for it (${result.message}). Settle the refund manually.`,
+        : `Order ${order.id} was cancelled and the payment provider has nothing to refund for it (${result.message}). That answer does not establish that the buyer was charged, so check before settling anything: the order records no refund and nothing as owed.`,
     );
-    await notifyBuyer('manual');
+    // A card order gets no buyer message here. The manual promise ("you will still be
+    // refunded") commits the platform to money this branch cannot show is owed, and the
+    // alternative sentence - that nothing was paid online - claims the opposite just as
+    // firmly on an answer that says neither. Cash keeps its promise, because there the
+    // money was certainly collected.
+    if (cash) await notifyBuyer('manual');
     return { state: 'manual' };
   } catch (error) {
     deps.logger.error(`[order-lifecycle] Retry of the refund for order ${order.id} failed: ${error}`);
