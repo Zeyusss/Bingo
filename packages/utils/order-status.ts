@@ -148,6 +148,10 @@ export const NET_MONEY_SELECT = {
   // is stated by the money select.
   paymentMethod: true,
   refundedMinor: true,
+  // What of that actually left, which is what `netRevenueOf` subtracts. A reporting
+  // projection that omitted it would read a settled partial refund as a reservation and
+  // report the order at full value - the defect this column exists to end.
+  refundSettledMinor: true,
   // What a person still owes on the order, which is the "owed, not sent" figure
   // the payments page prints beside the net revenue (row 840).
   refundOwedMinor: true,
@@ -192,15 +196,36 @@ export const netRevenueOf = (order: {
   refundedMinor?: number | null;
   refundStatus?: string | null;
   refundUnattributedAt?: Date | string | null;
+  refundSettledMinor?: number | null;
 }): number => {
   const total = Number(order.total ?? 0);
   const recorded = order.refundedMinor ?? null;
+  const settled = order.refundSettledMinor ?? null;
 
   // The money moved but the row cannot attribute it: not revenue at full value.
   if (order.refundUnattributedAt && recorded === null) return 0;
 
+
+  // A row the provider has refunded in full, whatever its marker says. This comes first
+  // because the marker goes stale the other way round: a partial refund settles and sets
+  // it, then the rest is refunded by a status-only writer - the refund job, the webhook's
+  // promotion, a hand refund - which moves the status and the committed figure and not the
+  // marker. Reading the marker first would price a fully refunded order as partly kept.
+  // The status rule subtracts `refundedMinor`, which a fully refunded row carries in full.
+  //
+  // It is also what every row written before the column was read by, so those rows keep
+  // the answer they always had: nothing on them says which of their refunds were partials.
   if (order.refundStatus === "refunded") {
     return recorded === null ? 0 : total - recorded / 100;
+  }
+
+  // What actually left, when the row carries it. This is the field that says money moved
+  // rather than that a refund was committed, so it is the one revenue subtracts on a row
+  // whose status is not "refunded": a settled partial refund used to keep the order at full
+  // value for every reader until the row's status said "refunded", and a settled refund
+  // recorded by a caller that did not move the status never got there at all.
+  if (settled !== null) {
+    return total - Math.max(0, Math.round(Number(settled))) / 100;
   }
 
   // A reservation, or a refund still in flight. The money has not gone back.

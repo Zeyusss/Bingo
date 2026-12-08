@@ -453,7 +453,7 @@ describe("charge.refunded", () => {
         // after another writer has recorded money matches nothing instead of
         // overwriting it.
         where: { id: "o1", OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }, { refundedMinor: 0 }] },
-        data: { refundedMinor: 1000, updatedAt: expect.any(Date) },
+        data: { refundedMinor: 1000, refundSettledMinor: 1000, refundSettledAt: expect.any(Date), updatedAt: expect.any(Date) },
       },
     ]);
     expect(writes.some((w: any) => w.data.refundUnattributedAt)).toBe(false);
@@ -521,7 +521,7 @@ describe("charge.refunded", () => {
 
     const writes = db.orders.updateMany.mock.calls.map((c: any) => c[0]);
     expect(writes).toEqual([
-      { where: { id: "o2", OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }, { refundedMinor: 0 }] }, data: { refundedMinor: 30000, updatedAt: expect.any(Date) } },
+      { where: { id: "o2", OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }, { refundedMinor: 0 }] }, data: { refundedMinor: 30000, refundSettledMinor: 30000, refundSettledAt: expect.any(Date), updatedAt: expect.any(Date) } },
     ]);
     expect(writes.some((w: any) => w.data.refundUnattributedAt)).toBe(false);
   });
@@ -548,7 +548,7 @@ describe("charge.refunded", () => {
     const onO2 = writes.filter((w: any) => w.where?.id === "o2");
     // The figure, then the status: the second write is the one that carries the fix.
     expect(onO2).toHaveLength(2);
-    expect(onO2[0].data).toEqual({ refundedMinor: 40000, updatedAt: expect.any(Date) });
+    expect(onO2[0].data).toEqual({ refundedMinor: 40000, refundSettledMinor: 40000, refundSettledAt: expect.any(Date), updatedAt: expect.any(Date) });
     expect(onO2[1]).toEqual({
       where: {
         id: "o2",
@@ -608,7 +608,7 @@ describe("charge.refunded", () => {
     const writes = db.orders.updateMany.mock.calls.map((c: any) => c[0]);
     const onO1 = writes.filter((w: any) => w.where?.id === "o1");
     expect(onO1).toHaveLength(1);
-    expect(onO1[0].data).toEqual({ refundedMinor: 10000, updatedAt: expect.any(Date) });
+    expect(onO1[0].data).toEqual({ refundedMinor: 10000, refundSettledMinor: 10000, refundSettledAt: expect.any(Date), updatedAt: expect.any(Date) });
   });
 
   it("splits a partial refund that names no order in proportion to the orders", async () => {
@@ -626,8 +626,8 @@ describe("charge.refunded", () => {
 
     const writes = db.orders.updateMany.mock.calls.map((c: any) => c[0]);
     expect(writes).toEqual([
-      { where: { id: "o1", OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }, { refundedMinor: 0 }] }, data: { refundedMinor: 15000, updatedAt: expect.any(Date) } },
-      { where: { id: "o2", OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }, { refundedMinor: 0 }] }, data: { refundedMinor: 15000, updatedAt: expect.any(Date) } },
+      { where: { id: "o1", OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }, { refundedMinor: 0 }] }, data: { refundedMinor: 15000, refundSettledMinor: 15000, refundSettledAt: expect.any(Date), updatedAt: expect.any(Date) } },
+      { where: { id: "o2", OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }, { refundedMinor: 0 }] }, data: { refundedMinor: 15000, refundSettledMinor: 15000, refundSettledAt: expect.any(Date), updatedAt: expect.any(Date) } },
     ]);
     const message = db.notifications.create.mock.calls.map((c: any) => c[0].data.message).join(" ");
     expect(message).toContain("recorded across order o1, o2");

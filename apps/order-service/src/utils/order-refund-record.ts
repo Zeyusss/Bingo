@@ -41,6 +41,44 @@ export const refundRecord = (refunded: boolean, total?: number | null) => ({
 });
 
 /**
+ * What a settled refund writes on the order's settled marker.
+ *
+ * `refundedMinor` counts money committed; `refundSettledMinor` counts money that actually
+ * moved, and it is the figure revenue subtracts. A write that settled `amountMinor` raises
+ * the marker by that amount and never to the total: a part refund followed by the rest
+ * adds 150 to 150, where assigning the total on the second write would leave 450 settled
+ * on a 300 order.
+ *
+ * A row with no marker was written before the column existed, and it has two cases. If its
+ * status already says the refund settled, everything committed on it has moved, and the
+ * marker starts at the committed total this write leaves behind - that reproduces the
+ * status rule such a row is read by today, so this change does not restate it. If the
+ * status says anything else, the only money this write can vouch for is its own, and the
+ * marker starts there. A row that also settled an earlier partial before the column
+ * existed reads low until the one-off pass, which is stated in the change rather than
+ * papered over with a total nothing on the row supports.
+ */
+export const settledMarkerFor = (input: {
+  currentMarker: number | null | undefined;
+  statusBefore: string | null | undefined;
+  amountMovedMinor: number;
+  committedTotalAfterMinor: number;
+  now: Date;
+}): Record<string, unknown> => {
+  if (input.currentMarker === null || input.currentMarker === undefined) {
+    return {
+      refundSettledMinor:
+        input.statusBefore === "refunded" ? input.committedTotalAfterMinor : input.amountMovedMinor,
+      refundSettledAt: input.now,
+    };
+  }
+  return {
+    refundSettledMinor: { increment: input.amountMovedMinor },
+    refundSettledAt: input.now,
+  };
+};
+
+/**
  * `refundedMinor` has exactly one writer shape, and this is it.
  *
  * The column is a running total, and three callers add to it: a case decision, a
@@ -79,7 +117,7 @@ export const recordRefundedMinor = async (input: {
 }): Promise<RefundedMinorOutcome> => {
   const fresh = await input.tx.orders.findUnique({
     where: { id: input.orderId },
-    select: { refundedMinor: true },
+    select: { refundedMinor: true, refundStatus: true, refundSettledMinor: true },
   });
   const alreadyRefunded = Math.max(0, Math.round(Number(fresh?.refundedMinor ?? 0)));
   const remaining = Math.max(0, input.orderTotalMinor - alreadyRefunded);
@@ -116,6 +154,18 @@ export const recordRefundedMinor = async (input: {
       // An increment, never an assignment: it can only add to what the order has
       // already refunded, whoever else is writing.
       refundedMinor: unset ? input.amountMinor : { increment: input.amountMinor },
+      // The settled marker rides this same guarded write, under this same condition: a
+      // refund that moved and a refund that was only committed differ by this field and
+      // by nothing else, so writing them apart is how they drift.
+      ...(input.moneyMoved
+        ? settledMarkerFor({
+            currentMarker: fresh?.refundSettledMinor ?? null,
+            statusBefore: fresh?.refundStatus ?? null,
+            amountMovedMinor: input.amountMinor,
+            committedTotalAfterMinor: alreadyRefunded + input.amountMinor,
+            now: new Date(),
+          })
+        : {}),
       updatedAt: new Date(),
     },
   });
@@ -140,6 +190,10 @@ export const releaseRefundedMinor = async (input: {
   orderId: string;
   amountMinor: number;
 }): Promise<{ ok: true; refundedTotal: number } | { ok: false; reason: "nothing_to_release" | "conflict" }> => {
+  // The settled marker is deliberately not read here and not written below: a released
+  // reservation is money that never moved, so the committed figure comes back off and the
+  // settled one is untouched. Touching it would subtract a refund that no revenue figure
+  // ever counted.
   const fresh = await input.tx.orders.findUnique({
     where: { id: input.orderId },
     select: { refundedMinor: true },
@@ -187,10 +241,11 @@ export const raiseRefundedMinorToTotal = async (input: {
 }): Promise<{ ok: true; refundedTotal: number } | { ok: false; reason: "conflict" }> => {
   const fresh = await input.tx.orders.findUnique({
     where: { id: input.orderId },
-    select: { refundedMinor: true },
+    select: { refundedMinor: true, refundStatus: true, refundSettledMinor: true },
   });
   const recorded = Math.max(0, Math.round(Number(fresh?.refundedMinor ?? 0)));
   if (recorded >= input.totalMinor) return { ok: true, refundedTotal: recorded };
+  const differenceMinor = input.totalMinor - recorded;
   const unset = fresh?.refundedMinor === null || fresh?.refundedMinor === undefined;
   const written = await input.tx.orders.updateMany({
     where: {
@@ -208,7 +263,18 @@ export const raiseRefundedMinorToTotal = async (input: {
     data: {
       // An increment, never an assignment, except on a row that has no amount at
       // all - where there is nothing to lower.
-      refundedMinor: unset ? input.totalMinor : { increment: input.totalMinor - recorded },
+      refundedMinor: unset ? input.totalMinor : { increment: differenceMinor },
+      // The settled marker rises by the same difference, never to the total: a part
+      // refund already settled 150 of a 300 order, and the write that settles the rest
+      // adds the other 150. Assigning the total here would read 450 settled on a 300
+      // order, which is the arithmetic that goes wrong in a part-then-full sequence.
+      ...settledMarkerFor({
+        currentMarker: fresh?.refundSettledMinor ?? null,
+        statusBefore: fresh?.refundStatus ?? null,
+        amountMovedMinor: differenceMinor,
+        committedTotalAfterMinor: input.totalMinor,
+        now: new Date(),
+      }),
       updatedAt: new Date(),
     },
   });

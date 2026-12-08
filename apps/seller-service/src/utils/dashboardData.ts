@@ -144,6 +144,7 @@ export async function fetchShopRevenueData(
     select: {
       total: true,
       refundedMinor: true,
+      refundSettledMinor: true,
       refundStatus: true,
       refundUnattributedAt: true,
       createdAt: true,

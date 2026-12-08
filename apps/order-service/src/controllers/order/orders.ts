@@ -20,6 +20,7 @@ import { stampedOrderStatuses } from "../../utils/reconciliation-statuses";
 import { heldUnitsByProduct, releaseReservation } from "../../utils/stock-reservation";
 import { couponLimitRefusal, giveBackCouponUse, retakeCouponUse } from "../../utils/coupon-claim";
 import { redemptionAlreadyRecorded, redemptionDedupeKey } from "../../utils/coupon-redemption";
+import { settledMarkerFor } from "../../utils/order-refund-record";
 import { recordReconciliation, refundIsUnsettled } from "../../utils/reconciliation-queue";
 import { unset } from "@packages/libs/mongo/unset";
 import {
@@ -1478,6 +1479,10 @@ export const createOrder = async (
           status: true,
           refundStatus: true,
           refundedMinor: true,
+          // The settled part of that figure. The partial write below adds to it in the same
+          // guarded update as the figure itself, so the row says what left rather than only
+          // what was committed (row 1099).
+          refundSettledMinor: true,
           // What a person already has to send for this order, if anyone has priced
           // it. The unsettled-refund write below must not overwrite an amount that
           // was decided by something other than this handler.
@@ -1763,6 +1768,16 @@ export const createOrder = async (
         const totalMajorById = new Map<string, number>(
           refundedOrders.map((order: any) => [order.id, Number(order.total ?? 0)])
         );
+        // The marker and the status each order had when the plan was built. The write below
+        // adds the difference the plan placed, so it has to know whether the row already
+        // carries a marker - in which case the marker increments - or not, in which case
+        // this is its first one.
+        const markerById = new Map<string, number | null>(
+          refundedOrders.map((order: any) => [order.id, order.refundSettledMinor ?? null])
+        );
+        const statusById = new Map<string, string | null>(
+          refundedOrders.map((order: any) => [order.id, order.refundStatus ?? null])
+        );
         let plan = refundsForPlan ? planRefundAllocation(asPlanInput(refundedOrders), refundsForPlan) : null;
 
         // The plan is built from the values read above, and the refund list is a
@@ -1799,7 +1814,22 @@ export const createOrder = async (
                       ],
                     }
                   : { id: allocation.orderId, refundedMinor: allocation.alreadyMinor },
-              data: { refundedMinor: allocation.targetMinor, updatedAt: new Date() },
+              data: {
+                refundedMinor: allocation.targetMinor,
+                // This branch records a refund the provider has already paid back, so what it
+                // adds is settled by definition. The marker rides the same guarded write as
+                // the figure, from the values the plan was built from: the difference this
+                // write added, never the target, so a partial after a partial adds rather
+                // than replacing.
+                ...settledMarkerFor({
+                  currentMarker: markerById.get(allocation.orderId) ?? null,
+                  statusBefore: statusById.get(allocation.orderId) ?? null,
+                  amountMovedMinor: allocation.addedMinor,
+                  committedTotalAfterMinor: allocation.targetMinor,
+                  now: new Date(),
+                }),
+                updatedAt: new Date(),
+              },
             });
             if ((written?.count ?? 0) === 0) {
               conflicted = true;
@@ -1866,6 +1896,7 @@ export const createOrder = async (
               refundedMinor: true,
               // Kept identical to the first read: the plan is rebuilt from these rows
               // and typed by the first one's shape.
+              refundSettledMinor: true,
               refundOwedMinor: true,
               userId: true,
               // Same creation order the first read used, so the rebuilt plan splits
@@ -1881,6 +1912,10 @@ export const createOrder = async (
           }
           for (const order of freshOrders as any[]) {
             totalMajorById.set(order.id, Number(order.total ?? 0));
+            // The rebuilt plan is built from these rows, so the marker and the status the
+            // write reads are the ones on them, not the ones from the first read.
+            markerById.set(order.id, order.refundSettledMinor ?? null);
+            statusById.set(order.id, order.refundStatus ?? null);
           }
         }
 
