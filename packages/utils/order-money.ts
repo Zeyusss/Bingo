@@ -108,7 +108,13 @@ const recordedFeeMinor = (order: {
   const recorded = order.platformFeeMinor;
   if (typeof recorded !== "number" || !Number.isFinite(recorded) || recorded < 0) return null;
   if (recorded === 0 && !order.platformFeeRecordedAt) return null;
-  if (totalMinor <= 0) return null;
+  // An order a coupon took to zero still carries its share of the fee, because the
+  // fee is taken on the pre-coupon total (payment.ts, and the seller carries the
+  // discount by design). Answering null here said the fee was unknown, and the fee
+  // repair went hunting for an order that needs none. This is the repair half of the
+  // row: the negative earning itself needs no change here, because an order whose
+  // coupon left it a small charge has a positive total and never reaches this guard.
+  if (totalMinor <= 0) return Math.round(recorded);
 
   // Nothing went back: the recorded fee, unchanged.
   if (keptMinor >= totalMinor) return Math.round(recorded);
