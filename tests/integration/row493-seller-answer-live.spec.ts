@@ -167,7 +167,7 @@ it("tells the buyer the seller answered, and counts the line", async () => {
   const buyerToken = jwt.sign({ id: buyerId, role: "user" }, "row493-test-secret", { expiresIn: "1h" });
   const sellerToken = jwt.sign({ id: sellerId, role: "seller" }, "row493-test-secret", { expiresIn: "1h" });
 
-  const buyer = await openSocket(buyerToken, "buyer");
+  await openSocket(buyerToken, "buyer");
   const seller = await openSocket(sellerToken, "seller");
   await wait(200);
 
