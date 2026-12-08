@@ -24,6 +24,7 @@ import {
   TicketPercent,
   Store,
   FileText,
+  Wallet,
 } from "lucide-react";
 import PaymentIcon from "apps/seller-ui/src/app/assets/icons/payment";
 
@@ -102,6 +103,15 @@ const SidebarBarWrapper = () => {
               icon={<PaymentIcon fill={getIconColor("/dashboard/payments")} />}
               isActive={activeSidebar === "/dashboard/payments"}
               href="/dashboard/payments"
+            />
+            {/* The wallet is a record and a door: the balance the seller has earned, and the
+                one place they ask for it. Withdrawals stay shut until the flag opens, and the
+                page says so rather than hiding the row. */}
+            <SidebarItem
+              title="Withdrawals"
+              icon={<Wallet size={20} color={getIconColor("/dashboard/withdrawals")} />}
+              isActive={activeSidebar === "/dashboard/withdrawals"}
+              href="/dashboard/withdrawals"
             />
             {/* Where the help-request notification points: the seller answers
                 from here, and the answer lands in the buyer's chat (row 484). */}
