@@ -533,18 +533,21 @@ describe("re-deriving the ledger from the orders", () => {
       ].sort(),
     );
 
-    // And the balance that follows from it, by hand: everything but B has
-    // matured by 12-08 12:00, so 45000 + 15000 + 36000 is available - and the
-    // 9000 refund came off the credit that had not been released yet, so it is
-    // taken from B's 27000 rather than from the available figure. Charging it to
-    // both would take the same money off twice.
+    // And the balance that follows from it, by hand: everything but B has matured by
+    // 12-08 12:00, so 45000 + 15000 + 36000 is available - and the 9000 reversal belongs
+    // to order F, whose credit is one of those matured ones, so it comes off available and
+    // leaves B's unreleased 27000 alone: 87000 available, 27000 still pending.
+    //
+    // This expectation used to read 96000 / 18000, because the attribution was shop-wide:
+    // F's reversal was absorbed by B's pending credit. That was the defect, not the
+    // behaviour, and this test was pinning it.
     const balance = walletBalanceOf(await readShopLedger(fresh.shopId), {
       now: new Date("2026-12-08T12:00:00Z"),
       heldMinor: 0,
       pendingRequestMinor: 0,
     });
-    expect(balance.availableMinor).toBe(96000);
-    expect(balance.pendingReleaseMinor).toBe(18000);
+    expect(balance.availableMinor).toBe(87000);
+    expect(balance.pendingReleaseMinor).toBe(27000);
     expect(balance.grossEarnedMinor).toBe(114000);
     expect(balance.reversedMinor).toBe(9000);
   });

@@ -237,8 +237,10 @@ describe("the balance", () => {
     // "30,000 coming on the 12th" beside "-20,000 available" for the same money.
     const beforeRelease = walletBalanceOf(
       [
-        { entryType: SELLER_ENTRY.earning, direction: "credit", amountMinor: 45000, availableAt: new Date("2026-12-12T00:00:00Z") },
-        { entryType: SELLER_ENTRY.reversal, direction: "debit", amountMinor: 20000, availableAt: null },
+        // Both rows carry the order: a reversal is charged to the order whose credit it
+        // took back, and a row without one cannot be attributed at all.
+        { entryType: SELLER_ENTRY.earning, direction: "credit", amountMinor: 45000, availableAt: new Date("2026-12-12T00:00:00Z"), orderId: "order-1" },
+        { entryType: SELLER_ENTRY.reversal, direction: "debit", amountMinor: 20000, availableAt: null, orderId: "order-1" },
       ],
       { now: new Date("2026-12-08T00:00:00Z") },
     );
