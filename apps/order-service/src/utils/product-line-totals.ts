@@ -1,5 +1,8 @@
 import prisma from "@packages/libs/prisma";
 import { netRevenueOf } from "@packages/utils/order-status";
+// The recorded allocations a decision writes (row 804), and the reader that
+// refuses a row it cannot read rather than taking too little off a product.
+import { storedAllocations, type DecisionLineAllocation } from "./case-rules";
 
 // Row 296. The seller's abandonment card used to load every order for the shop
 // with `include: { items: true }` and add up the line items in JS. Row 271 took
@@ -156,17 +159,26 @@ export const fetchProductLineTotals = async (
   return totals;
 };
 
-// Row 416. fetchProductLineTotals(shopId, "Paid") is gross: a refunded order keeps
-// the status Paid, so its lines counted at full value on the card that tells a
-// seller what they earned. A seller's earnings are what they keep, so this returns
-// how much to take off each product.
+// Row 416, then row 804. fetchProductLineTotals(shopId, "Paid") is gross: a
+// refunded order keeps the status Paid, so its lines counted at full value on the
+// card that tells a seller what they earned. A seller's earnings are what they
+// keep, so this returns how much to take off each product.
 //
-// The rule, since a refund belongs to the order and not to a line: an order's
-// refund is spread across its lines in proportion to each line's value. The
-// order's kept share is netRevenueOf(order) / order.total (the one definition of
-// "net" the money cards use), and each line keeps that share of price x quantity.
-// An order with no refund has share 1 and takes nothing off, so unrefunded shops
-// read exactly what they read before.
+// Row 804 changed what a refund is measured against. A case decision records the
+// lines it gave back (order_cases.decisionLines, and the same allocation on its
+// decision event), so the deduction comes off the products those lines belong to,
+// capped at what the buyer paid for them. Before that the only thing a reader had
+// was the order's refunded amount, and the only place to put it was every line of
+// the order in proportion to value - which is how a product whose line was fully
+// refunded kept showing revenue.
+//
+// The fallback is explicit, and it is the arithmetic this read used before row 804:
+// an order whose refund the recorded decisions do not explain - a provider refund
+// made outside a case, a decision from before the lines were recorded, a refund the
+// decisions only partly account for - is spread over the order's lines by value
+// exactly as it was. An order is never half-allocated: a partial allocation cannot
+// say which of the remaining money belongs to which line, so the whole order falls
+// back rather than guessing at the rest.
 //
 // Only orders that could have been refunded are read (refundedMinor above zero, an
 // unattributed refund, or status "refunded"), so the bulk of the history stays in
@@ -196,20 +208,103 @@ export const fetchRefundedLineDeductions = async (
   const deductions = new Map<string, number>();
   if (refunded.length === 0) return deductions;
 
+  const orderIds = refunded.map((order) => order.id);
   const items = await prisma.order_items.findMany({
-    where: { orderId: { in: refunded.map((order) => order.id) } },
+    where: { orderId: { in: orderIds } },
     select: { orderId: true, productId: true, quantity: true, price: true },
   });
   const byOrder = new Map(refunded.map((order) => [order.id, order]));
 
+  // What each order's decisions gave back, and to which lines.
+  const cases = await prisma.order_cases.findMany({
+    where: { orderId: { in: orderIds } },
+    select: { id: true, orderId: true },
+  });
+  const orderOfCase = new Map(cases.map((row) => [row.id, row.orderId]));
+  const decisionEvents = cases.length
+    ? await prisma.case_events.findMany({
+        where: {
+          caseId: { in: cases.map((row) => row.id) },
+          kind: { in: ["decision", "auto_decision"] },
+        },
+        select: { caseId: true, amountMinor: true, metadata: true },
+      })
+    : [];
+  const recordedByOrder = new Map<string, Array<{ amountMinor: number; allocations: DecisionLineAllocation[] }>>();
+  for (const event of decisionEvents) {
+    const orderId = orderOfCase.get(event.caseId);
+    if (!orderId) continue;
+    const amountMinor = Math.round(Number(event.amountMinor ?? 0));
+    // A decision that moved no money gave no line anything back, so it is not
+    // part of the order's refund and cannot make the record look partial.
+    if (!(amountMinor > 0)) continue;
+    const allocations = storedAllocations(
+      (event.metadata as { lines?: unknown } | null)?.lines,
+      `the refund allocation on case ${event.caseId}`,
+    );
+    const forOrder = recordedByOrder.get(orderId) ?? [];
+    forOrder.push({ amountMinor, allocations });
+    recordedByOrder.set(orderId, forOrder);
+  }
+
+  // The gross each order charged for each product, so an allocation can never take
+  // more off a product than that order put on it.
+  const grossByOrderProduct = new Map<string, number>();
+  for (const item of items) {
+    const key = `${item.orderId}|${item.productId}`;
+    grossByOrderProduct.set(key, (grossByOrderProduct.get(key) ?? 0) + item.price * item.quantity);
+  }
+
+  const allocatedByOrder = new Map<string, Map<string, number>>();
+  for (const order of refunded) {
+    const total = Number(order.total ?? 0);
+    if (!(total > 0)) continue;
+    const moneyBackMinor = Math.round((total - netRevenueOf(order)) * 100);
+    if (!(moneyBackMinor > 0)) continue;
+    const recorded = recordedByOrder.get(order.id) ?? [];
+    if (recorded.length === 0) continue;
+    // Every refunding decision has to have recorded its lines, and their amounts
+    // have to be the money that actually went back. Anything else leaves part of
+    // the refund unattributed, which is the fallback's business.
+    if (recorded.some((decision) => decision.allocations.length === 0)) continue;
+    const recordedMinor = recorded.reduce((sum, decision) => sum + decision.amountMinor, 0);
+    if (recordedMinor !== moneyBackMinor) continue;
+
+    const perProduct = new Map<string, number>();
+    for (const decision of recorded) {
+      for (const allocation of decision.allocations) {
+        perProduct.set(
+          allocation.productId,
+          (perProduct.get(allocation.productId) ?? 0) + allocation.amountMinor,
+        );
+      }
+    }
+    allocatedByOrder.set(order.id, perProduct);
+  }
+
   for (const item of items) {
     const order = byOrder.get(item.orderId);
     if (!order) continue;
+    // An order the allocations explain takes nothing here: its deduction is
+    // written per product below, from the lines the decisions named.
+    if (allocatedByOrder.has(order.id)) continue;
     const total = Number(order.total ?? 0);
     if (!(total > 0)) continue;
     const kept = Math.min(1, Math.max(0, netRevenueOf(order) / total));
     const gross = item.price * item.quantity;
     deductions.set(item.productId, (deductions.get(item.productId) ?? 0) + gross * (1 - kept));
   }
+
+  for (const [orderId, perProduct] of allocatedByOrder) {
+    for (const [productId, amountMinor] of perProduct) {
+      // The cap where the money meets the card. The decision applied the same cap
+      // when it wrote the allocation, so this only bites on a row that says
+      // something the order no longer agrees with.
+      const gross = grossByOrderProduct.get(`${orderId}|${productId}`) ?? 0;
+      const deduction = Math.min(amountMinor / 100, gross);
+      deductions.set(productId, (deductions.get(productId) ?? 0) + deduction);
+    }
+  }
+
   return deductions;
 };
