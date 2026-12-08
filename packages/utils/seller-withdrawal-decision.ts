@@ -67,7 +67,11 @@ export type WithdrawalDecisionInput = {
   payoutReference?: string | null;
   /** What the channel promised at approval, from settlementForIssuer. */
   settlementExpectation?: string | null;
-  /** Which side pays the rail's fees. Null means nobody decided, and the send path refuses. */
+  /**
+   * Which side pays the rail's fees, in the direction the column defines: `true` means the fee
+   * came out of what the seller received, so the seller bears it; `false` means the platform
+   * absorbs it. Null means nobody decided, and the send path refuses.
+   */
   customerBearsFees?: boolean | null;
 };
 

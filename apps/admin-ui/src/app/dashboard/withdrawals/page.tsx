@@ -104,6 +104,10 @@ const WithdrawalsQueuePage = () => {
       const body: Record<string, unknown> = { action: input.action };
       if (input.action === "approve") {
         body.settlementExpectation = promise;
+        // Sent unflipped, and the direction is the column's: `customerBearsFees: true` means the
+        // fee came out of what the seller received (prisma/schema.prisma:1354-1358), which is
+        // what a checked "The seller bears the rail's fees" says. The field's name reads the
+        // other way round because "customer" there is the payout's recipient, not a buyer.
         body.customerBearsFees = sellerBearsFees;
       }
       if (input.action === "decline" || input.action === "fail") body.note = note;
