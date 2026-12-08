@@ -50,7 +50,7 @@ const body = {
   name: "Zeyad",
   phone: "01000000000",
   street: "1 Nile St",
-  city: "Bilbeis",
+  city: "Cairo",
   state: "Sharqia",
   zip: "44621",
   country: "Egypt",
