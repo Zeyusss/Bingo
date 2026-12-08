@@ -17,6 +17,7 @@ import {
   maskIdentifier,
 } from "@packages/utils/seller-payout-destinations";
 import { logger } from "./shared";
+import { writePayoutDestination } from "../../utils/payout-default-guard";
 
 // A seller's payout destinations: where their money can be sent.
 //
@@ -122,17 +123,12 @@ export const createPayoutDestination = async (req: any, res: Response, next: any
     // takeover changes, so it is never payable in the same minute it appears.
     const payableAfter = new Date(Date.now() + DESTINATION_COOLING_MINUTES * 60 * 1000);
 
-    if (body.isDefault === true) {
-      // Clear the flag on whichever row currently holds it, without a filter on an optional
-      // column: `isDefault: true` is a value every row either has or does not.
-      await prisma.seller_payout_methods.updateMany({
-        where: { shopId, isDefault: true },
-        data: { isDefault: false },
-      });
-    }
-
-    const row = await prisma.seller_payout_methods.create({
-      data: {
+    // One write, with the shop's default flag settled: the guard row inside
+    // writePayoutDestination is what makes two concurrent creates that both ask to be the
+    // default unable to both win. A transaction alone does not - see that file for the
+    // measurement and the mechanism.
+    const written = await writePayoutDestination(
+      {
         shopId,
         sellerId: String(req.seller.id),
         type: String(body.type),
@@ -149,7 +145,16 @@ export const createPayoutDestination = async (req: any, res: Response, next: any
         payableAfter,
         isDefault: body.isDefault === true,
       },
-    });
+      { shopId, wantsDefault: body.isDefault === true },
+    );
+    if (!written.ok) {
+      return sendApiError(
+        res,
+        409,
+        "Another change to your payout destinations is being saved right now. Try again in a moment.",
+      );
+    }
+    const row = written.row;
 
     const masked = maskIdentifier(String(body.type), identifier);
     await prisma.seller_payout_audit.create({

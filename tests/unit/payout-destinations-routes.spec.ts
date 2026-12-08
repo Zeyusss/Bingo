@@ -20,6 +20,8 @@ jest.mock("@packages/libs/prisma", () => ({
     seller_payout_audit: { create: jest.fn() },
     withdrawal_requests: { findMany: jest.fn() },
     notifications: { create: jest.fn() },
+    payout_default_guards: { create: jest.fn(), updateMany: jest.fn() },
+    $transaction: jest.fn(),
   },
 }));
 jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
@@ -40,6 +42,7 @@ import { adminWithdrawalQueue } from "../../apps/order-service/src/controllers/o
 import { DESTINATION_COOLING_MINUTES } from "@packages/utils/seller-payout-destinations";
 
 const methods = prisma.seller_payout_methods as any;
+const guards = (prisma as any).payout_default_guards;
 const audits = prisma.seller_payout_audit as any;
 const notifications = prisma.notifications as any;
 const withdrawals = prisma.withdrawal_requests as any;
@@ -91,6 +94,12 @@ beforeEach(() => {
   jest.clearAllMocks();
   (prisma.shops.findUnique as jest.Mock).mockResolvedValue({ id: "shop_1" });
   methods.updateMany.mockResolvedValue({ count: 0 });
+  // The destination write runs inside a transaction that bumps the shop's guard row first;
+  // with this the transaction client is the same mocked prisma, so every case below sees the
+  // calls it always did.
+  (prisma as any).$transaction.mockImplementation(async (fn: any) => fn(prisma));
+  guards.create.mockResolvedValue({ id: "g_1" });
+  guards.updateMany.mockResolvedValue({ count: 1 });
   notifications.create.mockResolvedValue({ id: "n_1" });
   audits.create.mockResolvedValue({ id: "a_1" });
 });
@@ -174,6 +183,159 @@ describe("saving a destination", () => {
     expect(notice.message).toContain("•••• 5678");
     expect(notice.message).toContain("24 hours");
     expect(JSON.stringify(notice)).not.toContain("01012345678");
+  });
+
+  it("takes the shop's guard row first, and does every write inside one transaction", async () => {
+    // Measured at 045c457a: a transaction around the clear and the insert did NOT stop two
+    // concurrent creates from both ending up default, because the two transactions share no
+    // document - each clears a filter that matches nothing on a shop with no default yet, and
+    // each inserts its own row - and Mongo aborts only on a write conflict. The guard row is
+    // the document they share: both bump it, so one is aborted and retried.
+    //
+    // The concurrent pair itself is not expressible in this harness, and this case does not
+    // pretend to: prisma is mocked, so a transaction here always succeeds. It pins the shape
+    // that makes the exclusion possible - the guard is taken, its bump happens inside the
+    // transaction, and neither the clear nor the insert goes around it.
+    const tx = {
+      payout_default_guards: { updateMany: jest.fn(async () => ({ count: 1 })) },
+      seller_payout_methods: {
+        updateMany: jest.fn(async () => ({ count: 1 })),
+        create: jest.fn(async ({ data }: any) => ({ id: "pm_2", ...data })),
+      },
+    };
+    let handed: any = null;
+    (prisma as any).$transaction.mockImplementation(async (fn: any) => {
+      handed = tx;
+      return fn(tx);
+    });
+
+    const res = response();
+    await createPayoutDestination(
+      req({
+        type: "vodafone",
+        holderName: "Zeyad Mohamed",
+        label: "Main",
+        identifier: "01012345678",
+        isDefault: true,
+      }),
+      res,
+      jest.fn(),
+    );
+
+    expect(res.statusCode).toBe(201);
+    expect(guards.create).toHaveBeenCalledWith({ data: { shopId: "shop_1", serial: 0 } });
+    expect(handed).toBe(tx);
+    expect(tx.payout_default_guards.updateMany).toHaveBeenCalledWith({
+      where: { shopId: "shop_1" },
+      data: { serial: { increment: 1 } },
+    });
+    expect(tx.seller_payout_methods.updateMany).toHaveBeenCalledWith({
+      where: { shopId: "shop_1", isDefault: true },
+      data: { isDefault: false },
+    });
+    expect(tx.seller_payout_methods.create).toHaveBeenCalled();
+    // Neither write went around the transaction.
+    expect(methods.create).not.toHaveBeenCalled();
+    expect(methods.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("retries a write conflict and still answers 201", async () => {
+    // The loser of a concurrent pair is aborted by Mongo, not refused by us: it has to come
+    // back with a clean answer instead of a 500 on a double-click.
+    (prisma as any).$transaction
+      .mockRejectedValueOnce(
+        Object.assign(new Error("Transaction failed due to a write conflict or a deadlock"), {
+          code: "P2034",
+        }),
+      )
+      .mockImplementation(async (fn: any) => fn(prisma));
+
+    const res = response();
+    await createPayoutDestination(
+      req({ type: "vodafone", holderName: "Zeyad Mohamed", label: "Main", identifier: "01012345678" }),
+      res,
+      jest.fn(),
+    );
+
+    expect(res.statusCode).toBe(201);
+    expect((prisma as any).$transaction).toHaveBeenCalledTimes(2);
+  });
+
+  it("treats an existing guard row as the row already there, not as an error", async () => {
+    // The cold-shop case: a shop's first default has no guard row, so two contenders both try
+    // to create one. The create happens outside the transaction, where the duplicate is the
+    // row already existing - the same shape withdrawal-commit's ensureHold has - so the second
+    // request goes on to the transaction instead of failing the request.
+    guards.create.mockRejectedValue(
+      Object.assign(new Error("Unique constraint failed on the fields: (`shopId`)"), {
+        code: "P2002",
+      }),
+    );
+
+    const res = response();
+    await createPayoutDestination(
+      req({ type: "vodafone", holderName: "Zeyad Mohamed", label: "Main", identifier: "01012345678" }),
+      res,
+      jest.fn(),
+    );
+
+    expect(res.statusCode).toBe(201);
+    expect(guards.create).toHaveBeenCalled();
+    expect(methods.create).toHaveBeenCalled();
+  });
+
+  it("retries when the guard row is not visible in this snapshot, rather than writing without it", async () => {
+    // The other half of the cold-shop race: the winner's guard row was committed after this
+    // request's snapshot, so the bump matches nothing. Writing anyway would be writing without
+    // the serialization point, so the attempt is thrown away and the next one sees the row.
+    let calls = 0;
+    (prisma as any).$transaction.mockImplementation(async (fn: any) => {
+      calls += 1;
+      if (calls === 1) {
+        const blind = {
+          payout_default_guards: { updateMany: jest.fn(async () => ({ count: 0 })) },
+          seller_payout_methods: {
+            updateMany: jest.fn(async () => ({ count: 0 })),
+            create: jest.fn(async () => {
+              throw new Error("written without the guard row");
+            }),
+          },
+        };
+        return fn(blind);
+      }
+      return fn(prisma);
+    });
+
+    const res = response();
+    await createPayoutDestination(
+      req({ type: "vodafone", holderName: "Zeyad Mohamed", label: "Main", identifier: "01012345678" }),
+      res,
+      jest.fn(),
+    );
+
+    expect(res.statusCode).toBe(201);
+    expect((prisma as any).$transaction).toHaveBeenCalledTimes(2);
+    // Only the attempt that had the guard row wrote anything.
+    expect(methods.create).toHaveBeenCalledTimes(1);
+  });
+
+  it("answers 409, not 500, when every attempt loses the guard row", async () => {
+    (prisma as any).$transaction.mockRejectedValue(
+      Object.assign(new Error("write conflict"), { code: "P2034" }),
+    );
+
+    const res = response();
+    await createPayoutDestination(
+      req({ type: "vodafone", holderName: "Zeyad Mohamed", label: "Main", identifier: "01012345678" }),
+      res,
+      jest.fn(),
+    );
+
+    expect(res.statusCode).toBe(409);
+    expect(res.body.message).toContain(
+      "Another change to your payout destinations is being saved right now.",
+    );
+    expect(methods.create).not.toHaveBeenCalled();
   });
 
   it("masks a national ID whole, in the audit trail and the response", async () => {

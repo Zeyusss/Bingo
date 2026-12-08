@@ -1315,6 +1315,16 @@ model seller_payout_methods {
   // When a new or changed identifier becomes payable: the destination-swap cooling
   // period. A payout requested before it is refused with the time it opens.
   payableAfter   DateTime?
+  // At most one row per shop carries this, and the writer is what makes that true: every
+  // destination create bumps a per-shop guard row inside its transaction
+  // (payout-default-guard.ts), so two concurrent creates that both ask to be the default cannot
+  // both commit - the loser is retried, and its clear then sees the winner's row. A transaction
+  // without that guard does not do it: the two share no document, and Mongo aborts only on a
+  // write conflict. Nothing routes money on this field yet; it is closed before the first
+  // reader arrives, because a `findFirst({ isDefault: true })` would have inherited two
+  // candidates with no error to notice. No unique index stands behind this either - a partial
+  // one cannot be expressed by Prisma on Mongo and would not build on a shop that already holds
+  // two defaults. The guarantee is the guard row.
   isDefault      Boolean   @default(false)
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @updatedAt
@@ -1439,6 +1449,18 @@ model withdrawal_holds {
   // to change so the two transactions collide.
   serial    Int      @default(0)
   updatedAt DateTime @updatedAt
+}
+
+// One row per shop, written only to serialize the write that decides which payout destination
+// is the default. Two transactions that bump the same document cannot both commit, so a pair of
+// concurrent creates cannot both end up flagged default. It holds no money and its counter
+// means nothing - only the write matters. Created on first use, and the unique index on shopId
+// keeps it one row per shop (`npx prisma db push` creates it); if that index is ever missing the
+// bump still conflicts, it just matches more than one row.
+model payout_default_guards {
+  id     String @id @default(auto()) @map("_id") @db.ObjectId
+  shopId String @unique @db.ObjectId
+  serial Int    @default(0)
 }
 
 // A movement the ledger owes and could not write or compute, append-only.
