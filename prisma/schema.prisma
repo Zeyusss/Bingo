@@ -580,6 +580,17 @@ model orders {
   reconciliationClearedAt     DateTime?
   reconciliationClearedBy     String?   @db.ObjectId
   reconciliationClearedReason String?
+  // What the bank took on a chargeback this order lost, in minor units, and when
+  // a person recorded it. Written by the lost-chargeback close, which is the only
+  // writer: a lost chargeback produces no refund and the order is Paid, so the
+  // ordinary clear refused it and the row could never leave the queue. The figure
+  // is the one the operator read in the payment provider - the order's own total
+  // is not the answer, because a chargeback can be for part of the payment - and
+  // nothing computes money from it: refundedMinor is untouched, so every figure
+  // that sums refunds still reads this order as never refunded, which is true.
+  // Nullable: every order that is not a lost chargeback leaves both unset.
+  chargebackLostMinor         Int?
+  chargebackLostAt            DateTime?
 
   // How many times the reconciliation job has tried to settle a pending refund,
   // and when it last tried. Together they space the retries out instead of

@@ -1,0 +1,277 @@
+// Row 977 / #998: the way out for a chargeback the shop lost.
+//
+// The dispute handler stamps every order of a disputed payment and clears the
+// stamp only on a win. On a loss the money is the bank's and the order stays Paid,
+// so the ordinary clear refuses it twice over: it completes from
+// pending_payment/abandoned, and its other arm closes as Cancelled with a refund
+// on the record. Both are wrong for a lost chargeback, and the row stayed in the
+// queue for good.
+//
+// These pin the third outcome: the stamp comes off, what the bank took is written
+// on the order, and nothing else about the order changes.
+jest.mock("@packages/libs/prisma", () => ({
+  __esModule: true,
+  default: {
+    orders: { findUnique: jest.fn(), updateMany: jest.fn() },
+    audit_logs: { create: jest.fn().mockResolvedValue({}) },
+  },
+}));
+jest.mock("@packages/libs/logs/structured-logger", () => ({
+  createLogger: () => ({ info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() }),
+}));
+// The clear action's completion path is not this action's; if it is ever reached
+// from here these cases say so instead of passing on a fake that answers {}.
+const completeOrders = jest.fn();
+jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
+  stripe: { webhooks: { constructEvent: jest.fn() } },
+  logger: { info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() },
+  completeOrders: (...a: any[]) => completeOrders(...a),
+  OutOfStockError: class OutOfStockError extends Error {},
+  CouponCapReachedError: class CouponCapReachedError extends Error {},
+}));
+const refundStateAtProvider = jest.fn();
+jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
+  refundStateAtProvider: (...a: any[]) => refundStateAtProvider(...a),
+}));
+
+import prisma from "@packages/libs/prisma";
+import { DISPUTE_RECONCILIATION_REASON } from "@packages/utils/reconciliation-reason";
+import { closeLostChargeback } from "../../apps/order-service/src/controllers/order/reconciliation";
+
+const db = prisma as any;
+const ORDER_ID = "507f1f77bcf86cd799439011";
+const STAMP = new Date("2026-12-06T08:00:00.000Z");
+
+const lostChargebackOrder = (over: Record<string, any> = {}) => ({
+  id: ORDER_ID,
+  status: "Paid",
+  shopId: "shop-1",
+  userId: "buyer-1",
+  isDeleted: false,
+  total: 487,
+  paymentIntentId: "pi_1",
+  paymentMethod: "Credit Card",
+  refundStatus: "disputed",
+  refundedMinor: 0,
+  needsReconciliationAt: STAMP,
+  reconciliationReason: DISPUTE_RECONCILIATION_REASON,
+  ...over,
+});
+
+const makeRes = () => {
+  const res: any = {};
+  res.status = jest.fn().mockReturnValue(res);
+  res.json = jest.fn().mockReturnValue(res);
+  res.send = jest.fn().mockReturnValue(res);
+  return res;
+};
+
+const call = async (
+  body: Record<string, any> = { reason: "Stripe shows the dispute closed as lost", amountMinor: 48700 },
+  order: any = lostChargebackOrder(),
+  user: any = { id: "admin-1", role: "admin" },
+) => {
+  db.orders.findUnique.mockResolvedValue(order);
+  const res = makeRes();
+  const next = jest.fn();
+  await closeLostChargeback(
+    { params: { orderId: ORDER_ID }, body, user, requestId: "req-1" } as any,
+    res,
+    next,
+  );
+  return { res, next };
+};
+
+const statusOf = (res: any) => (res.status.mock.calls.length ? res.status.mock.calls[0][0] : null);
+const bodyOf = (res: any) => (res.json.mock.calls.length ? res.json.mock.calls[0][0] : null);
+const refusal = (res: any) => String(bodyOf(res)?.message ?? "");
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  db.orders.updateMany.mockResolvedValue({ count: 1 });
+  db.audit_logs.create.mockResolvedValue({});
+  completeOrders.mockReset();
+  refundStateAtProvider.mockReset();
+});
+
+describe("closing a lost chargeback", () => {
+  it("takes the stamp off and records what the bank took", async () => {
+    const { res, next } = await call();
+
+    expect(next).not.toHaveBeenCalled();
+    expect(statusOf(res)).toBe(200);
+    expect(db.orders.updateMany).toHaveBeenCalledTimes(1);
+    const write = db.orders.updateMany.mock.calls[0][0];
+    expect(write.where).toEqual({
+      id: ORDER_ID,
+      // The value the read returned, so the write is a compare-and-set on the row
+      // it decided about.
+      status: "Paid",
+      needsReconciliationAt: { not: null },
+      reconciliationReason: DISPUTE_RECONCILIATION_REASON,
+    });
+    expect(write.data.needsReconciliationAt).toBeNull();
+    expect(write.data.chargebackLostMinor).toBe(48700);
+    expect(write.data.chargebackLostAt).toBeInstanceOf(Date);
+    expect(write.data.reconciliationClearedBy).toBe("admin-1");
+    expect(write.data.reconciliationClearedReason).toBe("Stripe shows the dispute closed as lost");
+    expect(write.data.reconciliationClearedAt).toBeInstanceOf(Date);
+    // The response names the two figures so the operator can see what landed.
+    expect(refusal(res)).toContain("EGP 487.00");
+  });
+
+  it("writes no status, no stock, no refunded amount and no refund state", async () => {
+    await call();
+
+    const data = db.orders.updateMany.mock.calls[0][0].data;
+    expect(Object.keys(data).sort()).toEqual(
+      [
+        "chargebackLostAt",
+        "chargebackLostMinor",
+        "needsReconciliationAt",
+        "reconciliationClearedAt",
+        "reconciliationClearedBy",
+        "reconciliationClearedReason",
+      ].sort(),
+    );
+    // Nothing completed, nothing asked of the provider, no money moved: this
+    // action is a record and a clear, and the assertions say so rather than
+    // trusting the shape of the data object alone.
+    expect(completeOrders).not.toHaveBeenCalled();
+    expect(refundStateAtProvider).not.toHaveBeenCalled();
+  });
+
+  it("refuses a stamp a chargeback did not write", async () => {
+    // The paid-without-stock stamp: its way out is the clear action, which
+    // re-checks the units. Closing it here would put a bank's figure on an order
+    // no bank touched and would skip that check.
+    const { res } = await call(undefined, lostChargebackOrder({ reconciliationReason: "Payment captured for an order whose stock is no longer held." }));
+
+    expect(statusOf(res)).toBe(409);
+    expect(refusal(res)).toContain("not written by a chargeback");
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("accepts a row whose status is spelled in another case, and matches what it read", async () => {
+    const { res } = await call(undefined, lostChargebackOrder({ status: "paid" }));
+
+    expect(statusOf(res)).toBe(200);
+    expect(db.orders.updateMany.mock.calls[0][0].where.status).toBe("paid");
+  });
+
+  it("refuses an order that is not Paid", async () => {
+    const { res } = await call(undefined, lostChargebackOrder({ status: "pending_payment" }));
+
+    expect(statusOf(res)).toBe(409);
+    expect(refusal(res)).toContain("not Paid");
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("refuses an order that already records a refund", async () => {
+    // The money went back to the buyer as well as to the bank; a loss close would
+    // hide a refund that really happened.
+    const { res } = await call(undefined, lostChargebackOrder({ refundedMinor: 10000, refundStatus: "disputed" }));
+
+    expect(statusOf(res)).toBe(409);
+    expect(refusal(res)).toContain("refund is already recorded");
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("refuses an order whose refund is on its way", async () => {
+    const { res } = await call(undefined, lostChargebackOrder({ refundStatus: "pending" }));
+
+    expect(statusOf(res)).toBe(409);
+    expect(refusal(res)).toContain("refund path");
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("refuses an order that is not stamped", async () => {
+    const { res } = await call(undefined, lostChargebackOrder({ needsReconciliationAt: null }));
+
+    expect(statusOf(res)).toBe(409);
+    expect(refusal(res)).toContain("not waiting for reconciliation");
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("refuses an amount it cannot read, and never guesses the total", async () => {
+    for (const amountMinor of [undefined, null, 0, -48700, 12.5, "abc", "", "48,700"]) {
+      const { res } = await call({ reason: "Stripe shows the dispute closed as lost", amountMinor });
+      expect(statusOf(res)).toBe(400);
+      expect(refusal(res)).toContain("amount the bank took is required");
+    }
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("accepts a string of digits, because that is what a form posts", async () => {
+    const { res } = await call({ reason: "Stripe shows the dispute closed as lost", amountMinor: "48700" });
+
+    expect(statusOf(res)).toBe(200);
+    expect(db.orders.updateMany.mock.calls[0][0].data.chargebackLostMinor).toBe(48700);
+  });
+
+  it("refuses an amount larger than the order charged", async () => {
+    const { res } = await call({ reason: "Stripe shows the dispute closed as lost", amountMinor: 60000 });
+
+    expect(statusOf(res)).toBe(409);
+    expect(refusal(res)).toContain("more than this order charged");
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("refuses an order that records no total", async () => {
+    const { res } = await call(undefined, lostChargebackOrder({ total: 0 }));
+
+    expect(statusOf(res)).toBe(409);
+    expect(refusal(res)).toContain("records no total");
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("tells the caller to reload when the write matches nothing", async () => {
+    db.orders.updateMany.mockResolvedValue({ count: 0 });
+
+    const { res } = await call();
+
+    expect(statusOf(res)).toBe(409);
+    expect(refusal(res)).toContain("Reload it");
+    expect(db.audit_logs.create).not.toHaveBeenCalled();
+  });
+
+  it("writes an audit row that carries the amount and says no money moved", async () => {
+    await call();
+
+    expect(db.audit_logs.create).toHaveBeenCalledTimes(1);
+    const row = db.audit_logs.create.mock.calls[0][0].data;
+    expect(row.action).toBe("order.reconciliation_chargeback_lost");
+    expect(row.targetId).toBe(ORDER_ID);
+    expect(row.actorId).toBe("admin-1");
+    expect(row.metadata).toMatchObject({
+      chargebackLostMinor: 48700,
+      totalMinor: 48700,
+      providerAsked: false,
+      moneyMoved: false,
+      completed: false,
+      refunded: false,
+    });
+  });
+
+  it("refuses a reason shorter than five characters", async () => {
+    const { res } = await call({ reason: "lost", amountMinor: 48700 });
+
+    expect(statusOf(res)).toBe(400);
+    expect(db.orders.findUnique).not.toHaveBeenCalled();
+  });
+
+  it("refuses a caller who is not an admin", async () => {
+    const { res } = await call(undefined, lostChargebackOrder(), { id: "seller-1", role: "seller" });
+
+    expect(statusOf(res)).toBe(403);
+    expect(db.orders.findUnique).not.toHaveBeenCalled();
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("answers 404 for an order that is gone", async () => {
+    const { res, next } = await call(undefined, null);
+
+    expect(next).toHaveBeenCalled();
+    expect(res.status).not.toHaveBeenCalled();
+  });
+});

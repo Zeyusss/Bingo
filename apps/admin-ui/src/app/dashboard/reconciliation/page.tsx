@@ -21,6 +21,7 @@ import { clampPage } from "@packages/utils/list-page";
 import { REFUND_DECIDED_STATES } from "@packages/utils/order-status";
 import { isCashOnDelivery } from "@packages/utils/payment-method";
 import { DEFAULT_RECONCILIATION_REASON } from "@packages/utils/reconciliation-reason";
+import { lostChargebackCloseable } from "@packages/utils/reconciliation-chargeback";
 import { AlertTriangle, ChevronLeft, ChevronRight, Copy, RefreshCw } from "lucide-react";
 import axiosInstance from "apps/admin-ui/src/utils/axiosInstance";
 
@@ -224,6 +225,60 @@ const ReconciliationQueuePage = () => {
     }
   };
 
+  // The third outcome: the chargeback was lost, so the money is the bank's and there
+  // is nothing to complete and nothing to refund. The figure the route records is
+  // what the bank took, which this screen cannot know, so it asks for it in EGP -
+  // the unit the operator reads in the provider - and refuses to send anything
+  // that is not a number above zero, or one larger than the order charged.
+  const recordChargebackLoss = async (row: ReconciliationQueueRow) => {
+    const entered = window.prompt(
+      `What did the bank take on order ${row.id.slice(-6)}?\n\nThe order charged ${money(row.total)}. Enter the amount the dispute took, in EGP, as the payment provider shows it.`
+    );
+    if (entered === null) return;
+    const amount = Number(String(entered).replace(/,/g, "").trim());
+    if (!Number.isFinite(amount) || amount <= 0) {
+      setClearError("The amount the bank took is required, in EGP, as a number above zero.");
+      return;
+    }
+    const amountMinor = Math.round(amount * 100);
+    if (amountMinor > orderTotalMinor(row.total)) {
+      setClearError(
+        `That is more than the order charged (${money(row.total)}), so it cannot be this order's loss. Nothing was sent.`
+      );
+      return;
+    }
+    const reason = window.prompt(
+      `Why is order ${row.id.slice(-6)} being closed as a lost chargeback?\n\nThis is recorded on the order with the amount. The order keeps its status, its stock and its refunded amount.`
+    );
+    if (reason === null) return;
+    if (!reason.trim()) {
+      setClearError("A reason is required: the route records it against the order.");
+      return;
+    }
+    setClearing(row.id);
+    setClearError("");
+    setNotice("");
+    try {
+      const res = await axiosInstance.post(
+        `/order/api/admin-close-lost-chargeback/${row.id}`,
+        { amountMinor, reason: reason.trim() },
+        { requestOptions: { quiet: true } }
+      );
+      setNotice(
+        res.data?.message ||
+          "The chargeback loss was recorded on the order and the reconciliation stamp cleared."
+      );
+      await load(page);
+    } catch (err: any) {
+      setClearError(
+        err?.response?.data?.message ||
+          "The chargeback loss could not be recorded. Nothing was changed; reload before trying again."
+      );
+    } finally {
+      setClearing("");
+    }
+  };
+
   // The id is what an admin needs to paste into another system; six characters is
   // what they need to read off a screen.
   const copyId = async (id: string) => {
@@ -247,7 +302,10 @@ const ReconciliationQueuePage = () => {
             available again. There is no refund action on this screen: if the money has to go back,
             refund it in the payment provider first. A row whose money has gone back in full can be
             closed here as Cancelled, with the refund left on its record; a refund that came back in
-            part leaves the order open, because closing it would say the buyer got all of it back.
+            part leaves the order open, because closing it would say the buyer got all of it back. A
+            row whose payment lost a chargeback is closed by recording what the bank took: that is a
+            record of the loss, and it leaves the order's status, its stock and its refunded amount
+            alone.
           </p>
         </div>
         <button
@@ -379,7 +437,17 @@ const ReconciliationQueuePage = () => {
                         {waitingFor(row.needsReconciliationAt)}
                       </td>
                       <td className="px-4 py-3 text-right">
-                        {rowMoney(row) === "full" ? (
+                        {lostChargebackCloseable(row).ok ? (
+                          <button
+                            onClick={() => void recordChargebackLoss(row)}
+                            disabled={clearing === row.id}
+                            title="The chargeback was lost, so the money is the bank's. This records what the bank took and clears the stamp; the order keeps its status, its stock and its refunded amount."
+                            className="inline-flex items-center gap-2 whitespace-nowrap rounded-lg border border-gray-300 px-3 py-1.5 text-xs font-medium text-gray-700 hover:border-gray-900 hover:bg-gray-900 hover:text-white focus:border-gray-900 focus:bg-gray-900 focus:text-white disabled:opacity-50"
+                          >
+                            <AlertTriangle size={14} />
+                            {clearing === row.id ? "Recording..." : "Record chargeback loss"}
+                          </button>
+                        ) : rowMoney(row) === "full" ? (
                           <button
                             onClick={() => void clear(row, "close")}
                             disabled={clearing === row.id}

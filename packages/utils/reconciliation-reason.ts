@@ -20,3 +20,15 @@ export const DEFAULT_RECONCILIATION_REASON =
 // for rather than naming the code that wrote it.
 export const DISPUTE_RECONCILIATION_REASON =
   "A chargeback was opened on this payment. This order is held, and nothing moves on it, until the bank's decision is recorded.";
+
+/**
+ * Whether a stamp is the one a chargeback wrote.
+ *
+ * The lost-chargeback close reads this to decide which rows are its own, and the
+ * queue screen reads it to decide which action a row offers. A stamp written for
+ * another reason - an order whose stock was released - is a different decision
+ * with a different way out, and closing it as a chargeback loss would put a
+ * bank's figure on an order no bank ever touched.
+ */
+export const isDisputeReconciliationReason = (reason?: string | null): boolean =>
+  (reason ?? "").trim() === DISPUTE_RECONCILIATION_REASON;

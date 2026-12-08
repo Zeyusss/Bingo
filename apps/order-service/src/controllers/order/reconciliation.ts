@@ -14,6 +14,8 @@ import {
 } from "../../utils/reconciliation-stock";
 import { completeOrders, CouponCapReachedError, OutOfStockError } from "./shared";
 import { stampedOrderStatuses } from "../../utils/reconciliation-statuses";
+import { DISPUTE_RECONCILIATION_REASON } from "@packages/utils/reconciliation-reason";
+import { lostChargebackCloseable } from "@packages/utils/reconciliation-chargeback";
 import { refundOutcome } from "../../utils/reconciliation-money";
 import { providerRefundWrite } from "../../utils/reconciliation-refund-write";
 
@@ -440,6 +442,199 @@ export const clearReconciliation = async (
       message:
         "Order completed. Its stock was taken from what is available now, and it no longer carries the reconciliation stamp.",
       order: { id: order.id, status: "Paid" },
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+// What the bank took, as the person closing the row read it.
+//
+// The figure is required rather than derived. The order's total is what the buyer
+// was charged and a chargeback can be for part of it, so filling the total in
+// would invent an amount on exactly the rows where the two differ. The provider's
+// figure is the one the operator has in front of them, and it is kept on the order
+// and in the audit row as they entered it. A string of digits is accepted as well
+// as a number because that is what a form posts.
+const chargebackAmountMinorOf = (value: unknown): number | null => {
+  if (typeof value === "number" && Number.isInteger(value)) return value;
+  if (typeof value === "string" && /^\d+$/.test(value.trim())) return Number(value.trim());
+  return null;
+};
+
+const egp = (minor: number) => `EGP ${(minor / 100).toFixed(2)}`;
+
+/**
+ * The way out for a chargeback the shop lost (row 977, #998).
+ *
+ * The dispute handler stamps every order of a disputed payment and clears the
+ * stamp only on a win, which is right: on a loss the money is gone and the order
+ * stays held. What was missing was the other end. The only clear action either
+ * completes the order from pending_payment/abandoned - a lost chargeback's order
+ * is Paid - or closes it as Cancelled with a refund on its record, which would
+ * say the buyer got the whole order back when what happened is that the bank took
+ * the money. Both refuse, so the row sat in the queue for good: visible, and
+ * closable by nothing.
+ *
+ * This action is the third outcome, and it is deliberately narrow:
+ *
+ *   - it only touches a stamp a chargeback wrote, by reason, so the
+ *     paid-without-stock stamp keeps the decision it was made for;
+ *   - it only touches a Paid order, because the two statuses the ordinary clear
+ *     completes are that action's rows;
+ *   - it records what the bank took and who said so, and it writes no status, no
+ *     stock, no refunded amount and no refund state. The order shipped or it did
+ *     not; the units were taken when it was paid; and the money did not go back to
+ *     the buyer, so writing it into refundedMinor would put a refund on the record
+ *     that no buyer received and every refund total would count it.
+ *
+ * Nothing here asks the provider and nothing here moves money. The debit a lost
+ * chargeback means for the seller is the ledger's own chargeback entry, filed
+ * where the money is recorded; this is the order's record of the decision, and
+ * the queue's way to close the row.
+ */
+export const closeLostChargeback = async (
+  req: any,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    if (req.user?.role !== "admin") {
+      return res.status(403).json({ success: false, message: "Forbidden." });
+    }
+
+    const orderId = pathParam(req, "orderId");
+    if (!orderId) {
+      return next(new ValidationError("Order ID is required."));
+    }
+    if (!/^[0-9a-fA-F]{24}$/.test(orderId)) {
+      return next(new NotFoundError("Invalid order ID format."));
+    }
+
+    // Same rule as the clear: a person has to say what changed, and the sentence
+    // is kept on the order rather than only in a log.
+    const reason = String(req.body?.reason ?? "").trim();
+    if (reason.length < 5) {
+      return sendApiError(
+        res,
+        400,
+        "A reason is required: say what the bank decided and what you checked, and it will be kept on the order.",
+      );
+    }
+
+    const amountMinor = chargebackAmountMinorOf(req.body?.amountMinor);
+    if (amountMinor === null || amountMinor <= 0) {
+      return sendApiError(
+        res,
+        400,
+        "The amount the bank took is required, in minor units (piastres), as a whole number above zero. Read it from the dispute in the payment provider.",
+      );
+    }
+
+    const order = await prisma.orders.findUnique({ where: { id: orderId } });
+    if (!order || order.isDeleted) {
+      return next(new NotFoundError("Order not found."));
+    }
+    if (!order.needsReconciliationAt) {
+      return sendApiError(
+        res,
+        409,
+        "This order is not waiting for reconciliation, so there is nothing to clear.",
+      );
+    }
+    // The same question the queue screen asks before it offers this control, from
+    // one definition: the stamp is a chargeback's, the order is Paid, and no refund
+    // is recorded or on its way, so the loss is the whole story.
+    const closeable = lostChargebackCloseable(order);
+    if (!closeable.ok) {
+      return sendApiError(res, 409, closeable.reason);
+    }
+
+    // The amount cannot exceed what the order charged: a larger figure means
+    // either the wrong order or a fee entered as the loss, and both would put a
+    // number on this order that the payment does not support.
+    const totalMinor = Math.round(Number(order.total ?? 0) * 100);
+    if (totalMinor <= 0) {
+      return sendApiError(
+        res,
+        409,
+        "This order records no total, so the amount the bank took cannot be checked against it. Nothing was changed.",
+      );
+    }
+    if (amountMinor > totalMinor) {
+      return sendApiError(
+        res,
+        409,
+        `The amount the bank took (${egp(amountMinor)}) is more than this order charged (${egp(totalMinor)}), so it cannot be this order's loss. Nothing was changed.`,
+      );
+    }
+
+    // One conditional write, and the clause is the state this action read: a
+    // status change, a second clear or a won dispute that took the stamp off in
+    // between makes it match nothing, and the caller is told to reload rather
+    // than recording a loss over a decision someone else made.
+    const now = new Date();
+    const closed = await prisma.orders.updateMany({
+      where: {
+        id: order.id,
+        // The status this read, not a literal: the guard above accepted it as a
+        // paid order, and matching its own value keeps the write a compare-and-set
+        // on the row that was read.
+        status: order.status,
+        needsReconciliationAt: { not: null },
+        reconciliationReason: DISPUTE_RECONCILIATION_REASON,
+      },
+      data: {
+        needsReconciliationAt: null,
+        reconciliationClearedAt: now,
+        reconciliationClearedBy: req.user.id,
+        reconciliationClearedReason: reason.slice(0, 500),
+        chargebackLostMinor: amountMinor,
+        chargebackLostAt: now,
+      },
+    });
+    if (closed.count !== 1) {
+      return sendApiError(
+        res,
+        409,
+        "This order is no longer waiting for reconciliation: it may have been closed, refunded or won since it was read. Nothing was changed. Reload it before acting again.",
+      );
+    }
+
+    await writeAuditLog({
+      actorType: "admin",
+      actorId: req.user.id,
+      shopId: order.shopId,
+      action: "order.reconciliation_chargeback_lost",
+      targetType: "order",
+      targetId: order.id,
+      metadata: {
+        status: order.status,
+        completed: false,
+        refunded: false,
+        // The order's own field as well as this row's: the number a report reads
+        // is on the order, and a log is not a field.
+        chargebackLostMinor: amountMinor,
+        totalMinor,
+        // Named so a reader can see this action took no money and moved none.
+        providerAsked: false,
+        moneyMoved: false,
+      },
+      requestId: req.requestId ?? null,
+    });
+
+    logger.warning(
+      `Reconciliation closed as a lost chargeback for order ${order.id} by admin ${req.user.id}: ${egp(amountMinor)} of ${egp(totalMinor)} taken, status left ${order.status}. Reason: ${reason.slice(0, 200)}`,
+    );
+
+    return res.status(200).json({
+      success: true,
+      message: `The chargeback loss is recorded on the order: the bank took ${egp(amountMinor)} of the ${egp(totalMinor)} it charged. The order keeps its status, its stock and its refunded amount, nothing was moved, and it is no longer in the reconciliation queue.`,
+      order: {
+        id: order.id,
+        status: order.status,
+        chargebackLostMinor: amountMinor,
+      },
     });
   } catch (error) {
     return next(error);
