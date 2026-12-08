@@ -1,5 +1,5 @@
 import { PaymentElement, useElements, useStripe } from '@stripe/react-stripe-js';
-import { CheckCircle, Loader2, XCircle } from 'lucide-react';
+import { Clock, Loader2, XCircle } from 'lucide-react';
 import React, { useState } from 'react'
 
 // The card half of checkout only. The order summary and the other payment
@@ -15,7 +15,7 @@ const CheckoutForm = ({
   const elements = useElements();
 
   const [loading,setLoading] = useState(false);
-  const [status,setStatus] = useState<"success" | "failed"|null>(null);
+  const [status,setStatus] = useState<"unconfirmed" | "failed"|null>(null);
   const [errorMsg,setErrorMsg] = useState<string|null>(null);
    
 
@@ -38,7 +38,13 @@ const CheckoutForm = ({
         setStatus("failed");
         setErrorMsg(result.error.message || "Something went wrong.");
       } else{
-        setStatus("success");
+        // Under redirect: 'always' - which is what this call takes, since it passes no
+        // redirect - a confirmed payment sends the browser to return_url and this
+        // promise never resolves. Its type is `never | { error }`, so the only way it
+        // resolves is an error, and a resolution with no error is a state the types do
+        // not describe. The honest answer to that is not to assume a sale: say the
+        // payment could not be confirmed and point at the page that knows.
+        setStatus("unconfirmed");
       }
       setLoading(false);
 
@@ -68,10 +74,29 @@ const CheckoutForm = ({
         </div>
       )}
 
-      {status === "success" && (
-        <div className='flex items-center gap-2 p-3 border border-green-300 bg-green-50 text-green-700 rounded-md text-sm shadow-sm justify-center'>
-        <CheckCircle className='w-5 h-5'/>
-        Payment Successful!
+      {status === "unconfirmed" && (
+        <div className='flex items-center gap-2 p-3 border border-amber-300 bg-amber-50 text-amber-800 rounded-md text-sm shadow-sm justify-center'>
+        <Clock className='w-5 h-5'/>
+        <span>
+          We could not confirm this payment.{" "}
+          {/* The page that answers this question: it polls this session's orders and
+              says unconfirmed itself, rather than an orders list that may hold no row
+              for the session at all. sessionId is typed nullable, but a card attempt
+              cannot exist without one - clientSecret is minted from it - so when it is
+              absent the panel warns without a link instead of building one from
+              "undefined". */}
+          {sessionId ? (
+            <a
+              href={`/payment-success?sessionId=${encodeURIComponent(sessionId)}`}
+              className='underline'
+            >
+              Check this payment
+            </a>
+          ) : (
+            "Check your orders"
+          )}{" "}
+          before paying again.
+        </span>
         </div>
       )}
 
