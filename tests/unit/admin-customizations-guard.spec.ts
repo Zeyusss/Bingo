@@ -11,6 +11,22 @@ jest.mock("../../apps/admin-service/src/routes/cron-jobs.routes", () => ({
   default: (_req: any, res: any) => res.status(200).json({ ok: true }),
 }));
 
+// The route carries a limiter now, so every request counts somewhere. Without a
+// store that answers, the limiter waits on a Redis socket and this test times out
+// on a route that is working - the same stand-in read-route-limits.spec.ts uses.
+jest.mock("@packages/libs/redis", () => ({
+  __esModule: true,
+  default: {
+    incr: jest.fn().mockResolvedValue(1),
+    pexpire: jest.fn().mockResolvedValue(1),
+    pttl: jest.fn().mockResolvedValue(60_000),
+    decr: jest.fn().mockResolvedValue(0),
+    del: jest.fn().mockResolvedValue(1),
+    get: jest.fn().mockResolvedValue(null),
+    set: jest.fn().mockResolvedValue("OK"),
+  },
+}));
+
 // The real middleware reads cookies and the account database. What this test is
 // about is whether the guard runs at all, so each stand-in makes the decision the
 // real one makes for the session the header describes.

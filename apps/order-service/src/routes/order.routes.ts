@@ -319,23 +319,171 @@ router.get(
   getOrderDetails
 );
 router.get("/whatsapp-link/:orderId", isAuthenticated, getOrderWhatsAppLink);
+// A seller moving an order through its statuses: one click per parcel, so a
+// seller catching up on a backlog is dozens a minute at most. Thirty sits above
+// that and still covers bulk shipping - and the ceiling is not about the seller's
+// own throughput, because this handler writes the buyer a notification: every
+// call it allows fans out to somebody who did not ask for it. Its own bucket,
+// keyed on the seller account after the guard.
+const sellerOrderStatusRateLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 30,
+  store: new RedisRateLimitStore("order-seller-status"),
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req: any) =>
+    `user-${req.user?.id ?? ipKeyGenerator(String(req.ip ?? ""), 56)}`,
+  message: {
+    success: false,
+    message: "Too many order status updates. Please wait a minute before trying again.",
+    retryAfter: 60,
+  },
+});
 router.put(
   "/update-status/:orderId",
   isAuthenticated,
-  isSeller, sellerCsrf, updateDeliveryStatus
+  isSeller,
+  sellerOrderStatusRateLimiter,
+  sellerCsrf,
+  updateDeliveryStatus
 );
 // Admins move any shop's order. The seller route above refuses them ("You are
 // not a seller"), which left the admin order screen with no working control.
+// The same action on another shop's order, which is a correction rather than a
+// day's work: an operator has no reason to be in that list at a run, so the
+// ceiling is half the seller's. Its own bucket, so correcting an order does not
+// spend a seller's allowance or another admin route's.
+const adminOrderStatusRateLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 30,
+  store: new RedisRateLimitStore("order-admin-status"),
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req: any) =>
+    `user-${req.user?.id ?? ipKeyGenerator(String(req.ip ?? ""), 56)}`,
+  message: {
+    success: false,
+    message: "Too many order status changes. Please wait a minute before trying again.",
+    retryAfter: 60,
+  },
+});
 router.put(
   "/admin-update-status/:orderId",
   isAuthenticatedFresh,
-  isAdmin, adminCsrf, updateDeliveryStatus
+  isAdmin,
+  adminOrderStatusRateLimiter,
+  adminCsrf,
+  updateDeliveryStatus
 );
 router.put("/verify-coupon", isAuthenticatedFresh, hasUserAccount, couponRateLimiter, userCsrf, verifyCouponCode);
-router.put("/cancel-order/:orderId", isAuthenticatedFresh, hasUserAccount, userCsrf, cancelOrder);
-router.post("/confirm-delivery/:orderId", isAuthenticatedFresh, hasUserAccount, userCsrf, confirmDeliveryReceived);
-router.post("/dispute-delivery/:orderId", isAuthenticatedFresh, hasUserAccount, userCsrf, disputeDelivery);
-router.post("/resolve-delivery-dispute/:orderId", isAuthenticatedFresh, isAdmin, adminCsrf, resolveDeliveryDispute);
+// A buyer cancelling an order they own. A person has a handful in flight, and a
+// cancel releases stock and can start a refund, so the ceiling is how many
+// cancellations a person could legitimately mean in a minute - a few - with room
+// for the retry after a failed one. Ten, not the twenty the case actions use:
+// this is a buyer, not a queue worker.
+const cancelOrderRateLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 10,
+  store: new RedisRateLimitStore("order-cancel"),
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req: any) =>
+    `user-${req.user?.id ?? ipKeyGenerator(String(req.ip ?? ""), 56)}`,
+  message: {
+    success: false,
+    message: "Too many cancellation requests. Please wait a minute before trying again.",
+    retryAfter: 60,
+  },
+});
+router.put(
+  "/cancel-order/:orderId",
+  isAuthenticatedFresh,
+  hasUserAccount,
+  cancelOrderRateLimiter,
+  userCsrf,
+  cancelOrder
+);
+// Money-adjacent: confirming delivery is what moves an order into the state the
+// seller can be paid from. A buyer confirms once per parcel, and a delivery day
+// can be a stack of them, so the ceiling has to sit above a handful - twenty
+// covers a stack and a retry - while a loop is still stopped before it can walk a
+// buyer's whole order history in a minute.
+const confirmDeliveryRateLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 20,
+  store: new RedisRateLimitStore("order-confirm-delivery"),
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req: any) =>
+    `user-${req.user?.id ?? ipKeyGenerator(String(req.ip ?? ""), 56)}`,
+  message: {
+    success: false,
+    message: "Too many delivery confirmations. Please wait a minute before trying again.",
+    retryAfter: 60,
+  },
+});
+router.post(
+  "/confirm-delivery/:orderId",
+  isAuthenticatedFresh,
+  hasUserAccount,
+  confirmDeliveryRateLimiter,
+  userCsrf,
+  confirmDeliveryReceived
+);
+// The entry to the chargeback path: opening a dispute creates a case, tells the
+// seller, and starts a clock. A person disputes the parcel that did not arrive,
+// not five of them, so five a minute is above any honest use and far below a
+// loop - and the cost of a false dispute is a seller's money held while somebody
+// reads it.
+const disputeDeliveryRateLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 5,
+  store: new RedisRateLimitStore("order-dispute-delivery"),
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req: any) =>
+    `user-${req.user?.id ?? ipKeyGenerator(String(req.ip ?? ""), 56)}`,
+  message: {
+    success: false,
+    message: "Too many delivery disputes. Please wait a minute before trying again.",
+    retryAfter: 60,
+  },
+});
+router.post(
+  "/dispute-delivery/:orderId",
+  isAuthenticatedFresh,
+  hasUserAccount,
+  disputeDeliveryRateLimiter,
+  userCsrf,
+  disputeDelivery
+);
+// An admin deciding disputes. This is the money path: a provider refund, a
+// refund-state read and a transaction over coupon_redemptions, discount_codes,
+// orders and products, plus the admin alerts. Twenty matched the house admin-case
+// ceiling, but no operator resolves twenty disputes a minute by hand, so ten buys
+// the same throughput with half the blast radius if an admin session leaks.
+const resolveDisputeRateLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 10,
+  store: new RedisRateLimitStore("order-resolve-dispute"),
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req: any) =>
+    `user-${req.user?.id ?? ipKeyGenerator(String(req.ip ?? ""), 56)}`,
+  message: {
+    success: false,
+    message: "Too many dispute decisions. Please wait a minute before trying again.",
+    retryAfter: 60,
+  },
+});
+router.post(
+  "/resolve-delivery-dispute/:orderId",
+  isAuthenticatedFresh,
+  isAdmin,
+  resolveDisputeRateLimiter,
+  adminCsrf,
+  resolveDeliveryDispute
+);
 // The control the give-up notification tells an admin to use. It sends mail, so
 // it carries a limiter of its own: an authenticated loop on this route is a
 // mailbox full of confirmations, and it had none at all.

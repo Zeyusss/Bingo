@@ -497,12 +497,6 @@ const ALLOWED = [
 // what exists rather than what should.
 const LIMITER_BASELINE = [
   { method: "DELETE", path: "/chatting/api/message/:messageId", basis: "edge-limiter", reason: "deletes the caller's own message" },
-  { method: "PUT", path: "/order/api/admin-update-status/:orderId", basis: "edge-limiter", reason: "an operator moves an order's delivery status" },
-  { method: "PUT", path: "/order/api/cancel-order/:orderId", basis: "edge-limiter", reason: "the buyer cancels their own order" },
-  { method: "POST", path: "/order/api/confirm-delivery/:orderId", basis: "edge-limiter", reason: "the buyer confirms receipt" },
-  { method: "POST", path: "/order/api/dispute-delivery/:orderId", basis: "edge-limiter", reason: "the buyer opens a delivery dispute" },
-  { method: "POST", path: "/order/api/resolve-delivery-dispute/:orderId", basis: "edge-limiter", reason: "an operator resolves a delivery dispute" },
-  { method: "PUT", path: "/order/api/update-status/:orderId", basis: "edge-limiter", reason: "the seller moves a status on their own order" },
   { method: "POST", path: "/product/api/abandoned-cart/admin/force-trigger/:userId", basis: "edge-limiter", reason: "an operator forces one reminder email for one buyer" },
   { method: "PUT", path: "/product/api/abandoned-cart/opt-out", basis: "edge-limiter", reason: "the buyer turns reminder emails off" },
   { method: "POST", path: "/product/api/abandoned-cart/process", basis: "edge-limiter", reason: "an operator runs the reminder batch" },
