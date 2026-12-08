@@ -5,7 +5,12 @@
 
 jest.mock("@packages/libs/prisma", () => {
   const tx = {
-    order_cases: { update: jest.fn(), updateMany: jest.fn() },
+    // Row 693's release reads the order's remaining open cases inside the same
+    // transaction. Zero here means this was the last one; the release then finds
+    // no recorded fee on the doubles below and writes nothing, which keeps these
+    // cases about the decision. The release itself is proved in
+    // case-release-once.spec.ts and case-release-wiring.spec.ts.
+    order_cases: { update: jest.fn(), updateMany: jest.fn(), count: jest.fn(async () => 0) },
     orders: { update: jest.fn(), findUnique: jest.fn(), updateMany: jest.fn() },
     case_events: { create: jest.fn() },
     ledger_entries: { create: jest.fn() },

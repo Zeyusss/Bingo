@@ -657,6 +657,16 @@ model orders {
   // reconciliation job skips it.
   fundsFrozenAt           DateTime?
   openCaseId              String?       @db.ObjectId
+  // The money this order's cases were holding, released when the last open case
+  // closed, in minor units. Set once and never again: the seller's earning is one
+  // ledger row per order, so a second release would pay the same money twice.
+  // A new case can open on a released order and freeze it again, which is exactly
+  // why the guard is per order and not per case cycle.
+  releasedMinor           Int?
+  // How many releases this order has recorded: one, and a second attempt is what
+  // the guard above refuses. Kept beside the amount so a reader can tell "released
+  // nothing yet" from "released a zero".
+  releaseNumber           Int?
 
   @@index([shopId, createdAt])
   @@index([userId, createdAt])
@@ -1174,7 +1184,7 @@ model case_events {
   // escalated |
   // refund_issued | refund_failed | refund_attributed | refund_over_total |
   // refund_settled | reservation_release_skipped | reopened | closed | reassigned |
-  // completion_refused
+  // release_recorded | completion_refused
   kind       String
   fromStatus String?
   toStatus   String?

@@ -1,0 +1,243 @@
+/**
+ * Row 693, the release half, against a real replica set.
+ *
+ * The unit cases for this run against a transaction double, and a double can only
+ * answer the questions it was written to answer. Three things about this path are
+ * the store's, not the double's: whether `unset("releasedMinor")` matches a row
+ * whose field is absent rather than null, whether the count of holding cases sees
+ * what the closing transaction just wrote, and what a second attempt is told when
+ * the first has already taken the release. So this spec drives the real client.
+ *
+ * The money fixture is the unit cases' own: 100.00 total with a recorded 10.00 fee
+ * leaves the seller 90.00, which is 9000 minor units.
+ *
+ * Two transactions actually in flight is the point of the concurrent cases. Two
+ * sequential calls in one test prove nothing about the guard, because the first has
+ * committed before the second reads.
+ */
+const url = process.env.MONGO_TEST_URL ?? "";
+
+const crypto = require("crypto");
+
+const NOW = new Date("2026-12-08T09:00:00Z");
+const EARNING_MINOR = 90_00;
+
+let prisma: any;
+let releaseOrderMoneyIfLastCaseClosed: any;
+
+// A fresh ObjectId for every row this spec writes. The ids are only ever used to
+// keep rows apart: nothing here joins to a shop or a user, and the order_cases
+// unique key is the help request, so each case needs its own.
+const oid = () => crypto.randomBytes(12).toString("hex");
+
+beforeAll(async () => {
+  if (!/replicaSet|mongodb\+srv/.test(url)) throw new Error("need a replica set in MONGO_TEST_URL");
+  process.env.DATABASE_URL = url;
+  prisma = require("@packages/libs/prisma").default;
+  releaseOrderMoneyIfLastCaseClosed = require("../../apps/order-service/src/utils/case-release")
+    .releaseOrderMoneyIfLastCaseClosed;
+});
+
+afterAll(async () => {
+  if (prisma) await prisma.$disconnect();
+});
+
+const makeOrder = async (over: Record<string, any> = {}) => {
+  const shopId = oid();
+  const userId = oid();
+  const row = await prisma.orders.create({
+    data: {
+      shopId,
+      userId,
+      products: [],
+      total: 100,
+      status: "delivered",
+      paymentMethod: "card",
+      platformFeeMinor: 10_00,
+      platformFeeRecordedAt: new Date("2026-12-01T00:00:00Z"),
+      refundedMinor: 0,
+      ...over,
+    },
+    select: { id: true },
+  });
+  return { id: row.id as string, shopId, userId };
+};
+
+const makeCase = async (order: { id: string; shopId: string; userId: string }, status = "open") => {
+  const row = await prisma.order_cases.create({
+    data: {
+      orderId: order.id,
+      helpRequestId: oid(),
+      userId: order.userId,
+      shopId: order.shopId,
+      type: "not_received",
+      status,
+    },
+    select: { id: true },
+  });
+  return row.id as string;
+};
+
+const closeCase = (tx: any, caseId: string) =>
+  tx.order_cases.update({ where: { id: caseId }, data: { status: "decided", decidedAt: NOW } });
+
+const release = (tx: any, orderId: string, caseId: string) =>
+  releaseOrderMoneyIfLastCaseClosed({ tx, orderId, caseId, now: NOW });
+
+const readOrder = (orderId: string) =>
+  prisma.orders.findUnique({
+    where: { id: orderId },
+    select: { releasedMinor: true, releaseNumber: true },
+  });
+
+const releaseEvents = (caseIds: string[]) =>
+  prisma.case_events.count({ where: { caseId: { in: caseIds }, kind: "release_recorded" } });
+
+// A transaction that fails is an answer too, and the two honest ways to be told no
+// here are the guard and Mongo's own conflict. Both are recorded rather than thrown,
+// so a rejected promise cannot pass for a refusal.
+const settled = (run: () => Promise<any>) =>
+  run().then(
+    (value: any) => value,
+    (error: any) => ({ error: String(error?.message ?? error) }),
+  );
+
+it("releases the earning once, in the transaction that closed the last case", async () => {
+  const order = await makeOrder();
+  const decided = await makeCase(order, "decided");
+  const last = await makeCase(order, "open");
+
+  const outcome = await prisma.$transaction(async (tx: any) => {
+    await closeCase(tx, last);
+    return release(tx, order.id, last);
+  });
+
+  expect(outcome).toEqual({ released: true, amountMinor: EARNING_MINOR, reason: "released" });
+  const after = await readOrder(order.id);
+  expect(after.releasedMinor).toBe(EARNING_MINOR);
+  expect(after.releaseNumber).toBe(1);
+  expect(await releaseEvents([decided, last])).toBe(1);
+});
+
+it("does not release while another case still holds the order", async () => {
+  const order = await makeOrder();
+  const stillHolding = await makeCase(order, "awaiting_seller");
+  const closing = await makeCase(order, "open");
+
+  const outcome = await prisma.$transaction(async (tx: any) => {
+    await closeCase(tx, closing);
+    return release(tx, order.id, closing);
+  });
+
+  expect(outcome).toEqual({ released: false, amountMinor: 0, reason: "cases_open" });
+  const after = await readOrder(order.id);
+  expect(after.releasedMinor ?? null).toBeNull();
+  expect(await releaseEvents([stillHolding, closing])).toBe(0);
+});
+
+it("answers a second release on the released order with no write and no error", async () => {
+  const order = await makeOrder();
+  const only = await makeCase(order, "open");
+  const first = await prisma.$transaction(async (tx: any) => {
+    await closeCase(tx, only);
+    return release(tx, order.id, only);
+  });
+  expect(first.released).toBe(true);
+
+  const second = await prisma.$transaction((tx: any) => release(tx, order.id, only));
+
+  // The write count is zero, not an exception: `unset("releasedMinor")` matches
+  // nothing on the second attempt, and the caller is told which refusal it was.
+  expect(second).toEqual({ released: false, amountMinor: 0, reason: "already_released" });
+  const after = await readOrder(order.id);
+  expect(after.releasedMinor).toBe(EARNING_MINOR);
+  expect(after.releaseNumber).toBe(1);
+  expect(await releaseEvents([only])).toBe(1);
+});
+
+it("does not release again when a new case opens and closes on a released order", async () => {
+  const order = await makeOrder();
+  const first = await makeCase(order, "open");
+  await prisma.$transaction(async (tx: any) => {
+    await closeCase(tx, first);
+    return release(tx, order.id, first);
+  });
+
+  const reopened = await makeCase(order, "open");
+  const outcome = await prisma.$transaction(async (tx: any) => {
+    await closeCase(tx, reopened);
+    return release(tx, order.id, reopened);
+  });
+
+  // Once per order, not once per case cycle: a per-cycle release would pay the
+  // same earning twice, and the seller's earning is one ledger row per order.
+  expect(outcome).toEqual({ released: false, amountMinor: 0, reason: "already_released" });
+  const after = await readOrder(order.id);
+  expect(after.releasedMinor).toBe(EARNING_MINOR);
+  expect(after.releaseNumber).toBe(1);
+  expect(await releaseEvents([first, reopened])).toBe(1);
+});
+
+it("takes the release once when two transactions ask for it at the same moment", async () => {
+  const order = await makeOrder();
+  const only = await makeCase(order, "decided");
+
+  const [a, b] = await Promise.all([
+    settled(() => prisma.$transaction((tx: any) => release(tx, order.id, only))),
+    settled(() => prisma.$transaction((tx: any) => release(tx, order.id, only))),
+  ]);
+
+  const winners = [a, b].filter((outcome: any) => outcome && outcome.released === true);
+  expect(winners).toHaveLength(1);
+  const loser: any = [a, b].find((outcome: any) => outcome !== winners[0]);
+  // Either the guard refused it or Mongo refused the write; both are a no, and
+  // neither may be a second release.
+  const toldNo = loser.reason === "already_released" || typeof loser.error === "string";
+  expect(toldNo).toBe(true);
+
+  const after = await readOrder(order.id);
+  expect(after.releasedMinor).toBe(EARNING_MINOR);
+  expect(after.releaseNumber).toBe(1);
+  expect(await releaseEvents([only])).toBe(1);
+});
+
+it("measures what two closes of two different cases on one order leave behind", async () => {
+  const order = await makeOrder();
+  const first = await makeCase(order, "open");
+  const second = await makeCase(order, "open");
+
+  const closer = (caseId: string) =>
+    settled(() =>
+      prisma.$transaction(async (tx: any) => {
+        await closeCase(tx, caseId);
+        return release(tx, order.id, caseId);
+      }),
+    );
+
+  const outcomes = await Promise.all([closer(first), closer(second)]);
+  const releases = outcomes.filter((outcome: any) => outcome && outcome.released === true);
+  const after = await readOrder(order.id);
+  const events = await releaseEvents([first, second]);
+
+  // The guard's own promise: never twice.
+  expect(releases.length).toBeLessThanOrEqual(1);
+  if (releases.length === 1) {
+    expect(after.releasedMinor).toBe(EARNING_MINOR);
+    expect(after.releaseNumber).toBe(1);
+    expect(events).toBe(1);
+  } else {
+    // Neither transaction released. Each counted the other's case as still open,
+    // because a transaction reads the snapshot it started on. The order is left
+    // with its money and no event, which is the state this case measures.
+    expect(after.releasedMinor ?? null).toBeNull();
+    expect(events).toBe(0);
+  }
+  // Said out loud, so a reader of the run does not have to infer the reading from a
+  // green suite. This line is the measurement, not decoration.
+  // eslint-disable-next-line no-console
+  console.log(
+    `two simultaneous closes on one order: released ${releases.length} of 2, ` +
+      `releasedMinor ${after.releasedMinor ?? "null"}, releaseNumber ${after.releaseNumber ?? "null"}, ` +
+      `events ${events}`,
+  );
+});

@@ -40,6 +40,7 @@ import {
   refundedMinorRefusal,
 } from "./order-refund-record";
 import { drainRefundObligation } from "./refund-obligations";
+import { releaseOrderMoneyIfLastCaseClosed } from "./case-release";
 
 const logger = createLogger("order-service");
 
@@ -1156,6 +1157,24 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
             // clear a mark that is not its.
             logger.warning(
               `Decision on case ${input.caseId} left order ${existing.orderId} marked for another case; the mark was not cleared.`,
+            );
+          }
+          // Row 693, the release half. This is the only path that closes a case,
+          // so it is the only place the release can be taken, and it is taken in
+          // the transaction that closed the case and cleared the mark.
+          const releaseOutcome = await releaseOrderMoneyIfLastCaseClosed({
+            tx,
+            orderId: existing.orderId,
+            caseId: input.caseId,
+            now,
+          });
+          if (releaseOutcome.released) {
+            logger.info(
+              `Case ${input.caseId} was the last open case on order ${existing.orderId}: released ${releaseOutcome.amountMinor} minor units once.`,
+            );
+          } else if (releaseOutcome.reason === "earning_unknown") {
+            logger.warning(
+              `Order ${existing.orderId} has no recorded fee, so its earning is unknown and nothing was released. The case is closed; a person has to settle the money.`,
             );
           }
           return { capRefusal: null };

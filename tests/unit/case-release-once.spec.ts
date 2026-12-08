@@ -1,0 +1,153 @@
+// Row 693, the release half: the money an order's cases were holding is released
+// once, when the last open case closes. These cases pin the three ways that goes
+// wrong - a release while another case still holds the order, a second release for
+// the same order, and a release of an amount nobody knows - plus the reopen cycle,
+// which is the one a per-cycle reading would get wrong.
+const { releaseOrderMoneyIfLastCaseClosed } = require("../../apps/order-service/src/utils/case-release");
+
+const NOW = new Date("2026-12-08T09:00:00Z");
+
+// total 100.00 at a 10.00 fee leaves the seller 90.00.
+const order = (over: Record<string, any> = {}) => ({
+  id: "order-1",
+  total: 100,
+  paymentMethod: "card",
+  platformFeeMinor: 10_00,
+  platformFeeRecordedAt: new Date("2026-12-01T00:00:00Z"),
+  refundedMinor: 0,
+  refundStatus: null,
+  refundUnattributedAt: null,
+  releasedMinor: null,
+  ...over,
+});
+
+const txFor = (opts: { openCases?: number; order?: any | null; writeCount?: number } = {}) => {
+  const tx: any = {
+    order_cases: { count: jest.fn(async () => opts.openCases ?? 0) },
+    orders: {
+      findUnique: jest.fn(async () => (opts.order === undefined ? order() : opts.order)),
+      updateMany: jest.fn(async () => ({ count: opts.writeCount ?? 1 })),
+    },
+    case_events: { create: jest.fn(async () => ({})) },
+  };
+  return tx;
+};
+
+const release = (tx: any, caseId = "case-1") =>
+  releaseOrderMoneyIfLastCaseClosed({ tx, orderId: "order-1", caseId, now: NOW });
+
+describe("releasing an order's money when its last case closes", () => {
+  it("does not release while another case still holds the order", async () => {
+    const tx = txFor({ openCases: 1 });
+
+    const outcome = await release(tx);
+
+    expect(outcome).toEqual({ released: false, amountMinor: 0, reason: "cases_open" });
+    expect(tx.orders.updateMany).not.toHaveBeenCalled();
+    expect(tx.case_events.create).not.toHaveBeenCalled();
+  });
+
+  it("releases once, guarded, and records the release as a case event", async () => {
+    const tx = txFor({ openCases: 0 });
+
+    const outcome = await release(tx);
+
+    expect(outcome).toEqual({ released: true, amountMinor: 90_00, reason: "released" });
+    // The guard is the write's own condition, not only the read above it: a retry
+    // and a second closer both match nothing here rather than writing over the
+    // first release. The clause shape matters on Mongo - an absent field is not
+    // null - so it is asserted exactly.
+    expect(tx.orders.updateMany).toHaveBeenCalledWith({
+      where: {
+        id: "order-1",
+        AND: [{ OR: [{ releasedMinor: null }, { releasedMinor: { isSet: false } }] }],
+      },
+      data: { releasedMinor: 90_00, releaseNumber: 1 },
+    });
+    expect(tx.case_events.create).toHaveBeenCalledWith({
+      data: {
+        caseId: "case-1",
+        at: NOW,
+        actorType: "system",
+        kind: "release_recorded",
+        amountMinor: 90_00,
+      },
+    });
+  });
+
+  it("writes nothing when the order is already released", async () => {
+    const tx = txFor({ openCases: 0, order: order({ releasedMinor: 90_00, releaseNumber: 1 }) });
+
+    const outcome = await release(tx);
+
+    expect(outcome).toEqual({ released: false, amountMinor: 0, reason: "already_released" });
+    expect(tx.orders.updateMany).not.toHaveBeenCalled();
+    expect(tx.case_events.create).not.toHaveBeenCalled();
+  });
+
+  it("does not release a second time after a reopen closes again", async () => {
+    // The cycle: the last case closes and the money is released; an admin reopens
+    // a case on the same order, which freezes it again; that case closes. A
+    // per-cycle release would pay the seller's earning twice, and the earning is
+    // one ledger row per order.
+    let releasedMinor: number | null = null;
+    const tx: any = {
+      order_cases: { count: jest.fn() },
+      orders: {
+        findUnique: jest.fn(async () => order({ releasedMinor })),
+        // A store that honours the guard and refuses a second write, and that
+        // accepts an unguarded one - which is what makes this case fail if the
+        // guard ever leaves the where clause.
+        updateMany: jest.fn(async (args: any) => {
+          const guarded = JSON.stringify(args?.where ?? {}).includes("isSet");
+          if (!guarded) {
+            releasedMinor = 90_00;
+            return { count: 1 };
+          }
+          if (releasedMinor !== null) return { count: 0 };
+          releasedMinor = 90_00;
+          return { count: 1 };
+        }),
+      },
+      case_events: { create: jest.fn(async () => ({})) },
+    };
+
+    tx.order_cases.count.mockResolvedValue(0);
+    expect((await release(tx, "case-1")).released).toBe(true);
+
+    // Reopened: the case holds the order again.
+    tx.order_cases.count.mockResolvedValue(1);
+    expect((await release(tx, "case-1")).reason).toBe("cases_open");
+
+    // Decided again: the order is case-free, and the release must not move.
+    tx.order_cases.count.mockResolvedValue(0);
+    const second = await release(tx, "case-1");
+
+    expect(second).toEqual({ released: false, amountMinor: 0, reason: "already_released" });
+    expect(tx.orders.updateMany).toHaveBeenCalledTimes(1);
+    expect(tx.case_events.create).toHaveBeenCalledTimes(1);
+  });
+
+  it("writes nothing when another transaction took the release first", async () => {
+    // The count is read: two closers that both see no open cases cannot both
+    // release, and the loser is an answer rather than an error.
+    const tx = txFor({ openCases: 0, writeCount: 0 });
+
+    const outcome = await release(tx);
+
+    expect(outcome).toEqual({ released: false, amountMinor: 0, reason: "already_released" });
+    expect(tx.case_events.create).not.toHaveBeenCalled();
+  });
+
+  it("refuses to release an amount it cannot compute, rather than releasing zero", async () => {
+    // A fee of zero with no marker is a fee write that never landed, not a waived
+    // commission. Writing 0 here would say the seller is owed nothing.
+    const tx = txFor({ openCases: 0, order: order({ platformFeeMinor: 0, platformFeeRecordedAt: null }) });
+
+    const outcome = await release(tx);
+
+    expect(outcome).toEqual({ released: false, amountMinor: 0, reason: "earning_unknown" });
+    expect(tx.orders.updateMany).not.toHaveBeenCalled();
+    expect(tx.case_events.create).not.toHaveBeenCalled();
+  });
+});
