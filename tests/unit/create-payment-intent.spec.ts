@@ -869,7 +869,7 @@ describe("createPaymentIntent", () => {
     expect(Number(create.metadata.platformFeeMinor)).toBe(10000);
     expect(db.orders.updateMany).toHaveBeenCalledWith({
       where: { id: "order-1", status: "pending_payment" },
-      data: { platformFeeMinor: 10000 },
+      data: { platformFeeMinor: 10000, fundsHeldBy: "platform" },
     });
     const paid = create.amount / 100;
     const fee = Number(create.metadata.platformFeeMinor) / 100;
@@ -918,11 +918,11 @@ describe("createPaymentIntent", () => {
     // 600 of 1,000 and 400 of 1,000, not 400 and 400.
     expect(db.orders.updateMany).toHaveBeenCalledWith({
       where: { id: "order-coded", status: "pending_payment" },
-      data: { platformFeeMinor: 6000 },
+      data: { platformFeeMinor: 6000, fundsHeldBy: "platform" },
     });
     expect(db.orders.updateMany).toHaveBeenCalledWith({
       where: { id: "order-plain", status: "pending_payment" },
-      data: { platformFeeMinor: 4000 },
+      data: { platformFeeMinor: 4000, fundsHeldBy: "platform" },
     });
   });
 
