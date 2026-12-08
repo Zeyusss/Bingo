@@ -564,7 +564,6 @@ describe("C8: an admin can never change a destination", () => {
         methodType: "vodafone",
         methodMasked: "•••• 5678",
         status: "pending",
-        methodId: "m_1",
         requestedAt: new Date("2026-12-08T10:00:00Z"),
       },
     ]);
@@ -573,9 +572,7 @@ describe("C8: an admin can never change a destination", () => {
 
     const select = withdrawals.findMany.mock.calls[0][0].select;
     expect(select).not.toHaveProperty("methodIdentifierHash");
-    // methodId is the destination row's own opaque id, read only to look up how old it is. It
-    // identifies no account: the hash and ciphertext above are the identifiers, and stay unread.
-    expect(select).toHaveProperty("methodId");
+    expect(select).not.toHaveProperty("methodId");
     expect(Object.keys(select)).not.toContain("identifierCiphertext");
     expect(res.body.withdrawals[0].methodMasked).toBe("•••• 5678");
   });

@@ -28,7 +28,7 @@ import {
 import { decideWithdrawalById } from "../../utils/withdrawal-decide";
 import { withShopAndSellerNames } from "../../utils/withdrawal-queue-names";
 import { shopWalletFigures } from "../../utils/shop-wallet-figures";
-import { attachDestinationAge, attachShopFigures } from "../../utils/withdrawal-queue-figures";
+import { attachShopFigures } from "../../utils/withdrawal-queue-figures";
 
 // The seller asking to be paid.
 //
@@ -456,7 +456,6 @@ export const adminWithdrawalQueue = async (_req: any, res: Response, next: any) 
         sellerId: true,
         amountMinor: true,
         currency: true,
-        methodId: true,
         methodType: true,
         methodMasked: true,
         status: true,
@@ -475,16 +474,11 @@ export const adminWithdrawalQueue = async (_req: any, res: Response, next: any) 
     // and a per-row lookup is 200 round trips on the screen an admin pays from.
     const shopIds = [...new Set(page.map((row) => String(row.shopId)))];
     const sellerIds = [...new Set(page.map((row) => String(row.sellerId)))];
-    const methodIds = [...new Set(page.map((row) => String(row.methodId)))];
-    const [shops, sellers, methods] = await Promise.all([
+    const [shops, sellers] = await Promise.all([
       prisma.shops.findMany({ where: { id: { in: shopIds } }, select: { id: true, name: true } }),
       prisma.sellers.findMany({
         where: { id: { in: sellerIds } },
         select: { id: true, name: true },
-      }),
-      prisma.seller_payout_methods.findMany({
-        where: { id: { in: methodIds } },
-        select: { id: true, createdAt: true },
       }),
     ]);
     // What each shop holds, read once per distinct shop on the page rather than once per row,
@@ -512,10 +506,7 @@ export const adminWithdrawalQueue = async (_req: any, res: Response, next: any) 
     }
     return res.status(200).json({
       success: true,
-      withdrawals: attachDestinationAge(
-        attachShopFigures(withShopAndSellerNames(page, shops, sellers), figuresByShop),
-        methods,
-      ),
+      withdrawals: attachShopFigures(withShopAndSellerNames(page, shops, sellers), figuresByShop),
       // Every figure on this page was read in this one request, so one timestamp covers them
       // all. The screen prints it, because a balance read at page load is a decision aid that
       // goes stale while the tab sits open - and it can never be the guard.

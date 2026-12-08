@@ -19,9 +19,7 @@ import React from "react";
 import { render, waitFor, cleanup, fireEvent, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import axiosInstance from "apps/admin-ui/src/utils/axiosInstance";
-import AdminWithdrawalsPage, {
-  destinationAgeLabel,
-} from "../../apps/admin-ui/src/app/dashboard/withdrawals/page";
+import AdminWithdrawalsPage from "../../apps/admin-ui/src/app/dashboard/withdrawals/page";
 
 const http = axiosInstance as any;
 
@@ -175,65 +173,6 @@ it("echoes the promise stored at approval in the pay dialog", async () => {
     expect(screen.getByText(/Promised to the seller at approval/)).toBeTruthy(),
   );
   expect(screen.getByText(/Settles next business day/)).toBeTruthy();
-});
-
-it("says how old the destination is", async () => {
-  serve([
-    {
-      ...baseRow,
-      availableMinor: 90000,
-      owedMinor: 0,
-      destinationAddedAt: "2026-12-03T10:00:00.000Z",
-    },
-  ]);
-
-  const { container } = renderPage();
-
-  await waitFor(() => expect(container.textContent).toMatch(/added .* ago|added \d+ \w{3} \d{4}/));
-});
-
-it("says nothing about age when the destination row is gone", async () => {
-  serve([{ ...baseRow, availableMinor: 90000, owedMinor: 0, destinationAddedAt: null }]);
-
-  const { container } = renderPage();
-
-  await waitFor(() => expect(container.textContent).toContain("900.00 EGP"));
-  expect(container.textContent).not.toContain("added");
-});
-
-describe("destinationAgeLabel", () => {
-  const now = Date.parse("2026-12-14T09:00:00.000Z");
-  const age = (value: string) => destinationAgeLabel(value, now);
-
-  it("counts an hour-old destination in minutes, because the hour is the signal", () => {
-    expect(age("2026-12-14T08:40:00.000Z")).toBe("added 20 minutes ago");
-    expect(age("2026-12-14T08:59:00.000Z")).toBe("added 1 minute ago");
-  });
-
-  it("counts a same-day destination in hours, not as a date", () => {
-    expect(age("2026-12-14T05:00:00.000Z")).toBe("added 4 hours ago");
-  });
-
-  it("counts days up to a month", () => {
-    expect(age("2026-12-11T09:00:00.000Z")).toBe("added 3 days ago");
-    expect(age("2026-11-20T09:00:00.000Z")).toBe("added 24 days ago");
-  });
-
-  it("falls back to a date once it is old enough not to matter", () => {
-    expect(age("2026-03-02T10:00:00.000Z")).toContain("2026");
-    expect(age("2026-03-02T10:00:00.000Z")).not.toContain("ago");
-  });
-
-  it("says nothing for a missing or unusable date", () => {
-    expect(destinationAgeLabel(null, now)).toBe("");
-    expect(destinationAgeLabel("nonsense", now)).toBe("");
-  });
-
-  it("floors, so an age never reads older than it is", () => {
-    expect(age("2026-12-14T07:30:00.000Z")).toBe("added 1 hour ago");
-    expect(age("2026-12-13T09:20:00.000Z")).toBe("added 23 hours ago");
-    expect(age("2026-12-12T10:00:00.000Z")).toBe("added 1 day ago");
-  });
 });
 
 it("promises only what the query delivers: the oldest hundred, not every request", async () => {
