@@ -1262,6 +1262,24 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
     };
   }
 
+  // The seller's side of a refund this decision settled. The order was written
+  // "refunded" inside the transaction above, and nothing in this module synced the seller
+  // ledger for it: the only other sync here is the hand-settlement one above. So the
+  // reversal waited for the repair sweep, which runs every thirty minutes, and the wallet
+  // read the seller's share as still theirs for up to that long - measured at available
+  // 45000 where it should read 27000 - which is a window a withdrawal request would pass
+  // the balance check inside.
+  //
+  // Only a settled refund. A hand refund ("manual_pending") is a reservation and the
+  // writer refuses it on its own gate, and a refund still pending at the provider has no
+  // row to write. The event id is this case's, so a retry of the same decision answers
+  // already-settled rather than writing a second reversal.
+  if (check.refunds && refundStatus === "refunded") {
+    await syncSellerLedgerQuietly(existing.orderId, logger, {
+      refundEventId: `case-decision:${input.caseId}`,
+    });
+  }
+
   // A case decided with the money kept is a sale that stands: the buyer's claim
   // failed, so the order completes and the seller is paid. Without this the order
   // sits in pending_payment with nothing holding it (row 729). A replacement is

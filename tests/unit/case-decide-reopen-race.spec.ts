@@ -8,6 +8,10 @@
 // card decision the provider call has already happened, so the money it moved is
 // recorded in a fresh transaction under the key it computed - and a duplicate-key
 // conflict there is the answer ("the winner recorded it"), not an error.
+jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
+  syncSellerLedgerQuietly: jest.fn(async () => {}),
+}));
+
 jest.mock("@packages/libs/prisma", () => {
   const tx = {
     orders: {
@@ -289,4 +293,34 @@ it("a decision whose order moved to another case leaves the obligation alone", a
 
   expect(prisma.__tx.refund_obligations.findUnique).not.toHaveBeenCalled();
   expect(prisma.__tx.refund_obligations.updateMany).not.toHaveBeenCalled();
+});
+
+it("writes the seller's reversal in the same request the refund settles in", async () => {
+  const { syncSellerLedgerQuietly } = require("../../apps/order-service/src/utils/seller-ledger-write");
+  const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+  expect(result).toMatchObject({ ok: true, refundStatus: "refunded" });
+  // The row that closes the seller's earning is written now, not by the sweep half an hour
+  // later: inside that window the wallet still counts the money as the seller's.
+  expect(syncSellerLedgerQuietly).toHaveBeenCalledTimes(1);
+  expect(syncSellerLedgerQuietly).toHaveBeenCalledWith("order-1", expect.anything(), {
+    refundEventId: "case-decision:case-1",
+  });
+});
+
+it("leaves the seller's ledger alone for a hand refund, which is a reservation", async () => {
+  resolveProvider.mockReturnValue({
+    ok: true,
+    provider: {
+      name: "stripe",
+      refund: async () => ({ provider: "stripe", refunded: false, pending: false, manual: true, message: "hand" }),
+    },
+  });
+  const { syncSellerLedgerQuietly } = require("../../apps/order-service/src/utils/seller-ledger-write");
+  const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+  expect(result.refundStatus).toBe("manual_pending");
+  // No money has moved, so no debit may be written: the writer would refuse it, and asking
+  // it to is how a reservation becomes a debit.
+  expect(syncSellerLedgerQuietly).not.toHaveBeenCalled();
 });
