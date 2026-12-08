@@ -31,12 +31,13 @@ import WithdrawalsPage from "../../apps/seller-ui/src/app/(routes)/dashboard/wit
 
 const http = axiosInstance as any;
 
-const serve = (wallet: Record<string, any>) => {
+const serve = (wallet: Record<string, any>, statement: any[] = []) => {
   http.get.mockImplementation((url: string) => {
     if (url.includes("/seller/wallet")) {
       return Promise.resolve({
         data: {
           success: true,
+          statement,
           wallet: {
             currency: "EGP",
             pendingRequestMinor: 0,
@@ -77,8 +78,14 @@ it("shows nothing available and the shortfall, never a negative headline", async
   await waitFor(() => expect(screen.getAllByText(/0\.00 EGP/).length).toBeGreaterThanOrEqual(2));
   expect(screen.getByText(/You can withdraw up to 0\.00 EGP right now/)).toBeTruthy();
   const shortfall = screen.getByText(/200\.00 EGP short/);
-  expect(shortfall.textContent).toContain("refunds and chargebacks");
-  expect(shortfall.textContent).toContain("New orders pay that down");
+  // The whole sentence, because what row 1176 changed is what it stopped saying: it names no
+  // cause and points at the movements card, which is the only thing on the page that stays
+  // true when a fourth cause appears.
+  expect(shortfall.textContent?.replace(/\s+/g, " ").trim()).toBe(
+    "You are 200.00 EGP short: more has come off your balance than your orders have earned. " +
+      "The movements below show where it went. New orders pay that down before anything can be withdrawn.",
+  );
+  expect(shortfall.textContent).not.toMatch(/refunds and chargebacks|chargeback/i);
   // The minus sign never reaches the screen.
   expect(screen.queryByText(/-200\.00 EGP/)).toBeNull();
 });
@@ -150,11 +157,66 @@ it("names no bucket when every bucket is zero", async () => {
 });
 
 it("keeps the clause off the screen while there is a shortfall to explain", async () => {
-  serve({ availableMinor: 0, owedMinor: 20000, heldMinor: 18000 });
+  // A case holds 180.00 against a 200.00 shortfall, so 20.00 came off elsewhere: the hold is
+  // stated as its own figure and the card carries the rest, which is why this fixture needs a
+  // debit row for "the rest" to be a thing the seller can see rather than a phrase.
+  serve({ availableMinor: 0, owedMinor: 20000, heldMinor: 18000 }, [
+    { type: "sale_reversal", direction: "debit", amountMinor: 2000, at: "2026-12-08T10:00:00.000Z" },
+  ]);
 
   renderPage();
 
   await waitFor(() => expect(screen.getByText(/200\.00 EGP short/)).toBeTruthy());
-  // One explanation at a time: the amber sentence owns the shortfall state.
-  expect(screen.queryByText(/is on hold while we settle a case/)).toBeNull();
+  const shortfall = screen.getByText(/200\.00 EGP short/);
+  expect(shortfall.textContent).toContain("180.00 EGP of your earnings is on hold while we settle a case");
+  expect(shortfall.textContent).toContain("The movements below show the rest");
+  expect(shortfall.textContent).not.toContain("A hold is not a movement");
+  // One explanation at a time: the amber sentence carries the hold, so neither grey sentence
+  // that used to explain it may appear beside it.
+  expect(screen.queryByText(/If the case goes your way, it stops being held/)).toBeNull();
+  expect(screen.queryByText(/for an open case on one of your orders/)).toBeNull();
+  // The 20.00 the hold does not explain is on the card.
+  expect(screen.getByText("-20.00 EGP")).toBeTruthy();
+});
+
+// The shape the coupon-fee debit arrives in, and the one the first sentence was written for: a
+// fee is not a different fact from a refund, so nothing here names a case or a hold.
+it("blames what came off the balance, not a hold, when nothing is being held", async () => {
+  serve({ availableMinor: 0, owedMinor: 20000, heldMinor: 0, reversedMinor: 20000 });
+
+  renderPage();
+
+  await waitFor(() => expect(screen.getByText(/200\.00 EGP short/)).toBeTruthy());
+  const shortfall = screen.getByText(/200\.00 EGP short/);
+  expect(shortfall.textContent).toContain("more has come off your balance than your orders have earned");
+  expect(shortfall.textContent).toContain("The movements below show where it went");
+  expect(shortfall.textContent).not.toMatch(/on hold/i);
+});
+
+// The hold is the whole shortfall, and it is not a ledger row: the card lists the credit while the
+// page still refuses to pay it, so the sentence has to say why.
+it("says a hold is not a movement when the hold is the whole shortfall", async () => {
+  serve({ availableMinor: 0, owedMinor: 20000, heldMinor: 20000, pendingRequestMinor: 20000 });
+
+  renderPage();
+
+  await waitFor(() => expect(screen.getByText(/200\.00 EGP short/)).toBeTruthy());
+  const shortfall = screen.getByText(/200\.00 EGP short/);
+  expect(shortfall.textContent).toContain("A hold is not a movement, so it is not in the list below");
+  expect(shortfall.textContent).not.toContain("The movements below show");
+});
+
+// The shape the branch's docstring argues from: a debit that landed after a freeze can leave the
+// hold larger than the shortfall itself. The hold is its own figure, so the sentence has to print
+// 250.00 here while the shortfall is 200.00 - a slice of the shortfall would print 200.00 twice.
+it("states a hold larger than the shortfall as its own figure, not a slice of it", async () => {
+  serve({ availableMinor: 0, owedMinor: 20000, heldMinor: 25000, pendingRequestMinor: 20000 });
+
+  renderPage();
+
+  await waitFor(() => expect(screen.getByText(/200\.00 EGP short/)).toBeTruthy());
+  const shortfall = screen.getByText(/200\.00 EGP short/);
+  expect(shortfall.textContent).toContain("250.00 EGP of your earnings is on hold while we settle a case");
+  expect(shortfall.textContent).not.toContain("200.00 EGP of your earnings is on hold");
+  expect(shortfall.textContent).not.toContain("The movements below show");
 });

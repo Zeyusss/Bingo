@@ -173,6 +173,28 @@ export const explainAvailable = (input: {
   return candidates.reduce((best, row) => (row.amountMinor > best.amountMinor ? row : best));
 };
 
+/**
+ * The amber sentence under the balance, in the three shapes the payload can tell apart.
+ *
+ * `owedMinor` can be driven by a debit - a refund, a chargeback, or a coupon that left the order
+ * owing the platform's fee share - or by a case holding the money, or by both. The hold is the
+ * only one of those that is not a movement, so it is the only one the movements card cannot
+ * explain: without saying so, the card shows a seller a credit and the page still refuses it.
+ * The hold is always stated as its own figure, never as a slice of the shortfall, because a debit
+ * landing after a freeze can leave the hold larger than the shortfall itself.
+ */
+export const shortfallSentenceOf = (input: { owedMinor: number; heldMinor: number }): string => {
+  const owed = formatEgp(input.owedMinor / 100);
+  const held = formatEgp(input.heldMinor / 100);
+  if (input.heldMinor <= 0) {
+    return `You are ${owed} short: more has come off your balance than your orders have earned. The movements below show where it went. New orders pay that down before anything can be withdrawn.`;
+  }
+  if (input.heldMinor >= input.owedMinor) {
+    return `You are ${owed} short: ${held} of your earnings is on hold while we settle a case on one of your orders, and it comes back if the case goes your way. A hold is not a movement, so it is not in the list below.`;
+  }
+  return `You are ${owed} short: more has come off your balance than your orders have earned, and ${held} of your earnings is on hold while we settle a case on one of your orders. The movements below show the rest, and the held part comes back if the case goes your way.`;
+};
+
 const availableClauseOf = (
   bucket: AvailableBucket,
   amount: string,
@@ -348,9 +370,7 @@ const WithdrawalsPage = () => {
           </div>
           {owedMinor > 0 ? (
             <p className="mt-2 text-sm leading-relaxed text-amber-700">
-              You are {formatEgp((owedMinor) / 100)} short: refunds and chargebacks on your orders
-              came to more than you have earned. New orders pay that down before anything can be
-              withdrawn.
+              {shortfallSentenceOf({ owedMinor, heldMinor })}
             </p>
           ) : null}
           {owedMinor > 0 ? null : refundReservedMinor > 0 ? (
