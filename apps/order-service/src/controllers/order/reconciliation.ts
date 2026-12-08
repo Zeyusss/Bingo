@@ -591,11 +591,13 @@ export const closeLostChargeback = async (
         );
       }
       // "none": nothing is live and nothing was ever paid. The refund is not owed -
-      // the bank already returned the buyer's money - so the queued one is abandoned
+      // the bank already returned the buyer's money - so the queued one is cancelled
       // here rather than left asking a person to send it.
       abandonedRefund = {
         status: String(order.refundStatus ?? "").trim(),
-        owedMinor: Math.max(0, Math.round(Number((order as any).refundOwedMinor ?? 0))),
+        // No cast: the read above is the whole row, so the generated type carries this
+        // field as number | null and the check is worth keeping.
+        owedMinor: Math.max(0, Math.round(Number(order.refundOwedMinor ?? 0))),
       };
     } else if (!closeable.ok) {
       return sendApiError(res, 409, closeable.reason);

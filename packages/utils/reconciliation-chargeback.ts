@@ -98,7 +98,7 @@ export const lostChargebackCloseable = (order: {
       ok: false,
       needsProviderCheck: true,
       reason:
-        "This order's refund is in the refund path (pending), and whether it is still live is at the payment provider rather than on this order. Recording the loss asks the provider: if nothing is live there, the loss is recorded and the queued refund is cancelled; if the money is still moving, nothing is written.",
+        "This order's refund is in the refund path (pending), and whether it is still live is at the payment provider rather than on this order. Recording the loss asks the provider: nothing live records the loss and cancels the queued refund, while a refund in flight, one the provider already refunded, or a provider that cannot be read writes nothing, and the refusal says which of the three it was.",
     };
   }
   return { ok: true };
@@ -224,7 +224,7 @@ export const chargebackCloseLabel = (asksProvider: boolean): string =>
  */
 export const chargebackCloseNote = (asksProvider: boolean): string =>
   asksProvider
-    ? "The refund on this order is still pending. Recording the loss asks the payment provider first: if nothing is live there, the loss is recorded and the queued refund is cancelled; if the money is still moving, nothing is written."
+    ? "The refund on this order is still pending. Recording the loss asks the payment provider first. If it shows nothing live, the loss is recorded and the queued refund is cancelled. If it shows the refund in flight, or already refunded, or it cannot be read, nothing is written and the answer says which."
     : "The chargeback was lost, so the money is the bank's. This records what the bank took and clears the stamp; the order keeps its status, its stock and its refunded amount. This order is held until that is recorded.";
 
 /**

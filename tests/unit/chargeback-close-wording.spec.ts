@@ -48,8 +48,24 @@ describe("the lost-chargeback close that cancels a queued refund", () => {
     const check = lostChargebackCloseable(pendingRow);
     expect(check.ok).toBe(false);
     const reason = String((check as { reason?: string }).reason ?? "");
-    expect(reason).toContain("the queued refund is cancelled");
+    expect(reason).toMatch(/cancels the queued refund/);
     expect(reason).not.toMatch(/abandon/i);
+  });
+
+  it("names every answer the provider can give, not the two the sentence used to list", () => {
+    // Four answers reach this close: nothing live writes the loss, and in flight, already
+    // refunded or unreadable all stop with the route's own 409. A sentence that lists two
+    // of them reads as a closed list, and a closed list that is not closed is the same
+    // defect as a receipt that says nothing moved.
+    for (const text of [
+      chargebackCloseNote(true),
+      String((lostChargebackCloseable(pendingRow) as { reason?: string }).reason ?? ""),
+    ]) {
+      expect(text).toMatch(/cancel/);
+      expect(text).toMatch(/in flight/);
+      expect(text).toMatch(/already refunded/);
+      expect(text).toMatch(/cannot be read/);
+    }
   });
 
   it("tells the operator what it cancelled and for how much on the pending path", () => {
