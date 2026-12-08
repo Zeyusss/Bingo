@@ -41,3 +41,16 @@ export const orphanedFeeWriteWhere = (id: string) => ({
   id,
   AND: [unset("platformFeeRecordedAt"), { platformFeeMinor: 0 }],
 });
+
+/**
+ * The rows the fee is split over: the whole session, whatever those orders have become.
+ *
+ * No status arm. The checkout could filter on `pending_payment` because it ran at mint, when
+ * the rows were still pending; this repair runs after the buyer paid, which is the premise of
+ * the whole script, so that arm selects nothing for every order the repair exists for -
+ * measured on two identical sessions differing only in status, the paid one gave zero rows.
+ * No isDeleted arm either: a sibling deleted since mint held its share when the fee was
+ * charged and keeps it, so the shares summing to less than the fee across the rows actually
+ * written is the correct outcome.
+ */
+export const sessionSplitRowsWhere = (sessionId: string) => ({ sessionId });

@@ -150,3 +150,23 @@ describe("splitSessionFee", () => {
     expect(splitSessionFee([], 2000, 200)).toEqual([]);
   });
 });
+
+describe("planFeeRepair over a session that has already been paid", () => {
+  // The rows the repair reads are paid orders - that is the state it runs in - and the split
+  // must still account for the whole fee across them. An empty row list here is the failure
+  // that matters: no shares, nothing written, and a report that looks like a guard working.
+  it("gives the paid rows their shares and sums to the fee", () => {
+    const paid = [
+      { id: "p1", total: 500, discountAmount: 0, status: "Paid" },
+      { id: "p2", total: 500, discountAmount: 0, status: "Paid" },
+    ];
+    const plan = planFeeRepair({ application_fee_amount: 10000 }, paid, 1000);
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    expect(plan.shares).toEqual([
+      { id: "p1", feeMinor: 5000 },
+      { id: "p2", feeMinor: 5000 },
+    ]);
+    expect(plan.shares.reduce((sum, share) => sum + share.feeMinor, 0)).toBe(10000);
+  });
+});

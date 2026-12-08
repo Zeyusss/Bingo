@@ -40,6 +40,7 @@ import { stripe } from "../apps/order-service/src/controllers/order/shared";
 import {
   orphanedFeeWhere,
   orphanedFeeWriteWhere,
+  sessionSplitRowsWhere,
 } from "../apps/order-service/src/utils/platform-fee-repair-filters";
 
 const prisma = new PrismaClient();
@@ -111,17 +112,15 @@ const main = async () => {
       continue;
     }
 
-    // The split's population is the session's rows as the live path read them when the fee
-    // was taken: every order in the session, with no isDeleted filter. The checkout's own
-    // rows query is `{ sessionId, status: "pending_payment" }`, so a sibling deleted since
-    // then was in the split at mint and keeps its share now. Filtering it out would move its
-    // share onto the survivor - 5000 minor of another order's fee - and the shares summing to
-    // less than the fee across the rows actually written is the correct outcome: the deleted
-    // order's share was never written and must not be moved.
+    // The split's population is the whole session, as the live path read it when the fee was
+    // taken, minus the two arms that cannot apply after payment: the status the rows had at
+    // mint, and the deletion of a sibling that held its share at mint. A sibling deleted since
+    // then keeps its share, so the shares summing to less than the fee across the rows actually
+    // written is the correct outcome - that order's share was never written and must not move.
     const sessionId = intentRows[0]?.sessionId ?? null;
     const splitRows = sessionId
       ? ((await prisma.orders.findMany({
-          where: { sessionId, status: "pending_payment" } as any,
+          where: sessionSplitRowsWhere(sessionId) as any,
           select: { id: true, total: true, discountAmount: true },
           orderBy: { id: "asc" },
         })) as Array<{ id: string; total: number | null; discountAmount: number | null }>)

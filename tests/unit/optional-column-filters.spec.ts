@@ -50,6 +50,7 @@ import { sellerLedgerReversalWhere } from "../../apps/order-service/src/utils/se
 import {
   orphanedFeeWhere,
   orphanedFeeWriteWhere,
+  sessionSplitRowsWhere,
 } from "../../apps/order-service/src/utils/platform-fee-repair-filters";
 import { RESERVATION_REFUND_STATES } from "@packages/utils/seller-ledger";
 
@@ -512,5 +513,18 @@ describe("the platform-fee repair selection", () => {
   it("narrows to one session only when it is asked to", () => {
     expect((orphanedFeeWhere() as any).AND).not.toContainEqual({ sessionId: expect.anything() });
     expect((orphanedFeeWhere("s1") as any).AND).toContainEqual({ sessionId: "s1" });
+  });
+});
+
+describe("the platform-fee repair's split population", () => {
+  // The checkout could filter the split on pending_payment because it ran at mint. The repair
+  // runs after the buyer paid, which is the premise of the script, so a status arm selects
+  // nothing for every order it exists for - measured on two identical sessions differing only
+  // in status: the paid one gave zero rows, and --apply then wrote nothing while reporting
+  // "Repairable 1, rows written 0", which reads like a guard rather than a query that found
+  // nothing. A deleted sibling is the same shape in reverse: it held its share at mint and
+  // keeps it, so the split must not filter it out either.
+  it("reads the whole session, with no status and no isDeleted arm", () => {
+    expect(sessionSplitRowsWhere("s1")).toEqual({ sessionId: "s1" });
   });
 });
