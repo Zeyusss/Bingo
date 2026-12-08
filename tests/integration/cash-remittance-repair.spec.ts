@@ -601,3 +601,37 @@ it("reverses the refunded share of a card order whose earning row was missing, b
   expect(debits[0].amountMinor).toBe(18000);
   expect(credits[0].amountMinor - debits[0].amountMinor).toBe(27000);
 }, 30000);
+
+it("leaves a card order in a refund reservation alone, and credits one already refunded with only the share the seller keeps", async () => {
+  // The card arm selects delivered card orders, and a refund that is committed but not settled
+  // is not a reason to skip one - except for the three states the reversal arm calls a
+  // reservation. Crediting one of those would put the platform's soon-to-be-refunded share in
+  // the seller's withdrawable balance, and the reversal arm would later find nothing owed
+  // because the order reads refunded by then. The exclusion is the only thing standing between
+  // the seller and that share, and the three values come from one constant both arms share, so
+  // this case drives all three rather than the two that happened to be named.
+  const { shop } = await makeShop();
+  const pending = await makeCardOrder(shop, { refundStatus: "pending", refundedMinor: 20000 });
+  const manualPending = await makeCardOrder(shop, { refundStatus: "manual_pending", refundedMinor: 20000 });
+  const manual = await makeCardOrder(shop, { refundStatus: "manual", refundedMinor: 20000 });
+  const refunded = await makeCardOrder(shop, { refundStatus: "refunded", refundedMinor: 20000 });
+
+  await repairSellerLedger();
+
+  for (const [label, orderId] of [
+    ["pending", pending],
+    ["manual_pending", manualPending],
+    ["manual", manual],
+  ] as const) {
+    expect({ label, rows: await rowsFor(orderId) }).toEqual({ label, rows: [] });
+  }
+
+  // The refunded one is not a reservation: the writer reads the order as already net of the
+  // refund, so the credit is the kept share (45000 less the fee share of the 20000 that went
+  // back) and there is nothing left for the reversal arm to take.
+  const rows = await rowsFor(refunded);
+  const credits = rows.filter((row) => row.entryType === "sale_earning");
+  expect(credits).toHaveLength(1);
+  expect(credits[0].amountMinor).toBe(27000);
+  expect(rows.filter((row) => row.entryType === "sale_reversal")).toHaveLength(0);
+}, 30000);
