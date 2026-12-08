@@ -10,6 +10,7 @@
 // is a record of what the bank took. Every other stamped order has a different way
 // out - the clear action completes one whose units are back, and closes one whose
 // money already went back in full - and this must never be the way around either.
+import { unset } from "../libs/mongo/unset";
 import { REFUND_DECIDED_STATES } from "./order-status";
 import { isDisputeReconciliationReason } from "./reconciliation-reason";
 
@@ -59,3 +60,24 @@ export const lostChargebackCloseable = (order: {
   }
   return { ok: true };
 };
+
+/**
+ * The where the dispute handler stamps a lost chargeback's orders with.
+ *
+ * Shared rather than written inline because the close has to be able to exclude it:
+ * a redelivered `charge.dispute.closed` runs this write again, and the close leaves
+ * `needsReconciliationAt` as an explicit null - which `unset()` matches, by design,
+ * because on Mongo a field never written is absent rather than null. So the stamp
+ * alone cannot tell a closed row from a never-stamped one: without the second arm a
+ * closed order comes back to the queue with a fresh timestamp and the next close
+ * answers 200 over the figure the bank's loss was already recorded at.
+ *
+ * `chargebackLostAt` is written only by the close, so its absence is the marker.
+ */
+export const chargebackLossStampWhere = (paymentIntentId: string) => ({
+  paymentIntentId,
+  // A soft-deleted order is stamped into a queue it can never appear in, because
+  // the queue read filters it out.
+  isDeleted: false,
+  AND: [unset("needsReconciliationAt"), unset("chargebackLostAt")],
+});

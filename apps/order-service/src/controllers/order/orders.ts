@@ -20,6 +20,7 @@ import { heldUnitsByProduct, releaseReservation } from "../../utils/stock-reserv
 import { giveBackCouponUse, retakeCouponUse } from "../../utils/coupon-claim";
 import { recordReconciliation, refundIsUnsettled } from "../../utils/reconciliation-queue";
 import { unset } from "@packages/libs/mongo/unset";
+import { chargebackLossStampWhere } from "@packages/utils/reconciliation-chargeback";
 import { pathParam } from "@packages/middleware/params";
 import { isCashOnDelivery as isCashOnDeliveryOrder } from "../../utils/payment-method";
 import { escapeRegex } from "@packages/libs/validation/escape-regex";
@@ -1208,18 +1209,14 @@ export const createOrder = async (
               // system has just decided the buyer was not owed.
               reconciliationReason: DISPUTE_RECONCILIATION_REASON,
             }
-          : {
-              paymentIntentId: intentId,
-              // A soft-deleted order is stamped into a queue it can never appear
-              // in, because the queue read filters it out.
-              isDeleted: false,
-              // The stamp is the queue's only age signal - it sorts oldest first
-              // and drives the dark row - so re-stamping a row that already waits
-              // would move its timestamp to now and a row three days old would
-              // read "0 m" exactly when a person needs it first. The unset() arm
-              // leaves an existing stamp, and its reason, where it is.
-              AND: [unset("needsReconciliationAt")],
-            },
+          : // The stamp is the queue's only age signal - it sorts oldest first and
+            // drives the dark row - so re-stamping a row that already waits would
+            // move its timestamp to now and a row three days old would read "0 m"
+            // exactly when a person needs it first. The unset() arm leaves an
+            // existing stamp, and its reason, where it is. The second arm is the
+            // close's marker: a lost chargeback already recorded keeps its figure
+            // instead of being re-stamped and closed again over it.
+            chargebackLossStampWhere(intentId),
         data: {
           needsReconciliationAt: won ? null : now,
           reconciliationReason: won ? null : DISPUTE_RECONCILIATION_REASON,

@@ -37,6 +37,7 @@ jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
 import prisma from "@packages/libs/prisma";
 import { DISPUTE_RECONCILIATION_REASON } from "@packages/utils/reconciliation-reason";
 import { closeLostChargeback } from "../../apps/order-service/src/controllers/order/reconciliation";
+import { chargebackLossStampWhere } from "@packages/utils/reconciliation-chargeback";
 
 const db = prisma as any;
 const ORDER_ID = "507f1f77bcf86cd799439011";
@@ -273,5 +274,63 @@ describe("closing a lost chargeback", () => {
 
     expect(next).toHaveBeenCalled();
     expect(res.status).not.toHaveBeenCalled();
+  });
+});
+
+// The redelivery hole: a second charge.dispute.closed runs the dispute handler's own
+// stamp write again. The close leaves needsReconciliationAt as an explicit null, and
+// unset() matches explicit null as well as absent - that is what it is for - so a
+// closed row and a never-stamped row look identical to the stamp filter unless the
+// close leaves something the filter can see. chargebackLostAt is that something.
+//
+// The matcher below is Mongo's semantics for the two clause shapes the filter uses:
+// { field: null } matches an explicit null only, and { field: { isSet: false } }
+// matches an absent field only. Both arms are what unset() is made of.
+const matchesWhere = (where: any, doc: Record<string, any>): boolean => {
+  for (const [key, value] of Object.entries(where)) {
+    if (key === "AND") {
+      if (!(value as any[]).every((clause) => matchesWhere(clause, doc))) return false;
+      continue;
+    }
+    if (key === "OR") {
+      if (!(value as any[]).some((clause) => matchesWhere(clause, doc))) return false;
+      continue;
+    }
+    if (value === null) {
+      if (doc[key] !== null) return false;
+      continue;
+    }
+    if (value && typeof value === "object" && "isSet" in (value as any)) {
+      const isSet = doc[key] !== undefined;
+      if ((value as any).isSet !== isSet) return false;
+      continue;
+    }
+    if (doc[key] !== value) return false;
+  }
+  return true;
+};
+
+describe("a chargeback loss that is delivered twice", () => {
+  it("cannot be stamped again once the close has recorded what the bank took", () => {
+    const closed = {
+      ...lostChargebackOrder(),
+      // What the close leaves: the stamp cleared to an explicit null, and its own
+      // figure and timestamp written on the order.
+      needsReconciliationAt: null,
+      chargebackLostMinor: 20_000,
+      chargebackLostAt: new Date("2026-12-06T09:00:00.000Z"),
+    };
+
+    expect(matchesWhere(chargebackLossStampWhere("pi_1"), closed)).toBe(false);
+    expect(closed.chargebackLostMinor).toBe(20_000);
+  });
+
+  it("still stamps an order the close has not touched", () => {
+    // The arm that would make the fix useless if it were wrong: a lost chargeback
+    // arriving for the first time must reach the queue.
+    const { needsReconciliationAt: _unstamped, ...fresh } = lostChargebackOrder();
+    expect(matchesWhere(chargebackLossStampWhere("pi_1"), fresh)).toBe(true);
+    // And an order of another payment is not this event's, as before.
+    expect(matchesWhere(chargebackLossStampWhere("pi_2"), fresh)).toBe(false);
   });
 });
