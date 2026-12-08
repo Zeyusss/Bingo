@@ -216,6 +216,35 @@ it("rethrows an error it cannot classify, because retrying is the safe direction
   expect(dropLines()).toBe(0);
 });
 
+it("drops a message whose read the door refuses, instead of stalling on it", async () => {
+  // A door-level refusal is a caller bug, not a message, but retrying it forever
+  // would stall the partition behind a line that already says what is wrong.
+  rows.push({
+    id: "old-1",
+    conversationId: "c1",
+    senderId: "u1",
+    senderType: "user",
+    content: "are you there?",
+    clientMessageId: "legacy:u1:2026-12-07T09:00:00.123Z",
+    createdAt: new Date("2026-12-07T09:00:00.123Z"),
+  });
+  const refusal = Object.assign(
+    new Error("readMessage: conversationId_clientMessageId needs conversationId and clientMessageId"),
+    { name: "MessageReadValidationError" },
+  );
+  readMessage.mockRejectedValue(refusal);
+
+  const payload = batchFor([
+    message("are you there?"),
+    message("I can pay today", "2026-12-07T09:00:00.456Z"),
+  ]);
+
+  await expect(runBatch!(payload)).resolves.toBeUndefined();
+  expect(payload.resolveOffset.mock.calls.map((call: any[]) => call[0])).toEqual(["7", "8"]);
+  expect(rows.map((row) => row.content)).toEqual(["are you there?", "I can pay today"]);
+  expect(dropLines()).toBe(1);
+});
+
 it("still drops a message the store refuses as malformed, and keeps the batch moving", async () => {
   mockFailContent = "not a date";
   mockFailError = Object.assign(new Error("Invalid value for argument `createdAt`"), {

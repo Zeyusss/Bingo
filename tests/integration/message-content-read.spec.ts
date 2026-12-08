@@ -492,6 +492,18 @@ describe("the unique read, on the real engine", () => {
     expect(found).toBeUndefined();
   });
 
+  it("refuses a partial compound key instead of returning the first message", async () => {
+    // The reviewer's measurement: this input answered with the first message in
+    // the conversation, because the missing half simply dropped out of the
+    // filter. Messages are seeded, so "the first one" is a real row that a
+    // degraded filter would have returned.
+    const partial: any = { conversationId_clientMessageId: { conversationId } };
+
+    await expect(readMessage({ where: partial })).rejects.toMatchObject({
+      name: "MessageReadValidationError",
+    });
+  });
+
   it("still reads the body from the raw document, not from the typed selection", async () => {
     // The single-door invariant, on the unique path: the row is poisoned and the
     // unique read still answers, with the body reported as unshowable rather

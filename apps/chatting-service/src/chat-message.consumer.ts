@@ -89,6 +89,10 @@ export const classifyStoreError = (error: unknown): StoreFailure => {
     if (name === "PrismaClientInitializationError") return "connection";
     // Thrown when the arguments do not fit the model: the message is the problem.
     if (name === "PrismaClientValidationError") return "message";
+    // The door refusing a read shape it cannot answer (a partial compound key).
+    // A caller bug rather than a message, but retrying it forever would stall the
+    // partition behind a line that already says what is wrong.
+    if (name === "MessageReadValidationError") return "message";
     if (typeof code === "string") {
         if (CONNECTION_CODES.has(code)) return "connection";
         if (MESSAGE_CODES.has(code)) return "message";
