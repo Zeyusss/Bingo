@@ -168,6 +168,40 @@ describe("the cap the request route enforces", () => {
     );
   });
 
+  it("hands the commit the held figure, so a pair of requests cannot fit past the reserved refund", async () => {
+    // 450.00 earned and available, 200.00 of it committed to a buyer's refund that has not
+    // settled. The hold takes the reversal's own share, 180.00, so the decision is bounded
+    // at 270.00. The cap handed to the commit has to be that same figure: the commit is what
+    // enforces the cap when two requests are in flight, and a cap without the hold lets a
+    // 270.00 and an 180.00 both commit against 270.00 of money. Put the hold back out of
+    // headroomCapMinor and the capMinor below reads 450.00.
+    (readShopLedger as jest.Mock).mockResolvedValue([
+      {
+        direction: "credit",
+        entryType: "earning",
+        amountMinor: 45_000,
+        availableAt: new Date("2026-12-01T00:00:00Z"),
+      },
+    ]);
+    (reservedRefundHoldMinorForShop as jest.Mock).mockResolvedValue(18_000);
+    serveRequests([]);
+
+    const res = await ask(27_000);
+
+    expect(res.statusCode).toBe(201);
+    expect(commitWithdrawalRequest).toHaveBeenCalledWith(
+      expect.objectContaining({ amountMinor: 27_000 }),
+      "wd-key-0001",
+      expect.objectContaining({ capMinor: 27_000 }),
+    );
+
+    // One piastre more stops at the decision, at the figure the cap carries.
+    const tooMuch = await ask(27_001);
+    expect(tooMuch.statusCode).toBe(409);
+    expect(tooMuch.body.message).toBe("You can request up to 270.00 EGP right now.");
+    expect(commitWithdrawalRequest).toHaveBeenCalledTimes(1);
+  });
+
   it("counts nothing for a request that no longer means money going out", async () => {
     // A failed or cancelled request is money the shop may ask for again; only pending and
     // approved hold the cap. A set wider than COUNTED_TOWARD_CAPS would refuse this.
