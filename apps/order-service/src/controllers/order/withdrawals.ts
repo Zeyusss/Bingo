@@ -357,10 +357,17 @@ export const requestWithdrawal = async (req: any, res: Response, next: any) => {
     // total inside a transaction no other request for the same shop can commit alongside,
     // and refuses the one that no longer fits. The idempotency key is a different guard -
     // it stops the same request being written twice, not two requests.
+    // `pendingRequestMinor: 0` because the commit adds this shop's pending total itself, but
+    // the reserved-refund hold is not a request and nothing else will subtract it: without it
+    // here the cap is looser than the decision above, which bounded one request at the held
+    // figure. Two requests in flight - 27000 and 18000 against 27000 available - would both
+    // pass the decision and both commit, leaving 45000 pending against 27000 available, 18000
+    // of it the share this patch exists to hold.
     const headroomCapMinor = walletBalanceOf(rows, {
       now,
       heldMinor,
       pendingRequestMinor: 0,
+      reservedRefundMinor,
     }).availableMinor;
     const committed = await commitWithdrawalRequest(
       decision.create as Record<string, unknown>,
