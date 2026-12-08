@@ -214,7 +214,9 @@ describe("the transitions that give the money back", () => {
 
   it("refuses a request that does not exist, and a decision on a paid one", async () => {
     const missing = fakeClient(approvedRow());
-    missing.client.withdrawal_requests.findUnique.mockResolvedValue(null);
+    // The mock's own signature promises a row; this case is a request that is not there, so
+    // the cast is what says the answer is null rather than the signature pretending it is not.
+    missing.client.withdrawal_requests.findUnique.mockResolvedValue(null as any);
     const notFound = await decideWithdrawalById(
       { id: "wd_9", action: "decline", actor: "admin", note: "Because." },
       missing.client as any,
