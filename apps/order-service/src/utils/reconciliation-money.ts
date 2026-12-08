@@ -22,6 +22,7 @@
 // "succeeded" is proof the whole order came back: refundStateAtProvider answers
 // that only when the settled refunds cover the order's own share.
 import { REFUND_DECIDED_STATES } from "@packages/utils/order-status";
+import { formatEgp } from "@packages/utils/currency";
 import type { RefundProviderState } from "./processRefund";
 
 // The order's total in minor units, the same conversion orderTotalMinor makes.
@@ -35,7 +36,10 @@ const totalMinorOf = (total?: number | null) => Math.round(Number(total ?? 0) * 
 // this list is a second answer to it.
 export { REFUND_DECIDED_STATES };
 
-const money = (minor: number) => `EGP ${(minor / 100).toFixed(2)}`;
+// The shared formatter, not a fourth spelling of the same figure: an admin reads
+// these sentences beside a column that now prints through the same function, and
+// "EGP 300.00" next to "300.00 EGP" is how two figures for one order look different.
+const money = (minor: number) => formatEgp(minor / 100);
 
 export type RefundOutcome =
   | { kind: "none" }
@@ -117,14 +121,14 @@ export const refundOutcome = (
       return {
         kind: "refused",
         reason: "partial",
-        completionRefusal: `The money came back in part: ${money(recorded)} of ${money(totalMinor)}. The order is still open, so it cannot be closed as refunded.`,
+        completionRefusal: `The money came back in part: ${money(recorded)} of the ${money(totalMinor)} taken. The order is still open, so it cannot be closed as refunded.`,
       };
     }
     return {
       kind: "refunded_in_full",
       refundedMinor: recorded,
       totalMinor,
-      note: `The order records ${money(recorded)} refunded of ${money(totalMinor)}.`,
+      note: `The order records ${money(recorded)} refunded of the ${money(totalMinor)} charged.`,
       completionRefusal:
         "A refund is already recorded on this order, so completing it would deliver an order the buyer has been paid back for.",
     };

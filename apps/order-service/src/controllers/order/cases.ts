@@ -7,6 +7,7 @@
 // server. Answering error.message here put that text on an admin's screen.
 import { NextFunction, Request, Response } from "express";
 import prisma from "@packages/libs/prisma";
+import { Prisma } from "@prisma/client";
 import { sendApiError } from "@packages/error-handler/send-api-error";
 import {
   CASE_TYPES,
@@ -784,7 +785,10 @@ export const reopenCase = async (req: Request, res: Response, next: NextFunction
     // back off or the order can never refund that amount again. The release only
     // takes what is there, so reopening twice cannot take it twice.
     const releaseRefused: string | null = null;
-    await prisma.$transaction(async (tx: any) => {
+    // The client type, not any. The two refund reads inside this transaction decide
+    // whether a reopen is refused, and under `tx: any` a mistyped field name
+    // compiled and read undefined at runtime.
+    await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
       // Money that has already gone back cannot be reopened into a second refund.
       // A reopen clears decidedAt and refundStatus and moves the generation, so the
       // next decision on this case computes a fresh refund key and the provider
@@ -802,10 +806,10 @@ export const reopenCase = async (req: Request, res: Response, next: NextFunction
         orderCase.refundStatus === "manual_pending"
           ? Math.max(0, Math.round(Number(orderCase.decisionAmountMinor ?? 0)))
           : 0;
-      const refundedMinor = Math.max(0, Math.round(Number((order as any)?.refundedMinor ?? 0)));
+      const refundedMinor = Math.max(0, Math.round(Number(order?.refundedMinor ?? 0)));
       const refundedOutsideThisCase = Math.max(0, refundedMinor - heldByThisCase);
       const refundedWithoutAmount =
-        (order as any)?.refundStatus === "refunded" && refundedMinor === 0;
+        order?.refundStatus === "refunded" && refundedMinor === 0;
       if (refundedOutsideThisCase > 0 || refundedWithoutAmount) {
         throw Object.assign(
           new Error(`order ${orderCase.orderId} has ${refundedOutsideThisCase} minor units refunded outside this case`),
@@ -1032,7 +1036,7 @@ export const clearUnattributedRefund = async (req: Request, res: Response) => {
 
     const order = await prisma.orders.findUnique({ where: { id: orderCase.orderId } });
     if (!order) return sendApiError(res, 404, "The order this case is about no longer exists.");
-    if (!(order as any).refundUnattributedAt) {
+    if (!order.refundUnattributedAt) {
       return sendApiError(res, 409, "This order's payment is not marked as having an unattributed refund.");
     }
     const now = new Date();

@@ -18,6 +18,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { clampPage } from "@packages/utils/list-page";
+import { formatEgp } from "@packages/utils/currency";
 import { REFUND_DECIDED_STATES } from "@packages/utils/order-status";
 import { isCashOnDelivery } from "@packages/utils/payment-method";
 import {
@@ -33,7 +34,8 @@ const PAGE_SIZE = 20;
 export type ReconciliationQueueRow = {
   id: string;
   status: string;
-  total: number;
+  // The route can answer without a total; the cell shows the dash rather than zero.
+  total: number | null;
   paymentMethod?: string | null;
   refundStatus?: string | null;
   refundedMinor?: number | null;
@@ -44,8 +46,14 @@ export type ReconciliationQueueRow = {
   shop?: { id: string; name: string } | null;
 };
 
-const money = (value: number) =>
-  new Intl.NumberFormat("en-EG", { style: "currency", currency: "EGP" }).format(Number(value ?? 0));
+// The same figure the buyer saw, printed the way the rest of the site prints it.
+// This screen used to format with en-EG and the currency style, which puts the code
+// first ("EGP 487.00"), while the order page prints "487.00 EGP" - two spellings of
+// one number on the screen where an admin decides whether they match.
+// No coercion to zero: a total that is missing or unreadable prints the dash that
+// formatEgp already returns for it. "0.00 EGP" on this screen would read as an order
+// that charged nothing, which is a claim about the buyer's money rather than a blank.
+const money = (value: number | null | undefined) => formatEgp(value);
 
 // What the money was paid with, in words. The column printed the stored value, so
 // a row read "card" beside "EGP 487.00" - one of those two is a database value and
