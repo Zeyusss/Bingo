@@ -107,6 +107,12 @@ it("records the payout against the case route, with the reference the admin type
     expect(postMock).toHaveBeenCalledWith("/order/api/cases/case-1/settle-refund", { reference: "TRX-9" })
   );
   await waitFor(() => expect(screen.getByText(/The buyer has been told the money was paid/)).toBeTruthy());
+  // Said once. The intro paragraph used to repeat this sentence over the same
+  // confirmation, so the panel said the same thing twice.
+  expect(screen.getAllByText(/buyer has been told/i).length).toBe(1);
+  // And the amount cell stops being an instruction to pay: the case is paid.
+  expect(screen.queryByText("Amount to pay the buyer")).toBeNull();
+  expect(screen.getByText("Refund amount")).toBeTruthy();
 });
 
 it("reads a 409 as someone else settling it, not as a failure", async () => {
@@ -126,4 +132,10 @@ it("reads a 409 as someone else settling it, not as a failure", async () => {
   expect(screen.queryByRole("alert")).toBeNull();
   expect(screen.queryByText("I paid this by hand")).toBeNull();
   expect(screen.queryByText("Yes, record the payout")).toBeNull();
+  // The case state has to agree with that sentence. It read "waiting to be paid
+  // by hand" here, because the state field only knew about this admin's own
+  // click, so the panel said the case was paid and still waiting at once.
+  expect(screen.getByText("paid")).toBeTruthy();
+  expect(screen.queryByText(/waiting to be paid by hand/)).toBeNull();
+  expect(screen.queryByText("Amount to pay the buyer")).toBeNull();
 });

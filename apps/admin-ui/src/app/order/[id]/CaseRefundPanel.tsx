@@ -103,15 +103,18 @@ export default function CaseRefundPanel({ orderId, orderRef }: { orderId: string
             This order's refund was decided by hand and has not been paid out yet. The money moves outside
             this dashboard: pay the buyer, then record it here.
           </p>
-        ) : recorded ? (
-          <p className="text-sm text-gray-400 mb-4">The payout is recorded and the buyer has been told.</p>
-        ) : (
+        ) : recorded ? null : (
           <p className="text-sm text-gray-400 mb-4">This case's refund is already recorded as paid.</p>
         )}
 
         <dl className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-5">
           <div>
-            <dt className="text-xs uppercase tracking-wide text-gray-400">Amount to pay the buyer</dt>
+            {/* An instruction to pay, only while there is something to pay: a
+                paid case that still says "amount to pay the buyer" over a
+                figure is telling a person to pay money twice. */}
+            <dt className="text-xs uppercase tracking-wide text-gray-400">
+              {waiting ? "Amount to pay the buyer" : "Refund amount"}
+            </dt>
             <dd className="text-2xl font-bold text-amber-300">{amount}</dd>
           </div>
           <div>
@@ -120,7 +123,7 @@ export default function CaseRefundPanel({ orderId, orderRef }: { orderId: string
           </div>
           <div>
             <dt className="text-xs uppercase tracking-wide text-gray-400">Case state</dt>
-            <dd className="font-semibold text-gray-200">{stateWords(recorded ? "refunded" : row.refundStatus)}</dd>
+            <dd className="font-semibold text-gray-200">{stateWords(recorded || taken ? "refunded" : row.refundStatus)}</dd>
           </div>
         </dl>
 
@@ -134,7 +137,7 @@ export default function CaseRefundPanel({ orderId, orderRef }: { orderId: string
               value={reference}
               onChange={(e) => setReference(e.target.value)}
               placeholder="Anything you will want in the ledger row"
-              className="w-full sm:w-96 border border-gray-700 bg-gray-900 text-gray-200 px-3 py-2 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 mb-4"
+              className="block w-full sm:w-96 border border-gray-700 bg-gray-900 text-gray-200 px-3 py-2 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 mb-4"
             />
             {confirming ? (
               <div className="rounded-lg border border-amber-600/50 bg-amber-950/30 p-4">
@@ -163,13 +166,17 @@ export default function CaseRefundPanel({ orderId, orderRef }: { orderId: string
                 </div>
               </div>
             ) : (
-              <button
-                type="button"
-                onClick={() => setConfirming(true)}
-                className="px-4 py-2 rounded-md bg-amber-600 text-white font-semibold hover:bg-amber-500"
-              >
-                I paid this by hand
-              </button>
+              // On its own row: beside a wide optional field it read as that
+              // field's submit button.
+              <div>
+                <button
+                  type="button"
+                  onClick={() => setConfirming(true)}
+                  className="px-4 py-2 rounded-md bg-amber-600 text-white font-semibold hover:bg-amber-500"
+                >
+                  I paid this by hand
+                </button>
+              </div>
             )}
           </>
         )}
