@@ -110,6 +110,10 @@ type Withdrawal = {
   settlementExpectation?: string | null;
   payoutReference?: string | null;
   settledAt?: string | null;
+  // What the rail actually paid. The pay path debits only this figure, so a payout that
+  // arrived short leaves the difference in the wallet - and the row used to print the
+  // amount that was asked for, on the same screen as the ledger line that says otherwise.
+  settledMinor?: number | null;
 };
 
 const STATUS: Record<string, { label: string; className: string }> = {
@@ -537,7 +541,22 @@ const WithdrawalsPage = () => {
                   <tr className="border-b border-gray-50 last:border-0">
                     <td className="px-6 py-4 text-gray-600">{when(row.requestedAt)}</td>
                     <td className="px-6 py-4 font-medium text-gray-900">
-                      {egp(row.amountMinor, row.currency ?? currency)}
+                      {/* A paid row prints what arrived. When the rail settled short, the
+                          requested figure sits beside it rather than in its place: the
+                          seller's statement is on this page, and the row above it may not
+                          disagree with it. */}
+                      {row.status === "paid" &&
+                      row.settledMinor != null &&
+                      row.settledMinor !== row.amountMinor ? (
+                        <>
+                          {egp(row.settledMinor, row.currency ?? currency)}
+                          <span className="mt-0.5 block text-xs font-normal text-gray-500">
+                            of {egp(row.amountMinor, row.currency ?? currency)} paid
+                          </span>
+                        </>
+                      ) : (
+                        egp(row.amountMinor, row.currency ?? currency)
+                      )}
                     </td>
                     <td className="px-6 py-4 text-gray-600">{row.methodMasked ?? "—"}</td>
                     <td className="px-6 py-4">
