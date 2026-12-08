@@ -660,12 +660,21 @@ describe("the route", () => {
     expect(res.body.message).toMatch(/before the daily cap of 60000.00 EGP/);
   });
 
-  it("counts the shop's pending requests against what is available", async () => {
+  it("counts the shop's pending and approved requests against what is available", async () => {
+    // The row is approved and nobody has paid it yet. Approval writes no debit - on this
+    // branch nothing writes SELLER_ENTRY.withdrawal at all, the debit-on-pay arrives with
+    // the decision slice - so an approved request is money the shop has already spoken for
+    // and the next one must be measured against what is left. The fake answers the status
+    // set the query asks for, so narrowing it back to "pending" returns nothing here and
+    // this case goes red.
     (prisma.withdrawal_requests.findMany as jest.Mock).mockImplementation(
-      ({ where }: any) =>
-        where.status === "pending"
-          ? Promise.resolve([{ amountMinor: 490_000 }])
-          : Promise.resolve([]),
+      ({ where }: any) => {
+        const wanted: string[] =
+          typeof where.status === "string" ? [where.status] : where.status?.in ?? [];
+        return Promise.resolve(
+          wanted.includes("approved") ? [{ amountMinor: 490_000 }] : [],
+        );
+      },
     );
     const res = response();
     await requestWithdrawal(

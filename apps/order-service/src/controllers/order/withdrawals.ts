@@ -274,7 +274,11 @@ export const requestWithdrawal = async (req: any, res: Response, next: any) => {
     const [heldMinor, pendingRows] = await Promise.all([
       heldMinorForShop(shopId),
       prisma.withdrawal_requests.findMany({
-        where: { shopId, status: "pending" },
+        // The same set the wallet's available figure subtracts (wallet.ts reads
+        // COUNTED_TOWARD_CAPS): approval writes no ledger debit, so an approved request is
+        // money that is spoken for and must keep refusing the next one. Counting "pending"
+        // alone let a shop with an approved request ask for the same money twice.
+        where: { shopId, status: { in: [...COUNTED_TOWARD_CAPS] } },
         select: { amountMinor: true },
       }),
     ]);

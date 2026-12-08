@@ -1,4 +1,5 @@
 import prisma from "@packages/libs/prisma";
+import { COUNTED_TOWARD_CAPS } from "@packages/utils/seller-withdrawal";
 
 // Where a withdrawal request stops being a decision and becomes a commitment.
 //
@@ -131,7 +132,10 @@ export type WithdrawalCommitHooks = {
 
 const pendingMinorFor = async (client: any, shopId: string): Promise<number> => {
   const rows = await client.withdrawal_requests.findMany({
-    where: { shopId, status: "pending" },
+    // Pending and approved: the set the wallet subtracts and the route's own pre-read uses.
+    // Approval writes no debit, so an approved request is still money the shop cannot ask
+    // for twice, and this read is the one the cap is enforced on inside the transaction.
+    where: { shopId, status: { in: [...COUNTED_TOWARD_CAPS] } },
     select: { amountMinor: true },
   });
   return rows.reduce(
