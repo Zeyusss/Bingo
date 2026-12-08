@@ -312,9 +312,21 @@ export const setFundsFrozen = async (input: {
 };
 
 /**
- * An admin confirms a cash payout actually happened. This is where the ledger row
- * for a manual refund is written, not at decision time: the decision recorded an
- * obligation, and this records the money leaving.
+ * An admin confirms a cash payout actually happened.
+ *
+ * What this writes is the platform's side of that payout: one `cod_settlement`
+ * debit in `ledger_entries`, under the key of the decision that created the
+ * obligation, inside the transaction that also moves the case and the order out of
+ * the queue. A cash payout has not happened when a case is decided, which is why
+ * the decision writes no ledger row for one and this does.
+ *
+ * What this does not write is the seller's side of it. Nothing in this tree writes
+ * a seller-side ledger entry for any movement yet - not for a hand payout, not for
+ * a provider refund - so settling a cash refund records that the platform paid it
+ * and leaves the seller's books where they were. That is a gap, and it is not this
+ * function's: the piece that will post the seller's entry is not in this tree, so a
+ * reader looking for where the seller is debited will not find it here and should
+ * not read this comment as saying they were.
  */
 export const settleManualRefund = async (input: {
   caseId: string;
