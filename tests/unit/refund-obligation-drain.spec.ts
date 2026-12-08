@@ -458,6 +458,10 @@ describe("row 815: the drain closes an order whose refund already went back", ()
 // write "no refund decision at all", the status-only write "pending or refunded",
 // and every candidate is offered to both.
 describe("row 820: the writes decide on the row's state at the write, not at the read", () => {
+  // The rows the writes land on. The refund fields are optional because a row
+  // with no refund decision on it has neither yet, and the writes put them there.
+  type StoredOrder = { id: string; status: string; refundStatus?: string; refundNote?: string };
+
   // A store the writes actually apply to, so a row can change between the read and
   // the write. The read returns `readRows`; the writes match against `store`.
   const racingTx = (readRows: any[], store: any[]) => {
@@ -481,7 +485,7 @@ describe("row 820: the writes decide on the row's state at the write, not at the
   it("closes an order whose refund started after the read, and writes no owed note over it", async () => {
     // The read saw no refund on the row; by the time the write lands, a refund is
     // already queued by another path.
-    const store = [{ id: "o3", status: "pending_payment", refundStatus: "pending" }];
+    const store: StoredOrder[] = [{ id: "o3", status: "pending_payment", refundStatus: "pending" }];
     const tx = racingTx([{ id: "o3", refundStatus: null }], store);
 
     const r = await drainRefundObligationBySession(tx, { sessionId: "sess-1", caseId: "c1" });
@@ -494,7 +498,7 @@ describe("row 820: the writes decide on the row's state at the write, not at the
   });
 
   it("closes an order whose refund went back after the read, instead of leaving it open", async () => {
-    const store = [{ id: "o2", status: "pending_payment", refundStatus: "refunded" }];
+    const store: StoredOrder[] = [{ id: "o2", status: "pending_payment", refundStatus: "refunded" }];
     const tx = racingTx([{ id: "o2", refundStatus: null }], store);
 
     await drainRefundObligationBySession(tx, { sessionId: "sess-1", caseId: "c1" });
@@ -508,14 +512,14 @@ describe("row 820: the writes decide on the row's state at the write, not at the
 
   it("still queues an order that has no refund on it when the write lands", async () => {
     // The control: the strict clause must not stop the ordinary close.
-    const store = [{ id: "o5", status: "pending_payment" }];
+    const store: StoredOrder[] = [{ id: "o5", status: "pending_payment" }];
     const tx = racingTx([{ id: "o5" }], store);
 
     await drainRefundObligationBySession(tx, { sessionId: "sess-1", caseId: "c1" });
 
     expect(store[0].status).toBe("Cancelled");
     expect(store[0].refundStatus).toBe("pending");
-    expect((store[0] as { refundNote?: string }).refundNote).toContain("the refund is queued");
+    expect(store[0].refundNote).toContain("the refund is queued");
   });
 
   it("keeps the read's clause permissive, so a pending order still reaches the close", async () => {
