@@ -26,6 +26,7 @@ jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
   __esModule: true,
   readShopLedger: jest.fn(),
   heldMinorForShop: jest.fn(),
+  reservedRefundHoldMinorForShop: jest.fn(),
 }));
 jest.mock("../../apps/order-service/src/utils/withdrawal-commit", () => ({
   __esModule: true,
@@ -45,6 +46,7 @@ import prisma from "@packages/libs/prisma";
 import {
   heldMinorForShop,
   readShopLedger,
+  reservedRefundHoldMinorForShop,
 } from "../../apps/order-service/src/utils/seller-ledger-write";
 import { requestWithdrawal } from "../../apps/order-service/src/controllers/order/withdrawals";
 import { commitWithdrawalRequest } from "../../apps/order-service/src/utils/withdrawal-commit";
@@ -123,6 +125,7 @@ describe("the cap the request route enforces", () => {
       },
     ]);
     (heldMinorForShop as jest.Mock).mockResolvedValue(0);
+    (reservedRefundHoldMinorForShop as jest.Mock).mockResolvedValue(0);
     (commitWithdrawalRequest as jest.Mock).mockResolvedValue({
       ok: true,
       replay: false,
