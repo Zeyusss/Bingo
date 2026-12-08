@@ -1035,36 +1035,6 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
                 : {}),
             },
           });
-          // A decision that carries no refund must not leave the order saying a
-          // refund is owed from this case. The release above writes `refundStatus`
-          // only when this decision refunds, so a case decided again - reopened and
-          // then refused - left the reservation it had committed still on the order,
-          // with its amount and its note, and the buyer's page reads the order.
-          //
-          // Only "manual_pending" is cleared, because it is the one state this file
-          // writes and therefore the one this decision owns. "manual" is not: the
-          // charge.refunded handler writes it for a refund the provider has and has
-          // not settled (orders.ts:1455-1480), where the row exists so that refund
-          // cannot also be paid out by hand, and cancelOrder writes it for a
-          // cancellation whose refund did not go through (orders.ts:4849-4872).
-          // Neither is a case's to withdraw: a refusal decides the case, not a
-          // refund a provider is already sending or a cancellation already owes.
-          //
-          // The count is read because it answers whether the order was telling the
-          // buyer a refund was still coming from this case. Zero is the ordinary
-          // refusal of an order that never claimed one, and there is nothing to say
-          // about it.
-          if (!check.refunds) {
-            const cleared = await tx.orders.updateMany({
-              where: { id: existing.orderId, refundStatus: "manual_pending" },
-              data: { refundStatus: null, refundOwedMinor: null, refundNote: null },
-            });
-            if (cleared.count > 0) {
-              logger.info(
-                `Order ${existing.orderId} still carried this case's hand-refund reservation when case ${input.caseId} was decided with none: its refund status, the amount owed and the note were cleared.`,
-              );
-            }
-          }
           // The obligation this session may have left behind when completion was
           // refused while this case held the money. Drained in the same
           // transaction that clears the mark, so a decided case never leaves a
