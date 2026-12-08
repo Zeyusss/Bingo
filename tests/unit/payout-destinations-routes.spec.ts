@@ -348,11 +348,38 @@ describe("C8: an admin can never change a destination", () => {
       expect(block).toContain("requireRecentReauth");
       expect(block).toContain("sellerCsrf");
     }
-    for (const block of blocks.filter((entry) =>
-      entry.includes("/seller/withdrawals") || entry.includes("/seller/payout-destinations"),
-    )) {
-      expect(block).toContain("createRateLimiter(");
+    // Every route in the group mounts a limiter the static analysis can see. It is a named
+    // express-rate-limit instance and not the repository's own helper, because the query
+    // does not count the helper as a rate limiter - that is what CodeQL reported on this
+    // branch. Each route gets its own bucket, so this checks per route rather than "some
+    // limiter exists somewhere in the file".
+    const groupRoutes = blocks.filter(
+      (entry) =>
+        entry.includes("/seller/withdrawals") || entry.includes("/seller/payout-destinations"),
+    );
+    expect(groupRoutes).toHaveLength(5);
+    const limiterNames = [
+      "payoutDestinationsReadLimiter",
+      "payoutDestinationWriteLimiter",
+      "payoutDestinationArchiveLimiter",
+      "withdrawalsReadLimiter",
+      "withdrawalRequestLimiter",
+    ];
+    const definitionOf = (name: string) =>
+      routeFile.match(new RegExp(`const ${name} = rateLimit\\([\\s\\S]*?\\n\\}\\);`))?.[0] ??
+      "";
+    for (const entry of groupRoutes) {
+      expect(limiterNames.some((name) => entry.includes(name))).toBe(true);
     }
+    for (const name of limiterNames) {
+      expect(definitionOf(name)).toContain("new RedisRateLimitStore(");
+    }
+    // Five routes, five buckets: a limiter shared by two routes limits neither the way its
+    // name says.
+    const stores = limiterNames.map(
+      (name) => definitionOf(name).match(/new RedisRateLimitStore\("([^"]+)"\)/)?.[1] ?? "",
+    );
+    expect(new Set(stores).size).toBe(limiterNames.length);
   });
 
   it("gives the admin queue a masked read that asks for no identifier", async () => {

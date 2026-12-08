@@ -54,7 +54,6 @@ import {
 } from "../controllers/order";
 import { hasUserAccount, isAdmin, isSeller } from "@packages/middleware/authorizeRoles";
 import { requireRecentReauth } from "@packages/middleware/requireRecentReauth";
-import { createRateLimiter } from "../middleware/rateLimiter";
 import { rateLimit, ipKeyGenerator } from "express-rate-limit";
 import { RedisRateLimitStore } from "@packages/libs/redis/rate-limit-store";
 import {
@@ -310,30 +309,111 @@ const sellerPayoutKey = (req: any) =>
     ? `seller-${req.seller.id}`
     : `ip-${ipKeyGenerator(String(req.ip ?? ""), 56)}`;
 
+// One bucket per route, by name. Two reasons for that shape rather than the shared helper
+// the block below used to carry: static analysis only counts a limiter it can see applied
+// to the route, and a bucket shared by two routes limits neither of them the way its name
+// says. The ceilings are argued rather than copied - a seller asking for money is refused
+// after ten requests in an hour with a sentence that says so, because each one costs an
+// encryption, a cap read and a row; a refresh is sixty a minute, far past a person working
+// the page and still a bound on a loop; and an admin reading the queue gets thirty a minute,
+// keyed on the admin account so two admins behind one office do not share an allowance.
+const payoutDestinationsReadLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 60,
+  store: new RedisRateLimitStore("order-seller-payout-read"),
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: sellerPayoutKey,
+  message: {
+    success: false,
+    message: "Too many payout detail refreshes. Please wait a minute and try again.",
+    retryAfter: 60,
+  },
+});
+const payoutDestinationWriteLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 10,
+  store: new RedisRateLimitStore("order-seller-payout-write"),
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: sellerPayoutKey,
+  message: {
+    success: false,
+    message:
+      "Too many payout detail changes. Please wait a minute before adding or changing another destination.",
+    retryAfter: 60,
+  },
+});
+const payoutDestinationArchiveLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 10,
+  store: new RedisRateLimitStore("order-seller-payout-archive"),
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: sellerPayoutKey,
+  message: {
+    success: false,
+    message:
+      "Too many payout destination removals. Please wait a minute before removing another destination.",
+    retryAfter: 60,
+  },
+});
+const withdrawalsReadLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 60,
+  store: new RedisRateLimitStore("order-seller-withdrawal-read"),
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: sellerPayoutKey,
+  message: {
+    success: false,
+    message: "Too many withdrawal refreshes. Please wait a minute and try again.",
+    retryAfter: 60,
+  },
+});
+const withdrawalRequestLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  max: 10,
+  store: new RedisRateLimitStore("order-seller-withdrawal-write"),
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: sellerPayoutKey,
+  message: {
+    success: false,
+    message:
+      "You have asked to withdraw ten times this hour. Wait an hour, or cancel a request you no longer need, before asking again.",
+    retryAfter: 3600,
+  },
+});
+const adminWithdrawalsQueueLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 30,
+  store: new RedisRateLimitStore("order-admin-withdrawals"),
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req: any) =>
+    req.admin?.id || req.user?.id
+      ? `admin-${req.admin?.id ?? req.user?.id}`
+      : `ip-${ipKeyGenerator(String(req.ip ?? ""), 56)}`,
+  message: {
+    success: false,
+    message: "Too many withdrawal queue reads. Please wait a minute and try again.",
+    retryAfter: 60,
+  },
+});
+
 router.get(
   "/seller/payout-destinations",
   isAuthenticated,
   isSeller,
-  createRateLimiter({
-    windowMs: 60 * 1000,
-    maxRequests: 60,
-    prefix: "order-seller-payout-read",
-    message: "Too many payout detail refreshes. Please wait a minute and try again.",
-    keyGenerator: sellerPayoutKey,
-  }),
+  payoutDestinationsReadLimiter,
   listPayoutDestinations
 );
 router.post(
   "/seller/payout-destinations",
   isAuthenticated,
   isSeller,
-  createRateLimiter({
-    windowMs: 60 * 1000,
-    maxRequests: 10,
-    prefix: "order-seller-payout-write",
-    message: "Too many payout detail changes. Please wait a minute and try again.",
-    keyGenerator: sellerPayoutKey,
-  }),
+  payoutDestinationWriteLimiter,
   sellerCsrf,
   requireRecentReauth,
   createPayoutDestination
@@ -342,13 +422,7 @@ router.delete(
   "/seller/payout-destinations/:id",
   isAuthenticated,
   isSeller,
-  createRateLimiter({
-    windowMs: 60 * 1000,
-    maxRequests: 10,
-    prefix: "order-seller-payout-write",
-    message: "Too many payout detail changes. Please wait a minute and try again.",
-    keyGenerator: sellerPayoutKey,
-  }),
+  payoutDestinationArchiveLimiter,
   sellerCsrf,
   requireRecentReauth,
   archivePayoutDestination
@@ -357,26 +431,14 @@ router.get(
   "/seller/withdrawals",
   isAuthenticated,
   isSeller,
-  createRateLimiter({
-    windowMs: 60 * 1000,
-    maxRequests: 60,
-    prefix: "order-seller-withdrawal-read",
-    message: "Too many withdrawal refreshes. Please wait a minute and try again.",
-    keyGenerator: sellerPayoutKey,
-  }),
+  withdrawalsReadLimiter,
   listShopWithdrawals
 );
 router.post(
   "/seller/withdrawals",
   isAuthenticated,
   isSeller,
-  createRateLimiter({
-    windowMs: 60 * 60 * 1000,
-    maxRequests: 10,
-    prefix: "order-seller-withdrawal-write",
-    message: "Too many withdrawal requests. Please wait an hour before trying again.",
-    keyGenerator: sellerPayoutKey,
-  }),
+  withdrawalRequestLimiter,
   sellerCsrf,
   requireRecentReauth,
   requestWithdrawal
@@ -388,16 +450,7 @@ router.get(
   "/admin/seller-withdrawals",
   isAuthenticated,
   isAdmin,
-  createRateLimiter({
-    windowMs: 60 * 1000,
-    maxRequests: 30,
-    prefix: "order-admin-withdrawals",
-    message: "Too many withdrawal queue reads. Please wait a minute and try again.",
-    keyGenerator: (req: any) =>
-      req.admin?.id || req.user?.id
-        ? `admin-${req.admin?.id ?? req.user?.id}`
-        : `ip-${ipKeyGenerator(String(req.ip ?? ""), 56)}`,
-  }),
+  adminWithdrawalsQueueLimiter,
   adminWithdrawalQueue
 );
 // The one order the list links to. getOrderDetails already refuses an order whose
