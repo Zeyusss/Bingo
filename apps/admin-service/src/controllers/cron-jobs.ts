@@ -133,6 +133,21 @@ const JOB_DISPLAY: Record<string, JobDisplay> = {
     frequency: "Every hour",
     category: "Account Management",
   },
+  // order-service, both from the same job files as the case sweep: they register
+  // and record like every other job, and had no entry here, so the page named
+  // them by raw id (row 499).
+  help_notify_sweep: {
+    name: "Help Request Notifications",
+    description: "Tells sellers about new buyer help requests that are waiting for an answer",
+    frequency: "Every 10 minutes",
+    category: "Support",
+  },
+  seller_ledger_repair: {
+    name: "Seller Ledger Repair",
+    description: "Rewrites seller ledger rows the order record can derive after a write failed",
+    frequency: "Every 30 minutes",
+    category: "Payments",
+  },
 };
 
 const UNDESCRIBED = "Undescribed";
@@ -181,34 +196,97 @@ const getJobStatus = async (
 // is deliberate - a job whose service stopped registering it must stay visible,
 // marked as not currently registered, or a deleted job and a broken job look the
 // same: absent.
+// The cart jobs register under a short name and record their runs under the name
+// the display table uses, so the separator alone does not join them (row 499).
+const JOB_ID_ALIASES: Record<string, string> = {
+  "cart-daily-reminder": "abandoned_cart_daily_reminder",
+  "cart-followup-reminder": "abandoned_cart_followup_reminder",
+  "cart-weekly-cleanup": "abandoned_cart_weekly_cleanup",
+  "cart-monthly-cleanup": "abandoned_cart_monthly_cleanup",
+};
+
+// One job is known by two ids: the name the service schedules it under, which
+// the registry publishes (`order-mark-abandoned`, hyphenated), and the id it was
+// written with, which is what its runs are recorded under
+// (`order_mark_abandoned`, underscored). Both name the same job, so they get one
+// key here.
+const canonicalJobId = (id: string): string => {
+  const aliased = JOB_ID_ALIASES[id];
+  if (aliased) {
+    return aliased;
+  }
+  return id.replace(/-/g, "_");
+};
+
 const buildCronJobs = async (): Promise<CronJobRow[]> => {
   const [registry, recorded] = await Promise.all([
     getJobRegistry(),
     getRecordedJobIds(),
   ]);
   const registered = new Map(registry.map((entry) => [entry.id, entry]));
-  const ids = [...new Set([...registered.keys(), ...recorded])].sort();
+
+  // Grouped, not unioned: the union listed every job twice, once under each
+  // spelling - one row with a name and no schedule, one with a schedule and no
+  // name, the second marked as if the service had stopped registering it
+  // (row 499). A job that genuinely stopped registering still appears, because
+  // its recorded id is still in the group.
+  const groups = new Map<string, { ids: string[]; registryId?: string }>();
+  for (const id of [...registered.keys(), ...recorded]) {
+    const key = canonicalJobId(id);
+    const group = groups.get(key) ?? { ids: [] };
+    if (!group.ids.includes(id)) {
+      group.ids.push(id);
+    }
+    if (registered.has(id)) {
+      group.registryId = id;
+    }
+    groups.set(key, group);
+  }
 
   return Promise.all(
-    ids.map(async (id) => {
-      const entry = registered.get(id);
-      const display = JOB_DISPLAY[id];
-      const statusInfo = await getJobStatus(id);
-      return {
-        id,
-        name: display?.name ?? id,
-        description: display?.description ?? "No description recorded for this job id yet.",
-        // The schedule is the expression the service registered, not a copy.
-        schedule: entry?.expression ?? "",
-        frequency: display?.frequency ?? "",
-        service: entry?.service ?? UNREGISTERED,
-        category: display?.category ?? UNDESCRIBED,
-        isActive: Boolean(entry),
-        registered: Boolean(entry),
-        ...statusInfo,
-      };
-    }),
+    [...groups.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(async ([key, group]) => {
+        // The row keeps the id its runs are recorded under, so the history and
+        // failure lookups behind this page still find them; the registry
+        // supplies the schedule, the service and the fact that it is running.
+        const recordedId = group.ids.find((id) => !registered.has(id));
+        const id = recordedId ?? group.registryId ?? group.ids[0];
+        const entry = group.registryId ? registered.get(group.registryId) : undefined;
+        const display = JOB_DISPLAY[id] ?? JOB_DISPLAY[key];
+        const statusInfo = await latestStatus(group.ids);
+        return {
+          id,
+          name: display?.name ?? id,
+          description: display?.description ?? "No description recorded for this job id yet.",
+          // The schedule is the expression the service registered, not a copy.
+          schedule: entry?.expression ?? "",
+          frequency: display?.frequency ?? "",
+          service: entry?.service ?? UNREGISTERED,
+          category: display?.category ?? UNDESCRIBED,
+          isActive: Boolean(entry),
+          registered: Boolean(entry),
+          ...statusInfo,
+        };
+      }),
   );
+};
+
+// The most recent run across every spelling of one job, so a job that recorded
+// under one id before a rename does not read as Pending for ever.
+const latestStatus = async (
+  ids: string[],
+): Promise<Awaited<ReturnType<typeof getJobStatus>>> => {
+  const statuses = await Promise.all(ids.map((id) => getJobStatus(id)));
+  return statuses.reduce((latest, current) => {
+    if (!latest.lastRun) {
+      return current.lastRun ? current : latest;
+    }
+    if (!current.lastRun) {
+      return latest;
+    }
+    return current.lastRun > latest.lastRun ? current : latest;
+  });
 };
 
 // Get all cron jobs with their current status
@@ -319,7 +397,12 @@ export const getCronJobDetails = async (req: Request, res: Response) => {
   try {
     const jobId = pathParam(req, "jobId");
 
-    const job = (await buildCronJobs()).find((entry) => entry.id === jobId);
+    const jobs = await buildCronJobs();
+    const job =
+      jobs.find((entry) => entry.id === jobId) ??
+      // A row links by the id its runs are recorded under, but a bookmarked link
+      // may carry the registry's spelling of the same job (row 499).
+      jobs.find((entry) => canonicalJobId(entry.id) === canonicalJobId(jobId));
     if (!job) {
       return res.status(404).json({
         success: false,
