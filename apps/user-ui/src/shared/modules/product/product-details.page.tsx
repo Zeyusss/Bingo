@@ -600,12 +600,19 @@ const ProductDetails = ({ productDetails }: { productDetails: any }) => {
                   </div>
                   <div className="flex items-center space-x-2">
                     <Package size={16} />
-{/* Row 221: the product now carries the window the seller set, and the
-                        order service enforces it from the delivery date. A product with
-                        none set says so instead of naming a number nothing backs. */}
+{/* Row 221, on the line #1007 left for it: #1007 removed the hardcoded
+                        number from this spot because a literal could not be trusted, and
+                        named row 221 as the owner of the real one. The product now carries
+                        the window the seller set, resolved on the server by the same
+                        function the order service enforces, so the number printed here is
+                        the number that decides when a case can be opened - and the sentence
+                        says what it is counted from, which is the estimated delivery date.
+                        The else arm cannot fire, because the resolver always answers a
+                        number (14 when nothing is set); it stays as the shape of the
+                        expression rather than as a claim. */}
                     <span>
                       {typeof productDetails?.effectiveReturnWindowDays === "number"
-                        ? `${productDetails.effectiveReturnWindowDays} Days Returns`
+                        ? `Returns can be requested within ${productDetails.effectiveReturnWindowDays} days of the estimated delivery date.`
                         : "See the shop's return policy"}
                     </span>
                   </div>

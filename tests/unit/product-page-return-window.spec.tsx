@@ -71,22 +71,25 @@ const html = (overrides: Record<string, unknown> = {}) =>
   renderToStaticMarkup(React.createElement(ProductDetails, { productDetails: product(overrides) }));
 
 describe("the product page's return promise", () => {
-  it("does not name a return window the product does not implement", () => {
-    const page = html();
+  it("names the window the server resolved, and what the window is counted from", () => {
+    const page = html({ effectiveReturnWindowDays: 7 });
+    // The claim, not the wording. The number the server sent and the thing the
+    // window is counted from both have to survive any reword, because the order
+    // service enforces exactly that pair: a case may be opened within this many
+    // days of the estimated delivery date.
+    expect(page).toMatch(/\b7 days\b/i);
+    expect(page).toMatch(/estimated delivery date/i);
+  });
+
+  it("follows the field instead of a literal, so 30 prints 30", () => {
+    const page = html({ effectiveReturnWindowDays: 30 });
+    expect(page).toMatch(/\b30 days\b/i);
+    expect(page).not.toMatch(/\b7 days\b/i);
+  });
+
+  it("no longer prints the sentence that stood in for a number", () => {
+    const page = html({ effectiveReturnWindowDays: 7 });
+    expect(page).not.toMatch(/decided case by case/i);
     expect(page).not.toMatch(/7 Days Returns/i);
-    // No bare window either: the number is undecided (row 221), and a number
-    // printed here would be a promise no rule behind it enforces.
-    expect(page).not.toMatch(/\b\d+\s*days?\s*returns?\b/i);
-  });
-
-  it("says how a return or refund actually happens", () => {
-    expect(html()).toMatch(/decided case by case/i);
-  });
-
-  it("prints the same promise whatever the product's own fields say", () => {
-    const withWindow = html({ returnWindowDays: 7 });
-    const without = html({ returnWindowDays: null });
-    expect(withWindow).not.toMatch(/7 Days Returns/i);
-    expect(withWindow).toBe(without);
   });
 });
