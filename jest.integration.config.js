@@ -8,6 +8,16 @@ module.exports = {
   testEnvironment: "node",
   roots: ["<rootDir>/tests/integration"],
   testMatch: ["**/*.spec.ts"],
+  // Every live spec closes the handles it opened, in its own registry, after its
+  // last test. A fully green run of this config once hung the CI job to its
+  // 40-minute timeout: the suite printed "17 suites, 139 tests, 20 seconds", then
+  // "Jest did not exit one second after the test run has completed", and nothing
+  // else for the remaining 37 minutes. The cause was the lazyConnect singleton in
+  // `@packages/libs/redis`, opened by the first spec that drove code touching
+  // Redis and closed by nobody, so the event loop never drained. A cancelled run
+  // is not a green run, so a passing suite could not merge anything. See the file
+  // itself for why --forceExit is not the answer and why this runs per file.
+  setupFilesAfterEnv: ["<rootDir>/scripts/jest-integration-close-handles.js"],
   // A replica set takes a moment to elect itself, and the first run of the day may
   // wait on the mongod binary.
   testTimeout: 120000,

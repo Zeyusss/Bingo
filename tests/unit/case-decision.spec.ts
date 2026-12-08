@@ -5,7 +5,12 @@
 
 jest.mock("@packages/libs/prisma", () => {
   const tx = {
-    order_cases: { update: jest.fn(), updateMany: jest.fn() },
+    // Row 693's release reads the order's remaining open cases inside the same
+    // transaction. Zero here means this was the last one; the release then finds
+    // no recorded fee on the doubles below and writes nothing, which keeps these
+    // cases about the decision. The release itself is proved in
+    // case-release-once.spec.ts and case-release-wiring.spec.ts.
+    order_cases: { update: jest.fn(), updateMany: jest.fn(), count: jest.fn(async () => 0) },
     orders: { update: jest.fn(), findUnique: jest.fn(), updateMany: jest.fn() },
     case_events: { create: jest.fn() },
     ledger_entries: { create: jest.fn() },
@@ -244,7 +249,13 @@ describe("cash writes no ledger row until an admin settles it", () => {
     const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
 
     const orderRow: Record<string, any> = { id: "order-1", status: "pending_payment", refundOwedMinor: null };
-    const write = prisma.__tx.orders.updateMany.mock.calls.at(-1)![0];
+    // The decision's own order write, chosen by the obligation it carries rather than
+    // by position: the release attempt that runs in this same transaction writes the
+    // order too, so the last updateMany is not always the decision's.
+    const write = prisma.__tx.orders.updateMany.mock.calls
+      .map((call: any[]) => call[0])
+      .filter((args: any) => args?.data && Object.prototype.hasOwnProperty.call(args.data, "refundOwedMinor"))
+      .at(-1)!;
     // No status in the decision's write at all: the order keeps the one it has.
     expect(write.data).not.toHaveProperty("status");
     Object.assign(orderRow, write.data);
@@ -631,7 +642,10 @@ describe("a decision that refunds writes one ledger row and unfreezes the order"
       reasonCode: "not_received",
     });
     expect(result).toMatchObject({ ok: true, alreadyDecided: false, amountMinor: 80_00, refundStatus: "refunded" });
-    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+    // Two transactions: the decision's own, and the release attempt it asks for after
+    // that one commits. The second is what makes a pair of simultaneous closes release
+    // exactly once instead of none.
+    expect(prisma.$transaction).toHaveBeenCalledTimes(2);
     expect(prisma.__tx.case_events.create).toHaveBeenCalledWith({
       data: expect.objectContaining({ kind: "decision", fromStatus: "awaiting_seller", toStatus: "decided" }),
     });
@@ -839,7 +853,9 @@ describe("a refunding decision refuses money that already moved outside the case
 
     expect(result).toMatchObject({ ok: true, amountMinor: 300_00 });
     expect(resolveProvider).toHaveBeenCalledTimes(1);
-    expect(prisma.$transaction).toHaveBeenCalledTimes(2);
+    // The retried decision transaction, plus the post-commit release attempt that
+    // follows the one that won.
+    expect(prisma.$transaction).toHaveBeenCalledTimes(3);
     expect(prisma.__tx.ledger_entries.create).toHaveBeenCalledTimes(1);
     expect(prisma.__tx.ledger_entries.create).toHaveBeenCalledWith({
       data: expect.objectContaining({ idempotencyKey: "case-refund-case-1", amountMinor: 300_00 }),

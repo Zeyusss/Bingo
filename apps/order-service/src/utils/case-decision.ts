@@ -40,6 +40,7 @@ import {
   refundedMinorRefusal,
 } from "./order-refund-record";
 import { drainRefundObligation } from "./refund-obligations";
+import { releaseOrderMoneyAfterCommit, releaseOrderMoneyIfLastCaseClosed } from "./case-release";
 
 const logger = createLogger("order-service");
 
@@ -1158,6 +1159,24 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
               `Decision on case ${input.caseId} left order ${existing.orderId} marked for another case; the mark was not cleared.`,
             );
           }
+          // Row 693, the release half. This is the only path that closes a case,
+          // so it is the only place the release can be taken, and it is taken in
+          // the transaction that closed the case and cleared the mark.
+          const releaseOutcome = await releaseOrderMoneyIfLastCaseClosed({
+            tx,
+            orderId: existing.orderId,
+            caseId: input.caseId,
+            now,
+          });
+          if (releaseOutcome.released) {
+            logger.info(
+              `Case ${input.caseId} was the last open case on order ${existing.orderId}: released ${releaseOutcome.amountMinor} minor units once.`,
+            );
+          } else if (releaseOutcome.reason === "earning_unknown") {
+            logger.warning(
+              `Order ${existing.orderId} has no recorded fee, so its earning is unknown and nothing was released. The case is closed; a person has to settle the money.`,
+            );
+          }
           return { capRefusal: null };
         });
       } catch (error: any) {
@@ -1180,6 +1199,15 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
       }
       break;
     }
+    // Row 693, the release half: the attempt inside the transaction above is the fast
+    // path, and it is the only one that sees the state this decision wrote. It cannot
+    // see a close another transaction committed at the same moment - each counts the
+    // other's case as still open on its own snapshot - so two closes at once would
+    // release nothing and hold the seller's money. Asking again here, after the commit,
+    // is where both closes are visible. The unset guard makes it a no-op when the
+    // transaction already took the release, and a failure cannot fail the decision,
+    // which has already committed and been recorded.
+    await releaseOrderMoneyAfterCommit({ orderId: existing.orderId, caseId: input.caseId, now });
   } catch (error: any) {
     if (error?.code === "CASE_MOVED") {
       // This decision lost the case row to a decision or a reopen that landed

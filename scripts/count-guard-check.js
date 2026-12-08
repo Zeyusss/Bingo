@@ -661,6 +661,16 @@ const ALLOW = [
       "Marks this seller's unread notifications read. A miss means there were none.",
     fnHash: "484181e6d297f0b9",
   },
+  {
+    rule: "A",
+    file: "apps/order-service/src/utils/case-release.ts",
+    fn: "writeReleaseMark",
+    stmt:
+      "db.orders.updateMany({ where: input.reason === null ? { id: input.orderId, AND: [{ releaseRefusedReason: { isSet: true } }] } : { id: input.orderId }, data: input.reason === null ? { releaseRefusedAt: null, releaseRefusedReason: null, releaseRefusedCaseId: null } : { releaseRefusedAt: input.now, releaseRefusedReason: input.reason, releaseRefusedCaseId: input.caseId, }, })",
+    reason:
+      "Writing the refusal mark on an order, and clearing it, one document at a time by id. Zero matches means the order was never marked (the clear, which is the ordinary case) or that it vanished between the read above this write and the write itself (the stamp) - the refusal is logged with its reason either way, the sweep asks again, and no decision is taken from this count.",
+    fnHash: "7d9afd4f2f583a2e",
+  },
 ];
 
 // ---------------------------------------------------------------------------
