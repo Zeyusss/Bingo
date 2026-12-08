@@ -75,10 +75,16 @@ describe("a paid row on the seller's withdrawals page", () => {
     const text = container.textContent ?? "";
     // The short row carries both figures...
     expect(text).toContain("400.00 EGP");
-    expect(text).toContain("of 450.00 EGP paid");
+    expect(text).toContain("of 450.00 EGP requested");
+    // What happened to the difference, computed from the two figures rather than written
+    // down. It says only what the record knows - that this payout did not pay it out - and
+    // leaves the balance to the card above, which is the only thing here that can read it.
+    expect(text).toContain("50.00 EGP was not paid out");
+    expect(text).not.toContain("stayed in your balance");
     // ...and the row that settled in full carries the note once, not twice: the note is
     // driven by the field, not printed on every paid row.
-    expect(text.split("of 450.00 EGP paid").length - 1).toBe(1);
+    expect(text.split("of 450.00 EGP requested").length - 1).toBe(1);
+    expect(text.split("was not paid out").length - 1).toBe(1);
   });
 
   it("prints only the requested figure when the rail paid it in full", async () => {
@@ -87,6 +93,8 @@ describe("a paid row on the seller's withdrawals page", () => {
     await waitFor(() => expect(container.textContent).toContain("Paid"));
     const text = container.textContent ?? "";
     expect(text).toContain("450.00 EGP");
-    expect(text).not.toContain("of 450.00 EGP paid");
+    expect(text).not.toContain("of 450.00 EGP requested");
+    expect(text).not.toContain("was not paid out");
+    expect(text).not.toContain("stayed in your balance");
   });
 });

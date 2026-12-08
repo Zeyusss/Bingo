@@ -119,5 +119,46 @@ it("invents nothing when a paid request has neither", async () => {
   await waitFor(() => expect(screen.getByText("Paid")).toBeTruthy());
   expect(screen.queryByText(/Reference/)).toBeNull();
   // The status cell carries the pill and nothing else: no invented date, no invented line.
-  expect(screen.getByText("Paid").closest("td")?.textContent?.trim()).toBe("Paid");
+  // Below the md breakpoint the stacked layout puts a "Status" label in that same cell, so the
+  // guard compares the cell text with the label removed, and refuses any digit in it at all.
+  const statusCell = screen.getByText("Paid").closest("td");
+  expect(statusCell?.textContent?.replace(/^Status/, "").trim()).toBe("Paid");
+
+  expect(statusCell?.textContent).not.toMatch(/[0-9]/);
+});
+
+it("does not print an empty action line on a phone", async () => {
+  serve([
+    {
+      id: "w4",
+      amountMinor: 45000,
+      currency: "EGP",
+      status: "paid",
+      methodMasked: "0106 **** 4750",
+      requestedAt: "2026-12-15T09:00:00.000Z",
+    },
+    {
+      id: "w5",
+      amountMinor: 45000,
+      currency: "EGP",
+      status: "pending",
+      methodMasked: "0106 **** 4750",
+      requestedAt: "2026-12-14T09:00:00.000Z",
+    },
+  ]);
+
+  renderPage();
+
+  // "Action" is also the table's column header above md, so this counts the stacked labels.
+  await waitFor(() => expect(screen.getAllByText("Action", { selector: "span" }).length).toBe(2));
+  const [paidAction, pendingAction] = screen
+    .getAllByText("Action", { selector: "span" })
+    .map((label) => label.closest("td") as HTMLElement);
+  // A stacked line whose whole content is a dash is clutter, so the paid row's action cell is
+  // not rendered at narrow width at all - but it is still a table cell at md and up, where the
+  // column has to be filled and the dash belongs.
+  expect(paidAction.className).toContain("hidden");
+  expect(paidAction.className).toContain("md:table-cell");
+  expect(pendingAction.className).toContain("block");
+  expect(pendingAction.className).not.toContain("hidden");
 });

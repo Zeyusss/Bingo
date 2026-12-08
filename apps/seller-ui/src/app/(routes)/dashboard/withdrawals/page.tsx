@@ -491,13 +491,13 @@ const WithdrawalsPage = () => {
       </div>
 
       <div className="mt-6 rounded-2xl border border-gray-200 bg-white shadow-sm">
-        <div className="flex items-center justify-between px-6 py-4">
+        <div className="flex items-center justify-between px-4 py-4 md:px-6">
           <h2 className="text-base font-semibold text-gray-900">Your requests</h2>
           <span className="text-xs text-gray-500">Newest first</span>
         </div>
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm">
-            <thead>
+        <div className="md:overflow-x-auto">
+          <table className="block w-full text-sm md:table">
+            <thead className="hidden md:table-header-group">
               <tr className="border-y border-gray-100 bg-gray-50 text-left text-xs uppercase tracking-wide text-gray-500">
                 <th className="px-6 py-3 font-medium">Asked</th>
                 <th className="px-6 py-3 font-medium">Amount</th>
@@ -506,17 +506,17 @@ const WithdrawalsPage = () => {
                 <th className="px-6 py-3 font-medium text-right">Action</th>
               </tr>
             </thead>
-            <tbody>
+            <tbody className="block md:table-row-group">
               {requests.isLoading ? (
                 <tr>
-                  <td className="px-6 py-6 text-gray-500" colSpan={5}>
+                  <td className="block px-4 py-6 text-gray-500 md:table-cell md:px-6" colSpan={5}>
                     Loading your requests…
                   </td>
                 </tr>
               ) : null}
               {!requests.isLoading && (requests.data ?? []).length === 0 ? (
                 <tr>
-                  <td className="px-6 py-10 text-center text-gray-500" colSpan={5}>
+                  <td className="block px-4 py-10 text-center text-gray-500 md:table-cell md:px-6" colSpan={5}>
                     Nothing yet. The first request you send shows up here.
                   </td>
                 </tr>
@@ -538,9 +538,17 @@ const WithdrawalsPage = () => {
                       });
                 return (
                   <React.Fragment key={row.id}>
-                  <tr className="border-b border-gray-50 last:border-0">
-                    <td className="px-6 py-4 text-gray-600">{when(row.requestedAt)}</td>
-                    <td className="px-6 py-4 font-medium text-gray-900">
+                  <tr className="flex flex-col border-b border-gray-50 px-4 py-4 last:border-0 md:table-row md:px-0 md:py-0">
+                    <td className="block px-0 py-1 text-gray-600 md:table-cell md:px-6 md:py-4">
+                      <span className="block text-xs uppercase tracking-wide text-gray-400 md:hidden">
+                        Asked
+                      </span>
+                      {when(row.requestedAt)}
+                    </td>
+                    <td className="order-first block px-0 py-1 font-medium text-gray-900 md:order-none md:table-cell md:px-6 md:py-4">
+                      <span className="block text-xs uppercase tracking-wide text-gray-400 md:hidden">
+                        Amount
+                      </span>
                       {/* A paid row prints what arrived. When the rail settled short, the
                           requested figure sits beside it rather than in its place: the
                           seller's statement is on this page, and the row above it may not
@@ -551,15 +559,31 @@ const WithdrawalsPage = () => {
                         <>
                           {egp(row.settledMinor, row.currency ?? currency)}
                           <span className="mt-0.5 block text-xs font-normal text-gray-500">
-                            of {egp(row.amountMinor, row.currency ?? currency)} paid
+                            {/* "requested", not "paid": with the verb on the larger figure the
+                                fast read is that 450 was paid, and the number above says 400.
+                                The remainder is what this payout did not pay out. The row can
+                                see only its own two amounts, so it says that and no more - the
+                                balance is the card above's to state, because that card is the
+                                only thing here that can read it. */}
+                            of {egp(row.amountMinor, row.currency ?? currency)} requested ·{" "}
+                            {egp(row.amountMinor - row.settledMinor, row.currency ?? currency)}{" "}
+                            was not paid out
                           </span>
                         </>
                       ) : (
                         egp(row.amountMinor, row.currency ?? currency)
                       )}
                     </td>
-                    <td className="px-6 py-4 text-gray-600">{row.methodMasked ?? "—"}</td>
-                    <td className="px-6 py-4">
+                    <td className="block px-0 py-1 text-gray-600 md:table-cell md:px-6 md:py-4">
+                      <span className="block text-xs uppercase tracking-wide text-gray-400 md:hidden">
+                        To
+                      </span>
+                      {row.methodMasked ?? "—"}
+                    </td>
+                    <td className="block px-0 py-1 md:table-cell md:px-6 md:py-4">
+                      <span className="block text-xs uppercase tracking-wide text-gray-400 md:hidden">
+                        Status
+                      </span>
                       <span
                         className={`inline-flex items-center rounded-full px-2.5 py-1 text-xs font-medium ring-1 ring-inset ${chip.className}`}
                         title={row.decisionNote ?? undefined}
@@ -596,7 +620,18 @@ const WithdrawalsPage = () => {
                         </p>
                       ) : null}
                     </td>
-                    <td className="px-6 py-4 text-right">
+                    {/* A labelled line whose whole content is a dash is clutter on a phone and
+                        invites the question of what is missing, so at narrow width the cell only
+                        exists when there is something to press. The desktop column keeps its dash:
+                        a table cell has to be filled, a stacked line does not. */}
+                    <td
+                      className={`${
+                        row.status === "pending" ? "block" : "hidden"
+                      } px-0 py-1 md:table-cell md:px-6 md:py-4 md:text-right`}
+                    >
+                      <span className="block text-xs uppercase tracking-wide text-gray-400 md:hidden">
+                        Action
+                      </span>
                       {row.status === "pending" ? (
                         <button
                           type="button"
@@ -608,7 +643,7 @@ const WithdrawalsPage = () => {
                           Cancel
                         </button>
                       ) : (
-                        <span className="text-xs text-gray-400">—</span>
+                        <span className="hidden text-xs text-gray-400 md:inline">—</span>
                       )}
                     </td>
                   </tr>
@@ -616,8 +651,8 @@ const WithdrawalsPage = () => {
                     // The sentence gets its own full-width row: inside the status cell it
                     // squeezed the amount column until "4,500.00 EGP" wrapped to two lines,
                     // which is the crowding this is supposed to avoid.
-                    <tr className="border-b border-gray-50 last:border-0">
-                      <td colSpan={5} className="px-6 pb-4 text-xs leading-relaxed text-amber-700">
+                    <tr className="block border-b border-gray-50 px-4 pb-3 last:border-0 md:table-row md:px-0 md:pb-0">
+                      <td colSpan={5} className="block px-0 text-xs leading-relaxed text-amber-700 md:table-cell md:px-6 md:pb-4">
                         <span className="block max-w-2xl">
                           The wallet did not hold enough to cover this payout when we tried to
                           send it. It stays approved and the amount stays set aside, and it can
