@@ -113,6 +113,9 @@ const makePrisma = (
     },
     discount_codes: { usedCount },
   };
+  // Prisma hands the callback a transaction client and runs everything in it
+  // against the same store. The sweeps pass whichever client they are given.
+  (prisma as any).$transaction = async (fn: any) => fn(prisma);
   return { prisma, store };
 };
 
@@ -463,6 +466,65 @@ describe("release paths", () => {
 
     expect(removed).toBe(1);
     expect(store.claims.map((claim) => claim.id)).toEqual(["new"]);
+  });
+});
+
+describe("a swept claim and its use", () => {
+  it("hands the use back inside a transaction with the delete", async () => {
+    // The row going and the use coming back are one fact. Without a transaction a
+    // crash between the two writes leaves the row deleted and the document still
+    // counting the use: a buyer one use short, and nothing that reports it, since
+    // the delete is what the count was read from.
+    const stale = new Date(Date.now() - 1000);
+    const { prisma, store } = makePrisma({
+      claims: [{ id: "old", couponId: "c1", userId: "u1", sessionId: "s-old", expiresAt: stale }],
+    });
+    store.usages.push({ couponId: "c1", userId: "u1", count: 1 });
+
+    const depth = { value: 0 };
+    const seen: number[] = [];
+    const remove = prisma.coupon_claims.deleteMany.getMockImplementation()!;
+    const giveBack = prisma.coupon_user_usage.updateMany.getMockImplementation()!;
+    prisma.coupon_claims.deleteMany.mockImplementation(async (args: any) => {
+      seen.push(depth.value);
+      return remove(args);
+    });
+    prisma.coupon_user_usage.updateMany.mockImplementation(async (args: any) => {
+      seen.push(depth.value);
+      return giveBack(args);
+    });
+    (prisma as any).$transaction = async (fn: any) => {
+      depth.value += 1;
+      try {
+        return await fn(prisma);
+      } finally {
+        depth.value -= 1;
+      }
+    };
+
+    expect(await sweepExpiredCouponClaims({ prisma })).toBe(1);
+
+    // Both writes, both inside the transaction, and the use actually moved.
+    expect(seen).toEqual([1, 1]);
+    expect(store.usages[0].count).toBe(0);
+  });
+
+  it("opens no transaction of its own on the checkout's", async () => {
+    // The claim path is already inside the checkout's transaction, and Mongo has
+    // no nested ones. It passes that transaction through instead.
+    const stale = new Date(Date.now() - 1000);
+    const { prisma, store } = makePrisma({
+      claims: [{ id: "old", couponId: "c1", userId: "u1", sessionId: "s-old", expiresAt: stale }],
+    });
+    store.usages.push({ couponId: "c1", userId: "u1", count: 1 });
+    const transaction = jest.fn();
+    (prisma as any).$transaction = transaction;
+
+    const claimed = await claimWith({ ...base, prisma, perUserLimit: 1 });
+
+    expect(claimed.ok).toBe(true);
+    expect(transaction).not.toHaveBeenCalled();
+    expect(store.usages[0].count).toBe(1);
   });
 });
 

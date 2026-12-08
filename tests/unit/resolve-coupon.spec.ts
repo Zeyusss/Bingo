@@ -6,18 +6,46 @@ const countClaims = jest.fn();
 const findClaims = jest.fn();
 const deleteClaims = jest.fn();
 const updateUsage = jest.fn();
-jest.mock("@packages/libs/prisma", () => ({
-  __esModule: true,
-  default: {
+jest.mock("@packages/libs/prisma", () => {
+  const client: any = {
     discount_codes: { findUnique },
     shops: { findMany },
     coupon_redemptions: { count: countRedemptions },
     coupon_claims: { count: countClaims, findMany: findClaims, deleteMany: deleteClaims },
     coupon_user_usage: { updateMany: updateUsage },
-  },
-}));
+  };
+  // The claim sweep releases an expired claim inside a transaction when the caller
+  // is not already in one, so the mock hands the same client back as the
+  // transaction, the way tests/unit/coupon-claim.spec.ts does. Without it the
+  // sweep dies on a mock that has no $transaction at all.
+  //
+  // It counts the depth it is at while it runs, because "the caller is already in
+  // a transaction" is the one fact this mock cannot show by handing back the same
+  // object: a write at depth 1 was inside a transaction somebody opened, a write
+  // at depth 0 was not inside one at all. __txDepth is that counter, and the cases
+  // that pin the flag read it.
+  const depth = { now: 0 };
+  client.$transaction = jest.fn(async (fn: any) => {
+    depth.now += 1;
+    try {
+      return await fn(client);
+    } finally {
+      depth.now -= 1;
+    }
+  });
+  client.__txDepth = depth;
+  return { __esModule: true, default: client };
+});
 
 import { resolveCouponFromDb } from "../../apps/order-service/src/utils/resolve-coupon";
+import { sweepExpiredCouponClaimsForBuyer } from "../../apps/order-service/src/utils/coupon-claim";
+import prismaClient from "@packages/libs/prisma";
+
+// The depth the mock's $transaction is at, and the spy on it: a write recorded at
+// depth 1 happened inside a transaction this code opened, and a write recorded at
+// depth 0 happened with no transaction around it.
+const txDepth = (prismaClient as any).__txDepth as { now: number };
+const txSpy = (prismaClient as any).$transaction as jest.Mock;
 
 const line = (over: Record<string, unknown> = {}) =>
   ({
@@ -40,6 +68,8 @@ beforeEach(() => {
   findClaims.mockReset().mockResolvedValue([]);
   deleteClaims.mockReset().mockResolvedValue({ count: 0 });
   updateUsage.mockReset().mockResolvedValue({ count: 1 });
+  txSpy.mockClear();
+  txDepth.now = 0;
 });
 
 // A claim row the way the collection holds it: the count sees every row, and the
@@ -61,12 +91,18 @@ const claimRows = (rows: ClaimRow[]) => {
       (row) => matches(row, where) && (!where.expiresAt?.lte || (row.expiresAt instanceof Date && row.expiresAt <= where.expiresAt.lte)),
     ),
   );
+  // The depth each delete ran at, so a case can say the row went inside a
+  // transaction rather than between two of them.
+  const deleteDepth: number[] = [];
   deleteClaims.mockImplementation(async ({ where }: any) => {
+    deleteDepth.push(txDepth.now);
     const before = store.length;
     store = store.filter((row) => row.sessionId !== where.sessionId);
     return { count: before - store.length };
   });
-  return () => store;
+  const read = () => store;
+  (read as any).deleteDepth = deleteDepth;
+  return read;
 };
 
 const expired = () => new Date(Date.now() - 60_000);
@@ -309,4 +345,52 @@ it("still calls a code fully used when the claims filling it are live", async ()
     "This coupon has been fully used.",
   );
   expect(rows()).toHaveLength(1);
+});
+
+it("hands an expired claim back inside a transaction this code opens, on the coupon path", async () => {
+  // resolveCouponFromDb holds the root client - the cart, the payment step and the
+  // checkout all reach it before any transaction of theirs - so nobody else is
+  // going to wrap the sweep's two writes. If the sweep assumes a transaction
+  // anyway, the delete and the give-back run bare: the delete lands, the give-back
+  // throws, and the buyer is one use short with nothing reporting it. So the flag
+  // is the caller's fact, and this is the caller that must say false.
+  //
+  // What is asserted is the depth, not the call: both writes have to happen at
+  // depth 1, inside a transaction the sweep opened, and the row has to be gone
+  // afterwards. Depth is the observable that separates "atomic with the give-back"
+  // from "two writes that happen to follow each other".
+  findUnique.mockResolvedValue(code({ perUserLimit: 1 }));
+  const rows = claimRows([claim()]);
+  const giveBackDepth: number[] = [];
+  updateUsage.mockImplementation(async () => {
+    giveBackDepth.push(txDepth.now);
+    return { count: 1 };
+  });
+
+  await resolveCouponFromDb("SAVE10", [line()], "user-1");
+
+  expect(rows()).toHaveLength(0);
+  expect(txSpy).toHaveBeenCalledTimes(1);
+  expect((rows as any).deleteDepth).toEqual([1]);
+  expect(giveBackDepth).toEqual([1]);
+});
+
+it("opens no transaction of its own when the caller says it is already in one", async () => {
+  // The claim path runs on the checkout's transaction and passes true. Opening a
+  // second one there is not allowed, so the sweep must not touch $transaction at
+  // all - and the writes it makes are already at the caller's depth.
+  findUnique.mockResolvedValue(code({ perUserLimit: 1 }));
+  const rows = claimRows([claim()]);
+
+  const swept = await sweepExpiredCouponClaimsForBuyer({
+    prisma: prismaClient,
+    couponId: "d1",
+    userId: "user-1",
+    inTransaction: true,
+  });
+
+  expect(swept).toBe(1);
+  expect(rows()).toHaveLength(0);
+  expect(txSpy).not.toHaveBeenCalled();
+  expect((rows as any).deleteDepth).toEqual([0]);
 });
