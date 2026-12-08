@@ -46,10 +46,8 @@ import { refundDecidedAtAll } from "../../apps/order-service/src/utils/refund-ob
 import { autoDecideWhere, sweepAttemptClaimWhere } from "../../apps/order-service/src/jobs/case-sweep.job";
 import { claimableCartWhere } from "../../apps/product-service/src/utils/cart-claim-filters";
 import { providerRefundWrite } from "../../apps/order-service/src/utils/reconciliation-refund-write";
-import {
-  RESERVATION_REFUND_STATES,
-  sellerLedgerReversalWhere,
-} from "../../apps/order-service/src/utils/seller-ledger-repair-filters";
+import { sellerLedgerReversalWhere } from "../../apps/order-service/src/utils/seller-ledger-repair-filters";
+import { RESERVATION_REFUND_STATES } from "@packages/utils/seller-ledger";
 
 // Every `{ field: null }` arm has to be paired with `{ field: { isSet: false } }`
 // in the same OR, which is the shape unset() emits. Walking the built where

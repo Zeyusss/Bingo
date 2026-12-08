@@ -1630,8 +1630,8 @@ describe("a refund that is committed but has not settled", () => {
   it("reports the shortfall as owed rather than a negative available, and refuses a request at 0.00", async () => {
     // The shape that looks like a bug and is not: the seller withdrew the whole earning
     // before the refund was committed, so holding the reversal takes the available figure
-    // below zero. The response says available 0.00 and owed 180.00, and the request route
-    // refuses at "up to 0.00" - the seller owes the platform, and the figure is not hidden.
+    // below zero. The response says available 0.00 and owed 0.00 - the 180.00 is reserved,
+    // not lost - and the request route refuses at "up to 0.00".
     const fresh = await makeShop(0);
     const orderId = await makeReservedRefundOrder(fresh.shopId);
     await syncSellerLedgerForOrder(orderId);
@@ -1652,7 +1652,10 @@ describe("a refund that is committed but has not settled", () => {
 
     const wallet = await readWallet(fresh);
     expect(wallet.wallet.availableMinor).toBe(0);
-    expect(wallet.wallet.owedMinor).toBe(18000);
+    // The shortfall is the settled one: the reserved 18000 has not gone back to the buyer
+    // yet, so nothing is owed on it and the amber sentence stays off. Put the reserved term
+    // back out of owedMinor and this reads 18000.
+    expect(wallet.wallet.owedMinor).toBe(0);
     expect(wallet.wallet.refundReservedMinor).toBe(18000);
 
     const methodId = await payoutMethodFor(fresh);

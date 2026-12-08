@@ -53,7 +53,7 @@ export const getSellerWallet = async (req: any, res: Response, next: any) => {
     // disagree.
     const rows = await readShopLedger(shopId);
 
-    const [heldMinor, reservedRefundMinor, paidDirectly, unattributed, feeUnknown] = await Promise.all([
+    const [heldMinor, refundReservedMinor, paidDirectly, unattributed, feeUnknown] = await Promise.all([
       heldMinorForShop(shopId),
       reservedRefundHoldMinorForShop(shopId),
       paidDirectlyToSellerMinor(shopId),
@@ -79,7 +79,7 @@ export const getSellerWallet = async (req: any, res: Response, next: any) => {
       now: new Date(),
       heldMinor,
       pendingRequestMinor,
-      reservedRefundMinor,
+      refundReservedMinor,
     });
 
     return res.status(200).json({
@@ -122,7 +122,15 @@ export const getSellerWallet = async (req: any, res: Response, next: any) => {
         // How far the balance is under zero, in minor units: money the shop earned and then
         // lost to a refund or a chargeback, which the next orders pay down before anything is
         // withdrawable. Zero in the ordinary case.
-        owedMinor: Math.max(0, -balance.availableMinor),
+        //
+        // The settled shortfall, not the total one: a reserved refund is money that has not
+        // gone back to the buyer yet, and a case that is released means nothing was owed at
+        // all - so it is held out of `availableMinor` above but it is not added here. Adding
+        // it back is what keeps this sentence off a seller who withdrew everything and then
+        // had a refund reserved: they read available 0.00, owed 0.00, and the reserved line
+        // naming where the money is. With nothing reserved the term is zero and this is the
+        // same number it always was.
+        owedMinor: Math.max(0, -(balance.availableMinor + balance.refundReservedMinor)),
         // Reported so the screen can say where the difference went, not so it can do the
         // arithmetic itself.
         pendingRequestMinor,
@@ -147,7 +155,7 @@ export const getSellerWallet = async (req: any, res: Response, next: any) => {
         // withdrew it before then would be paid money the platform has already promised
         // back. Named on its own so the screen can say where that part of the balance went
         // rather than leaving a seller to wonder why the figure is lower than the earnings.
-        refundReservedMinor: balance.reservedRefundMinor,
+        refundReservedMinor: balance.refundReservedMinor,
         // Money Stripe paid to the seller's own account at capture. Not the
         // wallet's, and reported so a smaller figure is explainable.
         paidDirectlyToSellerMinor: paidDirectly,

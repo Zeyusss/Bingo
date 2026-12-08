@@ -273,7 +273,7 @@ export const requestWithdrawal = async (req: any, res: Response, next: any) => {
       : null;
 
     const rows = await readShopLedger(shopId);
-    const [heldMinor, reservedRefundMinor, pendingRows] = await Promise.all([
+    const [heldMinor, refundReservedMinor, pendingRows] = await Promise.all([
       heldMinorForShop(shopId),
       // The same hold the wallet screen subtracts, read the same way: the request route
       // must offer exactly the figure the screen shows, or a seller can be allowed to ask
@@ -296,7 +296,7 @@ export const requestWithdrawal = async (req: any, res: Response, next: any) => {
       now,
       heldMinor,
       pendingRequestMinor,
-      reservedRefundMinor,
+      refundReservedMinor,
     });
 
     const [sentTodayMinor, sentThisMonthMinor] = destinationRow
@@ -367,7 +367,7 @@ export const requestWithdrawal = async (req: any, res: Response, next: any) => {
       now,
       heldMinor,
       pendingRequestMinor: 0,
-      reservedRefundMinor,
+      refundReservedMinor,
     }).availableMinor;
     const committed = await commitWithdrawalRequest(
       decision.create as Record<string, unknown>,

@@ -17,14 +17,8 @@
 // The arm-two population fell from 60 to 44 with the negated form, and a partial refund
 // that had been repaired at 82cc1083 stopped being repaired.
 import { unset } from "@packages/libs/mongo/unset";
+import { RESERVATION_REFUND_STATES } from "@packages/utils/seller-ledger";
 
-/**
- * The refund states that mean money is committed but the buyer does not have it back:
- * a manual refund waiting on a person, a refund the provider has not settled, and a
- * hand payout. `refundedMinor` is written for every one of them, which is why it cannot
- * be the test on its own.
- */
-export const RESERVATION_REFUND_STATES = ["manual_pending", "pending", "manual"] as const;
 
 /**
  * The orders the reversal arm reads.

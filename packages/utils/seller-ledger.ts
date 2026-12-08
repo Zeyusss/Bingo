@@ -138,6 +138,19 @@ export const releaseAtOf = (
   return new Date(from.getTime() + days * DAY_MS);
 };
 
+/**
+ * The refund states that mean money is committed but the buyer does not have it back:
+ * a manual refund waiting on a person, a refund the provider has not settled, and a hand
+ * payout. `refundedMinor` is written for every one of them, which is why it cannot be the
+ * test on its own.
+ *
+ * This is a rule about money, not a filter detail: the repair sweep excludes these states
+ * because a reserved refund is neither a hold nor a debit, and the wallet holds the seller's
+ * share of them for the same reason. It lives here so that widening the sweep's list cannot
+ * silently move the wallet's figure.
+ */
+export const RESERVATION_REFUND_STATES = ["manual_pending", "pending", "manual"] as const;
+
 export const earningKeyOf = (orderId: string): string => `order:${orderId}:earning`;
 
 /**
@@ -381,7 +394,7 @@ export type WalletBalance = {
    * not a movement - it is held, like a case's hold, because the reversal that will
    * take it has not been written yet.
    */
-  reservedRefundMinor: number;
+  refundReservedMinor: number;
 };
 
 const asDate = (value: Date | string | null | undefined): Date | null => toDate(value);
@@ -405,7 +418,7 @@ export const walletBalanceOf = (
     now: Date;
     heldMinor?: number;
     pendingRequestMinor?: number;
-    reservedRefundMinor?: number;
+    refundReservedMinor?: number;
   },
 ): WalletBalance => {
   const now = options.now.getTime();
@@ -436,7 +449,7 @@ export const walletBalanceOf = (
 
   const heldMinor = Math.max(0, Math.round(options.heldMinor ?? 0));
   const pendingRequestMinor = Math.max(0, Math.round(options.pendingRequestMinor ?? 0));
-  const reservedRefundMinor = Math.max(0, Math.round(options.reservedRefundMinor ?? 0));
+  const refundReservedMinor = Math.max(0, Math.round(options.refundReservedMinor ?? 0));
 
   // A refund can land on a credit that has not been released yet: the seller was
   // refunded before the release date, so the money was never theirs to withdraw.
@@ -454,7 +467,7 @@ export const walletBalanceOf = (
   return {
     grossEarnedMinor: credits - reversed - chargedBack,
     availableMinor:
-      availableCredits - availableDebits - heldMinor - pendingRequestMinor - reservedRefundMinor,
+      availableCredits - availableDebits - heldMinor - pendingRequestMinor - refundReservedMinor,
     pendingReleaseMinor: pendingReleaseNet,
     awaitingRemittanceMinor: awaitingRemittance,
     withdrawnMinor: withdrawn,
@@ -462,6 +475,6 @@ export const walletBalanceOf = (
     chargedBackMinor: chargedBack,
     heldMinor,
     pendingRequestMinor,
-    reservedRefundMinor,
+    refundReservedMinor,
   };
 };
