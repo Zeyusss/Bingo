@@ -699,7 +699,10 @@ export const paidDirectlyToSellerMinor = async (shopId: string): Promise<number>
     // instead, and the wallet says it does not know.
     if (order.fundsHeldBy !== "seller") return sum;
     const earning = sellerEarningMinorOf(order);
-    return earning && earning > 0 ? sum + earning : sum;
+    // A negative share is money the shop owes on a coupon-zeroed order, so it comes
+    // off the figure rather than being dropped: dropping it made the shop's balance
+    // read higher than the money that exists.
+    return typeof earning === "number" ? sum + earning : sum;
   }, 0);
 };
 

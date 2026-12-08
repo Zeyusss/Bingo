@@ -203,16 +203,26 @@ export const earningEntryFor = (
   }
 
   const amountMinor = sellerEarningMinorOf(order);
-  if (amountMinor === null || amountMinor <= 0) return null;
+  if (amountMinor === null) return null;
+  if (amountMinor === 0) return null;
+  // A coupon that takes an order's charge to zero leaves it holding a share of the
+  // fee taken on the pre-coupon total, so its earning is negative. Dropping that
+  // share made a session's per-shop earnings add to more than the money that
+  // exists, with the platform funding the gap. It is carried as a debit instead:
+  // the shop's balance goes negative, the sum holds, and the wallet already prints
+  // what the shop owes rather than clamping it.
+  const owes = amountMinor < 0;
 
   return {
     entryType: SELLER_ENTRY.earning,
-    direction: "credit",
-    amountMinor,
+    direction: owes ? "debit" : "credit",
+    amountMinor: Math.abs(amountMinor),
     availableAt,
-    memo: cash
-      ? `Cash remitted for order ${order.id}`
-      : `Order ${order.id} delivered, released ${availableAt.toISOString().slice(0, 10)}`,
+    memo: owes
+      ? `Order ${order.id} earned nothing after its coupon, so this is the platform fee it still owes`
+      : cash
+        ? `Cash remitted for order ${order.id}`
+        : `Order ${order.id} delivered, released ${availableAt.toISOString().slice(0, 10)}`,
     idempotencyKey: earningKeyOf(order.id),
   };
 };
