@@ -19,6 +19,11 @@ const positive = (value: unknown): number | null => {
 // sale price must not touch it, while an emptied field is the seller asking to
 // end the discount (row 928). Only the first can be silence, so `undefined` is
 // not a clear here - it is the absence of a request.
+//
+// An explicit `null` counts as the same request as `""`: it can only come from a
+// client saying "no sale price", it means exactly what the emptied field means,
+// and before row 928 it was a 400. Two spellings of one request are pinned
+// together in the spec so they cannot drift apart.
 export const salePriceIsCleared = (value: unknown): boolean =>
   value === null ||
   (typeof value === "string" && value.trim() === "") ||
@@ -26,7 +31,11 @@ export const salePriceIsCleared = (value: unknown): boolean =>
 
 export const resolveSalePrice = (input: {
   salePrice?: unknown;
-  regularPrice?: unknown;
+  /**
+   * The regular price this product will have. Required, because a clear is
+   * answered with it - see below.
+   */
+  regularPrice: unknown;
   existingSalePrice?: number | null;
 }): number | null => {
   const regular = positive(input.regularPrice);
@@ -37,7 +46,14 @@ export const resolveSalePrice = (input: {
   // clearing the field kept the discount - and sending the empty string at all
   // was refused with a 400, which left typing the regular price into the sale
   // box as the only way to end a sale.
-  if (salePriceIsCleared(input.salePrice)) return regular ?? stored ?? null;
+  //
+  // A clear is answered with the regular price and never with the stored one. If a
+  // caller has no regular price to give it gets null - nothing to store - rather
+  // than the stored discount quietly surviving a request that asked to end it.
+  // Both callers always pass the effective regular price (the update passes the
+  // one it is about to store), so the null arm is the contract being explicit
+  // rather than a path in use, and the spec pins it.
+  if (salePriceIsCleared(input.salePrice)) return regular;
 
   const requested = positive(input.salePrice);
 

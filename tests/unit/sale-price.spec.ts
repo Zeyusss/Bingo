@@ -50,7 +50,7 @@ describe("resolveSalePrice", () => {
   it("ignores values that are not a usable price", () => {
     expect(resolveSalePrice({ salePrice: "abc", regularPrice: 90 })).toBe(90);
     expect(resolveSalePrice({ salePrice: -5, regularPrice: 90 })).toBe(90);
-    expect(resolveSalePrice({})).toBeNull();
+    expect(resolveSalePrice({ regularPrice: undefined })).toBeNull();
   });
 });
 
@@ -72,6 +72,23 @@ describe("an emptied sale price ends the sale (row 928)", () => {
 
   it("follows a regular price lowered in the same save that clears the field", () => {
     expect(resolveSalePrice({ salePrice: "", regularPrice: 150, existingSalePrice: 200 })).toBe(150);
+  });
+
+  it("answers a clear with the regular price, never with the stored discount", () => {
+    // The contract the comment above the line states. A caller that cannot give a
+    // regular price gets null - nothing to store - rather than the stored discount
+    // surviving a request that asked to end it. Neither caller can reach that arm
+    // today (the update passes the regular price it is about to store); it is
+    // pinned so a third caller cannot read the comment and get the opposite.
+    expect(resolveSalePrice({ salePrice: "", regularPrice: undefined })).toBeNull();
+    expect(resolveSalePrice({ salePrice: "", regularPrice: 300, existingSalePrice: 200 })).toBe(300);
+  });
+
+  it("counts an explicit null as the same request as an empty field", () => {
+    // A JSON client meaning "no sale price" sends null, which before row 928 was a
+    // 400. One meaning, a second spelling - pinned so the two cannot drift.
+    expect(salePriceIsCleared(null)).toBe(true);
+    expect(resolveSalePrice({ salePrice: null, regularPrice: 300, existingSalePrice: 200 })).toBe(300);
   });
 
   it("is not a clear when the value is merely not a price", () => {
