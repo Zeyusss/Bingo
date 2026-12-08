@@ -143,6 +143,7 @@ const makeStore = () => {
       },
     },
     coupon_user_usage: {
+      count: async ({ where }: any = {}) => rows("coupon_user_usage", where).length,
       findUnique: async ({ where }: any) => {
         const key = where.couponId_userId;
         return rows("coupon_user_usage", { couponId: key.couponId, userId: key.userId })[0] ?? null;

@@ -2,9 +2,20 @@
 // cross-seller refusal, not a 400 validation error.
 const findUnique = jest.fn();
 const del = jest.fn();
+// The route counts what the delete orphans before it removes the row, so the mock
+// carries the three counts. Zero here: this spec is about who may delete, not
+// about what the delete leaves behind.
+const countRedemptions = jest.fn().mockResolvedValue(0);
+const countAllowances = jest.fn().mockResolvedValue(0);
+const countClaims = jest.fn().mockResolvedValue(0);
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
-  default: { discount_codes: { findUnique, delete: del } },
+  default: {
+    discount_codes: { findUnique, delete: del },
+    coupon_redemptions: { count: countRedemptions },
+    coupon_user_usage: { count: countAllowances },
+    coupon_claims: { count: countClaims },
+  },
 }));
 import { deleteDiscountCode } from "../../apps/product-service/src/controllers/product/discounts";
 
