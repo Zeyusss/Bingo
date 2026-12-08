@@ -87,7 +87,6 @@ export default function HelpRequestsPage() {
 
   useEffect(() => {
     load(page);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [page]);
 
   const answer = async (request: HelpRequest, choice: "accept" | "decline") => {
