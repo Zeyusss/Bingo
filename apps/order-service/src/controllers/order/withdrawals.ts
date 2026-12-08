@@ -27,6 +27,8 @@ import {
 } from "@packages/utils/day-window";
 import { decideWithdrawalById } from "../../utils/withdrawal-decide";
 import { withShopAndSellerNames } from "../../utils/withdrawal-queue-names";
+import { shopWalletFigures } from "../../utils/shop-wallet-figures";
+import { attachShopFigures } from "../../utils/withdrawal-queue-figures";
 
 // The seller asking to be paid.
 //
@@ -472,9 +474,27 @@ export const adminWithdrawalQueue = async (_req: any, res: Response, next: any) 
         select: { id: true, name: true },
       }),
     ]);
+    // What each shop holds, read once per distinct shop on the page rather than once per row,
+    // so an admin deciding whether to send money sees the figure at the moment they decide.
+    // A shop whose read fails carries null and the screen shows a dash: a missing figure must
+    // read as missing, not as zero, on the screen that releases money.
+    const figuresByShop = new Map<
+      string,
+      Awaited<ReturnType<typeof shopWalletFigures>> | null
+    >();
+    await Promise.all(
+      shopIds.map(async (shopId) => {
+        try {
+          figuresByShop.set(shopId, await shopWalletFigures(shopId));
+        } catch (error) {
+          console.error("admin withdrawal queue: shop figures unread", shopId, error);
+          figuresByShop.set(shopId, null);
+        }
+      }),
+    );
     return res.status(200).json({
       success: true,
-      withdrawals: withShopAndSellerNames(rows, shops, sellers),
+      withdrawals: attachShopFigures(withShopAndSellerNames(rows, shops, sellers), figuresByShop),
     });
   } catch (error) {
     return next(error);

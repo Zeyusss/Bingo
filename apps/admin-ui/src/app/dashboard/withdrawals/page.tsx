@@ -31,6 +31,8 @@ type QueueRow = {
   payoutReference?: string | null;
   shopName?: string | null;
   sellerName?: string | null;
+  availableMinor?: number | null;
+  owedMinor?: number | null;
 };
 
 type Action = "approve" | "decline" | "pay" | "fail";
@@ -179,6 +181,7 @@ const WithdrawalsQueuePage = () => {
             <TableRow>
               <TableHead>Asked</TableHead>
               <TableHead>Amount</TableHead>
+              <TableHead>Shop holds</TableHead>
               <TableHead>Destination</TableHead>
               <TableHead>Status</TableHead>
               <TableHead className="text-right">Decision</TableHead>
@@ -187,14 +190,14 @@ const WithdrawalsQueuePage = () => {
           <TableBody>
             {queue.isLoading ? (
               <TableRow>
-                <TableCell colSpan={5} className="py-6 text-gray-500">
+                <TableCell colSpan={6} className="py-6 text-gray-500">
                   Loading the queue…
                 </TableCell>
               </TableRow>
             ) : null}
             {!queue.isLoading && rows.length === 0 ? (
               <TableRow>
-                <TableCell colSpan={5} className="py-10 text-center text-gray-500">
+                <TableCell colSpan={6} className="py-10 text-center text-gray-500">
                   Nothing is waiting. Requests appear here the moment a seller asks.
                 </TableCell>
               </TableRow>
@@ -218,6 +221,24 @@ const WithdrawalsQueuePage = () => {
                 </TableCell>
                 <TableCell className="font-medium text-gray-900">
                   {egp(row.amountMinor, row.currency)}
+                </TableCell>
+                <TableCell className="text-gray-600">
+                  {/* What the shop can be paid right now, from the same derivation the
+                      seller's own screen uses. A dash means the figure could not be read,
+                      which is not the same as zero. Whether the button refuses, warns or pays
+                      anyway is a decision that is not made on this screen. */}
+                  {typeof row.availableMinor === "number" ? (
+                    <>
+                      <div>{egp(row.availableMinor, row.currency)}</div>
+                      {typeof row.owedMinor === "number" && row.owedMinor > 0 ? (
+                        <div className="mt-0.5 text-xs text-amber-700">
+                          {egp(row.owedMinor, row.currency)} short
+                        </div>
+                      ) : null}
+                    </>
+                  ) : (
+                    <span className="text-gray-400">—</span>
+                  )}
                 </TableCell>
                 <TableCell className="text-gray-600">
                   <div className="capitalize">{(row.methodType ?? "—").replace(/_/g, " ")}</div>
