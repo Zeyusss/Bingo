@@ -15,12 +15,18 @@ export type FakeOrder = {
   status: string;
   isDeleted?: boolean;
   total?: number;
+  // Row 924: the coupon the buyer had taken off the line subtotal, so `total` is
+  // what they actually paid.
+  discountAmount?: number;
   refundedMinor?: number | null;
   refundStatus?: string | null;
   refundUnattributedAt?: Date | null;
 };
 
 export type FakeItem = {
+  // The line's own id, which the paid split is keyed on. Optional: a seed that does
+  // not care about ids gets one from the fake.
+  id?: string;
   orderId: string;
   productId: string;
   quantity: number;
@@ -163,7 +169,9 @@ export const fakePrisma = {
   },
   order_items: {
     findMany: async ({ where }: any) =>
-      state.items.filter((item) => where.orderId.in.includes(item.orderId)),
+      state.items
+        .map((item, index) => ({ ...item, id: item.id ?? `line-${index}` }))
+        .filter((item) => where.orderId.in.includes(item.orderId)),
   },
   order_cases: {
     findMany: async ({ where }: any) =>

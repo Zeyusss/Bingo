@@ -2,7 +2,7 @@ import prisma from "@packages/libs/prisma";
 import { netRevenueOf } from "@packages/utils/order-status";
 // The recorded allocations a decision writes (row 804), and the reader that
 // refuses a row it cannot read rather than taking too little off a product.
-import { storedAllocations, type DecisionLineAllocation } from "./case-rules";
+import { linePaidMinor, storedAllocations, type DecisionLineAllocation } from "./case-rules";
 
 // Row 296. The seller's abandonment card used to load every order for the shop
 // with `include: { items: true }` and add up the line items in JS. Row 271 took
@@ -180,13 +180,17 @@ export const fetchProductLineTotals = async (
 // say which of the remaining money belongs to which line, so the whole order falls
 // back rather than guessing at the rest.
 //
-// Only orders that could have been refunded are read (refundedMinor above zero, an
-// unattributed refund, or status "refunded"), so the bulk of the history stays in
-// the aggregate and out of this process (row 296).
+// Row 924 changed the base a deduction is measured against. `order.total` is the
+// line subtotal minus the coupon, and the coupon comes out of the seller's share -
+// Zeyad's decision - so a line is worth what the buyer paid for it, not its list
+// price. A coupon order is therefore read whether or not anything was refunded:
+// the gap between a line's price and its paid share is a deduction in its own
+// right. Orders with neither a coupon nor a refund are not read, so the bulk of the
+// history stays in the aggregate and out of this process (row 296).
 export const fetchRefundedLineDeductions = async (
   shopId: string,
 ): Promise<Map<string, number>> => {
-  const refunded = await prisma.orders.findMany({
+  const touched = await prisma.orders.findMany({
     where: {
       shopId,
       status: "Paid",
@@ -195,6 +199,9 @@ export const fetchRefundedLineDeductions = async (
         { refundedMinor: { gt: 0 } },
         { refundUnattributedAt: { isSet: true } },
         { refundStatus: "refunded" },
+        // Row 924: a coupon order is measured at what the buyer paid, so it has a
+        // deduction to report even when every line of it stayed.
+        { discountAmount: { gt: 0 } },
       ],
     },
     select: {
@@ -206,14 +213,15 @@ export const fetchRefundedLineDeductions = async (
     },
   });
   const deductions = new Map<string, number>();
-  if (refunded.length === 0) return deductions;
+  if (touched.length === 0) return deductions;
 
-  const orderIds = refunded.map((order) => order.id);
+  const orderIds = touched.map((order) => order.id);
   const items = await prisma.order_items.findMany({
     where: { orderId: { in: orderIds } },
-    select: { orderId: true, productId: true, quantity: true, price: true },
+    // The line id is here because the paid split is keyed on it, exactly as a
+    // decision keys its allocation.
+    select: { id: true, orderId: true, productId: true, quantity: true, price: true },
   });
-  const byOrder = new Map(refunded.map((order) => [order.id, order]));
 
   // What each order's decisions gave back, and to which lines.
   const cases = await prisma.order_cases.findMany({
@@ -247,16 +255,25 @@ export const fetchRefundedLineDeductions = async (
     recordedByOrder.set(orderId, forOrder);
   }
 
-  // The gross each order charged for each product, so an allocation can never take
-  // more off a product than that order put on it.
-  const grossByOrderProduct = new Map<string, number>();
+  // What each order's buyer paid for each of its lines, in minor units.
+  //
+  // `order.total` is the line subtotal minus the coupon, rounded once for the
+  // order, and it is the money the buyer handed over. A line is worth its share of
+  // that - linePaidMinor, the same split a decision uses to cap a refund - and not
+  // its list price, because the coupon comes out of the seller's share (row 924).
+  // The gap between the two is a deduction of its own.
+  const linesByOrder = new Map<
+    string,
+    Array<{ id: string; productId: string; quantity: number; price: number }>
+  >();
   for (const item of items) {
-    const key = `${item.orderId}|${item.productId}`;
-    grossByOrderProduct.set(key, (grossByOrderProduct.get(key) ?? 0) + item.price * item.quantity);
+    const lines = linesByOrder.get(item.orderId) ?? [];
+    lines.push(item);
+    linesByOrder.set(item.orderId, lines);
   }
 
   const allocatedByOrder = new Map<string, Map<string, number>>();
-  for (const order of refunded) {
+  for (const order of touched) {
     const total = Number(order.total ?? 0);
     if (!(total > 0)) continue;
     const moneyBackMinor = Math.round((total - netRevenueOf(order)) * 100);
@@ -282,26 +299,48 @@ export const fetchRefundedLineDeductions = async (
     allocatedByOrder.set(order.id, perProduct);
   }
 
-  for (const item of items) {
-    const order = byOrder.get(item.orderId);
-    if (!order) continue;
-    // An order the allocations explain takes nothing here: its deduction is
-    // written per product below, from the lines the decisions named.
-    if (allocatedByOrder.has(order.id)) continue;
+  for (const order of touched) {
     const total = Number(order.total ?? 0);
-    if (!(total > 0)) continue;
-    const kept = Math.min(1, Math.max(0, netRevenueOf(order) / total));
-    const gross = item.price * item.quantity;
-    deductions.set(item.productId, (deductions.get(item.productId) ?? 0) + gross * (1 - kept));
-  }
+    const lines = linesByOrder.get(order.id) ?? [];
+    if (!(total > 0) || lines.length === 0) continue;
+    const paidMinor = linePaidMinor(lines, Math.round(total * 100));
 
-  for (const [orderId, perProduct] of allocatedByOrder) {
-    for (const [productId, amountMinor] of perProduct) {
-      // The cap where the money meets the card. The decision applied the same cap
-      // when it wrote the allocation, so this only bites on a row that says
-      // something the order no longer agrees with.
-      const gross = grossByOrderProduct.get(`${orderId}|${productId}`) ?? 0;
-      const deduction = Math.min(amountMinor / 100, gross);
+    const grossByProduct = new Map<string, number>();
+    const paidByProduct = new Map<string, number>();
+    for (const line of lines) {
+      const gross = line.price * line.quantity;
+      grossByProduct.set(line.productId, (grossByProduct.get(line.productId) ?? 0) + gross);
+      paidByProduct.set(
+        line.productId,
+        (paidByProduct.get(line.productId) ?? 0) + (paidMinor.get(line.id) ?? 0) / 100,
+      );
+    }
+
+    const allocated = allocatedByOrder.get(order.id);
+    if (allocated) {
+      for (const [productId, gross] of grossByProduct) {
+        const paid = paidByProduct.get(productId) ?? 0;
+        // What the seller did not keep on this product: the coupon's share of its
+        // lines, plus what the decisions gave back on them. The cap is the
+        // product's own gross on this order, so a row that says something the order
+        // no longer agrees with cannot take more off a card than the card put on it.
+        const deduction = Math.min(
+          gross,
+          Math.max(0, gross - paid + (allocated.get(productId) ?? 0)),
+        );
+        deductions.set(productId, (deductions.get(productId) ?? 0) + deduction);
+      }
+      continue;
+    }
+
+    // The fallback, on the same paid base: the order keeps `kept` of what it paid,
+    // so each product keeps `kept` of what the buyer paid for its lines. With no
+    // coupon this is exactly the old `gross * (1 - kept)` spread, and a coupon's
+    // share stays a deduction even when nothing was refunded.
+    const kept = Math.min(1, Math.max(0, netRevenueOf(order) / total));
+    for (const [productId, gross] of grossByProduct) {
+      const paid = paidByProduct.get(productId) ?? 0;
+      const deduction = Math.max(0, gross - paid * kept);
       deductions.set(productId, (deductions.get(productId) ?? 0) + deduction);
     }
   }

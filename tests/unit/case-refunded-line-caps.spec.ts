@@ -23,8 +23,14 @@ import { fetchRefundedLineDeductions } from "../../apps/order-service/src/utils/
 const db = prisma as any;
 
 type Fixture = {
-  order: { id?: string; total: number; refundedMinor: number | null; refundStatus?: string | null };
-  lines: Array<{ productId: string; price: number; quantity?: number }>;
+  order: {
+    id?: string;
+    total: number;
+    discountAmount?: number;
+    refundedMinor: number | null;
+    refundStatus?: string | null;
+  };
+  lines: Array<{ id?: string; productId: string; price: number; quantity?: number }>;
   decisions?: Array<{ amountMinor: number; lines?: Array<{ lineId: string; productId: string; amountMinor: number }> | string }>;
 };
 
@@ -34,13 +40,15 @@ const read = async (fixture: Fixture) => {
     {
       id: orderId,
       total: fixture.order.total,
+      discountAmount: fixture.order.discountAmount ?? 0,
       refundedMinor: fixture.order.refundedMinor,
       refundStatus: fixture.order.refundStatus === undefined ? "refunded" : fixture.order.refundStatus,
       refundUnattributedAt: null,
     },
   ]);
   db.order_items.findMany.mockResolvedValue(
-    fixture.lines.map((line) => ({
+    fixture.lines.map((line, index) => ({
+      id: line.id ?? `line-${index}`,
       orderId,
       productId: line.productId,
       quantity: line.quantity ?? 1,
@@ -195,27 +203,48 @@ describe("a refund the decisions do not explain keeps the old spread", () => {
   });
 });
 
-describe("what the recorded allocation still cannot fix", () => {
-  it("leaves a coupon's share of a refunded line on the product that returned it", async () => {
-    // Pinned, not defended. With a 100 coupon the buyer paid 900 for two 500
-    // lines, so 450 for A, and A's line was refunded in full for 450. The card sums
-    // gross lines, so A reads 500 - 450 = 50 rather than 0, and the card totals 550
-    // where the shop kept 450.
-    //
-    // Closing that needs a rule for which line a cart-level discount belongs to,
-    // which the order does not record and which is a product decision - the same
-    // one row 501 names for the piaster. This spec exists so that when the rule is
-    // chosen, the change to this number is deliberate.
+describe("a coupon comes out of the seller's share (row 924)", () => {
+  it("measures a refunded line at what the buyer paid, so a returned line reads zero", async () => {
+    // 1,000 of lines with a 100 coupon: the buyer paid 900, so 450 for each line,
+    // and A's line came back in full for 450. Zeyad's decision is that the coupon
+    // comes out of the seller's share, so A reads 0 and B reads 450 - the 450 the
+    // shop kept. Before row 924 the card summed gross lines and read A 50 and B
+    // 500, totalling 550 on money the shop no longer had.
     const deductions = await read({
-      order: { total: 900, refundedMinor: 450_00 },
+      order: { total: 900, discountAmount: 100, refundedMinor: 450_00 },
       lines: twoLines,
       decisions: [
         { amountMinor: 450_00, lines: [{ lineId: "line-a", productId: "product-a", amountMinor: 450_00 }] },
       ],
     });
 
-    expect(deductions.get("product-a")).toBe(450);
-    expect(500 - (deductions.get("product-a") ?? 0)).toBe(50);
+    expect(deductions.get("product-a")).toBe(500);
+    expect(deductions.get("product-b")).toBe(50);
+    expect(
+      1_000 - (deductions.get("product-a") ?? 0) - (deductions.get("product-b") ?? 0),
+    ).toBe(450);
+  });
+
+  it("takes the coupon's share off a coupon order nothing was refunded on", async () => {
+    // The buyer paid 900 for 1,000 of lines and kept every line, so the seller kept
+    // 900. The coupon is not the seller's money either way.
+    const deductions = await read({
+      order: { total: 900, discountAmount: 100, refundedMinor: 0, refundStatus: null },
+      lines: twoLines,
+    });
+
+    expect(deductions.get("product-a")).toBe(50);
+    expect(deductions.get("product-b")).toBe(50);
+  });
+
+  it("reads the coupon orders too, not only the refunded ones", async () => {
+    await read({
+      order: { total: 900, discountAmount: 100, refundedMinor: 0, refundStatus: null },
+      lines: twoLines,
+    });
+
+    const where = db.orders.findMany.mock.calls[db.orders.findMany.mock.calls.length - 1][0].where;
+    expect(where.OR).toContainEqual({ discountAmount: { gt: 0 } });
   });
 });
 

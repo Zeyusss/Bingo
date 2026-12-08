@@ -161,4 +161,51 @@ describe("Revenue Earned follows the lines a decision refunded (row 804)", () =>
     expect(earnedOf(body, "p-2")).toBe(250);
     expect(body.totalRevenueEarned).toBe(500);
   });
+
+  it("measures a coupon order at what the buyer paid, and takes a returned line off its own product", async () => {
+    // Row 924, the case Zeyad decided: 1,000 of lines with a 100 coupon, so the
+    // buyer paid 450 for each line, and A's line came back in full for 450. The
+    // coupon comes out of the seller's share, so A reads 0, B reads 450, and the
+    // card totals the 450 the shop kept - not the 550 it used to show.
+    state.orders = [
+      {
+        id: "o1",
+        shopId: "shop-1",
+        status: "Paid",
+        isDeleted: false,
+        total: 900,
+        discountAmount: 100,
+        refundedMinor: 450_00,
+        refundStatus: "refunded",
+      },
+    ];
+    twoProducts();
+    state.cases = [{ id: "c1", orderId: "o1" }];
+    state.decisions = [
+      {
+        caseId: "c1",
+        amountMinor: 450_00,
+        metadata: { lines: [{ lineId: "line-1", productId: "p-1", amountMinor: 450_00 }] },
+      },
+    ];
+
+    const body = await run();
+
+    expect(earnedOf(body, "p-1")).toBe(0);
+    expect(earnedOf(body, "p-2")).toBe(450);
+    expect(body.totalRevenueEarned).toBe(450);
+  });
+
+  it("reads a coupon order nothing was refunded on at what the buyer paid", async () => {
+    state.orders = [
+      { id: "o1", shopId: "shop-1", status: "Paid", isDeleted: false, total: 900, discountAmount: 100 },
+    ];
+    twoProducts();
+
+    const body = await run();
+
+    expect(earnedOf(body, "p-1")).toBe(450);
+    expect(earnedOf(body, "p-2")).toBe(450);
+    expect(body.totalRevenueEarned).toBe(900);
+  });
 });
