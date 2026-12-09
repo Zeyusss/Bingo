@@ -1,0 +1,274 @@
+// Row 1440: a reopened case can refund the order again.
+//
+// A decision records the lines it gives back as an allocation on the order (row 804),
+// and the next decision on that order is capped by what earlier decisions already
+// took from each line. A reopen takes the reservation the decision put on the ORDER
+// back off, because the money never moved - but the allocation stayed behind, so the
+// abandoned round kept counting as money taken and every later refund on that order
+// was capped at zero. The case could be reopened and could never refund again.
+//
+// One row store, one order, two lines: the assertions are about what the next decision
+// is allowed to do to those lines, which is a behaviour of the store's rows, not a
+// shape of a mock call.
+jest.mock("stripe", () => class StripeMock {}, { virtual: true });
+
+jest.mock("@packages/libs/redis", () => ({
+  __esModule: true,
+  default: { get: jest.fn(), set: jest.fn(), del: jest.fn(), eval: jest.fn(), hset: jest.fn(), hgetall: jest.fn(), hdel: jest.fn() },
+}));
+
+// The store the three steps share. It is deliberately small: it implements the
+// operations these paths use and throws on anything else, so a path that grows a
+// new query fails loudly here instead of quietly reading undefined.
+jest.mock("@packages/libs/prisma", () => {
+  type Row = Record<string, any>;
+  const store: Record<string, Row[]> = {
+    orders: [],
+    order_cases: [],
+    // Row 804: a refunding decision names the order lines it gives back.
+    order_items: [],
+    case_events: [],
+    ledger_entries: [],
+    notifications: [],
+    users: [],
+    shops: [],
+  };
+
+  const eq = (row: Row, key: string, want: any): boolean => {
+    // A Date is a value, not a clause: the reopen's guard matches the stamp it read,
+    // and the store has to compare it by time rather than treat it as an operator map.
+    if (want instanceof Date) {
+      return row[key] instanceof Date ? row[key].getTime() === want.getTime() : false;
+    }
+    if (want && typeof want === "object" && !Array.isArray(want)) {
+      if ("in" in want) return (want.in as any[]).includes(row[key]);
+      if ("notIn" in want) return !(want.notIn as any[]).includes(row[key]);
+      if ("isSet" in want) return want.isSet ? row[key] !== undefined && row[key] !== null : row[key] === undefined || row[key] === null;
+      if ("not" in want) return row[key] !== want.not;
+      if ("equals" in want) return row[key] === want.equals;
+      throw new Error(`stuck-case store: unsupported operator ${Object.keys(want).join(",")} on ${key}`);
+    }
+    return row[key] === want;
+  };
+
+  const matches = (where: Row, row: Row): boolean => {
+    for (const [key, want] of Object.entries(where ?? {})) {
+      if (key === "AND") {
+        if (!(want as Row[]).every((w) => matches(w, row))) return false;
+        continue;
+      }
+      if (key === "OR") {
+        if (!(want as Row[]).some((w) => matches(w, row))) return false;
+        continue;
+      }
+      if (key === "NOT") {
+        if (matches(want as Row, row)) return false;
+        continue;
+      }
+      if (!eq(row, key, want)) return false;
+    }
+    return true;
+  };
+
+  const apply = (row: Row, data: Row) => {
+    for (const [key, value] of Object.entries(data)) {
+      if (value && typeof value === "object" && !Array.isArray(value) && "increment" in (value as Row)) {
+        row[key] = Number(row[key] ?? 0) + Number((value as Row).increment);
+      } else if (value && typeof value === "object" && !Array.isArray(value) && "decrement" in (value as Row)) {
+        row[key] = Number(row[key] ?? 0) - Number((value as Row).decrement);
+      } else {
+        row[key] = value;
+      }
+    }
+  };
+
+  // Only a key whose value is `true` is honoured, so a nested select -
+  // `select: { shop: { select: { sellerId: true } } }` - comes back undefined and
+  // a path reading `order.shop.sellerId` would take another branch silently.
+  // Nothing here hits it because the seed embeds shop on the order.
+  const pick = (row: Row | undefined, select?: Row) => {
+    if (!row) return null;
+    if (!select) return { ...row };
+    const out: Row = {};
+    for (const [key, wanted] of Object.entries(select)) {
+      if (wanted === true) out[key] = row[key];
+    }
+    return out;
+  };
+
+  const collection = (name: string) => ({
+    findUnique: async ({ where, select }: Row = {}) => pick(store[name].find((row) => matches(where, row)), select),
+    findFirst: async ({ where, select }: Row = {}) => pick(store[name].find((row) => matches(where, row)), select),
+    findMany: async ({ where, select }: Row = {}) => store[name].filter((row) => matches(where ?? {}, row)).map((row) => pick(row, select)),
+    create: async ({ data }: Row) => {
+      const row = { ...data };
+      store[name].push(row);
+      return { ...row };
+    },
+    update: async ({ where, data }: Row) => {
+      const row = store[name].find((candidate) => matches(where, candidate));
+      if (!row) throw new Error(`stuck-case store: ${name}.update matched nothing`);
+      apply(row, data);
+      return { ...row };
+    },
+    // The decision counts the order's holding cases inside its own transaction
+    // before it releases anything, so this store has to answer a count as the rows
+    // stand. The seeded order carries no recorded fee, so the release that follows
+    // is refused as an unknown earning and writes nothing: the case stays about the
+    // sequence, not about the release.
+    count: async ({ where }: Row = {}) => store[name].filter((row) => matches(where ?? {}, row)).length,
+    updateMany: async ({ where, data }: Row) => {
+      const hit = store[name].filter((row) => matches(where, row));
+      hit.forEach((row) => apply(row, data));
+      return { count: hit.length };
+    },
+  });
+
+  const prisma: any = {
+    orders: collection("orders"),
+    order_cases: collection("order_cases"),
+    order_items: collection("order_items"),
+    case_events: collection("case_events"),
+    ledger_entries: collection("ledger_entries"),
+    notifications: collection("notifications"),
+    users: collection("users"),
+    shops: collection("shops"),
+    withdrawal_requests: collection("withdrawal_requests"),
+    // No rollback: this test drives the sequence that succeeds. The rollback arm is
+    // covered by case-decision.spec.ts, against a double that only keeps what the
+    // callback resolved with.
+    $transaction: jest.fn(async (fn: any) => fn(prisma)),
+  };
+  prisma.__store = store;
+  return { __esModule: true, default: prisma };
+});
+
+jest.mock("../../apps/order-service/src/utils/payment-provider", () => ({
+  resolveProvider: jest.fn(),
+}));
+
+jest.mock("../../apps/order-service/src/utils/stock-reservation", () => ({
+  releaseReservation: jest.fn(),
+  commitReservation: jest.fn(),
+}));
+
+jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
+  stripe: {
+    webhooks: { constructEvent: jest.fn() },
+    charges: { retrieve: jest.fn() },
+    refunds: { list: jest.fn() },
+  },
+  logger: { info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() },
+  completeOrders: jest.fn(),
+  handlePaidOrderCannotComplete: jest.fn(),
+  tellBuyerAboutTheRefund: jest.fn(),
+  OutOfStockError: class OutOfStockError extends Error {},
+  CouponCapReachedError: class CouponCapReachedError extends Error {
+    couponCode = "";
+    orderId = "";
+    reason = "cap";
+  },
+}));
+
+import prisma from "@packages/libs/prisma";
+import redis from "@packages/libs/redis";
+import { resolveProvider } from "../../apps/order-service/src/utils/payment-provider";
+import { decideCase } from "../../apps/order-service/src/utils/case-decision";
+import { reopenCase } from "../../apps/order-service/src/controllers/order/cases";
+
+const store = (prisma as any).__store;
+const cache = redis as any;
+beforeEach(() => {
+  jest.clearAllMocks();
+  for (const name of Object.keys(store)) store[name].length = 0;
+
+  // One order, paid, with the case a buyer opened on it.
+  store.orders.push({
+    id: "order-1",
+    userId: "buyer-1",
+    total: 500,
+    status: "Paid",
+    isDeleted: false,
+    paymentMethod: "card",
+    paymentIntentId: "pi_1",
+    refundStatus: null,
+    refundedMinor: null,
+    refundOwedMinor: null, refundSettledBaseMinor: null,
+    refundNote: null,
+    openCaseId: "case-1",
+    fundsFrozenAt: new Date("2026-12-01T00:00:00Z"),
+    shop: { sellerId: "seller-1" },
+  });
+  store.order_cases.push({
+    id: "case-1",
+    orderId: "order-1",
+    userId: "buyer-1",
+    status: "awaiting_seller",
+    decidedAt: null,
+    decisionAmountMinor: null,
+    refundStatus: null,
+    autoDecidedAt: null,
+  });
+  store.order_items.push({
+    id: "line-1",
+    orderId: "order-1",
+    productId: "product-1",
+    quantity: 1,
+    price: 500,
+  });
+  store.users.push({ id: "admin-1", email: "admin@example.com", role: "admin" });
+  store.shops.push({ id: "shop-1", sellerId: "seller-1" });
+
+  cache.get.mockResolvedValue(null);
+  cache.set.mockResolvedValue("OK");
+  cache.del.mockResolvedValue(1);
+  cache.eval.mockResolvedValue(1);
+
+  // The provider hands this refund to a person: a cash refund, which is the state
+  // the webhook used to write over.
+  (resolveProvider as jest.Mock).mockReturnValue({
+    ok: true,
+    provider: { name: "cod", refund: async () => ({ provider: "cod", manual: true, message: "by hand" }) },
+  });
+});
+
+describe("a reopened case and the lines its abandoned round took", () => {
+  beforeEach(() => {
+    // Two lines of 250.00 each, so a decision can take one and leave the other.
+    store.orders[0].total = 500;
+    store.order_items[0].price = 250;
+    store.order_items.push({ id: "line-2", orderId: "order-1", productId: "product-2", quantity: 1, price: 250 });
+  });
+
+  it("lets the reopened round refund the lines its abandoned round had taken", async () => {
+    const first = await decideCase({
+      caseId: "case-1", actorId: "admin-1", outcome: "partial_refund", lineIds: ["line-1"], amountMinor: 250_00,
+    });
+    expect(first).toMatchObject({ ok: true, refundStatus: "manual_pending" });
+
+    await reopenCase({ params: { id: "case-1" }, user: { id: "admin-1" } } as any, {
+      status: () => ({ json: () => {} }),
+    } as any, jest.fn());
+
+    const second = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+    expect(second).toMatchObject({ ok: true, refundStatus: "manual_pending" });
+
+    const allocation = store.order_cases.find((row: any) => row.id === "case-1").decisionLines;
+    expect(allocation.map((row: any) => row.lineId).sort()).toEqual(["line-1", "line-2"]);
+    expect(allocation.reduce((sum: number, row: any) => sum + row.amountMinor, 0)).toBe(500_00);
+  });
+
+  it("still caps the reopened round at what the line actually holds", async () => {
+    await decideCase({
+      caseId: "case-1", actorId: "admin-1", outcome: "partial_refund", lineIds: ["line-1"], amountMinor: 250_00,
+    });
+    await reopenCase({ params: { id: "case-1" }, user: { id: "admin-1" } } as any, {
+      status: () => ({ json: () => {} }),
+    } as any, jest.fn());
+
+    const over = await decideCase({
+      caseId: "case-1", actorId: "admin-1", outcome: "partial_refund", lineIds: ["line-1"], amountMinor: 300_00,
+    });
+    expect(over).toMatchObject({ ok: false, code: 400, reason: "amount_above_lines" });
+  });
+});
