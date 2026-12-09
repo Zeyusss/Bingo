@@ -39,6 +39,11 @@ jest.mock("@packages/libs/prisma", () => {
   };
 
   const eq = (row: Row, key: string, want: any): boolean => {
+    // A Date is a value, not a clause: the reopen's guard matches the stamp it read,
+    // and the store has to compare it by time rather than treat it as an operator map.
+    if (want instanceof Date) {
+      return row[key] instanceof Date ? row[key].getTime() === want.getTime() : false;
+    }
     if (want && typeof want === "object" && !Array.isArray(want)) {
       if ("in" in want) return (want.in as any[]).includes(row[key]);
       if ("notIn" in want) return !(want.notIn as any[]).includes(row[key]);
@@ -132,6 +137,7 @@ jest.mock("@packages/libs/prisma", () => {
     notifications: collection("notifications"),
     users: collection("users"),
     shops: collection("shops"),
+    withdrawal_requests: collection("withdrawal_requests"),
     // No rollback: this test drives the sequence that succeeds. The rollback arm is
     // covered by case-decision.spec.ts, against a double that only keeps what the
     // callback resolved with.
@@ -173,6 +179,7 @@ import redis from "@packages/libs/redis";
 import { stripe } from "../../apps/order-service/src/controllers/order/shared";
 import { resolveProvider } from "../../apps/order-service/src/utils/payment-provider";
 import { decideCase, settleManualRefund } from "../../apps/order-service/src/utils/case-decision";
+import { reopenCase } from "../../apps/order-service/src/controllers/order/cases";
 import { createOrder } from "../../apps/order-service/src/controllers/order/orders";
 
 const store = (prisma as any).__store;
@@ -325,5 +332,66 @@ describe("a case the provider paid while a person was working it", () => {
       "Cancelled order refund needs manual settling",
       "Refund recorded",
     ]);
+  });
+});
+
+// The notice is per entry into "manual_pending", not per order. The claim that makes
+// it fire once is a conditional update on refundNotifiedAt, and these cases are about
+// its two directions: a stamp already set stops the send, and a reopen that clears the
+// stamp lets the next hand refund be announced.
+describe("the hand-refund notice is armed once per hand refund", () => {
+  it("sends nothing when the row is already stamped, without a mock saying so", async () => {
+    // The stamp is already on the row when the decision runs: the state a second entry
+    // into manual_pending leaves behind if nothing cleared it. The claim is the real
+    // conditional update against this store, so dropping its unset clause makes this
+    // case send a notice and fail.
+    store.orders.find((row: any) => row.id === "order-1").refundNotifiedAt = new Date("2026-12-01T09:00:00Z");
+
+    const decided = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+    expect(decided).toMatchObject({ ok: true, refundStatus: "manual_pending" });
+
+    // The refund is still recorded and still owed; only the notice is withheld.
+    expect(store.notifications.filter((row: any) => row.receiverId === "admin-1")).toHaveLength(0);
+    expect(store.orders.find((row: any) => row.id === "order-1").refundOwedMinor).toBe(500_00);
+  });
+});
+
+describe("the notice stamp belongs to one entry into manual_pending", () => {
+  it("clears the stamp when a reopen takes the order back out of the queue", async () => {
+    // First hand refund: the admins are told once, and the order carries the stamp.
+    const first = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+    expect(first).toMatchObject({ ok: true, refundStatus: "manual_pending" });
+    expect(store.notifications.filter((row: any) => row.receiverId === "admin-1").length).toBe(1);
+    expect(store.orders.find((row: any) => row.id === "order-1").refundNotifiedAt).toBeInstanceOf(Date);
+
+    // The case is reopened on new facts. That takes the order back out of the queue,
+    // and the stamp has to leave with it: it was the record of one entry, and this
+    // entry is over. Left behind, it would tell the claim that the admins already
+    // know about a hand refund nobody has been told about.
+    const reopened = await reopenCase({ params: { id: "case-1" }, user: { id: "admin-1" } } as any, {
+      status: () => ({ json: () => {} }),
+    } as any, jest.fn());
+    expect(reopened).not.toBe(false);
+    const orderAfterReopen = store.orders.find((row: any) => row.id === "order-1");
+    expect(orderAfterReopen.refundNotifiedAt).toBeNull();
+    // Cleared ahead of the status it was cleared for: the order is out of the queue,
+    // so nothing can read the null stamp as "still waiting, already told".
+    expect(orderAfterReopen.refundStatus).toBeNull();
+    expect(orderAfterReopen.refundOwedMinor).toBeNull();
+  });
+
+  it("clears the stamp when the settle arm takes the order out of the queue", async () => {
+    const decided = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+    expect(decided).toMatchObject({ ok: true, refundStatus: "manual_pending" });
+    expect(store.orders.find((row: any) => row.id === "order-1").refundNotifiedAt).toBeInstanceOf(Date);
+
+    // The admin pays it out by hand and settles the case. The entry into the queue is
+    // over, so the stamp goes with it in the same transaction that moves the status -
+    // otherwise the order's next hand refund finds a stamp nobody wrote for it.
+    const settled = await settleManualRefund({ caseId: "case-1", adminId: "admin-1" });
+    expect(settled).toMatchObject({ ok: true });
+    const orderAfterSettle = store.orders.find((row: any) => row.id === "order-1");
+    expect(orderAfterSettle.refundStatus).not.toBe("manual_pending");
+    expect(orderAfterSettle.refundNotifiedAt).toBeNull();
   });
 });

@@ -786,6 +786,16 @@ export const closeLostChargeback = async (
     const now = new Date();
     let movedOn = false;
     await prisma.$transaction(async (tx: any) => {
+      // A hand refund's notice stamp belongs to the entry into "manual_pending" that
+      // this close ends, and the close writes over the status the clear matches on, so
+      // it goes first and in its own compare-and-set. Zero is fine here: this close also
+      // runs for refunds that were never a hand refund, and then there is no stamp.
+      if (String((abandonedRefund as any)?.status ?? "").trim() === "manual_pending") {
+        await tx.orders.updateMany({
+          where: { id: order.id, refundStatus: "manual_pending" },
+          data: { refundNotifiedAt: null },
+        });
+      }
       const closed = await tx.orders.updateMany({
         where: {
           id: order.id,

@@ -659,6 +659,9 @@ model orders {
   // existed read as "never tried".
   refundAttempts          Int?
   refundLastAttemptAt     DateTime?
+  // When the admins were told this order needs a hand refund. One entry into
+  // "manual_pending" is one notice: the writes that take the status back out of it
+  // clear this in the same update, so the next hand refund tells them again.
   refundNotifiedAt        DateTime?
   // Why a refund needs a person, in the words that person needs: the provider's
   // refusal, or the reason no automatic refund could be made. Written in the
