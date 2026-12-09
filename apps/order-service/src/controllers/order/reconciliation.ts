@@ -227,25 +227,35 @@ export const clearReconciliation = async (
     // at all - so the action a person takes here must not turn any of those into a sale. The
     // arms say what the case's own arm said, so the queue and the case agree about the same row.
     //
-    // Row 1193's two expiry kinds belong in this same guard, and the reason is the one that
-    // makes the scoping below dangerous. The sweep stamps a `pending_payment` order, which is
-    // one of `stampedOrderStatuses()`, and it stamps it without establishing anything about the
-    // money: `payment_unconfirmed_at_expiry` is written when the provider still reports the
-    // intent live, which includes `requires_capture`, and `provider_unreachable_at_expiry` when
-    // the provider could not be read at all. Neither is money the platform is known to hold,
-    // and this queue's action completes the order as Paid, so without these two arms an order
-    // the sweep refused to touch because it could not establish a payment was one click from
-    // being sold.
+    // Row 1193's two expiry kinds are refused above, before this question, and the reason is
+    // worth keeping here. The sweep stamps a `pending_payment` order - on the stamped-order
+    // list - without establishing anything about the money, and this queue's action completes
+    // the order as Paid. But no caller can complete a stamped order except this clear: the
+    // shared claim adds `unset("needsReconciliationAt")` for every caller that does not ask for
+    // a stamped row, and this route is the only one that asks. So a payment that succeeds after
+    // expiry is claimed against nothing, logged as already handled, marked processed and never
+    // retried, while the money stays at the provider and the order stays stamped. That is why
+    // the expiry queue owns these rows, and why this route refuses them whatever the capture
+    // answer says: asking first made the capture answer decide something it does not decide, and
+    // left a completion arm on an expiry row that no screen can reach.
     //
-    // Still scoped, now to three kinds. Every other stamped row - stock released, a lost claim,
-    // a dispute - completes exactly as it did before and never asks for a capture state: those
-    // stamps are written about money the platform is already known to hold, and a guard on all
-    // of them would refuse rows that are the queue's whole purpose.
-    if (
-      isCompletionRefusedReconciliation(order) ||
-      isPaymentUnconfirmedAtExpiry(order) ||
-      isProviderUnreachableAtExpiry(order)
-    ) {
+    // What remains here is scoped to the one kind whose refusal was recorded as a sentence.
+    // Every other stamped row - stock released, a lost claim, a dispute - completes exactly as
+    // it did before and never asks for a capture state, because those stamps are written about
+    // money the platform is already known to hold, and a guard on all of them would refuse rows
+    // that are the queue's whole purpose.
+    if (isPaymentUnconfirmedAtExpiry(order) || isProviderUnreachableAtExpiry(order)) {
+      logger.warning(
+        `Reconciliation clear refused for order ${order.id}: it was stamped ${order.reconciliationKind ?? "at expiry"}, which is decided on the expiry queue.`,
+      );
+      return sendApiError(
+        res,
+        409,
+        "This order's payment was still open, or could not be read, when the checkout window ended, so it is decided on the expiry queue and not here. Nothing was changed and the reconciliation stamp is still on it.",
+      );
+    }
+
+    if (isCompletionRefusedReconciliation(order)) {
       const capture = await captureStateAtProvider({
         id: order.id,
         paymentMethod: order.paymentMethod ?? null,
