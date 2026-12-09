@@ -79,8 +79,10 @@ export const helpRequestLeaseUntil = (now: Date): Date =>
  * The claim a sweep takes on one request before it notifies the seller.
  *
  * The cron lock cannot carry this: acquireCronLock returns true when Redis times
- * out ("could not be taken; running anyway"), and no job sets node-cron's
- * noOverlap, so two sweeps reading the same unstamped request is normal. Both
+ * out ("could not be taken; running anyway"), and the sweep does not rely on
+ * node-cron's overlap setting either - scheduleJob turns noOverlap on by default,
+ * but that only skips a tick inside one process, and a second replica runs its
+ * own copy - so two sweeps reading the same unstamped request is normal. Both
  * would notify and both would stamp, and the seller would read it twice. The
  * claim is the write only one of them can win - the same shape as the cart
  * reminder's claimableCartWhere, and the same conditions as the read that found
