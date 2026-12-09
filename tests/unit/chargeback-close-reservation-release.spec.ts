@@ -1,0 +1,419 @@
+// The lost-chargeback close, on a row that is holding a hand refund as a reservation.
+//
+// A case decision on a cash payout records the amount it is about to send in
+// `refundedMinor` with `refundStatus: "manual_pending"`, before any money moves. The
+// chargeback close then writes the loss over that row, and until this spec the
+// reservation stayed where it was: the order kept a refund on its books that nobody
+// would ever send, and `reservedRefundHoldMinorForShop` went on holding the seller's
+// share of it, because the row still answered as a live reservation. The refund queue
+// excludes a row carrying a loss, so nothing else released it either.
+//
+// The invariant, measured here against the real `releaseRefundedMinor` and the real
+// `refundStillOwedMinor` rather than against a mock's argument: after the close,
+// `refundedMinor` equals `refundSettledMinor` - only money that really moved stays
+// recorded as refunded - and the amount released is the still-owed part of the
+// reservation, not the whole figure the decision wrote.
+//
+// The fixture shapes are chosen so the two possible reads disagree. A decision on a
+// total larger than itself, with nothing settled: the read before the write answers the
+// decision (80.00), and a read after it - with the owed figure and the settled base
+// nulled - falls back to the order's total (200.00), which is more than `refundedMinor`
+// carries, so the release reports nothing to release and the reservation stays. That is
+// the case that reds if this ever moves to a post-write read.
+jest.mock("@packages/libs/prisma", () => ({
+  __esModule: true,
+  default: {
+    orders: { findUnique: jest.fn(), updateMany: jest.fn() },
+    audit_logs: { create: jest.fn().mockResolvedValue({}) },
+    shops: { findUnique: jest.fn() },
+    notifications: { create: jest.fn().mockResolvedValue({}) },
+    $transaction: jest.fn(),
+  },
+}));
+
+jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
+  stripe: { webhooks: { constructEvent: jest.fn() } },
+  logger: { info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() },
+  completeOrders: jest.fn(),
+  OutOfStockError: class OutOfStockError extends Error {},
+  CouponCapReachedError: class CouponCapReachedError extends Error {},
+}));
+
+// The provider is asked only on the "pending" shape. The reservation shape answers
+// itself, so these cases never reach it - the assertion at the bottom pins that.
+const refundStateAtProvider = jest.fn();
+jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
+  refundStateAtProvider: (...a: any[]) => refundStateAtProvider(...a),
+  refundReadingAtProvider: jest.fn(async (order: any) => ({
+    state: await refundStateAtProvider(order),
+  })),
+}));
+
+// The ledger sync is a different concern and has its own spec. The hold reader is the
+// real one, because "the hold is gone" is the thing this row is about.
+jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
+  ...jest.requireActual("../../apps/order-service/src/utils/seller-ledger-write"),
+  syncSellerLedgerInTransaction: jest.fn(),
+}));
+
+import prisma from "@packages/libs/prisma";
+import { closeLostChargeback } from "../../apps/order-service/src/controllers/order/reconciliation";
+import { reservedRefundHoldMinorForShop } from "../../apps/order-service/src/utils/seller-ledger-write";
+import { SELLER_ENTRY } from "@packages/utils/seller-ledger";
+import { CHARGEBACK_LOSS_NO_REFUND_NOTE } from "@packages/utils/reconciliation-chargeback";
+import { DISPUTE_RECONCILIATION_REASON } from "@packages/utils/reconciliation-reason";
+
+const ORDER_ID = "5f2b8c1e9a7d4b0012ab34cd";
+const SHOP_ID = "shop-1";
+
+type Row = Record<string, any>;
+
+const reservationOrder = (over: Row = {}): Row => ({
+  id: ORDER_ID,
+  isDeleted: false,
+  shopId: SHOP_ID,
+  userId: "buyer-1",
+  status: "Paid",
+  // 200.00 charged, and a cash decision on 80.00 of it.
+  total: 200,
+  // The platform's cut, so the seller's earning on the order is 180.00 and a reversal
+  // against it is a real figure rather than null.
+  platformFeeMinor: 2000,
+  platformFeeRecordedAt: new Date("2026-11-01T09:00:00Z"),
+  paymentMethod: "Cash on Delivery",
+  paymentIntentId: null,
+  needsReconciliationAt: new Date("2026-11-02T10:00:00Z"),
+  reconciliationKind: "dispute",
+  reconciliationReason: DISPUTE_RECONCILIATION_REASON,
+  refundStatus: "manual_pending",
+  refundOwedMinor: 8000,
+  refundedMinor: 8000,
+  refundSettledMinor: null,
+  refundSettledBaseMinor: 0,
+  refundNotifiedAt: new Date("2026-11-01T10:00:00Z"),
+  ...over,
+});
+
+/** The `where` forms this close actually uses: equality, {not}, {in}, {isSet}, OR. */
+const matches = (where: Row, row: Row): boolean => {
+  for (const [key, value] of Object.entries(where)) {
+    if (key === "OR") {
+      if (!(value as Row[]).some((clause) => matches(clause, row))) return false;
+      continue;
+    }
+    if (value && typeof value === "object" && !Array.isArray(value)) {
+      const operator = value as Row;
+      const actual = row[key] ?? null;
+      if ("not" in operator && actual === operator.not) return false;
+      if ("in" in operator && !(operator.in as any[]).includes(actual)) return false;
+      if ("isSet" in operator && (operator.isSet === false) !== (actual === null)) return false;
+      if ("notIn" in operator && (operator.notIn as any[]).includes(actual)) return false;
+      continue;
+    }
+    if ((row[key] ?? null) !== value) return false;
+  }
+  return true;
+};
+
+const apply = (data: Row, row: Row) => {
+  for (const [key, value] of Object.entries(data)) {
+    if (key === "updatedAt") continue;
+    if (value && typeof value === "object" && "decrement" in (value as Row)) {
+      const step = Number((value as Row).decrement);
+      row[key] = Math.max(0, Math.round(Number(row[key] ?? 0)) - step);
+      continue;
+    }
+    row[key] = value;
+  }
+};
+
+/**
+ * A transaction client backed by one mutable row, so the writes the close makes are the
+ * state the assertions read. `closedMiss` makes the close's own write match nothing, the
+ * way a row that moved between the read and the transaction does.
+ */
+const makeTx = (row: Row, options: { closedMiss?: boolean } = {}) => {
+  const orders = {
+    findUnique: jest.fn(async (args: any = {}) => {
+      const select = args?.select;
+      if (!select) return { ...row };
+      const picked: Row = {};
+      for (const key of Object.keys(select)) picked[key] = row[key] ?? null;
+      return picked;
+    }),
+    updateMany: jest.fn(async (args: any) => {
+      if (options.closedMiss && "chargebackLostMinor" in (args?.data ?? {})) {
+        return { count: 0 };
+      }
+      if (!matches(args?.where ?? {}, row)) return { count: 0 };
+      apply(args?.data ?? {}, row);
+      return { count: 1 };
+    }),
+  };
+  const tx: any = { orders, audit_logs: { create: jest.fn().mockResolvedValue({}) } };
+  return tx;
+};
+
+const closeOnce = async (
+  order: Row,
+  // `txRow` is the row the transaction's own read returns when it differs from the one the
+  // outer read returned: the shape where a row moves between the two reads.
+  options: { closedMiss?: boolean; body?: Row; txRow?: Row } = {},
+) => {
+  const row = { ...order, ...(options.txRow ?? {}) };
+  const tx = makeTx(row, options);
+  (prisma.orders.findUnique as jest.Mock).mockResolvedValue(order);
+  (prisma.$transaction as jest.Mock).mockImplementation(async (fn: any) => fn(tx));
+  (prisma.shops.findUnique as jest.Mock).mockResolvedValue({ sellerId: "seller-1" });
+  (prisma.notifications.create as jest.Mock).mockClear();
+  refundStateAtProvider.mockResolvedValue("none");
+
+  const req: any = {
+    user: { id: "admin-1", role: "admin" },
+    params: { orderId: ORDER_ID },
+    body: {
+      reason: "The bank decided the dispute for the cardholder after review.",
+      amountMinor: 20000,
+      ...(options.body ?? {}),
+    },
+    requestId: "req-1",
+  };
+  const res: any = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+  const next = jest.fn();
+  await closeLostChargeback(req, res, next);
+  expect(next).not.toHaveBeenCalled();
+  return { row, tx, body: res.json.mock.calls[0]?.[0], status: res.status.mock.calls[0]?.[0] };
+};
+
+describe("the lost chargeback close, on a hand refund still held as a reservation", () => {
+  it("ends the reservation and leaves only money that moved recorded as refunded", async () => {
+    const { row, body, status } = await closeOnce(reservationOrder());
+    expect(status).toBe(200);
+    expect(row.refundStatus).toBeNull();
+    expect(row.refundOwedMinor).toBeNull();
+    expect(row.refundSettledBaseMinor).toBeNull();
+    expect(row.refundNote).toBe(CHARGEBACK_LOSS_NO_REFUND_NOTE);
+    // The reservation comes off the refunded figure, and the settled one is untouched:
+    // nothing settled here, so the two agree at zero.
+    expect(row.refundedMinor).toBe(0);
+    expect(row.refundSettledMinor).toBeNull();
+    expect(Number(row.refundedMinor ?? 0)).toBe(Number(row.refundSettledMinor ?? 0));
+    // The receipt is the ordinary one: this close cancelled no queued refund, because
+    // the hand refund never reached the refund queue.
+    expect(body.refundAbandoned).toBeUndefined();
+    // The provider was never asked: a reservation is not a pending refund.
+    expect(refundStateAtProvider).not.toHaveBeenCalled();
+  });
+
+  it("matches the reservation state it read in the close's own write", async () => {
+    // A hand refund that settles between the read and the transaction moves the row off
+    // manual_pending, and this close must then write nothing rather than record a loss
+    // over money that is still being sent. The where clause is the only thing that
+    // carries that guard, so it is pinned here rather than left to the fixture.
+    const { tx } = await closeOnce(reservationOrder());
+    const writes = (tx.orders.updateMany as jest.Mock).mock.calls
+      .map((call) => call[0])
+      .filter((args) => "chargebackLostMinor" in (args?.data ?? {}));
+    expect(writes).toHaveLength(1);
+    expect(writes[0].where.refundStatus).toBe("manual_pending");
+    expect(writes[0].data.refundStatus).toBeNull();
+    expect(writes[0].data.refundNote).toBe(CHARGEBACK_LOSS_NO_REFUND_NOTE);
+  });
+
+  it("matches nothing when the row moved between the read and the transaction", async () => {
+    // The arm is decided on the read outside the transaction, which saw manual_pending.
+    // By the time the transaction reads the row, its refund status has been cleared. The
+    // guard has to be bound to the status the arm was taken on, so this matches nothing
+    // and the caller is told to reload; bound to the value the transaction just read, it
+    // would match the cleared row and write the loss over a reservation somebody else
+    // had already dealt with.
+    const { row, status, tx } = await closeOnce(reservationOrder(), {
+      txRow: { refundStatus: null, refundOwedMinor: 8000, refundedMinor: 8000, refundSettledMinor: null },
+    });
+    expect(status).toBe(409);
+    // Nothing was written on the row the transaction saw: no loss, no nulls, no note.
+    expect(row.chargebackLostMinor).toBeUndefined();
+    expect(row.chargebackLostAt).toBeUndefined();
+    expect(row.refundNote).toBeUndefined();
+    expect(row.refundedMinor).toBe(8000);
+    expect(prisma.notifications.create).not.toHaveBeenCalled();
+    // And the guard it tried carried the status the arm was taken on.
+    const writes = (tx.orders.updateMany as jest.Mock).mock.calls
+      .map((call) => call[0])
+      .filter((args) => "chargebackLostMinor" in (args?.data ?? {}));
+    expect(writes).toHaveLength(1);
+    expect(writes[0].where.refundStatus).toBe("manual_pending");
+  });
+
+  it("records the loss even when the seller's notice cannot be written", async () => {
+    // The close has committed by the time the notice is attempted, and a notice that
+    // throws must not turn a recorded loss into an error somebody retries: the retry
+    // would find the row closed and the seller would still never hear.
+    (prisma.notifications.create as jest.Mock).mockRejectedValueOnce(new Error("mongo down"));
+    const { row, status } = await closeOnce(reservationOrder());
+    expect(status).toBe(200);
+    expect(row.refundStatus).toBeNull();
+    expect(row.chargebackLostMinor).toBe(20000);
+  });
+
+  it("releases the still-owed part and keeps a partial that really settled", async () => {
+    // 80.00 decided, 30.00 of it paid by hand and settled, 50.00 still to send.
+    const { row, status } = await closeOnce(
+      reservationOrder({ refundedMinor: 8000, refundSettledMinor: 3000 }),
+    );
+    expect(status).toBe(200);
+    expect(row.refundedMinor).toBe(3000);
+    expect(row.refundSettledMinor).toBe(3000);
+    expect(row.refundSettledBaseMinor).toBeNull();
+    expect(Number(row.refundedMinor ?? 0)).toBe(Number(row.refundSettledMinor ?? 0));
+  });
+
+  it("releases only what the marker says is still owed on a late decision", async () => {
+    // The decision was made after 20.00 had already settled: the cap is 80.00 and the
+    // base records the 20.00 that stood when it was written, so 60.00 is still owed.
+    const { row } = await closeOnce(
+      reservationOrder({
+        // The record carries the 20.00 that had already settled as well as the 80.00 cap
+        // the decision wrote, which is the shape row 1300 left behind.
+        refundedMinor: 10000,
+        refundSettledMinor: 2000,
+        refundSettledBaseMinor: 2000,
+      }),
+    );
+    // 80.00 released, not the 100.00 on the record: the 20.00 really went back.
+    expect(row.refundedMinor).toBe(2000);
+    expect(Number(row.refundedMinor ?? 0)).toBe(Number(row.refundSettledMinor ?? 0));
+  });
+
+  it("takes the seller's hold on the reservation down to nothing", async () => {
+    // The row the close writes, read back through the hold function's own query rather
+    // than through a mock's argument: what matters is whether the order still answers as
+    // a live reservation after the close.
+    let live = reservationOrder();
+    const ledgerRow = {
+      orderId: ORDER_ID,
+      entryType: SELLER_ENTRY.earning,
+      direction: "credit",
+      amountMinor: 20000,
+      availableAt: new Date(Date.now() - 60_000),
+    };
+    const client: any = {
+      orders: {
+        findMany: jest.fn(async ({ where }: any) => {
+          const states = where?.refundStatus?.in ?? [];
+          if (String(where?.shopId) !== String(live.shopId)) return [];
+          return states.includes(live.refundStatus) ? [{ ...live }] : [];
+        }),
+      },
+      ledger_entries: { findMany: jest.fn(async () => [ledgerRow]) },
+    };
+
+    const before = await reservedRefundHoldMinorForShop(SHOP_ID, client);
+    expect(before).toBeGreaterThan(0);
+
+    const { row: closed } = await closeOnce(live);
+    live = closed;
+
+    const after = await reservedRefundHoldMinorForShop(SHOP_ID, client);
+    // Both halves, because the hold comes to zero if either one happens: the row must
+    // stop answering the reservation query, and the figure it was holding must come off.
+    expect(live.refundStatus).toBeNull();
+    expect(live.refundedMinor).toBe(0);
+    expect(after).toBe(0);
+  });
+
+  it("leaves the recorded figure alone on a row with no settled-base marker", async () => {
+    // 200.00 recorded, 100.00 of it settled, on a 300.00 order, and no base marker: a row
+    // written before the column existed. refundStillOwedMinor answers 200.00 on this shape
+    // because without the marker it caps at the order total, and 100.00 is the truth, so
+    // releasing it would take the recorded figure to zero over money that moved. The
+    // reservation still comes off the row, which is what releases the seller's hold.
+    const { row, status } = await closeOnce(
+      reservationOrder({
+        total: 300,
+        refundOwedMinor: 20000,
+        refundedMinor: 20000,
+        refundSettledMinor: 10000,
+        refundSettledBaseMinor: undefined,
+      }),
+    );
+    expect(status).toBe(200);
+    expect(row.refundStatus).toBeNull();
+    expect(row.refundOwedMinor).toBeNull();
+    expect(row.refundNote).toBe(CHARGEBACK_LOSS_NO_REFUND_NOTE);
+    // Not corrected, and deliberately: the figure stays where it was.
+    expect(row.refundedMinor).toBe(20000);
+    expect(row.refundSettledMinor).toBe(10000);
+  });
+
+  it("closes as before when the order records nothing to release", async () => {
+    // No refunded figure on the row at all: the release has nothing to take, reports
+    // nothing_to_release, and the close still records the loss.
+    const { row, status, body } = await closeOnce(
+      reservationOrder({ refundedMinor: 0, refundSettledMinor: null }),
+    );
+    expect(status).toBe(200);
+    expect(row.chargebackLostMinor).toBe(20000);
+    expect(row.refundStatus).toBeNull();
+    expect(row.refundedMinor).toBe(0);
+    expect(body.order.chargebackLostMinor).toBe(20000);
+  });
+
+  it("writes nothing when the row moved between the read and the transaction", async () => {
+    const { row, status } = await closeOnce(reservationOrder(), { closedMiss: true });
+    expect(status).toBe(409);
+    expect(row.refundStatus).toBe("manual_pending");
+    expect(row.refundedMinor).toBe(8000);
+    expect(prisma.notifications.create).not.toHaveBeenCalled();
+  });
+
+  it("still abandons a queued refund and clears a disputed stamp", async () => {
+    const abandoned = await closeOnce(
+      reservationOrder({
+        // 300.00 charged and 300.00 queued, so the cap is not clamped by the total.
+        total: 300,
+        refundStatus: "pending",
+        refundOwedMinor: 30000,
+        refundedMinor: 30000,
+        refundSettledMinor: 10000,
+        refundSettledBaseMinor: null,
+      }),
+    );
+    expect(abandoned.status).toBe(200);
+    expect(abandoned.body.refundAbandoned).toEqual({ amountMinor: 20000, status: "pending" });
+    expect(abandoned.row.refundNote).not.toBe(CHARGEBACK_LOSS_NO_REFUND_NOTE);
+    // The abandoned arm keeps the refunded figure it had: the money at the provider is
+    // the abandoned refund's own story, and the reservation release does not touch it.
+    expect(abandoned.row.refundedMinor).toBe(30000);
+
+    const disputed = await closeOnce(
+      reservationOrder({
+        refundStatus: "disputed",
+        refundOwedMinor: null,
+        refundedMinor: 0,
+        refundSettledMinor: null,
+        refundSettledBaseMinor: null,
+      }),
+    );
+    expect(disputed.status).toBe(200);
+    expect(disputed.row.refundStatus).toBeNull();
+  });
+
+  it("tells the seller once, in the words the case decision already uses", async () => {
+    await closeOnce(reservationOrder());
+    expect(prisma.notifications.create).toHaveBeenCalledTimes(1);
+    const data = (prisma.notifications.create as jest.Mock).mock.calls[0][0].data;
+    expect(data.receiverId).toBe("seller-1");
+    // The sentence is the one on case-decision's manual_settled arm, word for word.
+    expect(data.message).toContain(
+      "was closed without a refund: the buyer's bank reversed the payment through a chargeback, so the money went back to the buyer and this sale is no longer counted as earnings.",
+    );
+    // Not the decision's own title: no case decided this order.
+    expect(data.title).not.toBe("A case on your order was decided");
+  });
+
+  it("says nothing to the seller when the close did not happen", async () => {
+    await closeOnce(reservationOrder(), { closedMiss: true });
+    expect(prisma.notifications.create).not.toHaveBeenCalled();
+  });
+});

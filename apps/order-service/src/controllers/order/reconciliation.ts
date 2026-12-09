@@ -29,6 +29,7 @@ import {
 import { captureStateAtProvider } from "../../utils/payment-capture";
 import {
   chargebackCloseReceipt,
+  CHARGEBACK_LOSS_NO_REFUND_NOTE,
   lostChargebackCloseable,
 } from "@packages/utils/reconciliation-chargeback";
 import {
@@ -38,6 +39,8 @@ import {
 } from "../../utils/reconciliation-money";
 import { providerRefundWrite } from "../../utils/reconciliation-refund-write";
 import { syncSellerLedgerInTransaction } from "../../utils/seller-ledger-write";
+import { releaseRefundedMinor } from "../../utils/order-refund-record";
+import { tellSellerChargebackClosedOrder } from "../../utils/seller-chargeback-close-notice";
 
 const logger = createLogger("order-service");
 
@@ -809,6 +812,45 @@ export const closeLostChargeback = async (
           }
         }
       }
+      // The reservation this close ends, read inside the transaction and before the write
+      // below clears the fields that measure it. refundStillOwedMinor answers from
+      // refundOwedMinor and the settled marker, and that write nulls both, so a read after
+      // it falls back to the order's total - which on a partial hand refund over a larger
+      // order is either too much to release (nothing_to_release) or the wrong figure.
+      //
+      // The invariant this fixes is the one a reviewer can check and a later change has to
+      // keep: after the release, refundedMinor equals refundSettledMinor - only money that
+      // really moved stays recorded as refunded.
+      const reservationRefund =
+        !abandonedRefund && String(order.refundStatus ?? "").trim() === "manual_pending"
+          ? await tx.orders.findUnique({
+              where: { id: order.id },
+              select: {
+                total: true,
+                refundStatus: true,
+                refundOwedMinor: true,
+                refundSettledMinor: true,
+                refundSettledBaseMinor: true,
+              },
+            })
+          : null;
+      // Only a row that carries the settled-base marker can be released correctly.
+      // refundStillOwedMinor is two formulas split on that marker: with it, the cap is
+      // what the decision recorded and the answer is that less what settled since. Without
+      // it - a row written before the column existed, which no current writer produces -
+      // it falls back to the order's total as the cap, so on a partial it answers more
+      // than was ever owed. Measured on 200.00 recorded, 100.00 settled, 300.00 order, no
+      // base: 200.00 owed, where 100.00 is the truth, and releasing that would take the
+      // recorded figure below the money that actually moved. The reservation still comes
+      // off the row below, so the seller's hold is released; only the recorded figure is
+      // left alone on that shape. The helper is shared and its callers are its own row.
+      const releaseMinor =
+        reservationRefund &&
+        reservationRefund.refundSettledBaseMinor !== null &&
+        reservationRefund.refundSettledBaseMinor !== undefined
+          ? refundStillOwedMinor(reservationRefund)
+          : 0;
+
       const closed = await tx.orders.updateMany({
         where: {
           id: order.id,
@@ -821,10 +863,20 @@ export const closeLostChargeback = async (
           // before the kind existed. Matching the sentence alone is what made an edited
           // sentence turn this close into a write that matches nothing.
           ...disputeStampWhere(),
-          // The refund state this action read, for the same reason, when that state is
-          // the one being abandoned: a refund that settled in between writes
-          // "refunded" and makes this match nothing.
-          ...(abandonedRefund ? { refundStatus: abandonedRefund.status } : {}),
+          // The refund state the arm was taken on, for the same reason, when that state
+          // is the one being abandoned: a refund that settled in between writes
+          // "refunded" and makes this match nothing. The reservation arm compares
+          // against `order.refundStatus` - the value from the read outside this
+          // transaction, which is what the arm was decided on - and not against
+          // `reservationRefund.refundStatus`. The second was the version here first, and
+          // it guarded nothing: a where clause comparing a column to the value just read
+          // from that column matches by construction. Matching the value the arm was
+          // taken on is what makes a row that moved in between match nothing.
+          ...(abandonedRefund
+            ? { refundStatus: abandonedRefund.status }
+            : reservationRefund
+              ? { refundStatus: order.refundStatus }
+              : {}),
         },
         data: {
           needsReconciliationAt: null,
@@ -849,11 +901,53 @@ export const closeLostChargeback = async (
                   ),
               }
             : {}),
+          // The reservation arm ends the same way and for the same reason. A hand refund
+          // the chargeback cancelled is not a refund anybody will send: the bank already
+          // returned the buyer's money. Left on the row, manual_pending keeps
+          // reservedRefundHoldMinorForShop reading a live reservation, so the seller's
+          // available figure stays reduced for a payout that will never happen.
+          //
+          // The refund queue will not pay this row: it excludes a row carrying a loss
+          // (settle-pending-refund.ts:243). The case's own close releases a reservation on
+          // the case path instead (case-decision.ts:579), so this close is not the only
+          // writer that releases one.
+          //
+          // The note is the one order-cancel's loss branch writes, so every loss path says
+          // the same sentence about the same event.
+          ...(reservationRefund
+            ? {
+                refundStatus: null,
+                refundOwedMinor: null,
+                refundSettledBaseMinor: null,
+                refundNote: CHARGEBACK_LOSS_NO_REFUND_NOTE,
+              }
+            : {}),
         },
       });
       if (closed.count !== 1) {
         movedOn = true;
         return;
+      }
+
+      // The seller's money, released in the same commit as the loss. The reservation came
+      // off the row with the status, so the hold is already gone; this is the other half:
+      // the order's recorded refund comes down to the money that actually moved, or the
+      // shop keeps a refund on its books that nobody ever sent. releaseRefundedMinor
+      // decrements under a guard on the value it read and leaves refundSettledMinor alone,
+      // so a settled partial keeps standing. nothing_to_release is the row that already
+      // answered this way; a conflict means the row moved inside this transaction and
+      // rolls the close back rather than leaving the loss recorded over a stale figure.
+      if (releaseMinor > 0) {
+        const released = await releaseRefundedMinor({
+          tx,
+          orderId: order.id,
+          amountMinor: releaseMinor,
+        });
+        if (!released.ok && released.reason === "conflict") {
+          throw new Error(
+            `order ${order.id} moved while the hand refund this close cancelled was being released, so nothing was written`,
+          );
+        }
       }
 
       // The dispute's own status goes with the stamp. This close cleared the stamp and
@@ -923,6 +1017,13 @@ export const closeLostChargeback = async (
         "This order is no longer waiting for reconciliation: it may have been closed, refunded or won since it was read. Nothing was changed. Reload it before acting again.",
       );
     }
+
+    // The seller hears it, after the commit rather than inside it: the sentence says the
+    // sale stops counting, and by now the debit exists. Best effort, because a close that
+    // has committed must not be turned into an error by a notice - a retry would find the
+    // row closed and change nothing, so the seller would never hear either. Once only: the
+    // close's own stamp guard means this write matched once for this row.
+    await tellSellerChargebackClosedOrder({ id: order.id, shopId: order.shopId });
 
 
     logger.warning(

@@ -43,6 +43,7 @@ import {
 import { manualRefundNoticeClaimWhere, orderMarkClearWhere } from "./case-order-filters";
 import { syncSellerLedgerInTransaction, syncSellerLedgerQuietly } from "./seller-ledger-write";
 import { orderRef } from "./help-request-answer";
+import { sellerClosedWithoutRefundMessage } from "./seller-chargeback-close-notice";
 import {
   isDuplicateKey,
   isWriteConflict,
@@ -183,7 +184,9 @@ const tellSellerAboutTheDecision = async (
     // that as well as where the buyer's went: the debit this close writes is why the
     // sale stops counting.
     title = "A case on your order was decided";
-    message = `Order ${ref} was closed without a refund: the buyer's bank reversed the payment through a chargeback, so the money went back to the buyer and this sale is no longer counted as earnings.`;
+    // Shared with the reconciliation close that records the same loss without a case in
+    // front of it, so the shop is told one thing about one event on both paths.
+    message = sellerClosedWithoutRefundMessage(orderCase.orderId);
   } else if (refundStatus === "manual_pending") {
     title = "A case on your order was decided";
     message = `A refund of ${amount} EGP was agreed for order ${ref}, and it is paid out to the buyer by hand. No action is needed from you.`;
