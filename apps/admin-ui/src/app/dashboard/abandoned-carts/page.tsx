@@ -367,7 +367,7 @@ export default function AbandonedCartsPage() {
                 className="px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-red-500 focus:border-transparent"
               >
                 <option value="all">All Carts</option>
-                <option value="high-value">High Value ($100+)</option>
+                <option value="high-value">High Value (100 EGP+)</option>
                 <option value="multiple-items">Multiple Items</option>
               </select>
             </div>
