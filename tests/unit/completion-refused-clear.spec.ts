@@ -34,12 +34,13 @@ const refundStateAtProvider = jest.fn();
 // Rows 1190/1196: the route reads the full reading, which carries why a question could not
 // be answered and the provider's amount when the money came back in part. Each case below
 // names a state, so the reading is built from it unless the case names a reading of its own.
-const refundReadingAtProvider: jest.Mock = jest.fn(async (order: any) => {
+const refundReadingDefault = async (order: any) => {
   const state = await refundStateAtProvider(order);
   // A case that names the old flat "unknown" means the read failed: that is the cause the
   // classification separates out, and it keeps every case below saying one thing.
   return state === "unknown" ? { state: "unaskable", why: "provider_read_failed" } : { state };
-});
+};
+const refundReadingAtProvider: jest.Mock = jest.fn(refundReadingDefault);
 jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
   refundStateAtProvider: (...a: any[]) => refundStateAtProvider(...a),
   refundReadingAtProvider: (...a: any[]) => refundReadingAtProvider(...a),
@@ -108,6 +109,10 @@ const messageOf = (res: any) => String(res.json.mock.calls[0]?.[0]?.message ?? "
 
 beforeEach(() => {
   jest.clearAllMocks();
+  // clearAllMocks clears calls, not implementations, so a case that names its own reading
+  // would hand it to every case after it. Re-install the derived default, which reads
+  // refundStateAtProvider and so keeps each case saying one thing.
+  refundReadingAtProvider.mockImplementation(refundReadingDefault);
   refundStateAtProvider.mockResolvedValue("none");
   captureStateAtProvider.mockResolvedValue("captured");
   db.orders.findUnique.mockResolvedValue(stampedOrder());
