@@ -157,6 +157,14 @@ export const NET_MONEY_SELECT = {
   refundOwedMinor: true,
   refundStatus: true,
   refundUnattributedAt: true,
+  // The bank's loss record, because "at risk" is only at risk while no loss is
+  // recorded: a lost chargeback keeps `refundStatus: "disputed"` for good, so a reader
+  // filtering on the status alone reports a final loss as money still in play. A row
+  // whose column was not selected answers `undefined`, and `undefined` is not `false` -
+  // the trap `isDeleted` above records, which made every row of a list read as "no
+  // sale" - so a column the money test reads is selected by the money select.
+  chargebackLostAt: true,
+  chargebackLostMinor: true,
 } as const;
 
 /**

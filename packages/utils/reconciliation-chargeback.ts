@@ -128,6 +128,28 @@ export type HandPayoutBlock =
   | { blocked: false }
   | { blocked: true; lost: boolean; message: string };
 
+/**
+ * Whether the bank has already taken this order's money.
+ *
+ * One function because three readers ask it, two of them about money the seller is
+ * shown: the hand payout guard above, the payments summary and the dashboard's at-risk
+ * card. A fourth reader that asked it its own way would be the second answer to one
+ * fact, which is how two screens end up disagreeing about whether money is still at
+ * risk. `chargebackLostAt` is written only by the lost-chargeback close, and the amount
+ * is written beside it, so either one is the record.
+ *
+ * An order that carries neither is not a loss, which is the right default: rows written
+ * before the columns existed answer `undefined`, and the answer to "did the bank take
+ * this money" on such a row is no.
+ */
+export const chargebackLossRecorded = (order: {
+  chargebackLostAt?: Date | string | null;
+  chargebackLostMinor?: number | null;
+}): boolean => {
+  const lostMinor = Math.max(0, Math.round(Number(order.chargebackLostMinor ?? 0)));
+  return Boolean(order.chargebackLostAt) || lostMinor > 0;
+};
+
 export const handPayoutBlockedByDispute = (order: {
   needsReconciliationAt?: Date | string | null;
   reconciliationReason?: string | null;
@@ -135,8 +157,7 @@ export const handPayoutBlockedByDispute = (order: {
   chargebackLostAt?: Date | string | null;
   chargebackLostMinor?: number | null;
 }): HandPayoutBlock => {
-  const lostMinor = Math.max(0, Math.round(Number(order.chargebackLostMinor ?? 0)));
-  if (Boolean(order.chargebackLostAt) || lostMinor > 0) {
+  if (chargebackLossRecorded(order)) {
     return {
       blocked: true,
       lost: true,
