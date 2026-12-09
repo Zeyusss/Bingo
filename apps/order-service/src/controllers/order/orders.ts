@@ -28,6 +28,7 @@ import { recordReconciliation, refundIsUnsettled } from "../../utils/reconciliat
 import { unset } from "@packages/libs/mongo/unset";
 import { closeSupersededExpiryWorkItem } from "../../utils/order-expiry-escalation";
 import {
+  chargebackLossAbsentWhere,
   chargebackLossStampWhere,
   chargebackWinClearData,
   handPayoutBlockedByDispute,
@@ -1392,6 +1393,15 @@ export const createOrder = async (
                 needsReconciliationAt: now,
                 reconciliationReason: DISPUTE_RECONCILIATION_REASON,
                 reconciliationKind: "dispute",
+                // The stamp can land on a row that already carries a loss from an earlier
+                // dispute on the same payment: the second arm of the where matches exactly
+                // that row, a loss recorded and not this dispute's. Stamping alone would
+                // leave the earlier figure in place while the marker named this dispute, and
+                // the figure is what the hand-payout guard reads. Clear both columns with
+                // the marker, the way a win does, so the row says what is true: no loss is
+                // recorded on this payment, and this dispute is the one being stamped.
+                chargebackLostAt: null,
+                chargebackLostMinor: null,
                 // The loss record's identity, so the stamp can tell this dispute from
                 // the next one on the same payment, and from its own re-delivery.
                 chargebackDisputeId: dispute.id,
@@ -4254,10 +4264,11 @@ export const getRefundsNeedingAttention = async (
             // Not an order the bank already took the money back on. A display rule,
             // not money: the loss is recorded on the order and the seller's side of it
             // is the ledger's, so a row here would ask a person to send a refund that
-            // is not owed. The absent-or-null pair rather than `chargebackLostAt:
-            // null`, because the column is optional and a field never written is
-            // absent on Mongo, which a plain null does not match.
-            unset("chargebackLostAt"),
+            // is not owed. Asked through the shared clause rather than through this
+            // column, because the guard answers on the amount by itself: a row carrying
+            // the amount with the marker never written would stay in this queue and the
+            // payout of it would then be refused when the person tried.
+            chargebackLossAbsentWhere(),
           ],
         },
         {

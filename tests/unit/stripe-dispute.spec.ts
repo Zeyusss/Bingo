@@ -338,6 +338,30 @@ describe("charge.dispute.closed", () => {
     expect(JSON.stringify(write.where)).toContain("dp_1");
   });
 
+  it("clears a loss recorded for another dispute when it stamps this one", async () => {
+    // Row 1292. The stamp's second arm matches a row whose recorded loss is another
+    // dispute's - its own comment says such a row "is stamped again" - and the write used
+    // to stamp it while leaving that other dispute's loss in place. Both loss columns mean
+    // the loss currently recorded for this payment, and `chargebackLossRecorded` answers on
+    // them, so a row stamped for dispute two carried dispute one's amount: the hand-payout
+    // guard refused a payout over a loss this dispute has not decided, and the figure
+    // outlived the dispute it belonged to.
+    await run("charge.dispute.closed", {
+      id: "dp_2",
+      payment_intent: "pi_1",
+      status: "lost",
+      amount: 40000,
+    });
+
+    const write = stampWrite();
+    // Both columns, not the marker alone: chargebackLossRecorded answers true on the
+    // amount by itself, so a writer that cleared one and left the other cleared nothing
+    // any reader can see.
+    expect(write.data.chargebackLostAt).toBeNull();
+    expect(write.data.chargebackLostMinor).toBeNull();
+    expect(write.data.chargebackDisputeId).toBe("dp_2");
+  });
+
   it("unblocks shipping when the dispute is won", async () => {
     await run("charge.dispute.closed", {
       id: "dp_1",

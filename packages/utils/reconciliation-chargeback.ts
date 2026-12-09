@@ -150,6 +150,32 @@ export const chargebackLossRecorded = (order: {
   return Boolean(order.chargebackLostAt) || lostMinor > 0;
 };
 
+/**
+ * The same question as a filter: the rows on which no loss is recorded.
+ *
+ * Written here, beside the function, because the two are one fact. A filter that asked the
+ * marker alone was the second answer to it, and it failed in the direction that costs money:
+ * a row carrying the amount with the marker never written stayed in the refund queue asking
+ * a person to send a refund that the hand-payout guard refuses to pay, because
+ * `chargebackLossRecorded` answers true on the amount by itself.
+ *
+ * Both columns are asked, with both arms, because on Mongo an optional field that was never
+ * written is absent rather than null (`packages/libs/mongo/unset.ts`), and an amount of zero
+ * is not a loss either. Put it in an AND array: it is itself an AND of two OR clauses.
+ */
+export const chargebackLossAbsentWhere = () => ({
+  AND: [
+    unset("chargebackLostAt"),
+    {
+      OR: [
+        { chargebackLostMinor: null },
+        { chargebackLostMinor: { isSet: false } },
+        { chargebackLostMinor: { lte: 0 } },
+      ],
+    },
+  ],
+});
+
 export const handPayoutBlockedByDispute = (order: {
   needsReconciliationAt?: Date | string | null;
   reconciliationReason?: string | null;
