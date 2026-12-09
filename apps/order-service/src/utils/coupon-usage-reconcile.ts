@@ -48,6 +48,13 @@ export type ReconcileResult = {
   /** Coupons whose row has no usedCount at all, so this job cannot write them. */
   unwritable: number;
   danglingRows: number;
+  /**
+   * Coupons skipped because they count more than MAX_PLAUSIBLE_ROWS redemption
+   * rows. They are in `checked` and in none of `differing`, `fixed`, `unwritable`
+   * or `stopped`, so without this number a run that skipped them reads exactly
+   * like a clean sweep. Left at the stored value, never repaired past the ceiling.
+   */
+  implausible: number;
   /** Set when the run refused to write. Nothing was changed. */
   stopped?: string;
 };
@@ -88,6 +95,7 @@ const summaryLine = (result: ReconcileResult, applied: boolean): string =>
   // The absent-counter check stops at the ceiling, so on a run that stopped the
   // count is a lower bound: it only examined the coupons it looked at.
   `${result.unwritable > 0 ? `${result.stopped ? 'at least ' : ''}${result.unwritable} cannot be written (no usedCount; run scripts/backfill-legacy-defaults.mjs), ` : ''}` +
+  `${result.implausible > 0 ? `${result.implausible} implausible (more than ${MAX_PLAUSIBLE_ROWS} redemption rows, left alone), ` : ''}` +
   `${plural(result.danglingRows, 'dangling row', 'dangling rows')} skipped` +
   `${result.stopped ? `, stopped: ${result.stopped}` : ''}.`;
 
@@ -156,6 +164,7 @@ export const reconcileCouponUsage = async ({
       wouldFix: 0,
       unwritable: 0,
       danglingRows: 0,
+      implausible: 0,
       stopped,
     };
   }
@@ -176,6 +185,7 @@ export const reconcileCouponUsage = async ({
   }
 
   const differing: Differing[] = [];
+  let implausible = 0;
   for (const coupon of coupons) {
     const rows = rowsByCoupon.get(coupon.id) ?? 0;
     const stored = typeof coupon.usedCount === 'number' ? coupon.usedCount : 0;
@@ -183,6 +193,7 @@ export const reconcileCouponUsage = async ({
       logger.error(
         `Coupon usage reconcile: coupon ${coupon.id} (${coupon.discountCode}) counts ${rows} redemption rows, which is not believable. Left at ${stored}.`,
       );
+      implausible += 1;
       continue;
     }
     if (rows !== stored) {
@@ -197,6 +208,7 @@ export const reconcileCouponUsage = async ({
     wouldFix: 0,
     unwritable: 0,
     danglingRows,
+    implausible,
   };
 
   // Prisma reads an absent usedCount as 0 and matches a filter on 0 against

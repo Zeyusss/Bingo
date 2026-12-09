@@ -6,6 +6,7 @@
 import {
   reconcileCouponUsage,
   MAX_FIXES_PER_RUN,
+  MAX_PLAUSIBLE_ROWS,
 } from "../../apps/order-service/src/utils/coupon-usage-reconcile";
 
 type Coupon = { id: string; discountCode: string; usedCount?: number | null };
@@ -276,6 +277,47 @@ describe("reconcileCouponUsage", () => {
     expect(writes).toHaveLength(0);
     expect(coupons[0].usedCount).toBe(2);
     expect(logger.error).toHaveBeenCalledWith(expect.stringContaining("not believable"));
+  });
+
+  it("counts a coupon past the ceiling as implausible, so the run does not read as a clean sweep", async () => {
+    // A coupon past MAX_PLAUSIBLE_ROWS is skipped, and it used to be in `checked`
+    // and in nothing else: "checked 40, differing 0, fixed 0" read exactly like a
+    // sweep that found nothing. The skip stays; the count is its own number.
+    const coupons: Coupon[] = [
+      { id: "big", discountCode: "BIG", usedCount: 2 },
+      { id: "fine", discountCode: "FINE", usedCount: 1 },
+    ];
+    const { prisma, writes } = makePrisma(coupons, { big: MAX_PLAUSIBLE_ROWS + 1, fine: 1 });
+    const logger = makeLogger();
+
+    const result = await reconcileCouponUsage({ prisma, logger, apply: true });
+
+    expect(result).toMatchObject({ checked: 2, differing: 0, fixed: 0, implausible: 1 });
+    expect(writes).toHaveLength(0);
+    expect(coupons[0].usedCount).toBe(2);
+    // The summary line names it beside the other numbers an operator acts on.
+    expect(logger.info).toHaveBeenCalledWith(expect.stringContaining("1 implausible"));
+  });
+
+  it("does not count a coupon exactly at the ceiling as implausible", async () => {
+    const coupons: Coupon[] = [{ id: "edge", discountCode: "EDGE", usedCount: 1 }];
+    const { prisma } = makePrisma(coupons, { edge: MAX_PLAUSIBLE_ROWS });
+
+    const result = await reconcileCouponUsage({ prisma, logger: makeLogger(), apply: true });
+
+    expect(result.implausible).toBe(0);
+    expect(result).toMatchObject({ differing: 1, fixed: 1 });
+  });
+
+  it("keeps a clean sweep's summary free of an implausible clause", async () => {
+    const coupons: Coupon[] = [{ id: "code-1", discountCode: "SAVE10", usedCount: 2 }];
+    const { prisma } = makePrisma(coupons, { "code-1": 2 });
+    const logger = makeLogger();
+
+    const result = await reconcileCouponUsage({ prisma, logger, apply: true });
+
+    expect(result.implausible).toBe(0);
+    expect(logger.info).not.toHaveBeenCalledWith(expect.stringContaining("implausible"));
   });
 
   it("names the backfill script when a row has no counter at all", async () => {
