@@ -354,8 +354,7 @@ describe("clearing a row the expiry sweep stamped (row 1193)", () => {
   // clear itself, on the status the sweep actually writes, with a Stripe order and no refunds
   // so the refund question comes back "none" and the capture question is what decides.
 
-  it("refuses a row whose payment the provider still reported as live, even with no refunds", async () => {
-    // `requires_capture`: the provider holds an authorisation and no money has been taken.
+  it("refuses a row whose payment the provider still reported as live, before it asks anything", async () => {
     captureStateAtProvider.mockResolvedValue("not-captured");
     db.orders.findUnique.mockResolvedValue(
       stampedOrder({
@@ -368,12 +367,15 @@ describe("clearing a row the expiry sweep stamped (row 1193)", () => {
     const { res } = await call();
 
     expect(res.status).toHaveBeenCalledWith(409);
-    expect(messageOf(res)).toContain("never taken");
+    expect(messageOf(res)).toContain("decided on the expiry queue");
     expect(messageOf(res)).toContain("stamp is still on it");
+    // The rule, decided: this queue never completes an expiry row, so the provider is not asked
+    // at all. Asking first made the capture answer decide something it does not decide.
+    expect(captureStateAtProvider).not.toHaveBeenCalled();
     expect(completeOrders).not.toHaveBeenCalled();
   });
 
-  it("refuses a row whose provider could not be asked, even with no refunds", async () => {
+  it("refuses a row whose provider could not be asked, for the same reason and the same way", async () => {
     captureStateAtProvider.mockResolvedValue("unknown");
     db.orders.findUnique.mockResolvedValue(
       stampedOrder({
@@ -386,13 +388,17 @@ describe("clearing a row the expiry sweep stamped (row 1193)", () => {
     const { res } = await call();
 
     expect(res.status).toHaveBeenCalledWith(409);
-    expect(messageOf(res)).toContain("could not be read");
+    expect(messageOf(res)).toContain("decided on the expiry queue");
+    expect(captureStateAtProvider).not.toHaveBeenCalled();
     expect(completeOrders).not.toHaveBeenCalled();
   });
 
-  it("still completes an expiry row whose money the provider reports as captured", async () => {
-    // The guard asks, it does not blanket-refuse: a row the sweep stamped but whose payment
-    // the provider confirms completed is the queue's ordinary case and must not be blocked.
+  it("refuses an expiry row the provider reports as captured, because this queue does not own it", async () => {
+    // This replaces a case that asserted the opposite. The completion arm it pinned could not be
+    // reached from any screen - the queue withholds the control for both expiry kinds - and a row
+    // whose payment later succeeds is completed by the webhook, which leaves this stamp where it
+    // is. So the refusal is unconditional, the provider is not asked, and the screen and the
+    // route now agree about the same row.
     captureStateAtProvider.mockResolvedValue("captured");
     db.orders.findUnique.mockResolvedValue(
       stampedOrder({
@@ -403,8 +409,10 @@ describe("clearing a row the expiry sweep stamped (row 1193)", () => {
 
     const { res } = await call();
 
-    expect(res.status).toHaveBeenCalledWith(200);
-    expect(completeOrders).toHaveBeenCalledTimes(1);
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(messageOf(res)).toContain("decided on the expiry queue");
+    expect(captureStateAtProvider).not.toHaveBeenCalled();
+    expect(completeOrders).not.toHaveBeenCalled();
   });
 });
 
