@@ -6,12 +6,15 @@
 // gap then compounds, because a later cancel decrements from the already-low
 // counter and can end up allowing a use on a code that is full.
 //
-// The per-user limit is not affected: it counts rows, and the rows are always
-// there. What drifts is the global cap. This recounts and corrects it.
+// The per-user limit is not affected: it counts rows, and a row the boot's collapse removes
+// is a duplicate of one that stays, so the count of uses is the same before and after. What
+// drifts is the global cap. This recounts and corrects it.
 //
 // Rules this keeps:
-// - A redemption row is never deleted. A row pointing at a coupon that no
-//   longer exists is reported and skipped, not counted into anything.
+// - This job never deletes a redemption row. A row pointing at a coupon that no longer
+//   exists is reported and skipped, not counted into anything. The one place that does
+//   delete one is the boot that builds the redemption key, and only a row it has already
+//   archived (apps/order-service/src/utils/coupon-redemption-index.ts).
 // - Only coupons whose stored value differs are written.
 // - The stored values are read before the rows are counted, and a write is
 //   conditional on the value that was read. A use that lands between the read

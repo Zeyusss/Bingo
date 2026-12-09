@@ -82,10 +82,95 @@ beforeEach(() => {
   db.products.updateMany.mockResolvedValue({ count: 1 });
   db.coupon_redemptions.count.mockResolvedValue(0);
   db.coupon_redemptions.create.mockResolvedValue({});
+  // Cleared here as well as declared null on the mock: jest.clearAllMocks keeps an
+  // implementation a case set, so a row left behind by one case would be read by the next.
+  db.coupon_redemptions.findFirst.mockResolvedValue(null);
   db.coupon_claims.count.mockResolvedValue(0);
   db.coupon_claims.deleteMany.mockResolvedValue({ count: 1 });
   db.coupon_user_usage.updateMany.mockResolvedValue({ count: 1 });
   db.shops.findMany.mockResolvedValue([{ id: "shop-1", sellerId: "seller-1" }]);
+});
+
+describe("the unique redemption key on dedupeKey (row 698)", () => {
+  // The shape the server actually raises, measured on a real replica set: Prisma's P2002 with the
+  // model and the index name on it, and the transaction rolled back. Not the message text - the
+  // message is "Unique constraint failed on the constraint: `coupon_redemptions_one_use_per_key`"
+  // and contains neither E11000 nor dedupeKey.
+  const duplicateKey = () =>
+    Object.assign(
+      new Error("Unique constraint failed on the constraint: `coupon_redemptions_one_use_per_key`"),
+      {
+        code: "P2002",
+        meta: { modelName: "coupon_redemptions", target: "coupon_redemptions_one_use_per_key" },
+      },
+    );
+
+  it("answers the duplicate key as the already-recorded branch, not as a 500", async () => {
+    const state = { usedCount: 0, maxUses: null, perUserLimit: null };
+    couponRow(state);
+    // The losing completion: the index refused the second row and the transaction went with it.
+    let calls = 0;
+    db.$transaction.mockImplementation(async (work: any) => {
+      calls += 1;
+      if (calls === 1) throw duplicateKey();
+      return work(db);
+    });
+    // The retry re-claims the order and finds the winner's row, which is why the use is not
+    // counted a second time and the buyer is not told their paid order failed.
+    db.coupon_redemptions.findFirst.mockResolvedValue({ id: "redemption-winner" });
+
+    const completed = await complete(order({ sessionId: "session-a" }));
+
+    expect(completed.map((o: any) => o.id)).toEqual(["order-1"]);
+    expect(calls).toBe(2);
+    expect(db.coupon_redemptions.create).not.toHaveBeenCalled();
+    expect(db.discount_codes.updateMany).not.toHaveBeenCalled();
+    expect(state.usedCount).toBe(0);
+    // The claim this completion converts is consumed, so the sweep cannot hand the use back.
+    expect(db.coupon_claims.deleteMany).toHaveBeenCalledWith({ where: { sessionId: "session-a" } });
+  });
+
+  it("still fails the request when the duplicate keeps landing, rather than retrying for ever", async () => {
+    couponRow({ usedCount: 0, maxUses: null, perUserLimit: null });
+    let calls = 0;
+    db.$transaction.mockImplementation(async () => {
+      calls += 1;
+      throw duplicateKey();
+    });
+
+    await expect(complete(order())).rejects.toMatchObject({ code: "P2002" });
+    // The same bound as a write conflict: four retries, then the caller hears about it.
+    expect(calls).toBe(5);
+  });
+
+  it("does not retry an error the key has nothing to do with", async () => {
+    couponRow({ usedCount: 0, maxUses: null, perUserLimit: null });
+    let calls = 0;
+    db.$transaction.mockImplementation(async () => {
+      calls += 1;
+      throw Object.assign(new Error("Inconsistent column data"), { code: "P2023" });
+    });
+
+    await expect(complete(order())).rejects.toMatchObject({ code: "P2023" });
+    expect(calls).toBe(1);
+  });
+
+  it("does not retry a duplicate key raised by another collection's write", async () => {
+    // P2002 alone is not the redemption key: a duplicate on any other model inside the same
+    // transaction must fail the completion instead of being retried five times.
+    couponRow({ usedCount: 0, maxUses: null, perUserLimit: null });
+    let calls = 0;
+    db.$transaction.mockImplementation(async () => {
+      calls += 1;
+      throw Object.assign(new Error("Unique constraint failed"), {
+        code: "P2002",
+        meta: { modelName: "coupon_user_usage", target: "coupon_user_usage_couponId_userId_key" },
+      });
+    });
+
+    await expect(complete(order())).rejects.toMatchObject({ code: "P2002" });
+    expect(calls).toBe(1);
+  });
 });
 
 describe("a code at its usage cap when the money arrives", () => {

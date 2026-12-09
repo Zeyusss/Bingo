@@ -31,6 +31,7 @@ import './jobs/case-release-sweep.schedule';
 import './jobs/seller-ledger-repair.schedule';
 import { applyExpress4Compat } from "@packages/middleware/express4-compat";
 import { assertCouponUsageIndex } from './utils/coupon-usage-index';
+import { ensureCouponRedemptionIndex } from './utils/coupon-redemption-index';
 import {
   assertLedgerEntryIndex,
   assertLedgerRefusalIndex,
@@ -110,6 +111,22 @@ const port = process.env.PORT || 6004;
 // that refuses to start instead of one that quietly discounts a one-per-buyer
 // code twice.
 const start = async () => {
+  // Row 698: one use of one coupon is one row, and the partial unique index on dedupeKey is
+  // what says so. Prisma cannot declare a partial index, so `prisma db push` never creates this
+  // one, and the repo's other partial indexes are left to a DEPLOY.md command - the step that
+  // does not happen. This builds it here instead, before the service serves: collapse the
+  // duplicate keys that block the build (archiving every row it removes), create the index,
+  // read it back, and refuse to start unless it is really there. A database that already has
+  // it does no work at all. utils/coupon-redemption-index.ts carries the argument.
+  const redemptionKey = await ensureCouponRedemptionIndex(prisma, {
+    info: (line) => console.log(line),
+    warning: (line) => console.warn(line),
+  });
+  console.log(
+    redemptionKey.state === "present"
+      ? `coupon_redemptions unique key in place: ${redemptionKey.name}`
+      : `coupon_redemptions unique key built at boot: ${redemptionKey.name} (${redemptionKey.groups} duplicate key(s) collapsed, ${redemptionKey.removed} row(s) archived and removed)`,
+  );
   const indexName = await assertCouponUsageIndex(prisma);
   console.log(`coupon_user_usage unique index in place: ${indexName}`);
   // The withdrawal cap rests on two unique indexes the deploy creates, not the

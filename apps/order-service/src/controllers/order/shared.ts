@@ -795,6 +795,23 @@ export const completeOrders = async (
     // into a 409 instead of a 500.
     const isWriteConflict = (e: any) =>
       e?.code === "P2034" || /WriteConflict|TransientTransactionError/i.test(String(e?.message ?? e));
+    // The unique index on coupon_redemptions.dedupeKey (row 698). A duplicate key inside a
+    // Mongo transaction aborts the whole transaction, so it cannot be caught where the row is
+    // written - it surfaces here, at the boundary, which is where the retry already lives.
+    // Retrying is the right answer rather than a workaround: the retry re-claims the order,
+    // finds the winning row through redemptionAlreadyRecorded, and completes without counting
+    // the use a second time. Without this the index would turn a silent duplicate into a failed
+    // completion, which is worse than the duplicate it refuses.
+    //
+    // Measured against a real replica set, which is the only place the shape can be read: the
+    // insert inside `$transaction` throws Prisma's P2002 with `meta.modelName`
+    // "coupon_redemptions" and `meta.target` the index name, and the transaction is rolled back,
+    // so the retry starts again from the order still waiting for payment. The raw E11000 arm
+    // stays for the case Prisma does not model, where a command answers in the server's own
+    // words.
+    const isRedemptionDuplicate = (e: any) =>
+      (e?.code === "P2002" && e?.meta?.modelName === "coupon_redemptions") ||
+      (/E11000/.test(String(e?.message ?? "")) && /dedupeKey/.test(String(e?.message ?? "")));
     let orders: Array<any> = [];
     for (let attempt = 0; ; attempt++) {
       try {
@@ -1100,7 +1117,7 @@ export const completeOrders = async (
         break;
       } catch (e) {
         if (e instanceof OutOfStockError) throw e;
-        if (!isWriteConflict(e) || attempt === 4) throw e;
+        if ((!isWriteConflict(e) && !isRedemptionDuplicate(e)) || attempt === 4) throw e;
         // Two parallel confirms that retry at once collide again in lockstep
         // (one flows run answered 500 after three immediate retries). A short
         // randomized wait breaks that tie.

@@ -186,6 +186,20 @@ The unique indexes below fail to build if old data already breaks them. Run this
 
    This index exists only if that script ran. `prisma db push` cannot create it, and a push that finds the schema in sync leaves an index it does not declare in place, so a later deploy that skips the script keeps the one already built - while a first deploy that skips it serves with no guard at all. That is why the order service refuses to start without it. Both scripts take their connection from `DATABASE_URL` in the environment, like the open-case pair above.
 
+8. Nothing, for the coupon redemption key: `coupon_redemptions (dedupeKey)` unique over the rows that carry a key. It is the same class of index as step 7 - Prisma cannot declare a partial index - and it is the one that no longer asks a person for anything. The order service builds it as it starts (`apps/order-service/src/utils/coupon-redemption-index.ts`), in this order:
+
+   - collapse the keys held by more than one row, keeping the oldest and writing every row it removes to `coupon_redemption_dedupe_records` (same `_id`, plus the row it kept) before deleting it, then lower each affected coupon's `usedCount` to the rows that are left, in the same pass. Same pass, not the same operation: each row goes by its own delete, and each coupon's counter is then lowered with a compare-and-set on the value that was read. A process that dies between the last delete and that write leaves the counter high, and no later boot repairs it, because a boot that finds the index does nothing; the hourly reconcile corrects it, and until then the code refuses a buyer it should admit, which is the safe direction;
+   - create the index;
+   - read the collection back, and refuse to start unless the key is there, unique, and partial over the rows that carry a key.
+
+   To see what a boot would remove before it removes it, there is a read-only preview that asks the same function the boot asks and writes nothing: `npx ts-node scripts/preview-coupon-redemption-collapse.ts`. It exits 1 when it lists something, which is information, not a gate.
+
+   So a deploy does this: pull, `npx prisma generate`, `npx prisma db push` as usual, then start the order service. On a database that already carries the key the boot does nothing and logs `coupon_redemptions unique key in place: coupon_redemptions_one_use_per_key`. On one that does not, it builds it and logs the keys it collapsed and the rows it archived. If a writer keeps landing duplicates while it builds, or the index it finds is not the key, the service does not start - that is the deploy stopping instead of serving with the guarantee absent. Nothing here needs `DATABASE_URL` on a laptop: it runs in the service, against the database the service uses.
+
+   Stop the previous instance before starting this one on a collection that still has duplicates. The window between the collapse and the build is not one round trip: it is 2 + 2N round trips for N removed rows (an aggregate, a read of the rows it named, one archive insert and one delete per row) plus the build itself, so seconds rather than milliseconds, and it happens up to three times if the first build is refused. A writer that keeps producing the same key for that long can exhaust the attempts and the boot refuses. With nothing writing, the window closes. A clean database collapses nothing and this does not apply at all.
+
+   Rows written before the key column existed carry no key and stay outside the index. They do not block the build, and their count correction is a person's: the duplicate report is `db.coupon_redemptions.aggregate` grouped by `{ orderId, userId, couponId }` over the rows with no `dedupeKey`.
+
 ## 2a. Backfill legacy defaults
 
 Run this after any schema change that adds a required field with a default (and once for the current schema). A row written before the default existed has the field absent, and Prisma does not match an absent required field in a `where`, so those rows drop out of filters and counters. The script sets the default on rows where the field is absent or null, and leaves every row that already has a value alone:
