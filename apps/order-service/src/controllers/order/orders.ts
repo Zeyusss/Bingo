@@ -19,6 +19,7 @@ import { orderMoneyOf } from "@packages/utils/order-money";
 import { orderIdSearchClause, sellerDeliveryWhere, stampedOrderWhere } from "../../utils/order-list-filters";
 import { stripe, logger, completeOrders, CouponCapReachedError, OutOfStockError, handlePaidOrderCannotComplete, tellBuyerAboutTheRefund, tellBuyerThePaymentIsBeingConfirmed } from "./shared";
 import { paidSessionSettled } from "../../utils/paid-session-ack";
+import { hasRefundOnRecord } from "../../utils/refund-on-record";
 import { stampedOrderStatuses } from "../../utils/reconciliation-statuses";
 import { heldUnitsByProduct, releaseReservation } from "../../utils/stock-reservation";
 import { couponLimitRefusal, giveBackCouponUse, retakeCouponUse } from "../../utils/coupon-claim";
@@ -200,6 +201,55 @@ const notifyAdminsAboutPaidOrders = async (details: {
       `Could not tell an admin about the paid order(s) ${details.orderIds.join(", ")} on payment ${details.paymentIntentId} for session ${details.sessionId}: ${(notifyError as Error)?.message}`,
     );
   }
+};
+
+// A payment event that would refund a whole intent finds an order of the session whose
+// own record already shows a refund (row 583). A refunding case decision leaves the order in
+// pending_payment or abandoned with refundStatus and the amounts written, so the status
+// filter that picks the session's orders does not keep it out. Refunding the intent now would
+// pay the buyer a second time, so nothing is refunded and nothing is closed: the payment is
+// put in front of a person, and the event is answered so Stripe stops retrying a delivery
+// that cannot change. Returns true when it refused, so the door can stop before the provider
+// call. Each door calls this itself, ahead of its own processRefund.
+const refuseRefundOverMoneyOnRecord = async (details: {
+  orders: any[];
+  eventId: string;
+  sessionId: string;
+  paymentIntent: any;
+  door: string;
+}): Promise<boolean> => {
+  const onRecord = details.orders.filter((order: any) => hasRefundOnRecord(order));
+  if (onRecord.length === 0) return false;
+  const ids = onRecord.map((order: any) => order.id);
+  const amountMinor =
+    Number(details.paymentIntent?.amount_received ?? details.paymentIntent?.amount ?? 0) || null;
+  logger.error(
+    `Payment ${details.paymentIntent?.id} succeeded for session ${details.sessionId} (${details.door}), but order(s) ${ids.join(", ")} already carry a refund on their record. Nothing was refunded and nothing was closed: a person decides.`
+  );
+  await notifyAdminsAboutPaidOrders({
+    orderIds: ids,
+    total: (amountMinor ?? 0) / 100,
+    sessionId: details.sessionId,
+    paymentIntentId: String(details.paymentIntent?.id ?? ""),
+    title: "A payment would refund money already dealt with",
+    message: `Payment ${details.paymentIntent?.id} for checkout session ${details.sessionId} landed (${details.door}) and would refund the whole payment, but order(s) ${ids.join(", ")} already record a refund. Nothing was refunded or cancelled. Decide what is still owed to the buyer.`,
+  });
+  try {
+    await recordReconciliation({
+      eventId: details.eventId,
+      intentId: details.paymentIntent?.id ?? null,
+      sessionId: details.sessionId,
+      kind: `payment event would refund an order whose refund is already on record (${details.door})`,
+      amountMinor,
+      orderIds: ids,
+    });
+  } catch (queueError) {
+    logger.error(
+      `Could not queue payment ${details.paymentIntent?.id} for reconciliation: ${(queueError as Error)?.message}`
+    );
+  }
+  await redis.set(`stripe-event:${details.eventId}`, 'needs-reconciliation', 'EX', 86400);
+  return true;
 };
 
 // A payment that landed on an order that was cancelled while it was in flight.
@@ -809,6 +859,20 @@ export const createOrder = async (
               `Orders of session ${sessionId} disagree on payment method; refunding payment ${paymentIntent.id} by the first order's method.`
             );
           }
+          // Before the provider is asked: an order whose refund is already on record
+          // is not refunded again (row 583). The claim below runs after the refund, so
+          // the read has to be here.
+          if (
+            await refuseRefundOverMoneyOnRecord({
+              orders,
+              eventId: event.id,
+              sessionId,
+              paymentIntent,
+              door: "replaced session",
+            })
+          ) {
+            return res.status(200).json({ received: true });
+          }
           let refunded = false;
           // The provider accepted the refund without settling it: the money is on
           // its way, and the buyer must not be told we could not confirm it. A throw
@@ -949,6 +1013,19 @@ export const createOrder = async (
         (order: any) => order.shop?.sellers?.isBlocked || order.shop?.sellers?.isDeleted,
       );
       if (unavailableShopOrders.length > 0) {
+        // Before the provider is asked (row 583): the refund below is of the whole
+        // payment, so one order with a refund already on record stops it.
+        if (
+          await refuseRefundOverMoneyOnRecord({
+            orders,
+            eventId: event.id,
+            sessionId,
+            paymentIntent,
+            door: "seller unavailable",
+          })
+        ) {
+          return res.status(200).json({ received: true });
+        }
         let refunded = false;
         // Same two states as the replaced-session arm: pending is not a failure, and
         // this marks only the pending answer. A throw, and the two manual arms that

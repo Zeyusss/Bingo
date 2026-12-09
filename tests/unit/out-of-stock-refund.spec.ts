@@ -97,6 +97,9 @@ describe("handlePaidOrderCannotComplete", () => {
         paymentMethod: true,
         fundsFrozenAt: true,
         openCaseId: true,
+        refundStatus: true,
+        refundedMinor: true,
+        refundOwedMinor: true,
         items: { select: { productId: true, quantity: true } },
       },
     });
@@ -345,6 +348,36 @@ describe("handlePaidOrderCannotComplete", () => {
     expect(result).toBe("unread");
     expect(result).not.toBe("refunded");
     expect(processRefund).not.toHaveBeenCalled();
+  });
+
+  // Row 583. The case's decision wrote the refund on the order and left it in the status this
+  // path selects, with the mark released, so nothing above stops the refund of the whole
+  // payment. The assertion is on the provider: it is never asked.
+  it.each([
+    ["a hand payout waiting", { refundStatus: "manual_pending", refundOwedMinor: 12000 }],
+    ["a hand payout not started", { refundStatus: "manual", refundOwedMinor: 12000 }],
+    ["a refund the provider is retrying", { refundStatus: "pending", refundedMinor: 12000 }],
+    ["a bank dispute", { refundStatus: "disputed" }],
+    ["an amount refunded with no status", { refundedMinor: 5000 }],
+  ])("refunds nothing and closes nothing over %s, and does not ack", async (_name, record) => {
+    db.orders.findMany.mockResolvedValue([
+      { id: "o1", total: 120, status: "pending_payment", paymentMethod: "Credit Card", fundsFrozenAt: null, openCaseId: null, ...record },
+    ]);
+    db.users.findFirst.mockResolvedValue({ id: "admin-1" });
+
+    const result = await handlePaidOrderCannotComplete(details);
+
+    expect(processRefund).not.toHaveBeenCalled();
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+    expect(mail).not.toHaveBeenCalled();
+    expect(result).toBe("held");
+    expect(db.notifications.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        title: "A payment would refund money already dealt with",
+        message: expect.stringContaining("o1"),
+        receiverId: "admin-1",
+      }),
+    });
   });
 
   it("refunds normally when the freeze was released", async () => {
