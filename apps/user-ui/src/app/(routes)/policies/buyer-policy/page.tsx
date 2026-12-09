@@ -270,15 +270,17 @@ If an order does not meet the following expectations, the outcome may be a full 
 
     <p className="text-gray-500  ml-2">-If Bingo determines that the above expectations are not met, either Bingo or the seller will be required to refund the order, including original shipping and <br />&nbsp;return shipping. Depending on the case specifics, and whether a return is requested, Bingo may refund the return shipping cost in the form of an Bingo <br />&nbsp;Credit.
 Some exclusions apply, subject to review by Bingo’s case system. Eligible buyers must have a registered account on Bingo in good standing (that<br />&nbsp; means you’re not violating any of Bingo’s policies). Abuse of this program could result in program exclusion at Bingo’s discretion.
-Ineligible Transactions
 </p>
 <br/>
 
   </ol>
+  {/* The heading was the last line of the paragraph above it, so it rendered as running text
+      at the end of a sentence and the list below it had no heading at all. */}
+  <h3 className="font-bold text-gray-700">Ineligible Transactions</h3>
     <p className="text-gray-700   ml-2 font-bold">Unless required by law, some disputes don’t qualify for Bingo’s case system. These include:</p>
    <ul className="mt-4 list-disc pl-6 space-y-2 text-gray-500 ml-8">
     <li>Items that have been altered, used, worn, washed, or discarded after receipt.</li>
-    <li>Items that are returned without a return agreement..</li>
+    <li>Items that are returned without a return agreement.</li>
     <li>Items that are accurately described but don’t meet a buyer’s expectations.</li>
     <li>Cost of shipping disputes.</li>
     <li>Items that are purchased in person.</li>

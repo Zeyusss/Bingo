@@ -47,6 +47,20 @@ describe("policy pages match what the code does", () => {
     }
   });
 
+  it("renders the ineligible-transactions heading as a heading, not as the tail of a sentence", () => {
+    // The words were the last line of the paragraph above them, so they rendered as running
+    // text after "...at Bingo's discretion." and the list of exclusions below had no heading
+    // at all. The paragraph keeps its own last sentence; only the heading moves out.
+    expect(buyer).not.toMatch(/Ineligible Transactions\s*<\/p>/);
+    expect(buyer).toMatch(/<h3[^>]*>Ineligible Transactions<\/h3>/);
+    expect(buyer).toMatch(/program exclusion at Bingo\u2019s discretion\./);
+  });
+
+  it("ends the ineligible-transactions bullet at one full stop", () => {
+    expect(buyer).toContain("<li>Items that are returned without a return agreement.</li>");
+    expect(buyer).not.toMatch(/return agreement\.\./);
+  });
+
   it("states the one case window the code enforces, in both places, and no longer one", () => {
     expect(CASE_WINDOW_DAYS).toBe(30);
     const window = `${CASE_WINDOW_DAYS} days after the order’s estimated delivery date`;
