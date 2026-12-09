@@ -18,7 +18,7 @@ import { NotFoundError, ValidationError } from "@packages/error-handler";
 import { writeAuditLog } from "@packages/libs/audit/audit-log";
 import { createLogger } from "@packages/libs/logs/structured-logger";
 import { unset } from "@packages/libs/mongo/unset";
-import { ORDER_EXPIRY_QUEUE } from "../../utils/order-expiry-escalation";
+import { ORDER_EXPIRY_QUEUE, SYSTEM_DECIDED_BY_PREFIX } from "../../utils/order-expiry-escalation";
 
 const logger = createLogger("order-service");
 
@@ -82,8 +82,21 @@ export const getReconciliationWorkItems = async (req: any, res: Response, next: 
     // week, so the parameter is here rather than a second endpoint later.
     const sinceRaw = req.query?.since ? new Date(String(req.query.since)) : null;
     const since = sinceRaw && !Number.isNaN(sinceRaw.getTime()) ? sinceRaw : null;
+    // Rows are grouped by who decided them as well as by the decision, because the two figures mean
+    // different things and only one of them is the queue's own health. `decisions` is what a person
+    // found. A row a named writer closed ("system:<cause>") is not a finding: it is the payment path
+    // answering the question the row was raised about, and counting it under payment_taken would
+    // inflate the one number that is supposed to show a queue failing quietly.
+    //
+    // A null decidedByType is counted as a person's, and that is an assumption rather than a
+    // measurement: on deploy day every row in this collection is null, and whether Prisma returns
+    // them as a null group or drops them from the grouping is not something a case over a mock can
+    // show. If they are dropped, decisions undercounts by every pre-column row. The rule stands -
+    // both machine causes set their type, so a null is a writer that did not, and reading it as a
+    // machine close would hide work nobody has done - and `decisions` + `systemCloses` is every
+    // decided row in the window. Measuring it needs a database.
     const decided = await prisma.reconciliation_work_items.groupBy({
-      by: ["decision"],
+      by: ["decision", "decidedByType"],
       where: {
         queue: ORDER_EXPIRY_QUEUE,
         decidedAt: since ? { gte: since } : { isSet: true },
@@ -91,9 +104,15 @@ export const getReconciliationWorkItems = async (req: any, res: Response, next: 
       _count: { _all: true },
     });
     const decisions: Record<string, number> = {};
+    let systemCloses = 0;
     for (const entry of decided ?? []) {
+      const count = Number((entry as any)._count?._all ?? 0);
+      if (String((entry as any).decidedByType ?? "").startsWith(SYSTEM_DECIDED_BY_PREFIX)) {
+        systemCloses += count;
+        continue;
+      }
       const key = String(entry.decision ?? "unknown");
-      decisions[key] = Number((entry as any)._count?._all ?? 0);
+      decisions[key] = (decisions[key] ?? 0) + count;
     }
 
     // Past due and still undecided. The due time is what tells an aging row from a fresh one,
@@ -141,10 +160,13 @@ export const getReconciliationWorkItems = async (req: any, res: Response, next: 
       totalPages: Math.ceil(total / limit),
       total,
       overdue,
-      // Decided rows by what was found, so the shape of the record is visible without a
+      // Decided rows by what a person found, so the shape of the record is visible without a
       // second query: a queue where still_unknown dominates has stopped doing its job.
-      // `decisionsSince` is the window those counts cover, or null for all-time.
+      // `systemCloses` is the rest of the decided rows - the ones a named writer closed - so
+      // `decisions` + `systemCloses` is every decided row in the window. `decisionsSince` is the
+      // window those counts cover, or null for all-time.
       decisions,
+      systemCloses,
       decisionsSince: since ? since.toISOString() : null,
     });
   } catch (error) {

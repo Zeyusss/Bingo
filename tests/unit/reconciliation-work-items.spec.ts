@@ -145,17 +145,57 @@ describe("listing the expiry queue", () => {
 
   it("counts the decided rows by what was found, so still_unknown cannot quietly become the default", async () => {
     items.groupBy.mockResolvedValue([
-      { decision: "payment_taken", _count: { _all: 7 } },
-      { decision: "still_unknown", _count: { _all: 2 } },
+      { decision: "payment_taken", decidedByType: "admin", _count: { _all: 7 } },
+      { decision: "still_unknown", decidedByType: "admin", _count: { _all: 2 } },
     ]);
 
     const res = response();
     await getReconciliationWorkItems(req(), res, jest.fn());
 
     expect(items.groupBy).toHaveBeenCalledWith(
-      expect.objectContaining({ by: ["decision"], where: expect.objectContaining({ queue: "order_expiry" }) }),
+      expect.objectContaining({
+        by: ["decision", "decidedByType"],
+        where: expect.objectContaining({ queue: "order_expiry" }),
+      }),
     );
     expect(res.body.decisions).toEqual({ payment_taken: 7, still_unknown: 2 });
+    expect(res.body.systemCloses).toBe(0);
+  });
+
+  it("keeps a machine close out of the findings and counts it on its own, so the figure stays honest", async () => {
+    // Row 1224: the payment path closes its own row, so those rows are not what a person found.
+    const fixture = [
+      { decision: "payment_taken", decidedByType: "admin", _count: { _all: 5 } },
+      { decision: "payment_taken", decidedByType: "system:late-payment", _count: { _all: 3 } },
+    ];
+    items.groupBy.mockResolvedValue(fixture);
+
+    const res = response();
+    await getReconciliationWorkItems(req(), res, jest.fn());
+
+    expect(res.body.decisions).toEqual({ payment_taken: 5 });
+    expect(res.body.systemCloses).toBe(3);
+    // Every decided row in the window is counted exactly once, in exactly one of the two figures.
+    // This is the assertion that reds if a later refactor splits the one groupBy into two queries
+    // and one of them stops matching: a row counted nowhere looks like a row counted correctly when
+    // only a single bucket is asserted.
+    const decidedRows = fixture.reduce((sum, row) => sum + row._count._all, 0);
+    const personRows = fixture
+      .filter((row) => !row.decidedByType.startsWith("system:"))
+      .reduce((sum, row) => sum + row._count._all, 0);
+    const personDecisions = Object.values(res.body.decisions as Record<string, number>).reduce((a, b) => a + b, 0);
+    expect(personDecisions).toBe(personRows);
+    expect(personDecisions + res.body.systemCloses).toBe(decidedRows);
+  });
+
+  it("counts a row whose writer set no decidedByType as a person's, so unfinished work cannot hide in the machine figure", async () => {
+    items.groupBy.mockResolvedValue([{ decision: "payment_taken", decidedByType: null, _count: { _all: 4 } }]);
+
+    const res = response();
+    await getReconciliationWorkItems(req(), res, jest.fn());
+
+    expect(res.body.decisions).toEqual({ payment_taken: 4 });
+    expect(res.body.systemCloses).toBe(0);
   });
 
   it("says how many rows are past due, which is the figure that says a row is aging", async () => {
@@ -171,7 +211,7 @@ describe("listing the expiry queue", () => {
   });
 
   it("reads the decisions figure over a window when one is asked for, and says which window", async () => {
-    items.groupBy.mockResolvedValue([{ decision: "still_unknown", _count: { _all: 4 } }]);
+    items.groupBy.mockResolvedValue([{ decision: "still_unknown", decidedByType: "admin", _count: { _all: 4 } }]);
 
     const res = response();
     await getReconciliationWorkItems(req({ query: { since: "2026-12-01" } }), res, jest.fn());
