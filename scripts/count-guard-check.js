@@ -479,7 +479,7 @@ const ALLOW = [
       "tx.orders.updateMany({ where: { id: orderId, OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }], }, data: { refundedMinor: owedMinor }, })",
     reason:
       "Idempotent by construction: the write sets refundedMinor only where the row has none, so zero means somebody else already set it and this settlement is the duplicate. Nothing is left owed and nothing is overwritten.",
-    fnHash: "b315ec3459f7f3a0",
+    fnHash: "44551cb703653cc4",
   },
   {
     rule: "A",
@@ -526,10 +526,10 @@ const ALLOW = [
     file: "apps/order-service/src/controllers/order/orders.ts",
     fn: "createOrder",
     stmt:
-      "prisma.orders.updateMany({ where: won ? { paymentIntentId: intentId, reconciliationReason: DISPUTE_RECONCILIATION_REASON, } : chargebackLossStampWhere(intentId, dispute.id), data: { ...(won ? chargebackWinClearData() : { needsReconciliationAt: now, reconciliationReason: DISPUTE_RECONCILIATION_REASON, chargebackDisputeId: dispute.id, }), updatedAt: now, }, })",
+      "prisma.orders.updateMany({ where: won ? disputeStampWhere(intentId) : chargebackLossStampWhere(intentId, dispute.id), data: { ...(won ? chargebackWinClearData() : { needsReconciliationAt: now, reconciliationReason: DISPUTE_RECONCILIATION_REASON, reconciliationKind: \"dispute\", chargebackDisputeId: dispute.id, }), updatedAt: now, }, })",
     reason:
-      "Both arms say what a dispute does to the orders of one payment, and repeating the same event changes nothing: the lost arm (chargebackLossStampWhere) stamps an order that carries no stamp and either no recorded loss or a loss belonging to another dispute (the loss record carries the dispute id the arm matches on, a soft-deleted order is left alone because the queue read filters it out so a stamp on one is never seen, and a row stamped before the id existed is treated as already recorded), and the won arm (chargebackWinClearData) clears only the stamps this handler itself wrote, matched by its own dispute reason, together with the loss that close recorded and the id it carried. Zero on the lost arm therefore means every order of the payment is already stamped, already closed as a loss, or is not one the queue can show; zero on the won arm means none is left to clear. The count is not the handler's signal either way - the notice it sends is counted from the orders it read and from the write below, which reads its own count for the orders it blocked.",
-    fnHash: "5233bd7a31763f98",
+      "Both arms say what a dispute does to the orders of one payment, and repeating the same event changes nothing: the lost arm (chargebackLossStampWhere) stamps an order that carries no stamp and either no recorded loss or a loss belonging to another dispute (the loss record carries the dispute id the arm matches on, a soft-deleted order is left alone because the queue read filters it out so a stamp on one is never seen, and a row stamped before the id existed is treated as already recorded), and the won arm (chargebackWinClearData) clears only the stamps this handler itself wrote, matched by the dispute kind it now writes (row 1189) with its own sentence as the fallback on rows stamped before the kind existed, together with the loss that close recorded and the id it carried. Zero on the lost arm therefore means every order of the payment is already stamped, already closed as a loss, or is not one the queue can show; zero on the won arm means none is left to clear. The count is not the handler's signal either way - the notice it sends is counted from the orders it read and from the write below, which reads its own count for the orders it blocked.",
+    fnHash: "02d03f30194d5c17",
   },
   {
     rule: "A",

@@ -208,6 +208,25 @@ describe("clearing a row whose completion was refused", () => {
       expect([reason.slice(0, 20), completeOrders.mock.calls.length]).toEqual([reason.slice(0, 20), 1]);
     }
   });
+
+  it("asks for a capture state when the kind says completion_refused and the sentence was edited", async () => {
+    // Row 1189. The guard reads the kind now. Before it existed the sentence was the whole
+    // match, so an edit to the wording turned this guard off without a single writer
+    // changing - and the order completed with nobody having asked the provider anything.
+    db.orders.findUnique.mockResolvedValue(
+      stampedOrder({
+        reconciliationKind: "completion_refused",
+        reconciliationReason: "An older wording of the same fact.",
+      }),
+    );
+    captureStateAtProvider.mockResolvedValue("not-captured");
+
+    const { res } = await call();
+
+    expect(captureStateAtProvider).toHaveBeenCalledTimes(1);
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(completeOrders).not.toHaveBeenCalled();
+  });
 });
 
 describe("the reason that scopes the guard", () => {

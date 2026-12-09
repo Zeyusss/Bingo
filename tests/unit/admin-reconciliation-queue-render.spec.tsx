@@ -101,6 +101,21 @@ describe("the reconciliation queue screen", () => {
     expect(screen.getByText(/A payment landed on these orders/)).toBeTruthy();
   });
 
+  it("prints nothing for a stranded payment whose sentence was edited", async () => {
+    // Row 1189. This family's suppression compared the words, so an edit to the sentence
+    // put the paragraph back in the column on a row that still meant a payment landed on
+    // it. The kind decides now, the same way it does for the two families above.
+    const edited = "An older wording of the same fact.";
+    respondWith([
+      row({ reconciliationKind: "stranded_payment", reconciliationReason: edited }),
+    ]);
+    render(<ReconciliationQueuePage />);
+
+    await waitFor(() => expect(screen.getByText("Complete order")).toBeTruthy());
+    expect(screen.queryByText(edited)).toBeNull();
+    expect(screen.queryByText(DEFAULT_RECONCILIATION_REASON)).toBeNull();
+  });
+
   it("prints the payment method in words", async () => {
     respondWith([
       row(),

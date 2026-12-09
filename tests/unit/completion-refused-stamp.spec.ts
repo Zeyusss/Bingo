@@ -112,7 +112,12 @@ describe("a refused completion stamps the order for a person", () => {
       expect([arm.name, write.where.AND]).toEqual([arm.name, [unset("needsReconciliationAt")]]);
       expect([arm.name, write.data]).toEqual([
         arm.name,
-        { needsReconciliationAt: NOW, reconciliationReason: COMPLETION_REFUSED_RECONCILIATION_REASON },
+        {
+          needsReconciliationAt: NOW,
+          reconciliationReason: COMPLETION_REFUSED_RECONCILIATION_REASON,
+          // Row 1189: written in the same update as the sentence.
+          reconciliationKind: "completion_refused",
+        },
       ]);
       // The status is not in the write at all: the order stays where the sweeps and the
       // queue can see it as it was read.

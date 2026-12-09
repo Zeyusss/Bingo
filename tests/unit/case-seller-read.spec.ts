@@ -154,6 +154,9 @@ describe("the hand payout the panel must not offer", () => {
     expect(call.where).toEqual({ id: "order-1" });
     expect(call.select).toEqual({
       needsReconciliationAt: true,
+      // Row 1189: the kind decides the row's action, so it is one of the columns this read
+      // asks for. The sentence stays beside it as the fallback.
+      reconciliationKind: true,
       reconciliationReason: true,
       chargebackLostAt: true,
       chargebackLostMinor: true,

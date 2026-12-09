@@ -19,7 +19,7 @@ import {
   buyerReasonSentence,
   BUYER_REASON_SENTENCES,
 } from "../../utils/case-rules";
-import { isDisputeReconciliationReason } from "@packages/utils/reconciliation-reason";
+import { isDisputeReconciliation } from "@packages/utils/reconciliation-reason";
 import { createLogger } from "@packages/libs/logs/structured-logger";
 import { unset } from "@packages/libs/mongo/unset";
 import { findOrCreatePairConversation } from "@packages/utils/pair-conversation";
@@ -70,7 +70,7 @@ const refusedOrder = (order: any): string | null => {
   if (order?.refundStatus === "disputed") return BUYER_REASON_SENTENCES.order_disputed;
   // A chargeback on an order that kept its own refund state carries the stamp instead
   // (row 1104), and it is the same event for the buyer.
-  if (order?.needsReconciliationAt && isDisputeReconciliationReason(order?.reconciliationReason)) {
+  if (order?.needsReconciliationAt && isDisputeReconciliation(order)) {
     return BUYER_REASON_SENTENCES.order_disputed;
   }
   if (order?.refundStatus) return BUYER_REASON_SENTENCES.order_refunded;
@@ -745,6 +745,7 @@ export const getCase = async (req: Request, res: Response, next: NextFunction) =
         select: {
           needsReconciliationAt: true,
           reconciliationReason: true,
+          reconciliationKind: true,
           chargebackLostAt: true,
           chargebackLostMinor: true,
         },

@@ -44,7 +44,7 @@ jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
 }));
 
 import prisma from "@packages/libs/prisma";
-import { DISPUTE_RECONCILIATION_REASON } from "@packages/utils/reconciliation-reason";
+import { DISPUTE_RECONCILIATION_REASON, disputeStampWhere} from "@packages/utils/reconciliation-reason";
 import { closeLostChargeback } from "../../apps/order-service/src/controllers/order/reconciliation";
 import {
   chargebackLossStampWhere,
@@ -124,7 +124,10 @@ describe("closing a lost chargeback", () => {
       // it decided about.
       status: "Paid",
       needsReconciliationAt: { not: null },
-      reconciliationReason: DISPUTE_RECONCILIATION_REASON,
+      // Row 1189: the stamp is matched by its kind, with the sentence as the fallback for
+      // rows stamped before the kind existed. The arms are pinned one by one in
+      // tests/unit/reconciliation-kind.spec.ts.
+      OR: disputeStampWhere().OR,
     });
     expect(write.data.needsReconciliationAt).toBeNull();
     expect(write.data.chargebackLostMinor).toBe(48700);

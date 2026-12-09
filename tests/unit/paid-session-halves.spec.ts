@@ -131,6 +131,9 @@ describe("a paid order whose units are not held any more", () => {
         paymentIntentId: "pi_1",
         needsReconciliationAt: expect.any(Date),
         reconciliationReason: expect.stringContaining("stock"),
+        // Row 1189: the kind is written in the same update as the sentence, so a reader
+        // that asks which fact this stamp is does not have to match the words.
+        reconciliationKind: "stranded_payment",
       }),
     });
     expect(db.notifications.create).toHaveBeenCalledWith({

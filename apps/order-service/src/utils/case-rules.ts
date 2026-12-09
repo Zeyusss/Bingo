@@ -111,7 +111,7 @@ export type { NoRefundReason } from "@packages/utils/refund-copy";
 export const CASE_STATUSES = ["open", "awaiting_seller", "decided", "closed"] as const;
 export type CaseStatus = (typeof CASE_STATUSES)[number];
 
-import { isDisputeReconciliationReason } from "@packages/utils/reconciliation-reason";
+import { isDisputeReconciliation } from "@packages/utils/reconciliation-reason";
 
 const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
@@ -212,6 +212,7 @@ export const caseEligibility = (input: {
      */
     needsReconciliationAt?: Date | null;
     reconciliationReason?: string | null;
+    reconciliationKind?: string | null;
     fundsFrozenAt?: Date | null;
     estimatedDeliveryAt?: Date | null;
     deliveryStatus?: string | null;
@@ -242,7 +243,7 @@ export const caseEligibility = (input: {
   // The bank taking the payment back, on an order that kept its own refund state: the
   // dispute handler stamps those rather than overwriting them, and the stamp is the only
   // record that a chargeback is running.
-  if (order?.needsReconciliationAt && isDisputeReconciliationReason(order?.reconciliationReason)) {
+  if (order?.needsReconciliationAt && isDisputeReconciliation(order)) {
     return { allowed: false, reason: "order_disputed" };
   }
   if (order?.refundStatus) return { allowed: false, reason: "order_refunded" };

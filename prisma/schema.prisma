@@ -606,6 +606,11 @@ model orders {
   // Nullable: every order that completes normally leaves both unset.
   needsReconciliationAt DateTime?
   reconciliationReason   String?
+  /// Row 1189: which of the four facts this stamp is - stranded_payment, lost_claim,
+  /// dispute or completion_refused - written in the same update as the sentence, so a
+  /// reader no longer has to match the words. Absent on every row stamped before it, which
+  /// is why the sentence stays on the row and is read as the fallback.
+  reconciliationKind     String?
   // Who cleared that stamp, when, and why (row 206/215). Kept on the order so the
   // record of the decision survives with the order it was made about; the reason
   // is free text, which is why it is here and not in the audit row.

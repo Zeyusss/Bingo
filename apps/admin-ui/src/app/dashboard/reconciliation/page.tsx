@@ -23,9 +23,9 @@ import { REFUND_DECIDED_STATES } from "@packages/utils/order-status";
 import { isCashOnDelivery } from "@packages/utils/payment-method";
 import {
   COMPLETION_REFUSED_RECONCILIATION_REASON,
-  DEFAULT_RECONCILIATION_REASON,
-  isCompletionRefusedReconciliationReason,
-  isLostClaimReconciliationReason,
+  isCompletionRefusedReconciliation,
+  isLostClaimReconciliation,
+  isStrandedPaymentReconciliation,
 } from "@packages/utils/reconciliation-reason";
 import {
   chargebackCloseLabel,
@@ -47,6 +47,10 @@ export type ReconciliationQueueRow = {
   refundedMinor?: number | null;
   needsReconciliationAt: string;
   reconciliationReason?: string | null;
+  // Row 1189. Which of the four facts the stamp is, written with it. Absent on rows stamped
+  // before it existed, and the sentence below is then what decides - the predicates take the
+  // row so both are read in one place.
+  reconciliationKind?: string | null;
   createdAt: string;
   user?: { id: string; name: string } | null;
   shop?: { id: string; name: string } | null;
@@ -77,19 +81,25 @@ const methodLabel = (method?: string | null) => {
 // Nearly every row carries the same sentence, so it belongs in the header copy and
 // not in a column of its own. A row shows its reason only when it says something
 // the header does not.
-const ownReason = (reason?: string | null) => {
-  const trimmed = (reason ?? "").trim();
+const ownReason = (row: ReconciliationQueueRow) => {
+  const trimmed = (row.reconciliationReason ?? "").trim();
   if (!trimmed) return "";
   // The lost-claim sentence runs to 205 characters, which is thirteen lines in a
   // cell about 106px wide. It is the reason the row's action exists, so the row
   // says a short label beside that control and carries the whole sentence on it,
   // rather than trading a scannable column for a complete sentence.
-  if (isLostClaimReconciliationReason(trimmed)) return "";
+  if (isLostClaimReconciliation(row)) return "";
   // The completion-refused sentence is said once, in the action cell, for the same
   // reason: it is why the row's action exists, and a second copy in a 106px column is
   // the sliver the lost-claim row already stopped printing.
-  if (isCompletionRefusedReconciliationReason(trimmed)) return "";
-  return trimmed === DEFAULT_RECONCILIATION_REASON ? "" : trimmed;
+  if (isCompletionRefusedReconciliation(row)) return "";
+  // The third family is suppressed by its kind rather than by its words, for the same
+  // reason the other two are: the sentence is history and can be edited, and a row
+  // that still means a payment landed on it should not fill the column with a
+  // paragraph because someone changed a word. A row whose sentence is not one of
+  // ours still prints it, because that sentence is the only thing it has to say.
+  if (isStrandedPaymentReconciliation(row)) return "";
+  return trimmed;
 };
 
 // How long the order has been waiting. The queue is oldest first, so this is the
@@ -462,9 +472,9 @@ const ReconciliationQueuePage = () => {
                         {/* A lost-chargeback row says the same thing in the action cell,
                             in a column wide enough to read. Printing it here too put a
                             13-line sliver beside the sentence that repeats it. */}
-                        {ownReason(row.reconciliationReason) && !offersChargebackClose(row) && (
+                        {ownReason(row) && !offersChargebackClose(row) && (
                           <div className="mt-1 max-w-xs text-xs text-gray-500">
-                            {ownReason(row.reconciliationReason)}
+                            {ownReason(row)}
                           </div>
                         )}
                       </td>
@@ -536,7 +546,7 @@ const ReconciliationQueuePage = () => {
                             order cannot disagree. The generic note under the button stays on
                             these rows too - that is about what pressing it does - and the
                             button names both blocks. */}
-                        {isCompletionRefusedReconciliationReason(row.reconciliationReason) && (
+                        {isCompletionRefusedReconciliation(row) && (
                           <div
                             id={`completion-refused-why-${row.id}`}
                             className="mb-1 max-w-[18rem] text-[11px] leading-snug text-gray-500"
@@ -547,7 +557,7 @@ const ReconciliationQueuePage = () => {
                             {COMPLETION_REFUSED_RECONCILIATION_REASON}
                           </div>
                         )}
-                        {isLostClaimReconciliationReason(row.reconciliationReason) && (
+                        {isLostClaimReconciliation(row) && (
                           <div
                             id={`lost-claim-why-${row.id}`}
                             className="mb-1 max-w-[18rem] text-[11px] leading-snug text-gray-500"
@@ -622,9 +632,9 @@ const ReconciliationQueuePage = () => {
                               // this button does, so the button names it instead of printing a
                               // second block under itself.
                               aria-describedby={
-                                isCompletionRefusedReconciliationReason(row.reconciliationReason)
+                                isCompletionRefusedReconciliation(row)
                                   ? `completion-refused-why-${row.id} action-why-${row.id}`
-                                  : isLostClaimReconciliationReason(row.reconciliationReason)
+                                  : isLostClaimReconciliation(row)
                                     ? `lost-claim-why-${row.id}`
                                     : `action-why-${row.id}`
                               }
@@ -632,7 +642,7 @@ const ReconciliationQueuePage = () => {
                             >
                               {clearing === row.id ? "Completing..." : "Complete order"}
                             </button>
-                            {!isLostClaimReconciliationReason(row.reconciliationReason) && (
+                            {!isLostClaimReconciliation(row) && (
                               <p
                                 id={`action-why-${row.id}`}
                                 className="max-w-[18rem] text-[11px] leading-snug text-gray-500"

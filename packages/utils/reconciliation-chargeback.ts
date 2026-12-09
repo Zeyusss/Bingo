@@ -11,7 +11,7 @@
 // out - the clear action completes one whose units are back, and closes one whose
 // money already went back in full - and this must never be the way around either.
 import { unset } from "../libs/mongo/unset";
-import { isDisputeReconciliationReason } from "./reconciliation-reason";
+import { isDisputeReconciliation } from "./reconciliation-reason";
 
 export type LostChargebackCheck =
   | { ok: true }
@@ -32,8 +32,9 @@ export const lostChargebackCloseable = (order: {
   refundStatus?: string | null;
   refundedMinor?: number | null;
   reconciliationReason?: string | null;
+  reconciliationKind?: string | null;
 }): LostChargebackCheck => {
-  if (!isDisputeReconciliationReason(order.reconciliationReason)) {
+  if (!isDisputeReconciliation(order)) {
     return {
       ok: false,
       reason:
@@ -130,6 +131,7 @@ export type HandPayoutBlock =
 export const handPayoutBlockedByDispute = (order: {
   needsReconciliationAt?: Date | string | null;
   reconciliationReason?: string | null;
+  reconciliationKind?: string | null;
   chargebackLostAt?: Date | string | null;
   chargebackLostMinor?: number | null;
 }): HandPayoutBlock => {
@@ -147,7 +149,7 @@ export const handPayoutBlockedByDispute = (order: {
         "This payment was taken back through a chargeback, so the buyer already has the money. Recording a hand payout would pay them twice, so nothing was written and nothing should be sent by hand on this order.",
     };
   }
-  if (order.needsReconciliationAt && isDisputeReconciliationReason(order.reconciliationReason)) {
+  if (order.needsReconciliationAt && isDisputeReconciliation(order)) {
     return {
       blocked: true,
       lost: false,

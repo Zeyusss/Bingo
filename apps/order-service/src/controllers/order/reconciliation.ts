@@ -16,8 +16,8 @@ import {
 import { completeOrders, CouponCapReachedError, OutOfStockError } from "./shared";
 import { stampedOrderStatuses } from "../../utils/reconciliation-statuses";
 import {
-  DISPUTE_RECONCILIATION_REASON,
-  isCompletionRefusedReconciliationReason,
+  disputeStampWhere,
+  isCompletionRefusedReconciliation,
 } from "@packages/utils/reconciliation-reason";
 import { captureStateAtProvider } from "../../utils/payment-capture";
 import {
@@ -230,7 +230,7 @@ export const clearReconciliation = async (
     // claim, a dispute - completes exactly as it did before and never asks for a capture
     // state: those stamps are written about money the platform is already known to hold, and
     // a guard on all of them would refuse rows that are the queue's whole purpose.
-    if (isCompletionRefusedReconciliationReason(order.reconciliationReason)) {
+    if (isCompletionRefusedReconciliation(order)) {
       const capture = await captureStateAtProvider({
         id: order.id,
         paymentMethod: order.paymentMethod ?? null,
@@ -697,7 +697,10 @@ export const closeLostChargeback = async (
           // on the row that was read.
           status: order.status,
           needsReconciliationAt: { not: null },
-          reconciliationReason: DISPUTE_RECONCILIATION_REASON,
+          // Row 1189: the kind the dispute handler writes, or the sentence on a row stamped
+          // before the kind existed. Matching the sentence alone is what made an edited
+          // sentence turn this close into a write that matches nothing.
+          ...disputeStampWhere(),
           // The refund state this action read, for the same reason, when that state is
           // the one being abandoned: a refund that settled in between writes
           // "refunded" and makes this match nothing.
