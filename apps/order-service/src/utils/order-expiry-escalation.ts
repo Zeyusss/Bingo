@@ -128,29 +128,98 @@ export const escalateUnsettledOrder = async (
 // still saying the payment was open at expiry, for an order that has since been paid, and two
 // queues hold the same order with reasons that contradict each other.
 //
-// It is closed at the order's own write, because that is the moment the fact changes and the only
-// write that cannot race a sweep: the escalation claims the order on unset(needsReconciliationAt),
-// so once the payment has stamped the order that claim matches nothing, and a sweep transaction
-// that read the order before the stamp gets a write conflict on the document it is stamping. A
-// read-time join would hide the row while leaving it counted as work, and the count of rows that
+// It is closed at the order's own write, because that is the moment the fact changes and the write
+// that cannot race a sweep. The mechanism is the escalation's transaction, not its where clause: it
+// reads the order with findUnique, which locks nothing, then writes it with updateMany, and that
+// compare-and-set write holds a document lock on the order from the write until the transaction
+// commits or aborts. Three cases, and only the middle one aborts:
+//
+//   - The payment's stamp commits before the escalation reads. findUnique sees the new value, the
+//     unset(needsReconciliationAt) predicate matches nothing, the compare-and-set returns 0, and
+//     escalateUnsettledOrder returns false. No write conflict, no abort, and no row is created.
+//   - The stamp commits between the escalation's read and its commit. The transaction's snapshot is
+//     stale, the guarded write matches, and Mongo aborts at commit. This is the only case that is a
+//     write conflict, and the one Prisma throws as P2034. order-refund-record.ts:288-297 records the
+//     same pattern at this Prisma version, where the snapshot inside the transaction still shows the
+//     old value; that is evidence from the build of that path, written for a different writer, not a
+//     proof of driver timing.
+//   - The stamp arrives while the lock is held. It waits for the lock, then applies against the
+//     committed document and re-evaluates its own predicate.
+//
+// The outcome is the same in all three: no work item is left open behind the close. In the first and
+// second the row is never created. In the third the escalation commits and the payment's own write
+// closes the row it created, which is the write below. The where clause matching nothing is the
+// effect and not the guard: inside a transaction it can match a stale snapshot and lose at commit.
+//
+// The money path cannot lose that race in the same way. The payment's stamp is a single-document
+// updateMany outside any transaction, so it has no commit to be aborted at: it waits for the lock
+// and then applies against the committed document. And if it throws for any other reason,
+// createOrder's catch deletes the event claim and hands it back, so Stripe's retry is a fresh
+// attempt rather than a duplicate answered as one.
+//
+// A read-time join would hide the row while leaving it counted as work, and the count of rows that
 // need a person is the figure a person triages on.
 //
 // Closed through the decision columns rather than deleted, because the row is the record that the
-// question was owed and how it ended. decidedBy is left unset on purpose: no person decided this,
-// and a machine-written name in that column would read as one. The decision is payment_taken
-// because that is what happened to the money, which is the axis the closed set is defined on, and
-// the note says who closed the row and why so it cannot be read as an operator's finding.
+// question was owed and how it ended. decidedBy is left unset because no person decided this, and a
+// machine-written name in that column would read as one; decidedByType names the writer instead, so
+// "a machine closed this" is a value someone can query rather than an absence. The decision is
+// payment_taken because that is what happened to the money, which is the axis the closed set is
+// defined on, and the note says who closed the row and why so it cannot be read as an operator's
+// finding.
 const SUPERSEDING_DECISION: WorkItemDecision = "payment_taken";
 
 export const SUPERSEDED_BY_LATE_PAYMENT_NOTE =
   "Closed automatically when the payment landed: the provider reported this order's payment as succeeded after the checkout window, so the question this row was raised about has been answered. No person recorded this and no order state was changed here; the order's own reconciliation row carries the payment.";
 
+// The convention for decidedByType, stated once. The value is either a person's type ("admin") or
+// "system:<cause>", and anything beginning "system:" is a writer and not a person. This is the same
+// distinction audit-log.ts draws with actorType, where "system" is the service acting on its own
+// behalf. The column exists because an unset decidedBy cannot be told apart from a row written
+// before that column existed or by a writer that forgot to set it: absence says nothing, and a value
+// can be found by a query.
+// The prefix is exported on its own so a reader that counts machine closes filters on the same
+// string the writers build their value from. A second system writer that invented its own prefix
+// would be counted as a person's finding, which is how the figure goes quiet.
+export const SYSTEM_DECIDED_BY_PREFIX = "system:";
+
+export const SYSTEM_DECIDED_BY_LATE_PAYMENT = `${SYSTEM_DECIDED_BY_PREFIX}late-payment`;
+
+// What a close records: the decision, the note a person reads on the row, and the writer that made
+// it. The cause is named by the caller rather than fixed here, so a second automatic cause can be
+// added without the first one's meaning changing.
+export type SupersededExpiryOutcome = {
+  decision: WorkItemDecision;
+  note: string;
+  decidedByType: string;
+};
+
+export const LATE_PAYMENT_SUPERSEDES: SupersededExpiryOutcome = {
+  decision: SUPERSEDING_DECISION,
+  note: SUPERSEDED_BY_LATE_PAYMENT_NOTE,
+  decidedByType: SYSTEM_DECIDED_BY_LATE_PAYMENT,
+};
+
+// Where this sits, stated here for the caller, because the position is not obvious from the call
+// site. The close runs after the stamp's own write has committed, because that write is a single
+// document with no transaction to join: a failure there is logged and leaves the row undecided,
+// which is the state the queue exists to show.
+//
+// The invariant this function carries: it is the only writer of a decided row that is not a person.
+// A decided row is reachable two ways - the decide route, which requires an admin, and this close,
+// which names its cause through decidedByType. A machine close arriving any other way is a defect,
+// not a variation, and the queue's decision figure depends on it: everything this function writes
+// is counted in systemCloses and nothing else is.
 export const closeSupersededExpiryWorkItem = async (
   client: {
     reconciliation_work_items: { updateMany: (args: any) => Promise<{ count: number }> };
   },
   orderId: string,
   now: Date,
+  // The cause is named by the caller rather than fixed here: a close that fixed its decision here
+  // would record the wrong fact for a second cause, and the causes differ in exactly the thing the
+  // row exists to record.
+  outcome: SupersededExpiryOutcome = LATE_PAYMENT_SUPERSEDES,
 ): Promise<boolean> => {
   // The row is identified by the pair the table is unique on, so this needs no read of the order
   // first - and in particular no read of the expiry kind the payment write is about to replace.
@@ -158,8 +227,9 @@ export const closeSupersededExpiryWorkItem = async (
     where: { queue: ORDER_EXPIRY_QUEUE, subjectId: orderId, AND: [unset("decidedAt")] },
     data: {
       decidedAt: now,
-      decision: SUPERSEDING_DECISION,
-      decisionNote: SUPERSEDED_BY_LATE_PAYMENT_NOTE,
+      decision: outcome.decision,
+      decisionNote: outcome.note,
+      decidedByType: outcome.decidedByType,
     },
   });
   return closed.count > 0;

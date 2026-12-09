@@ -282,7 +282,8 @@ describe("a payment whose order lost its claim after the pre-split", () => {
     expect(stamp?.[0]?.data?.reconciliationReason).not.toBe(PAYMENT_UNCONFIRMED_AT_EXPIRY_REASON);
 
     // The queue half: the row the sweep raised for this order is closed, against the undecided
-    // filter the queue lists on, and no person is named as having decided it.
+    // filter the queue lists on, and no person is named as having decided it while the writer that
+    // did close it is named.
     const close = db.reconciliation_work_items.updateMany.mock.calls.find(
       (call: any[]) => call[0]?.where?.subjectId === "order-1",
     );
@@ -295,6 +296,9 @@ describe("a payment whose order lost its claim after the pre-split", () => {
     expect(close?.[0]?.data?.decidedAt).toBeInstanceOf(Date);
     expect(close?.[0]?.data?.decision).toBe("payment_taken");
     expect(close?.[0]?.data?.decidedBy).toBeUndefined();
+    // Absence of a person plus a named writer: the pair says a machine closed this row, where the
+    // absence alone could not be told from a row written before the column existed.
+    expect(close?.[0]?.data?.decidedByType).toBe("system:late-payment");
     expect(String(close?.[0]?.data?.decisionNote)).toContain("Closed automatically");
 
     // One queue, not two: the stamp is what puts the order on the orders queue, and the expiry row
