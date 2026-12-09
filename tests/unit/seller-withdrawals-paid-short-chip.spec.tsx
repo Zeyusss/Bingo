@@ -257,5 +257,27 @@ describe("a paid row that settled short on the seller's withdrawals page", () =>
       const short = served[i].status === "paid" && served[i].settledMinor != null && served[i].settledMinor < 45000;
       expect([served[i].id, amberRemaindersOf(tr).length]).toEqual([served[i].id, short ? 1 : 0]);
     });
+
+    // The settled figure is the one thing both guards exist for, and this is where the
+    // guard is pinned rather than the coercion inside the sentence. A row with no settled
+    // figure - absent from the payload, or present and null - has nothing to compare
+    // against the request, so the sub-line that does the comparing must not render at all.
+    // Loosen the amount cell's `!= null` to `!== null` and an absent figure reaches the
+    // arithmetic: the sentence reads a dash of 450.00 EGP requested, a dot, a dash more
+    // than you asked for - a claim about the money made out of nothing. The field cannot
+    // arrive absent today (`withdrawalView` maps it through `row.settledMinor ?? null`), so
+    // this is a defence against a future writer, and it is unpinned unless asserted here.
+    // The loop below has nothing to check if the table loses its no-figure shapes, and the
+    // row count above cannot notice: it is computed from the table, so it adapts to a table
+    // that has shrunk. Pin the invariant the loop depends on instead - every status carries
+    // both no-figure directions, the field absent from the payload and the field present
+    // and null - so a table that drops either one reds here rather than passing quietly.
+    const rowsWithoutFigure = served.filter((r) => r.settledMinor == null);
+    expect(rowsWithoutFigure).toHaveLength(statuses.length * 2);
+
+    rows.forEach((tr, i) => {
+      if (served[i].settledMinor != null) return;
+      expect([served[i].id, subLineOf(tr)]).toEqual([served[i].id, undefined]);
+    });
   });
 });
