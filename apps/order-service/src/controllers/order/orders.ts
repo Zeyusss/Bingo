@@ -87,9 +87,10 @@ const REFUND_LIST_MAX_PAGES = 5;
 // against, on money that has not come back - and a pending refund that fails later
 // leaves the buyer short of an amount the record already says was returned.
 //
-// refundIsUnsettled is the same rule the reconciliation queue and the
-// charge.refunded guard read, so the three cannot disagree about a status none of
-// them was written for: an unknown status is not settled.
+// refundIsUnsettled agrees on the unsettled statuses the reconciliation queue and
+// charge.refunded guard read: pending, requires_action and unknown are not settled.
+// This predicate stays stricter about failed and canceled refunds, which are not
+// money returned even though refundIsUnsettled treats those statuses as settled.
 const countsAsRefunded = (refund: any): boolean => refund?.status === "succeeded";
 
 const asAllocatableRefund = (refund: any): AllocatableRefund => ({
