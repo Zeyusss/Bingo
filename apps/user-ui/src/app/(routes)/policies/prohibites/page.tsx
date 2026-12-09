@@ -96,7 +96,7 @@ export default function Home() {
   <li className="flex gap-2">
     {/* <div className="w-3 h-1 bg-gray-700 rounded-full mt-2"></div> */}
     <p className="text-gray-500 text-[16px] ml-4">
-      -This policy is a part of our Terms of Use. By opening an Bingo shop, you’re agreeing to this policy 
+      -This policy is a part of our Terms of Use. By opening a Bingo shop, you’re agreeing to this policy 
       and our Terms of Use. If Bingo has reason to believe you, your <br />   &nbsp;&nbsp;&nbsp;content, or your use of the Services 
       violate our Terms, we may deactivate your content or suspend/terminate your account. Generally, Bingo 
       will notify you unless <br />   &nbsp;&nbsp;&nbsp; you’ve repeatedly violated our Terms or we have legal/regulatory reasons 
@@ -217,7 +217,7 @@ export default function Home() {
         <li>Individual or loose lithium ion batteries</li>
       </ul><br />
       <p className="text-gray-500  mb-3 ml-4">- Some ingredients are considered hazardous when found in certain contexts. Recalled Items or Items that May Pose a Health or Safety Hazard. Items that have been  <br/>&nbsp;  recalled by governments or manufacturers are prohibited from being sold on Bingo. A few examples of items that have been recalled are certain vintage Corning  &nbsp;&nbsp;&nbsp;  &nbsp;&nbsp;&nbsp; Ware percolators,lawn darts, and drop side cribs. </p>
-      <p className="text-gray-500  mb-3 ml-4">- Items that may pose a health or safety hazard are prohibited, even if they have not been the subject of a recall. This would include, for example, items that present <br/>&nbsp;  achoking, electrocution, or strangulation hazard. We rely on information from user reports and various government agencies to identify these items. </p>
+      <p className="text-gray-500  mb-3 ml-4">- Items that may pose a health or safety hazard are prohibited, even if they have not been the subject of a recall. This would include, for example, items that present a choking, electrocution, or strangulation hazard. We rely on information from user reports and various government agencies to identify these items. </p>
       <p className="text-gray-500  mb-3 ml-4">- Bingo prohibits certain loose or separable high-powered magnets that fit into a 2.25 inches long and 1.25 inches wide “small parts” cylinder and have a flux of 50<br/>&nbsp;  kG2 mm2 or more, because of the safety risk they pose if swallowed. </p>
        <strong className="text-gray-700 ml-4 text-bold text-[20px]">Weapons</strong>
       <p className="text-gray-500 ml-4 ">
@@ -262,7 +262,7 @@ export default function Home() {
   </p>
 < strong className="text-gray-700 ml-4 text-bold text-[18px]">More Details:</strong>
   <p className="text-gray-500  mb-3 ml-4">- Illegal items, items that promote illegal activity, and stolen items are not allowed on Bingo. Neither are certain items that are subject to complex legal regulations <br/> &nbsp;&nbsp;or registration systems. We require sellers to follow all applicable laws for the items they list. Listings may be unavailable for users in regions where the item is<br /> &nbsp; restricted to purchase or sell.</p>
-<p className="text-gray-500 ml-4">- Because Bingo is a Egyptian team, it’s important to abide by the laws of the markets in which you are selling. What is legal in one country may be illegal in another.   <br /> &nbsp;&nbsp;&nbsp;All forms of illegal activity are strictly prohibited. This includes, but is not limited to the sale of:</p>
+<p className="text-gray-500 ml-4">- Because Bingo is an Egyptian team, it’s important to abide by the laws of the markets in which you are selling. What is legal in one country may be illegal in another.   <br /> &nbsp;&nbsp;&nbsp;All forms of illegal activity are strictly prohibited. This includes, but is not limited to the sale of:</p>
 
  <ol className="list-decimal list-inside space-y-2 mt-2 text-gray-500 ml-8 ">
   <li>Unauthorized or counterfeit goods</li>
@@ -296,7 +296,7 @@ export default function Home() {
 
 <p className="text-gray-500 ml-4">
 - Given associated regulations, lottery tickets, cryptocurrency mining rigs, and current, exchangeable currency and postage may not be sold on Bingo.
-<br /> &nbsp;&nbsp;&nbsp;  We also prohibitthe sale of financial instruments such as stocks, bonds, and other securities.
+<br /> &nbsp;&nbsp;&nbsp;  We also prohibit the sale of financial instruments such as stocks, bonds, and other securities.
   Handmade items containing any of these items in a usable<br /> &nbsp;&nbsp;&nbsp; condition are also not allowed.
   Collectible postage or currency that priced at less than 1,000 USD are allowed unless subject to legal or other restrictions.<br /> &nbsp;&nbsp;&nbsp;
   Collectible currency may not be offered as 'unsearched' or as a mixed lot of unknown contents.

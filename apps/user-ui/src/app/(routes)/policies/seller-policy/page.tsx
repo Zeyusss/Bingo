@@ -76,7 +76,7 @@ export default function Home() {
     <p className="text-gray-500 text-[16px] ml-4">Bingo is a marketplace where you can sell your handmade goods, vintage items, and craft supplies directly to buyers around the world. We want to make sure that you and your buyers have a positive experience on Bingo. Please read on to find out more about your rights, as well as what is expected of you, as a seller.</p>
   <br/>
     <p className="text-gray-700 text-[16px] ml-4">
-    This policy is a part of our Terms of Use. By opening an Bingo shop, you’re agreeing to this policy and our Terms of Use:
+    This policy is a part of our Terms of Use. By opening a Bingo shop, you’re agreeing to this policy and our Terms of Use:
   </p>
   <ol className="list-decimal pl-5 space-y-1 text-gray-700 mt-2 ml-8 ">
     <li className="text-[18px] text-gray-700 text-semibold">Selling Basics
@@ -141,7 +141,7 @@ export default function Home() {
 <p className=" mb-4 text-gray-500 ml-4">  -We encourage you to be transparent about how your craft supplies were made and where your materials come from. You can disclose whether your items have social or environmental attributes, such as organic or recycled. You can also select the location of manufacture.</p>
   
   <strong><h1 className="text-gray-700 text-[18px]">b-What Can't be Sold on Bingo</h1></strong>
-  <p className=" mb-4 text-gray-500 ml-4">Even if they otherwise meet our marketplace criteria, prohibited items, services, and items that violate our intellectual property policies are not allowed to be sold on Bingo. All listings must offer an item for sale (which includes digitally delivered items, and can also include reserved listings). You may not create an Bingo listing for the purpose of sharing a referral code, posting a want ad, or similar activity that does not offer a physical or digital item for sale.<br/>
+  <p className=" mb-4 text-gray-500 ml-4">Even if they otherwise meet our marketplace criteria, prohibited items, services, and items that violate our intellectual property policies are not allowed to be sold on Bingo. All listings must offer an item for sale (which includes digitally delivered items, and can also include reserved listings). You may not create a Bingo listing for the purpose of sharing a referral code, posting a want ad, or similar activity that does not offer a physical or digital item for sale.<br/>
   Reselling is not allowed in the handmade category on Bingo. Reselling refers to listing an item as handmade when you were not involved in designing or making that item.<br/>
   Keep in mind that members or, in some cases third parties, may flag listings that appear to violate our policies for Bingo's review. Bingo may remove any listings that violate our policies. Note that listing fees are non-refundable. Bingo may also suspend or terminate your account for any violations and you'll still have to pay any outstanding fees on your Bingo statement. You can find more information in our Fees & Payments Policy.<br/>
   If you are raising money on behalf of a charity, you must obtain that charity’s consent.</p>
@@ -262,7 +262,7 @@ If you are unable to complete a transaction, you must notify the buyer via Messa
      
       <li>Contain graphic, mature, or obscene language or imagery, or any content that is subject to our mature content policy.</li>
       <li>Be about things outside the seller’s control, such as a shipping carrier, Bingo or a third party.</li>
-      <li>Include shillingor otherwise falsely inflate a shop’s review score.</li>
+      <li>Include shilling or otherwise falsely inflate a shop’s review score.</li>
       <li>Undermine the integrity of the Reviews system.</li>
       
         </ol>

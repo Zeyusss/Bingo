@@ -218,9 +218,9 @@ By leaving a review, video, or photograph, you acknowledge that your content may
   <li>Violates any of the rules described in our Prohibited Items Policy.</li>
 
  </ol>
-         <p className="text-gray-500  ml-2" >-iMembers may not use Bingo services such as Messages, Favorites, or Collections to make inappropriate use of otherwise compliant content, whether overtly or through contextualization. This includes, for example, the aggregation of content with the intent of sexualizing minors.
+         <p className="text-gray-500  ml-2" >-Members may not use Bingo services such as Messages, Favorites, or Collections to make inappropriate use of otherwise compliant content, whether overtly or through contextualization. This includes, for example, the aggregation of content with the intent of sexualizing minors.
 </p>
-<p className="text-gray-500  ml-2">-Some content on Bingo is subject to additional requirements. Please see the related sections above</p>
+<p className="text-gray-500  ml-2">-Some content on Bingo is subject to additional requirements. Please see the related sections above.</p>
 
 
  
@@ -230,7 +230,7 @@ By leaving a review, video, or photograph, you acknowledge that your content may
           <h2 className="text-2xl font-bold mb-4 text-gray-700">Order Issues & Returns</h2>
           <strong className="text-gray-700">Bingo’s Case System</strong>
      <p className="text-gray-500  ml-2">-Although Bingo is not directly involved in a transaction between a buyer and a seller, we provide a case system in the unlikely event that your order does not go as expected and you are unable to reach a resolution with the seller. If you experience an order issue, the first thing you must do is contact the seller through our contact us page or help center. Sellers should be given 48 hours to try to resolve the issue. After this period, you can use Bingo’s case system to alert Bingo of an unresolved order issue from the contact us page, or if an item you receive is not as described in the listing. These issues may be covered by Bingo’s Purchase Protection Program, including how to open a case and your eligibility for opening a case. Bingo will decide, in its sole discretion, if a transaction is granted eligibility under the Bingo Purchase Protection Program or not. Bingo reserves the right to change, suspend, or discontinue the program at any time, for any reason, and we will not be liable to you for the effect that any changes to the program may have on you. You have no legal claim under the Bingo Purchase Protection Program. In the event that Bingo does not refund you, this will not affect your claims against the seller from whom you purchased. Your legal rights remain intact.
-By using Bingo’s case system, you understand that Bingo may use your personal information for the purpose of resolving disputes with other members. A case can be opened up to 30 days after the order’s estimated delivery date. After that window has closed, the case can no longer be opened and Bingo cannot support an on-platform resolution for your order. However, you may still communicate directly with the seller to come to an off-platform resolution. Refunds issued by Bingo will be in your original form of payment, and if such payment is not available, an Bingo credit will be issued.
+By using Bingo’s case system, you understand that Bingo may use your personal information for the purpose of resolving disputes with other members. A case can be opened up to 30 days after the order’s estimated delivery date. After that window has closed, the case can no longer be opened and Bingo cannot support an on-platform resolution for your order. However, you may still communicate directly with the seller to come to an off-platform resolution. Refunds issued by Bingo will be in your original form of payment, and if such payment is not available, a Bingo credit will be issued.
 </p>
 <strong className="text-gray-700">Bingo’s Purchase Protection Program:</strong>
 <p className="text-gray-500  ml-2">-In many cases, order issues can be resolved directly with the seller, or items can be returned according to the seller’s return policy. However, we believe that you should always get the item you ordered or get your money back, so when those expectations aren’t met, Bingo will step in to support you. For purchases that never arrive, arrive late, arrive damaged, or do not match the listing description, Bingo decides each case as a full refund, a partial refund, no refund, or a replacement. A full refund is not guaranteed.
@@ -268,7 +268,7 @@ If an order does not meet the following expectations, the outcome may be a full 
   <li>The condition of the item is misrepresented (e.g., described as new but is used).</li>
 </ul></li>
 
-    <p className="text-gray-500  ml-2">-If Bingo determines that the above expectations are not met, either Bingo or the seller will be required to refund the order, including original shipping and <br />&nbsp;return shipping. Depending on the case specifics, and whether a return is requested, Bingo may refund the return shipping cost in the form of an Bingo <br />&nbsp;Credit.
+    <p className="text-gray-500  ml-2">-If Bingo determines that the above expectations are not met, either Bingo or the seller will be required to refund the order, including original shipping and <br />&nbsp;return shipping. Depending on the case specifics, and whether a return is requested, Bingo may refund the return shipping cost in the form of a Bingo <br />&nbsp;Credit.
 Some exclusions apply, subject to review by Bingo’s case system. Eligible buyers must have a registered account on Bingo in good standing (that<br />&nbsp; means you’re not violating any of Bingo’s policies). Abuse of this program could result in program exclusion at Bingo’s discretion.
 </p>
 <br/>
@@ -291,7 +291,7 @@ Some exclusions apply, subject to review by Bingo’s case system. Eligible buye
   <br /><strong className="text-gray-700  ml-4">Requesting a Cancellation:</strong><br />
 <p className="text-gray-500  ml-6">-A buyer can cancel a paid order, or a cash on delivery order that is still pending, from the order page until the seller packs it (while its status is Ordered). A cancelled paid order is refunded. Once the seller has packed the order, it can no longer be cancelled. If the item does not arrive, arrives damaged, or is not as described, message the seller and open a case, which can end in a full refund, a partial refund, no refund, or a replacement. Note that all cancellations must comply with our Anti- <br />&nbsp;&nbsp;Discrimination Policy.</p>
 <br /><strong className="text-gray-700  ml-4">Returning an Item:</strong><br />
-<p className="text-gray-500  ml-6">-Each seller has his or her own return policies, which should be outlined in their Shop Policies. Not all sellers accept returns.For returns on digital items, please <br />&nbsp;&nbsp;see seller listing.</p>
+<p className="text-gray-500  ml-6">-Each seller has his or her own return policies, which should be outlined in their Shop Policies. Not all sellers accept returns. For returns on digital items, please see the seller's listing.</p>
 
 {/* </section> */}
 

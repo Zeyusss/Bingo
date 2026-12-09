@@ -84,7 +84,7 @@ export default function Home() {
         policies, and technology to enforce our content moderation policies. As
         a baseline, <br />&nbsp;&nbsp;we work to remove harmful and fraudulent content from the
         platform. Beyond this, we also expect that content aligns with the
-        mission of our brand, and <br />&nbsp;&nbsp;we develop these policies with our co values
+        mission of our brand, and <br />&nbsp;&nbsp;we develop these policies with our core values
         in mind.
       </p><br />
       <p className="text-gray-500 text-[16px] ml-4">
@@ -126,7 +126,7 @@ export default function Home() {
       <li>Users: Listings can be reported directly to Bingo, such as through the ‘Report this Item to Bingo’ button on the bottom of each listing page.</li>
       <li>Regulatory reports: Inbound reports from government agencies help Bingo identify non-compliant sellers and content.</li>
       <li>Automated systems: Our automated systems attempt to identify violative content within seller content. Upon detection, the content is then reviewed and/or removed.</li>
-      <li>Internal agents: Bingo internal agents may scan Bingo to identify violating content.</li>
+      <li>Internal agents: Bingo internal agents may sca Bingo to identify violating content.</li>
     </ul>
         </section>
 

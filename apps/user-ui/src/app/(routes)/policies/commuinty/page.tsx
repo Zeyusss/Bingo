@@ -93,7 +93,7 @@ export default function Home() {
         <li>Respect other members’ privacy, and protect your own. Don't share private or personally identifying information in public areas of the site. This includes, but is not limited to, transaction details, personal contact details and the verbatim contents of private correspondence.</li>
         <li>Do not use community spaces to discuss interactions with Bingo representatives, or to share verbatim extracts of such conversations ( i.e., emails, DMs or messages, live chats etc.). Remember, most messages between you and Bingo are considered private correspondence and we ask that you respect this confidentiality. Please refer to our Privacy Policy for more information.</li>
         <li>Be honest and transparent about who you are. Don't use a fake identity.</li>
-        <li>Be respectful towards other sellers and, when in doubt, lead with kindness, assume best intentions and act on that basis. Don't use community spaces to publicly disparage a specific seller, an Bingo representative, shop, listing or category of item.</li>
+        <li>Be respectful towards other sellers and, when in doubt, lead with kindness, assume best intentions and act on that basis. Don't use community spaces to publicly disparage a specific seller, a Bingo representative, shop, listing or category of item.</li>
         <li>Don't use community tools or spaces to interfere with another seller’s business.</li>
         <li>Don't spam. This includes unsolicited or duplicate posts or links to your shop, fundraisers, surveys, social media or other promotional content.</li>
         <li>Don't use community spaces to coordinate pricing or off-platform transactions with other sellers.</li>
@@ -139,7 +139,7 @@ export default function Home() {
   <br/>
   <strong className=" font-bold mb-4 text-gray-700">Ranks you can earn in the Bingo Community include:</strong><br/>
   <ol className="list-decimal pl-5 space-y-1 text-gray-500 mt-2 ml-10 ">
-    <li>Bingo Seller: You have an Bingo shop.</li>
+    <li>Bingo Seller: You have a Bingo shop.</li>
     <li>Reader: You've read a few threads.</li>
     <li>Avid Reader: You've read a few more, and liked some posts, too.</li>
     <li>Community Navigator: You have a track record of reading the Forums and avidly share your appreciation for posts you like.</li>
@@ -194,11 +194,11 @@ export default function Home() {
         </section>
          <section id="section6" className="pt-[150px] ">
           <h2 className="text-2xl font-bold mb-4 text-gray-700">Branding Guidelines for Squads and Captains of Squads</h2>
-     <p className=" text-gray-500 ml-2">-Squads must adhere to these branding guidelines when identifying as an Bingo Seller Squad.
+     <p className=" text-gray-500 ml-2">-Squads must adhere to these branding guidelines when identifying as a Bingo Seller Squad.
         You can use the word Bingo in the name of your Squad. (e.g. Bingo <br />   &nbsp; Greek Squad, Brighton Bingo Squad). However, you cannot use the term ‘Bingo’ alone, or the Bingo logo by itself in your Squad name, or in any promotional <br />   &nbsp;&nbsp;materials that reference your Squad in any manner.
       </p>
        <br/>
-       <strong className=" font-bold mb-4 text-gray-700 ml-2">Things to keep in mind when creating an Bingo Squad Logo:</strong><br/>
+       <strong className=" font-bold mb-4 text-gray-700 ml-2">Things to keep in mind when creating a Bingo Squad Logo:</strong><br/>
         <ol className="list-decimal pl-5 space-y-1 text-gray-500  ml-10 ">
     <li>You cannot use the Bingo logo to promote your Squad without your Squad name included at any time.</li>
     <li>You can create a stand-alone Bingo Squad logo so long as your Squad name is clearly presented on the logo image.</li>
