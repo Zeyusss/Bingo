@@ -76,6 +76,8 @@ export type RefundOutcome =
         /** Row 1196: the provider holds this order's money in part, and says how much. */
         | "partial_at_provider"
         | "in_flight"
+        /** The order records money it still owes the buyer, so no amount on it has left. */
+        | "owed_to_buyer"
         | "refunded_without_amount"
         | "unknown_amount"
         | "unrecognised_refund_status"
@@ -106,6 +108,10 @@ const refundRecordOutcome = (
   order: {
     refundStatus?: string | null;
     refundedMinor?: number | null;
+    /** What the order still owes the buyer, written by the expiry writer when it commits a refund. */
+    refundOwedMinor?: number | null;
+    /** Money that actually moved, as opposed to money committed (order-refund-record.ts:47). */
+    refundSettledMinor?: number | null;
     total?: number | null;
   },
   totalMinor: number,
@@ -118,6 +124,57 @@ const refundRecordOutcome = (
   const known = totalMinor > 0;
 
   if (recorded > 0) {
+    // A recorded amount is not the same fact as money that left. The expiry writer
+    // (settle-pending-refund.ts: the day-old branch and the cash branch) writes the whole
+    // total into refundedMinor on an order whose refund a person still owes the buyer, and
+    // says so in its own comment: "A person owes this money, so the order records the
+    // amount committed". Read as an amount that came back, that figure answers
+    // refunded_in_full, and the clear cancels the order and stamps a note into refundNote
+    // saying the money was refunded on an order where nothing has been refunded.
+    //
+    // The debt is checked first because it is the writer's own statement of the debt and it
+    // still holds if the status was later flipped to "refunded" with the debt left on the
+    // row. The status arm names every decided state except "refunded", which cannot be
+    // refused here: "refunded" beside a recorded amount is the arm below, and that is the
+    // one the clear's main path needs. Moving the decided-states arm above this block
+    // instead would refuse every refunded order as in_flight, because the list includes
+    // "refunded" as well.
+    const owed = Number(order.refundOwedMinor ?? 0);
+    // The only field that separates money that moved from money committed (order-refund-record
+    // .ts:47), and it has to be read here because a settled partial beside a decided status is
+    // reachable: case-decision increments refundedMinor and order-refund-record moves this marker
+    // without touching refundStatus. A sentence that called the whole recorded figure committed
+    // would be false on that row, so the figure is named wherever it is non-zero.
+    const settled = Number(order.refundSettledMinor ?? 0);
+    const settledClause =
+      settled > 0
+        ? `${money(settled)} of that has settled; the rest is committed and has not moved.`
+        : "No settled amount is recorded on it, so the figure is the amount committed rather than money known to have moved.";
+    // The debt arm prints no settled figure at all, and both figures it does print are attributed
+    // to the record rather than to the world: the debt is not recorded minus settled - the
+    // expiry writer puts the whole order total in it, measured at 300 owed beside a 300 record and
+    // a 200 settled marker - so printing both invites a subtraction that does not reconcile and
+    // buries the one figure a person has to act on. The recorded total stays because it is what
+    // makes the row look refunded; the settled marker is a column beside the sentence. "This order
+    // records X still owed" stays true on a row whose figure is wrong, and points a person at the
+    // row instead of handing them an amount to send.
+    if (owed > 0) {
+      return {
+        kind: "refused",
+        reason: "owed_to_buyer",
+        completionRefusal: `This order records ${money(owed)} still owed to the buyer, against ${money(recorded)} of the ${money(totalMinor)} refunded. The clear cannot close the order as refunded until the buyer is paid.`,
+      };
+    }
+    if (status && status !== "refunded" && REFUND_DECIDED_STATES.includes(status)) {
+      return {
+        kind: "refused",
+        reason: "in_flight",
+        completionRefusal:
+          status === "disputed"
+            ? `This order records ${money(recorded)} of the ${money(totalMinor)} refunded and its payment is under a bank dispute. The money is not ours to refund, and completing the order would deliver it for money the bank is taking back.`
+            : `This order records ${money(recorded)} of the ${money(totalMinor)} refunded, and its refund status is "${status}". ${settledClause} The clear cannot close the order as refunded.`,
+      };
+    }
     if (!known) {
       return {
         kind: "refused",
@@ -133,6 +190,15 @@ const refundRecordOutcome = (
         completionRefusal: `The money came back in part: ${money(recorded)} of the ${money(totalMinor)} taken. The order is still open, so it cannot be closed as refunded.`,
       };
     }
+    // Read as refunded in full, and the clear's main path depends on it: no decided status
+    // beside an amount at the total is how a refund a person recorded on the order reads.
+    // The figure is weaker than it looks - refundedMinor counts money committed, not money
+    // that moved; refundSettledMinor is the one that counts what moved (order-refund-record
+    // .ts:47) - so this arm cannot be falsified from the row alone, and it is the same class
+    // of reading as the manual bug above. It stays because the status is the fact that tells
+    // the two apart: a decided status other than "refunded" is refused above this point.
+    // Do not turn this into a refusal: that breaks the clear for every refund already on an
+    // order's record.
     return {
       kind: "refunded_in_full",
       refundedMinor: recorded,
@@ -204,6 +270,8 @@ export const refundOutcome = (
   order: {
     refundStatus?: string | null;
     refundedMinor?: number | null;
+    refundOwedMinor?: number | null;
+    refundSettledMinor?: number | null;
     total?: number | null;
     /** Named in the refusal when the rail itself is why the question could not be put. */
     paymentMethod?: string | null;

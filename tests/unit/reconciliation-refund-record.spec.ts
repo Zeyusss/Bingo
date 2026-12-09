@@ -171,7 +171,12 @@ it("completes the record when the order knew of a smaller refund than the provid
 it("leaves an amount the order already records alone, and still states the outcome", async () => {
   // The other arm of refundOutcome: the order's own record is what proved the
   // refund. Nothing to add, but the status still says the money is back.
-  db.orders.findUnique.mockResolvedValue(stampedOrder({ refundedMinor: 30000, refundStatus: "pending" }));
+  //
+  // No refundStatus on this row on purpose. A decided status beside a full recorded amount is
+  // now refused before the amount is read, because that is the shape the expiry writer leaves
+  // on an order it still owes the buyer. The arm this case pins is the one with no status, and
+  // that is also the clear's main path.
+  db.orders.findUnique.mockResolvedValue(stampedOrder({ refundedMinor: 30000 }));
 
   const { res } = await call();
 
