@@ -209,7 +209,7 @@ describe("the watcher cannot silently stop watching", () => {
   });
 });
 
-describe("the alert keys on workflow names, not on the job ids that collide", () => {
+describe("the alert keys on workflow names, and each check name means one suite", () => {
   it("watches the names the two gating workflows actually carry", () => {
     const names = ["ui-e2e.yml", "e2e.yml"].map(
       (file) => (/^name: (.+)$/m.exec(read(`.github/workflows/${file}`)) || [])[1]
@@ -218,14 +218,12 @@ describe("the alert keys on workflow names, not on the job ids that collide", ()
     expect(triggerList.slice().sort()).toEqual(names.slice().sort());
   });
 
-  it("shares one job id between the two suites, which is why nothing may key on it", () => {
-    // The collision is real and deferred: renaming one side would fix the name
-    // and could drop that suite out of a required check list this repository's
-    // settings own, so it stays until someone can read them. Nothing in the
-    // alert may depend on the job id, and nothing does.
-    expect(jobIdsIn("ui-e2e.yml")).toEqual(["flows"]);
+  it("gives each suite its own check name, so evidence citing one names one suite", () => {
+    // Both workflows named their only job `flows` until 2026-12-09. The rename
+    // waited until the required status checks could be read: they are `main`,
+    // `typecheck` and `CodeQL`, so renaming this job changes no required check.
+    expect(jobIdsIn("ui-e2e.yml")).toEqual(["ui-flows"]);
     expect(jobIdsIn("e2e.yml")).toEqual(["flows"]);
-    expect(alertWorkflow).not.toContain("ui-flows");
   });
 
   it("keys a push run by its sha in both suites, so neither can supersede a push run", () => {
