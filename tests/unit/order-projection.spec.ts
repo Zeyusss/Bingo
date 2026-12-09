@@ -450,9 +450,12 @@ describe("the order an admin gets", () => {
   it("is the seller's shape without the personalisation, plus the buyer", async () => {
     const order = await runDetail("admin");
 
-    // `user` is the admin detail's own field: support has to be able to reach
-    // the person who paid, and the detail is the one place the email belongs.
-    expect(Object.keys(order).sort()).toEqual([...STAFF_KEYS, "user"].sort());
+    // Two fields are the admin detail's own:
+    // - `user`: support has to be able to reach the person who paid, and the detail is the
+    //   one place the email belongs;
+    // - `couponCodeUsed` (row 1355): the code string the order itself holds, so the screen
+    //   can name a code whose row no longer exists instead of printing nothing for it.
+    expect(Object.keys(order).sort()).toEqual([...STAFF_KEYS, "couponCodeUsed", "user"].sort());
     expect(order.items[0]).not.toHaveProperty("personalizationData");
   });
 });

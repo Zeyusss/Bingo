@@ -5,6 +5,7 @@ import axiosInstance from 'apps/admin-ui/src/utils/axiosInstance';
 import { useParams, useRouter } from 'next/navigation';
 import { formatEgp } from "@/utils/format-currency";
 import CaseRefundPanel from "./CaseRefundPanel";
+import { orderCouponUsedLabel, orderDiscountLine, orderDiscountParts } from "../../../utils/order-discount-line";
 
 
 interface OrderItem {
@@ -22,6 +23,8 @@ interface CouponCode {
   public_name: string;
   discountType: string;
   discountValue: number;
+  // Row 1355: when the code row was made, to tell a code created again after the order.
+  createdAt?: string | null;
 }
 
 interface ShippingAddress {
@@ -37,7 +40,9 @@ interface Order {
   status: string;
   total: number;
   discountAmount: number;
-  couponCode?: CouponCode;
+  couponCode?: CouponCode | null;
+  // Row 1355: the code string the order itself holds; its row may be gone.
+  couponCodeUsed?: string | null;
   createdAt: string;
   shippingAddress?: ShippingAddress;
   // The buyer, for the support role: the admin audience of the order details
@@ -103,6 +108,7 @@ const Page = () => {
   // it taken back, so neither a cash order waiting for the cash nor a refunded
   // one may wear the word. Same rule as the seller and buyer pages.
   const paid = order?.status === 'Paid' && !order?.refundStatus;
+  const couponUsed = order ? orderCouponUsedLabel(order.couponCode, order.couponCodeUsed, order.createdAt) : null;
   const [loading, setLoading] = useState(true);
   const [updating, setUpdating] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -265,21 +271,39 @@ const Page = () => {
                 <span className='font-bold text-blue-400'>{formatEgp(order.total)}</span>
               </div>
               {order.discountAmount > 0 && (
-                <div className="flex items-center gap-2">
+                // items-start, not items-center: a caveat can wrap to two or three lines, and a
+                // centred label then sits beside the middle line, with the value's first line
+                // above it and its last below. That is the raggedness the reviewer measured.
+                //
+                // A live code keeps the exact markup it had before this cut - one green span
+                // holding the whole line - so nothing about a signed row can move. Only a
+                // caveat splits into two spans: the amount stays green, and the note that says
+                // the terms are not shown takes the muted colour this page already uses for
+                // secondary text.
+                <div className="flex items-start gap-2">
                   <span className='font-semibold text-gray-300'>Discount:</span>
-                  <span className='text-green-400 font-semibold'>
-                    -{formatEgp(order.discountAmount)} (
-                    {order.couponCode?.discountType === "percentage"
-                      ? `${order.couponCode.discountValue}%`
-                      : `${order.couponCode?.discountValue} EGP`
-                    } off)
-                  </span>
+                  {(() => {
+                    const d = orderDiscountParts(order.discountAmount, order.couponCode, order.couponCodeUsed, order.createdAt);
+                    if (!d.caveat) {
+                      return (
+                        <span className='text-green-400 font-semibold'>
+                          {orderDiscountLine(order.discountAmount, order.couponCode, order.couponCodeUsed, order.createdAt)}
+                        </span>
+                      );
+                    }
+                    return (
+                      <span>
+                        <span className='text-green-400 font-semibold'>{d.amount}</span>{" "}
+                        <span className='text-gray-400'>({d.note})</span>
+                      </span>
+                    );
+                  })()}
                 </div>
               )}
-              {order.couponCode && (
+              {couponUsed && (
                 <div className="flex items-center gap-2">
                   <span className='font-semibold text-gray-300'>Coupon Used:</span>
-                  <span className='text-blue-400 font-semibold'>{order.couponCode.public_name}</span>
+                  <span className='text-blue-400 font-semibold'>{couponUsed}</span>
                 </div>
               )}
             </div>
