@@ -16,6 +16,9 @@ import {
 import axiosInstance from '../../utils/axiosInstance';
 import { convertToWebP } from "packages/utils/convertToWebP";
 
+const UPLOAD_FAILED =
+  'That image could not be uploaded. Try a different file.';
+
 interface RichTextEditorProps {
   value: string;
   onChange: (value: string) => void;
@@ -32,6 +35,9 @@ const RichTextEditor: React.FC<RichTextEditorProps> = ({
   const editorRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [isUploadingImage, setIsUploadingImage] = useState(false);
+  // A failed upload used to end at console.error, so the author saw the spinner
+  // stop and nothing inserted - the picture looked like it had been dropped.
+  const [uploadError, setUploadError] = useState<string | null>(null);
 
   const handleCommand = (command: string, value?: string) => {
     document.execCommand(command, false, value);
@@ -45,6 +51,7 @@ const RichTextEditor: React.FC<RichTextEditorProps> = ({
     if (!file) return;
 
     setIsUploadingImage(true);
+    setUploadError(null);
     
     try {
       const webpDataUrl = await convertToWebP(file);
@@ -63,9 +70,11 @@ const RichTextEditor: React.FC<RichTextEditorProps> = ({
         handleCommand('insertHTML', img);
       } else {
         console.error('Image upload failed:', response.data.message);
+        setUploadError(UPLOAD_FAILED);
       }
     } catch (error) {
       console.error('Error uploading image:', error);
+      setUploadError(UPLOAD_FAILED);
     } finally {
       setIsUploadingImage(false);
       
@@ -204,6 +213,15 @@ const RichTextEditor: React.FC<RichTextEditorProps> = ({
         />
       </div>
       
+      {uploadError && (
+        <p
+          role="alert"
+          className="border-b border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700"
+        >
+          {uploadError}
+        </p>
+      )}
+
       {/* Editor */}
       <div
         ref={editorRef}
