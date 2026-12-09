@@ -28,9 +28,15 @@ import {
   RESERVATION_REFUND_STATES,
   SELLER_ENTRY,
   SELLER_LEDGER_ACCOUNT,
+  chargebackDisputeKeyOf,
   chargebackEntryFor,
+  chargebackEntryForDispute,
   chargebackWonEntryFor,
+  chargebackWonEntryForDispute,
+  chargebackWonKeyOf,
   earningEntryFor,
+  legacyChargebackKeyOf,
+  legacyChargebackWonKeyOf,
   ledgerDirectionOf,
   reversalEntryFor,
   sellerEarningMinorOf,
@@ -152,7 +158,11 @@ export type LedgerRefusal = {
   movementKey: string;
   entryType: string;
   amountMinor: number;
-  reason: "earning-unknown" | "reversal-unwritable" | "chargeback-unknown";
+  reason:
+    | "earning-unknown"
+    | "reversal-unwritable"
+    | "chargeback-unknown"
+    | "chargeback-exceeds-earning";
   detail: string;
 };
 
@@ -251,13 +261,26 @@ export const syncSellerLedgerForOrder = async (
   // reversal already written. A second refund compares against that and not
   // against the original credit, or it would take back the first refund's share
   // again and leave the wallet short by it.
+  // The key comes back with the row because the chargeback arms are keyed per dispute:
+  // the credit a won dispute writes is sized from the debit written under that
+  // dispute's own key, and a debit written before the identity existed is found under
+  // the legacy key instead. Reading the amount back rather than recomputing it is the
+  // rule the per-order arm already states - a credit is what the ledger holds, never a
+  // second opinion about what the order was worth.
   const recordedRowsOf = async () =>
     (await client.ledger_entries.findMany({
       where: { orderId: order.id, account: SELLER_LEDGER_ACCOUNT },
-      select: { entryType: true, direction: true, amountMinor: true },
-    })) as Array<{ entryType: string; direction: string; amountMinor: number }>;
+      select: { entryType: true, direction: true, amountMinor: true, idempotencyKey: true },
+    })) as Array<{
+      entryType: string;
+      direction: string;
+      amountMinor: number;
+      idempotencyKey: string;
+    }>;
 
-  const totalsOf = (rows: Array<{ entryType: string; direction: string; amountMinor: number }>) => ({
+  const totalsOf = (
+    rows: Array<{ entryType: string; direction: string; amountMinor: number }>,
+  ) => ({
     credited: rows
       .filter((row) => row.entryType === SELLER_ENTRY.earning && row.direction === "credit")
       .reduce((sum, row) => sum + row.amountMinor, 0),
@@ -341,31 +364,123 @@ export const syncSellerLedgerForOrder = async (
   // having earned it: an order disputed before it was delivered has no earning row,
   // and debiting the wallet for it would charge the seller for money that was never
   // theirs and is not in the balance. The test is the row, not the intent.
+  //
+  // Both arms are planned per dispute, from the disputes the provider reported on this
+  // order. One key per order could not tell a second chargeback from a redelivery: the
+  // second dispute's debit was read as already written (the bank took the money twice
+  // and the wallet carried it once), and the single credit the old key allowed was
+  // sized from whatever debit the order held, which on a second dispute is the first
+  // dispute's - so a win on the second handed back money the bank had kept on the
+  // first. An order with no dispute record keeps the old arm: its rows predate the
+  // identity, and the keys they were written under stay valid.
+  const refusals: LedgerRefusal[] = [];
+  const disputes = (await client.chargeback_disputes.findMany({
+    where: { orderId: order.id },
+    select: { disputeId: true, state: true },
+    orderBy: { openedAt: "asc" },
+  })) as Array<{ disputeId: string; state: string }>;
   const chargebackRows = await recordedRowsOf();
   const chargebackTotals = totalsOf(chargebackRows);
-  const chargeback = chargebackTotals.credited > 0 ? chargebackEntryFor(order) : null;
-  if (chargeback && (await writePlanned(shopId, order.id, chargeback, client)) === "written") {
-    written.push(chargeback.idempotencyKey);
-  }
 
-  // A won dispute gives the money back. The debit above is right when the bank takes
-  // it; once the order is no longer disputed the seller is owed that money again, and
-  // nothing else in the tree writes that credit - so without this the wallet carries
-  // a loss that no longer exists and the seller stays short by it for good.
-  const afterChargeback = totalsOf(await recordedRowsOf());
-  const wonCredit = chargebackWonEntryFor(
-    order,
-    afterChargeback.chargedBack - afterChargeback.chargebackReversed,
-  );
-  if (wonCredit && (await writePlanned(shopId, order.id, wonCredit, client)) === "written") {
-    written.push(wonCredit.idempotencyKey);
+  if (chargebackTotals.credited > 0) {
+    if (disputes.length === 0) {
+      const chargeback = chargebackEntryFor(order);
+      if (chargeback && (await writePlanned(shopId, order.id, chargeback, client)) === "written") {
+        written.push(chargeback.idempotencyKey);
+      }
+
+      // A won dispute gives the money back. The debit above is right when the bank
+      // takes it; once the order is no longer disputed the seller is owed that money
+      // again, and nothing else in the tree writes that credit - so without this the
+      // wallet carries a loss that no longer exists and the seller stays short by it.
+      const afterChargeback = totalsOf(await recordedRowsOf());
+      const wonCredit = chargebackWonEntryFor(
+        order,
+        afterChargeback.chargedBack - afterChargeback.chargebackReversed,
+      );
+      if (wonCredit && (await writePlanned(shopId, order.id, wonCredit, client)) === "written") {
+        written.push(wonCredit.idempotencyKey);
+      }
+    } else {
+      // Debits first, oldest dispute first, each capped by what the wallet still holds
+      // for this order. The cap is read fresh inside the loop rather than once before
+      // it: the amount a dispute may take depends on what the disputes before it took,
+      // and a single read would let a second dispute compute against a balance the
+      // first had already spent.
+      for (const dispute of disputes) {
+        if (dispute.state === "won") continue;
+        const beforeRows = await recordedRowsOf();
+        const beforeDebit = totalsOf(beforeRows);
+        const ownKey = chargebackDisputeKeyOf(order.id, dispute.disputeId);
+        const plan = chargebackEntryForDispute(order, {
+          disputeId: dispute.disputeId,
+          alreadyTakenMinor: beforeDebit.chargedBack - beforeDebit.chargebackReversed,
+        });
+        if (plan.entry) {
+          if ((await writePlanned(shopId, order.id, plan.entry, client)) === "written") {
+            written.push(plan.entry.idempotencyKey);
+          }
+          continue;
+        }
+        // Nothing left to debit is not nothing to record: the dispute took money the
+        // wallet could not give up, and the platform carries it. Written where a person
+        // works through the ledger's holes rather than dropped because the balance was
+        // empty.
+        //
+        // Unless this dispute's own debit is already written: then its share is in the
+        // wallet, the "already taken" the cap reads is this row, and recording a
+        // shortfall would report the same loss twice on a dispute that is fully
+        // accounted for.
+        const ownDebitWritten = beforeRows.some((row) => row.idempotencyKey === ownKey);
+        if (plan.shortfallMinor > 0 && !ownDebitWritten) {
+          refusals.push(
+            await recordRefusal({
+              orderId: order.id,
+              shopId,
+              movementKey: chargebackDisputeKeyOf(order.id, dispute.disputeId),
+              entryType: SELLER_ENTRY.chargeback,
+              amountMinor: plan.shortfallMinor,
+              reason: "chargeback-exceeds-earning",
+              detail:
+                `the bank took this order's money again on dispute ${dispute.disputeId}, and the wallet had already given up all of this order's earning on an earlier dispute, so ${plan.shortfallMinor} minor units of this loss is the platform's and no debit could be written for it`,
+            }, client),
+          );
+        }
+      }
+
+      // Then the credits, one per won dispute, each sized by that dispute's own debit.
+      const afterDebits = await recordedRowsOf();
+      const rowsByKey = new Map(afterDebits.map((row) => [row.idempotencyKey, row]));
+      // A debit written before the identity existed can be claimed by one win and one
+      // only: the legacy credit's key is per order, and the flag stops a second won
+      // dispute from claiming the same row in the same pass.
+      let legacyDebitClaimed = false;
+      for (const dispute of disputes) {
+        if (dispute.state !== "won") continue;
+        const ownDebit = rowsByKey.get(chargebackDisputeKeyOf(order.id, dispute.disputeId));
+        let debitMinor = ownDebit ? Math.round(Number(ownDebit.amountMinor) || 0) : 0;
+        let creditKey = chargebackWonKeyOf(order.id, dispute.disputeId);
+        if (debitMinor <= 0 && !legacyDebitClaimed) {
+          const legacyDebit = rowsByKey.get(legacyChargebackKeyOf(order.id));
+          const legacyCredit = rowsByKey.get(legacyChargebackWonKeyOf(order.id));
+          if (legacyDebit && !legacyCredit) {
+            debitMinor = Math.round(Number(legacyDebit.amountMinor) || 0);
+            creditKey = legacyChargebackWonKeyOf(order.id);
+            legacyDebitClaimed = true;
+          }
+        }
+        const credit = chargebackWonEntryForDispute(order, { idempotencyKey: creditKey, debitMinor });
+        if (credit && (await writePlanned(shopId, order.id, credit, client)) === "written") {
+          written.push(credit.idempotencyKey);
+        }
+      }
+    }
   }
 
   // What is still owed and cannot be computed. Each of these is recorded rather than
   // skipped: a refund or a chargeback whose seller share cannot be sized is money
   // that moved with nothing in the wallet to show it, which is exactly the shape the
   // balance went wrong in before.
-  const refusals: LedgerRefusal[] = [];
   const settledOrder = settledViewOf(order);
   // Not gated on a credit having been written: an order whose fee was never
   // recorded wrote no earning row at all, and that is the case this exists for. A
@@ -386,23 +501,31 @@ export const syncSellerLedgerForOrder = async (
       }, client),
     );
   }
-  if (
-    order.refundStatus === "disputed" &&
-    order.fundsHeldBy === "platform" &&
-    orderMoneyOf(order).sellerEarning === null
-  ) {
-    refusals.push(
-      await recordRefusal({
-        orderId: order.id,
-        shopId,
-        movementKey: `order:${order.id}:chargeback`,
-        entryType: SELLER_ENTRY.chargeback,
-        amountMinor: 0,
-        reason: "chargeback-unknown",
-        detail:
-          "the platform fee was never recorded on this order, so the chargeback's debit cannot be computed",
-      }, client),
-    );
+  if (order.fundsHeldBy === "platform" && orderMoneyOf(order).sellerEarning === null) {
+    // The row the debit would have been keyed on, so a second dispute on the same order
+    // is a second hole rather than one already recorded: the same reason and a different
+    // key is a different movement.
+    const unknownKeys = disputes.length
+      ? disputes
+          .filter((dispute) => dispute.state !== "won")
+          .map((dispute) => chargebackDisputeKeyOf(order.id, dispute.disputeId))
+      : order.refundStatus === "disputed"
+        ? [`order:${order.id}:chargeback`]
+        : [];
+    for (const movementKey of unknownKeys) {
+      refusals.push(
+        await recordRefusal({
+          orderId: order.id,
+          shopId,
+          movementKey,
+          entryType: SELLER_ENTRY.chargeback,
+          amountMinor: 0,
+          reason: "chargeback-unknown",
+          detail:
+            "the platform fee was never recorded on this order, so the chargeback's debit cannot be computed",
+        }, client),
+      );
+    }
   }
   if (dropped) {
     refusals.push(

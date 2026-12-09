@@ -32,11 +32,8 @@ import './jobs/seller-ledger-repair.schedule';
 import { applyExpress4Compat } from "@packages/middleware/express4-compat";
 import { assertCouponUsageIndex } from './utils/coupon-usage-index';
 import { ensureCouponRedemptionIndex } from './utils/coupon-redemption-index';
-import {
-  assertLedgerEntryIndex,
-  assertLedgerRefusalIndex,
-  assertWithdrawalIndexes,
-} from "./utils/withdrawal-index";
+import { assertLedgerEntryIndex, assertLedgerRefusalIndex, assertWithdrawalIndexes } from "./utils/withdrawal-index";
+import { assertChargebackDisputeIndex } from "./utils/chargeback-dispute-index";
 import { assertShopRefundIndex } from "./utils/shop-refund-index";
 import { assertWithdrawalReferenceIndex } from "./utils/withdrawal-reference-index";
 import { createOrderLimiter } from './utils/create-order-limiter';
@@ -149,6 +146,12 @@ const start = async () => {
   // answering "what is stuck" and starts answering "how often it was noticed".
   const refusalIndex = await assertLedgerRefusalIndex(prisma);
   console.log(`ledger_refusals unique index in place: ${refusalIndex}`);
+  // The dispute record is the fourth index of this kind: one row per order and dispute,
+  // and the upsert that writes it is a read and a create without the unique key. A
+  // redelivered dispute event then inserts a second row for one dispute, and both of the
+  // ledger's chargeback arms are planned from a record that names the same dispute twice.
+  const disputeIndex = await assertChargebackDisputeIndex(prisma);
+  console.log(`chargeback_disputes unique index in place: ${disputeIndex}`);
   // The one index here that guards a read rather than a write: the wallet's reserved-refund
   // figure asks orders for one shop in a refund state, and without this pair it walks the
   // shop's orders and filters each row. The number stays right and the page gets slower every

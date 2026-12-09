@@ -11,7 +11,6 @@ import {
   DEFAULT_RECONCILIATION_REASON,
   DISPUTE_RECONCILIATION_REASON,
   LOST_CLAIM_RECONCILIATION_REASON,
-  disputeStampWhere,
 } from "@packages/utils/reconciliation-reason";
 import { DELIVERY_STATUSES, isDeliveryStatus } from "@packages/utils/delivery-status";
 import { NET_MONEY_SELECT, ORDER_STATUSES, countsAsSale, isOrderStatus, refundStillOwedMinor } from "@packages/utils/order-status";
@@ -34,6 +33,7 @@ import {
   chargebackLossRecorded,
   chargebackLossStampWhere,
   chargebackWinClearData,
+  chargebackWinClearWhere,
   handPayoutBlockedByDispute,
 } from "@packages/utils/reconciliation-chargeback";
 import { pathParam } from "@packages/middleware/params";
@@ -1523,7 +1523,8 @@ export const createOrder = async (
       const now = new Date();
       await prisma.orders.updateMany({
         where: won
-          ? // By reason alone, whatever the order's refund state. Narrowing
+          ? // Scoped to the dispute this event is about (row 1434). By reason alone,
+            // whatever the order's refund state. Narrowing
             // this to a queued refund left a paid order - stamped, with no
             // refund to resume - holding a stamp nothing would ever clear,
             // which is a row a person can see and cannot close. An order
@@ -1534,8 +1535,10 @@ export const createOrder = async (
             // system has just decided the buyer was not owed.
             // Row 1189: the stamp is matched by the kind the dispute handler
             // writes, with the sentence as the fallback for rows stamped before
-            // the kind existed.
-            disputeStampWhere(intentId)
+            // the kind existed. Row 1434: and by the dispute it belongs to, so a
+            // win on one dispute cannot take the stamp, and with it the loss a
+            // person recorded, off an order whose money the bank kept on another.
+            chargebackWinClearWhere(intentId, dispute.id)
           : // The stamp is the queue's only age signal - it sorts oldest first and
             // drives the dark row - so re-stamping a row that already waits would
             // move its timestamp to now and a row three days old would read "0 m"
@@ -1581,7 +1584,22 @@ export const createOrder = async (
       // and the stamp above cleared by the reason it was written for.
       const changed = await prisma.orders.updateMany({
         where: won
-          ? { paymentIntentId: intentId, refundStatus: "disputed" }
+          ? {
+              paymentIntentId: intentId,
+              refundStatus: "disputed",
+              // Row 1434, the same scope as the stamp above and for the same reason:
+              // clearing this on a win for another dispute would unblock shipping and
+              // resume refunds on an order whose own dispute is still open.
+              AND: [
+                {
+                  OR: [
+                    { chargebackDisputeId: null },
+                    { chargebackDisputeId: { isSet: false } },
+                    { chargebackDisputeId: dispute.id },
+                  ],
+                },
+              ],
+            }
           : {
               paymentIntentId: intentId,
               // An order already refunded on this payment keeps that state;
@@ -1605,6 +1623,39 @@ export const createOrder = async (
             },
         data: { refundStatus: won ? null : "disputed", updatedAt: now },
       });
+
+      // The dispute itself, recorded per order before anything reads the money.
+      //
+      // Both chargeback arms of the seller ledger are planned from these rows, and a
+      // dispute the record does not name is a dispute whose debit and credit cannot be
+      // told apart from another one's on the same order (rows 1434, 1437). One row per
+      // order because a payment can carry several, and each order carries its own share
+      // of the loss.
+      //
+      // A created event only fills the amount in. A redelivery of it must not put a
+      // dispute the bank has already decided back to "open": the debit would be planned
+      // again, and the credit a win owes would never be written because the row would no
+      // longer say the dispute was won.
+      const disputeState = won ? "won" : lost ? "lost" : closed ? "closed_other" : "open";
+      const providerAmountMinor = Number.isFinite(Number(dispute.amount))
+        ? Math.max(0, Math.round(Number(dispute.amount)))
+        : null;
+      for (const disputed of disputedOrders) {
+        await prisma.chargeback_disputes.upsert({
+          where: { orderId_disputeId: { orderId: disputed.id, disputeId: dispute.id } },
+          create: {
+            orderId: disputed.id,
+            disputeId: dispute.id,
+            paymentIntentId: intentId,
+            state: disputeState,
+            providerAmountMinor,
+            ...(closed ? { decidedAt: now } : {}),
+          },
+          update: closed
+            ? { state: disputeState, decidedAt: now, providerAmountMinor }
+            : { providerAmountMinor },
+        });
+      }
 
       // Only the orders this actually blocked: a refunded order, and one whose
       // refund is still owed, are skipped above.

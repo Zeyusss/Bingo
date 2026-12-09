@@ -37,6 +37,10 @@ jest.mock("@packages/libs/prisma", () => ({
     shops: {
       findUnique: async () => ({ sellers: { releaseDelayDays: 0 } }),
     },
+    // The writer plans both chargeback arms from the dispute record. These cases are
+    // about the arms' arithmetic on an order with no dispute, so the record is empty
+    // here; the per-dispute cases live in chargeback-per-dispute.spec.ts.
+    chargeback_disputes: { findMany: async () => [] },
     ledger_entries: {
       create: async ({ data }: any) => {
         if (mockDb.keys.has(data.idempotencyKey)) {

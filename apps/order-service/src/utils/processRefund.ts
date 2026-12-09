@@ -593,3 +593,59 @@ export const refundStateAtProvider = async (order: {
       return "unknown";
   }
 };
+
+/**
+ * What the payment provider says about one dispute.
+ *
+ * Row 1281. The reconciliation close records what the bank took on an order, and
+ * nothing on that order says whether the bank has decided at all: the stamp means "a
+ * dispute touched this payment", not "the dispute is over". A loss recorded on a live
+ * dispute writes off money the bank may still hand back, and the seller's card stops
+ * counting it as at risk - a figure that reads confidently wrong, which is worse than
+ * one that is missing.
+ *
+ * The four answers this tree acts on, and the fifth that is not an answer:
+ *
+ *   open          the provider has not decided it, so there is no loss to record yet
+ *   won           the money came back to the platform; nothing was lost
+ *   lost          the bank kept it, and only this answer lets the close record a loss
+ *   closed_other  closed with a status that is neither win nor loss - the safe reading
+ *                 is "not a win", so the debit stands and the row stays for a person
+ *   unreadable    the provider could not be asked. Not an answer, and the caller must
+ *                 refuse rather than guess in either direction.
+ *
+ * The mapping is the dispute handler's own (orders.ts), kept here because the two read
+ * the same provider fact: `warning_closed` and `prevented` never became a chargeback,
+ * so they are wins; only "lost" is a loss.
+ */
+export type DisputeProviderState = "open" | "won" | "lost" | "closed_other" | "unreadable";
+
+export const disputeStateAtProvider = async (disputeId: string): Promise<DisputeProviderState> => {
+  const id = String(disputeId ?? "").trim();
+  if (!id) return "unreadable";
+  try {
+    const dispute = await stripe.disputes.retrieve(id);
+    const status = String((dispute as any)?.status ?? "");
+    if (status === "lost") return "lost";
+    if (status === "won" || status === "warning_closed" || status === "prevented") return "won";
+    // Every other status the provider lists is a live dispute: needs_response,
+    // warning_needs_response, under_review. They are open in the only sense this
+    // function asks about - the bank has not finished with it.
+    if (
+      status === "needs_response" ||
+      status === "warning_needs_response" ||
+      status === "under_review"
+    ) {
+      return "open";
+    }
+    // A closed dispute with a status this build does not know. Not a win, and not a
+    // reason to let a loss be recorded either: the caller refuses and names it.
+    return status ? "closed_other" : "unreadable";
+  } catch (error: any) {
+    logger.error(
+      `Dispute ${id} could not be read from the payment provider: ${error?.message ?? error}. ` +
+        `Whether the bank decided it is unknown, so nothing may be recorded against it.`,
+    );
+    return "unreadable";
+  }
+};

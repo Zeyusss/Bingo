@@ -17,6 +17,10 @@ jest.mock("@packages/libs/prisma", () => {
       findMany: async () => [],
     },
     shops: { findUnique: async () => ({ sellers: { releaseDelayDays: null } }) },
+    // The writer plans both chargeback arms from the dispute record, so a fake without
+    // this collection is a fake the real writer cannot run against. Empty is the honest
+    // default here: this spec is about the direction column, on an order with no dispute.
+    chargeback_disputes: { findMany: async () => [] },
     ledger_entries: {
       findFirst: async () => null,
       findMany: async () => state.rows.map((r: any) => ({

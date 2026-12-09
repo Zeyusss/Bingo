@@ -1328,9 +1328,12 @@ model ledger_entries {
   //                    seller's (seller-ledger.ts, seller-ledger-write.ts)
   //   sale_reversal    the same sync, when a settled refund takes part of an
   //                    earning back
-  //   chargeback_loss  the same sync, when the bank took the order's money
+  //   chargeback_loss  the same sync, when the bank took the order's money. Its key
+  //                    carries the provider's dispute id, so a second dispute on the
+  //                    same order is a second debit rather than a row already written
   //   chargeback_won   the same sync, when a dispute was won and the money came
-  //                    back: the credit that reverses chargeback_loss
+  //                    back: the credit that reverses chargeback_loss, keyed on the
+  //                    same dispute id, so it can only give back what that dispute took
   //   refund           a case decision, or a manual refund (case-decision.ts)
   //   cod_settlement   a cash order settled: the decision, or the admin's confirm
   //                    (case-decision.ts, orders.ts)
@@ -1621,7 +1624,10 @@ model ledger_refusals {
   // What the movement is worth when that is known, in minor units. Zero when the
   // amount itself is what cannot be computed.
   amountMinor Int      @default(0)
-  // earning-unknown | reversal-unwritable | chargeback-unknown
+  // earning-unknown | reversal-unwritable | chargeback-unknown |
+  // chargeback-exceeds-earning: the bank took this order's money on a dispute and the
+  // wallet had already given up all of the order's earning on an earlier one, so the
+  // platform carries that part and no debit could be written for it.
   reason      String
   // Why, in words a person can act on.
   detail      String
@@ -1719,4 +1725,47 @@ model reconciliation_work_items {
 
   @@unique([queue, subjectId])
   @@index([queue, decidedAt, dueAt])
+}
+
+// One row per dispute the payment provider reports, per order of the payment it
+// was charged on.
+//
+// The order's own loss columns answer "what is recorded as lost right now"; this
+// table answers "which dispute, and what did the bank decide about it". Those are
+// two different questions, and treating the first as the second is how a loss, a
+// win and a credit get applied to the wrong dispute: a payment can carry a second
+// chargeback after the first, and an order whose loss belongs to dispute A must not
+// have it cleared by a win on dispute B.
+//
+// `state` is what the provider last said: `open` (created, not decided), `won`,
+// `lost`, or `closed_other` (closed with a status that is none of those - the safe
+// answer is "not a win", so the seller's debit stands and the order stays in the
+// queue). A created event never overwrites a decided row, because a redelivered
+// created event would otherwise put a decided dispute back to open.
+//
+// The seller's ledger keys both of its chargeback arms on this row's dispute id,
+// so a credit can only ever give back the money the same dispute took.
+model chargeback_disputes {
+  id              String    @id @default(auto()) @map("_id") @db.ObjectId
+  orderId         String    @db.ObjectId
+  // The provider's dispute id. Unique per order rather than globally: a dispute
+  // belongs to one charge, and its id can only reach the orders of that charge.
+  disputeId       String
+  paymentIntentId String
+  // open | won | lost | closed_other
+  state           String
+  // What the provider's dispute object says the bank took, in minor units. Null
+  // when the event carried no amount, which is not the same as zero.
+  providerAmountMinor Int?
+  // What a person recorded the bank took on this order, from the reconciliation
+  // close, and who recorded it. Null until that close runs.
+  lostMinor       Int?
+  lostAt          DateTime?
+  recordedBy      String?
+  openedAt        DateTime  @default(now())
+  decidedAt       DateTime?
+  updatedAt       DateTime  @updatedAt
+
+  @@unique([orderId, disputeId])
+  @@index([orderId])
 }

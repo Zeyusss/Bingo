@@ -422,6 +422,118 @@ export const chargebackWonEntryFor = (
 };
 
 /**
+ * The idempotency keys of a chargeback, and of the credit that gives it back.
+ *
+ * Both carry the provider's dispute id, and that is the whole of the fix this pair
+ * exists for: a payment can carry a second chargeback after the first, and a key that
+ * named only the order made the second dispute's debit look like a row already
+ * written - so the bank took the money twice and the wallet carried it once - while
+ * the one credit a key-per-order allows was sized from whatever debit the order held,
+ * which on a second dispute is the first dispute's. Two disputes, one debit and one
+ * credit between them, in whichever direction the second one happened to resolve.
+ */
+export const chargebackDisputeKeyOf = (orderId: string, disputeId: string): string =>
+  `order:${orderId}:chargeback:${disputeId}`;
+
+export const chargebackWonKeyOf = (orderId: string, disputeId: string): string =>
+  `order:${orderId}:chargeback:${disputeId}:won`;
+
+/**
+ * The two keys written before a chargeback carried its dispute's identity.
+ *
+ * Rows under them are not rewritten and stay valid: the unique index is on the key
+ * column, not on a shape, and a row that says `order:<id>:chargeback` still records
+ * the one debit that order had. What changes is that they are only written for an
+ * order that has no dispute record at all, and a credit may claim one only once, so
+ * a legacy debit can never be given back twice.
+ */
+export const legacyChargebackKeyOf = (orderId: string): string => `order:${orderId}:chargeback`;
+
+export const legacyChargebackWonKeyOf = (orderId: string): string =>
+  `order:${orderId}:chargeback:won`;
+
+/**
+ * The debit one dispute's chargeback needs, or the shortfall it cannot cover.
+ *
+ * The amount is the seller's share of the order - the same figure the per-order arm
+ * above debits - capped by what the wallet still holds for that order: `earning` less
+ * `alreadyTakenMinor`, the order's net chargeback position (every chargeback debit
+ * less every credit already written). The cap is the difference between charging a
+ * seller for money they had and charging them twice for one sale: when a second
+ * dispute takes an order the first already took, the wallet has nothing left to give,
+ * and the platform carries that part rather than the seller paying it twice.
+ *
+ * A capped debit is NOT silently reduced. `shortfallMinor` is what the dispute took
+ * that the wallet could not give up, and the writer records it in `ledger_refusals`
+ * with reason `chargeback-exceeds-earning`, which is a row a person works through -
+ * the money is then recorded as the platform's loss instead of vanishing from the
+ * books because the balance happened to be empty.
+ */
+export const chargebackEntryForDispute = (
+  order: OrderForLedger,
+  options: { disputeId: string; alreadyTakenMinor: number },
+): { entry: PlannedEntry | null; shortfallMinor: number } => {
+  // Only money the wallet credited may be taken back out of it, for the reason the
+  // per-order arm gives: a destination charge paid the seller directly and the bank
+  // took it from them, and an unknown destination is not a licence to debit.
+  if (order.fundsHeldBy !== "platform") return { entry: null, shortfallMinor: 0 };
+  const money = orderMoneyOf(order);
+  if (money.sellerEarning === null) return { entry: null, shortfallMinor: 0 };
+  const earningMinor = Math.round(money.sellerEarning * 100);
+  if (earningMinor <= 0) return { entry: null, shortfallMinor: 0 };
+
+  const taken = Math.max(0, Math.round(Number(options.alreadyTakenMinor) || 0));
+  const amountMinor = Math.min(earningMinor, earningMinor - taken);
+  if (amountMinor <= 0) {
+    // The order's whole earning is already given up. The dispute still took money;
+    // how much of the seller's share it could not reach is what a person has to see.
+    return { entry: null, shortfallMinor: Math.min(earningMinor, taken) };
+  }
+  return {
+    entry: {
+      entryType: SELLER_ENTRY.chargeback,
+      direction: "debit",
+      amountMinor,
+      availableAt: null,
+      memo: `Chargeback on order ${order.id}`,
+      idempotencyKey: chargebackDisputeKeyOf(order.id, options.disputeId),
+    },
+    shortfallMinor: 0,
+  };
+};
+
+/**
+ * The credit one won dispute needs, sized by that dispute's own debit.
+ *
+ * The rule the per-order arm states still holds - the credit is what the ledger
+ * actually holds as a chargeback debit, never the order's earning - but it is read per
+ * dispute now, so a win on the second dispute cannot hand back the first dispute's
+ * money. `debitMinor` is the row written under this dispute's key, and a dispute with
+ * no debit of its own gets no credit: there is nothing of it in the wallet to return.
+ *
+ * The key is passed in rather than built here for one case: a debit written before the
+ * identity existed is claimed under the legacy key, and only once (see
+ * legacyChargebackWonKeyOf).
+ */
+export const chargebackWonEntryForDispute = (
+  order: OrderForLedger,
+  options: { idempotencyKey: string; debitMinor: number },
+): PlannedEntry | null => {
+  const debit = Math.round(Number(options.debitMinor ?? 0));
+  if (!Number.isFinite(debit) || debit <= 0) return null;
+  return {
+    entryType: SELLER_ENTRY.chargebackReversal,
+    direction: "credit",
+    amountMinor: debit,
+    // Dated now, not undated: the money is the seller's the moment the dispute is won,
+    // and an undated credit is money the platform does not hold yet.
+    availableAt: new Date(),
+    memo: `Chargeback reversed on order ${order.id}`,
+    idempotencyKey: options.idempotencyKey,
+  };
+};
+
+/**
  * The identity of the refunds that settled a charge: their provider ids, sorted
  * and joined.
  *

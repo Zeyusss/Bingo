@@ -11,7 +11,7 @@
 // out - the clear action completes one whose units are back, and closes one whose
 // money already went back in full - and this must never be the way around either.
 import { unset } from "../libs/mongo/unset";
-import { isDisputeReconciliation } from "./reconciliation-reason";
+import { disputeStampWhere, isDisputeReconciliation } from "./reconciliation-reason";
 
 export type LostChargebackCheck =
   | { ok: true }
@@ -333,6 +333,37 @@ export const chargebackWinClearData = () => ({
   // The identity goes with the loss it belonged to. Left behind, it would make a
   // later dispute on this payment read as a re-delivery of the one that was won.
   chargebackDisputeId: null,
+});
+
+/**
+ * The where the won arm of the dispute handler writes by, scoped to the dispute it is
+ * about.
+ *
+ * The win used to clear every dispute-stamped order of the payment, and it could not
+ * do anything else: the stamp carried no dispute id, so "which dispute was won" was a
+ * question the row could not answer, and the answer taken was "all of them". A
+ * payment can carry a second chargeback after the first, and then the two questions
+ * have different answers: a win on dispute A must leave the loss a person recorded
+ * for dispute B exactly where it is, because the bank kept that money. Clearing it
+ * takes the figure off the order the hand-payout guard reads, and the ledger's credit
+ * arm then has nothing telling it which dispute the money came back for, so it hands
+ * the seller the first dispute's loss back as if it were the second's.
+ *
+ * So the write matches the dispute it is about and the rows that carry no identity at
+ * all. A row stamped before the field existed has no id, and a win is the only event
+ * that can ever take its stamp off: leaving those alone would hold them forever.
+ */
+export const chargebackWinClearWhere = (paymentIntentId: string, disputeId: string) => ({
+  AND: [
+    disputeStampWhere(paymentIntentId),
+    {
+      OR: [
+        { chargebackDisputeId: null },
+        { chargebackDisputeId: { isSet: false } },
+        { chargebackDisputeId: disputeId },
+      ],
+    },
+  ],
 });
 
 /**
