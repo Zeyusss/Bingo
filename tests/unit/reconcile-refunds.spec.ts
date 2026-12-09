@@ -59,6 +59,7 @@ import {
   settlePendingRefund,
 } from "../../apps/order-service/src/jobs/order-lifecycle.job";
 import { noCaseHoldsTheMoney } from "../../apps/order-service/src/utils/case-rules";
+import { chargebackLossAbsentWhere } from "@packages/utils/reconciliation-chargeback";
 import { unset } from "@packages/libs/mongo/unset";
 import cron from "node-cron";
 
@@ -750,6 +751,23 @@ describe("the refund sweep's selection", () => {
     // top-level ORs would mean one of them had replaced the other.
     expect(where.AND).toEqual(expect.arrayContaining([noCaseHoldsTheMoney()]));
     expect(where.OR).toBeUndefined();
+  });
+
+  it("keeps out an order whose payment the bank already took back, and reads the columns that answer it", async () => {
+    await refundSweep();
+
+    // A cancellation after a recorded loss used to queue a refund, and this sweep
+    // asks only the stamp and the cases - so it would try to send the buyer money the
+    // bank had already returned. The exclusion is the shared clause, in the same AND
+    // array as the other two guards, because a top-level OR would replace one of them.
+    const args = findMany().mock.calls[0][0];
+    expect(args.where.AND).toEqual(expect.arrayContaining([chargebackLossAbsentWhere()]));
+    expect(args.where.AND).toEqual(expect.arrayContaining([unset("needsReconciliationAt")]));
+    expect(args.where.OR).toBeUndefined();
+    // A sweep that cannot see the loss cannot exclude it: the projection carries the
+    // columns the clause asks about.
+    expect(args.select.chargebackLostAt).toBe(true);
+    expect(args.select.chargebackLostMinor).toBe(true);
   });
 
   it("reads the oldest first, with a page, so a backlog cannot starve the oldest order", async () => {

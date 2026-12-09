@@ -23,6 +23,7 @@ import { reconcileCouponUsage } from '../utils/coupon-usage-reconcile';
 import { reconcileReservedStock } from '../utils/stock-reconcile';
 import { releaseCouponClaim, sweepExpiredCouponClaims } from '../utils/coupon-claim';
 import { noCaseHoldsTheMoney } from '../utils/case-rules';
+import { chargebackLossAbsentWhere } from '@packages/utils/reconciliation-chargeback';
 import { refundDecidedAtAll } from '../utils/refund-obligations';
 import {
   recoveryEmailBackoffMs,
@@ -1036,7 +1037,13 @@ export const reconcileRefundsJob = scheduleJob('order-reconcile-refunds', '*/30 
         // Both of these are OR clauses of their own - unset() returns one - so
         // they go in an AND array. Spread side by side at the top level the
         // second replaced the first, and the sweep kept paying stamped orders.
-        AND: [notAwaitingReconciliation(), noCaseHoldsTheMoney()],
+        //
+        // The loss clause is here for the same reason as the stamp and it is not the
+        // same question: the stamp says a dispute has to be looked at, and the loss says
+        // the bank has already taken the money back. A refund queued after the close - by
+        // a cancellation - carries no stamp, so only this clause keeps the sweep from
+        // sending the buyer a payment they already have.
+        AND: [notAwaitingReconciliation(), noCaseHoldsTheMoney(), chargebackLossAbsentWhere()],
       },
       // One projection, shared with the CLI: the amount a person still owes is the
       // cap less the money that has gone back, so a field dropped here prices the

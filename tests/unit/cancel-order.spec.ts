@@ -46,6 +46,10 @@ jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
 
 import prisma from "@packages/libs/prisma";
 import { cancelOrder } from "../../apps/order-service/src/controllers/order";
+import {
+  chargebackLossAbsentWhere,
+  chargebackLossRecordedWhere,
+} from "@packages/utils/reconciliation-chargeback";
 
 const db = prisma as any;
 const oid = "64b7f0f0f0f0f0f0f0f0f0f0";
@@ -231,14 +235,17 @@ describe("cancelOrder", () => {
     const where = tx.orders.updateMany.mock.calls[0][0].where;
     // A seller marking Packed between the read and the claim must win: both
     // writes succeeding would refund the buyer and ship the goods.
-    expect(where).toMatchObject({
-      id: oid,
-      status: "Paid",
-      AND: [
+    expect(where).toMatchObject({ id: oid, status: "Paid" });
+    expect(where.AND).toEqual(
+      expect.arrayContaining([
         { deliveryStatus: "Ordered" },
         { OR: [{ refundStatus: null }, { refundStatus: { isSet: false } }] },
-      ],
-    });
+        // The loss question is part of the claim too: a loss landing between the
+        // read and the write makes this row a different row, and this write must
+        // not queue a refund on it.
+        chargebackLossAbsentWhere(),
+      ]),
+    );
   });
 
   // Row 324. The claim used to write the refund fields for every cancel. A
@@ -261,6 +268,48 @@ describe("cancelOrder", () => {
     expect(data.refundStatus).toBe("pending");
     expect(data.refundOwedMinor).toBe(10000);
     expect(data.refundNote).toEqual(expect.any(String));
+  });
+
+  it("cancels a lost-chargeback order without queueing a refund", async () => {
+    // The bank returned this payment when the chargeback was lost, so the buyer
+    // already has the money. Queueing a refund here asked a person, and the
+    // unattended sweep, to send it a second time.
+    const { res } = await run({
+      ...baseOrder,
+      status: "Paid",
+      paymentMethod: "Credit Card",
+      paymentIntentId: "pi_1",
+      chargebackLostAt: new Date(),
+      chargebackLostMinor: 10000,
+    });
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(processRefund).not.toHaveBeenCalled();
+    const data = tx.orders.updateMany.mock.calls[0][0].data;
+    expect(data.status).toBe("Cancelled");
+    expect(data.refundStatus).toBeNull();
+    expect(data.refundOwedMinor).toBeNull();
+    expect(data.refundNote).toBe(
+      "No refund is owed: the buyer's bank already returned this payment when the chargeback was lost.",
+    );
+  });
+
+  it("claims a lost-chargeback cancellation on the loss it read", async () => {
+    // The mirror of the guard above: on a row the route read as lost, the claim
+    // asks that the loss is still there. A win or a repair that cleared it between
+    // the read and the write must make this match nothing rather than cancel a row
+    // the decision no longer describes.
+    await run({
+      ...baseOrder,
+      status: "Paid",
+      paymentMethod: "Credit Card",
+      chargebackLostAt: new Date(),
+      chargebackLostMinor: 10000,
+    });
+
+    const where = tx.orders.updateMany.mock.calls[0][0].where;
+    expect(where.AND).toEqual(expect.arrayContaining([chargebackLossRecordedWhere()]));
+    expect(where.AND).not.toEqual(expect.arrayContaining([chargebackLossAbsentWhere()]));
   });
 
   it("does not refund when it loses the claim", async () => {

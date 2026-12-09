@@ -16,6 +16,12 @@
 // the already-recorded refund on the order instead of the route's pending one.
 import { unset } from "@packages/libs/mongo/unset";
 import { createLogger } from "@packages/libs/logs/structured-logger";
+import {
+  CHARGEBACK_LOSS_NO_REFUND_NOTE,
+  chargebackLossAbsentWhere,
+  chargebackLossRecorded,
+  chargebackLossRecordedWhere,
+} from "@packages/utils/reconciliation-chargeback";
 import { isCashOnDelivery as isCashOnDeliveryOrder } from "./payment-method";
 import { orderTotalMinor } from "./order-refund-record";
 import { giveBackCouponUse } from "./coupon-claim";
@@ -31,6 +37,10 @@ export type CancelableOrder = {
   total?: number | null;
   refundedMinor?: number | null;
   paymentMethod?: string | null;
+  // The loss the close records. Read by the claim because the shape it writes depends on it:
+  // a lost payment owes nothing, so the claim must not queue a refund on it.
+  chargebackLostAt?: Date | string | null;
+  chargebackLostMinor?: number | null;
 };
 
 export type CancelClaimResult = {
@@ -75,9 +85,15 @@ export const cancelOrderClaim = async (
   // `string | null | undefined` into a where clause.
   const couponCode = order.couponCode ? String(order.couponCode) : null;
   const userId = order.userId ? String(order.userId) : null;
+  // The loss question belongs to the claim, not only to the route that read the row. A
+  // loss landing between the read and this write makes the row a different row, and the
+  // shape written below was decided from the one that was read: a row being refunded must
+  // still carry no loss, and a lost row must still carry the loss the decision saw.
+  const lossRecorded = chargebackLossRecorded(order);
   const defaultGuard = [
     order.deliveryStatus ? { deliveryStatus: order.deliveryStatus } : unset("deliveryStatus"),
     unset("refundStatus"),
+    lossRecorded ? chargebackLossRecordedWhere() : chargebackLossAbsentWhere(),
   ];
   const { unitsAlreadyReturned } = options;
   const result = await tx.orders.updateMany({
@@ -91,21 +107,32 @@ export const cancelOrderClaim = async (
       // the full total on a row that was never paid, and for the length of
       // this request a "pending" refund the lifecycle job would act on.
       ...(order.status === "Paid"
-        ? {
-            refundStatus: "pending",
-            // Why it is pending, so a refund that gets stuck reaches the
-            // queue with a reason instead of a blank line.
-            refundNote: isCashOnDeliveryOrder(order.paymentMethod)
-              ? "The buyer paid in cash, so a person has to hand the cash back and record it."
-              : options.asAdmin
-                ? `An operator cancelled this order: ${options.operatorReason ?? ""}. The refund is with the payment provider and has not settled yet.`
-                : "The buyer cancelled: the refund is with the payment provider and has not settled yet.",
-            // What a person would owe if the retries stop helping.
-            refundOwedMinor: Math.max(
-              0,
-              orderTotalMinor(order.total) - Math.round(Number(order.refundedMinor ?? 0))
-            ),
-          }
+        ? lossRecorded
+          ? {
+              // The bank already returned this payment when the chargeback was lost, so
+              // the cancellation owes nothing. No refund status, no owed amount, and the
+              // sentence that says why: the close writes the same shape when it abandons a
+              // queued refund, and the sweep excludes a row carrying a loss, so no refund
+              // is ever sent on this payment.
+              refundStatus: null,
+              refundOwedMinor: null,
+              refundNote: CHARGEBACK_LOSS_NO_REFUND_NOTE,
+            }
+          : {
+              refundStatus: "pending",
+              // Why it is pending, so a refund that gets stuck reaches the
+              // queue with a reason instead of a blank line.
+              refundNote: isCashOnDeliveryOrder(order.paymentMethod)
+                ? "The buyer paid in cash, so a person has to hand the cash back and record it."
+                : options.asAdmin
+                  ? `An operator cancelled this order: ${options.operatorReason ?? ""}. The refund is with the payment provider and has not settled yet.`
+                  : "The buyer cancelled: the refund is with the payment provider and has not settled yet.",
+              // What a person would owe if the retries stop helping.
+              refundOwedMinor: Math.max(
+                0,
+                orderTotalMinor(order.total) - Math.round(Number(order.refundedMinor ?? 0))
+              ),
+            }
         : {}),
       ...(options.extraData ?? {}),
       updatedAt: new Date(),

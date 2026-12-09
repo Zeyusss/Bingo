@@ -70,6 +70,12 @@ export const PENDING_REFUND_SELECT = {
   refundNote: true,
   refundOwedMinor: true,
   refundSettledMinor: true,
+  // The loss columns the sweep's where now asks about. The projection is shared with the
+  // CLI and with every reader of a row this sweep hands on, and a projection that cannot
+  // see the loss cannot show that the exclusion is doing anything: the row would read as
+  // an ordinary owed refund with no way to tell it from one the bank already returned.
+  chargebackLostAt: true,
+  chargebackLostMinor: true,
 } as const;
 
 export type PendingRefundOrder = {

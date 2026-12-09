@@ -176,6 +176,31 @@ export const chargebackLossAbsentWhere = () => ({
   ],
 });
 
+/**
+ * The same question as a filter, answered the other way: the rows the bank has already
+ * taken the money back on.
+ *
+ * `chargebackLossRecorded` is the function; this is the clause that asks it of a write's
+ * where. A write that decides "no refund is owed" from the loss it read has to make that
+ * decision part of the write too, or a loss landing in between queues a refund on a payment
+ * the bank already returned.
+ */
+export const chargebackLossRecordedWhere = () => ({
+  OR: [
+    { chargebackLostAt: { isSet: true, not: null } },
+    { chargebackLostMinor: { gt: 0 } },
+  ],
+});
+
+/**
+ * The one sentence a cancellation writes when the bank already returned the money.
+ *
+ * Exported so the cancel route's answer and the claim's note cannot drift: the buyer
+ * reads one of them and the row keeps the other.
+ */
+export const CHARGEBACK_LOSS_NO_REFUND_NOTE =
+  "No refund is owed: the buyer's bank already returned this payment when the chargeback was lost.";
+
 export const handPayoutBlockedByDispute = (order: {
   needsReconciliationAt?: Date | string | null;
   reconciliationReason?: string | null;

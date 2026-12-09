@@ -28,7 +28,9 @@ import { recordReconciliation, refundIsUnsettled } from "../../utils/reconciliat
 import { unset } from "@packages/libs/mongo/unset";
 import { closeSupersededExpiryWorkItem } from "../../utils/order-expiry-escalation";
 import {
+  CHARGEBACK_LOSS_NO_REFUND_NOTE,
   chargebackLossAbsentWhere,
+  chargebackLossRecorded,
   chargebackLossStampWhere,
   chargebackWinClearData,
   handPayoutBlockedByDispute,
@@ -5169,11 +5171,19 @@ export const cancelOrder = async (
     // order - is cancelled and restocked with nothing to refund, and the
     // provider is never asked for a refund that was never paid.
     const nothingWasPaid = order.status !== "Paid";
+    // Whether the bank already took this payment back. A lost chargeback means the buyer
+    // has the money, so this cancellation owes nothing and must not queue a refund: the
+    // unattended sweep would try to send it, and a person would be asked to send it too.
+    // The claim asks the same question of the write, so a loss landing in between makes
+    // this claim match nothing instead of queueing a refund.
+    const lossRecorded = chargebackLossRecorded(order);
     let refundResult;
     try {
       refundResult = nothingWasPaid
         ? { refunded: false, pending: false, message: "Nothing was paid on this order." }
-        : await processRefund({
+        : lossRecorded
+          ? { refunded: false, pending: false, message: CHARGEBACK_LOSS_NO_REFUND_NOTE }
+          : await processRefund({
             id: order.id,
             paymentMethod: order.paymentMethod,
             paymentIntentId: order.paymentIntentId,
@@ -5502,11 +5512,13 @@ export const cancelOrder = async (
       ? nothingWasPaid
         ? null
         : "manual"
-      : refundResult?.refunded
-        ? "refunded"
-        : refundResult?.pending
-          ? "pending"
-          : "manual";
+      : lossRecorded
+        ? null
+        : refundResult?.refunded
+          ? "refunded"
+          : refundResult?.pending
+            ? "pending"
+            : "manual";
     // The row is what the buyer's page, the refund queue and a case all read, so
     // a write that did not land is not a log line: the money moved and the order
     // says nothing about it, and a case on this order can still decide a refund
@@ -5638,7 +5650,9 @@ export const cancelOrder = async (
       !refundRecorded && outcome === "refunded" ? "pending" : outcome;
     return res.status(200).json({
       success: true,
-      message: cancelledMessage(outcome, order.id, by, refundMethodFor(order), !refundRecorded),
+      message: lossRecorded
+        ? CHARGEBACK_LOSS_NO_REFUND_NOTE
+        : cancelledMessage(outcome, order.id, by, refundMethodFor(order), !refundRecorded),
       refund:
         buyerOutcome !== outcome && refundResult
           ? { ...refundResult, buyerOutcome }
