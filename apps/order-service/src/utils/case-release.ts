@@ -27,13 +27,25 @@
 // landed.
 import { unset } from "@packages/libs/mongo/unset";
 import { orderMoneyOf } from "@packages/utils/order-money";
+// The tokens the admin queue turns into sentences, imported rather than repeated:
+// two spellings of one reason is how a screen and the record start disagreeing.
+import {
+  RELEASE_REFUSED_EARNING_UNKNOWN,
+  RELEASE_REFUSED_FEE_ABOVE_KEPT,
+} from "@packages/utils/release-refusal";
 
 export type ReleaseOutcome =
   | { released: true; amountMinor: number; reason: "released" }
   | {
       released: false;
       amountMinor: 0;
-      reason: "cases_open" | "order_missing" | "already_released" | "earning_unknown" | "attempt_failed";
+      reason:
+        | "cases_open"
+        | "order_missing"
+        | "already_released"
+        | typeof RELEASE_REFUSED_EARNING_UNKNOWN
+        | typeof RELEASE_REFUSED_FEE_ABOVE_KEPT
+        | "attempt_failed";
     };
 
 /** The two case statuses that mean a case is still holding the order. */
@@ -91,19 +103,27 @@ export const releaseOrderMoneyIfLastCaseClosed = async (input: {
       orderId: input.orderId,
       caseId: input.caseId,
       now: input.now,
-      reason: "earning_unknown",
+      reason: RELEASE_REFUSED_EARNING_UNKNOWN,
     });
-    return { released: false, amountMinor: 0, reason: "earning_unknown" };
+    return { released: false, amountMinor: 0, reason: RELEASE_REFUSED_EARNING_UNKNOWN };
   }
   const amountMinor = Math.round(money.sellerEarning * 100);
   if (!Number.isFinite(amountMinor) || amountMinor < 0) {
+    // A different refusal from the one above, and the record now says so. The fee
+    // is recorded here - an order a coupon took to zero still carries its full fee
+    // (order-money.ts:111-117) - so the earning is negative because the fee is
+    // bigger than what the order kept. Writing "earning_unknown" made the admin
+    // queue tell an operator no fee was recorded on an order that has one, and sent
+    // them looking for a missing field instead of the coupon that zeroed the order.
+    // The non-finite arm cannot come out of two stored finite numbers; it is refused
+    // here rather than rounded, and it reads as the same cause.
     await writeReleaseMark(input.tx, {
       orderId: input.orderId,
       caseId: input.caseId,
       now: input.now,
-      reason: "earning_unknown",
+      reason: RELEASE_REFUSED_FEE_ABOVE_KEPT,
     });
-    return { released: false, amountMinor: 0, reason: "earning_unknown" };
+    return { released: false, amountMinor: 0, reason: RELEASE_REFUSED_FEE_ABOVE_KEPT };
   }
 
   // The count is read: a second release, from a retry or from another case that
@@ -180,7 +200,14 @@ export type ReleaseAttempt = {
 };
 
 /** The refusals a person has to settle, as opposed to the ones that resolve themselves. */
-const REFUSALS_A_PERSON_OWES = new Set(["earning_unknown", "order_missing"]);
+const REFUSALS_A_PERSON_OWES = new Set([
+  RELEASE_REFUSED_EARNING_UNKNOWN,
+  // A fee bigger than what the order kept is the same kind of debt to a person as a
+  // missing fee: nothing pays out until someone looks at the order. Left out of this
+  // set, the sweep logged it as "nothing to do" and the refusal read as resolved.
+  RELEASE_REFUSED_FEE_ABOVE_KEPT,
+  "order_missing",
+]);
 
 /**
  * The refusal mark on the order: why a person owes this one, which case's close

@@ -11,6 +11,8 @@ import HelpModal, { HelpSection } from "../../shared/components/HelpModal";
 import HelpButton from "../../shared/components/HelpButton";
 import toast from "react-hot-toast";
 import { formatEgp, orderStatusClass } from "@/utils/format-currency";
+import { hasReleaseRefusal } from "@packages/utils/release-refusal";
+import ReleaseRefusalNote from "./ReleaseRefusalNote";
 
 type OrdersApiResponse = {
   orders: any[];
@@ -311,82 +313,96 @@ const OrdersPage = () => {
               </TableRow>
             ) : (
               filteredOrders.map((order: any) => (
-                <TableRow key={order.id}>
-                  <TableCell className="text-center">
-                    <span className="text-gray-900 text-sm truncate">
-                      #{order.id.slice(-6).toUpperCase()}
-                    </span>
-                  </TableCell>
-                  <TableCell className="text-center">
-                    <span className="text-gray-900 text-sm truncate">
-                      {order.shop?.name ?? "Unknown Shop"}
-                    </span>
-                  </TableCell>
-                  <TableCell className="text-center">
-                    <span className="text-gray-900">
-                      {order.user?.name ?? "Guest"}
-                    </span>
-                  </TableCell>
-                  <TableCell className="text-center">
-                    <span>{formatEgp(order.total)}</span>
-                  </TableCell>
-                  <TableCell className="text-center">
-                    <span
-                      className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${orderStatusClass(
-                        order.status
-                      )}`}
-                    >
-                      {order.status}
-                    </span>
-                  </TableCell>
-                  <TableCell className="text-center">
-                    <span
-                      className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold ${
-                        order.deliveryStatus === "Delivered"
-                          ? "bg-green-100 text-green-800"
-                          : order.deliveryStatus === "Out for Delivery"
-                          ? "bg-blue-100 text-blue-800"
-                          : order.deliveryStatus === "Shipped"
-                          ? "bg-purple-100 text-purple-800"
-                          : order.deliveryStatus === "Packed"
-                          ? "bg-yellow-100 text-yellow-800"
-                          : "bg-gray-100 text-gray-800"
-                      }`}
-                    >
-                      {order.deliveryStatus}
-                    </span>
-                  </TableCell>
-                  <TableCell className="text-center">
-                    <span className="text-gray-700 text-sm">
-                      {new Date(order.createdAt).toLocaleDateString()}
-                    </span>
-                  </TableCell>
-                  <TableCell className="text-center">
-                    <div className="flex flex-col items-center gap-2">
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        className="text-blue-600 hover:text-blue-800 border-blue-200 hover:bg-blue-50"
-                        onClick={() =>
-                          (window.location.href = `/order/${order.id}`)
-                        }
+                <React.Fragment key={order.id}>
+                  <TableRow>
+                    <TableCell className="text-center">
+                      <span className="text-gray-900 text-sm truncate">
+                        #{order.id.slice(-6).toUpperCase()}
+                      </span>
+                    </TableCell>
+                    <TableCell className="text-center">
+                      <span className="text-gray-900 text-sm truncate">
+                        {order.shop?.name ?? "Unknown Shop"}
+                      </span>
+                    </TableCell>
+                    <TableCell className="text-center">
+                      <span className="text-gray-900">
+                        {order.user?.name ?? "Guest"}
+                      </span>
+                    </TableCell>
+                    <TableCell className="text-center">
+                      <span>{formatEgp(order.total)}</span>
+                    </TableCell>
+                    <TableCell className="text-center">
+                      <span
+                        className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${orderStatusClass(
+                          order.status
+                        )}`}
                       >
-                        Update Status
-                      </Button>
-                      {canResendConfirmation(order) && (
+                        {order.status}
+                      </span>
+                    </TableCell>
+                    <TableCell className="text-center">
+                      <span
+                        className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold ${
+                          order.deliveryStatus === "Delivered"
+                            ? "bg-green-100 text-green-800"
+                            : order.deliveryStatus === "Out for Delivery"
+                            ? "bg-blue-100 text-blue-800"
+                            : order.deliveryStatus === "Shipped"
+                            ? "bg-purple-100 text-purple-800"
+                            : order.deliveryStatus === "Packed"
+                            ? "bg-yellow-100 text-yellow-800"
+                            : "bg-gray-100 text-gray-800"
+                        }`}
+                      >
+                        {order.deliveryStatus}
+                      </span>
+                    </TableCell>
+                    <TableCell className="text-center">
+                      <span className="text-gray-700 text-sm">
+                        {new Date(order.createdAt).toLocaleDateString()}
+                      </span>
+                    </TableCell>
+                    <TableCell className="text-center">
+                      <div className="flex flex-col items-center gap-2">
                         <Button
                           variant="outline"
                           size="sm"
-                          className="text-gray-700 border-gray-200 hover:bg-gray-50"
-                          disabled={resendingId === order.id}
-                          onClick={() => resendConfirmation(order.id)}
+                          className="text-blue-600 hover:text-blue-800 border-blue-200 hover:bg-blue-50"
+                          onClick={() =>
+                            (window.location.href = `/order/${order.id}`)
+                          }
                         >
-                          {resendingId === order.id ? "Queueing..." : "Resend confirmation"}
+                          Update Status
                         </Button>
-                      )}
-                    </div>
-                  </TableCell>
-                </TableRow>
+                        {canResendConfirmation(order) && (
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            className="text-gray-700 border-gray-200 hover:bg-gray-50"
+                            disabled={resendingId === order.id}
+                            onClick={() => resendConfirmation(order.id)}
+                          >
+                            {resendingId === order.id ? "Queueing..." : "Resend confirmation"}
+                          </Button>
+                        )}
+                      </div>
+                    </TableCell>
+                  </TableRow>
+                  {/* A held order says why, on the line under it. The note is its
+                      own component: it measures the visible width of the table so a
+                      sentence cannot be clipped by the sideways scroll at 1024 and
+                      1280. Read only: nothing on this screen writes a refusal, a case
+                      or a release. */}
+                  {hasReleaseRefusal(order) ? (
+                    <TableRow className="bg-amber-50 hover:bg-amber-50">
+                      <TableCell colSpan={8} className="p-0">
+                        <ReleaseRefusalNote order={order} />
+                      </TableCell>
+                    </TableRow>
+                  ) : null}
+                </React.Fragment>
               ))
             )}
           </TableBody>

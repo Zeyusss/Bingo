@@ -54,6 +54,7 @@ import {
   getRecentOrders,
   getSellerOrders,
   getAdminOrders,
+  ORDER_ADMIN_RELEASE_REFUSAL_VIEW,
 } from "../../apps/order-service/src/controllers/order";
 import {
   orderDetailSelect,
@@ -114,6 +115,11 @@ const fullOrderRow = () => ({
   reconciliationClearedAt: null,
   reconciliationClearedBy: null,
   reconciliationClearedReason: null,
+  // The refusal a person owes. On the row, because the release wrote it there; a
+  // screen reading it is the whole point of the three fields.
+  releaseRefusedAt: new Date("2026-12-08T21:12:00Z"),
+  releaseRefusedReason: "earning_unknown",
+  releaseRefusedCaseId: "6512a1b2c3d4e5f607182944",
   items: [
     {
       id: "6512a1b2c3d4e5f60718293f",
@@ -851,6 +857,12 @@ describe("the admin order search", () => {
         "tookMoney",
         "feeRecorded",
         "refundReserved",
+        // The refusal a person has to settle, which the queue shows beside the
+        // held order. Admin only: the buyer's and the seller's lists must not
+        // carry it, and the specs below pin that.
+        "releaseRefusedReason",
+        "releaseRefusedCaseId",
+        "releaseRefusedAt",
       ].sort(),
     );
     expect(orders[0].user).toEqual({ id: BUYER_ID, name: "Zeyad" });
@@ -882,5 +894,75 @@ describe("the admin order search", () => {
     expect(args.select.shop.select).toEqual({ id: true, name: true });
     expect(args.select).not.toHaveProperty("refundNote");
     expect(args.select).not.toHaveProperty("needsReconciliationAt");
+  });
+});
+
+// The refusal an order's release left behind, on the one list that shows the
+// held order and nowhere else.
+//
+// The mark was written and read by nothing, so an admin looking at an order
+// whose money was held saw no reason on it. The admin orders queue carries it
+// now. The two other lists spread the same line view and must not: a refusal
+// names a case decision, which is operator vocabulary, and neither a buyer nor a
+// seller has a page to read it on.
+describe("the refusal a person has to settle", () => {
+  const runAdminList = async () => {
+    const res = makeRes();
+    const next = jest.fn();
+    db.orders.count.mockResolvedValue(1);
+    await getAdminOrders({ query: {} } as any, res, next);
+    expect(next).not.toHaveBeenCalled();
+    return res.json.mock.calls[0][0].orders;
+  };
+
+  const runBuyerList = async () => {
+    const res = makeRes();
+    const next = jest.fn();
+    await getUserOrders({ user: { id: BUYER_ID }, query: {} } as any, res, next);
+    expect(next).not.toHaveBeenCalled();
+    return res.json.mock.calls[0][0].orders;
+  };
+
+  const runSellerList = async () => {
+    const res = makeRes();
+    const next = jest.fn();
+    await getSellerOrders({ seller: { id: "seller-1" }, query: {} } as any, res, next);
+    expect(next).not.toHaveBeenCalled();
+    return res.json.mock.calls[0][0].orders;
+  };
+
+  it("travels on the admin's list, so the queue can say why the order is held", async () => {
+    const orders = await runAdminList();
+
+    expect(orders[0].releaseRefusedReason).toBe("earning_unknown");
+    expect(orders[0].releaseRefusedCaseId).toBe("6512a1b2c3d4e5f607182944");
+    expect(orders[0].releaseRefusedAt).toEqual(new Date("2026-12-08T21:12:00Z"));
+    // The mock returns the whole row whatever the select says, so only the select
+    // can hold this: drop one of these from it and the field vanishes from the
+    // queue with every assertion above still green.
+    //
+    // Asserted against the view itself rather than against three names: the three
+    // names cover today's fields, and a fourth added to the view would reach the
+    // select and the response with this case still green. This one grows with it.
+    const view = Object.keys(ORDER_ADMIN_RELEASE_REFUSAL_VIEW);
+    expect(view.length).toBeGreaterThan(0);
+    for (const key of view) {
+      expect(db.orders.findMany.mock.calls[0][0].select[key]).toBe(true);
+      expect(orders[0]).toHaveProperty(key);
+    }
+  });
+
+  it("stays off the buyer's list and the seller's list", async () => {
+    const buyer = await runBuyerList();
+    const seller = await runSellerList();
+
+    for (const row of [buyer[0], seller[0]]) {
+      expect(row).not.toHaveProperty("releaseRefusedReason");
+      expect(row).not.toHaveProperty("releaseRefusedCaseId");
+      expect(row).not.toHaveProperty("releaseRefusedAt");
+    }
+    for (const call of [db.orders.findMany.mock.calls[0], db.orders.findMany.mock.calls[1]]) {
+      expect(call[0].select).not.toHaveProperty("releaseRefusedReason");
+    }
   });
 });
