@@ -8,6 +8,7 @@ import {
   netSaleOrderWhere,
   saleOrderWhere,
 } from "@packages/utils/order-status";
+import { chargebackLossRecorded } from "@packages/utils/reconciliation-chargeback";
 import { splitPercentages } from "@packages/utils/percent-split";
 
 const COUNTRY_COORDS: Record<string, { lat: number; lng: number }> = {
@@ -324,9 +325,12 @@ export async function fetchShopStats(sellerId: string) {
   const refundsTotal =
     revenueRows.reduce((sum, order) => sum + Number(order.total ?? 0), 0) - totalRevenue;
   // The money in open chargebacks, reported beside the revenue rather than
-  // subtracted from it: the bank has taken nothing yet (row 840).
+  // subtracted from it: the bank has taken nothing yet (row 840). A dispute the bank
+  // has decided is not open - the close records the loss and leaves the status
+  // "disputed", so the status alone would carry a final loss for ever - and the card
+  // says "open chargebacks", which has to be the population it counts.
   const atRiskTotal = revenueRows
-    .filter((order) => order.refundStatus === "disputed")
+    .filter((order) => order.refundStatus === "disputed" && !chargebackLossRecorded(order))
     .reduce((sum, order) => sum + atRiskOf(order), 0);
 
   return {

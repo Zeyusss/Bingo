@@ -5,6 +5,7 @@ import { DELIVERY_STATUSES, isDeliveryStatus } from "@packages/utils/delivery-st
 import { escapeRegex } from "@packages/libs/validation/escape-regex";
 import { orderIdSearchClause, sellerDeliveryWhere } from "../../utils/order-list-filters";
 import { NET_MONEY_SELECT, atRiskOf, refundOwedOf } from "@packages/utils/order-status";
+import { chargebackLossRecorded } from "@packages/utils/reconciliation-chargeback";
 import { orderMoneyOf } from "@packages/utils/order-money";
 
 // The seller's payments page: the orders the platform has collected money for,
@@ -186,6 +187,11 @@ export const getSellerPayments = async (
     // A chargeback is not a refund: the bank has taken nothing yet and may take
     // nothing. It is reported beside the net figure rather than subtracted from
     // it, and what is at risk is what is still on the order (row 840).
+    //
+    // Only while no loss is recorded. A lost chargeback keeps `refundStatus`
+    // "disputed" - the close records the loss and leaves the flag, because clearing
+    // it would make the order shippable and refundable again - so the status alone
+    // reports a final loss as money still in play, and nothing ever reduces it.
     let atRiskTotal = 0;
     // What is waiting to be sent: a hand refund's reservation, or a queued refund
     // the provider has not settled. Never subtracted - the money has not gone
@@ -204,7 +210,9 @@ export const getSellerPayments = async (
       grossRevenue += gross;
       refundsTotal += gross - money.netRevenue;
       totalRevenue += money.netRevenue;
-      if (order.refundStatus === "disputed") atRiskTotal += atRiskOf(order);
+      if (order.refundStatus === "disputed" && !chargebackLossRecorded(order)) {
+        atRiskTotal += atRiskOf(order);
+      }
       owedTotal += refundOwedOf(order);
       if (money.platformFee === null || money.sellerEarning === null) {
         unrecordedFeePayments += 1;
