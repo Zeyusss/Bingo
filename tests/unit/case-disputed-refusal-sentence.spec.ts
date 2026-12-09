@@ -92,14 +92,30 @@ describe("a case refused on a disputed order", () => {
   });
 
   it("leaves every other refund state on the refunded sentence", () => {
-    // The refusal is the same and the words are not: only the chargeback is a
-    // different thing happening to the money.
-    for (const state of ["refunded", "pending", "manual", "manual_pending", "failed"]) {
+    // The refusal is the same and the words are not: the chargeback is a different
+    // thing happening to the money, and so is a hand payout that is approved and not
+    // yet sent. Those two are named; everything else keeps the sentence that is true
+    // of it, which is that a refund already happened.
+    for (const state of ["refunded", "pending", "manual", "manual_settled", "failed"]) {
       expect(caseEligibility({ order: order(state), helpRequest, openCase: null, now })).toEqual({
         allowed: false,
         reason: "order_refunded",
       });
     }
+  });
+
+  it("tells a buyer whose hand payout is owed that it is owed, not that it was paid", () => {
+    // Row 1460. The gate is unchanged - one refund decision per order, so a second
+    // case cannot open - and only the sentence was wrong: "This order was already
+    // refunded" over manual_pending tells a cash buyer their money came back when
+    // nobody has sent it.
+    expect(caseEligibility({ order: order("manual_pending"), helpRequest, openCase: null, now })).toEqual({
+      allowed: false,
+      reason: "order_refund_owed",
+    });
+    expect(buyerReasonSentence("order_refund_owed")).toBe(
+      "This order already has a refund approved and it is being paid out by hand, so you cannot open another case.",
+    );
   });
 
   it("tells the buyer that on the help-request path", async () => {

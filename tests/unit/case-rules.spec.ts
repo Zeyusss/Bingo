@@ -84,6 +84,9 @@ describe("whether a case may open", () => {
     ["no help request", { order, helpRequest: null, now: later }, "no_help_request"],
     ["a cancelled order", { order: { ...order, status: "Cancelled" }, helpRequest: help, now: later }, "order_cancelled"],
     ["an order already refunded", { order: { ...order, refundStatus: "refunded" }, helpRequest: help, now: later }, "order_refunded"],
+    // The hand payout is owed, not sent, and it carries its own reason so the buyer
+    // is not told the money came back (row 1460).
+    ["an order whose hand payout is still owed", { order: { ...order, refundStatus: "manual_pending" }, helpRequest: help, now: later }, "order_refund_owed"],
     ["a case already open", { order, helpRequest: { ...help, caseOpenedAt: later }, now: later }, "case_already_open"],
     ["funds already frozen", { order: { ...order, fundsFrozenAt: later }, helpRequest: help, now: later }, "funds_frozen"],
   ])("refuses %s", (_name, input, reason) => {
@@ -459,6 +462,7 @@ it("gives every eligibility reason a buyer sentence, and points at no support ro
     "past_window",
     "order_cancelled",
     "order_refunded",
+    "order_refund_owed",
     "order_disputed",
     "case_already_open",
     "case_already_decided",
