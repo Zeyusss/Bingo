@@ -17,7 +17,7 @@
 // The arm-two population fell from 60 to 44 with the negated form, and a partial refund
 // that had been repaired at 82cc1083 stopped being repaired.
 import { unset } from "@packages/libs/mongo/unset";
-import { RESERVATION_REFUND_STATES } from "@packages/utils/seller-ledger";
+import { LEDGER_DIRECTION, RESERVATION_REFUND_STATES } from "@packages/utils/seller-ledger";
 
 
 /**
@@ -117,4 +117,30 @@ export const sellerLedgerCardEarningWhere = (now: Date = new Date()) => ({
     { refundStatus: { notIn: [...RESERVATION_REFUND_STATES] } },
     ...unset("refundStatus").OR,
   ],
+});
+
+/**
+ * Rows whose direction is present and is neither value.
+ *
+ * The warning first, because this is the one selection in this file where the trap is the
+ * feature. On this client `{ field: { notIn: [...] } }` does not match a row whose field is
+ * absent (packages/libs/mongo/unset.ts records the measurement), and for every other
+ * selection here that was the bug: a filter that matched nothing on the rows it was meant
+ * to find. Here it is what keeps the arm off the rows written before the column existed,
+ * whose absent direction the balance already reads as a credit. Do NOT add an `unset()`
+ * arm to this one, and do not spell the absence by hand: those rows are legitimate and this
+ * arm must not report them.
+ *
+ * The writer refuses to create a third value, so a row this selects was written outside
+ * this service or before the check. It is reported, never rewritten: the balance reads it
+ * as a credit the seller can withdraw while the order totals read it as no reversal, and
+ * which of those a given row is meant to be is a decision about money, not a repair.
+ *
+ * This arm cannot target a null row: `isSet` is refused on a required field. Whether
+ * `notIn` happens to select one is not measured, and no writer in this tree can produce
+ * one - the funnel guard refuses anything but the constant, a create carrying a null
+ * literal would fail the write-site scan, and nothing updates the column at all.
+ */
+export const sellerLedgerUnknownDirectionWhere = () => ({
+  direction: { notIn: [LEDGER_DIRECTION.credit, LEDGER_DIRECTION.debit] },
 });

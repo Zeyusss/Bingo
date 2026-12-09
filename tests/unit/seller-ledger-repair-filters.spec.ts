@@ -15,6 +15,7 @@ import {
   sellerLedgerCardEarningWhere,
   sellerLedgerCashEarningWhere,
   sellerLedgerReversalWhere,
+  sellerLedgerUnknownDirectionWhere,
 } from "../../apps/order-service/src/utils/seller-ledger-repair-filters";
 
 const NOW = new Date("2026-12-08T12:00:00Z");
@@ -81,5 +82,28 @@ describe("the reversal arm's selection", () => {
     expect(where).not.toHaveProperty("updatedAt");
     expect(JSON.stringify(where)).toContain('"refundStatus":"refunded"');
     expect(JSON.stringify(where)).toContain('"refundedMinor":{"gt":0}');
+  });
+});
+
+describe("the unknown-direction arm's selection", () => {
+  it("names both values, so a row holding either is not selected", () => {
+    const where: any = sellerLedgerUnknownDirectionWhere();
+    expect(where.direction.notIn).toEqual(["credit", "debit"]);
+  });
+
+  it("carries no unset() arm, because an absent direction is a legitimate credit", () => {
+    // The one selection in this file where notIn not matching an absent field is the
+    // point rather than the bug: rows written before the column existed carry no
+    // direction and the balance already reads them as credits. An unset() arm here
+    // would report every one of them as corruption.
+    const where: any = sellerLedgerUnknownDirectionWhere();
+    expect(where).not.toHaveProperty("OR");
+    expect(where).not.toHaveProperty("AND");
+    expect(JSON.stringify(where)).not.toContain("isSet");
+  });
+
+  it("adds no other term: this arm reports, it does not select a population to repair", () => {
+    const where: any = sellerLedgerUnknownDirectionWhere();
+    expect(Object.keys(where)).toEqual(["direction"]);
   });
 });
