@@ -23,6 +23,7 @@ import {
   SETTLEMENT_NOT_SCHEDULED,
   settlementForIssuer,
 } from "@packages/utils/seller-withdrawal";
+import { decideWithdrawal } from "@packages/utils/seller-withdrawal-decision";
 import {
   notifyAdminsOfWithdrawalRequest,
   notifySellerOfWithdrawalDecision,
@@ -33,6 +34,10 @@ import {
 const AMOUNT_MINOR = 45_000;
 const AMOUNT = formatEgp(AMOUNT_MINOR / 100);
 const MASKED = "Vodafone ****5678";
+
+// Any wording that tells the seller where the money is. A failed request only stops holding
+// back the balance, so the notice may not say it came back.
+const CLAIM = /money is\s+back|back in your (available )?balance/i;
 
 const quiet = () => {
   const error = jest.fn();
@@ -155,16 +160,44 @@ describe("the decision notices a seller reads", () => {
     expect(notice.message).toContain("PMB-778812");
   });
 
-  it("tells the seller a payout that came back is back in their balance, with the rail's reason", () => {
+  it("tells the seller a payout came back, with the rail's reason and no claim about the balance", () => {
     const notice = withdrawalDecisionNotice({
       action: "fail",
       amountMinor: AMOUNT_MINOR,
       masked: MASKED,
       note: "The wallet number is closed.",
     })!;
+    // This pin used to require "back in your available balance", and what it was protecting is
+    // the rest of this: the notice says the payout came back, names the amount and the
+    // destination, and carries the rail's reason, which is the part the seller acts on. The
+    // claim travelled in the same sentence and is the part that does not survive the notice's
+    // own life - true when the decision is recorded, false the moment anything takes the
+    // balance down first or since, and a notification stays in the seller's list after that.
+    // So the two facts stay pinned, and the claim is now what must not appear.
     expect(notice.title).toBe("Your payout did not arrive");
+    expect(notice.message).toContain(AMOUNT);
+    expect(notice.message).toContain(MASKED);
+    expect(notice.message).toContain("came back from the rail");
     expect(notice.message).toContain("The wallet number is closed.");
-    expect(notice.message).toContain("back in your available balance");
+    expect(notice.message).not.toMatch(CLAIM);
+  });
+
+  it("can never end on a bare reason label, because a fail decision has to carry one", () => {
+    // With the balance clause gone the note is load-bearing: an empty one would leave the
+    // seller reading "The rail's reason:" and nothing after it. The guard is in the decision
+    // rule, so this pins the rule rather than inventing fallback copy inside the notice.
+    const refused = decideWithdrawal({
+      action: "fail",
+      status: "approved",
+      actor: "admin",
+      amountMinor: AMOUNT_MINOR,
+      note: "   ",
+      now: new Date("2026-12-09T19:00:00.000Z"),
+    });
+    expect(refused.ok).toBe(false);
+    if (refused.ok) return;
+    expect(refused.status).toBe(400);
+    expect(refused.message).toContain("the rail's reason");
   });
 
   it("writes nothing for the seller's own cancel", () => {
