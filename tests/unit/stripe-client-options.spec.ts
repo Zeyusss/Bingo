@@ -99,16 +99,27 @@ it("bounds the provider calls each path actually makes inside the window it must
   // callers ask for. The count below is about the provider calls the read makes, so it
   // measures the function that makes them.
   const stateStart = refundSrc.indexOf("export const refundReadingAtProvider");
+  // Row 1281: the lost-chargeback close asks the provider what a dispute's own state is
+  // before it records a loss, and that read lives here too, because this is where the
+  // reads a person waits on live. It is a separate path with its own single call, so it is
+  // counted on its own below rather than folded into the refund sweep's read: the close is
+  // an admin action, not a webhook, and the read happens before its transaction opens.
+  const disputeStart = refundSrc.indexOf("export const disputeStateAtProvider");
   // refundBody reads the intent; processRefund creates the refund with it.
   const bodyCalls = awaitedStripeCalls(refundSrc.slice(bodyStart, processStart));
   const processRefundCalls = awaitedStripeCalls(refundSrc.slice(processStart, repairStart)) + bodyCalls;
   const repairCalls = awaitedStripeCalls(refundSrc.slice(repairStart, stateStart)) + bodyCalls;
   // The state read is the sweep's second question, not a webhook path: it lists
   // refunds and nothing else.
-  const stateCalls = awaitedStripeCalls(refundSrc.slice(stateStart));
+  const stateCalls = awaitedStripeCalls(refundSrc.slice(stateStart, disputeStart));
+  const disputeCalls = awaitedStripeCalls(refundSrc.slice(disputeStart));
   expect(processRefundCalls).toBe(2);
   expect(repairCalls).toBe(3);
   expect(stateCalls).toBe(1);
+  // One retrieve of one dispute, on the close's path. It is not part of any webhook
+  // delivery: the close is an admin route, and it asks before its transaction opens, so no
+  // transaction is held across a provider call.
+  expect(disputeCalls).toBe(1);
 
   // What the webhook handler itself awaits: nothing. Every provider call a
   // delivery makes goes through processRefund above, which is why the ceiling is
