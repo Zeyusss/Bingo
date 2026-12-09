@@ -341,17 +341,32 @@ describe("the routes this surface is reached by", () => {
     return routeFile.slice(at, routeFile.indexOf(");", at));
   };
 
-  // Route -> the Redis store the limiter inside its own registration counts on. The limiter is a
-  // literal express-rate-limit call in the chain, not a name built above the registrations: the
-  // static analysis resolves the first and reads the second as no limiter at all, which is how
-  // these three routes raised three alerts with their limiters right there in the chain.
-  const storeFor: Record<string, string> = {
-    "/admin-reconciliation-work-items": "order-admin-reconciliation-work-items",
-    "/admin-reconciliation-work-items/:id/take": "order-admin-take-reconciliation-work-item",
-    "/admin-reconciliation-work-items/:id/decide": "order-admin-decide-reconciliation-work-item",
+  // Route -> the limiter it is registered behind, and the Redis store that limiter counts on. The
+  // limiter is a const built above the registrations and named in the chain; the inline form was
+  // tried and did not clear the annotations these routes carry, so it is not the shape here.
+  const storeFor: Record<string, { limiter: string; store: string }> = {
+    "/admin-reconciliation-work-items": {
+      limiter: "reconciliationWorkItemsReadRateLimiter",
+      store: "order-admin-reconciliation-work-items",
+    },
+    "/admin-reconciliation-work-items/:id/take": {
+      limiter: "reconciliationWorkItemTakeRateLimiter",
+      store: "order-admin-take-reconciliation-work-item",
+    },
+    "/admin-reconciliation-work-items/:id/decide": {
+      limiter: "reconciliationWorkItemDecideRateLimiter",
+      store: "order-admin-decide-reconciliation-work-item",
+    },
   };
 
   const storeIn = (block: string) => block.match(/new RedisRateLimitStore\("([^"]+)"\)/)?.[1];
+
+  // The limiter's own definition, from `const <name> = rateLimit({` to the closing `});`.
+  const definition = (limiter: string) => {
+    const at = routeFile.indexOf(`const ${limiter} = rateLimit({`);
+    expect(at).toBeGreaterThan(-1);
+    return routeFile.slice(at, routeFile.indexOf("});", at));
+  };
 
   it("registers the list and the two writes behind an admin check", () => {
     for (const route of Object.keys(storeFor)) {
@@ -361,26 +376,27 @@ describe("the routes this surface is reached by", () => {
     }
   });
 
-  it("gives each route its own limiter, as a literal call in its own chain", () => {
-    // A name built above the registrations is a limiter the analysis cannot see, and the
-    // reviewer's finding on this branch was that a route pointed at another route's bucket stayed
-    // green under a "contains a limiter" check. So each block is asserted on its own literal call
-    // and on the store that call names, and the other two stores must not appear inside it.
-    for (const [route, store] of Object.entries(storeFor)) {
+  it("gives each route its own limiter, by the exact name it is registered with", () => {
+    // The reviewer's finding on this branch was that a route pointed at another route's bucket
+    // stayed green under a "contains a limiter" check. So each registration is asserted on the
+    // exact limiter it must name, the other two names must not appear in it, and the limiter it
+    // names must be the one built on that route's own store.
+    for (const [route, { limiter, store }] of Object.entries(storeFor)) {
       const block = registration(route);
-      expect(block).toContain("rateLimit({");
-      expect(storeIn(block)).toBe(store);
+      expect(block).toContain(limiter);
       for (const other of Object.values(storeFor)) {
-        if (other !== store) expect(block).not.toContain(other);
+        if (other.limiter !== limiter) expect(block).not.toContain(other.limiter);
       }
+      expect(storeIn(definition(limiter))).toBe(store);
     }
   });
 
   it("keeps the three buckets apart, so three limiters cannot share one allowance", () => {
-    // The case above proves each route names its own store; this proves the three names are three
-    // buckets. One store copied into another route's block reds both, which is the point: a
-    // limiter that reads right and counts in someone else's allowance is not a limiter.
-    const stores = Object.keys(storeFor).map((route) => storeIn(registration(route)));
+    // The case above proves each route names its own limiter and that the limiter is built on the
+    // right store; this proves the three stores are three buckets. One store copied into another
+    // limiter reds both, which is the point: a limiter that reads right and counts in someone
+    // else's allowance is not a limiter.
+    const stores = Object.keys(storeFor).map((route) => storeIn(definition(storeFor[route].limiter)));
     expect(stores.every((store) => typeof store === "string" && store.length > 0)).toBe(true);
     expect(new Set(stores).size).toBe(Object.keys(storeFor).length);
   });

@@ -886,73 +886,69 @@ router.get(
 // rules. Its own bucket per route on the same per-account limiter: a queue whose action
 // spends the allowance that reads it throttles itself.
 //
-// Each limiter is written as a literal call inside its own registration rather than built
-// above and registered by name, for the reason the seller-payments route above records: the
-// static analysis resolves a limiter it can see constructed where the route is registered and
-// reads a name as no limiter at all. Built as three consts, these routes raised three CodeQL
-// "authorization but not rate-limited" alerts with the limiters right there in the chain.
-//
-// It stays behind the guards, where the consts were, because ADMIN_CASE_LIMIT.key reads
-// req.user: in front of isAdmin the bucket would be the address instead of the account, which is
-// a behaviour change to the money path and not a way to satisfy a static query.
+// The consts stay behind the guards, which is where they were built: ADMIN_CASE_LIMIT.key reads
+// req.user, so in front of isAdmin the bucket would be the address instead of the account.
+const reconciliationWorkItemsReadRateLimiter = rateLimit({
+  windowMs: ADMIN_CASE_LIMIT.windowMs,
+  max: ADMIN_CASE_LIMIT.max,
+  store: new RedisRateLimitStore("order-admin-reconciliation-work-items"),
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: ADMIN_CASE_LIMIT.key,
+  message: {
+    success: false,
+    message: "Too many reconciliation queue reads. Please wait a minute before trying again.",
+    retryAfter: 60,
+  },
+});
+const reconciliationWorkItemTakeRateLimiter = rateLimit({
+  windowMs: ADMIN_CASE_LIMIT.windowMs,
+  max: ADMIN_CASE_LIMIT.max,
+  store: new RedisRateLimitStore("order-admin-take-reconciliation-work-item"),
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: ADMIN_CASE_LIMIT.key,
+  message: {
+    success: false,
+    message: "Too many queue claims. Please wait a minute before trying again.",
+    retryAfter: 60,
+  },
+});
+const reconciliationWorkItemDecideRateLimiter = rateLimit({
+  windowMs: ADMIN_CASE_LIMIT.windowMs,
+  max: ADMIN_CASE_LIMIT.max,
+  store: new RedisRateLimitStore("order-admin-decide-reconciliation-work-item"),
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: ADMIN_CASE_LIMIT.key,
+  message: {
+    success: false,
+    message: "Too many queue decisions. Please wait a minute before trying again.",
+    retryAfter: 60,
+  },
+});
 router.get(
   "/admin-reconciliation-work-items",
   isAuthenticated,
   isAdmin,
-  rateLimit({
-    windowMs: ADMIN_CASE_LIMIT.windowMs,
-    max: ADMIN_CASE_LIMIT.max,
-    store: new RedisRateLimitStore("order-admin-reconciliation-work-items"),
-    standardHeaders: true,
-    legacyHeaders: false,
-    keyGenerator: ADMIN_CASE_LIMIT.key,
-    message: {
-      success: false,
-      message: "Too many reconciliation queue reads. Please wait a minute before trying again.",
-      retryAfter: 60,
-    },
-  }),
-  getReconciliationWorkItems,
+  reconciliationWorkItemsReadRateLimiter,
+  getReconciliationWorkItems
 );
 router.post(
   "/admin-reconciliation-work-items/:id/take",
   isAuthenticatedFresh,
   isAdmin,
-  rateLimit({
-    windowMs: ADMIN_CASE_LIMIT.windowMs,
-    max: ADMIN_CASE_LIMIT.max,
-    store: new RedisRateLimitStore("order-admin-take-reconciliation-work-item"),
-    standardHeaders: true,
-    legacyHeaders: false,
-    keyGenerator: ADMIN_CASE_LIMIT.key,
-    message: {
-      success: false,
-      message: "Too many queue claims. Please wait a minute before trying again.",
-      retryAfter: 60,
-    },
-  }),
+  reconciliationWorkItemTakeRateLimiter,
   adminCsrf,
-  takeReconciliationWorkItem,
+  takeReconciliationWorkItem
 );
 router.post(
   "/admin-reconciliation-work-items/:id/decide",
   isAuthenticatedFresh,
   isAdmin,
-  rateLimit({
-    windowMs: ADMIN_CASE_LIMIT.windowMs,
-    max: ADMIN_CASE_LIMIT.max,
-    store: new RedisRateLimitStore("order-admin-decide-reconciliation-work-item"),
-    standardHeaders: true,
-    legacyHeaders: false,
-    keyGenerator: ADMIN_CASE_LIMIT.key,
-    message: {
-      success: false,
-      message: "Too many queue decisions. Please wait a minute before trying again.",
-      retryAfter: 60,
-    },
-  }),
+  reconciliationWorkItemDecideRateLimiter,
   adminCsrf,
-  decideReconciliationWorkItem,
+  decideReconciliationWorkItem
 );
 // A person paid the buyer; this records it so the row leaves the queue.
 router.post(
