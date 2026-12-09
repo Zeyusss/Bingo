@@ -101,6 +101,19 @@
       "kind": "tool",
       "why": "Runs from package.json's postinstall and exits 0 on every path by design: a failing postinstall fails npm ci, which would stop every Docker image build."
     },
+    "check-shared-payout-references.mjs": {
+      "kind": "manual",
+      "documented": "DEPLOY.md",
+      "why": "A pre-deploy gate, not a build check: it asks the database whether any shop already carries one rail reference on two withdrawal requests, which is exactly what the partial unique index on (shopId, payoutReference) refuses to build over. It needs a live database, so it cannot be a ci.yml step, and DEPLOY.md step 7 says to run it before the index script. The e2e and ui-e2e flows run it because the order service will not start without the index.",
+      "covers": "Every withdrawal_requests row whose payoutReference is a non-empty string, grouped by (shopId, payoutReference): a group with more than one row is printed with each row's id, status, amount, settled amount, paid date and requested date, and the run exits 1 so a deploy stops before the index build can fail halfway.",
+      "doesNotCover": "Whether a printed group is one transfer recorded twice or one transfer covering two requests; it prints the rows and a person decides which one the rail paid. It changes no row, so it does not fix what it finds. ci.yml has no step for it, because that job never starts a service; the two flows that do start the order service (e2e.yml and ui-e2e.yml) run it against their throwaway database right after prisma db push, before the services start, and a real deploy runs it by hand per DEPLOY.md step 7."
+    },
+    "create-withdrawal-reference-index.mjs": {
+      "kind": "tool",
+      "why": "Creates the partial unique index on withdrawal_requests (shopId, payoutReference) that Prisma cannot declare and `prisma db push` therefore never creates, after check-shared-payout-references.mjs passes. A migration step run by hand per DEPLOY.md step 7, not a check.",
+      "covers": "One createIndexes call on withdrawal_requests: unique on (shopId, payoutReference) with partialFilterExpression { payoutReference: { $gt: \"\" } }, so the key covers only the rows that carry a reference. It reads the collection's index names before and after, so a second run reports the index as present rather than claiming a create, and it exits 1 when the reply says ok but the index is not on the collection.",
+      "doesNotCover": "Whether the index is the right guard for the data: that is check-shared-payout-references.mjs, which has to pass first. It does not drop or rebuild an existing index of another shape, and it does not repair the rows behind a refused build. It has no ci.yml step; e2e.yml and ui-e2e.yml run it right after the check against their throwaway database, and a real deploy runs it by hand per DEPLOY.md step 7. The order service's boot assertion is what refuses to serve if it was skipped."
+    },
     "create-open-case-index.mjs": {
       "kind": "tool",
       "why": "Creates the open-case index after check-open-cases-per-order.mjs passes. A migration step, not a check."

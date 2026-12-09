@@ -27,7 +27,10 @@ const approvedRow = (over: Record<string, any> = {}) => ({
   ...over,
 });
 
-const fakeClient = (row: Record<string, any>, opts: { creditMinor?: number } = {}) => {
+const fakeClient = (
+  row: Record<string, any>,
+  opts: { creditMinor?: number; rival?: Record<string, any> | null } = {},
+) => {
   const state = { row: { ...row }, ledger: [] as any[] };
   // The wallet the pay transition reads inside its own transaction. A credit that covers
   // the payout is the ordinary case; a smaller one is what a refund settling after the
@@ -55,6 +58,9 @@ const fakeClient = (row: Record<string, any>, opts: { creditMinor?: number } = {
       updateMany: jest.fn(claim),
       findUnique: jest.fn(async () => ({ ...state.row })),
       findMany: jest.fn(async () => [{ id: state.row.id, amountMinor: state.row.amountMinor }]),
+      // The other request in this shop already carrying the rail's reference, when the case
+      // is about that. Null is the ordinary shape: nothing else holds it.
+      findFirst: jest.fn(async () => opts.rival ?? null),
     },
     orders: { findMany: jest.fn(async () => []) },
     wallet_locks: {
@@ -76,6 +82,7 @@ const fakeClient = (row: Record<string, any>, opts: { creditMinor?: number } = {
       findUnique: jest.fn(async () => ({ ...state.row })),
       updateMany: jest.fn(claim),
       findMany: jest.fn(async () => [{ id: state.row.id, amountMinor: state.row.amountMinor }]),
+      findFirst: jest.fn(async () => opts.rival ?? null),
     },
     $transaction: jest.fn(async (cb: any) => cb(tx)),
   };
@@ -419,7 +426,7 @@ describe("the shop barrier, and the retry that makes it usable", () => {
     expect(client.$transaction).toHaveBeenCalledTimes(2);
   });
 
-  it("says nothing was written when the conflicts never stop", async () => {
+  it("says nothing was written when the conflicts never stop, and sends the admin to the rail", async () => {
     const { client } = fakeClient(approvedRow());
     client.$transaction = jest.fn().mockRejectedValue(conflict());
     const outcome = await decideWithdrawalById(
@@ -428,7 +435,22 @@ describe("the shop barrier, and the retry that makes it usable", () => {
     );
     expect(outcome.ok).toBe(false);
     expect((outcome as any).status).toBe(409);
-    expect((outcome as any).message).toContain("nothing was written");
+    const message = String((outcome as any).message);
+    // The two facts the admin needs first, asserted by meaning rather than by the sentence:
+    // the copy may be rewritten, these facts may not move.
+    expect(message).toMatch(/nothing was written/i);
+    expect(message).toMatch(/still approved/i);
+    // The workflow is send-then-record. By the time this 409 appears the transfer may already
+    // have left the platform, and the code cannot tell that apart from an attempt that never
+    // sent anything - so the sentence has to send the admin to the rail before the button
+    // again, and say what each answer means. "Reload and pay it again" is the instruction that
+    // makes the first case unrecoverable, and these assertions are what keep it from coming
+    // back: a copy with no rail check, or with a bare "pay it again", fails here.
+    expect(message).toMatch(/check the rail/i);
+    expect(message).toMatch(/before paying again/i);
+    expect(message).toMatch(/if one went out/i);
+    expect(message).toMatch(/if none did/i);
+    expect(message).not.toMatch(/pay it again/i);
   }, 20000);
 });
 
@@ -447,5 +469,61 @@ describe("the balance the payout reads is the transaction's", () => {
     // is not read at all on this path.
     const prismaMock = require("@packages/libs/prisma").default;
     expect(prismaMock.ledger_entries.findMany).not.toHaveBeenCalled();
+  });
+});
+
+describe("one transfer is one request", () => {
+  const rival = { id: "wd_other", payoutAt: new Date("2026-12-08T09:00:00.000Z") };
+
+  it("refuses a reference another request of the shop already carries, and writes nothing", async () => {
+    const { client, state } = fakeClient(approvedRow(), { rival });
+    const outcome = await decideWithdrawalById(
+      { id: "wd_1", action: "pay", actor: "admin", settledMinor: 50_000, payoutReference: "PMB-1", now: NOW },
+      client as any,
+    );
+    expect(outcome.ok).toBe(false);
+    expect((outcome as any).status).toBe(409);
+    // The other request is named. The admin's next step depends on which of the two the rail
+    // actually paid, and this row is the only place that answer is written.
+    expect(String((outcome as any).message)).toContain("wd_other");
+    // Nothing moved: the refusal comes before the claim, so the row is still approved and no
+    // debit exists for this request.
+    expect(String(state.row.status)).toBe("approved");
+    expect(state.ledger).toHaveLength(0);
+  });
+
+  it("answers the same way when the index refuses a write the read above missed", async () => {
+    // The race the index exists for: the read inside the transaction saw nothing, the other
+    // request took the reference before this write, and the partial unique index refuses it.
+    // The admin reads one sentence for one situation rather than a raw constraint error, and
+    // the failed transaction leaves no debit behind.
+    const { client, state, tx } = fakeClient(approvedRow());
+    tx.withdrawal_requests.updateMany.mockRejectedValueOnce(
+      Object.assign(new Error("E11000 duplicate key error collection: withdrawal_requests"), {
+        code: "P2002",
+      }),
+    );
+    client.withdrawal_requests.findFirst.mockResolvedValue(rival);
+    const outcome = await decideWithdrawalById(
+      { id: "wd_1", action: "pay", actor: "admin", settledMinor: 50_000, payoutReference: "PMB-1", now: NOW },
+      client as any,
+    );
+    expect(outcome.ok).toBe(false);
+    expect((outcome as any).status).toBe(409);
+    expect(String((outcome as any).message)).toContain("wd_other");
+    expect(state.ledger).toHaveLength(0);
+    expect(String(state.row.status)).toBe("approved");
+  });
+
+  it("still pays when the reference belongs to no other request", async () => {
+    const { client, state } = fakeClient(approvedRow());
+    const outcome = await decideWithdrawalById(
+      { id: "wd_1", action: "pay", actor: "admin", settledMinor: 50_000, payoutReference: "PMB-1", now: NOW },
+      client as any,
+    );
+    expect(outcome.ok).toBe(true);
+    expect(state.ledger).toHaveLength(1);
+    expect(String(state.row.status)).toBe("paid");
+    expect(String(state.row.payoutReference)).toBe("PMB-1");
   });
 });

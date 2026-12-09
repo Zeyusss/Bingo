@@ -132,6 +132,19 @@ jobs:
       - run: npm ci --legacy-peer-deps
       - run: npx prisma generate
       - run: npx prisma db push --skip-generate
+      # The order service refuses to start without the partial unique index on
+      # withdrawal_requests (shopId, payoutReference), and `prisma db push` cannot
+      # create a partial index. A real deploy runs DEPLOY.md step 7 for that reason,
+      # so this flow runs the same steps in the same order: the push above, then the
+      # check, then the create. On a fresh database the check finds nothing shared
+      # and exits 0, the create builds the index, and the service's boot assertion
+      # finds it. A flow that skips this fails at "Start services" with the guard's
+      # own message, which is the guard working and the flow missing a deploy step.
+      - name: Create the withdrawal reference index (the deploy's step 7)
+        run: |
+          node scripts/check-shared-payout-references.mjs
+          node scripts/create-withdrawal-reference-index.mjs
+
       # The container above is not enough for a spec that starts its own server:
       # it needs a binary on disk. tests/integration/row384-badge-member-lost.spec.ts
       # spawns redis-server under maxmemory 1 / noeviction to show what a send
