@@ -377,6 +377,11 @@ describe("the settlement promise", () => {
     expect(retired.label).toBe(RETIRED_DESTINATION_SENTENCE);
     expect(retired.label).not.toBe(handLabel);
     expect(retired.label).toMatch(/choose another destination/i);
+    // And the half a seller with money on it needs: a person has to move the balance, because a
+    // withdrawal attempt on a retired destination is refused. "Choose another destination" alone
+    // reads as if the money is gone.
+    expect(retired.label).toMatch(/balance/i);
+    expect(retired.label).toMatch(/a person has to move that money for you/i);
   });
 });
 
@@ -637,7 +642,7 @@ describe("a retired destination", () => {
     expect(payoutCapabilityRefusal("stripe_connect", today)).toBe(RETIRED_DESTINATION_SENTENCE);
     // Verbatim, because a seller reads it.
     expect(RETIRED_DESTINATION_SENTENCE).toBe(
-      "Stripe isn't available for seller payouts here, so this account can't receive your money. Choose another destination to get paid.",
+      "Stripe isn't available for seller payouts here, so this account can't receive your money. If you have a balance waiting on it, a person has to move that money for you - contact support. Choose another destination to get paid.",
     );
   });
 

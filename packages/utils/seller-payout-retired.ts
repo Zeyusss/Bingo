@@ -22,5 +22,10 @@ export type RetiredDestinationType = (typeof RETIRED_DESTINATION_TYPES)[number];
 export const isRetiredDestination = (type: unknown): boolean =>
   typeof type === "string" && (RETIRED_DESTINATION_TYPES as readonly string[]).includes(type);
 
+// The balance clause is the half that was missing, and it is the half a seller with money
+// already earned needs. `payoutCapabilityRefusal` refuses a withdrawal attempt on a retired
+// destination, so a seller whose balance sits on one cannot take it out themselves: saying
+// only "choose another destination" leaves them to assume the money is gone, and it is a
+// person who has to move it. That is a support case, and the sentence says so.
 export const RETIRED_DESTINATION_SENTENCE =
-  "Stripe isn't available for seller payouts here, so this account can't receive your money. Choose another destination to get paid.";
+  "Stripe isn't available for seller payouts here, so this account can't receive your money. If you have a balance waiting on it, a person has to move that money for you - contact support. Choose another destination to get paid.";
