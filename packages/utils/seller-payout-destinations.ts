@@ -27,6 +27,7 @@
 // needs and whether we can pay it; sending is a later slice, and the send path refuses by
 // type rather than falling through a chain of ifs.
 import { RETIRED_DESTINATION_SENTENCE, isRetiredDestination } from "./seller-payout-retired";
+import { settlementWindowReasonForType } from "./seller-withdrawal";
 import {
   PAYOUT_ISSUERS,
   isPayoutIssuer,
@@ -322,7 +323,10 @@ export const destinationCapability = (
       family: info.family,
       identifier: info.identifier,
       display: info.display,
-      state: info.defaultState,
+      // "unsupported", not the rail's default state: the create route refuses on exactly this
+      // value, and `needs_account` walked through it - a request could still be given a retired
+      // destination with isDefault set, while the offer list had already stopped showing it.
+      state: "unsupported",
       payable: false,
       reason: RETIRED_DESTINATION_SENTENCE,
       automation: info.automation,
@@ -408,6 +412,13 @@ export const settlementForDestination = (
   // it today.
   const window = settlementWindowForType(type, table);
   if (window) return { known: true, promise: window };
+  // A null in the table is three different situations, and SETTLEMENT_WINDOW_REASON_BY_TYPE is
+  // where they are told apart: a channel we do not offer, a channel a person moves by hand, and a
+  // channel we have no account on. Without this the stranded seller on a retired destination read
+  // a settings gap - "no time is agreed yet" - instead of "choose another destination", which is
+  // the sentence that tells them what to do about their money.
+  const stated = settlementWindowReasonForType(type);
+  if (stated) return { known: false, label: stated };
   return {
     known: false,
     label:

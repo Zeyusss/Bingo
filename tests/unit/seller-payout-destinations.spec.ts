@@ -267,18 +267,23 @@ describe("the settlement promise", () => {
     // The two that publish no window, each with a stated reason rather than an empty cell: a
     // manual transfer because a person moves it, and the retired rail because it is not offered.
     for (const type of ["manual_bank_transfer", "stripe_connect"] as const) {
+      // The stated reason is the sentence, not a comment beside it: the answer has to come from
+      // SETTLEMENT_WINDOW_REASON_BY_TYPE, or the table is dead code claiming an effect.
       expect({ type, settlement: settlementForDestination(type) }).toEqual({
         type,
-        settlement: {
-          known: false,
-          label:
-            "No settlement time is agreed yet for this destination, so nothing here can promise when the money lands.",
-        },
+        settlement: { known: false, label: SETTLEMENT_WINDOW_REASON_BY_TYPE[type] },
       });
       expect(SETTLEMENT_WINDOW_REASON_BY_TYPE[type]).toBeTruthy();
       expect(SETTLEMENT_WINDOW_SOURCE_BY_TYPE[type]).toBeUndefined();
     }
     expect(settlementForDestination("instapay")).toBeNull();
+    // The state is what the create route refuses on, and "needs_account" walked straight
+    // through it: a request could still be given a retired destination with isDefault set while
+    // the offer list had already stopped showing it. This is the assertion the probe would have
+    // caught.
+    expect(destinationCapability("stripe_connect")?.state).toBe("unsupported");
+    expect(destinationCapability("stripe_connect")?.payable).toBe(false);
+    expect(destinationCapability("manual_bank_transfer")?.state).not.toBe("unsupported");
   });
 
   it("has an entry for every destination type, so a type cannot exist on one side only", () => {
@@ -349,25 +354,29 @@ describe("the settlement promise", () => {
     expect(settlementForDestination("manual_bank_transfer")).toMatchObject({ known: false });
   });
 
-  it("says the window is missing, not the account, on a rail that is live and publishes none", () => {
+  it("says why a rail publishes no window, and says a different thing for each situation", () => {
     // The reviewer's defect: the unscheduled answer said "we do not have an account to send this
-    // payout from", which is false on a rail that is live. Wise is live in this state, and the
-    // reason it has no window is that none is agreed, not that we cannot send the money. One
-    // sentence answers both states, so it has to be true in both: it names the missing window
-    // and stops there. This case is the reachability half of the row; the injected table above
-    // is what shows the answer follows the table rather than agreeing with it today.
+    // payout from", which is false on a rail that is live. The first fix gave every null in the
+    // table one sentence, and that sentence was a settings gap - so a seller on a retired
+    // destination was told a time was not agreed yet instead of being told to choose another
+    // destination. SETTLEMENT_WINDOW_REASON_BY_TYPE is where the three situations are told
+    // apart, and this case is what makes the answer come from it.
     expect(destinationCapability("manual_bank_transfer", today)?.payable).toBe(true);
     const live = settlementForDestination("manual_bank_transfer");
     expect(live?.known).toBe(false);
-    const label = (live as { label: string }).label;
-    expect(label).toBe(
-      "No settlement time is agreed yet for this destination, so nothing here can promise when the money lands.",
+    const handLabel = (live as { label: string }).label;
+    expect(handLabel).toBe(
+      "A person sends this transfer by hand and records the reference, so no window is promised for it.",
     );
     // The claim that was untrue: an account we do not have.
-    expect(label).not.toMatch(/account/i);
-    // The same sentence is what a seller sees on the other rail that publishes none, so it has to
-    // be true there as well rather than only on the live one.
-    expect(settlementForDestination("stripe_connect")).toMatchObject({ known: false, label });
+    expect(handLabel).not.toMatch(/account/i);
+    // The other rail that publishes none is not a settings gap either, and it must not read like
+    // the hand transfer: it is retired, so its sentence has to send the seller somewhere else.
+    const retired = settlementForDestination("stripe_connect") as { known: false; label: string };
+    expect(retired.known).toBe(false);
+    expect(retired.label).toBe(RETIRED_DESTINATION_SENTENCE);
+    expect(retired.label).not.toBe(handLabel);
+    expect(retired.label).toMatch(/choose another destination/i);
   });
 });
 
