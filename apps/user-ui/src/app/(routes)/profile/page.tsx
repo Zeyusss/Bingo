@@ -41,6 +41,7 @@ import { useMutation } from '@tanstack/react-query';
 import axiosInstance from 'apps/user-ui/src/utils/axiosInstance';
 import FollowingSection from 'apps/user-ui/src/shared/components/profile/FollowingSection';
 import { formatEgp } from "@packages/utils/currency";
+import { refundWordsFor } from 'apps/user-ui/src/shared/refund-status';
 
 const Page = () => {
   return (
@@ -533,7 +534,13 @@ function ProfileContent() {
     );
   };
 
-  const OrderCard = ({ order }: any) => (
+  const OrderCard = ({ order }: any) => {
+    // The same words the orders table prints for this order, from the one place that
+    // decides them. This card printed the delivery chip alone, so an order the table
+    // showed as "Refund issued" read here as delivered with nothing said about the
+    // money - two answers about one payment on one screen.
+    const refundWords = refundWordsFor(order);
+    return (
     <div className="flex items-center justify-between p-4 bg-gray-50 rounded-lg hover:bg-gray-100 transition-colors">
       <div className="flex items-center gap-4">
         <div className="w-12 h-12 bg-blue-100 rounded-lg flex items-center justify-center">
@@ -549,9 +556,13 @@ function ProfileContent() {
         <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium border ${getStatusColor(order.deliveryStatus || 'Processing')}`}>
           {order.deliveryStatus || 'Processing'}
         </span>
+        {refundWords && (
+          <p className="text-xs text-gray-600 mt-1">{refundWords}</p>
+        )}
       </div>
     </div>
-  );
+    );
+  };
 
   if (isLoading) {
     return (
