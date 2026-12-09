@@ -77,6 +77,9 @@ export const PENDING_REFUND_SELECT = {
   // an ordinary owed refund with no way to tell it from one the bank already returned.
   chargebackLostAt: true,
   chargebackLostMinor: true,
+  // The marker this row's cap was written beside, so the reader can tell money that
+  // settled since the cap from money that settled before it (row 1300).
+  refundSettledBaseMinor: true,
 } as const;
 
 export type PendingRefundOrder = {
@@ -308,6 +311,7 @@ export const settlePendingRefund = async (
       refundStatus: 'refunded',
       refundedMinor: orderTotalMinor(order.total),
       refundOwedMinor: null,
+      refundSettledBaseMinor: null,
       refundNote: null,
     });
     if (marked.count === 1) {
@@ -359,6 +363,8 @@ export const settlePendingRefund = async (
         refundedMinor: orderTotalMinor(order.total),
         // Why the queue row exists, written with the status that puts it there.
         refundOwedMinor: owedMinor,
+        // The marker this cap is measured from, written with it.
+        refundSettledBaseMinor: Math.max(0, Math.round(Number(order.refundSettledMinor ?? 0))),
         // The provider's own last words when there are any: a queue row with a
         // blank reason is worse than no queue.
         refundNote: cash
@@ -471,6 +477,7 @@ export const settlePendingRefund = async (
         refundStatus: 'refunded',
         refundedMinor: orderTotalMinor(order.total),
         refundOwedMinor: null,
+        refundSettledBaseMinor: null,
         refundNote: null,
       });
       // The money moved at the provider; whether this run is the one that records
@@ -513,7 +520,13 @@ export const settlePendingRefund = async (
       where: { id: order.id, refundStatus: 'pending' },
       data: {
         refundStatus: 'manual',
-        ...(cash ? { refundedMinor: orderTotalMinor(order.total), refundOwedMinor: owedMinor } : {}),
+        ...(cash
+          ? {
+              refundedMinor: orderTotalMinor(order.total),
+              refundOwedMinor: owedMinor,
+              refundSettledBaseMinor: Math.max(0, Math.round(Number(order.refundSettledMinor ?? 0))),
+            }
+          : {}),
         refundNote: cash
           ? 'The money for this order was collected in cash, so no payment provider will refund it; a person has to hand it back and record it.'
           : `The payment provider has nothing to refund for this order (${result.message}). That answer does not establish that the buyer was ever charged, so nothing is recorded as refunded or owed until a person checks.`,

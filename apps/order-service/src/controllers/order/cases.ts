@@ -745,6 +745,25 @@ export const getCase = async (req: Request, res: Response, next: NextFunction) =
       reconciliationKind: string | null;
       reconciliationReason: string | null;
     } | null = null;
+    // What the provider has already returned on this order, and the figure it stood at
+    // when this decision wrote its cap, for the panel that records a hand payout: the
+    // amount a person still has to hand over is the decision less what settled since
+    // the decision was made, and without these the screen can only repeat the decision
+    // (row 1300). Admin only, like the block above: the buyer and the shop read the
+    // case, not the order's money. Null rather than absent when there is nothing to
+    // report, because the panel prices the whole decision for null and names no amount
+    // for a field it never got.
+    let refundSettledMinor: number | null = null;
+    let refundSettledBaseMinor: number | null = null;
+    // When the money last moved. A row written before the base existed can only be
+    // priced from this against the case's decidedAt, so the panel has to be given it:
+    // without it the screen cannot tell a legacy row that is fully owed from one whose
+    // money moved after the decision (row 1300).
+    let refundSettledAt: Date | null = null;
+    // The order's own refund status. The panel needs it for one decision: a row it cannot
+    // price is closable without a figure only when the order reads "refunded", which is the
+    // branch the settle route closes before it prices anything.
+    let orderRefundStatus: string | null = null;
     if (isAdmin) {
       const order = await prisma.orders.findUnique({
         where: { id: String(req.params.orderId) },
@@ -755,6 +774,10 @@ export const getCase = async (req: Request, res: Response, next: NextFunction) =
           reconciliationKind: true,
           chargebackLostAt: true,
           chargebackLostMinor: true,
+          refundSettledMinor: true,
+          refundSettledBaseMinor: true,
+          refundSettledAt: true,
+          refundStatus: true,
         },
       });
       const block = handPayoutBlockedByDispute(order ?? {});
@@ -771,6 +794,10 @@ export const getCase = async (req: Request, res: Response, next: NextFunction) =
         reconciliationKind: order?.reconciliationKind ?? null,
         reconciliationReason: order?.reconciliationReason ?? null,
       };
+      refundSettledMinor = order?.refundSettledMinor ?? null;
+      refundSettledBaseMinor = order?.refundSettledBaseMinor ?? null;
+      refundSettledAt = order?.refundSettledAt ?? null;
+      orderRefundStatus = order?.refundStatus ?? null;
     }
     // Row 1302: whether the admin's reopen control may be offered, and if not, why - from
     // the reopen route's own refusal function, so the sentence on the screen is the
@@ -791,9 +818,18 @@ export const getCase = async (req: Request, res: Response, next: NextFunction) =
         };
       }
     }
-    return res
-      .status(200)
-      .json({ case: shown, events, handPayoutBlocked, orderStamp, reopen, role: isAdmin ? "admin" : isBuyer ? "buyer" : "seller" });
+    return res.status(200).json({
+      case: shown,
+      events,
+      handPayoutBlocked,
+      refundSettledMinor,
+      refundSettledBaseMinor,
+      refundSettledAt,
+      orderRefundStatus,
+      orderStamp,
+      reopen,
+      role: isAdmin ? "admin" : isBuyer ? "buyer" : "seller",
+    });
   } catch (error: any) {
     return next(error);
   }
@@ -1119,7 +1155,7 @@ export const reopenCase = async (req: Request, res: Response, next: NextFunction
       // says which refund the order holds instead.
       const cleared = await tx.orders.updateMany({
         where: { id: orderCase.orderId, refundStatus: "manual_pending" },
-        data: { refundStatus: null, refundOwedMinor: null, refundNote: null },
+        data: { refundStatus: null, refundOwedMinor: null, refundSettledBaseMinor: null, refundNote: null },
       });
       if (cleared?.count !== 1) {
         // What the order carries instead decides this. Nothing at all is the

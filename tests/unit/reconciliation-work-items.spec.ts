@@ -283,7 +283,7 @@ describe("what each row shows about its decisions", () => {
     items.count.mockResolvedValue(1);
     items.groupBy.mockResolvedValue([]);
     orders.findMany.mockResolvedValue([
-      { id: "order_1", status: "Paid", total: 450, refundStatus: null, refundedMinor: 0, refundOwedMinor: null, needsReconciliationAt: new Date(), reconciliationKind: "payment_unconfirmed_at_expiry", user: null, shop: null },
+      { id: "order_1", status: "Paid", total: 450, refundStatus: null, refundedMinor: 0, refundOwedMinor: null, refundSettledBaseMinor: null, needsReconciliationAt: new Date(), reconciliationKind: "payment_unconfirmed_at_expiry", user: null, shop: null },
     ]);
 
     const res = response();

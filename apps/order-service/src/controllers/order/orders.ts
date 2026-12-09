@@ -1532,6 +1532,9 @@ export const createOrder = async (
           // guarded update as the figure itself, so the row says what left rather than only
           // what was committed (row 1099).
           refundSettledMinor: true,
+          // The figure it stood at when this row's cap was written, so a reader can tell
+          // money that settled since the cap from money that settled before it (row 1300).
+          refundSettledBaseMinor: true,
           // What a person already has to send for this order, if anyone has priced
           // it. The unsettled-refund write below must not overwrite an amount that
           // was decided by something other than this handler.
@@ -1666,6 +1669,7 @@ export const createOrder = async (
                 // owes nothing. Cleared the way the settle route and the case path
                 // clear it.
                 refundOwedMinor: null,
+                refundSettledBaseMinor: null,
                 refundNote: null,
                 updatedAt: new Date(),
               },
@@ -1757,6 +1761,14 @@ export const createOrder = async (
                       0,
                       orderMinor - Math.round(Number(order.refundedMinor ?? 0))
                     ),
+                    // The marker this cap is measured from, taken from the same row the
+                    // cap's own refundedMinor came from (row 1300). A separate read is a
+                    // second instant: a settlement landing between the row load and that
+                    // read leaves the cap priced on one figure and the base recording
+                    // another, and the reader then overstates what is owed by exactly that
+                    // settlement. This row's read selects refundSettledMinor, so the two
+                    // figures are from one instant and no extra query is needed.
+                    refundSettledBaseMinor: Math.max(0, Math.round(Number((order as any).refundSettledMinor ?? 0))),
                   }
                 : {}),
               updatedAt: new Date(),
@@ -1946,6 +1958,9 @@ export const createOrder = async (
               // Kept identical to the first read: the plan is rebuilt from these rows
               // and typed by the first one's shape.
               refundSettledMinor: true,
+              // The figure it stood at when this row's cap was written, so a reader can tell
+              // money that settled since the cap from money that settled before it (row 1300).
+              refundSettledBaseMinor: true,
               refundOwedMinor: true,
               userId: true,
               // Same creation order the first read used, so the rebuilt plan splits
@@ -2810,6 +2825,9 @@ export const orderItemView = (audience: OrderAudience): Record<string, true> =>
 const ORDER_SELLER_REFUND_VIEW = {
   refundedMinor: true,
   refundSettledMinor: true,
+  // The figure it stood at when this row's cap was written, so a reader can tell
+  // money that settled since the cap from money that settled before it (row 1300).
+  refundSettledBaseMinor: true,
   refundOwedMinor: true,
   refundUnattributedAt: true,
   // Row 1272: when the bank decided a chargeback, not what it decided or how much it
@@ -3477,6 +3495,9 @@ export const resolveDeliveryDispute = async (
                           0,
                           orderTotalMinor(order.total) - Math.round(Number(order.refundedMinor ?? 0))
                         ),
+                        // The marker this cap is measured from, from the same row the
+                        // cap came from, so both figures are from one instant (row 1300).
+                        refundSettledBaseMinor: Math.max(0, Math.round(Number((order as any).refundSettledMinor ?? 0))),
                       }
                     : {}),
                   deliveryDisputedAt: null,
@@ -3682,6 +3703,12 @@ export const resolveDeliveryDispute = async (
                       0,
                       orderTotalMinor(order.total) - Math.round(Number(order.refundedMinor ?? 0))
                     ),
+              // Written with the cap and cleared with it: a base that outlives its cap
+              // prices the next cap against a figure from an older obligation (row 1300).
+              // Written with the cap and cleared with it, from the same row the cap came
+              // from: a base read separately is a second instant (row 1300).
+              refundSettledBaseMinor:
+                refundOutcome === "refunded" ? null : Math.max(0, Math.round(Number((order as any).refundSettledMinor ?? 0))),
             },
           });
         } catch (recordError: any) {
@@ -4333,6 +4360,9 @@ export const getRefundsNeedingAttention = async (
           // What has actually gone back: the amount this row offers a person to
           // send is the cap less this, the same figure the settle route writes.
           refundSettledMinor: true,
+          // The figure it stood at when this row's cap was written, so a reader can tell
+          // money that settled since the cap from money that settled before it (row 1300).
+          refundSettledBaseMinor: true,
           // Whether a chargeback stands between this row and a hand payout. The
           // screen cannot answer it: a queued refund keeps its status while the
           // payment is disputed, on purpose.
@@ -4474,6 +4504,9 @@ export const settleManualOrderRefund = async (
         // The money that has actually gone back, which is what the amount a
         // person still has to send is measured against.
         refundSettledMinor: true,
+        // The figure it stood at when this row's cap was written, so a reader can tell
+        // money that settled since the cap from money that settled before it (row 1300).
+        refundSettledBaseMinor: true,
         refundAttempts: true,
         // Who to tell once the money is back, and what rail it went back on.
         userId: true,
@@ -4600,6 +4633,7 @@ export const settleManualOrderRefund = async (
             data: {
               refundStatus: "refunded",
               refundOwedMinor: null,
+              refundSettledBaseMinor: null,
               refundNote: null,
             },
           });
@@ -4718,6 +4752,7 @@ export const settleManualOrderRefund = async (
             // below, from what has gone back once this payout lands, and a present
             // one is left alone.
             refundOwedMinor: null,
+            refundSettledBaseMinor: null,
             refundNote: null,
           },
         });
@@ -5583,6 +5618,13 @@ export const cancelOrder = async (
                       0,
                       orderTotalMinor(order.total) - Math.round(Number(order.refundedMinor ?? 0))
                     )
+                  : null,
+              // Written with the cap and cleared with it (row 1300).
+              // Written with the cap and cleared with it, from the same row the cap came
+              // from: a base read separately is a second instant (row 1300).
+              refundSettledBaseMinor:
+                refundStatus === "manual" || refundStatus === "pending"
+                  ? Math.max(0, Math.round(Number((order as any).refundSettledMinor ?? 0)))
                   : null,
               // A settled refund clears the sentence the cancellation claim wrote
               // about a refund that was still waiting. Left on the row it outlives

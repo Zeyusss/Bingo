@@ -154,7 +154,7 @@ describe("charge.refunded", () => {
     // otherwise leave an amount to send on a row that owes nothing.
     expect(statusWrite.data).toEqual({
       refundStatus: "refunded",
-      refundOwedMinor: null,
+      refundOwedMinor: null, refundSettledBaseMinor: null,
       refundNote: null,
       updatedAt: expect.any(Date),
     });
@@ -562,7 +562,7 @@ describe("charge.refunded", () => {
       data: {
         refundStatus: "refunded",
         refundedMinor: 40000,
-        refundOwedMinor: null,
+        refundOwedMinor: null, refundSettledBaseMinor: null,
         refundNote: null,
         updatedAt: expect.any(Date),
       },

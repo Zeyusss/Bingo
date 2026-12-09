@@ -559,6 +559,29 @@ model orders {
   // change; the only honest repair is a pass against the provider's refund list.
   refundSettledMinor      Int?
   refundSettledAt         DateTime?
+  // The settled marker as it stood when the cap above was written, in minor units.
+  //
+  // The two columns above answer questions about the whole order; a cap is about one
+  // obligation. The cap written beside this column is incremental - what THIS obligation
+  // still owes - so the money that settled against it is the marker less this base, and
+  // the marker alone charges the obligation for every refund that went back before it
+  // existed (row 1300 - a 300.00 decision on an order that had already returned 200.00
+  // owes 300.00, and the same row with the 200.00 arriving after the decision owes
+  // 100.00).
+  //
+  // Every write of a cap writes this beside it, including the ones whose cap is the
+  // whole order's remainder, and every write that clears the cap clears this with it in
+  // the same write. The second half is not tidiness: a base that outlives its cap prices
+  // the next cap against a figure from an older obligation, which reads as a smaller
+  // amount owed rather than as an error (a case decided at 0, reopened, a 200.00 refund
+  // settled, then cancelled - the cancellation's 800.00 cap priced against the stale 0
+  // reads 600.00 and the buyer is 200.00 short).
+  //
+  // Nullable on purpose: absent means the row was written before the column existed, and
+  // every reader then behaves exactly as it did before, so no row written before it is
+  // put into a behaviour nobody measured. Written, never migrated: Mongo stores it on
+  // the next write of the row, and nothing backfills it.
+  refundSettledBaseMinor  Int?
   // The platform's cut of this order's card payment, in minor units, as it was
   // recorded when the payment intent was minted (application_fee_amount while the
   // charge carried one; the platform's own commission on the order after the

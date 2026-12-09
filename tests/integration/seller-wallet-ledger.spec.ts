@@ -1392,9 +1392,18 @@ describe("a cash refund settled through a case", () => {
         refundStatus: "manual_pending",
         decisionAmountMinor: 50000,
         openedAt: new Date("2026-12-01T09:00:00Z"),
+        // The row the decision route writes: decided, with the order's settle marker at
+        // that instant recorded beside the cap. A case without either is the legacy shape
+        // the hand-payout route refuses to price (row 1300, tested below), and this spec
+        // is about the wallet, not about pricing.
+        decidedAt: new Date("2026-12-01T09:30:00Z"),
       } as any,
     });
-    await setOrder(orderId, { refundStatus: "manual_pending", refundedMinor: 50000 });
+    await setOrder(orderId, {
+      refundStatus: "manual_pending",
+      refundedMinor: 50000,
+      refundSettledBaseMinor: 0,
+    });
 
     const { settleManualRefund } = require("../../apps/order-service/src/utils/case-decision");
     const settled = await settleManualRefund({ caseId, adminId: "admin_1", reference: "VC-1" });
@@ -1416,6 +1425,54 @@ describe("a cash refund settled through a case", () => {
     expect(again.ok).toBe(false);
     const after = (await rowsFor(orderId)).filter((row) => row.entryType === "sale_reversal");
     expect(after).toHaveLength(1);
+  });
+
+  it("refuses a case written before the base existed, and writes nothing", async () => {
+    // Row 1300. A hand-payout case with no decidedAt and an order with no recorded base
+    // cannot be priced: the settle route cannot tell what the order had already returned
+    // when the decision was made, and naming a figure anyway is the overpayment the row
+    // stops. The refusal is pinned here so a fixture cannot step around it.
+    const fresh = await makeShop();
+    const orderId = await makeOrder({
+      shopId: fresh.shopId,
+      paymentMethod: "Cash on Delivery",
+      platformFeeMinor: 0,
+      fundsHeldBy: null,
+      total: 500,
+      deliveredAt: "2026-11-25T10:00:00Z",
+    });
+    await setOrder(orderId, { cashRemittedAt: new Date("2026-11-26T09:00:00Z") });
+    await syncSellerLedgerForOrder(orderId);
+    const hex = () => require("crypto").randomBytes(12).toString("hex");
+    const caseId = hex();
+    await prisma.order_cases.create({
+      data: {
+        id: caseId,
+        orderId,
+        helpRequestId: hex(),
+        userId: hex(),
+        shopId: fresh.shopId,
+        type: "not_received",
+        status: "decided",
+        decisionOutcome: "full_refund",
+        refundStatus: "manual_pending",
+        decisionAmountMinor: 50000,
+        openedAt: new Date("2026-12-01T09:00:00Z"),
+      } as any,
+    });
+    await setOrder(orderId, { refundStatus: "manual_pending", refundedMinor: 50000 });
+
+    const { settleManualRefund } = require("../../apps/order-service/src/utils/case-decision");
+    const refused = await settleManualRefund({ caseId, adminId: "admin_1", reference: "VC-1" });
+    expect(refused.ok).toBe(false);
+    expect(refused.reason).toBe("settled_after_decision_unpriced");
+
+    // Nothing was written: no reversal, the case still waits, the order is still pending.
+    expect((await rowsFor(orderId)).filter((row) => row.entryType === "sale_reversal")).toHaveLength(0);
+    const caseRow = await prisma.order_cases.findUnique({ where: { id: caseId } });
+    expect(caseRow?.refundStatus).toBe("manual_pending");
+    const orderRow = await prisma.orders.findUnique({ where: { id: orderId } });
+    expect(orderRow?.refundStatus).toBe("manual_pending");
   });
 });
 

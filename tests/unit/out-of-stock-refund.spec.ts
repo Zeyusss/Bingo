@@ -109,7 +109,7 @@ describe("handlePaidOrderCannotComplete", () => {
         refundStatus: "refunded",
         refundedMinor: 120_00,
         // Settled: the reservation and its note do not outlive the refund.
-        refundOwedMinor: null,
+        refundOwedMinor: null, refundSettledBaseMinor: null,
         refundNote: null,
         paymentIntentId: "pi_1",
       },
@@ -121,7 +121,7 @@ describe("handlePaidOrderCannotComplete", () => {
         refundStatus: "refunded",
         refundedMinor: 80_00,
         // Settled: the reservation and its note do not outlive the refund.
-        refundOwedMinor: null,
+        refundOwedMinor: null, refundSettledBaseMinor: null,
         refundNote: null,
         paymentIntentId: "pi_1",
       },

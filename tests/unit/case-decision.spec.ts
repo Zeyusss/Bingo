@@ -292,7 +292,7 @@ describe("cash writes no ledger row until an admin settles it", () => {
     provider(async () => ({ provider: "cod", refunded: false, pending: false, manual: true, message: "by hand" }));
     const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
 
-    const orderRow: Record<string, any> = { id: "order-1", status: "pending_payment", refundOwedMinor: null };
+    const orderRow: Record<string, any> = { id: "order-1", status: "pending_payment", refundOwedMinor: null, refundSettledBaseMinor: null };
     // The decision's own order write, chosen by the obligation it carries rather than
     // by position: the release attempt that runs in this same transaction writes the
     // order too, so the last updateMany is not always the decision's.
@@ -323,6 +323,39 @@ describe("cash writes no ledger row until an admin settles it", () => {
       .find((arg: any) => arg?.data?.refundStatus === "manual_pending");
     expect(orderWrite).toBeTruthy();
     expect(orderWrite.data.refundLastAttemptAt).toBeInstanceOf(Date);
+  });
+
+  it("records the settled marker as the base the hand refund is priced from", async () => {
+    // Row 1300. The marker is the order's whole history and the obligation this
+    // decision writes is incremental, so what settles against it is the marker less
+    // the figure recorded here. Taken from the row the decision was computed from, not
+    // from a second read inside the transaction: a settle landing inside the decision's
+    // own provider call is most likely its own refund, and counting it as money that
+    // moved before the decision would pay it twice.
+    // 25.00 already back on the order, and the marker says the same, so the decision
+    // has 55.00 of room and asks for 50.00 of it.
+    prisma.orders.findUnique.mockResolvedValue({ ...order, refundedMinor: 25_00, refundSettledMinor: 25_00 });
+    prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: 25_00, refundSettledMinor: 90_00 });
+    provider(async () => ({ provider: "cod", refunded: false, pending: false, manual: true, message: "by hand" }));
+
+    const result = await decideCase({
+      caseId: "case-1",
+      actorId: "admin-1",
+      outcome: "partial_refund",
+      amountMinor: 50_00,
+      lineIds: ["line-1"],
+    } as any);
+    expect(result).toMatchObject({ ok: true, refundStatus: "manual_pending", amountMinor: 50_00 });
+
+    const orderWrite = prisma.__tx.orders.updateMany.mock.calls
+      .map(([arg]: any[]) => arg)
+      .find((arg: any) => arg?.data?.refundStatus === "manual_pending");
+    expect(orderWrite).toBeTruthy();
+    expect(orderWrite.data.refundOwedMinor).toBe(50_00);
+    // The base is the marker as the decision's own row had it (25.00), not the amount
+    // this decision owes, and not the in-transaction figure (90.00, a settle that landed
+    // inside the provider call).
+    expect(orderWrite.data.refundSettledBaseMinor).toBe(25_00);
   });
 
   it("leaves the attempt stamp alone when the provider sent the refund", async () => {
@@ -373,7 +406,7 @@ describe("cash writes no ledger row until an admin settles it", () => {
     expect(settleReservationWrites).toHaveLength(0);
     expect(prisma.__tx.orders.updateMany).toHaveBeenCalledWith({
       where: { id: "order-1", refundStatus: "manual_pending" },
-      data: { refundStatus: "refunded", refundOwedMinor: null, refundNote: null },
+      data: { refundStatus: "refunded", refundOwedMinor: null, refundSettledBaseMinor: null, refundNote: null },
     });
     expect(prisma.__tx.orders.updateMany.mock.calls[0][0].data).not.toHaveProperty("refundedMinor");
     // The reversal commits with the status: the writer reads this order's rows through

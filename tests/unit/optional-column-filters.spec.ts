@@ -424,7 +424,7 @@ describe("the refund the reconciliation clear records on the order", () => {
     expect(write.recordsMoney).toBe(true);
     expect(write.data).toEqual({
       refundStatus: 'refunded',
-      refundOwedMinor: null,
+      refundOwedMinor: null, refundSettledBaseMinor: null,
       refundedMinor: 30000,
     });
     expect(write.where).toEqual({
@@ -441,7 +441,7 @@ describe("the refund the reconciliation clear records on the order", () => {
     expect(write.where).toEqual({ refundedMinor: 10000 });
     expect(write.data).toEqual({
       refundStatus: 'refunded',
-      refundOwedMinor: null,
+      refundOwedMinor: null, refundSettledBaseMinor: null,
       refundedMinor: 30000,
     });
   });
@@ -451,7 +451,7 @@ describe("the refund the reconciliation clear records on the order", () => {
 
     expect(write.recordsMoney).toBe(false);
     expect(write.where).toBeNull();
-    expect(write.data).toEqual({ refundStatus: 'refunded', refundOwedMinor: null });
+    expect(write.data).toEqual({ refundStatus: 'refunded', refundOwedMinor: null, refundSettledBaseMinor: null });
   });
 });
 

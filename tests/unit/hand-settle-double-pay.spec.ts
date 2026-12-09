@@ -456,3 +456,50 @@ describe("the sweep's projection", () => {
     expect(written.refundOwedMinor).toBe(10000);
   });
 });
+
+describe("the hand route prices from the base its cap was written beside", () => {
+  it("pays the cap less what settled since it, not the whole order", async () => {
+    // Row 1300, on the route a person clicks: a row the cancel path now writes - cap
+    // 800.00, base 0 - with 200.00 settled after it. Every read below is projected
+    // through the select the route itself asks for, so a select that lost the base
+    // falls to the absent-base arm and prices the order's whole history against this
+    // one cap: 800.00 here, while the sweep pays 600.00 for the same row.
+    const row: Record<string, any> = {
+      id: ORDER_ID,
+      refundStatus: "manual",
+      refundOwedMinor: 80000,
+      refundSettledBaseMinor: 0,
+      total: 1000,
+      refundedMinor: 80000,
+      refundSettledMinor: 20000,
+      refundAttempts: 1,
+      userId: "buyer-1",
+      paymentMethod: "Credit Card",
+      paymentIntentId: "pi_1",
+      needsReconciliationAt: null,
+      reconciliationReason: null,
+      reconciliationKind: null,
+      chargebackLostAt: null,
+    };
+    const selects: any[] = [];
+    db.orders.findUnique.mockImplementation(async ({ select }: any) => {
+      selects.push(select);
+      if (!select) return { ...row };
+      const projected: Record<string, any> = {};
+      for (const key of Object.keys(select)) if (key in row) projected[key] = row[key];
+      return projected;
+    });
+    mockRefundState.mockResolvedValue("none");
+
+    const res = await settle();
+
+    // By name, because a guard against a column the projection does not select reads
+    // undefined and passes.
+    expect(Object.keys(selects[0])).toContain("refundSettledBaseMinor");
+    expect(Object.keys(selects[0])).toContain("refundSettledMinor");
+    expect(res.json.mock.calls[0][0]).toEqual({ settled: true, amountMinor: 60000 });
+    const ledger = db.ledger_entries.create.mock.calls.map((c: any[]) => c[0].data);
+    expect(ledger).toHaveLength(1);
+    expect(ledger[0].amountMinor).toBe(60000);
+  });
+});

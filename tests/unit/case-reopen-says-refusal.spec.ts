@@ -107,3 +107,50 @@ describe("the admin's case read says what a reopen would be refused for", () => 
     expect((await read({ id: "admin-1", role: "admin" })).reopen).toBeNull();
   });
 });
+
+// Row 1300. The hand-refund panel's unprovable sentence reads this field instead of
+// restating the reopen rule, so the field has to mean something on the state that
+// sentence is shown for: a decided case still waiting to be paid by hand, its decision
+// held on the order as the cap, with money settled on the order after the decision.
+describe("the reopen answer on a case the hand-refund panel cannot price", () => {
+  const pending = {
+    ...decidedCase,
+    refundStatus: "manual_pending",
+    decisionAmountMinor: 300_00,
+  };
+  const arrangePending = (order: any, ledger: any[]) => {
+    arrange(order, ledger);
+    prisma.order_cases.findFirst.mockResolvedValue({ ...pending });
+    prisma.order_cases.findUnique.mockResolvedValue({ ...pending });
+  };
+  const heldOrder = {
+    ...baseOrder,
+    refundStatus: "manual_pending",
+    refundedMinor: 300_00,
+    refundSettledMinor: 250_00,
+    refundSettledBaseMinor: null,
+    refundSettledAt: new Date(),
+  };
+
+  it("offers reopen when the cap is the case's own reservation and the wallet can take the hold", async () => {
+    arrangePending(heldOrder, [earning]);
+    const body = await read({ id: "admin-1", role: "admin" });
+    expect(body.reopen).toEqual({ available: true, refusal: null });
+  });
+
+  it("answers the route's own refusal when the wallet has no earning row for the order", async () => {
+    arrangePending(heldOrder, []);
+    const body = await read({ id: "admin-1", role: "admin" });
+    expect(body.reopen.available).toBe(false);
+    expect(body.reopen.refusal.code).toBe("CASE_EARNING_UNKNOWN");
+    arrangePending(heldOrder, []);
+    expect(body.reopen.refusal.message).toBe((await reopenMessage()).message);
+  });
+
+  it("answers money out, not null, when money went back beyond the case's own reservation", async () => {
+    arrangePending({ ...heldOrder, refundStatus: "refunded", refundedMinor: 550_00 }, [earning]);
+    const body = await read({ id: "admin-1", role: "admin" });
+    expect(body.reopen.available).toBe(false);
+    expect(body.reopen.refusal.code).toBe("CASE_MONEY_OUT");
+  });
+});

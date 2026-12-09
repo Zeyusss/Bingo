@@ -34,7 +34,7 @@ describe("refundRecord", () => {
     expect(refundRecord(true, 120)).toEqual({
       refundStatus: "refunded",
       refundedMinor: 120_00,
-      refundOwedMinor: null,
+      refundOwedMinor: null, refundSettledBaseMinor: null,
       refundNote: null,
     });
   });

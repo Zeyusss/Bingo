@@ -591,7 +591,7 @@ describe("the recorded arm writes no order field, and checks the target inside t
     expect(result.arm).toBe("applied");
     expect(result.landing).toBe("refund_recorded");
     const data = writes(calls, "orders")[0].args.data;
-    expect(data).toMatchObject({ needsReconciliationAt: null, refundStatus: "refunded", refundOwedMinor: null });
+    expect(data).toMatchObject({ needsReconciliationAt: null, refundStatus: "refunded", refundOwedMinor: null, refundSettledBaseMinor: null });
     // The status is already Cancelled and the amount is already on the record: neither is written.
     expect(data).not.toHaveProperty("status");
     expect(data).not.toHaveProperty("refundedMinor");

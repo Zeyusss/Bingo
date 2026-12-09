@@ -38,7 +38,7 @@ export const refundRecord = (refunded: boolean, total?: number | null) => ({
   // Only the settled write clears them. A "pending" row is still in the queue,
   // where refundOwedMinor is the amount a person pays and refundNote is why it is
   // there, so clearing on that arm would change what a settle click pays out.
-  ...(refunded ? { refundOwedMinor: null, refundNote: null } : {}),
+  ...(refunded ? { refundOwedMinor: null, refundSettledBaseMinor: null, refundNote: null } : {}),
 });
 
 /**
@@ -399,4 +399,20 @@ export const withRefundedMinor = async <T>(input: {
     return outcome;
   }
   return { ok: false, reason: "conflict", alreadyRefunded: 0, remaining: 0 };
+};
+
+/**
+ * The order's settled marker as it stands, for a write that is about to record a cap.
+ *
+ * A cap is priced against the marker it was written beside. A write that records a cap
+ * without a base leaves the row on the arithmetic it had before the column existed, and
+ * a base left behind by an earlier cap prices the new cap against the wrong figure - so
+ * the base is read in the same transaction as the write it belongs to (row 1300).
+ */
+export const settledMarkerMinor = async (
+  db: { orders: { findUnique: (args: any) => Promise<any> } },
+  orderId: string
+): Promise<number> => {
+  const row = await db.orders.findUnique({ where: { id: orderId }, select: { refundSettledMinor: true } });
+  return Math.max(0, Math.round(Number(row?.refundSettledMinor ?? 0)));
 };
