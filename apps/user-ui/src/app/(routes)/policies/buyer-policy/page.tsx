@@ -77,7 +77,7 @@ export default function Home() {
    
 <section>
   <h1 className=" font-bold mb-4 text-gray-700 ml-2 text-2xl mt-4" >Buyer Policy</h1>
-    <p className="text-gray-500 ml-2 " >Bingo is a marketplace where you can purchase unique goods directly from sellers around the world. Whether you are looking for handmade or<br />&nbsp; vintage goods or craft supplies, we want you to have a positive experience shopping on Bingo. Please read on to find out more about your rights,<br />&nbsp; as well as what is expected of you, as a buyer.
+    <p className="text-gray-500 ml-2 " >Bingo is a marketplace where you can purchase unique goods directly from sellers around the world. Whether you are looking for handmade or vintage goods or craft supplies, we want you to have a positive experience shopping on Bingo. Please read on to find out more about your rights, as well as what is expected of you, as a buyer.
 
 </p>
 <h1 className=" font-bold mb-4 text-gray-700 ml-2">This policy is a part of our Terms of Use. By shopping on Bingo, you’re agreeing to this policy and our Terms of Use:</h1>
@@ -97,7 +97,7 @@ export default function Home() {
 {/* section1 */}
         <section id="section1" className="pt-[140px]">
           <h2 className="text-2xl font-bold mb-4 text-gray-700">Marketplace Limitations</h2>
-      <p className="text-gray-500  ml-2" >Bingo provides a marketplace for buyers to discover and purchase from sellers around the world. It is important to note that Bingo is not a part of that <br />&nbsp;transaction. By shopping on Bingo, you understand that:</p>
+      <p className="text-gray-500  ml-2" >Bingo provides a marketplace for buyers to discover and purchase from sellers around the world. It is important to note that Bingo is not a part of that transaction. By shopping on Bingo, you understand that:</p>
     
   <ol className="list-decimal pl-5 space-y-1 text-gray-500 mt-2 ml-10">
           <li>You are not buying directly from Bingo, but from one of the many talented sellers on Bingo;</li>
@@ -112,7 +112,7 @@ As a member of the community, you have the opportunity to flag an item or a shop
         <section id="section2" className="pt-[140px]">
           <h2 className="text-2xl font-bold mb-4 text-gray-700">Member Communication</h2>
    <strong className="text-gray-700 ml-2 text-xl">Messages</strong>
-        <p className="text-gray-500 ml-2">You can use Bingo’s Messages (“Messages”) tool to communicate directly with sellers or other Bingo members. Messages are a great way to ask sellers any <br />&nbsp; questions you have about an item or an order. Messages may not be used for the following activities:</p>
+        <p className="text-gray-500 ml-2">You can use Bingo’s Messages (“Messages”) tool to communicate directly with sellers or other Bingo members. Messages are a great way to ask sellers any questions you have about an item or an order. Messages may not be used for the following activities:</p>
  
 <ol className="list-decimal pl-5 space-y-1 text-gray-500 mt-2 ml-10">
   <li>Sending unsolicited advertising or promotions, requests for donations, or spam.</li>
@@ -126,7 +126,7 @@ As a member of the community, you have the opportunity to flag an item or a shop
 Interference
 </p>
 <div>
-  <p className="text-gray-500 ml-2">Interference occurs when a member intentionally interferes with another member’s shop in order to drive away their business. Interference is strictly prohibited <br />&nbsp; on Bingo. Examples of interference include:</p>
+  <p className="text-gray-500 ml-2">Interference occurs when a member intentionally interferes with another member’s shop in order to drive away their business. Interference is strictly prohibited on Bingo. Examples of interference include:</p>
 <ol className="list-decimal pl-5 space-y-1 text-gray-500 mt-2 ml-10">
   <li>Contacting another member via Messages to warn them away from a particular member, shop, or item.</li>
   <li>Posting in public areas to demonstrate or discuss a dispute with another member.</li>
@@ -136,7 +136,7 @@ Interference
 </div>
 <div><br />
   <h1 className="text-xl font-bold mb-4 text-gray-700">Harassment and Discrimination</h1>
-  <p className="text-gray-500 ml-2">Any use of Messages to harass other members is strictly prohibited. Similarly, Messages may not be used to support or glorify hatred or otherwise violate our <br />&nbsp;Anti-Discrimination Policy. If you receive a Message that violates this policy, please let us know right away.</p>
+  <p className="text-gray-500 ml-2">Any use of Messages to harass other members is strictly prohibited. Similarly, Messages may not be used to support or glorify hatred or otherwise violate our Anti-Discrimination Policy. If you receive a Message that violates this policy, please let us know right away.</p>
 </div>
 
 
@@ -147,7 +147,7 @@ Interference
         {/* section3 */}
          <section id="section3" className="pt-[140px]">
           <h2 className="text-2xl font-bold mb-4 text-gray-700">Purchasing Items</h2>
-       <p className="text-gray-500 ml-2">When you buy from a shop on Bingo, you’re directly supporting an independent business, each with its unique listings, policies, and processing times. By making <br />&nbsp;a purchase from a seller on Bingo, you agree that you have:</p>
+       <p className="text-gray-500 ml-2">When you buy from a shop on Bingo, you’re directly supporting an independent business, each with its unique listings, policies, and processing times. By making a purchase from a seller on Bingo, you agree that you have:</p>
  
 <ol className="list-decimal pl-5 space-y-1 text-gray-500 mt-2 ml-10">
 
@@ -155,8 +155,7 @@ Interference
          <li>Submitted appropriate payment for item(s) purchased; and</li>
           <li>Provided accurate shipping information to the seller.</li> 
  </ol>
-        <p className="text-gray-500 ml-2">You also agree to comply with our Bingo Gift Card, Credits & Coupons Policy when you purchase or redeem Bingo Gift Cards, Bingo Credits or Bingo Coupons.
-<br />&nbsp;When purchasing from sellers using Bingo Payments, buyers may pay with: {CHECKOUT_PAYMENT_METHODS.map((method) => method.label).join(" or ")}. Card payments are processed by Stripe, a third-party service, and your use of it may be subject to an agreement with Stripe.
+        <p className="text-gray-500 ml-2">You also agree to comply with our Bingo Gift Card, Credits & Coupons Policy when you purchase or redeem Bingo Gift Cards, Bingo Credits or Bingo Coupons. When purchasing from sellers using Bingo Payments, buyers may pay with: {CHECKOUT_PAYMENT_METHODS.map((method) => method.label).join(" or ")}. Card payments are processed by Stripe, a third-party service, and your use of it may be subject to an agreement with Stripe.
 Bingo may share your personal or transactional information with the payment provider for purposes related to payments processing. The provider and processing time for your payment will vary based on the country in which you’re located. If there are insufficient funds in your bank account when our provider processes the payment for your purchase, Bingo reserves the right to contact you directly and to seek payment.
 For the safety of our community, and to avoid scams and fraud, all transactions must take place through the Bingo checkout system, and only transactions that take place through the Bingo checkout system are eligible for our case system.
 It is prohibited to share contact information or QR codes for the purposes of making an off-platform transaction. If you need to discuss the details of your order with your seller, please keep your communication on the Bingo platform (via Messages).
@@ -268,8 +267,8 @@ If an order does not meet the following expectations, the outcome may be a full 
   <li>The condition of the item is misrepresented (e.g., described as new but is used).</li>
 </ul></li>
 
-    <p className="text-gray-500  ml-2">If Bingo determines that the above expectations are not met, either Bingo or the seller will be required to refund the order, including original shipping and <br />&nbsp;return shipping. Depending on the case specifics, and whether a return is requested, Bingo may refund the return shipping cost in the form of an Bingo <br />&nbsp;Credit.
-Some exclusions apply, subject to review by Bingo’s case system. Eligible buyers must have a registered account on Bingo in good standing (that<br />&nbsp; means you’re not violating any of Bingo’s policies). Abuse of this program could result in program exclusion at Bingo’s discretion.
+    <p className="text-gray-500  ml-2">If Bingo determines that the above expectations are not met, either Bingo or the seller will be required to refund the order, including original shipping and return shipping. Depending on the case specifics, and whether a return is requested, Bingo may refund the return shipping cost in the form of an Bingo Credit.
+Some exclusions apply, subject to review by Bingo’s case system. Eligible buyers must have a registered account on Bingo in good standing (that means you’re not violating any of Bingo’s policies). Abuse of this program could result in program exclusion at Bingo’s discretion.
 </p>
 <br/>
 
@@ -289,9 +288,9 @@ Some exclusions apply, subject to review by Bingo’s case system. Eligible buye
   </ul>
   <p className="text-gray-500  ml-2 mt-4">Cash on delivery orders may qualify for a case, subject to the same eligibility rules. Wherever a qualifying case is escalated for Bingo’s review, we will evaluate the claim to the best of our ability. Please be prepared to supply additional documentation if requested.</p>
   <br /><strong className="text-gray-700  ml-4">Requesting a Cancellation:</strong><br />
-<p className="text-gray-500  ml-6">A buyer can cancel a paid order, or a cash on delivery order that is still pending, from the order page until the seller packs it (while its status is Ordered). A cancelled paid order is refunded. Once the seller has packed the order, it can no longer be cancelled. If the item does not arrive, arrives damaged, or is not as described, message the seller and open a case, which can end in a full refund, a partial refund, no refund, or a replacement. Note that all cancellations must comply with our Anti- <br />&nbsp;&nbsp;Discrimination Policy.</p>
+<p className="text-gray-500 ml-6">A buyer can cancel a paid order, or a cash on delivery order that is still pending, from the order page until the seller packs it (while its status is Ordered). A cancelled paid order is refunded. Once the seller has packed the order, it can no longer be cancelled. If the item does not arrive, arrives damaged, or is not as described, message the seller and open a case, which can end in a full refund, a partial refund, no refund, or a replacement. Note that all cancellations must comply with our Anti- Discrimination Policy.</p>
 <br /><strong className="text-gray-700  ml-4">Returning an Item:</strong><br />
-<p className="text-gray-500  ml-6">Each seller has his or her own return policies, which should be outlined in their Shop Policies. Not all sellers accept returns.For returns on digital items, please <br />&nbsp;&nbsp;see seller listing.</p>
+<p className="text-gray-500  ml-6">Each seller has his or her own return policies, which should be outlined in their Shop Policies. Not all sellers accept returns.For returns on digital items, please see seller listing.</p>
 
 {/* </section> */}
 
