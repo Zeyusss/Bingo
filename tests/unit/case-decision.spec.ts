@@ -554,6 +554,9 @@ describe("cash writes no ledger row until an admin settles it", () => {
     const result = await settleManualRefund({ caseId: "case-1", adminId: "admin-1", reference: "vodafone-1" });
 
     expect(result).toEqual({ ok: true });
+    // Two for the settle - the conflict, then the retry. The seller-ledger sync that follows
+    // the commit bounds its chargeback debits with a conditional write on one document rather
+    // than a transaction (rows 1434, 1437), so it adds none.
     expect(prisma.$transaction).toHaveBeenCalledTimes(2);
     expect(prisma.__tx.ledger_entries.create).toHaveBeenCalledTimes(1);
   });
@@ -873,9 +876,10 @@ describe("a decision that refunds writes one ledger row and unfreezes the order"
       reasonCode: "not_received",
     });
     expect(result).toMatchObject({ ok: true, alreadyDecided: false, amountMinor: 80_00, refundStatus: "refunded" });
-    // Two transactions: the decision's own, and the release attempt it asks for after
-    // that one commits. The second is what makes a pair of simultaneous closes release
-    // exactly once instead of none.
+    // Two transactions: the decision's own, and the release attempt it asks for after that
+    // one commits. The second is what makes a pair of simultaneous closes release exactly
+    // once instead of none. The seller-ledger sync adds none; it bounds its chargeback
+    // debits with a conditional write on one document (rows 1434, 1437).
     expect(prisma.$transaction).toHaveBeenCalledTimes(2);
     expect(prisma.__tx.case_events.create).toHaveBeenCalledWith({
       data: expect.objectContaining({ kind: "decision", fromStatus: "awaiting_seller", toStatus: "decided" }),
@@ -1084,8 +1088,9 @@ describe("a refunding decision refuses money that already moved outside the case
 
     expect(result).toMatchObject({ ok: true, amountMinor: 300_00 });
     expect(resolveProvider).toHaveBeenCalledTimes(1);
-    // The retried decision transaction, plus the post-commit release attempt that
-    // follows the one that won.
+    // The retried decision transaction and the post-commit release attempt that follows the
+    // one that won. The seller-ledger sync adds none; it bounds its chargeback debits with a
+    // conditional write on one document (rows 1434, 1437).
     expect(prisma.$transaction).toHaveBeenCalledTimes(3);
     expect(prisma.__tx.ledger_entries.create).toHaveBeenCalledTimes(1);
     expect(prisma.__tx.ledger_entries.create).toHaveBeenCalledWith({

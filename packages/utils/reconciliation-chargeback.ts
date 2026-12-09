@@ -360,7 +360,12 @@ export const chargebackWinClearWhere = (paymentIntentId: string, disputeId: stri
       OR: [
         { chargebackDisputeId: null },
         { chargebackDisputeId: { isSet: false } },
-        { chargebackDisputeId: disputeId },
+        // A dispute id that is empty or absent would make this arm match nothing useful and,
+        // on a client that drops undefined filters, would leave the OR with a bare `{}` -
+        // which matches every stamped row of the payment and widens a win on one dispute to
+        // a clear on all of them. The stamp writes `dispute.id` unvalidated, so the guard
+        // belongs here, where the id is used to scope a money write.
+        ...(String(disputeId ?? "").trim() ? [{ chargebackDisputeId: disputeId }] : []),
       ],
     },
   ],

@@ -1,0 +1,241 @@
+// Rows 1434 and 1437, the concurrency half.
+//
+// The debit is planned from what the wallet still holds for the order, so a plan read before
+// the write is a read another pass can invalidate. Two `charge.dispute.created` deliveries for
+// two disputes on one order, synced at the same time, each read nothing charged back and each
+// debited the whole earning under its own per-dispute key: twice the seller's earning for one
+// sale, with no refusal row to show it. The per-order key used to make the second write a
+// duplicate by accident; the per-dispute keys are right and the accident went with them.
+//
+// What bounds it now is a conditional increment on one document per order, which Mongo applies
+// as a single atomic write: the loser's filter no longer matches, and it records the shortfall
+// instead of taking money that is not there. These cases drive the real writer against a fake
+// whose counter applies the filter and the increment together, the way the database does.
+jest.mock("@packages/libs/prisma", () => {
+  const state: any = {
+    rows: [],
+    disputes: [],
+    refusals: [],
+    caps: new Map<string, { earningMinor: number; takenMinor: number }>(),
+    disputeQueue: [] as any[],
+    order: null,
+  };
+  const api = {
+    orders: { findUnique: async () => state.order, findMany: async () => [] },
+    shops: { findUnique: async () => ({ sellers: { releaseDelayDays: null } }) },
+    chargeback_disputes: {
+      // One answer per pass, in call order, so two passes can carry one dispute each the way
+      // two deliveries do.
+      findMany: async () => {
+        const next = state.disputeQueue.length > 0 ? state.disputeQueue.shift() : state.disputes;
+        return next.map((d: any) => ({ ...d }));
+      },
+    },
+    chargeback_caps: {
+      upsert: async ({ where, create }: any) => {
+        if (!state.caps.has(where.orderId)) state.caps.set(where.orderId, { ...create });
+        return state.caps.get(where.orderId);
+      },
+      findUnique: async ({ where }: any) => {
+        const row = state.caps.get(where.orderId);
+        return row ? { ...row } : null;
+      },
+      // One atomic write: the filter and the increment are applied together, which is the
+      // whole reason this collection exists.
+      updateMany: async ({ where, data }: any) => {
+        const row = state.caps.get(where.orderId);
+        if (!row) return { count: 0 };
+        const lte = where?.takenMinor?.lte;
+        if (lte !== undefined && !(row.takenMinor <= lte)) return { count: 0 };
+        const gte = where?.takenMinor?.gte;
+        if (gte !== undefined && !(row.takenMinor >= gte)) return { count: 0 };
+        if (typeof where?.takenMinor === "number" && row.takenMinor !== where.takenMinor) return { count: 0 };
+        if (data?.takenMinor?.increment !== undefined) row.takenMinor += data.takenMinor.increment;
+        if (data?.takenMinor?.decrement !== undefined) row.takenMinor -= data.takenMinor.decrement;
+        return { count: 1 };
+      },
+    },
+    ledger_entries: {
+      findFirst: async () => null,
+      findMany: async () => state.rows.map((r: any) => ({ ...r })),
+      create: async ({ data }: any) => {
+        if (state.rows.some((row: any) => row.idempotencyKey === data.idempotencyKey)) {
+          const error: any = new Error("duplicate key");
+          error.code = "P2002";
+          throw error;
+        }
+        state.rows.push({ ...data, orderId: data.orderId ?? "o1" });
+        return data;
+      },
+    },
+    ledger_refusals: {
+      create: async ({ data }: any) => {
+        state.refusals.push({ ...data });
+        return data;
+      },
+    },
+  };
+  (globalThis as any).__capclaim = state;
+  return { __esModule: true, default: api };
+});
+
+import { syncSellerLedgerForOrder } from "../../apps/order-service/src/utils/seller-ledger-write";
+
+const state = () => (globalThis as any).__capclaim;
+
+/** A 500.00 card order the platform collected and delivered: the seller earned 45,000. */
+const order = () => ({
+  id: "o1",
+  shopId: "shop-1",
+  status: "Paid",
+  isDeleted: false,
+  paymentMethod: "card",
+  total: 500,
+  platformFeeMinor: 5000,
+  platformFeeRecordedAt: new Date("2026-11-20T10:00:00Z"),
+  refundedMinor: null,
+  refundSettledMinor: null,
+  refundStatus: null,
+  refundUnattributedAt: null,
+  fundsHeldBy: "platform",
+  chargebackLostAt: null,
+  chargebackLostMinor: null,
+  deliveryStatus: "Delivered",
+  deliveredAt: new Date("2026-11-25T10:00:00Z"),
+  deliveryConfirmedAt: new Date("2026-11-25T10:00:00Z"),
+  cashRemittedAt: null,
+});
+
+const reset = (disputes: Array<{ disputeId: string; state: string }>, rows: any[] = []) => {
+  const s = state();
+  s.order = order();
+  s.disputes = disputes;
+  s.rows = [
+    {
+      entryType: "sale_earning",
+      direction: "credit",
+      amountMinor: 45_000,
+      idempotencyKey: "order:o1:earning",
+      availableAt: new Date("2026-12-02T10:00:00Z"),
+      orderId: "o1",
+    },
+    ...rows,
+  ];
+  s.refusals = [];
+  s.caps = new Map();
+  s.disputeQueue = disputes.map((dispute) => [dispute]);
+};
+
+const chargebackDebits = () =>
+  state().rows.filter((row: any) => row.entryType === "chargeback_loss");
+const debitedTotal = () =>
+  chargebackDebits().reduce((sum: number, row: any) => sum + row.amountMinor, 0);
+
+describe("the cap is claimed, not read", () => {
+  it("debits one dispute's earning and leaves the counter at it", async () => {
+    reset([{ disputeId: "dp_A", state: "lost" }]);
+
+    await syncSellerLedgerForOrder("o1");
+
+    expect(chargebackDebits()).toHaveLength(1);
+    expect(chargebackDebits()[0].idempotencyKey).toBe("order:o1:chargeback:dp_A");
+    expect(debitedTotal()).toBe(45_000);
+    expect(state().caps.get("o1").takenMinor).toBe(45_000);
+    expect(state().refusals).toEqual([]);
+  });
+
+  it("cannot debit the earning twice when two passes run at once for two disputes", async () => {
+    // The interleaving the reviewer measured: both passes read the ledger before either
+    // writes, so both plans say the whole earning is available. The claim is what decides.
+    reset([
+      { disputeId: "dp_A", state: "open" },
+      { disputeId: "dp_B", state: "open" },
+    ]);
+
+    await Promise.all([syncSellerLedgerForOrder("o1"), syncSellerLedgerForOrder("o1")]);
+
+    // One earning taken, in either order, and the other dispute recorded rather than
+    // debited a second time.
+    expect(debitedTotal()).toBe(45_000);
+    expect(chargebackDebits()).toHaveLength(1);
+    const refusals = state().refusals.filter(
+      (row: any) => row.reason === "chargeback-exceeds-earning",
+    );
+    expect(refusals).toHaveLength(1);
+    expect(refusals[0].amountMinor).toBe(45_000);
+    expect(refusals[0].movementKey).not.toBe(chargebackDebits()[0].idempotencyKey);
+    expect(state().caps.get("o1").takenMinor).toBe(45_000);
+  });
+
+  it("gives the claim back when the debit it was made for was already written", async () => {
+    // A redelivery: the debit is in the wallet under the dispute's key, so the plan asks for
+    // nothing and nothing is claimed. A claim that did not become a debit must not sit on the
+    // counter, or it would refuse a later dispute the wallet can still cover.
+    reset([{ disputeId: "dp_A", state: "lost" }], [
+      {
+        entryType: "chargeback_loss",
+        direction: "debit",
+        amountMinor: 45_000,
+        idempotencyKey: "order:o1:chargeback:dp_A",
+        availableAt: null,
+        orderId: "o1",
+      },
+    ]);
+
+    await syncSellerLedgerForOrder("o1");
+    await syncSellerLedgerForOrder("o1");
+
+    expect(chargebackDebits()).toHaveLength(1);
+    expect(state().refusals).toEqual([]);
+    expect(state().caps.get("o1")?.takenMinor ?? 0).toBeLessThanOrEqual(45_000);
+  });
+});
+
+describe("a debit written before the identity is given back by one win", () => {
+  it("credits the legacy debit when its dispute is won", async () => {
+    // The only code that gives a pre-identity debit back. Nothing else pins it, and a
+    // refactor of the credit arm would delete it silently.
+    reset([{ disputeId: "dp_A", state: "won" }], [
+      {
+        entryType: "chargeback_loss",
+        direction: "debit",
+        amountMinor: 45_000,
+        idempotencyKey: "order:o1:chargeback",
+        availableAt: null,
+        orderId: "o1",
+      },
+    ]);
+
+    await syncSellerLedgerForOrder("o1");
+
+    const credits = state().rows.filter((row: any) => row.entryType === "chargeback_won");
+    expect(credits).toHaveLength(1);
+    expect(credits[0].idempotencyKey).toBe("order:o1:chargeback:won");
+    expect(credits[0].amountMinor).toBe(45_000);
+  });
+
+  it("gives that debit back once, not once per won dispute", async () => {
+    reset(
+      [
+        { disputeId: "dp_A", state: "won" },
+        { disputeId: "dp_B", state: "won" },
+      ],
+      [
+        {
+          entryType: "chargeback_loss",
+          direction: "debit",
+          amountMinor: 45_000,
+          idempotencyKey: "order:o1:chargeback",
+          availableAt: null,
+          orderId: "o1",
+        },
+      ],
+    );
+
+    await syncSellerLedgerForOrder("o1");
+
+    const credits = state().rows.filter((row: any) => row.entryType === "chargeback_won");
+    expect(credits).toHaveLength(1);
+    expect(credits.reduce((sum: number, row: any) => sum + row.amountMinor, 0)).toBe(45_000);
+  });
+});

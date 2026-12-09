@@ -1769,3 +1769,29 @@ model chargeback_disputes {
   @@unique([orderId, disputeId])
   @@index([orderId])
 }
+
+/// The cap on what the chargeback debits of one order may take from the seller's wallet.
+///
+/// The debit is planned from what the wallet still holds for the order, and a plan read
+/// before the write is a read another pass can invalidate: two disputes on one payment,
+/// synced at the same time, each read nothing taken and each debited the whole earning
+/// under its own key (rows 1434, 1437). A conditional increment on one document per order
+/// is what bounds it, because Mongo applies the filter and the increment as one atomic
+/// write: the loser's filter no longer matches, and it records the shortfall instead of
+/// taking money that is not there.
+///
+/// This counter is derived state and the ledger is the record of truth. It can be rebuilt
+/// from the ledger at any time - `takenMinor` is the sum of an order's `chargeback` debits
+/// less its chargeback credits, which is exactly what `recordedRowsOf` computes - so a
+/// drift between the two is repaired by recomputing it, never by trusting it over the rows.
+model chargeback_caps {
+  id         String   @id @default(auto()) @map("_id") @db.ObjectId
+  orderId    String   @unique @db.ObjectId
+  // The earning this order's chargebacks may take, in minor units, as it stood when the
+  // first claim was made. Kept with the counter so a claim can be refused by the database
+  // rather than by a figure the caller read earlier.
+  earningMinor Int
+  // What the disputes have taken so far. Only ever raised by a claim that matched.
+  takenMinor   Int    @default(0)
+  updatedAt  DateTime @updatedAt
+}

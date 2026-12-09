@@ -15,12 +15,43 @@
 // records the shortfall where a person works through the ledger's holes instead of
 // quietly debiting less.
 jest.mock("@packages/libs/prisma", () => {
-  const state: any = { rows: [], disputes: [], refusals: [], order: null, failNextCreate: false };
+  const state: any = {
+    rows: [],
+    disputes: [],
+    refusals: [],
+    order: null,
+    failNextCreate: false,
+    caps: new Map(),
+  };
   const api = {
     orders: { findUnique: async () => state.order, findMany: async () => [] },
     shops: { findUnique: async () => ({ sellers: { releaseDelayDays: null } }) },
     chargeback_disputes: {
       findMany: async () => state.disputes.map((d: any) => ({ ...d })),
+    },
+    // The cap the debits are claimed against (rows 1434, 1437): one document per order, and
+    // the filter and the increment applied together the way the database does.
+    chargeback_caps: {
+      upsert: async ({ where, create }: any) => {
+        if (!state.caps.has(where.orderId)) state.caps.set(where.orderId, { ...create });
+        return state.caps.get(where.orderId);
+      },
+      findUnique: async ({ where }: any) => {
+        const row = state.caps.get(where.orderId);
+        return row ? { ...row } : null;
+      },
+      updateMany: async ({ where, data }: any) => {
+        const row = state.caps.get(where.orderId);
+        if (!row) return { count: 0 };
+        const lte = where?.takenMinor?.lte;
+        if (lte !== undefined && !(row.takenMinor <= lte)) return { count: 0 };
+        const gte = where?.takenMinor?.gte;
+        if (gte !== undefined && !(row.takenMinor >= gte)) return { count: 0 };
+        if (typeof where?.takenMinor === "number" && row.takenMinor !== where.takenMinor) return { count: 0 };
+        if (data?.takenMinor?.increment !== undefined) row.takenMinor += data.takenMinor.increment;
+        if (data?.takenMinor?.decrement !== undefined) row.takenMinor -= data.takenMinor.decrement;
+        return { count: 1 };
+      },
     },
     ledger_entries: {
       findFirst: async () => null,
@@ -89,6 +120,7 @@ const reset = (disputes: Array<{ disputeId: string; state: string }>, rows: any[
     ...rows,
   ];
   s.refusals = [];
+  s.caps = new Map();
 };
 
 const debit = (disputeId: string, amountMinor = 45_000) => ({
@@ -205,6 +237,35 @@ describe("a second loss after a win is debited, not swallowed", () => {
     expect(refusals[0].amountMinor).toBe(45_000);
     expect(refusals[0].movementKey).toBe("order:o1:chargeback:dp_B");
   });
+});
+
+describe("a debit written before the identity is this dispute's own", () => {
+  it("records no shortfall for an order whose earning a pre-identity debit already took", async () => {
+    // The order was disputed before this deploy, so its earning went under the per-order
+    // key. The dispute record now exists and names that same dispute. The sync sees one
+    // dispute, finds nothing left to debit, and without the allowance would record the whole
+    // earning as a loss the platform carried - a loss that never happened, in the collection
+    // a person works through and may write off. The credit arm already allowed for the
+    // legacy row; this is the same allowance on the debit side.
+    reset([{ disputeId: "dp_A", state: "lost" }], [
+      {
+        entryType: "chargeback_loss",
+        direction: "debit",
+        amountMinor: 45_000,
+        idempotencyKey: "order:o1:chargeback",
+        availableAt: null,
+        orderId: "o1",
+      },
+    ]);
+
+    await syncSellerLedgerForOrder("o1");
+
+    expect(state().refusals).toEqual([]);
+    // And nothing new is debited: the wallet already gave the earning up on this dispute.
+    expect(chargebackRows()).toHaveLength(1);
+    expect(chargebackRows()[0].idempotencyKey).toBe("order:o1:chargeback");
+  });
+
 });
 
 describe("an order with no dispute record keeps the arm its rows were written under", () => {

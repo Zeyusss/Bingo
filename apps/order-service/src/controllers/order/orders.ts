@@ -1670,6 +1670,10 @@ export const createOrder = async (
       // delivery is skipped by the rule and not by this loop.
       for (const disputed of disputedOrders) {
         if (settledOrOwed.has(disputed.refundStatus ?? "")) continue;
+        // The writer bounds one order's chargeback debits with a conditional write on a
+        // single counter document, so a second delivery for another dispute on the same
+        // order cannot debit the same earning twice: it is refused and recorded instead
+        // (rows 1434, 1437).
         await syncSellerLedgerQuietly(disputed.id, logger);
       }
       const total = disputedOrders
