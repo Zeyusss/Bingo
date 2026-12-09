@@ -390,6 +390,46 @@ describe("handlePaidOrderCannotComplete", () => {
     expect(db.orders.updateMany.mock.calls[0][0].data.refundStatus).toBe("pending");
   });
 
+  it("emails a pending answer as a refund on its way, not as one we could not confirm", async () => {
+    // Stripe accepted the refund and it has not settled. The money is not back, so
+    // refunded stays false and the order keeps its pending record - but the email's
+    // "could not confirm ... being retried" sentence is false here, so the branch has
+    // to carry the pending flag instead of inferring the failure from refunded:false.
+    processRefund.mockResolvedValue({
+      refunded: false,
+      pending: true,
+      message: "Stripe accepted the refund and it is still pending; it has not settled yet.",
+    });
+
+    await handlePaidOrderCannotComplete({ ...details, statuses: ["abandoned"] });
+
+    expect(mail.mock.calls[0][3]).toEqual(
+      expect.objectContaining({ refunded: false, refundPending: true, refundLine: "Being processed" }),
+    );
+    // The order records it as unsettled, which is what the reconciliation sweep reads.
+    expect(db.orders.updateMany.mock.calls[0][0].data.refundStatus).toBe("pending");
+    // The in-app notice already reads right for this state.
+    expect(db.notifications.create.mock.calls[0][0].data.message).toContain("is being processed");
+  });
+
+  it("keeps a thrown refund on the failure copy", async () => {
+    processRefund.mockRejectedValue(new Error("stripe down"));
+
+    await handlePaidOrderCannotComplete({ ...details, statuses: ["abandoned"] });
+
+    expect(mail.mock.calls[0][3]).toEqual(
+      expect.objectContaining({ refunded: false, refundPending: false }),
+    );
+  });
+
+  it("does not mark a settled refund as pending", async () => {
+    await handlePaidOrderCannotComplete({ ...details, statuses: ["abandoned"] });
+
+    expect(mail.mock.calls[0][3]).toEqual(
+      expect.objectContaining({ refunded: true, refundPending: false }),
+    );
+  });
+
   it("still defaults to pending_payment for the normal path", async () => {
     await handlePaidOrderCannotComplete(details);
 

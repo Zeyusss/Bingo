@@ -810,6 +810,10 @@ export const createOrder = async (
             );
           }
           let refunded = false;
+          // The provider accepted the refund without settling it: the money is on
+          // its way, and the buyer must not be told we could not confirm it. A
+          // throw leaves this false, which is the failure the email describes.
+          let refundPending = false;
           try {
             const { processRefund } = require("../../utils/processRefund");
             const result = await processRefund({
@@ -824,6 +828,7 @@ export const createOrder = async (
               total: 0,
             });
             refunded = result?.refunded === true;
+            refundPending = result?.pending === true;
           } catch (refundError: any) {
             logger.error(
               `Replaced-session refund failed for session ${sessionId} (payment ${paymentIntent.id}): ${refundError?.message}`
@@ -919,6 +924,7 @@ export const createOrder = async (
               orderIds: orders.map((order: any) => order.id),
               amount,
               refunded,
+              refundPending,
             });
           } catch (notifyError) {
             logger.error(
@@ -938,6 +944,9 @@ export const createOrder = async (
       );
       if (unavailableShopOrders.length > 0) {
         let refunded = false;
+        // Same two states as the replaced-session arm: pending is not a failure,
+        // and only a throw takes the email's "could not confirm" sentence.
+        let refundPending = false;
         try {
           const { processRefund } = require("../../utils/processRefund");
           const result = await processRefund({
@@ -947,6 +956,7 @@ export const createOrder = async (
             total: 0,
           });
           refunded = result?.refunded === true;
+          refundPending = result?.pending === true;
         } catch (refundError: any) {
           logger.error(
             `Seller-unavailable refund failed for session ${sessionId} (payment ${paymentIntent.id}): ${refundError?.message}`
@@ -1007,6 +1017,7 @@ export const createOrder = async (
             orderIds: orders.map((order: any) => order.id),
             amount,
             refunded,
+            refundPending,
             template: "order-cancelled-seller-unavailable",
             subject: refunded
               ? "Your Bingo order was cancelled and refunded"

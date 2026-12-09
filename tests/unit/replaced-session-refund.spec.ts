@@ -229,6 +229,28 @@ describe("payment succeeded on a replaced session", () => {
     });
   });
 
+  it("does not email a pending refund as one we could not confirm", async () => {
+    // The replaced-session arm is the third caller of this email, and the one a fix
+    // written from the audit's two call sites would miss.
+    (processRefund as jest.Mock).mockResolvedValue({
+      refunded: false,
+      pending: true,
+      message: "Stripe accepted the refund and it is still pending; it has not settled yet.",
+    });
+    db.orders.findMany.mockResolvedValue([pending, abandoned]);
+    activeSession("session-2");
+    db.orders.findFirst.mockResolvedValue({ id: "order-new" });
+
+    await run();
+
+    const call = (sendEmail as jest.Mock).mock.calls.find(
+      (c: any[]) => c[2] === "order-out-of-stock-refund",
+    );
+    expect(call[3]).toEqual(
+      expect.objectContaining({ refunded: false, refundPending: true, refundLine: "Being processed" }),
+    );
+  });
+
   it("does not treat the payment as replaced when the newer session has no live order", async () => {
     db.orders.findMany.mockResolvedValue([abandoned]);
     activeSession("session-2");
