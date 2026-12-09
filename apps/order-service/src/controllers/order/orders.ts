@@ -2800,6 +2800,12 @@ const ORDER_SELLER_REFUND_VIEW = {
   refundSettledMinor: true,
   refundOwedMinor: true,
   refundUnattributedAt: true,
+  // Row 1272: when the bank decided a chargeback, not what it decided or how much it
+  // took. The seller's page cannot tell an open dispute from a lost one without it -
+  // the close records the loss and leaves refundStatus "disputed" - so the card kept
+  // telling the seller the payment could still be taken back after it already had been.
+  // The timestamp only: the reason, the amount and the bank's case stay off this view.
+  chargebackLostAt: true,
 } as const;
 
 /**

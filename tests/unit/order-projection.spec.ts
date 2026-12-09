@@ -214,6 +214,10 @@ const STAFF_KEYS = BUYER_KEYS.filter(
 // the seller's detail shape differs from the admin's. One named list, read by both
 // pins below, so the next patch extends the list rather than re-spelling it.
 const SELLER_REFUND_KEYS = [
+  // Row 1272: the moment the bank decided a chargeback, and the only field on this list
+  // that is not a figure. Without it the seller's card cannot tell an open dispute from a
+  // lost one, and it told the seller the payment could still be taken back after it had.
+  "chargebackLostAt",
   "refundOwedMinor",
   "refundSettledMinor",
   "refundUnattributedAt",
