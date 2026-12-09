@@ -10,6 +10,7 @@ import {
   useAddComment,
   useBlogComments,
   useMyBlogLike,
+  useMyCommentIds,
   useUpdateComment,
   useDeleteComment,
   useRecentPosts,
@@ -22,6 +23,7 @@ import Link from "next/link";
 import { MessageCircle, Facebook, Twitter, Instagram, Linkedin, Copy, Check } from "lucide-react";
 import SafeHtml from "packages/ui/components/safe-html";
 import { pluralise } from "packages/utils/pluralise";
+import { ownsComment } from "../../../../utils/comment-controls";
 
 
 const BlogDetailPage = () => {
@@ -69,6 +71,10 @@ const BlogDetailPage = () => {
   // Row 376: the post payload counts likes and names nobody, so the reader's own
   // state comes from its own read. A signed-out reader sends no request.
   const { data: myLike } = useMyBlogLike(blogId, Boolean(userId));
+  // Row 439: the comments payload no longer says whose comment it is, so the page
+  // asks its own authenticated read for the ids that are its own. Signed out, no
+  // request is sent.
+  const { data: myCommentIds } = useMyCommentIds(blogId, Boolean(userId));
   const hasLiked = myLike?.liked ?? false;
   const likesCount = myLike?.likesCount ?? blog?.likesCount ?? 0;
 
@@ -522,7 +528,7 @@ const BlogDetailPage = () => {
                                   </span>
                                 </div>
                                 <div className="flex items-center space-x-2 text-xs">
-                                  {userId === comment.user.id ? (
+                                  {ownsComment(comment.id, myCommentIds) ? (
                                     <>
                                       <button
                                         onClick={() => startEditing(comment)}

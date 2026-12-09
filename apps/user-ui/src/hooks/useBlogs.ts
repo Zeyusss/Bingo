@@ -343,6 +343,30 @@ export const useMyBlogLike = (blogId: string, enabled: boolean) => {
   });
 };
 
+/**
+ * Row 439: the ids of this reader's own comments on a post.
+ *
+ * The public comments read no longer carries a commenter's account id, so the page
+ * cannot compare ids it is never sent. This asks for the ids alone, and only when
+ * somebody is signed in: a signed-out reader sends no request, exactly like the
+ * like state above.
+ */
+const fetchMyCommentIds = async (blogId: string): Promise<string[]> => {
+  const { data } = await axiosInstance.get<{
+    success: boolean;
+    commentIds: string[];
+  }>(`${API_BASE}/${blogId}/comments/mine`);
+  return Array.isArray(data.commentIds) ? data.commentIds.map(String) : [];
+};
+
+export const useMyCommentIds = (blogId: string, enabled: boolean) => {
+  return useQuery<string[], Error>({
+    queryKey: ["blog", blogId, "myCommentIds"],
+    queryFn: () => fetchMyCommentIds(blogId),
+    enabled: !!blogId && enabled,
+  });
+};
+
 export const useRecentPosts = (options = {}) => {
   return useQuery<Blog[], Error>({
     queryKey: ["recentPosts"],

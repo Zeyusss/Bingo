@@ -610,7 +610,9 @@ const formatBlogResponse = (blog: any) => {
     // Row 375: the list selects at most three comments, so its length is not the
     // count. `_count` is, and the UI already prefers it when it is sent.
     commentsCount: blog._count?.comments ?? blog.comments?.length ?? 0,
-    comments: blog.comments ? maskDeletedAuthors(blog.comments) : blog.comments,
+    comments: blog.comments
+      ? maskDeletedAuthors(publicCommentAuthors(blog.comments))
+      : blog.comments,
   };
 };
 
@@ -652,9 +654,11 @@ export const getAllPublishedBlogs = async (
             id: true,
             content: true,
             createdAt: true,
+            // Row 439: the commenter's account id is not served on a public read.
+            // This card has never rendered an avatar, so it asks for less than the
+            // two wider reads and keeps its own select rather than widening them.
             user: {
               select: {
-                id: true,
                 name: true,
                 isDeleted: true,
               },
@@ -687,6 +691,35 @@ export const getAllPublishedBlogs = async (
 export const COMMENT_PAGE_SIZE = 10;
 export const MAX_COMMENT_PAGE_SIZE = 50;
 
+// Row 439: the public comment author, and nothing that identifies the account.
+//
+// A name is public by design and is not unique; an account id is a join key, so it
+// ties a commenter to every post they comment on, and to any other surface that
+// ships the same id. The mask needs isDeleted, and both wider reads already serve
+// the avatar beside the name. The detail read and the comment page are one shape,
+// so they ask for it here once instead of twice.
+const PUBLIC_COMMENT_AUTHOR_SELECT = {
+  name: true,
+  isDeleted: true,
+  avatar: { select: { url: true } },
+} as const;
+
+/**
+ * A comment row with its author's account id removed, if it carries one.
+ *
+ * Row 439, and the same belt-and-braces row 376 used for likers: the select above
+ * is what a real database answers with, and this is what stops a row that arrives
+ * wider - a hand-built fixture, a future include, a caller passing its own row -
+ * from widening the page.
+ */
+const publicCommentAuthor = (comment: any) => {
+  if (!comment?.user) return comment;
+  const { id: _accountId, ...author } = comment.user;
+  return { ...comment, user: author };
+};
+
+const publicCommentAuthors = (comments: any[]) => comments.map(publicCommentAuthor);
+
 const blogDetailInclude = {
   // Row 375: the detail's meta line prints a count too, and its comment list is
   // not the whole set once it is paged, so the total rides with the row.
@@ -704,18 +737,7 @@ const blogDetailInclude = {
       id: true,
       content: true,
       createdAt: true,
-      user: {
-        select: {
-          id: true,
-          name: true,
-          isDeleted: true,
-          avatar: {
-            select: {
-              url: true,
-            },
-          },
-        },
-      },
+      user: { select: PUBLIC_COMMENT_AUTHOR_SELECT },
     },
     orderBy: { createdAt: "desc" },
     // Row 377: the first page only. The payload used to carry every comment on
@@ -759,18 +781,8 @@ const commentPageSelect = {
   id: true,
   content: true,
   createdAt: true,
-  user: {
-    select: {
-      id: true,
-      name: true,
-      isDeleted: true,
-      avatar: {
-        select: {
-          url: true,
-        },
-      },
-    },
-  },
+  // Row 439: the same author shape as the detail read, from one constant.
+  user: { select: PUBLIC_COMMENT_AUTHOR_SELECT },
 } satisfies Prisma.BlogCommentSelect;
 
 // The detail page used to receive every comment in one payload and had no way
@@ -828,12 +840,51 @@ export const getBlogComments = async (
 
     return res.json({
       success: true,
-      data: maskDeletedAuthors(rows),
+      data: maskDeletedAuthors(publicCommentAuthors(rows)),
       page,
       limit,
       hasMore,
       total,
     });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+/**
+ * Row 439: which comments on this post are the caller's own.
+ *
+ * The public reads no longer carry a commenter's account id, so a signed-in reader
+ * cannot work out ownership by comparing ids it is never sent. This answers the
+ * question directly and answers nothing else: the ids of the caller's own comments
+ * on this post, which the page is already reading, so nothing new is disclosed and
+ * the public route above stays public. Signed out, the page sends no request at all.
+ */
+export const getMyCommentIds = async (
+  req: AuthRequest,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const blogId = pathParam(req, "blogId");
+
+    if (!/^[0-9a-fA-F]{24}$/.test(blogId)) {
+      return res.status(400).json({ status: "error", message: "Invalid blogId format" });
+    }
+
+    const userId = req.user?.id;
+    if (!userId) {
+      return res.status(401).json({ message: "Unauthorized ! Token Missing." });
+    }
+
+    // Ids only, and only of comments the page will show: a deleted comment is not
+    // rendered, so its id would be an entry in a set nothing on the page matches.
+    const rows = await prisma.blogComment.findMany({
+      where: { blogId, userId, isDeleted: false },
+      select: { id: true },
+    });
+
+    return res.json({ success: true, commentIds: rows.map((row) => row.id) });
   } catch (error) {
     return next(error);
   }
