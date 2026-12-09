@@ -1617,3 +1617,43 @@ model refund_obligations {
   // that found nothing to do is not read later as one that moved money.
   drainOutcome     String?
 }
+
+// The row a person owes a decision on.
+//
+// Row 1193. The abandonment sweep had nowhere to put an order it could not settle: a
+// pending_payment order whose payment the provider says is live, or whose provider read
+// failed, sat in the sweep forever with one warning line as its only trace. Neither branch
+// may close the order - one may already be paid, the other may be paid and unreadable - so
+// what was missing was the record that the decision is somebody's work now.
+//
+// One table for every queue, not one per queue: `queue` names which queue the row belongs
+// to, and the refund queue's version is a later row that uses this one rather than growing
+// a second copy of the same seven columns. `subjectId` is the row the question is about (an
+// order id here), and the pair is unique so a second sweep cannot ask the same question
+// twice.
+//
+// The decision columns are what make it a queue and not a flag: a row leaves only with a
+// named person, a decision and a note. Nothing here offers a control that expires or
+// completes an order.
+model reconciliation_work_items {
+  id           String    @id @default(auto()) @map("_id") @db.ObjectId
+  queue        String
+  subjectId    String
+  // payment_unconfirmed_at_expiry | provider_unreachable_at_expiry for the order_expiry
+  // queue. Two codes because they are two people's problems: a money question and a vendor
+  // question.
+  reasonCode   String
+  ownerId      String?   @db.ObjectId
+  // When the decision became owed. Nothing automatic is coming for the row once it is here,
+  // so it is written as the moment the row was created; the column exists so a queue can
+  // sort and age rows, and a later queue may set it ahead of now.
+  dueAt        DateTime
+  decidedAt    DateTime?
+  decidedBy    String?   @db.ObjectId
+  decisionNote String?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  @@unique([queue, subjectId])
+  @@index([queue, decidedAt, dueAt])
+}

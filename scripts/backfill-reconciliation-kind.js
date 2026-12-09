@@ -14,17 +14,17 @@
 // to the sentence for them, so nothing breaks while this has not run - which is also why
 // the queue does not improve until it has.
 //
-// What it writes: reconciliationKind, from the four sentences below. Nothing else. It never
+// What it writes: reconciliationKind, from the sentences below. Nothing else. It never
 // edits a sentence, and it never writes on a row that already carries a kind, so a second
 // run writes nothing.
 //
-// The four sentences are copied here because this runs on plain node and the constants live
+// The sentences are copied here because this runs on plain node and the constants live
 // in a TypeScript package. tests/unit/backfill-reconciliation-kind.spec.ts compares this map
 // to RECONCILIATION_REASON_BY_KIND, so the copy cannot drift from the module without the
 // unit suite going red.
 //
 // Classification, in this order and nothing else:
-//   1. the sentence is one of the four known ones      -> that kind
+//   1. the sentence is one of the known ones          -> that kind
 //   2. the sentence is unrecognised and the order has
 //      a completion_refused case event                 -> completion_refused, reported as
 //                                                         recovered from case_events
@@ -67,6 +67,12 @@ const SENTENCE_BY_KIND = {
     "A chargeback was opened on this payment. This order is held, and nothing moves on it, until the bank's decision is recorded.",
   completion_refused:
     "A case decided no refund was owed, nothing was completed and nothing refunded, and a person decides what happens to it.",
+  // Row 1193's two, so a row the expiry sweep stamped before that row's writers recorded
+  // kinds is classified rather than reported as unclassifiable.
+  payment_unconfirmed_at_expiry:
+    "The checkout window ended while the provider still reported this order's payment as open. The order was not closed and nothing automatic will touch it; a person confirms what the payment did.",
+  provider_unreachable_at_expiry:
+    "The checkout window ended and the provider could not be asked what this order's payment did. The order was not closed; a person checks the payment and decides.",
 };
 
 const KIND_BY_SENTENCE = new Map(
