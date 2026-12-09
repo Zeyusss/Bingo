@@ -514,8 +514,8 @@ describe("a second chargeback on a payment that already lost one", () => {
   });
 
   it("stamps nothing when the same dispute is delivered again", () => {
-    // The assertion that fails if the identity is dropped from the where and every
-    // stamped row is let through: a re-delivery would reopen a closed order.
+    // This re-delivery case proves the already-recorded dispute is refused. The
+    // "stamps a distinct second dispute" case above pins the identity match itself.
     expect(matchesWhere(chargebackLossStampWhere("pi_1", "dp_1"), closedFor("dp_1"))).toBe(false);
   });
 

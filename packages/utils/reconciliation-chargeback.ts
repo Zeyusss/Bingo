@@ -245,40 +245,69 @@ export const handPayoutBlockedByDispute = (order: {
  *
  * `chargebackLostAt` is written only by the close, so its absence is the marker.
  */
-// Typed loosely on purpose: this package is shared with the browser apps and cannot
-// import Prisma's where types, and the arms below are unions of unset() and a field
-// filter that the client's generated type will not infer from an object literal.
+// `unset()` accepts any string and its computed-key return widens the OR array, so it
+// cannot satisfy these literal field/tuple types. A generic key-to-filter signature
+// would let this use `unset()` without dropping the field checks.
+type NeedsReconciliationUnset = {
+  OR: [{ needsReconciliationAt: null }, { needsReconciliationAt: { isSet: false } }];
+};
+type ChargebackLossUnset = {
+  OR: [{ chargebackLostAt: null }, { chargebackLostAt: { isSet: false } }];
+};
+type ChargebackIdentityMismatch = {
+  chargebackDisputeId: { isSet: true; not: string };
+};
+type ChargebackLossStampWhere = {
+  paymentIntentId: string;
+  isDeleted: false;
+  AND: [
+    NeedsReconciliationUnset,
+    ChargebackLossUnset | { OR: [ChargebackLossUnset, ChargebackIdentityMismatch] },
+  ];
+};
+
+// Typed structurally because this package is shared with browser apps and cannot
+// import Prisma's generated where types. The returned where shape is byte-for-byte
+// unchanged; these types only stop misspelled fields and invalid filter values.
 export const chargebackLossStampWhere = (
   paymentIntentId: string,
   chargebackId?: string | null,
-): Record<string, any> => ({
-  paymentIntentId,
-  // A soft-deleted order is stamped into a queue it can never appear in, because
-  // the queue read filters it out.
-  isDeleted: false,
-  AND: [
-    unset("needsReconciliationAt"),
-    // Two questions that used to be one. Without an id the old arm stands: an order
-    // carrying a recorded loss is left alone. With one, the loss record answers for
-    // itself - an order with no loss is stamped, an order whose loss is another
-    // dispute's is stamped again, and a re-delivery of the dispute already recorded
-    // matches nothing.
-    //
-    // A row stamped before the field existed carries no id, and the isSet arm leaves
-    // it alone rather than guessing: there is no backfill, and re-stamping a closed
-    // order to catch a second dispute that may not exist is the worse of the two
-    // errors. The cost is that a second dispute on a payment whose first loss
-    // predates this field is not queued, which is what every row does today.
-    chargebackId
-      ? {
-          OR: [
-            unset("chargebackLostAt"),
-            { chargebackDisputeId: { isSet: true, not: chargebackId } },
-          ],
-        }
-      : unset("chargebackLostAt"),
-  ],
-});
+): ChargebackLossStampWhere => {
+  const needsReconciliationUnset: NeedsReconciliationUnset = {
+    OR: [{ needsReconciliationAt: null }, { needsReconciliationAt: { isSet: false } }],
+  };
+  const chargebackLossUnset: ChargebackLossUnset = {
+    OR: [{ chargebackLostAt: null }, { chargebackLostAt: { isSet: false } }],
+  };
+  return {
+    paymentIntentId,
+    // A soft-deleted order is stamped into a queue it can never appear in, because
+    // the queue read filters it out.
+    isDeleted: false,
+    AND: [
+      needsReconciliationUnset,
+      // Two questions that used to be one. Without an id the old arm stands: an order
+      // carrying a recorded loss is left alone. With one, the loss record answers for
+      // itself - an order with no loss is stamped, an order whose loss is another
+      // dispute's is stamped again, and a re-delivery of the dispute already recorded
+      // matches nothing.
+      //
+      // A row stamped before the field existed carries no id, and the isSet arm leaves
+      // it alone rather than guessing: there is no backfill, and re-stamping a closed
+      // order to catch a second dispute that may not exist is the worse of the two
+      // errors. The cost is that a second dispute on a payment whose first loss
+      // predates this field is not queued, which is what every row does today.
+      chargebackId
+        ? {
+            OR: [
+              chargebackLossUnset,
+              { chargebackDisputeId: { isSet: true, not: chargebackId } },
+            ],
+          }
+        : chargebackLossUnset,
+    ],
+  };
+};
 
 /**
  * What a won dispute clears on the orders of its payment.

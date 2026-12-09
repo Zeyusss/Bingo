@@ -53,6 +53,7 @@ const heldCharge = {
   refunded: false,
   refunds: { data: [], has_more: false },
 };
+// Every refund fixture should state its status so it is clear which status rule it exercises.
 // Money taken and fully given back, by a refund Stripe has settled.
 const refundedCharge = {
   id: "ch_1",
