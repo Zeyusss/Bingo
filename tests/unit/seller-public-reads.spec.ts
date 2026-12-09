@@ -101,6 +101,27 @@ const legacyReview = {
   user: { id: LEGACY_REVIEWER, name: "Omar", avatar: null },
 };
 
+// Row 1319: the same account that reads "Deleted user" on a product page read in
+// full on the shop's page, because this read never asked for `isDeleted` and never
+// called the mask.
+const DELETED_REVIEWER = "65f1c2a4b3d4e5f60718293f";
+const deletedReview = {
+  id: "r-deleted",
+  rating: 3,
+  reviews: "answered my question the same day",
+  createdAt: new Date("2026-11-23T10:00:00Z"),
+  hidden: false,
+  hiddenAt: null,
+  hiddenReason: null,
+  userId: DELETED_REVIEWER,
+  user: {
+    id: DELETED_REVIEWER,
+    name: "Yara Fouad",
+    isDeleted: true,
+    avatar: { id: "a3", url: "https://cdn.test/yara.png", file_id: "kit-3" },
+  },
+};
+
 const shopRow = {
   id: SHOP_ID,
   slug: "nour-crafts",
@@ -156,7 +177,7 @@ const installFake = () => {
         base[key] = (shopRow as any)[key] ? applySelect((shopRow as any)[key], spec.select, IMAGE_FIELDS, "shops." + key) : null;
       }
     }
-    base.reviews = [visibleReview, hiddenReview, legacyReview]
+    base.reviews = [visibleReview, hiddenReview, legacyReview, deletedReview]
       .filter((r) => matchesWhere(r, select.reviews?.where))
       .map((r) => applySelect(r, select.reviews?.select, REVIEW_FIELDS, "shopReviws"));
     return base;
@@ -240,6 +261,18 @@ describe("GET /seller/api/get-seller/:id", () => {
     expect(Object.keys(reviewSelect)).not.toContain("hiddenReason");
     expect(Object.keys(reviewSelect)).not.toContain("userId");
     expect(Object.keys(args.select).every((k) => SHOP_FIELDS.has(k))).toBe(true);
+  });
+
+  it("says Deleted user for a reviewer whose account is gone", async () => {
+    const res = await callGetSellerInfo();
+    const masked = res.body.shop.reviews.find((r: any) => r.id === deletedReview.id);
+    expect(masked.user.name).toBe("Deleted user");
+    // No picture of the person either: the mask runs after the page's avatar
+    // default, so a masked reviewer does not get the placeholder in their place.
+    expect(masked.user.avatar).toBeNull();
+    // The review itself stays, because it is part of the shop's history.
+    expect(masked.reviews).toBe(deletedReview.reviews);
+    expect(JSON.stringify(res.body)).not.toContain(DELETED_REVIEWER);
   });
 
   it("does not select or serialize the reviewer account id", async () => {

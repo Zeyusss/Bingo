@@ -4,6 +4,7 @@ import { NextFunction, Request, Response } from "express";
 import { NotFoundError, AuthError, ForbiddenError, ValidationError } from "@packages/error-handler";
 import prisma from "@packages/libs/prisma";
 import { isValidSlug } from "@packages/utils/slug";
+import { maskDeletedAuthors } from "@packages/utils/mask-deleted-author";
 import { DEFAULT_PROFILE_IMAGE, DEFAULT_COVER_IMAGE } from "./shared";
 import { withProductNotDeleted } from "@packages/libs/mongo/unset";
 import { verifiedSellerWhere } from "../../utils/shop-filters";
@@ -308,6 +309,7 @@ export const getSellerInfo = async (
             select: {
               name: true,
               avatar: { select: { url: true } },
+              isDeleted: true,
             },
           },
         },
@@ -358,14 +360,18 @@ export const getSellerInfo = async (
       ...shop,
       avatar: shop.avatar?.url || DEFAULT_PROFILE_IMAGE,
       coverBanner: shop.coverBanner || DEFAULT_COVER_IMAGE,
-      reviews:
+      // A deleted account is not named on a shop's page either (row 1319). The mask
+      // runs after the avatar default is resolved, so a masked reviewer keeps no
+      // picture rather than the page's placeholder standing in for one.
+      reviews: maskDeletedAuthors(
         shop.reviews?.map((review: any) => ({
           ...review,
           user: {
             ...review.user,
             avatar: review.user?.avatar?.url || DEFAULT_PROFILE_IMAGE,
           },
-        })) || [],
+        })) || []
+      ),
     };
 
     res.status(200).json({
