@@ -1,5 +1,6 @@
 import { Response, NextFunction } from "express";
 import { formatEgp } from "@packages/utils/currency";
+import { refundStillOwedMinor } from "@packages/utils/order-status";
 import prisma from "@packages/libs/prisma";
 import { pathParam } from "@packages/middleware/params";
 import {
@@ -741,9 +742,12 @@ export const closeLostChargeback = async (
       // here rather than left asking a person to send it.
       abandonedRefund = {
         status: String(order.refundStatus ?? "").trim(),
-        // No cast: the read above is the whole row, so the generated type carries this
-        // field as number | null and the check is worth keeping.
-        owedMinor: Math.max(0, Math.round(Number(order.refundOwedMinor ?? 0))),
+        // What was still owed when the row was queued, less what has gone back
+        // since: the same figure the settle route pays, so the amount this close
+        // says it cancelled is the amount a person would otherwise have sent. The
+        // raw column is a cap frozen at queue time and would report money already
+        // refunded as a refund this close abandoned.
+        owedMinor: refundStillOwedMinor(order),
       };
     } else if (!closeable.ok) {
       return sendApiError(res, 409, closeable.reason);
@@ -908,7 +912,14 @@ export const closeLostChargeback = async (
       message: chargebackCloseReceipt({
         lost: formatEgp(amountMinor / 100),
         total: formatEgp(totalMinor / 100),
-        cancelledRefund: abandonedRefund ? formatEgp(abandonedRefund.owedMinor / 100) : null,
+        // No owed clause at zero: a refund that owed nothing because the money had
+        // already gone back is not "a queued refund of 0.00 was cancelled", and a
+        // zero in a money sentence reads as a formatting fault or as an instruction
+        // to send nothing. The status sentence carries the state instead.
+        cancelledRefund:
+          abandonedRefund && abandonedRefund.owedMinor > 0
+            ? formatEgp(abandonedRefund.owedMinor / 100)
+            : null,
       }),
       // The same fact as a field, so a caller does not have to parse the sentence to know
       // a refund was cancelled and for how much.

@@ -30,7 +30,7 @@ import {
   recoveryEmailPage,
   RECOVERY_EMAIL_MAX_ATTEMPTS,
 } from '../utils/recovery-email-filters';
-import { settlePendingRefund, type PendingRefundOrder, type SettleRefundDeps } from '../utils/settle-pending-refund';
+import { PENDING_REFUND_SELECT, settlePendingRefund, type PendingRefundOrder, type SettleRefundDeps } from '../utils/settle-pending-refund';
 export { settlePendingRefund };
 export type { PendingRefundOrder, SettleRefundDeps };
 import { syncSellerLedgerQuietly } from "../utils/seller-ledger-write";
@@ -1038,22 +1038,10 @@ export const reconcileRefundsJob = scheduleJob('order-reconcile-refunds', '*/30 
         // second replaced the first, and the sweep kept paying stamped orders.
         AND: [notAwaitingReconciliation(), noCaseHoldsTheMoney()],
       },
-      select: {
-        id: true,
-        userId: true,
-        paymentMethod: true,
-        paymentIntentId: true,
-        // The order's share decides which refund on a shared intent is its own.
-        total: true,
-        updatedAt: true,
-        refundAttempts: true,
-        refundLastAttemptAt: true,
-        // What is already recorded against the order, and the last thing the
-        // provider said: the queue row's amount and reason are built from both.
-        refundedMinor: true,
-        refundNote: true,
-        refundOwedMinor: true,
-      },
+      // One projection, shared with the CLI: the amount a person still owes is the
+      // cap less the money that has gone back, so a field dropped here prices the
+      // row as though nothing had ever been refunded.
+      select: { ...PENDING_REFUND_SELECT },
       // Oldest first. An in-flight refund now stays pending across runs, so a
       // backlog can build, and take: 50 with no order would let the newest rows
       // keep the oldest ones out of the sweep forever.

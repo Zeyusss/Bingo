@@ -13,7 +13,7 @@
 //
 // Prints one JSON line per order: {"id":"...","state":"..."}.
 import { PrismaClient } from '@prisma/client';
-import { settlePendingRefund } from '../utils/settle-pending-refund';
+import { PENDING_REFUND_SELECT, settlePendingRefund } from '../utils/settle-pending-refund';
 import { processRefund, refundAlreadyIssued, refundStateAtProvider } from '../utils/processRefund';
 
 const ids = process.argv.slice(2);
@@ -28,19 +28,10 @@ const main = async () => {
     for (const id of ids) {
       const order = await prisma.orders.findFirst({
         where: { id, refundStatus: 'pending', status: 'Cancelled' },
-        select: {
-          id: true,
-          userId: true,
-          paymentMethod: true,
-          paymentIntentId: true,
-          total: true,
-          updatedAt: true,
-          refundAttempts: true,
-          refundLastAttemptAt: true,
-          refundedMinor: true,
-          refundNote: true,
-          refundOwedMinor: true,
-        },
+        // The same projection the cron job uses, so the two feeders cannot drift:
+        // a field missing here reads as undefined and prices the row as though
+        // nothing had gone back.
+        select: { ...PENDING_REFUND_SELECT },
       });
       if (!order) {
         console.log(JSON.stringify({ id, state: 'not-pending' }));

@@ -1,0 +1,458 @@
+// The admin hand settle must not pay a refund that already went back.
+//
+// Measured before the fix, driving the real writers: a 300.00 order carrying 200.00
+// already settled was cancelled, the cancel path wrote refundOwedMinor 0 from the
+// committed figure, the day-old sweep turned that 0 into the WHOLE order, and
+// settleManualOrderRefund wrote a 30000 debit on a row where 20000 had already gone
+// back - 500.00 paid on a 300.00 order.
+//
+// The two figures are answers to different halves of one question and neither is
+// enough alone:
+//   refundOwedMinor    the cap recorded when the row was queued. Nothing lowers it
+//                      when money moves afterwards, so it goes stale high.
+//   refundSettledMinor the money that actually went back. Zero on a row whose refund
+//                      never left, so alone it prices a real debt at nothing.
+// `refundStillOwedMinor` is the one definition both the queue and the payout use.
+jest.mock("stripe", () => class StripeMock {}, { virtual: true });
+jest.mock("node-cron", () => ({
+  __esModule: true,
+  default: { schedule: jest.fn(() => ({ stop: jest.fn(), start: jest.fn() })) },
+}));
+
+const mockRedis = { get: jest.fn(), set: jest.fn(), del: jest.fn(), ttl: jest.fn() };
+jest.mock("@packages/libs/redis", () => ({ __esModule: true, default: mockRedis }));
+
+jest.mock("@packages/libs/prisma", () => {
+  const client: any = {
+    orders: {
+      findMany: jest.fn(),
+      findUnique: jest.fn(),
+      findFirst: jest.fn(),
+      updateMany: jest.fn(),
+      update: jest.fn(),
+      count: jest.fn(),
+    },
+    users: { findUnique: jest.fn(), findFirst: jest.fn() },
+    shops: { findMany: jest.fn(), findUnique: jest.fn() },
+    products: { findMany: jest.fn(), updateMany: jest.fn() },
+    order_items: { findMany: jest.fn() },
+    abandoned_carts: { findUnique: jest.fn(), upsert: jest.fn() },
+    notifications: { create: jest.fn(), findFirst: jest.fn() },
+    ledger_entries: { create: jest.fn(), findFirst: jest.fn(), findMany: jest.fn() },
+    order_cases: { findMany: jest.fn(), findFirst: jest.fn(), count: jest.fn() },
+    coupon_redemptions: { findMany: jest.fn(), deleteMany: jest.fn() },
+    coupon_user_usage: { updateMany: jest.fn() },
+    discount_codes: { updateMany: jest.fn(), findUnique: jest.fn() },
+  };
+  client.$transaction = (fn: any) => fn(client);
+  return { __esModule: true, default: client };
+});
+
+jest.mock("@packages/libs/cron-lock", () => ({ acquireCronLock: jest.fn() }));
+jest.mock("@packages/libs/job-runs", () => ({ recordJobRun: jest.fn() }));
+jest.mock("@packages/mail", () => ({ sendEmail: jest.fn() }));
+jest.mock("@packages/utils/unsubscribe-token", () => ({
+  unsubscribeUrlFor: jest.fn().mockReturnValue("https://example.test/u"),
+}));
+jest.mock("@packages/libs/ratings/standing-reviews", () => ({ refreshRatingsForOrder: jest.fn() }));
+jest.mock("@packages/libs/logs/structured-logger", () => ({
+  createLogger: () => ({ info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() }),
+}));
+jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
+  stripe: {
+    webhooks: { constructEvent: jest.fn() },
+    charges: { retrieve: jest.fn() },
+    refunds: { list: jest.fn() },
+    paymentIntents: { retrieve: jest.fn(), cancel: jest.fn() },
+  },
+  logger: { info: jest.fn(), warn: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() },
+  completeOrders: jest.fn(),
+  handlePaidOrderCannotComplete: jest.fn(),
+  tellBuyerAboutTheRefund: jest.fn(),
+  OutOfStockError: class OutOfStockError extends Error {},
+  CouponCapReachedError: class CouponCapReachedError extends Error {},
+}));
+jest.mock("../../apps/order-service/src/utils/stock-reservation", () => ({
+  releaseReservation: jest.fn(),
+  RESERVATION_MS: 15 * 60 * 1000,
+}));
+const mockSyncInTransaction = jest.fn(async () => ({ written: [], skipped: "", refusals: [] }));
+jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
+  syncSellerLedgerQuietly: jest.fn(async () => ({ written: [], skipped: "", refusals: [] })),
+  syncSellerLedgerInTransaction: (...a: any[]) => mockSyncInTransaction(...(a as [])),
+  syncSellerLedgerForOrder: jest.fn(),
+  readShopLedger: jest.fn(),
+  heldMinorForShop: jest.fn(),
+  paidDirectlyToSellerMinor: jest.fn(),
+  unattributedMinorForShop: jest.fn(),
+  discountMinorForShop: jest.fn(),
+  ledgerStartOf: jest.fn(),
+  releaseDelayDaysForShop: jest.fn(),
+  ORDER_LEDGER_SELECT: {},
+}));
+
+const mockProcessRefund = jest.fn();
+const mockRefundAlreadyIssued = jest.fn();
+const mockRefundState = jest.fn();
+jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
+  processRefund: (...a: any[]) => mockProcessRefund(...a),
+  refundAlreadyIssued: (...a: any[]) => mockRefundAlreadyIssued(...a),
+  refundStateAtProvider: (...a: any[]) => mockRefundState(...a),
+}));
+
+import prisma from "@packages/libs/prisma";
+import { refundStillOwedMinor } from "@packages/utils/order-status";
+import { cancelOrder, settleManualOrderRefund } from "../../apps/order-service/src/controllers/order";
+import { PENDING_REFUND_SELECT, settlePendingRefund } from "../../apps/order-service/src/utils/settle-pending-refund";
+
+const db = prisma as any;
+const ORDER_ID = "64b7f0f0f0f0f0f0f0f0f0f0";
+
+const makeRes = () => {
+  const res: any = {};
+  res.status = jest.fn().mockReturnValue(res);
+  res.json = jest.fn().mockReturnValue(res);
+  res.send = jest.fn().mockReturnValue(res);
+  return res;
+};
+
+const paidOrder = (over: Record<string, any> = {}) => ({
+  id: ORDER_ID,
+  userId: "buyer-1",
+  isDeleted: false,
+  status: "Paid",
+  paymentMethod: "Credit Card",
+  paymentIntentId: "pi_1",
+  deliveryStatus: null,
+  total: 300,
+  refundedMinor: 30000,
+  refundSettledMinor: 20000,
+  refundStatus: null,
+  shopId: "shop-1",
+  items: [{ productId: "p1", quantity: 1, price: 300 }],
+  ...over,
+});
+
+const rowStore = (row: Record<string, any>) => {
+  const state = { row: { ...row }, writes: [] as any[] };
+  const apply = (data: Record<string, any>) => {
+    for (const [key, value] of Object.entries(data ?? {})) {
+      if (value && typeof value === "object" && "increment" in (value as any)) {
+        state.row[key] = Math.round(Number(state.row[key] ?? 0)) + Number((value as any).increment);
+      } else if (value && typeof value === "object" && "decrement" in (value as any)) {
+        state.row[key] = Math.round(Number(state.row[key] ?? 0)) - Number((value as any).decrement);
+      } else {
+        state.row[key] = value;
+      }
+    }
+  };
+  return { state, apply };
+};
+
+const settle = async () => {
+  const res = makeRes();
+  await settleManualOrderRefund(
+    { params: { orderId: ORDER_ID }, user: { id: "admin-1" }, body: {} } as any,
+    res,
+    jest.fn(),
+  );
+  return res;
+};
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  db.orders.findMany.mockResolvedValue([]);
+  db.orders.count.mockResolvedValue(0);
+  db.orders.updateMany.mockResolvedValue({ count: 1 });
+  db.orders.update.mockResolvedValue({});
+  db.order_items.findMany.mockResolvedValue([]);
+  db.products.updateMany.mockResolvedValue({ count: 1 });
+  db.discount_codes.updateMany.mockResolvedValue({ count: 1 });
+  db.coupon_user_usage.updateMany.mockResolvedValue({ count: 1 });
+  db.coupon_redemptions.findMany.mockResolvedValue([]);
+  db.coupon_redemptions.deleteMany.mockResolvedValue({ count: 0 });
+  db.users.findUnique.mockResolvedValue({ id: "buyer-1", name: "Buyer", email: "b@example.test" });
+  db.notifications.create.mockResolvedValue({});
+  db.ledger_entries.create.mockResolvedValue({});
+  db.order_cases.findMany.mockResolvedValue([]);
+  db.order_cases.count.mockResolvedValue(0);
+  mockProcessRefund.mockResolvedValue({ refunded: false, pending: true, message: "accepted, not paid out" });
+  mockRefundAlreadyIssued.mockResolvedValue("not-issued");
+  mockRefundState.mockResolvedValue("none");
+});
+
+describe("the amount a person still has to send", () => {
+  it("is the order less the money that went back, not the whole order", () => {
+    // Both rows carry refundedMinor on purpose: on a cancelled row that column holds
+    // the whole order as a reservation, and that is the shape production produces.
+    // The case is that a row saying the whole order is committed still prices at what
+    // is left, so the fixture keeps the reservation instead of a shape no writer makes.
+    // The row is hoisted out of the call because a fresh literal in a typed position is
+    // checked for excess properties and these rows are not the function's parameter
+    // type: the property is the point of the fixture, not an argument to the formula.
+    // 200 of a 300 order already settled, 100 committed and not moved.
+    const reserved = { total: 300, refundedMinor: 30000, refundSettledMinor: 20000 };
+    expect(refundStillOwedMinor(reserved)).toBe(10000);
+    // Nothing settled yet: the whole order, which is why the queue records a cap.
+    const nothingSettledYet = { total: 300, refundedMinor: 30000, refundSettledMinor: null };
+    expect(refundStillOwedMinor(nothingSettledYet)).toBe(30000);
+    // Everything settled: nothing left to send.
+    expect(refundStillOwedMinor({ total: 300, refundSettledMinor: 30000, refundOwedMinor: 30000 })).toBe(0);
+    // A cap smaller than the order is a decision's own amount, and it wins.
+    expect(refundStillOwedMinor({ total: 300, refundOwedMinor: 10000, refundSettledMinor: 0 })).toBe(10000);
+    // Done or with the bank: no debt to put in front of a seller.
+    expect(refundStillOwedMinor({ total: 300, refundOwedMinor: 30000, refundStatus: "refunded" })).toBe(0);
+    expect(refundStillOwedMinor({ total: 300, refundOwedMinor: 30000, refundStatus: "disputed" })).toBe(0);
+  });
+
+  it("keeps a cap that was recorded after money had already moved", () => {
+    // The rejected arithmetic was max(0, cap - settled): a cap of 200 recorded when
+    // 100 had already gone back would read 100, and the buyer would be sent 100 for
+    // a debt of 200. The cap already netted that money out when it was written, so
+    // the settled figure can only ever bound it from the other side.
+    expect(refundStillOwedMinor({ total: 300, refundOwedMinor: 20000, refundSettledMinor: 10000 })).toBe(20000);
+    expect(Math.max(0, 20000 - 10000)).toBe(10000);
+  });
+
+  it("prices a row with no total from its cap rather than inventing zero", () => {
+    expect(refundStillOwedMinor({ refundOwedMinor: 40000, refundSettledMinor: 0 })).toBe(40000);
+  });
+});
+
+describe("the cancel path, the day-old sweep and the hand settle", () => {
+  it("no longer turns a settled row into a second full payout", async () => {
+    // 1. A paid 300 order whose whole amount is committed: 200 settled, 100 not moved.
+    const { state, apply } = rowStore(paidOrder());
+    db.orders.findUnique.mockResolvedValue({ ...state.row });
+    db.orders.updateMany.mockImplementation(async ({ data }: any) => {
+      apply(data);
+      state.writes.push(data);
+      return { count: 1 };
+    });
+    db.orders.update.mockImplementation(async ({ data }: any) => {
+      apply(data);
+      state.writes.push(data);
+      return {};
+    });
+
+    // 2. The buyer cancels; the provider accepts the refund without paying it out.
+    await cancelOrder({ params: { orderId: ORDER_ID }, user: { id: "buyer-1" } } as any, makeRes(), jest.fn());
+    const queued = state.writes.filter((w) => w && w.refundStatus === "pending").pop();
+    // The cap the cancel path records is the order less what was committed at that
+    // moment, which is 0 here - the whole order was already promised. It is a cap,
+    // not a balance: the settled figure is what says how much of it is still to send.
+    expect(queued.refundOwedMinor).toBe(0);
+    expect(state.row.refundStatus).toBe("pending");
+
+    // 3. A day passes and the sweep parks the row for a person.
+    const sweepState = { row: { ...state.row } };
+    const sweepApply = (data: Record<string, any>) => {
+      for (const [key, value] of Object.entries(data ?? {})) sweepState.row[key] = value;
+    };
+    const deps = {
+      prisma: {
+        orders: {
+          updateMany: jest.fn(async ({ data }: any) => {
+            sweepApply(data);
+            return { count: 1 };
+          }),
+        },
+        notifications: { create: jest.fn(async () => ({})) },
+        users: {
+          findFirst: jest.fn(async () => ({ id: "admin-1" })),
+          findUnique: jest.fn(async () => ({ id: "admin-1" })),
+        },
+      },
+      refundAlreadyIssued: mockRefundAlreadyIssued,
+      refundStateAtProvider: mockRefundState,
+      processRefund: mockProcessRefund,
+      logger: { info: jest.fn(), warning: jest.fn(), error: jest.fn() },
+    };
+    const order = {
+      ...sweepState.row,
+      updatedAt: new Date(Date.now() - 48 * 60 * 60 * 1000),
+      refundAttempts: 1,
+      refundLastAttemptAt: new Date(Date.now() - 40 * 60 * 60 * 1000),
+    };
+    const outcome = await settlePendingRefund(order as any, deps as any);
+    expect(outcome.state).toBe("manual");
+    // The whole order used to land here (30000) and the hand settle paid it over
+    // the 20000 that had already gone back. What is still owed is the 100.
+    expect(sweepState.row.refundOwedMinor).toBe(10000);
+
+    // 4. The admin settles it: the debit is the money not yet back, not the order.
+    db.orders.findUnique.mockResolvedValue({ ...sweepState.row, refundStatus: "manual" });
+    mockRefundState.mockResolvedValue("none");
+    const res = await settle();
+    expect(res.json.mock.calls[0][0]).toEqual({ settled: true, amountMinor: 10000 });
+    const ledger = db.ledger_entries.create.mock.calls.map((c: any[]) => c[0].data);
+    expect(ledger).toHaveLength(1);
+    expect(ledger[0].amountMinor).toBe(10000);
+  });
+
+  it("takes a settlement that landed after the row was queued off the cap", async () => {
+    // The row as the queue writes it: the whole order owed, nothing back yet.
+    // Then a 100 partial settles at the provider and the marker rises - and nothing
+    // touches the cap, which is the fact the old arithmetic missed.
+    const queuedRow = {
+      id: ORDER_ID,
+      refundStatus: "manual",
+      refundOwedMinor: 30000,
+      total: 300,
+      refundedMinor: 30000,
+      refundSettledMinor: 10000,
+      refundAttempts: 1,
+      userId: "buyer-1",
+      paymentMethod: "Credit Card",
+      paymentIntentId: "pi_1",
+    };
+    db.orders.findUnique.mockResolvedValue(queuedRow);
+    mockRefundState.mockResolvedValue("none");
+
+    const res = await settle();
+
+    expect(res.json.mock.calls[0][0]).toEqual({ settled: true, amountMinor: 20000 });
+    const ledger = db.ledger_entries.create.mock.calls.map((c: any[]) => c[0].data);
+    expect(ledger[0].amountMinor).toBe(20000);
+  });
+
+  it("records the row as settled with no payout when the money is already back", async () => {
+    db.orders.findUnique.mockResolvedValue({
+      id: ORDER_ID,
+      refundStatus: "manual",
+      refundOwedMinor: 30000,
+      total: 300,
+      refundedMinor: 30000,
+      refundSettledMinor: 30000,
+      refundAttempts: 1,
+      userId: "buyer-1",
+      paymentMethod: "Credit Card",
+      paymentIntentId: "pi_1",
+    });
+    mockRefundState.mockResolvedValue("none");
+
+    const res = await settle();
+
+    // Closing the row is right - the refund is finished - and no debit is written,
+    // because there is nothing left to send.
+    expect(res.json.mock.calls[0][0]).toEqual({ settled: true, amountMinor: 0 });
+    expect(db.ledger_entries.create).not.toHaveBeenCalled();
+    // And nothing is said to the buyer: the refunded notice carries the amount,
+    // so sending it here reads "Order ... was refunded 0.00" over a refund that
+    // had already gone back.
+    expect(db.notifications.create).not.toHaveBeenCalled();
+  });
+
+  it("fills a missing committed figure with what has gone back, not with the payout", async () => {
+    // A row queued with no refundedMinor: left absent it reads as never refunded,
+    // and a row reading "refunded" with nothing committed is priced by
+    // netRevenueOf at the whole order. The payout here is 0, so filling from the
+    // payout alone would write exactly that.
+    db.orders.findUnique.mockResolvedValue({
+      id: ORDER_ID,
+      refundStatus: "manual",
+      refundOwedMinor: 30000,
+      total: 300,
+      refundedMinor: null,
+      refundSettledMinor: 30000,
+      refundAttempts: 1,
+      userId: "buyer-1",
+      paymentMethod: "Credit Card",
+      paymentIntentId: "pi_1",
+    });
+    mockRefundState.mockResolvedValue("none");
+
+    const res = await settle();
+
+    expect(res.json.mock.calls[0][0]).toEqual({ settled: true, amountMinor: 0 });
+    const filled = db.orders.updateMany.mock.calls
+      .map((c: any[]) => c[0].data)
+      .filter((d: any) => d && "refundedMinor" in d);
+    expect(filled).toHaveLength(1);
+    expect(filled[0].refundedMinor).toBe(30000);
+  });
+
+  it("still pays the whole order when nothing has gone back", async () => {
+    // The row the queue exists for: cancelled, the provider refused the refund,
+    // nothing has moved. The fix must not turn this into a zero payout.
+    db.orders.findUnique.mockResolvedValue({
+      id: ORDER_ID,
+      refundStatus: "manual",
+      refundOwedMinor: 30000,
+      total: 300,
+      refundedMinor: 30000,
+      refundSettledMinor: null,
+      refundAttempts: 1,
+      userId: "buyer-1",
+      paymentMethod: "Credit Card",
+      paymentIntentId: "pi_1",
+    });
+    mockRefundState.mockResolvedValue("none");
+
+    const res = await settle();
+
+    expect(res.json.mock.calls[0][0]).toEqual({ settled: true, amountMinor: 30000 });
+    expect(db.ledger_entries.create.mock.calls[0][0].data.amountMinor).toBe(30000);
+    // The buyer hears about the money that was handed over, for the amount it
+    // recorded.
+    expect(db.notifications.create).toHaveBeenCalledTimes(1);
+    expect(String(db.notifications.create.mock.calls[0][0].data.message)).toMatch(/300\.00/);
+  });
+});
+
+describe("the sweep's projection", () => {
+  it("prices the row out of the fields the job actually selects", async () => {
+    // A driven case cannot catch a missing select: every test hands over a whole
+    // object, so a field the projection drops still arrives and the suite stays
+    // green while production reads undefined - which the formula treats as zero.
+    // This builds the order out of PENDING_REFUND_SELECT's own keys, so the only
+    // fields the sweep can see are the ones the job and the CLI really fetch.
+    const values: Record<string, any> = {
+      id: ORDER_ID,
+      userId: "buyer-1",
+      paymentMethod: "Credit Card",
+      paymentIntentId: "pi_1",
+      total: 300,
+      updatedAt: new Date(Date.now() - 48 * 60 * 60 * 1000),
+      refundAttempts: 1,
+      refundLastAttemptAt: new Date(Date.now() - 40 * 60 * 60 * 1000),
+      refundedMinor: 30000,
+      refundNote: null,
+      refundOwedMinor: 0,
+      refundSettledMinor: 20000,
+    };
+    const selected: Record<string, any> = {};
+    for (const key of Object.keys(PENDING_REFUND_SELECT)) selected[key] = values[key];
+
+    // The money that went back has to survive the projection: drop it and the row
+    // below is priced at the whole order again.
+    expect(Object.keys(PENDING_REFUND_SELECT)).toContain("refundSettledMinor");
+    expect(selected.refundSettledMinor).toBe(20000);
+
+    const written: Record<string, any> = {};
+    const deps = {
+      prisma: {
+        orders: {
+          updateMany: jest.fn(async ({ data }: any) => {
+            Object.assign(written, data);
+            return { count: 1 };
+          }),
+        },
+        notifications: { create: jest.fn(async () => ({})) },
+        users: {
+          findFirst: jest.fn(async () => ({ id: "admin-1" })),
+          findUnique: jest.fn(async () => ({ id: "admin-1" })),
+        },
+      },
+      refundAlreadyIssued: mockRefundAlreadyIssued,
+      refundStateAtProvider: mockRefundState,
+      processRefund: mockProcessRefund,
+      logger: { info: jest.fn(), warning: jest.fn(), error: jest.fn() },
+    };
+
+    const outcome = await settlePendingRefund(selected as any, deps as any);
+
+    expect(outcome.state).toBe("manual");
+    expect(written.refundOwedMinor).toBe(10000);
+  });
+});

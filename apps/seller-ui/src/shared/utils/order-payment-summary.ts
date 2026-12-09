@@ -27,7 +27,7 @@
 // The words are the payments page's words ("Refunded", "Net after refund",
 // "Owed, not sent", "At risk"), because a seller who reads 150.00 EGP owed on
 // the payments page should not meet a different name for it on the order.
-import { netRevenueOf, orderStatusLabel } from "@packages/utils/order-status";
+import { netRevenueOf, orderStatusLabel, refundStillOwedMinor } from "@packages/utils/order-status";
 import { formatEgp } from "@packages/utils/currency";
 
 export type OrderPaymentTone = "paid" | "closed" | "attention";
@@ -215,7 +215,18 @@ export const orderPaymentSummary = (
 
   // Committed and not sent. `netRevenueOf` keeps the whole order, which is right
   // - the money has not gone back - so the page says which wait this is.
-  const owed = toEgp(Math.max(0, Number(order.refundOwedMinor ?? 0) / 100));
+  //
+  // The figure is `refundStillOwedMinor`, the same one the payments page and the
+  // admin settle route use: the cap the queue recorded, less the money that has
+  // already gone back. The raw column alone is a cap frozen at queue time, so a
+  // partial refund that settled after the row was queued left it saying the whole
+  // amount - a number the seller would read as still to be sent.
+  //
+  // A row with no cap recorded keeps the words below rather than a figure: what to
+  // send is priced when a person confirms at the provider, and this card has never
+  // promised a number for a row that records none.
+  const recordedCap = Number(order.refundOwedMinor ?? 0);
+  const owed = recordedCap > 0 ? toEgp(refundStillOwedMinor(order) / 100) : 0;
   if (owed > 0) {
     return {
       statusText: `${status}, refund requested`,
