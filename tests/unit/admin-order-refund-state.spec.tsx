@@ -121,3 +121,44 @@ describe("the admin order detail prints the refund state", () => {
     }
   });
 });
+
+describe("a lost chargeback is not a dispute still in flight", () => {
+  it("names the loss on the row the close actually leaves: no refund status at all", async () => {
+    // The lost-chargeback close writes chargebackLostAt and, when it cancels a queued refund
+    // in the same transaction, clears refundStatus to null. That row is the one that lost the
+    // money, and reading the status first printed no refund row for it at all - the silence
+    // this screen exists to end.
+    await mountWith({ refundStatus: null, chargebackLostAt: "2026-12-04T09:00:00Z" });
+    const row = refundRow();
+    expect(row).not.toBeNull();
+    expect(row!.word.textContent).toBe("Chargeback lost");
+  });
+
+  it("names it on a plain disputed row too, which the close leaves as disputed", async () => {
+    // A dispute with no queued refund is stamped "disputed" and the close leaves the status
+    // alone, so both shapes reach this screen and both are the bank's loss.
+    await mountWith({ refundStatus: "disputed", chargebackLostAt: "2026-12-04T09:00:00Z" });
+    expect(refundRow()!.word.textContent).toBe("Chargeback lost");
+  });
+
+  it("leaves a dispute with no loss recorded as a dispute", async () => {
+    await mountWith({ refundStatus: "disputed" });
+    expect(refundRow()!.word.textContent).toBe("Payment disputed");
+  });
+
+  it("reads the loss off the field, not off a truthy-looking string", async () => {
+    await mountWith({ refundStatus: "disputed", chargebackLostAt: null });
+    expect(refundRow()!.word.textContent).toBe("Payment disputed");
+    cleanup();
+    await mountWith({ refundStatus: null, chargebackLostAt: null });
+    expect(refundRow()).toBeNull();
+  });
+
+  it("lets the loss outrank a refund state the row also carries", async () => {
+    // A refund that settled and a chargeback that was then lost can sit on one row; the loss
+    // is the later fact about the money, and the seller's card says the same. Reading the
+    // status first is what would print "Refund issued" over money the bank took.
+    await mountWith({ refundStatus: "refunded", chargebackLostAt: "2026-12-04T09:00:00Z" });
+    expect(refundRow()!.word.textContent).toBe("Chargeback lost");
+  });
+});

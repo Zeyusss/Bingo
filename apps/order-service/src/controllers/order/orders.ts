@@ -2869,14 +2869,28 @@ const ORDER_SELLER_REFUND_VIEW = {
   chargebackLostAt: true,
 } as const;
 
+// The bank's loss record, for the admin's order detail.
+//
+// A lost chargeback keeps `refundStatus: "disputed"` for good - the close records the loss
+// on the order and leaves the status alone - so the status cannot tell an admin reading
+// the order whether the money is still in dispute or already gone. The seller's card has
+// read this timestamp since row 1272 for exactly that reason; the admin's detail view was
+// the one still missing it.
+//
+// The timestamp only, and admin only: the reason the bank gave and the amount it took stay
+// on the reconciliation queue, and the buyer's page has its own refund words.
+const ORDER_ADMIN_CHARGEBACK_LOSS_VIEW = { chargebackLostAt: true } as const;
+
 /**
  * The line view the order DETAIL answers with: the audience's own fields, plus
- * the refund figures the seller's page prints. The select and the response both
- * use this, so the two cannot drift.
+ * the refund figures the seller's page prints and the bank's loss record the
+ * admin's page reads. The select and the response both use this, so the two
+ * cannot drift.
  */
 export const orderDetailLineView = (audience: OrderAudience): Record<string, true> => ({
   ...orderLineView(audience),
   ...(audience === "seller" ? ORDER_SELLER_REFUND_VIEW : {}),
+  ...(audience === "admin" ? ORDER_ADMIN_CHARGEBACK_LOSS_VIEW : {}),
 });
 
 /** The query for one order: what the page sees, plus what the handler needs. */

@@ -51,6 +51,10 @@ interface Order {
   user?: { name?: string | null; email?: string | null } | null;
   // A refunded order has had the money taken back, so it is not paid either.
   refundStatus?: string | null;
+  // When the bank decided a chargeback, not what it decided: a lost chargeback keeps
+  // refundStatus "disputed", so this is the only field that separates a loss from a
+  // dispute still in flight. Admin detail only.
+  chargebackLostAt?: string | null;
   items: OrderItem[];
 }
 
@@ -113,7 +117,7 @@ const Page = () => {
   // Row 1360: the refund state the payload already carries, in the buyer's own words.
   // Nothing moves an order off Paid when it is refunded, so the status line alone left
   // an admin unable to tell a refunded order from a paid one from a charged-back one.
-  const refundWord = order ? adminRefundStateWord(order.refundStatus) : null;
+  const refundWord = order ? adminRefundStateWord(order.refundStatus, order.chargebackLostAt) : null;
   const [loading, setLoading] = useState(true);
   const [updating, setUpdating] = useState(false);
   const [error, setError] = useState<string | null>(null);

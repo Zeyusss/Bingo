@@ -30,11 +30,25 @@ const isRefundState = (value: string): value is RefundState =>
  * order list prints, and a second vocabulary for the same money is how two screens come
  * to describe one refund two ways.
  *
- * A lost chargeback keeps `refundStatus: "disputed"` for good, so both it and a dispute
- * still in flight read "Payment disputed" here. Telling them apart needs the bank's loss
- * record (`chargebackLostAt`), which the admin audience's view does not carry today.
+ * A lost chargeback is the bank's loss record (`chargebackLostAt`, which the admin detail
+ * view carries), not a refund status: the close leaves "disputed" behind on a plain dispute
+ * and clears the status entirely when it cancels a queued refund, so the status alone says
+ * nothing about whether the money is gone.
  */
-export const adminRefundStateWord = (refundStatus: string | null | undefined): string | null => {
+export const adminRefundStateWord = (
+  refundStatus: string | null | undefined,
+  chargebackLostAt?: string | Date | null,
+): string | null => {
+  // The loss first, whatever the status says, because the status is not the record of it.
+  // The lost-chargeback close writes `chargebackLostAt` and, when it cancels a queued
+  // refund in the same transaction, clears `refundStatus` to null - so the order that
+  // really lost a chargeback can arrive here with no refund status at all, and reading the
+  // status first printed nothing for exactly that row. A dispute still in flight has no
+  // loss recorded, so the two cannot be confused in the other direction.
+  //
+  // "Chargeback lost" is the seller's own word for this row (their card's status text says
+  // "chargeback lost"), not a second one: the two screens describe one bank decision.
+  if (chargebackLostAt) return "Chargeback lost";
   const state = (refundStatus ?? "").trim();
   if (!state) return null;
   return isRefundState(state) ? refundLabelFor(state) : state;

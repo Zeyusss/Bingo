@@ -229,6 +229,18 @@ const SELLER_REFUND_KEYS = [
   "refundedMinor",
 ];
 
+// The figures on that list, which stay the seller's: the admin's detail reads the refund
+// queue instead of pricing the seller's money (row 1222).
+const SELLER_REFUND_FIGURE_KEYS = SELLER_REFUND_KEYS.filter((key) => key !== "chargebackLostAt");
+
+// What the admin's detail carries off the seller's list: the bank's loss record.
+//
+// A lost chargeback keeps `refundStatus: "disputed"` for good, so the status alone could not
+// tell an admin reading the order whether the money was still in dispute or already gone -
+// the seller's card has read this since row 1272 for the same reason, and the admin's detail
+// was the one behind. A timestamp, not a figure.
+const ADMIN_REFUND_KEYS = ["chargebackLostAt"];
+
 const ADDRESS_KEYS = ["city", "country", "name", "phone", "street", "zip"];
 beforeEach(() => {
   jest.clearAllMocks();
@@ -436,7 +448,9 @@ describe("the order a seller gets", () => {
     for (const key of SELLER_REFUND_KEYS) expect(buyer).not.toHaveProperty(key);
 
     const admin = await runDetail("admin");
-    for (const key of SELLER_REFUND_KEYS) expect(admin).not.toHaveProperty(key);
+    // The figures, not the loss timestamp: the admin's detail carries the bank's loss record
+    // and none of the amounts.
+    for (const key of SELLER_REFUND_FIGURE_KEYS) expect(admin).not.toHaveProperty(key);
   });
 
   it("carries the personalisation the seller has to make", async () => {
@@ -450,12 +464,16 @@ describe("the order an admin gets", () => {
   it("is the seller's shape without the personalisation, plus the buyer", async () => {
     const order = await runDetail("admin");
 
-    // Two fields are the admin detail's own:
+    // Three fields are the admin detail's own:
     // - `user`: support has to be able to reach the person who paid, and the detail is the
     //   one place the email belongs;
     // - `couponCodeUsed` (row 1355): the code string the order itself holds, so the screen
-    //   can name a code whose row no longer exists instead of printing nothing for it.
-    expect(Object.keys(order).sort()).toEqual([...STAFF_KEYS, "couponCodeUsed", "user"].sort());
+    //   can name a code whose row no longer exists instead of printing nothing for it;
+    // - `chargebackLostAt`: a lost chargeback keeps refundStatus "disputed", so without it
+    //   the screen cannot tell a loss from a dispute still in flight.
+    expect(Object.keys(order).sort()).toEqual(
+      [...STAFF_KEYS, ...ADMIN_REFUND_KEYS, "couponCodeUsed", "user"].sort(),
+    );
     expect(order.items[0]).not.toHaveProperty("personalizationData");
   });
 });
@@ -661,8 +679,9 @@ describe("the projection itself", () => {
     expect(Object.keys(seller).sort()).toEqual(
       // Row 1222 is the one place the two staff shapes differ: the seller's detail
       // reads the refund figures its own page prints, and the admin reads the
-      // refund queue instead. The buyer's page has its own refund copy.
-      [...Object.keys(admin), ...SELLER_REFUND_KEYS].sort(),
+      // refund queue instead. The buyer's page has its own refund copy. The loss
+      // timestamp is the one field both staff details carry, so it is not a difference.
+      [...Object.keys(admin), ...SELLER_REFUND_FIGURE_KEYS].sort(),
     );
   });
 

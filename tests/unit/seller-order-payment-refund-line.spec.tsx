@@ -283,6 +283,23 @@ it("says the bank has taken the payment when the chargeback was lost", async () 
   expect(screen.queryByText("At risk:")).toBeNull();
 });
 
+it("says the bank has taken the payment when the close left no refund status", async () => {
+  // The lost-chargeback close records the loss and, when it cancels the queued refund in the
+  // same transaction, clears refundStatus to null (reconciliation.ts:817-826). The card read
+  // the loss inside the "disputed" arm, so that row - the one that actually lost the money -
+  // fell through to a plain "Paid" with no mention of the bank at all.
+  await renderWith(order({ refundStatus: null, chargebackLostAt: "2026-12-08T10:00:00Z" }));
+
+  expect(screen.getByText("Paid, chargeback lost")).toBeTruthy();
+  expect(
+    screen.getByText(
+      /The bank has taken this payment back: the chargeback was lost, so there is nothing left for it to take\./,
+    ),
+  ).toBeTruthy();
+  expect(screen.queryByText("At risk:")).toBeNull();
+  expect(screen.queryByText(/can still be taken back/)).toBeNull();
+});
+
 it("stops saying the bank is holding the payment in the unattributed arm too", async () => {
   // Row 1272, second arm. This branch returns before the disputed one, so it carried
   // the same sentence: nothing clears `refundUnattributedAt` when a chargeback arrives,
