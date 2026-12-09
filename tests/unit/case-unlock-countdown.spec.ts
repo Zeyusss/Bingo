@@ -65,6 +65,45 @@ beforeEach(() => {
   prisma.order_cases.findFirst.mockResolvedValue(null);
 });
 
+it("refuses a second case once the order's case has been decided", async () => {
+  // Row 1185: the route reads the order's decided case and passes it to the rule, so the
+  // buyer is told the case was decided and that a second one cannot open - not at a case that is
+  // running, which is what the open-case refusal says.
+  prisma.help_requests.findFirst.mockResolvedValue(helpRequest(at(0)));
+  prisma.order_cases.findFirst.mockImplementation(async ({ where }: any) =>
+    Array.isArray(where?.status?.in) && where.status.in.includes("decided")
+      ? { id: "case-1", status: "decided", decidedAt: at(DAY) }
+      : null,
+  );
+
+  const body = await read();
+
+  expect(body.canOpenCase).toBe(false);
+  expect(body.reason).toBe("case_already_decided");
+  expect(body.reasonSentence).toContain("decided");
+  expect(body.reasonSentence).toContain("second case cannot be opened");
+  // No countdown: a decided case has no date to wait for.
+  expect(body.unlockAt).toBeNull();
+});
+
+it("tells the buyer the case was decided on the request that opened it", async () => {
+  // The path a buyer takes by opening the order page after a decision, with no fresh
+  // message: the latest request is the one that opened the case, so it carries
+  // caseOpenedAt, and the page prints whatever reasonSentence the read returns.
+  prisma.help_requests.findFirst.mockResolvedValue({ ...helpRequest(at(0)), caseOpenedAt: at(DAY) });
+  prisma.order_cases.findFirst.mockImplementation(async ({ where }: any) =>
+    Array.isArray(where?.status?.in) && where.status.in.includes("decided")
+      ? { id: "case-1", status: "decided", decidedAt: at(DAY) }
+      : null,
+  );
+
+  const body = await read();
+
+  expect(body.canOpenCase).toBe(false);
+  expect(body.reason).toBe("case_already_decided");
+  expect(body.reasonSentence).toContain("second case cannot be opened");
+});
+
 it("shows no countdown while the carrier still holds the parcel", async () => {
   const estimate = at(2 * DAY);
   prisma.orders.findUnique.mockResolvedValue({ ...order, estimatedDeliveryAt: estimate, deliveryStatus: "Out for Delivery" });
