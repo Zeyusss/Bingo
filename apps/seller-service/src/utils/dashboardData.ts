@@ -5,6 +5,7 @@ import {
   NET_MONEY_SELECT,
   atRiskOf,
   netRevenueOf,
+  reportedRevenueOf,
   netSaleOrderWhere,
   saleOrderWhere,
 } from "@packages/utils/order-status";
@@ -317,7 +318,7 @@ export async function fetchShopStats(sellerId: string) {
     select: { ratings: true },
   });
 
-  const totalRevenue = revenueRows.reduce((sum, order) => sum + netRevenueOf(order), 0);
+  const totalRevenue = revenueRows.reduce((sum, order) => sum + reportedRevenueOf(order), 0);
   // The refunds behind the gap between what the shop took and what it kept. The
   // card leads with the net figure, which is what the seller is paid on; this is
   // the cause of it being lower than the money that passed through, and the card

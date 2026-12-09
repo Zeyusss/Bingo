@@ -164,6 +164,8 @@ export const NET_MONEY_SELECT = {
   // the trap `isDeleted` above records, which made every row of a list read as "no
   // sale" - so a column the money test reads is selected by the money select.
   chargebackLostAt: true,
+  // Row 1267: what a person recorded the bank took, read by the seller's reported
+  // revenue. `netRevenueOf` must not net it - see the note there.
   chargebackLostMinor: true,
 } as const;
 
@@ -174,6 +176,13 @@ export const NET_MONEY_SELECT = {
  * every sum over Paid carried money that had been handed back. The refunded
  * amount is `refundedMinor`, in minor units; `total` is EGP, so the conversion
  * lives here and nowhere else.
+ *
+ * THIS IS THE PRICING FIGURE, NOT A REPORTED ONE. `orderMoneyOf` prices
+ * `sellerEarning` from it and `earningEntryFor` plans the wallet's credit from that,
+ * so netting a chargeback loss here would not change what a screen says - it would
+ * change what the ledger writes, and a lost order synced for the first time after
+ * the loss would plan no earning credit at all. The seller's screens read
+ * `reportedRevenueOf`, which subtracts the loss and nothing else.
  *
  * The status decides whether anything is subtracted, because the amount alone
  * cannot say it: `refundRecord` writes the WHOLE order total into `refundedMinor`
@@ -238,6 +247,32 @@ export const netRevenueOf = (order: {
 
   // A reservation, or a refund still in flight. The money has not gone back.
   return total;
+};
+
+/**
+ * What the seller's screens report as revenue for this order: the pricing figure less
+ * a chargeback the bank has decided.
+ *
+ * The loss is subtracted here and only here. The ledger credits the earning and debits
+ * it back at the earning, which is the seller's money moving both ways; the screens
+ * report what is left, which is the business's figure. Two questions, two functions, so
+ * that a reader cannot collapse them without noticing (row 1267).
+ *
+ * Not below zero: a loss larger than what the row still prices is a data shape, not a
+ * debt the seller owes on this line, and a negative revenue figure would read as one.
+ */
+export const reportedRevenueOf = (order: {
+  total?: number | null;
+  refundedMinor?: number | null;
+  refundStatus?: string | null;
+  refundUnattributedAt?: Date | string | null;
+  refundSettledMinor?: number | null;
+  chargebackLostMinor?: number | null;
+}): number => {
+  const priced = netRevenueOf(order);
+  if (priced <= 0) return priced;
+  const lost = Math.max(0, Math.round(Number(order.chargebackLostMinor ?? 0))) / 100;
+  return Math.max(0, priced - lost);
 };
 
 /**
