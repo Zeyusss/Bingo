@@ -105,18 +105,21 @@ describe("the buyer-facing words", () => {
     expect(line).not.toContain("a few days");
   });
 
-  it("promises the team reviews the manual case, not a mechanism", () => {
-    const line = refundLine("manual").toLowerCase();
-    expect(line).toContain("our team has been told");
-    expect(line).toContain("review");
-    expect(line).not.toContain("by hand");
-    expect(line).not.toContain("right now");
+  it("says the manual refund is still owed and names no payment channel", () => {
+    expect(refundLine("manual")).toBe(
+      "The automatic refund did not go through. It is still owed, and our team pays these back by hand.",
+    );
   });
 
   it("gives each state a distinct label for the list", () => {
     const labels = ["refunded", "pending", "manual"].map((s) => refundLabel(s as any));
     expect(new Set(labels).size).toBe(3);
-    expect(labels).toEqual(["Refund issued", "Refund pending", "Refund needs review"]);
+    expect(labels).toEqual(["Refund issued", "Refund pending", "Refund by hand"]);
+  });
+
+  it("labels manual refunds as by hand, while unknown states still need review", () => {
+    expect(refundLabel("manual")).toBe("Refund by hand");
+    expect(refundLabel("unknown-state" as any)).toBe("Refund needs review");
   });
 
   it("starts every line as a sentence that stands after the Refund: label", () => {
@@ -186,7 +189,7 @@ describe("the buyer-facing words", () => {
     expect(refundLabel("disputed")).not.toMatch(/refund/i);
   });
 
-  it("gives every state a distinct label, including the three the list could not tell apart", () => {
+  it("uses by-hand labels for manual states and keeps the other state labels", () => {
     const states = [
       "refunded",
       "pending",
@@ -197,7 +200,15 @@ describe("the buyer-facing words", () => {
       "disputed",
     ] as const;
     const labels = states.map((s) => refundLabel(s));
-    expect(new Set(labels).size).toBe(states.length);
+    expect(labels).toEqual([
+      "Refund issued",
+      "Refund pending",
+      "Refund by hand",
+      "Refund by hand",
+      "Refund paid by hand",
+      "Refund failed",
+      "Payment disputed",
+    ]);
   });
 
   it("says the automatic refund failed, and says it only when it did", () => {

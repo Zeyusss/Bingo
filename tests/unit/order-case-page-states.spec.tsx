@@ -278,6 +278,26 @@ it("names the money state without a number while the refund has not settled", as
   expect(screen.queryByText(/The decision refunded/)).toBeNull();
 });
 
+it("prints the shared manual-refund sentence on the case page", async () => {
+  serve(
+    caseState("decided"),
+    {
+      id: "c1",
+      status: "decided",
+      decisionOutcome: "full_refund",
+      refundStatus: "manual",
+      openedAt: "2026-12-03T10:00:00Z",
+    },
+    { status: "Paid", paymentMethod: "Credit Card", refundStatus: "manual" }
+  );
+
+  render(<CasePage />);
+
+  await waitFor(() =>
+    expect(screen.getByText("Refund: The automatic refund did not go through. It is still owed, and our team pays these back by hand.")).toBeTruthy()
+  );
+});
+
 it("reads the case row's own refund status for a cash order, and walks all four", async () => {
   // refundStatusOf answers null for a cash order, so the order says nothing about
   // the money and the case row is the only place it is described. The case row

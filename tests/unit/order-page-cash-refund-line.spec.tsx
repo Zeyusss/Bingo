@@ -95,6 +95,14 @@ it("prints the promise, not the payment, for a cash refund that is still owed", 
   expect(screen.queryByText("Our team has paid this refund to you.")).toBeNull();
 });
 
+it("prints the shared manual-refund sentence on a card order's page", async () => {
+  route({ ...cashOrder, paymentMethod: "Credit Card", refundStatus: "manual" }, "missing");
+
+  render(<OrderPage />);
+
+  await waitFor(() => expect(screen.getByText(/The automatic refund did not go through\. It is still owed, and our team pays these back by hand\./)).toBeTruthy());
+});
+
 it("prints no refund line for a cash order with no case", async () => {
   route(cashOrder, "missing");
 
