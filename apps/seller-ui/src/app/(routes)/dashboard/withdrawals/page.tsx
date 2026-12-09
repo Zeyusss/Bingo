@@ -130,7 +130,9 @@ const STATUS: Record<string, { label: string; className: string }> = {
   declined: { label: "Declined", className: "bg-rose-50 text-rose-700 ring-rose-200" },
   cancelled: { label: "Cancelled", className: "bg-gray-100 text-gray-600 ring-gray-200" },
   // Not "Declined": this one was approved and the bank sent it back. The note beside it says
-  // so, and the money is back in the balance above.
+  // so. The row does not say where the money is: a failed request only stops holding back the
+  // balance, so whether available came back whole depends on what moved since, and a row that
+  // stays on the page keeps its text long after the figure above it has changed.
   failed: { label: "Payout failed", className: "bg-orange-50 text-orange-700 ring-orange-200" },
 };
 
@@ -803,8 +805,7 @@ const WithdrawalsPage = () => {
                       ) : null}
                       {row.status === "failed" ? (
                         <p className="mt-1 max-w-xs text-xs text-gray-500">
-                          {row.decisionNote ?? "The bank sent the transfer back."} The money is
-                          back in your available balance.
+                          {row.decisionNote ?? "The bank sent the transfer back."}
                         </p>
                       ) : null}
                       {row.status === "approved" && !row.payRefusedAt && row.settlementExpectation ? (
