@@ -1,14 +1,15 @@
-// The three refund emails, rendered rather than mocked, in the three states the
-// refund can actually be in. The path specs mock sendEmail, so nothing there
-// renders a line: a branch the caller stops passing, or a sentence that stops
-// being true, ships green.
+// The three refund emails, rendered rather than mocked, in the three arms each of
+// them renders: settled, provider-accepted-but-unsettled, and everything else. The
+// path specs mock sendEmail, so nothing there renders a line: a branch the caller
+// stops passing, or a sentence that stops being true, ships green.
 //
-// The states are not two. `refunded: false` covers both a refund call that threw
-// (the money did not move, and the buyer is told it is being retried) and a
-// refund the provider accepted but has not settled (the money is on its way, and
-// the retry sentence is false). processRefund answers both with refunded:false
-// and only the second with pending:true, so the email has to be told which one
-// it was.
+// The arms are not two, because `refunded: false` is not one state. processRefund
+// answers it for a refund call that threw (the money did not move), for the two
+// manual arms that return without throwing (Paymob, and a row with no
+// paymentIntentId), and for a refund the provider accepted but has not settled (the
+// money is on its way). Only the last carries pending:true, and only it takes the
+// pending arm below. The two manual arms still land on the retry sentence, which is
+// row 1362's question, not this one's.
 import * as fs from "fs";
 import * as path from "path";
 import ejs from "ejs";

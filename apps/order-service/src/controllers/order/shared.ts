@@ -340,10 +340,11 @@ export const handlePaidOrderCannotComplete = async (details: {
   }
 
   let refunded = false;
-  // A refund the provider accepted but has not settled. The money is on its way,
-  // so the buyer must not be told we could not confirm it. A throw leaves this
-  // false, which is the failure the email's retry sentence describes: refunded
-  // alone cannot tell the two apart, because both are refunded:false.
+  // A refund the provider accepted but has not settled: the money is on its way, so
+  // the buyer must not be told we could not confirm it. What this separates is that
+  // state from every other refunded:false answer, not a throw from a return: a throw
+  // and the two manual arms (Paymob, and a row with no paymentIntentId) all leave it
+  // false and all keep the email's "could not confirm" sentence.
   let refundPending = false;
   try {
     const result = await processRefund({
@@ -489,9 +490,10 @@ export const tellBuyerAboutTheRefund = async (details: {
   orderIds: string[];
   amount: number;
   refunded: boolean;
-  // The provider took the refund and has not settled it yet. refunded stays
-  // false, and the email says the refund is being processed without the
-  // "we could not confirm it" sentence, which is only true of a throw.
+  // The provider took the refund and has not settled it yet. refunded stays false,
+  // and the email says the refund is being processed without the "we could not
+  // confirm it" sentence. Every other refunded:false answer - a throw and the two
+  // manual arms - leaves this unset and keeps that sentence.
   refundPending?: boolean;
   // A seller who cannot fulfil gets an apology, not a sold-out notice.
   template?: string;

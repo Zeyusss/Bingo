@@ -811,8 +811,9 @@ export const createOrder = async (
           }
           let refunded = false;
           // The provider accepted the refund without settling it: the money is on
-          // its way, and the buyer must not be told we could not confirm it. A
-          // throw leaves this false, which is the failure the email describes.
+          // its way, and the buyer must not be told we could not confirm it. A throw
+          // and the two manual arms (Paymob, no paymentIntentId) leave this false and
+          // keep the "could not confirm" sentence; this marks only the pending answer.
           let refundPending = false;
           try {
             const { processRefund } = require("../../utils/processRefund");
@@ -944,8 +945,10 @@ export const createOrder = async (
       );
       if (unavailableShopOrders.length > 0) {
         let refunded = false;
-        // Same two states as the replaced-session arm: pending is not a failure,
-        // and only a throw takes the email's "could not confirm" sentence.
+        // Same two states as the replaced-session arm: pending is not a failure, and
+        // this marks only the pending answer. A throw, and the two manual arms that
+        // return refunded:false without throwing (Paymob, no paymentIntentId), all
+        // leave it false and keep the email's "could not confirm" sentence.
         let refundPending = false;
         try {
           const { processRefund } = require("../../utils/processRefund");
