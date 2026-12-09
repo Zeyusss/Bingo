@@ -1299,7 +1299,7 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
     });
     const cases = await prisma.order_cases.findMany({
       where: { orderId: existing.orderId },
-      select: { id: true },
+      select: { id: true, reopenedAt: true },
     });
     const earlierDecisions = cases.length
       ? await prisma.case_events.findMany({
@@ -1307,9 +1307,25 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
             caseId: { in: cases.map((row) => row.id) },
             kind: { in: ["decision", "auto_decision"] },
           },
-          select: { caseId: true, metadata: true },
+          select: { caseId: true, metadata: true, at: true },
         })
       : [];
+    // Only a live commitment counts against the lines. A decision whose round was
+    // reopened is dead: the reopen took the reservation it put on the order back off
+    // (the reopen route releases it in the same transaction that moves the status),
+    // so the money it allocated never moved and the next decision on that case has to
+    // be able to name the same lines again. Counted, an abandoned round caps every
+    // later refund at zero and a case reopened to correct a decision can never refund
+    // the order at all (row 1440). A decision made after the reopen belongs to the
+    // new round and counts as usual, which is what keeps the cap working for a second
+    // genuine refund on the same lines.
+    const reopenedAtByCase = new Map(cases.map((row) => [String(row.id), row.reopenedAt ?? null]));
+    const liveDecisions = earlierDecisions.filter((event) => {
+      const reopenedAt = reopenedAtByCase.get(String(event.caseId));
+      if (!reopenedAt) return true;
+      const decidedAt = event.at ? new Date(event.at).getTime() : 0;
+      return decidedAt >= new Date(reopenedAt).getTime();
+    });
     const resolved = allocateDecisionLines({
       outcome: input.outcome,
       refunds: check.refunds,
@@ -1317,7 +1333,7 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
       lineIds: input.lineIds ?? null,
       lines,
       orderTotalMinor,
-      takenMinor: takenMinorFromDecisions(earlierDecisions),
+      takenMinor: takenMinorFromDecisions(liveDecisions),
     });
     if (!resolved.ok) {
       await release();
