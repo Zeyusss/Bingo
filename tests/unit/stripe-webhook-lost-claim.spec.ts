@@ -452,6 +452,68 @@ describe("a payment that lands on a cancelled order with nothing recorded", () =
     );
   });
 
+  // A cancelled order can carry a refund on its record without a refund status: the
+  // amount is what the record kept, and the status is what a job would key on. The
+  // refund job owns the money either way, so this delivery must not reopen the order
+  // and must not queue a second debt for money that is already going back.
+  it("answers refund-queued for a cancelled order that records a refund amount and no status", async () => {
+    constructEvent.mockReturnValue(paidEvent);
+    sessionOrdersRead([
+      {
+        id: "order-9",
+        paymentIntentId: "pi_1",
+        status: "Cancelled",
+        refundStatus: null,
+        refundedMinor: 20000,
+      },
+    ]);
+
+    const { res } = await run();
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(cache.set).toHaveBeenCalledWith("stripe-event:evt_1", "refund-queued", "EX", 86400);
+    expect(cache.set).not.toHaveBeenCalledWith("stripe-event:evt_1", "needs-reconciliation", "EX", 86400);
+    expect(recordReconciliation).not.toHaveBeenCalled();
+    expect(noticeWithTitle("Paid order was cancelled before it completed")).toBeUndefined();
+  });
+
+  // A multi-shop cart can lose more than one order to the same payment: checkout
+  // stamps one intent on all of them, and each can be cancelled by an expiry
+  // decision. The debt is the payment, not the row, so the person has to be told
+  // once with both orders named, and the queue has to carry both - two notices for
+  // one payment read as two charges, and one id leaves the other order unaccounted.
+  it("names every unaccounted order on the session in one notice and one queue row", async () => {
+    constructEvent.mockReturnValue(paidEvent);
+    sessionOrdersRead([
+      { id: "order-8", paymentIntentId: "pi_1", status: "Cancelled", refundStatus: null },
+      { id: "order-9", paymentIntentId: "pi_1", status: "Cancelled", refundStatus: null },
+    ]);
+
+    const { res } = await run();
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(cache.set).toHaveBeenCalledWith("stripe-event:evt_1", "needs-reconciliation", "EX", 86400);
+
+    // One notice, carrying both ids.
+    const notices = db.notifications.create.mock.calls
+      .map((call: any[]) => call[0]?.data)
+      .filter((data: any) => data?.title === "Paid order was cancelled before it completed");
+    expect(notices).toHaveLength(1);
+    expect(notices[0].message).toContain("order-8");
+    expect(notices[0].message).toContain("order-9");
+
+    // One queue row, carrying both ids.
+    expect(recordReconciliation).toHaveBeenCalledTimes(1);
+    expect(recordReconciliation).toHaveBeenCalledWith(
+      expect.objectContaining({
+        eventId: "evt_1",
+        intentId: "pi_1",
+        sessionId: "session-1",
+        orderIds: ["order-8", "order-9"],
+      }),
+    );
+  });
+
   // A multi-shop cart is several orders on one session, and checkout stamps one
   // intent on all of them (payment.ts:822-826). If the payment completed one order
   // and an expiry decision cancelled another, the cancelled sibling carries the same
