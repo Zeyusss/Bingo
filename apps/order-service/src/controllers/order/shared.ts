@@ -385,11 +385,17 @@ export const handlePaidOrderCannotComplete = async (details: {
   // the buyer must not be told we could not confirm it. What this separates is that
   // state from every other refunded:false answer, not a throw from a return: a throw
   // and the two manual arms (Paymob, and a row with no paymentIntentId) all leave it
-  // false and all keep the email's "could not confirm" sentence.
+  // false, and only the throw arm's closing paragraph keeps the email's "could not
+  // confirm" sentence: the manual arms close with "We could not send this refund back
+  // automatically". The box tells the three apart - "Being processed" here, "Still owed"
+  // on the manual arms, and "Not confirmed yet" on a throw, which establishes nothing
+  // about whether a refund is moving.
   let refundPending = false;
   // A refund no machine will send: the Paymob arm and a row with no paymentIntentId
-  // answer with manual, and a person has to move the money. The email must not say it
-  // is being retried, and a throw is the only answer that is.
+  // answer with manual, and a person has to move the money. The email must not say it is
+  // being retried - and neither may the arm a throw leaves behind: a throw does not mean a
+  // retry is running. Where nothing was sent the sweep does retry it on a backoff; where
+  // the call threw after creating the refund the sweep finds it at the provider and stops.
   let refundManual = false;
   try {
     const result = await processRefund({
@@ -661,7 +667,14 @@ export const tellBuyerAboutTheRefund = async (details: {
               ? // The box must not say "Being processed" for a refund no machine has
                 // touched: it reads "Refund: Still owed".
                 "Still owed"
-              : "Being processed",
+              : details.refundPending === true
+                ? // The provider has the refund and it has not settled: it is moving.
+                  "Being processed"
+                : // A throw: nothing here establishes that a refund is moving. Where the
+                  // call threw before anything was sent the sweep retries it later, and
+                  // where it threw after creating the refund the sweep finds it at the
+                  // provider, so the box says only what is certain - not confirmed yet.
+                  "Not confirmed yet",
         },
       ),
       NOTICE_SEND_DEADLINE_MS,
