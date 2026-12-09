@@ -3,7 +3,7 @@ import React, { useEffect, useState } from 'react';
 import { CheckCircle2, Loader2 } from "lucide-react";
 import axiosInstance from 'apps/admin-ui/src/utils/axiosInstance';
 import { formatEgp } from "@/utils/format-currency";
-import { noRefundConfirmation, REPLACEMENT_SENTENCE } from "../../../utils/case-close-copy";
+import { noRefundConfirmation, REOPEN_SENTENCE, REPLACEMENT_SENTENCE } from "../../../utils/case-close-copy";
 
 /**
  * The screen a hand refund was missing.
@@ -29,7 +29,11 @@ type CaseRow = {
   decidedAt?: string | null;
   decisionAmountMinor?: number | null;
   refundOwedMinor?: number | null;
+  status?: string | null;
 };
+
+/** Row 1302: what the server says about reopening this case, from the route's own rule. */
+type ReopenState = { available: boolean; refusal: { code: string; message: string } | null } | null;
 
 const stateWords = (status?: string | null): string => {
   if (status === "manual_pending") return "waiting to be paid by hand";
@@ -60,6 +64,11 @@ export default function CaseRefundPanel({ orderId, orderRef, orderStatus }: { or
   // different sentences and one of them is about money.
   const [closing, setClosing] = useState<"no_refund" | "replacement" | null>(null);
   const [closeNote, setCloseNote] = useState<string | null>(null);
+  // Commit 2: the reopen control. `reopen` is the server's answer before any click;
+  // the sentence for a refusal is the route's own, never composed here.
+  const [reopen, setReopen] = useState<ReopenState>(null);
+  const [reopening, setReopening] = useState(false);
+  const [reopenNote, setReopenNote] = useState<string | null>(null);
   const [orderStamp, setOrderStamp] = useState<{
     status?: string | null;
     reconciliationKind?: string | null;
@@ -74,6 +83,7 @@ export default function CaseRefundPanel({ orderId, orderRef, orderStatus }: { or
         if (live) {
           setRow(res?.data?.case ?? null);
           setBlocked(res?.data?.handPayoutBlocked ?? null);
+          setReopen(res?.data?.reopen ?? null);
         }
       } catch {
         // No case on this order, or it cannot be read: nothing to record here,
@@ -155,6 +165,41 @@ export default function CaseRefundPanel({ orderId, orderRef, orderStatus }: { or
       setFailure(
         err?.response?.data?.message ||
           "The case was not closed. Nothing was decided; the reason is above if the server gave one."
+      );
+    } finally {
+      setPosting(false);
+    }
+  };
+
+  // Commit 2. Reopen goes on the decided case, not into a second flow. After it the
+  // panel re-reads the case and says what it did, including whether the order now
+  // carries a reconciliation stamp, because a control that changes something and then
+  // looks the same is how a person presses twice.
+  const reopenCase = async () => {
+    setPosting(true);
+    setFailure(null);
+    setReopenNote(null);
+    try {
+      await axiosInstance.post(`/order/api/cases/${row.id}/reopen`, {});
+      const res = await axiosInstance.get(`/order/api/cases/${orderId}`);
+      const next = res?.data?.case ?? row;
+      const stamp = res?.data?.orderStamp ?? null;
+      setRow(next);
+      setReopen(res?.data?.reopen ?? null);
+      setOrderStamp(stamp);
+      setBlocked(res?.data?.handPayoutBlocked ?? null);
+      setReopenNote(
+        `Reopened. The case is now ${String(next?.status ?? "open").replace(/_/g, " ")}. The order is ${String(
+          stamp?.status ?? "unchanged"
+        ).replace(/_/g, " ")} and ${
+          stamp?.needsReconciliationAt ? "still carries a reconciliation stamp" : "carries no reconciliation stamp"
+        }.`
+      );
+      setReopening(false);
+    } catch (err: any) {
+      setFailure(
+        err?.response?.data?.message ||
+          "The case was not reopened. Nothing was changed; reload the page and try again."
       );
     } finally {
       setPosting(false);
@@ -270,6 +315,60 @@ export default function CaseRefundPanel({ orderId, orderRef, orderStatus }: { or
                 person has to clear it there.
               </p>
             )}
+          </div>
+        )}
+
+        {/* Outside the decided-case block on purpose: a successful reopen clears decidedAt,
+            so a note inside it would vanish the moment it was needed. */}
+        {reopenNote && (
+          <p className="text-sm text-emerald-300 mt-3 mb-5" role="status">
+            {reopenNote}
+          </p>
+        )}
+
+        {/* Commit 2: reopen, on the decided case. The refusals are said here, before any
+            click, from the server's own rule: a button that fails after it is pressed
+            is the thing this control must not be. */}
+        {row.decidedAt && (
+          <div className="mt-2 mb-5 border-t border-gray-700 pt-5">
+            <h3 className="text-sm font-semibold text-gray-200 mb-2">This case is decided</h3>
+            {reopen && !reopen.available ? (
+              <p className="text-sm text-amber-300" role="status">
+                Cannot be reopened. {reopen.refusal?.message}
+              </p>
+            ) : reopen?.available && !reopening ? (
+              <button
+                type="button"
+                onClick={() => setReopening(true)}
+                disabled={posting}
+                className="px-4 py-2 rounded-md border border-gray-600 text-gray-200 hover:bg-gray-700 disabled:opacity-60"
+              >
+                Reopen this case
+              </button>
+            ) : reopen?.available ? (
+              <div className="rounded-lg border border-amber-600/50 bg-amber-950/30 p-4">
+                <p className="text-sm text-amber-200 mb-3">{REOPEN_SENTENCE}</p>
+                <div className="flex flex-wrap gap-3">
+                  <button
+                    type="button"
+                    onClick={reopenCase}
+                    disabled={posting}
+                    className="px-4 py-2 rounded-md bg-amber-600 text-white font-semibold hover:bg-amber-500 disabled:opacity-60 flex items-center gap-2"
+                  >
+                    {posting && <Loader2 className="animate-spin w-4 h-4" />}
+                    Yes, reopen the case
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setReopening(false)}
+                    disabled={posting}
+                    className="px-4 py-2 rounded-md border border-gray-600 text-gray-300 hover:bg-gray-700"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            ) : null}
           </div>
         )}
 

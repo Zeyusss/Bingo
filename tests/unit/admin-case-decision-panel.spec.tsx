@@ -136,3 +136,68 @@ it("offers no close on a case that is already decided", async () => {
   expect(screen.queryByRole("button", { name: /close with no refund/i })).toBeNull();
   expect(screen.queryByRole("button", { name: /close as a replacement/i })).toBeNull();
 });
+
+// Commit 2: reopen on the decided case, and the refusals said before the click.
+const decided = { ...openCase, status: "decided", decidedAt: "2026-12-09T08:00:00Z" };
+const withReopen = (reopen: any, stamp: any = null) => ({
+  data: { case: decided, handPayoutBlocked: null, orderStamp: stamp, reopen },
+});
+
+describe("reopen on a decided case", () => {
+  it("offers reopen with the sentence that says it does not undo the decision", async () => {
+    http.get.mockResolvedValue(withReopen({ available: true, refusal: null }));
+    mount("paid");
+    fireEvent.click(await screen.findByRole("button", { name: /reopen this case/i }));
+    expect(screen.getByText(/does not undo the first decision/i)).toBeTruthy();
+    // No close controls on a decided case: they would always refuse.
+    expect(screen.queryByRole("button", { name: /close with no refund/i })).toBeNull();
+  });
+
+  it("does not offer reopen on an open case", async () => {
+    http.get.mockResolvedValue(caseResponse(openCase));
+    mount("paid");
+    // Wait for the panel to render its case before asserting an absence.
+    await screen.findByText(/case state/i);
+    expect(screen.queryByRole("button", { name: /reopen/i })).toBeNull();
+    expect(screen.queryByText(/this case is decided/i)).toBeNull();
+  });
+
+  it("does not offer reopen on an open case even if the server sent an available answer", async () => {
+    http.get.mockResolvedValue({
+      data: { case: openCase, handPayoutBlocked: null, orderStamp: null, reopen: { available: true, refusal: null } },
+    });
+    mount("paid");
+    await screen.findByText(/case state/i);
+    expect(screen.queryByRole("button", { name: /reopen/i })).toBeNull();
+  });
+
+  it.each([
+    ["CASE_MONEY_OUT", "Money has already gone back on this order, so this case cannot be reopened. A reversal has to happen first."],
+    ["CASE_EARNING_UNKNOWN", "The seller's earning for this order could not be found, so nothing says what re-holding it would take back."],
+    ["CASE_SELLER_DEBT", "The seller's wallet holds EGP 10.00 of the EGP 50.00 this order's earning would take back, so it would put the wallet into debt."],
+  ])("says %s on the control and offers no button that would fail", async (code, message) => {
+    http.get.mockResolvedValue(withReopen({ available: false, refusal: { code, message } }));
+    mount("paid");
+    expect(await screen.findByText(message, { exact: false })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /reopen/i })).toBeNull();
+  });
+
+  it("posts the reopen, re-reads, and says what the order carries now", async () => {
+    http.get
+      .mockResolvedValueOnce(withReopen({ available: true, refusal: null }))
+      .mockResolvedValueOnce({
+        data: {
+          case: { ...openCase, status: "open" },
+          handPayoutBlocked: null,
+          orderStamp: { status: "paid", needsReconciliationAt: "2026-12-09T08:01:00Z", reconciliationKind: "completion_refused" },
+          reopen: null,
+        },
+      });
+    mount("paid");
+    fireEvent.click(await screen.findByRole("button", { name: /reopen this case/i }));
+    fireEvent.click(screen.getByRole("button", { name: /yes, reopen the case/i }));
+    await waitFor(() => expect(http.post).toHaveBeenCalledWith("/order/api/cases/case-1/reopen", {}));
+    expect(await screen.findByText(/still carries a reconciliation stamp/i)).toBeTruthy();
+    expect(screen.getByText(/the case is now open/i)).toBeTruthy();
+  });
+});
