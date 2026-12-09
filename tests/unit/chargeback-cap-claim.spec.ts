@@ -191,6 +191,43 @@ describe("the cap is claimed, not read", () => {
   });
 });
 
+describe("a per-order debit on an order that now carries two disputes", () => {
+  const legacyDebitRow = (amountMinor: number) => ({
+    entryType: "chargeback_loss",
+    direction: "debit",
+    amountMinor,
+    idempotencyKey: "order:o1:chargeback",
+    availableAt: null,
+    orderId: "o1",
+  });
+  const bothDisputes = () => {
+    state().disputeQueue = [
+      [
+        { disputeId: "dp_A", state: "lost" },
+        { disputeId: "dp_B", state: "lost" },
+      ],
+    ];
+  };
+
+  it("counts the per-order loss as capacity, so the disputes only share what is left", async () => {
+    // The counter is created carrying what the ledger already shows taken. Started at zero it
+    // would hand out room the per-order row has already spent, which is the same money given
+    // up twice - the thing this collection exists to stop.
+    reset([{ disputeId: "dp_A", state: "lost" }], [legacyDebitRow(20_000)]);
+    bothDisputes();
+
+    await syncSellerLedgerForOrder("o1");
+
+    // 20,000 the per-order row already took, then the 25,000 left for the first dispute; the
+    // second dispute finds the earning gone and is refused rather than debited.
+    expect(debitedTotal()).toBe(45_000);
+    expect(state().caps.get("o1").takenMinor).toBe(45_000);
+    expect(state().refusals).toHaveLength(1);
+    expect(state().refusals[0].movementKey).toBe("order:o1:chargeback:dp_B");
+  });
+
+});
+
 describe("a debit written before the identity is given back by one win", () => {
   it("credits the legacy debit when its dispute is won", async () => {
     // The only code that gives a pre-identity debit back. Nothing else pins it, and a

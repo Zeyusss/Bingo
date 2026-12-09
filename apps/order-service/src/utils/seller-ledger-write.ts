@@ -222,16 +222,25 @@ export type SyncResult = {
  */
 const claimChargebackMinor = async (
   client: any,
-  input: { orderId: string; earningMinor: number; wantMinor: number },
+  input: { orderId: string; earningMinor: number; wantMinor: number; alreadyTakenMinor: number },
 ): Promise<number> => {
   const { orderId, earningMinor, wantMinor } = input;
   if (wantMinor <= 0) return 0;
   // The document first, so the conditional increment below has something to match. A create
   // that loses to another pass is fine: the row exists, which is all the increment needs.
+  //
+  // It is created carrying the money the ledger already shows taken for this order, not zero.
+  // Capacity has to count every debit the wallet has given up, whatever wrote it and whatever
+  // dispute, or a pass would hand out room another row has already spent - a legacy per-order
+  // debit included, which is the one row this writer cannot attribute to a dispute.
   try {
     await client.chargeback_caps.upsert({
       where: { orderId },
-      create: { orderId, earningMinor, takenMinor: 0 },
+      create: {
+        orderId,
+        earningMinor,
+        takenMinor: Math.max(0, Math.min(earningMinor, input.alreadyTakenMinor)),
+      },
       update: {},
     });
   } catch (error) {
@@ -506,21 +515,30 @@ export const syncSellerLedgerForOrder = async (
         // records the whole earning as a loss the platform carried, when the wallet gave it
         // up on this very dispute - a phantom loss in the collection a person works through
         // and may write off.
+        const legacyRowPresent = beforeRows.some(
+          (row) => row.idempotencyKey === legacyChargebackKeyOf(order.id),
+        );
         const legacyDebitCoversThisDispute =
-          disputes.length === 1 &&
-          !ownDebitWritten &&
-          beforeRows.some((row) => row.idempotencyKey === legacyChargebackKeyOf(order.id));
+          disputes.length === 1 && !ownDebitWritten && legacyRowPresent;
         // What this dispute is asking the wallet for: the plan's capped amount, or, when the
         // plan found nothing left to take, what the bank says it took on this dispute.
+        // What the bank says it took, when the event carried a figure at all: Number(undefined)
+        // is NaN, and NaN would make the shortfall below read as zero and vanish.
+        const bankTookMinor =
+          typeof dispute.providerAmountMinor === "number" && Number.isFinite(dispute.providerAmountMinor)
+            ? Math.max(0, Math.round(dispute.providerAmountMinor))
+            : earningMinor;
         const wantMinor = plan.entry
           ? plan.entry.amountMinor
-          : Math.min(
-              earningMinor,
-              Math.max(0, Math.round(Number(dispute.providerAmountMinor ?? earningMinor))),
-            );
+          : Math.min(earningMinor, bankTookMinor);
         const granted =
           plan.entry && !ownDebitWritten
-            ? await claimChargebackMinor(client, { orderId: order.id, earningMinor, wantMinor })
+            ? await claimChargebackMinor(client, {
+                orderId: order.id,
+                earningMinor,
+                wantMinor,
+                alreadyTakenMinor: takenMinor,
+              })
             : 0;
         let wroteMinor = 0;
         if (plan.entry && granted > 0) {
