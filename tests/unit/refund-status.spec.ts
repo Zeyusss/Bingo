@@ -7,6 +7,7 @@ import {
   refundLabel,
   refundLine,
   refundStatusOf,
+  refundWordsFor,
 } from "../../apps/user-ui/src/shared/refund-status";
 
 const card = { paymentMethod: "Credit Card", status: "Cancelled" };
@@ -274,5 +275,44 @@ describe("a case that decided no refund", () => {
     // No case at all is not a refusal.
     expect(refundStatusOf({ ...card, refundStatus: "manual" })).toBe("manual");
     expect(caseRefusedLine({ ...card })).toBe(null);
+  });
+});
+
+// One function decides the words a list prints about an order's money. The orders
+// table and the profile card both read it, because each deciding for itself is how
+// the card came to show a refunded, delivered order as delivered with no refund
+// word at all, beside a table that said "Refund issued".
+describe("refundWordsFor", () => {
+  it("prints the label of whatever state the order records", () => {
+    expect(refundWordsFor({ ...card, refundStatus: "refunded" })).toBe("Refund issued");
+    expect(refundWordsFor({ ...card, refundStatus: "pending" })).toBe("Refund pending");
+    expect(refundWordsFor({ ...card, refundStatus: "manual" })).toBe("Refund by hand");
+    expect(refundWordsFor({ ...card, refundStatus: "manual_pending" })).toBe("Refund by hand");
+    expect(refundWordsFor({ ...card, refundStatus: "manual_settled" })).toBe("Refund paid by hand");
+    expect(refundWordsFor({ ...card, refundStatus: "failed" })).toBe("Refund failed");
+    expect(refundWordsFor({ ...card, refundStatus: "disputed" })).toBe("Payment disputed");
+  });
+
+  it("reads the failed flag a case writes when the order records no status", () => {
+    // A case's automatic refund can fail while the order still reads Paid with no
+    // refundStatus at all; the flag is the only thing on the payload that says so.
+    expect(refundWordsFor({ ...card, refundFailed: true })).toBe("Refund failed");
+    expect(refundWordsFor({ ...card, refundFailed: false })).toBe(null);
+  });
+
+  it("lets the case's refusal win over the status the row still carries", () => {
+    expect(
+      refundWordsFor({
+        ...card,
+        refundStatus: "refunded",
+        caseDecision: { outcome: "no_refund" },
+      }),
+    ).toBe("No refund");
+  });
+
+  it("says nothing for a cash order, or an order with no refund on it", () => {
+    expect(refundWordsFor({ paymentMethod: "Cash on delivery", refundStatus: "manual" })).toBe(null);
+    expect(refundWordsFor({ ...card, refundStatus: null })).toBe(null);
+    expect(refundWordsFor({ ...card })).toBe(null);
   });
 });

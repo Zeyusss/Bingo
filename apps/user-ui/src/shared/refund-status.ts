@@ -191,3 +191,27 @@ export const caseRefusedLabel = (order: OrderRefund): string | null =>
 
 /** A short label, for the order list. */
 export const refundLabel = (status: RefundStatus): string => refundLabelFor(status);
+
+/**
+ * The refund words for one order, or null when there is nothing true to say about
+ * a refund on it.
+ *
+ * Every surface that lists an order prints these words, from here, because two of
+ * them deciding for themselves is how a buyer came to read two stories about one
+ * payment on one screen: the orders table printed "Refund issued" for an order the
+ * profile card's recent-orders row showed as delivered with nothing said about the
+ * money. The precedence is the module's own - a case's refusal first, then the
+ * order's refund state, then a failed automatic refund, which the payload carries
+ * as a flag rather than as a status.
+ */
+export const refundWordsFor = (order: OrderRefund): string | null => {
+  // A case on this order decided that no refund is owed. That is the answer,
+  // whatever the order's own status still says: the statuses are written by other
+  // paths that know nothing about the decision, and the decision does not clear
+  // them, so without this a list kept a refund label the decision refused.
+  const refused = caseRefusedLabel(order);
+  if (refused) return refused;
+  const refund = refundStatusOf(order);
+  if (refund) return refundLabel(refund);
+  return order?.refundFailed === true ? refundLabel("failed") : null;
+};
