@@ -115,7 +115,7 @@ export const PROVIDER_UNREACHABLE_AT_EXPIRY_REASON =
   "The checkout window ended and the provider could not be asked what this order's payment did. The order was not closed; a person checks the payment and decides.";
 
 
-// Row 1189. Which of the four facts a stamp is, as a value the row carries.
+// Row 1189. Which of the facts a stamp is, as a value the row carries.
 //
 // Every reader that cares which sentence a row carries used to compare the sentence
 // itself, and each of them broke silently when a sentence was edited: the capture guard
