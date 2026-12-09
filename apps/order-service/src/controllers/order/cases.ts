@@ -739,10 +739,17 @@ export const getCase = async (req: Request, res: Response, next: NextFunction) =
     // the buyer, then record it here" and the record is refused after the money has
     // left. The rule is the settle route's own, from one definition.
     let handPayoutBlocked: string | null = null;
+    let orderStamp: {
+      status: string | null;
+      needsReconciliationAt: Date | null;
+      reconciliationKind: string | null;
+      reconciliationReason: string | null;
+    } | null = null;
     if (isAdmin) {
       const order = await prisma.orders.findUnique({
         where: { id: String(req.params.orderId) },
         select: {
+          status: true,
           needsReconciliationAt: true,
           reconciliationReason: true,
           reconciliationKind: true,
@@ -752,10 +759,41 @@ export const getCase = async (req: Request, res: Response, next: NextFunction) =
       });
       const block = handPayoutBlockedByDispute(order ?? {});
       handPayoutBlocked = block.blocked ? block.message : null;
+      // Row 1302: the order's own state, for the screen that closes a case without a
+      // payout. A no-refund close on a pending_payment order completes the sale, and
+      // when it cannot, the order is stamped for the reconciliation queue - so the
+      // panel has to be able to say which of those happened rather than leaving the
+      // row looking exactly as it did before the click. Admin only: this is the
+      // operator's copy of the order, not the buyer's or the seller's.
+      orderStamp = {
+        status: order?.status ?? null,
+        needsReconciliationAt: order?.needsReconciliationAt ?? null,
+        reconciliationKind: order?.reconciliationKind ?? null,
+        reconciliationReason: order?.reconciliationReason ?? null,
+      };
+    }
+    // Row 1302: whether the admin's reopen control may be offered, and if not, why - from
+    // the reopen route's own refusal function, so the sentence on the screen is the
+    // sentence the route would answer with. Only for a decided case: an open one has
+    // nothing to reopen. Admin only, like the stamp above.
+    let reopen: { available: boolean; refusal: { code: string; message: string } | null } | null = null;
+    if (isAdmin && orderCase.decidedAt) {
+      if (!canTransition(orderCase.status, "open")) {
+        reopen = {
+          available: false,
+          refusal: { code: "CASE_NOT_REOPENABLE", message: `A case that is ${orderCase.status} cannot be reopened.` },
+        };
+      } else {
+        const refusal = await reopenRefusalOf(prisma as any, orderCase, new Date());
+        reopen = {
+          available: refusal === null,
+          refusal: refusal ? { code: refusal.code, message: reopenRefusalMessage(refusal) } : null,
+        };
+      }
     }
     return res
       .status(200)
-      .json({ case: shown, events, handPayoutBlocked, role: isAdmin ? "admin" : isBuyer ? "buyer" : "seller" });
+      .json({ case: shown, events, handPayoutBlocked, orderStamp, reopen, role: isAdmin ? "admin" : isBuyer ? "buyer" : "seller" });
   } catch (error: any) {
     return next(error);
   }
@@ -836,6 +874,148 @@ export const decide = async (req: Request, res: Response, next: NextFunction) =>
   }
 };
 
+/**
+ * Why a reopen would be refused on money, or null when nothing here stops it.
+ *
+ * Row 1302. The reopen route used to be the only place these three refusals existed,
+ * so the screen could only learn them by pressing the button and being told no. The
+ * route and the admin's case read now ask this one function, so the sentence a person
+ * reads before the click is the sentence the route would have refused with, and the
+ * two cannot drift. Read-only: it writes nothing, and the route calls it with its own
+ * transaction's client so the answer cannot come from outside the transaction.
+ */
+export type ReopenRefusal = {
+  code: "CASE_MONEY_OUT" | "CASE_EARNING_UNKNOWN" | "CASE_SELLER_DEBT";
+  detail: string;
+  availableMinor?: number;
+  takeBackMinor?: number;
+};
+
+export const reopenRefusalOf = async (
+  client: Prisma.TransactionClient,
+  orderCase: any,
+  now: Date,
+): Promise<ReopenRefusal | null> => {
+  // Money that has already gone back cannot be reopened into a second refund.
+  // A reopen clears decidedAt and refundStatus and moves the generation, so the
+  // next decision on this case computes a fresh refund key and the provider
+  // pays again: two payments, both correctly recorded, which is the one shape
+  // nothing in the ledger looks wrong for. Refusing here means a reopen after a
+  // refund needs an explicit reversal path, which does not exist yet.
+  //
+  // The amount this case is holding is not money that went out. A cash decision
+  // reserves its amount on the order until an admin pays it, and reopening is
+  // how that reservation comes back off - so the case's own reservation is
+  // subtracted before the refusal, or every reopen of a manual_pending case
+  // would be refused and the release path below would be dead.
+  const order = await client.orders.findUnique({ where: { id: orderCase.orderId } });
+  const heldByThisCase =
+    orderCase.refundStatus === "manual_pending"
+      ? Math.max(0, Math.round(Number(orderCase.decisionAmountMinor ?? 0)))
+      : 0;
+  const refundedMinor = Math.max(0, Math.round(Number(order?.refundedMinor ?? 0)));
+  const refundedOutsideThisCase = Math.max(0, refundedMinor - heldByThisCase);
+  const refundedWithoutAmount =
+    order?.refundStatus === "refunded" && refundedMinor === 0;
+  if (refundedOutsideThisCase > 0 || refundedWithoutAmount) {
+    return { detail: `order ${orderCase.orderId} has ${refundedOutsideThisCase} minor units refunded outside this case`, code: "CASE_MONEY_OUT" };
+  }
+  // The seller's side of the same question, which this handler never asked.
+  //
+  // A reopen re-freezes the order, and a frozen order's matured earning is held out
+  // of the seller's available balance again. If the money is still in the wallet the
+  // hold is legitimate and nothing is owed; if it is not, the hold turns the balance
+  // negative - a debt for a refund the platform then pays out of its own pocket. So
+  // the question is not "was a payout made" (a payout belongs to the shop and to no
+  // order, so it cannot answer that) but "would re-holding this order put the wallet
+  // into debt", which is the figure the pay path already asks for.
+  //
+  // Read through the transaction's own client, the way withdrawal-decide.ts reads it
+  // before it pays, so the answer cannot come from outside the transaction.
+  const shopId = order?.shopId ? String(order.shopId) : null;
+  if (shopId) {
+    const [ledgerRows, heldMinor, refundReservedMinor, pendingRows] = await Promise.all([
+      readShopLedger(shopId, {}, client),
+      heldMinorForShop(shopId, client),
+      reservedRefundHoldMinorForShop(shopId, client),
+      client.withdrawal_requests.findMany({
+        where: { shopId, status: { in: [...COUNTED_TOWARD_CAPS] } },
+        select: { id: true, status: true, amountMinor: true },
+      }),
+    ]);
+    // The one definition of what the cap statuses sum to (row 1220), read here through
+    // the transaction's own client so the answer cannot come from outside it.
+    const pendingRequestMinor = withdrawalWaitSplitOf(pendingRows as any[]).countedTowardCapsMinor;
+    const availableMinor = walletBalanceOf(ledgerRows as any[], {
+      now,
+      heldMinor,
+      pendingRequestMinor,
+      refundReservedMinor,
+    }).availableMinor;
+    // What the re-hold would take back: this order's matured credit, less the
+    // reversals and chargebacks already written against it. The same arithmetic
+    // heldMinorForShop does per order once the row is frozen, applied here before it
+    // is.
+    let takeBackMinor = 0;
+    for (const row of ledgerRows as any[]) {
+      if (String(row?.orderId ?? "") !== String(orderCase.orderId)) continue;
+      const amount = Math.round(Number(row?.amountMinor) || 0);
+      // Signed by direction, the way walletBalanceOf signs every row. Reading the
+      // amount alone treats a debit as a credit: a debit earning - the shape row
+      // 1053's writer produces when the fee share comes out negative - would be
+      // added here and the reopen refused for money the order never had.
+      // Anything that is not a debit is a credit: rows written before the
+      // direction column existed carry none, and every row was a credit then. A
+      // legacy credit read as a debit nets the take-back to zero and lets the reopen
+      // through, which is the unsafe direction.
+      const signed = row?.direction === "debit" ? -amount : amount;
+      if (row?.entryType === SELLER_ENTRY.reversal || row?.entryType === SELLER_ENTRY.chargeback) {
+        // Money already gone, so it nets whether or not the credit matured, which is
+        // the rule heldMinorForShop follows once the row is frozen.
+        takeBackMinor += signed;
+        continue;
+      }
+      if (row?.entryType !== SELLER_ENTRY.earning) continue;
+      if (signed > 0) {
+        // Only a credit waits for its maturity: money the platform has not handed
+        // over yet cannot be taken back.
+        const at = row?.availableAt ? new Date(row.availableAt).getTime() : null;
+        if (at === null || Number.isNaN(at) || at > now.getTime()) continue;
+      }
+      takeBackMinor += signed;
+    }
+    takeBackMinor = Math.max(0, takeBackMinor);
+    // No earning row at all is not zero: it is an order whose money the wallet never
+    // recorded, so nothing here can say what a re-hold would take. case-release
+    // refuses the same state as earning_unknown rather than writing a zero, and this
+    // mirrors it - the platform has already decided that an unknown earning is not
+    // something to treat as nothing.
+    const hasEarning = (ledgerRows as any[]).some(
+      (row) => String(row?.orderId ?? "") === String(orderCase.orderId) && row?.entryType === SELLER_ENTRY.earning,
+    );
+    if (!hasEarning) {
+      return { detail: `order ${orderCase.orderId}: the wallet holds no earning row for it, so a re-hold cannot be weighed`, code: "CASE_EARNING_UNKNOWN" };
+    }
+    if (takeBackMinor > 0 && availableMinor < takeBackMinor) {
+      return { detail: `order ${orderCase.orderId}: re-holding it would take back ${takeBackMinor} minor units the shop does not hold (available ${availableMinor})`, code: "CASE_SELLER_DEBT", availableMinor, takeBackMinor };
+    }
+  }
+  return null;
+};
+
+/** The sentence an admin reads for a refusal: the route's response and the panel's line. */
+export const reopenRefusalMessage = (refusal: ReopenRefusal): string => {
+  if (refusal.code === "CASE_MONEY_OUT") {
+    return "Money has already gone back on this order, so this case cannot be reopened. A reversal has to happen first.";
+  }
+  if (refusal.code === "CASE_EARNING_UNKNOWN") {
+    return "The seller's earning for this order could not be found, so there is no way to tell what re-holding it would take back. The case was not reopened and nothing was changed.";
+  }
+  const available = Math.max(0, Math.round(Number(refusal.availableMinor) || 0));
+  const takeBack = Math.max(0, Math.round(Number(refusal.takeBackMinor) || 0));
+  return `The seller's wallet holds ${formatEgp(available / 100)} of the ${formatEgp(takeBack / 100)} this order's earning would take back if it were held again, short by ${formatEgp(Math.max(0, takeBack - available) / 100)}. Reopening would put the wallet into debt for money the seller no longer holds, so the case was not reopened and nothing was changed.`;
+};
+
 /** An admin reopens a decided or closed case on new facts. */
 export const reopenCase = async (req: Request, res: Response, next: NextFunction) => {
   try {
@@ -855,120 +1035,9 @@ export const reopenCase = async (req: Request, res: Response, next: NextFunction
     // whether a reopen is refused, and under `tx: any` a mistyped field name
     // compiled and read undefined at runtime.
     await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
-      // Money that has already gone back cannot be reopened into a second refund.
-      // A reopen clears decidedAt and refundStatus and moves the generation, so the
-      // next decision on this case computes a fresh refund key and the provider
-      // pays again: two payments, both correctly recorded, which is the one shape
-      // nothing in the ledger looks wrong for. Refusing here means a reopen after a
-      // refund needs an explicit reversal path, which does not exist yet.
-      //
-      // The amount this case is holding is not money that went out. A cash decision
-      // reserves its amount on the order until an admin pays it, and reopening is
-      // how that reservation comes back off - so the case's own reservation is
-      // subtracted before the refusal, or every reopen of a manual_pending case
-      // would be refused and the release path below would be dead.
-      const order = await tx.orders.findUnique({ where: { id: orderCase.orderId } });
-      const heldByThisCase =
-        orderCase.refundStatus === "manual_pending"
-          ? Math.max(0, Math.round(Number(orderCase.decisionAmountMinor ?? 0)))
-          : 0;
-      const refundedMinor = Math.max(0, Math.round(Number(order?.refundedMinor ?? 0)));
-      const refundedOutsideThisCase = Math.max(0, refundedMinor - heldByThisCase);
-      const refundedWithoutAmount =
-        order?.refundStatus === "refunded" && refundedMinor === 0;
-      if (refundedOutsideThisCase > 0 || refundedWithoutAmount) {
-        throw Object.assign(
-          new Error(`order ${orderCase.orderId} has ${refundedOutsideThisCase} minor units refunded outside this case`),
-          { code: "CASE_MONEY_OUT" },
-        );
-      }
-      // The seller's side of the same question, which this handler never asked.
-      //
-      // A reopen re-freezes the order, and a frozen order's matured earning is held out
-      // of the seller's available balance again. If the money is still in the wallet the
-      // hold is legitimate and nothing is owed; if it is not, the hold turns the balance
-      // negative - a debt for a refund the platform then pays out of its own pocket. So
-      // the question is not "was a payout made" (a payout belongs to the shop and to no
-      // order, so it cannot answer that) but "would re-holding this order put the wallet
-      // into debt", which is the figure the pay path already asks for.
-      //
-      // Read through the transaction's own client, the way withdrawal-decide.ts reads it
-      // before it pays, so the answer cannot come from outside the transaction.
-      const shopId = order?.shopId ? String(order.shopId) : null;
-      if (shopId) {
-        const [ledgerRows, heldMinor, refundReservedMinor, pendingRows] = await Promise.all([
-          readShopLedger(shopId, {}, tx),
-          heldMinorForShop(shopId, tx),
-          reservedRefundHoldMinorForShop(shopId, tx),
-          tx.withdrawal_requests.findMany({
-            where: { shopId, status: { in: [...COUNTED_TOWARD_CAPS] } },
-            select: { id: true, status: true, amountMinor: true },
-          }),
-        ]);
-        // The one definition of what the cap statuses sum to (row 1220), read here through
-        // the transaction's own client so the answer cannot come from outside it.
-        const pendingRequestMinor = withdrawalWaitSplitOf(pendingRows as any[]).countedTowardCapsMinor;
-        const availableMinor = walletBalanceOf(ledgerRows as any[], {
-          now,
-          heldMinor,
-          pendingRequestMinor,
-          refundReservedMinor,
-        }).availableMinor;
-        // What the re-hold would take back: this order's matured credit, less the
-        // reversals and chargebacks already written against it. The same arithmetic
-        // heldMinorForShop does per order once the row is frozen, applied here before it
-        // is.
-        let takeBackMinor = 0;
-        for (const row of ledgerRows as any[]) {
-          if (String(row?.orderId ?? "") !== String(orderCase.orderId)) continue;
-          const amount = Math.round(Number(row?.amountMinor) || 0);
-          // Signed by direction, the way walletBalanceOf signs every row. Reading the
-          // amount alone treats a debit as a credit: a debit earning - the shape row
-          // 1053's writer produces when the fee share comes out negative - would be
-          // added here and the reopen refused for money the order never had.
-          // Anything that is not a debit is a credit: rows written before the
-          // direction column existed carry none, and every row was a credit then. A
-          // legacy credit read as a debit nets the take-back to zero and lets the reopen
-          // through, which is the unsafe direction.
-          const signed = row?.direction === "debit" ? -amount : amount;
-          if (row?.entryType === SELLER_ENTRY.reversal || row?.entryType === SELLER_ENTRY.chargeback) {
-            // Money already gone, so it nets whether or not the credit matured, which is
-            // the rule heldMinorForShop follows once the row is frozen.
-            takeBackMinor += signed;
-            continue;
-          }
-          if (row?.entryType !== SELLER_ENTRY.earning) continue;
-          if (signed > 0) {
-            // Only a credit waits for its maturity: money the platform has not handed
-            // over yet cannot be taken back.
-            const at = row?.availableAt ? new Date(row.availableAt).getTime() : null;
-            if (at === null || Number.isNaN(at) || at > now.getTime()) continue;
-          }
-          takeBackMinor += signed;
-        }
-        takeBackMinor = Math.max(0, takeBackMinor);
-        // No earning row at all is not zero: it is an order whose money the wallet never
-        // recorded, so nothing here can say what a re-hold would take. case-release
-        // refuses the same state as earning_unknown rather than writing a zero, and this
-        // mirrors it - the platform has already decided that an unknown earning is not
-        // something to treat as nothing.
-        const hasEarning = (ledgerRows as any[]).some(
-          (row) => String(row?.orderId ?? "") === String(orderCase.orderId) && row?.entryType === SELLER_ENTRY.earning,
-        );
-        if (!hasEarning) {
-          throw Object.assign(
-            new Error(`order ${orderCase.orderId}: the wallet holds no earning row for it, so a re-hold cannot be weighed`),
-            { code: "CASE_EARNING_UNKNOWN" },
-          );
-        }
-        if (takeBackMinor > 0 && availableMinor < takeBackMinor) {
-          throw Object.assign(
-            new Error(
-              `order ${orderCase.orderId}: re-holding it would take back ${takeBackMinor} minor units the shop does not hold (available ${availableMinor})`,
-            ),
-            { code: "CASE_SELLER_DEBT", availableMinor, takeBackMinor },
-          );
-        }
+      const refusal = await reopenRefusalOf(tx, orderCase, now);
+      if (refusal) {
+        throw Object.assign(new Error(refusal.detail), refusal);
       }
       if (orderCase.refundStatus === "manual_pending" && Number(orderCase.decisionAmountMinor ?? 0) > 0) {
         const released = await releaseRefundedMinor({
@@ -1095,28 +1164,12 @@ export const reopenCase = async (req: Request, res: Response, next: NextFunction
     });
     return res.status(200).json({ reopened: true, reservationReleased: releaseRefused === null });
   } catch (error: any) {
-    if (error?.code === "CASE_MONEY_OUT") {
-      return sendApiError(
-        res,
-        409,
-        "Money has already gone back on this order, so this case cannot be reopened. A reversal has to happen first.",
-      );
-    }
-    if (error?.code === "CASE_EARNING_UNKNOWN") {
-      return sendApiError(
-        res,
-        409,
-        "The seller's earning for this order could not be found, so there is no way to tell what re-holding it would take back. The case was not reopened and nothing was changed.",
-      );
-    }
-    if (error?.code === "CASE_SELLER_DEBT") {
-      const available = Math.max(0, Math.round(Number(error.availableMinor) || 0));
-      const takeBack = Math.max(0, Math.round(Number(error.takeBackMinor) || 0));
-      return sendApiError(
-        res,
-        409,
-        `The seller's wallet holds ${formatEgp(available / 100)} of the ${formatEgp(takeBack / 100)} this order's earning would take back if it were held again, short by ${formatEgp(Math.max(0, takeBack - available) / 100)}. Reopening would put the wallet into debt for money the seller no longer holds, so the case was not reopened and nothing was changed.`,
-      );
+    if (
+      error?.code === "CASE_MONEY_OUT" ||
+      error?.code === "CASE_EARNING_UNKNOWN" ||
+      error?.code === "CASE_SELLER_DEBT"
+    ) {
+      return sendApiError(res, 409, reopenRefusalMessage(error as ReopenRefusal));
     }
     if (error?.code === "CASE_RESERVATION_HELD") {
       return sendApiError(

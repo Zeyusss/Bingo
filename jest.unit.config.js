@@ -33,5 +33,13 @@ module.exports = {
     // UI components import the shared package as "packages/ui", which the Next
     // build resolves through tsconfig paths.
     "^packages/(.*)$": "<rootDir>/packages/$1",
+    // admin-ui imports its own modules as "@/utils/...", which its tsconfig maps to
+    // "./src/*" and only the Next build resolves. Scoped to admin-ui on purpose:
+    // user-ui and seller-ui declare the same "@/*" alias against their own src, so
+    // this entry is the admin-ui one and a spec that renders a component from
+    // either of the other two has to add its own. No file in those two apps uses
+    // "@/" today (checked 2026-12-09), which is why one entry is enough here and
+    // why a second one would be ambiguous rather than helpful.
+    "^@/(.*)$": "<rootDir>/apps/admin-ui/src/$1",
   },
 };
