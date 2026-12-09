@@ -14,6 +14,10 @@
  *
  * Needs a replica set:
  *   MONGO_TEST_URL='mongodb://localhost:27017/bingo_test?replicaSet=rs0&directConnection=true' npm run test:integration
+ *
+ * This file has been executed once, by the agent that wrote it, against a replica set started
+ * locally. It is not a second party's confirmation: the assertions are the reviewer's reading of
+ * what they check, not an independent run. Read them as the case they would be if executed.
  */
 const url = process.env.MONGO_TEST_URL ?? "";
 
@@ -178,6 +182,45 @@ describe("the coupon redemption key, against a real server", () => {
     }
     // And the guard is now real for that key: the row just removed cannot come back.
     expect((await insert({ orderId: { $oid: ORDER }, dedupeKey: key() })).code).toBe(11000);
+  });
+
+  it("lowers the coupon's usedCount to the rows that are left, in the same boot", async () => {
+    // usedCount is what refuses a buyer at the cap, so a boot that removes duplicate rows and
+    // leaves the counter where it was keeps refusing a use nobody spent, for up to an hour.
+    // Measured on a server rather than a fake: the count is a count of the rows that remain, and
+    // the write is conditional on the value that was read.
+    await prisma.$runCommandRaw({ dropIndexes: COLLECTION, index: INDEX });
+    await prisma.coupon_redemptions.deleteMany({ where: { couponId: COUPON } });
+    await prisma.discount_codes.upsert({
+      where: { id: COUPON },
+      update: { usedCount: 3 },
+      create: {
+        id: COUPON,
+        public_name: "Eid 25%",
+        discountType: "percentage",
+        discountValue: 25,
+        discountCode: "EID25",
+        sellerId: oid(9),
+        maxUses: 100,
+        perUserLimit: 1,
+        usedCount: 3,
+      },
+    });
+    await writeRedemption(key(), new Date("2026-02-01T00:00:00.000Z"));
+    await writeRedemption(key(), new Date("2026-02-02T00:00:00.000Z"));
+    const warnings: string[] = [];
+
+    const collapsed = await ensureCouponRedemptionIndex(prisma, {
+      info: () => undefined,
+      warning: (message: string) => warnings.push(message),
+    });
+
+    expect(collapsed).toMatchObject({ state: "created", removed: 1 });
+    const coupon = await prisma.discount_codes.findUnique({ where: { id: COUPON } });
+    // One row is left for this coupon, so the counter is one - not three minus one, and not
+    // untouched.
+    expect(coupon?.usedCount).toBe(1);
+    expect(warnings.join("\n")).toMatch(/stored usedCount 3, rows now 1: set to 1/);
   });
 
   it("does nothing at all the second time it runs", async () => {

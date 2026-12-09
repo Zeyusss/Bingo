@@ -10,6 +10,7 @@ import {
   COUPON_REDEMPTION_ARCHIVE,
   COUPON_REDEMPTION_INDEX,
   collapseDuplicateRedemptionKeys,
+  duplicateRedemptionKeys,
   ensureCouponRedemptionIndex,
   isOneUsePerKey,
 } from "../../apps/order-service/src/utils/coupon-redemption-index";
@@ -37,7 +38,86 @@ type Plan = {
   create?: (command: any, call: number) => any;
   archive?: (command: any, call: number) => any;
   listThrows?: Error;
+  /**
+   * Raw rows the aggregate runs over. When a case sets this, the fake works the reply out by
+   * running the pipeline the module sent instead of being handed the answer.
+   */
+  collection?: Array<Record<string, any>>;
+  /** The coupon row the counter step reads, per call. Absent means the coupon no longer exists. */
+  coupons?: any[];
+  coupon?: any;
+  /** How many rows the coupon has now, per call. */
+  rowCounts?: number[];
+  rowCount?: number;
+  /** The updateMany answer, per call. Defaults to one row written. */
+  update?: (args: any, call: number) => any;
 };
+
+const norm = (value: any): any => {
+  if (value instanceof Date) return value.getTime();
+  if (value && typeof value === "object" && typeof value.$oid === "string") return value.$oid;
+  return value;
+};
+
+/**
+ * Answer the aggregate by running the pipeline the module actually sent over in-memory rows.
+ *
+ * A fake that hands back a ready-made group cannot tell "keep the oldest" from "keep the newest":
+ * both are handed the same ids in the same order. That choice is the one thing in this carrier that
+ * decides which row a deletion the service cannot undo keeps, so it is worked out from the pipeline
+ * instead of asserted against a fixed answer. Only the stages this module uses are understood, and
+ * anything else throws: a pipeline the fake does not model cannot pass quietly.
+ */
+const runPipeline = (rows: Array<Record<string, any>>, pipeline: any[]): any[] => {
+  let out = rows.map((row) => ({ ...row }));
+  for (const stage of pipeline) {
+    const [name] = Object.keys(stage);
+    if (name === "$match") {
+      const wanted = stage.$match as Record<string, any>;
+      out = out.filter((row) =>
+        Object.entries(wanted).every(([field, cond]) =>
+          cond && typeof cond === "object" && "$gt" in cond
+            ? norm(row[field]) !== undefined && norm(row[field]) > cond.$gt
+            : norm(row[field]) === norm(cond),
+        ),
+      );
+    } else if (name === "$sort") {
+      const spec = Object.entries(stage.$sort) as Array<[string, number]>;
+      out = [...out].sort((left, right) => {
+        for (const [field, direction] of spec) {
+          const a = norm(left[field]);
+          const b = norm(right[field]);
+          const compared =
+            typeof a === "number" && typeof b === "number" ? a - b : String(a).localeCompare(String(b));
+          if (compared !== 0) return compared * direction;
+        }
+        return 0;
+      });
+    } else if (name === "$group") {
+      const field = String(stage.$group._id).replace("$", "");
+      const grouped = new Map<string, Array<Record<string, any>>>();
+      for (const row of out) {
+        const key = String(norm(row[field]));
+        grouped.set(key, [...(grouped.get(key) ?? []), row]);
+      }
+      out = [...grouped.entries()].map(([key, members]) => ({
+        _id: key,
+        n: members.length,
+        ids: members.map((member) => member._id),
+      }));
+    } else {
+      throw new Error(`this fake does not model the ${name} stage, so it cannot answer for it`);
+    }
+  }
+  return out;
+};
+
+/**
+ * The raw commands the module sent, in order. `mock.calls` is a list of argument tuples, and its
+ * first element is the command; destructuring it inline is a binding element TypeScript cannot type
+ * on an untyped mock, which is why it lives here once.
+ */
+const rawCommands = (prisma: any): any[] => prisma.$runCommandRaw.mock.calls.map((call: [any]) => call[0]);
 
 const client = (plan: Plan) => {
   const order: string[] = [];
@@ -45,6 +125,9 @@ const client = (plan: Plan) => {
   let listCalls = 0;
   let createCalls = 0;
   let archiveCalls = 0;
+  let couponCalls = 0;
+  let countCalls = 0;
+  let updateCalls = 0;
 
   const prisma: any = {
     $runCommandRaw: jest.fn(async (command: any) => {
@@ -57,7 +140,11 @@ const client = (plan: Plan) => {
       }
       if (command.aggregate) {
         order.push("aggregate");
-        return { cursor: { firstBatch: plan.groups ?? [] } };
+        return {
+          cursor: {
+            firstBatch: plan.collection ? runPipeline(plan.collection, command.pipeline) : (plan.groups ?? []),
+          },
+        };
       }
       if (command.createIndexes) {
         createCalls += 1;
@@ -82,6 +169,22 @@ const client = (plan: Plan) => {
         // answers 0. The fake models that rather than answering 1 for anything asked.
         const present = (plan.rows ?? []).some((row) => String(row.id) === String(where.id));
         return { count: present ? 1 : 0 };
+      }),
+      count: jest.fn(async () => {
+        countCalls += 1;
+        const answers = plan.rowCounts ?? [plan.rowCount ?? 0];
+        return answers[Math.min(countCalls - 1, answers.length - 1)];
+      }),
+    },
+    discount_codes: {
+      findUnique: jest.fn(async () => {
+        couponCalls += 1;
+        const answers = plan.coupons ?? [plan.coupon ?? null];
+        return answers[Math.min(couponCalls - 1, answers.length - 1)];
+      }),
+      updateMany: jest.fn(async (args: any) => {
+        updateCalls += 1;
+        return plan.update ? plan.update(args, updateCalls) : { count: 1 };
       }),
     },
   };
@@ -187,9 +290,11 @@ describe("the coupon redemption key, built at boot (row 698)", () => {
     expect(archived.removedAt).toEqual({ $date: expect.any(String) });
   });
 
-  it("keeps the oldest row of a group, which is the first the database sorted", async () => {
-    // The aggregate sorts before it groups, so the order the ids arrive in is the server's
-    // ordering, not this process's. The first one stays.
+  it("deletes the rows of a canned group and no others", async () => {
+    // This case answers the aggregate with a fixed group on purpose: it is about the delete, not
+    // about which row survives. Which rows a group holds is worked out from the pipeline in
+    // "which row survives a collapse" below, because a canned reply cannot tell oldest from
+    // newest and this one used to be read as if it could.
     const { prisma } = client({
       indexes: (call) => (call === 1 ? [] : [builtIndex()]),
       groups: [duplicateGroup()],
@@ -285,8 +390,8 @@ describe("the coupon redemption key, built at boot (row 698)", () => {
     const result = await ensureCouponRedemptionIndex(prisma);
 
     expect(result.state).toBe("created");
-    expect(prisma.$runCommandRaw.mock.calls.filter(([command]) => command.aggregate)).toHaveLength(2);
-    expect(prisma.$runCommandRaw.mock.calls.filter(([command]) => command.createIndexes)).toHaveLength(2);
+    expect(rawCommands(prisma).filter((command) => command.aggregate)).toHaveLength(2);
+    expect(rawCommands(prisma).filter((command) => command.createIndexes)).toHaveLength(2);
   });
 
   it("refuses after the last attempt when duplicates keep landing", async () => {
@@ -300,7 +405,7 @@ describe("the coupon redemption key, built at boot (row 698)", () => {
     });
 
     await expect(ensureCouponRedemptionIndex(prisma)).rejects.toThrow(/on every one of 3 attempts/);
-    expect(prisma.$runCommandRaw.mock.calls.filter(([command]) => command.createIndexes)).toHaveLength(3);
+    expect(rawCommands(prisma).filter((command) => command.createIndexes)).toHaveLength(3);
   });
 
   it("treats a collection nothing has written as empty rather than as a failure", async () => {
@@ -367,6 +472,207 @@ describe("the collapse on its own", () => {
       expect.stringContaining(`key ${KEY} was held by 2 rows; kept ${OLDEST} and removed ${NEWER}`),
     );
     expect(log.info).toHaveBeenCalledWith(expect.stringContaining(COUPON_REDEMPTION_ARCHIVE));
+  });
+
+  it("lowers the coupon's counter to the rows that are left, in the same pass", async () => {
+    // usedCount is a row count, and the refusal reads it: a counter left high keeps refusing a
+    // legitimate buyer until the hourly reconcile gets to that coupon. Removing rows without
+    // moving the counter is the bug this case exists for.
+    const log = logger();
+    const { prisma } = client({
+      indexes: () => [],
+      groups: [duplicateGroup()],
+      rows: [archivedRow(NEWER)],
+      coupon: { usedCount: 5, discountCode: "EID25" },
+      rowCount: 4,
+    });
+
+    await collapseDuplicateRedemptionKeys(prisma, log);
+
+    expect(prisma.discount_codes.updateMany).toHaveBeenCalledWith({
+      where: { id: "64b000000000000000000003", usedCount: 5 },
+      data: { usedCount: 4 },
+    });
+    expect(log.warning).toHaveBeenCalledWith(
+      expect.stringContaining("stored usedCount 5, rows now 4: set to 4"),
+    );
+  });
+
+  it("never raises a counter, even when the rows outnumber it", async () => {
+    // Raising is the direction that gives a discount away, so this pass only lowers. A counter
+    // below its rows is the reconcile's to fix, and it says so instead of writing.
+    const log = logger();
+    const { prisma } = client({
+      indexes: () => [],
+      groups: [duplicateGroup()],
+      rows: [archivedRow(NEWER)],
+      coupon: { usedCount: 3, discountCode: "EID25" },
+      rowCount: 5,
+    });
+
+    await collapseDuplicateRedemptionKeys(prisma, log);
+
+    expect(prisma.discount_codes.updateMany).not.toHaveBeenCalled();
+    expect(log.warning).toHaveBeenCalledWith(expect.stringContaining("counts 5 rows but stores usedCount 3"));
+  });
+
+  it("leaves a coupon with no counter alone rather than inventing one", async () => {
+    const log = logger();
+    const { prisma } = client({
+      indexes: () => [],
+      groups: [duplicateGroup()],
+      rows: [archivedRow(NEWER)],
+      coupon: { usedCount: null, discountCode: "EID25" },
+      rowCount: 4,
+    });
+
+    await collapseDuplicateRedemptionKeys(prisma, log);
+
+    expect(prisma.discount_codes.updateMany).not.toHaveBeenCalled();
+    expect(log.warning).toHaveBeenCalledWith(expect.stringContaining("has no usedCount"));
+  });
+
+  it("reads a counter that moved under it again, and lowers the value that is there now", async () => {
+    // The write is conditional on the value it read, so a writer that took a use between the read
+    // and the write makes it match nothing. Retrying the read is the difference between correcting
+    // the counter and leaving it wrong for an hour.
+    const { prisma } = client({
+      indexes: () => [],
+      groups: [duplicateGroup()],
+      rows: [archivedRow(NEWER)],
+      coupons: [
+        { usedCount: 5, discountCode: "EID25" },
+        { usedCount: 4, discountCode: "EID25" },
+      ],
+      rowCounts: [4, 3],
+      update: (_args, call) => ({ count: call === 1 ? 0 : 1 }),
+    });
+
+    await collapseDuplicateRedemptionKeys(prisma);
+
+    expect(prisma.discount_codes.findUnique).toHaveBeenCalledTimes(2);
+    expect(prisma.discount_codes.updateMany).toHaveBeenLastCalledWith({
+      where: { id: "64b000000000000000000003", usedCount: 4 },
+      data: { usedCount: 3 },
+    });
+  });
+
+  it("names the buyer allowance rows it cannot correct, instead of correcting them", async () => {
+    // coupon_user_usage.count is capped by the conditional increment at admission, not counted
+    // from rows, so lowering it by the rows removed could hand back a use the buyer never had.
+    // Saying which rows are stuck is the whole of what this pass can do about them.
+    const log = logger();
+    const { prisma } = client({
+      indexes: () => [],
+      groups: [duplicateGroup()],
+      rows: [archivedRow(NEWER)],
+      coupon: { usedCount: 5, discountCode: "EID25" },
+      rowCount: 4,
+    });
+
+    await collapseDuplicateRedemptionKeys(prisma, log);
+
+    expect(log.warning).toHaveBeenCalledWith(
+      expect.stringContaining("coupon 64b000000000000000000003 / buyer 64b000000000000000000002"),
+    );
+    expect(prisma).not.toHaveProperty("coupon_user_usage");
+  });
+});
+
+describe("which row survives a collapse", () => {
+  const row = (id: string, at: string, over: Record<string, unknown> = {}) => ({
+    _id: { $oid: id },
+    dedupeKey: KEY,
+    couponId: { $oid: "64b000000000000000000003" },
+    userId: { $oid: "64b000000000000000000002" },
+    createdAt: new Date(at),
+    ...over,
+  });
+
+  it("keeps the oldest row, asserted by id, so keeping the newest cannot pass", async () => {
+    // Three rows, distinct createdAt, answered through the pipeline the module sent: reverse the
+    // sort and a different row survives, which reds this. Nothing else pins that choice, and the
+    // choice decides which row a deletion the service cannot undo keeps.
+    const first = "64b0000000000000000000a1";
+    const second = "64b0000000000000000000a2";
+    const third = "64b0000000000000000000a3";
+    const { prisma } = client({
+      indexes: () => [],
+      collection: [
+        row(third, "2026-03-03T00:00:00.000Z"),
+        row(first, "2026-03-01T00:00:00.000Z"),
+        row(second, "2026-03-02T00:00:00.000Z"),
+      ],
+    });
+
+    await expect(duplicateRedemptionKeys(prisma)).resolves.toEqual([
+      { key: KEY, keepId: first, removeIds: [second, third] },
+    ]);
+  });
+
+  it("breaks a tie on createdAt by the ObjectId, which is write order", async () => {
+    // The undo of a cancellation re-creates the row with its original timestamp, so two rows
+    // claiming the same millisecond is a state this repo produces. The tie-break is stated in
+    // the module; this is what pins it.
+    const written = "64b0000000000000000000b1";
+    const later = "64b0000000000000000000b2";
+    const { prisma } = client({
+      indexes: () => [],
+      collection: [
+        row(later, "2026-03-01T00:00:00.000Z"),
+        row(written, "2026-03-01T00:00:00.000Z"),
+      ],
+    });
+
+    await expect(duplicateRedemptionKeys(prisma)).resolves.toEqual([
+      { key: KEY, keepId: written, removeIds: [later] },
+    ]);
+  });
+
+  it("groups by the key, not by the coupon or the buyer, so two real uses both survive", async () => {
+    // Grouping by couponId would collapse every redemption of one coupon into a single row, and
+    // grouping by userId would do the same one level up: real, distinct uses, archived and
+    // deleted. The fixture gives two different keys the same coupon and the same buyer, so
+    // either of those groupings answers with one group and reds this.
+    const firstA = "64b0000000000000000000d1";
+    const secondA = "64b0000000000000000000d2";
+    const firstB = "64b0000000000000000000d3";
+    const otherKey = "o:64b0000000000000000000f1|u:64b000000000000000000002|c:64b000000000000000000003";
+    const { prisma } = client({
+      indexes: () => [],
+      collection: [
+        row(firstA, "2026-04-01T00:00:00.000Z"),
+        row(secondA, "2026-04-02T00:00:00.000Z"),
+        row(firstB, "2026-04-03T00:00:00.000Z", { dedupeKey: otherKey }),
+      ],
+    });
+
+    await expect(duplicateRedemptionKeys(prisma)).resolves.toEqual([
+      { key: KEY, keepId: firstA, removeIds: [secondA] },
+    ]);
+  });
+
+  it("asks the database for the same rows the key covers", async () => {
+    // The collapse and the index must agree on which rows they are about: a predicate that is
+    // wider here would delete a row the key never counted, and a narrower one would leave a
+    // duplicate for the build to trip on.
+    const { prisma, commands } = client({ indexes: () => [], collection: [] });
+
+    await duplicateRedemptionKeys(prisma);
+
+    expect(commands.find((command) => command.aggregate).pipeline[0]).toEqual({
+      $match: { dedupeKey: { $gt: "" } },
+    });
+  });
+
+  it("leaves rows with no key out of it, because the key does not cover them", async () => {
+    const { prisma } = client({
+      indexes: () => [],
+      collection: [row("64b0000000000000000000c1", "2026-03-01T00:00:00.000Z", { dedupeKey: "" }),
+        row("64b0000000000000000000c2", "2026-03-02T00:00:00.000Z", { dedupeKey: "" })],
+    });
+
+    await expect(duplicateRedemptionKeys(prisma)).resolves.toEqual([]);
   });
 });
 

@@ -34,24 +34,38 @@
 // the collection, and the only witness is the collection.
 //
 // The predicate is `{ dedupeKey: { $gt: "" } }` rather than `{ dedupeKey: { $type: "string" } }`.
-// Both select exactly the rows that carry a key - every key this code writes starts with `o:` or
-// `s:`, so it is a non-empty string - and `$type` is the one that cannot be used, measured
-// against a real server: Prisma reads a `$`-prefixed key in a raw reply as a tagged value, so
-// `listIndexes` throws "Unknown tagged value" on a collection carrying an index whose filter
-// names `$type`. A boot step that cannot read the collection it is about to build on is worse
-// than no step, and withdrawal-reference-index.ts:41-53 already made the same measurement for
-// the same reason.
+// Both select exactly the rows that carry a key, because every key this code writes is a non-empty
+// string - a property a future writer keeps by writing a key at all, without knowing how the
+// existing ones are built - and `$type` is the one that cannot be used, measured against a real
+// server: Prisma reads a `$`-prefixed key in a raw reply as a tagged value, so `listIndexes` throws
+// "Unknown tagged value" on a collection carrying an index whose filter names `$type`. A boot step
+// that cannot read the collection it is about to build on is worse than no step, and
+// withdrawal-reference-index.ts:41-53 already made the same measurement for the same reason. The
+// collapse matches on the same predicate the index covers, so the two cannot disagree about which
+// rows they are talking about: an empty key is outside both.
 //
-// What this does not do. It leaves rows with no key alone: the fact those rows encode was never
-// stored, they cannot block the build, and the count correction they need is a person's, not a
-// boot step's. It does not touch `discount_codes.usedCount`, which the usage reconcile
-// recomputes from the rows (coupon-usage-reconcile.ts:125): a decrement here would be undone on
-// that job's next pass and would only make the counter and the rows disagree in between.
+// What this does not do. Rows with no key are outside the index and outside every group keyed on
+// `dedupeKey`: the fact they encode was never stored, so no key can be derived for them. They keep
+// inflating `discount_codes.usedCount` and the per-user counts, and a new duplicate can still be
+// written for one of them, because there is nothing to derive a key from. This pass fixes the
+// population that has a key, from now on and for what is already there, and leaves that one alone.
+//
+// The counters. `discount_codes.usedCount` is a row count by construction, so this pass lowers it to
+// the rows that are left, immediately, rather than waiting for the hourly reconcile that rewrites
+// at most 50 coupons a run and cannot write a coupon with no counter at all. `coupon_user_usage.count`
+// is not a row count - the conditional increment at admission caps it - so this pass does not touch
+// it, and a buyer whose allowance was seeded from an inflated count stays refused at admission until
+// a person lowers that row. The pass names every such row in its log.
 type IndexClient = {
   $runCommandRaw: (command: any) => PromiseLike<any>;
   coupon_redemptions: {
     findMany: (args: any) => PromiseLike<any[]>;
     deleteMany: (args: any) => PromiseLike<any>;
+    count: (args: any) => PromiseLike<number>;
+  };
+  discount_codes: {
+    findUnique: (args: any) => PromiseLike<any>;
+    updateMany: (args: any) => PromiseLike<any>;
   };
 };
 
@@ -69,6 +83,13 @@ export const COUPON_REDEMPTION_INDEX = "coupon_redemptions_one_use_per_key";
  * Where a collapsed row goes. Not a Prisma model on purpose: nothing in the application reads
  * it, it is the record a person restores from, and a model would make the archive part of the
  * schema a `db push` has to agree with. The row keeps its `_id`, so putting it back is a copy.
+ *
+ * Two limits, because they are the kind of thing someone discovers a year later otherwise:
+ * `createdAt` is archived as null when the value on the row is not a JS Date, which is the only
+ * case where the date cannot be carried over as it stands; and this collection holds the rows
+ * *this* process removed. A row another instance collapsed, or a row an earlier boot collapsed,
+ * is in that instance's or that boot's record, so the archive is a log of removals, not a list of
+ * everything that was ever a duplicate.
  */
 export const COUPON_REDEMPTION_ARCHIVE = "coupon_redemption_dedupe_records";
 
@@ -142,9 +163,11 @@ const hexId = (value: any): string => {
 
 /**
  * Every key held by more than one row, oldest row first. The sort is in the database, before the
- * group, so "the oldest" is the server's ordering rather than this process's idea of it: a
- * transaction that writes two rows can give them the same `createdAt` to the millisecond, and
- * the ObjectId tie-break is write order.
+ * group, so "the oldest" is the server's ordering rather than this process's idea of it. The
+ * tie-break is `{ createdAt, _id }`: `createdAt` first, and where two rows carry the same one to the
+ * millisecond - which the undo of a cancellation can produce, because it re-creates the row with the
+ * original timestamp (orders.ts) - the ObjectId, which is write order. Stated here because "keep the
+ * oldest" is not a rule until it says what happens when two rows claim to be equally old.
  */
 export const duplicateRedemptionKeys = async (
   prisma: IndexClient,
@@ -152,7 +175,7 @@ export const duplicateRedemptionKeys = async (
   const answer: any = await prisma.$runCommandRaw({
     aggregate: COLLECTION,
     pipeline: [
-      { $match: { dedupeKey: { $type: "string" } } },
+      { $match: { dedupeKey: { $gt: "" } } },
       { $sort: { createdAt: 1, _id: 1 } },
       { $group: { _id: "$dedupeKey", n: { $sum: 1 }, ids: { $push: "$_id" } } },
       { $match: { n: { $gt: 1 } } },
@@ -246,17 +269,123 @@ export const collapseDuplicateRedemptionKeys = async (
   }
 
   let removed = 0;
+  const removedByCoupon = new Map<string, number>();
+  const affectedBuyers = new Set<string>();
   for (const group of groups) {
     for (const id of group.removeIds) {
       const gone = await prisma.coupon_redemptions.deleteMany({ where: { id } });
       const count = Number(gone?.count ?? 0);
-      if (count > 0) removed += 1;
+      if (count > 0) {
+        removed += 1;
+        const row = rowById.get(id);
+        if (row) {
+          const couponId = String(row.couponId);
+          removedByCoupon.set(couponId, (removedByCoupon.get(couponId) ?? 0) + 1);
+          affectedBuyers.add(`${couponId}|${String(row.userId)}`);
+        }
+      }
     }
     logger?.info(
       `coupon_redemptions: key ${group.key} was held by ${group.removeIds.length + 1} rows; kept ${group.keepId} and removed ${group.removeIds.join(", ")}, each archived in ${COUPON_REDEMPTION_ARCHIVE}.`,
     );
   }
+
+  // The rows are gone; the counter that counted them is not. Lowering it here, in the same pass,
+  // is the difference between a code that can be used again now and one that keeps refusing a
+  // legitimate buyer for up to an hour with nothing on screen to say why. Same pass, not the same
+  // operation: each row went by its own deleteMany above, and each affected coupon is lowered
+  // below with a compare-and-set on the value that was read.
+  for (const couponId of removedByCoupon.keys()) {
+    await lowerUsedCountToRows(prisma, couponId, logger);
+  }
+
+  if (affectedBuyers.size > 0) {
+    const named = [...affectedBuyers].slice(0, 5).map((pair) => {
+      const [couponId, userId] = pair.split("|");
+      return `coupon ${couponId} / buyer ${userId}`;
+    });
+    logger?.warning(
+      `coupon_user_usage: ${affectedBuyers.size} buyer allowance row(s) were seeded from a count that included the rows removed here, and nothing reconciles them (${named.join(", ")}${affectedBuyers.size > named.length ? ", ..." : ""}). ` +
+        `They are left alone on purpose: count is capped by the conditional increment at admission (coupon-claim.ts takeUserUse), not a row count, so lowering it by the rows removed could hand back a use the buyer never had. ` +
+        `A buyer whose allowance sits at their limit stays refused at admission until that row is lowered by hand.`,
+    );
+  }
+
   return { groups: groups.length, removed };
+};
+
+/**
+ * Bring one coupon's counter down to the rows that are left.
+ *
+ * `usedCount` is a row count by construction: every writer moves it one per redemption row, and the
+ * hourly reconcile defines it as the row count written back (coupon-usage-reconcile.ts). Removing
+ * rows without moving it leaves the counter high, and `couponLimitRefusal` refuses when
+ * usedCount + held >= maxUses, so a code at its cap keeps refusing a legitimate buyer for as long as
+ * the drift lasts. The reconcile does not close that window: it runs hourly, rewrites at most 50
+ * coupons a run, and cannot write a coupon whose row has no counter at all.
+ *
+ * It only ever lowers, and only to the number of rows the coupon has now, conditional on the value
+ * it read. Never raising is the point: a counter that is low lets a code past its cap, which is the
+ * direction that gives a discount away, and drift in that direction is the reconcile's to fix, not
+ * this pass's. A coupon whose row has no `usedCount` is named and left alone, because writing one
+ * would invent a count that no writer ever took.
+ *
+ * A process that dies between the last delete and this write leaves the counter high, and no later
+ * boot repairs it: ensureCouponRedemptionIndex returns as soon as it finds the index, so the
+ * collapse never runs again on that collection. The repair is the hourly reconcile's, which is the
+ * wait this pass exists to avoid. The window is narrow - the deletes have committed and this is a
+ * few round trips later - but it is a window, and it fails in the safe direction: the code refuses
+ * a buyer it should admit, rather than admitting one it should not.
+ */
+const lowerUsedCountToRows = async (
+  prisma: IndexClient,
+  couponId: string,
+  logger?: IndexLogger,
+): Promise<"lowered" | "unchanged" | "skipped"> => {
+  for (let attempt = 1; attempt <= ATTEMPTS; attempt += 1) {
+    const coupon = await prisma.discount_codes.findUnique({
+      where: { id: couponId },
+      select: { usedCount: true, discountCode: true },
+    });
+    if (!coupon) {
+      logger?.warning(
+        `coupon_redemptions: coupon ${couponId} no longer exists, so the rows removed for it are counted by nothing and there is no counter to lower.`,
+      );
+      return "skipped";
+    }
+    const stored = coupon.usedCount;
+    if (typeof stored !== "number") {
+      logger?.warning(
+        `coupon_redemptions: coupon ${couponId} (${coupon.discountCode}) has no usedCount, so there is no number to lower. Left alone: scripts/backfill-legacy-defaults.mjs is the fix for a row that never had one.`,
+      );
+      return "skipped";
+    }
+    const rows = Number(await prisma.coupon_redemptions.count({ where: { couponId } }));
+    if (rows >= stored) {
+      if (rows > stored) {
+        logger?.warning(
+          `coupon_redemptions: coupon ${couponId} (${coupon.discountCode}) counts ${rows} rows but stores usedCount ${stored}. This pass only lowers a counter, so it is left alone; the hourly reconcile raises it.`,
+        );
+      }
+      return rows === stored ? "unchanged" : "skipped";
+    }
+    const written = await prisma.discount_codes.updateMany({
+      where: { id: couponId, usedCount: stored },
+      data: { usedCount: rows },
+    });
+    if (Number(written?.count ?? 0) === 1) {
+      logger?.warning(
+        `coupon_redemptions: coupon ${couponId} (${coupon.discountCode}) stored usedCount ${stored}, rows now ${rows}: set to ${rows} so the code does not keep refusing buyers for a use that was never spent.`,
+      );
+      return "lowered";
+    }
+    // A writer moved the counter between the read and the write. Read it again and recount, so the
+    // next comparison is made against the value that is there now.
+  }
+  logger?.warning(
+    `coupon_redemptions: coupon ${couponId} changed while its counter was being lowered, ${ATTEMPTS} times. Left as it is; the hourly reconcile corrects it.`,
+  );
+  return "skipped";
 };
 
 const isDuplicateKeyError = (error: unknown): boolean =>
@@ -285,6 +414,15 @@ const ATTEMPTS = 3;
  * before, applied to the row that arrived; a build that keeps failing is refused rather than
  * retried for ever, because the service that would serve without the key is the one thing worse
  * than a service that does not start.
+ *
+ * How wide that window is, stated honestly, because it is the number that decides whether this can
+ * stop a boot: it is not one round trip. The collapse is an aggregate, a read of the rows it named,
+ * one archive insert and one delete per removed row, so 2 + 2N round trips for N removed rows, and
+ * then the createIndexes call. Ten duplicate rows is twenty-two round trips, which is seconds
+ * rather than milliseconds, and it happens three times if the first build is refused. So on a busy
+ * collection a writer that keeps producing the same key can exhaust the attempts and the service
+ * will not start. That is a deploy decision, not a bug in the retry: stop the previous instance
+ * first, and the window closes because nothing is writing while it builds.
  */
 export const ensureCouponRedemptionIndex = async (
   prisma: IndexClient,
