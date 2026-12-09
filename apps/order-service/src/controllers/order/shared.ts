@@ -340,6 +340,12 @@ export const handlePaidOrderCannotComplete = async (details: {
   }
 
   let refunded = false;
+  // A refund the provider accepted but has not settled: the money is on its way, so
+  // the buyer must not be told we could not confirm it. What this separates is that
+  // state from every other refunded:false answer, not a throw from a return: a throw
+  // and the two manual arms (Paymob, and a row with no paymentIntentId) all leave it
+  // false and all keep the email's "could not confirm" sentence.
+  let refundPending = false;
   try {
     const result = await processRefund({
       id: `${refundKey}-${details.sessionId}`,
@@ -350,6 +356,7 @@ export const handlePaidOrderCannotComplete = async (details: {
       total: 0,
     });
     refunded = result?.refunded === true;
+    refundPending = result?.pending === true;
     logger.info(
       `Payment captured but the order cannot complete (${refundKey}), refund issued: ${what}, session ${details.sessionId}, payment ${details.paymentReference}, user ${details.userId}. ${result.message}`,
     );
@@ -433,6 +440,7 @@ export const handlePaidOrderCannotComplete = async (details: {
     orderIds: cancelled.map((order) => order.id),
     amount,
     refunded,
+    refundPending,
     ...(couponUnavailable
       ? { reason: "coupon-unavailable" as const, template: "order-coupon-unavailable-refund" }
       : {}),
@@ -482,6 +490,11 @@ export const tellBuyerAboutTheRefund = async (details: {
   orderIds: string[];
   amount: number;
   refunded: boolean;
+  // The provider took the refund and has not settled it yet. refunded stays false,
+  // and the email says the refund is being processed without the "we could not
+  // confirm it" sentence. Every other refunded:false answer - a throw and the two
+  // manual arms - leaves this unset and keeps that sentence.
+  refundPending?: boolean;
   // A seller who cannot fulfil gets an apology, not a sold-out notice.
   template?: string;
   subject?: string;
@@ -556,6 +569,7 @@ export const tellBuyerAboutTheRefund = async (details: {
           orderIds: details.orderIds,
           amount: details.amount.toFixed(2),
           refunded: details.refunded,
+          refundPending: details.refundPending === true,
           refundLine: details.refunded
             ? "Refunded to your card"
             : "Being processed",

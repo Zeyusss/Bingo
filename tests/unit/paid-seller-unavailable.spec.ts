@@ -128,6 +128,23 @@ describe("a seller who is blocked or deleted by the time the payment lands", () 
     expect(titles).toContain("Paid order cancelled: seller unavailable");
   });
 
+  it("tells the buyer a pending refund is pending, not unconfirmed", async () => {
+    db.orders.findMany.mockResolvedValue([orderWith({ isBlocked: true, isDeleted: false })]);
+    processRefund.mockResolvedValue({
+      refunded: false,
+      pending: true,
+      message: "Stripe accepted the refund and it is still pending; it has not settled yet.",
+    });
+
+    await run();
+
+    expect(tellBuyerAboutTheRefund).toHaveBeenCalledWith(
+      expect.objectContaining({ refunded: false, refundPending: true, reason: "seller-unavailable" }),
+    );
+    // The order still records the refund as unsettled, which the sweep picks up.
+    expect(db.orders.updateMany.mock.calls[0][0].data.refundStatus).toBe("pending");
+  });
+
   it("completes normally when the seller is fine", async () => {
     db.orders.findMany.mockResolvedValue([orderWith({ isBlocked: false, isDeleted: false })]);
 

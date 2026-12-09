@@ -85,6 +85,8 @@
       <p>
         <% if (refunded) { %>
           Card refunds usually reach your account within 5 to 10 business days, depending on your bank. You do not need to do anything.
+        <% } else if (typeof refundPending !== "undefined" && refundPending) { %>
+          You do not need to do anything.
         <% } else { %>
           We could not confirm the refund with our payment provider on the first try. It is being retried automatically, and our team is notified if it does not settle. You do not need to do anything.
         <% } %>

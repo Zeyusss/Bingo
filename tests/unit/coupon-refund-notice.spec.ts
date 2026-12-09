@@ -103,3 +103,23 @@ it("refunds under the coupon's own key, tells the buyer why, and gives the use b
     where: { sessionId: "session-1" },
   });
 });
+
+it("carries a pending answer to the coupon email as pending, not as a failure", async () => {
+  // The coupon branch is a second caller of the same email, so a fix that only
+  // reads the out-of-stock call site leaves this buyer with the false sentence.
+  processRefund.mockResolvedValue({
+    refunded: false,
+    pending: true,
+    message: "Stripe accepted the refund and it is still pending; it has not settled yet.",
+  });
+
+  await handlePaidOrderCannotComplete(details);
+
+  expect(mail).toHaveBeenCalledWith(
+    "z@example.com",
+    expect.any(String),
+    "order-coupon-unavailable-refund",
+    expect.objectContaining({ refunded: false, refundPending: true, refundLine: "Being processed" }),
+  );
+  expect(db.orders.updateMany.mock.calls[0][0].data.refundStatus).toBe("pending");
+});
