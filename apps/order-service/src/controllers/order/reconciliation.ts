@@ -2,6 +2,10 @@ import { Response, NextFunction } from "express";
 import { formatEgp } from "@packages/utils/currency";
 import prisma from "@packages/libs/prisma";
 import { pathParam } from "@packages/middleware/params";
+import {
+  closeSupersededExpiryWorkItem,
+  refundInFullSupersedes,
+} from "../../utils/order-expiry-escalation";
 import { NotFoundError, ValidationError } from "@packages/error-handler";
 import { sendApiError } from "@packages/error-handler/send-api-error";
 import { writeAuditLog } from "@packages/libs/audit/audit-log";
@@ -135,6 +139,10 @@ export const clearReconciliation = async (
       total: Number(order.total ?? 0),
     });
     const refund = refundOutcome(order, reading);
+    // The two kinds this route hands to the expiry queue, named once: the guard below refuses them
+    // and the close's log line asks the same question, so the two answers cannot drift.
+    const onTheExpiryQueue =
+      isPaymentUnconfirmedAtExpiry(order) || isProviderUnreachableAtExpiry(order);
 
     if (refund.kind === "refunded_in_full") {
       // Row 462: the money goes on the order's record, in the same write that
@@ -159,31 +167,63 @@ export const clearReconciliation = async (
       // off, the refund on the order's own record. A replay of the webhook then
       // finds no order of the session in [pending_payment, abandoned] and
       // acknowledges it as a duplicate instead of stamping it again.
-      const closed = await prisma.orders.updateMany({
-        where: {
-          id: order.id,
-          status: order.status,
-          needsReconciliationAt: { not: null },
-          ...(money.where ? { AND: [money.where] } : {}),
-        },
-        data: {
-          status: "Cancelled",
-          needsReconciliationAt: null,
-          reconciliationClearedAt: new Date(),
-          reconciliationClearedBy: req.user.id,
-          reconciliationClearedReason: reason.slice(0, 500),
-          refundNote: `${refund.note} Closed as Cancelled without completion: ${reason}`.slice(
-            0,
-            500,
-          ),
-          ...money.data,
-        },
+      // Row 1193. The order and the queue row it supersedes are one commit: the order's own write
+      // answers the money question, and the close is the record that the queue's row was answered
+      // by it. Two writes would leave a decided fact behind an undecided row whenever the second
+      // one failed, which is the defect row 1224 fixed in the other direction, one write later.
+      // Whether the queue row went with the order. A false here is not a failure: the row was
+      // already decided by a person a moment earlier, or this order had none. It is logged after
+      // the commit rather than inside the transaction, because a warning written inside one can be
+      // emitted for a write that then aborts.
+      let closedQueueRow = true;
+      const closed = await prisma.$transaction(async (tx: any) => {
+        const result = await tx.orders.updateMany({
+          where: {
+            id: order.id,
+            status: order.status,
+            needsReconciliationAt: { not: null },
+            ...(money.where ? { AND: [money.where] } : {}),
+          },
+          data: {
+            status: "Cancelled",
+            needsReconciliationAt: null,
+            reconciliationClearedAt: new Date(),
+            reconciliationClearedBy: req.user.id,
+            reconciliationClearedReason: reason.slice(0, 500),
+            refundNote: `${refund.note} Closed as Cancelled without completion: ${reason}`.slice(
+              0,
+              500,
+            ),
+            ...money.data,
+          },
+        });
+        if (result.count !== 1) return result;
+        closedQueueRow = await closeSupersededExpiryWorkItem(
+          tx,
+          order.id,
+          new Date(),
+          refundInFullSupersedes(refund.note),
+        );
+        return result;
       });
       if (closed.count !== 1) {
         return sendApiError(
           res,
           409,
           "This order is no longer waiting for reconciliation: it may have been completed, cancelled or refunded since it was read. Nothing was changed. Reload it before acting again.",
+        );
+      }
+      if (!closedQueueRow && onTheExpiryQueue) {
+        // Gated on the expiry kinds, because on every other kind there is no expiry row to close
+        // and a false here means the order was never on that queue. Under the gate it means one of
+        // three states, and only the first is a race: a person decided the row a moment earlier;
+        // the sweep stamped the order without writing its row; or the row was already decided and
+        // the order kept its stamp, which needs no race at all. The decide route writes the row and
+        // nothing else - the order it reads is for the audit row - so a decided row can sit behind
+        // a still-stamped order until the money comes back in full, and the late-payment close
+        // leaves the same shape from the other side: a decided row behind a stamped order.
+        logger.warning(
+          `Reconciliation clear for order ${order.id}: the order was closed as refunded, but no undecided expiry queue row was closed with it - the row was already decided, or the order had none.`,
         );
       }
       await writeAuditLog({
@@ -253,7 +293,7 @@ export const clearReconciliation = async (
     // it did before and never asks for a capture state, because those stamps are written about
     // money the platform is already known to hold, and a guard on all of them would refuse rows
     // that are the queue's whole purpose.
-    if (isPaymentUnconfirmedAtExpiry(order) || isProviderUnreachableAtExpiry(order)) {
+    if (onTheExpiryQueue) {
       logger.warning(
         `Reconciliation clear refused for order ${order.id}: it was stamped ${order.reconciliationKind ?? "at expiry"}, which is decided on the expiry queue.`,
       );

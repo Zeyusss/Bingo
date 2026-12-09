@@ -185,14 +185,17 @@ export const SYSTEM_DECIDED_BY_PREFIX = "system:";
 
 export const SYSTEM_DECIDED_BY_LATE_PAYMENT = `${SYSTEM_DECIDED_BY_PREFIX}late-payment`;
 
-// What a close records: the decision, the note a person reads on the row, and the writer that made
-// it. The cause is named by the caller rather than fixed here, so a second automatic cause can be
-// added without the first one's meaning changing.
+// Two automatic causes close a row, and neither is a person: the payment landing after the window
+// (row 1224) and the money coming back in full on the clear (row 1193). Each names itself through
+// the same prefix, so "which machine closed this, and why" stays one query rather than a list of
+// prefixes a reader has to know.
 export type SupersededExpiryOutcome = {
   decision: WorkItemDecision;
   note: string;
   decidedByType: string;
 };
+
+export const SYSTEM_DECIDED_BY_REFUNDED_IN_FULL = `${SYSTEM_DECIDED_BY_PREFIX}refunded-in-full`;
 
 export const LATE_PAYMENT_SUPERSEDES: SupersededExpiryOutcome = {
   decision: SUPERSEDING_DECISION,
@@ -200,10 +203,28 @@ export const LATE_PAYMENT_SUPERSEDES: SupersededExpiryOutcome = {
   decidedByType: SYSTEM_DECIDED_BY_LATE_PAYMENT,
 };
 
-// Where this sits, stated here for the caller, because the position is not obvious from the call
-// site. The close runs after the stamp's own write has committed, because that write is a single
-// document with no transaction to join: a failure there is logged and leaves the row undecided,
-// which is the state the queue exists to show.
+// The words are the arm's, not this function's: the caller passes the note the refund outcome
+// already carries, so the sentence names the source that decided the row - the provider's answer or
+// the order's own record - and the figure that goes with that source. A sentence composed here
+// would have to be true for every arm at once, and no single sentence is: the provider's answer
+// carries no amount at all, and the record's figure is not the provider's to report.
+//
+// The note is the record of why the row was decided, written for whoever reads the row's history. No
+// screen renders a decided row's note today: the queue lists undecided rows only, filtering on
+// unset(decidedAt), and the queue's page has no note field. It still has to be true, because it is
+// the record.
+export const refundInFullSupersedes = (note: string): SupersededExpiryOutcome => ({
+  decision: "payment_refunded",
+  note,
+  decidedByType: SYSTEM_DECIDED_BY_REFUNDED_IN_FULL,
+});
+
+// Where this sits, stated once for both callers, because they differ and a reader must not believe
+// either comment for the other. The clear's full-refund close runs inside the transaction that
+// closes the order: the row and the order commit together, so neither can be left behind by the
+// other. The late-payment close runs after the stamp's own write has committed, because that write
+// is a single document with no transaction to join: a failure there is logged and leaves the row
+// undecided, which is the state the queue exists to show.
 //
 // The invariant this function carries: it is the only writer of a decided row that is not a person.
 // A decided row is reachable two ways - the decide route, which requires an admin, and this close,
@@ -216,9 +237,9 @@ export const closeSupersededExpiryWorkItem = async (
   },
   orderId: string,
   now: Date,
-  // The cause is named by the caller rather than fixed here: a close that fixed its decision here
-  // would record the wrong fact for a second cause, and the causes differ in exactly the thing the
-  // row exists to record.
+  // The cause is named by the caller rather than fixed here: a close that defaulted to
+  // payment_taken would record the wrong fact for the refund path, and the two causes differ in
+  // exactly the thing the row exists to record.
   outcome: SupersededExpiryOutcome = LATE_PAYMENT_SUPERSEDES,
 ): Promise<boolean> => {
   // The row is identified by the pair the table is unique on, so this needs no read of the order

@@ -362,9 +362,13 @@ const flagPaidOrdersWithoutStock = async (details: {
       stampedIds.push(order.id);
       stampedTotal += Number(order.total ?? 0);
       // Row 1224: this is the write that answers the expiry queue's question - the payment the
-      // sweep could not confirm has now landed - so the row it raised for this order is closed in
-      // the same breath. Left alone, the row keeps saying the payment was open at expiry for an
-      // order that has been paid, and a person works a fact that has ended.
+      // sweep could not confirm has now landed - so the row it raised for this order is closed
+      // here. Left alone, the row keeps saying the payment was open at expiry for an order that has
+      // been paid, and a person works a fact that has ended.
+      //
+      // This close is not in the stamp's transaction, and cannot be: the stamp is one document
+      // written outside any transaction, so there is nothing to join. Unlike the clear's
+      // full-refund close, which commits with its order, a failure here leaves the row undecided.
       try {
         if (await closeSupersededExpiryWorkItem(prisma, order.id, stampedAt)) {
           logger.info(

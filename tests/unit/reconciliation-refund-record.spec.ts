@@ -20,6 +20,9 @@ jest.mock("@packages/libs/prisma", () => ({
     products: { findMany: jest.fn() },
     stock_reservations: { findMany: jest.fn() },
     audit_logs: { create: jest.fn().mockResolvedValue({}) },
+    // The full-refund close now also closes the order's expiry queue row, in the same transaction.
+    reconciliation_work_items: { updateMany: jest.fn() },
+    $transaction: jest.fn(),
   },
 }));
 
@@ -104,6 +107,10 @@ beforeEach(() => {
   db.stock_reservations.findMany.mockResolvedValue([]);
   db.products.findMany.mockResolvedValue([{ id: "p1", stock: 3 }]);
   db.orders.updateMany.mockResolvedValue({ count: 1 });
+  db.$transaction.mockImplementation(async (fn: any) => fn(db));
+  // No expiry queue row for these orders: the close matches nothing and the order's own write is
+  // what these cases are about.
+  db.reconciliation_work_items.updateMany.mockResolvedValue({ count: 0 });
 });
 
 it("puts the provider-confirmed refund on the order's own record, in the write that closes it", async () => {
