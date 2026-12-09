@@ -85,6 +85,110 @@ describe("refundOutcome", () => {
     expect(outcome.completionRefusal).not.toMatch(/already in the refund path/);
   });
 
+  // The expiry writer records the whole total on an order whose refund a person still owes
+  // the buyer (settle-pending-refund.ts), so a decided status and a full recorded amount
+  // arrive together. Read separately each looks answered - the status says a decision
+  // exists, the amount says the whole total came back - and the suite pinned each axis
+  // alone, which is why the cross survived: with refundedMinor left at 0 the decided-states
+  // arm was only ever exercised with nothing recorded, and a full amount was only ever
+  // exercised with no status. Together they say the money has not left, and the clear used
+  // to close the order and stamp "records 300.00 EGP refunded" into refundNote.
+  it("refuses a decided order that records the full total and still owes the buyer", () => {
+    const outcome = refundOutcome(
+      order({ refundStatus: "manual", refundedMinor: 30000, refundOwedMinor: 15000 }),
+      { state: "none" },
+    );
+
+    expect(outcome.kind).toBe("refused");
+    if (outcome.kind !== "refused") throw new Error("unreachable");
+    expect(outcome.reason).toBe("owed_to_buyer");
+    // The sentence names the debt, not the status: "in the refund path (manual)" would
+    // describe money still moving when what is recorded is money that never moved.
+    expect(outcome.completionRefusal).toMatch(/records 150\.00 EGP still owed to the buyer/);
+    expect(outcome.completionRefusal).not.toMatch(/already in the refund path/);
+  });
+
+  it("names the settled figure on the status arm, where no debt figure sits beside it", () => {
+    const decided = refundOutcome(
+      order({ refundStatus: "pending", refundedMinor: 30000, refundSettledMinor: 20000 }),
+      { state: "none" },
+    );
+    expect(decided.kind).toBe("refused");
+    if (decided.kind !== "refused") throw new Error("unreachable");
+    expect(decided.completionRefusal).toMatch(/200\.00 EGP of that has settled/);
+    expect(decided.completionRefusal).toMatch(/the rest is committed and has not moved/);
+    expect(decided.completionRefusal).not.toMatch(/No settled amount is recorded/);
+  });
+
+  it("says what the expiry sweep writes: the whole total owed beside a settled partial", () => {
+    // Measured by driving settlePendingRefund down its day-old branch on a 300 order whose 200.00
+    // partial had settled: it writes refundStatus "manual", refundedMinor 30000 and
+    // refundOwedMinor 30000, and leaves refundSettledMinor at 20000. The debt is not recorded minus
+    // settled, so the sentence names the debt and the recorded total and prints no settled figure:
+    // 300.00 owed beside 200.00 settled would invite a subtraction that reconciles to nothing.
+    const outcome = refundOutcome(
+      order({
+        refundStatus: "manual",
+        refundedMinor: 30000,
+        refundOwedMinor: 30000,
+        refundSettledMinor: 20000,
+      }),
+      { state: "none" },
+    );
+    expect(outcome.kind).toBe("refused");
+    if (outcome.kind !== "refused") throw new Error("unreachable");
+    expect(outcome.reason).toBe("owed_to_buyer");
+    expect(outcome.completionRefusal).toMatch(/records 300\.00 EGP still owed to the buyer/);
+    expect(outcome.completionRefusal).not.toMatch(/has settled/);
+  });
+
+  it("refuses every decided status but refunded when the full total is recorded", () => {
+    // The cross the suite never had: a decided status AND a recorded amount at the total. Every
+    // one of these read as refunded_in_full before the guard, and the clear closed the order and
+    // stamped that reading into refundNote.
+    //
+    // "disputed" needs no writer change to reach: the dispute write accepts an order whose
+    // refundStatus is empty (orders.ts refuses refunded, pending, manual and manual_pending, and
+    // disputed is not among them), so an order with a full recorded amount and no status becomes
+    // disputed and then reads as fully refunded while the bank is taking the money back.
+    for (const refundStatus of ["pending", "manual", "manual_pending", "disputed"]) {
+      const outcome = refundOutcome(order({ refundStatus, refundedMinor: 30000 }), { state: "none" });
+
+      expect(outcome.kind).toBe("refused");
+      if (outcome.kind !== "refused") throw new Error("unreachable");
+      expect(outcome.reason).toBe("in_flight");
+      // Neither sentence may say money is in the refund path: on a row where nothing is moving,
+      // that would be a true refusal carrying a false reason.
+      expect(outcome.completionRefusal).not.toMatch(/already in the refund path/);
+      expect(outcome.completionRefusal).toMatch(
+        refundStatus === "disputed"
+          ? /bank dispute/
+          : /No settled amount is recorded on it, so the figure is the amount committed/,
+      );
+    }
+  });
+
+  it("still closes a refunded order that records the full total", () => {
+    // The guard above must not take the clear's main path with it: "refunded" is in the
+    // decided-states list, so a status-only refusal would have refused this order too.
+    const outcome = refundOutcome(
+      order({ refundStatus: "refunded", refundedMinor: 30000 }),
+      { state: "none" },
+    );
+
+    expect(outcome.kind).toBe("refunded_in_full");
+    if (outcome.kind !== "refunded_in_full") throw new Error("unreachable");
+    expect(outcome.refundedMinor).toBe(30000);
+    expect(outcome.note).toMatch(/300\.00 EGP/);
+
+    // The other half of the cross, and the reading the clear's main path depends on: no status
+    // at all beside a full amount is still refunded in full. A refusal here would strand every
+    // order whose refund a person recorded on it.
+    expect(refundOutcome(order({ refundedMinor: 30000 }), { state: "none" }).kind).toBe(
+      "refunded_in_full",
+    );
+  });
+
   // Row 478. "refunded" with no amount recorded used to answer with the
   // in-flight sentence, which told an admin money was still moving when nothing
   // was and named no step - so the row sat in the queue behind a refusal that
