@@ -64,27 +64,45 @@ describe("the seller's delivery stepper", () => {
   it("says a status it does not know is unknown rather than drawing nothing", async () => {
     await renderOrder("Processing");
     expect(screen.getByTestId("delivery-unrecognised")).toBeTruthy();
+    // The seller's version keeps the line that sends them to the admin panel.
+    expect(screen.getByTestId("delivery-unrecognised").textContent).toContain("admin panel");
     expect(screen.queryByTestId("delivery-stepper")).toBeNull();
   });
 });
 
 describe("the seller's status control", () => {
-  it("names a cancelled delivery and disables the control instead of falling back to Ordered", async () => {
+  // Row 1431. A cancelled delivery used to keep a disabled select named
+  // "Cancelled": true, but it read as "you may not" when nobody can, because the
+  // route refuses every change to a cancelled order. The seller now gets the fact
+  // and no field.
+  it("says a cancelled delivery cannot move, and shows no control at all", async () => {
     await renderOrder("Cancelled");
-    const select = screen.getByLabelText("Update Delivery Status:") as HTMLSelectElement;
-    expect(select.disabled).toBe(true);
-    expect(select.value).toBe("Cancelled");
-    expect(Array.from(select.options).map((option) => option.textContent)).toEqual(["Cancelled"]);
-    expect(select.textContent).not.toContain("Ordered");
+    expect(screen.queryByLabelText("Update Delivery Status:")).toBeNull();
+    expect(screen.getByTestId("status-cancelled").textContent).toContain("Nothing on this screen can put it back");
+    expect(screen.queryByText(/Ordered/)).toBeNull();
   });
 
-  it("names a status it does not know as Unrecognised, and disables the control", async () => {
+  // The other half of the same row. Naming the stored value was #1194's fix; the
+  // route also accepts one step from there ("recovered, not stranded"), so the
+  // seller can now take it instead of holding a disabled field.
+  it("names a status it does not know and offers the one step the route accepts", async () => {
     await renderOrder("Returned");
     const select = screen.getByLabelText("Update Delivery Status:") as HTMLSelectElement;
-    expect(select.disabled).toBe(true);
-    expect(select.value).toBe("Unrecognised");
-    expect(Array.from(select.options).map((option) => option.textContent)).toEqual(["Unrecognised"]);
-    expect(select.textContent).not.toContain("Ordered");
+    expect(select.disabled).toBe(false);
+    expect(select.value).toBe("Returned");
+    expect(Array.from(select.options).map((option) => option.textContent)).toEqual([
+      "Stored: Returned",
+      "Ordered",
+      "Packed",
+      "Shipped",
+      "Out for Delivery",
+      "Delivered",
+    ]);
+    const offered = Array.from(select.options)
+      .filter((option) => !option.disabled)
+      .map((option) => option.textContent);
+    expect(offered).toEqual(["Ordered"]);
+    expect(screen.getByTestId("status-unknown").textContent).toContain("not a delivery step this page knows");
   });
 
   it("leaves an ordinary step enabled, still one step at a time", async () => {

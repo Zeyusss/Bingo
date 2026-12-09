@@ -8,7 +8,7 @@ import { updateStatusMessage } from "apps/seller-ui/src/shared/utils/update-stat
 import { shortOrderId } from "apps/seller-ui/src/shared/utils/short-order-id";
 import { orderPaymentSummary } from "apps/seller-ui/src/shared/utils/order-payment-summary";
 import { DELIVERY_STEPS, deliveryProgressOf } from "@packages/utils/delivery-status";
-import { DeliveryProgress } from "apps/seller-ui/src/shared/components/delivery-progress";
+import DeliveryProgress from "packages/ui/components/delivery-progress";
 
 interface OrderItem {
   productId: string;
@@ -215,17 +215,19 @@ const Page = () => {
   // ahead of a delivery that is not walking the steps.
   const currentStatusIdx =
     deliveryProgress.kind === "step" ? deliveryProgress.index : -1;
-  // A status the select cannot offer is named rather than dropped. With the five
-  // steps as its only options, a cancelled order made the control fall back to
-  // its first option and say "Ordered" under a panel saying the delivery was
-  // cancelled, and a status the page does not know did the same. One disabled
-  // option carrying the real answer says what the page already knows.
-  const fixedStatusLabel =
-    deliveryProgress.kind === "cancelled"
-      ? "Cancelled"
-      : deliveryProgress.kind === "unrecognised"
-        ? "Unrecognised"
-        : null;
+  // A cancelled delivery has no control at all. #1194 gave the select the real
+  // word and disabled it, which was true but left the seller holding a field they
+  // could not use and nothing saying why: a disabled control reads as "you may
+  // not" when the truth is that nobody can, because the route refuses every
+  // change to a cancelled order and no route reopens one (row 1431, and reviving
+  // one is row 1419's decision).
+  const deliveryCancelled = deliveryProgress.kind === "cancelled";
+  // A stored value outside the five steps. The route can still take such an order
+  // to the first step - its own comment says it is "recovered, not stranded" - so
+  // the control names the value it read and offers that one step, rather than
+  // naming it and offering nothing.
+  const unknownStatus =
+    deliveryProgress.kind === "unrecognised" ? order.deliveryStatus : null;
   // What this order's money is allowed to say. The words and the numbers come
   // from one place (row 1222): the status position used to print the database
   // status, so a refunded order read "Paid" in amber with nothing but the colour
@@ -277,6 +279,19 @@ const Page = () => {
               <DeliveryProgress progress={deliveryProgress} />
             </div>
             <div className="flex flex-col sm:flex-row items-center gap-4">
+              {deliveryCancelled ? (
+                // The banner above already says the delivery was cancelled, so this
+                // says the one thing it does not, and only what this screen can
+                // speak for: whether a cancelled delivery can be revived elsewhere
+                // is not this page's to claim. It is also not labelled "Update
+                // Delivery Status" - a heading over an action the screen does not
+                // have is the same lie as a disabled select reading "Ordered"
+                // (row 1431).
+                <span data-testid="status-cancelled" className="text-sm text-gray-700 font-[Work Sans]">
+                  Nothing on this screen can put it back.
+                </span>
+              ) : (
+              <>
               <label
                 htmlFor="status-select"
                 className="text-sm font-semibold text-gray-700 font-[Work Sans]"
@@ -285,15 +300,26 @@ const Page = () => {
               </label>
               <select
                 id="status-select"
-                value={fixedStatusLabel ?? order.deliveryStatus}
+                value={unknownStatus ?? order.deliveryStatus}
                 onChange={handleStatusChange}
-                disabled={updating || fixedStatusLabel !== null}
-                className="border border-gray-300 bg-white text-gray-800 px-4 py-2 rounded-full focus:outline-none focus:ring-2 focus:ring-orange-500 focus:border-orange-500 transition duration-150 min-w-[180px] font-[Work Sans]"
+                disabled={updating}
+                className={`border border-gray-300 bg-white text-gray-800 px-4 py-2 rounded-full focus:outline-none focus:ring-2 focus:ring-orange-500 focus:border-orange-500 transition duration-150 font-[Work Sans] ${
+                  // The stored value is a free string, so the control has to make
+                  // room for the word "Stored:" in front of it: at the step
+                  // control's 180px it clipped to "Stored: Returne" (measured at
+                  // 1280, row 1431).
+                  unknownStatus !== null ? "min-w-[240px]" : "min-w-[180px]"
+                }`}
               >
-                {fixedStatusLabel !== null ? (
-                  <option value={fixedStatusLabel}>{fixedStatusLabel}</option>
-                ) : (
-                  DELIVERY_STEPS.map((status, idx) => (
+                {unknownStatus !== null && (
+                  // The stored value alone: the sentence beside the control says
+                  // it is not a step, and a longer option was clipped by the
+                  // control's own width (measured in a browser, row 1431).
+                  <option value={unknownStatus} disabled>
+                    Stored: {unknownStatus}
+                  </option>
+                )}
+                {DELIVERY_STEPS.map((status, idx) => (
                     <option
                       key={status}
                       value={status}
@@ -312,9 +338,16 @@ const Page = () => {
                     >
                       {status}
                     </option>
-                  ))
-                )}
+                  ))}
               </select>
+              </>
+              )}
+              {unknownStatus !== null && (
+                <span data-testid="status-unknown" className="text-xs text-gray-600 font-[Work Sans]">
+                  Its stored status is not a delivery step this page knows. Choosing Ordered puts
+                  the order back on the ladder.
+                </span>
+              )}
               {deliveryProgress.kind === "step" &&
                 DELIVERY_STEPS[deliveryProgress.index + 1] === "Shipped" && (
                   <label className="flex items-center gap-2 text-sm text-gray-700 font-[Work Sans]">
