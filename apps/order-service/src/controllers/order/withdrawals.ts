@@ -700,7 +700,7 @@ export const adminDecideWithdrawal = async (req: any, res: Response, next: any) 
 /** The seller's own way out of a request they no longer want: only their own, only pending. */
 export const sellerCancelWithdrawal = async (req: any, res: Response, next: any) => {
   try {
-    const shopId = await shopIdFor(req);
+    const shopId = await shopIdFor(String(req.seller.id));
     const id = String(req.params.id ?? "").trim();
     if (!shopId) return sendApiError(res, 403, "This account has no shop to withdraw from.");
     if (!id) return sendApiError(res, 400, "Which request? Nothing was changed.");
