@@ -43,6 +43,23 @@ const RefundsTable = ({
   ) => void;
   settling?: string;
 }) => (
+  // Two columns only when there is room for two. The right block is auto-sized, so
+  // it takes its max-content width and never gives way: inside a 366px row it left
+  // the text side 28px wide, one word per line, and the order link overflowed onto
+  // the figure.
+  //
+  // `lg`, not a measured pixel threshold. The dashboard aside is w-[280px] with
+  // min-w-[250px] and max-w-[300px] and carries no breakpoint classes, so it is the
+  // same width at every viewport - which is what makes a viewport breakpoint behave
+  // like a container query on this list, and that is also the one fact that would
+  // have to change for this to be wrong. A hard-coded threshold copied from the
+  // aside's width would silently go stale if the aside or the content padding moved;
+  // the token degrades instead. The price is a narrow band just below `lg`, where a
+  // row stacks although two columns would just have fitted. Named as the rule rather
+  // than as pixels, so it cannot go stale when the threshold moves.
+  //
+  // Do not reach for a collapsing sidebar to explain this: the aside never collapses
+  // in the dashboard layout, whatever the toast provider's comment says about it.
   <ul className="divide-y divide-gray-100">
     {loading ? (
       <li className="px-4 py-8 text-center text-gray-500">Reading the queue...</li>
@@ -59,7 +76,7 @@ const RefundsTable = ({
           <li
             key={row.id}
             data-refund
-            className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-6 gap-y-2 px-4 py-4"
+            className="grid grid-cols-1 items-start gap-y-2 px-4 py-4 lg:grid-cols-[minmax(0,1fr)_auto] lg:gap-x-6"
           >
             <div className="min-w-0">
               <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
