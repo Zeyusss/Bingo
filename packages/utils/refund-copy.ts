@@ -59,7 +59,7 @@ export const refundLineFor = (state: RefundState, method?: "card" | "cash" | nul
     return "We are confirming this refund with the payment provider and will tell you as soon as it is confirmed. If we cannot confirm it within a day, our team will take over.";
   }
   if (state === "manual") {
-    return "It could not be refunded automatically. Our team has been told and will review it.";
+    return "The automatic refund did not go through. It is still owed, and our team pays these back by hand.";
   }
   if (state === "manual_pending") {
     // The case recorded the amount as owed, and the refund queue exists to pay it
@@ -84,7 +84,7 @@ export const refundLineFor = (state: RefundState, method?: "card" | "cash" | nul
 export const refundLabelFor = (state: RefundState): string => {
   if (state === "refunded") return "Refund issued";
   if (state === "pending") return "Refund pending";
-  if (state === "manual_pending") return "Refund by hand";
+  if (state === "manual" || state === "manual_pending") return "Refund by hand";
   if (state === "manual_settled") return "Refund paid by hand";
   if (state === "failed") return "Refund failed";
   if (state === "disputed") return "Payment disputed";
