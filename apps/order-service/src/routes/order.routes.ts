@@ -63,6 +63,9 @@ import { requireRecentReauth } from "@packages/middleware/requireRecentReauth";
 import { rateLimit, ipKeyGenerator } from "express-rate-limit";
 import { RedisRateLimitStore } from "@packages/libs/redis/rate-limit-store";
 import {
+  ADMIN_CASE_ADDRESS_KEY,
+  ADMIN_CASE_ADDRESS_LIMIT,
+  ADMIN_CASE_ADDRESS_MESSAGE,
   ADMIN_CASE_LIMIT,
   caseBuyerRateLimiter,
   caseSellerRateLimiter,
@@ -892,11 +895,26 @@ router.get(
 // reads a name as no limiter at all. Built as three consts, these routes raised three CodeQL
 // "authorization but not rate-limited" alerts with the limiters right there in the chain.
 //
-// It stays behind the guards, where the consts were, because ADMIN_CASE_LIMIT.key reads
-// req.user: in front of isAdmin the bucket would be the address instead of the account, which is
-// a behaviour change to the money path and not a way to satisfy a static query.
+// Two limiters per route, and the order between them is the point. The account bucket stays
+// exactly where it was, behind isAdmin, because ADMIN_CASE_LIMIT.key reads req.user: in front of
+// the guard that bucket would be the address instead of the account, which is a behaviour change
+// to the money path and not a way to satisfy a static query. The address bucket is a separate,
+// coarser limiter in front of the guard, where there is no account to key on yet and where an
+// unauthenticated loop has to be answered. Each is a literal call in its own registration, so the
+// analysis sees both.
 router.get(
   "/admin-reconciliation-work-items",
+  // The network's bucket, in front of the guard: see ADMIN_CASE_ADDRESS_LIMIT for the
+  // ceiling and why it is 120.
+  rateLimit({
+    windowMs: ADMIN_CASE_ADDRESS_LIMIT.windowMs,
+    max: ADMIN_CASE_ADDRESS_LIMIT.max,
+    store: new RedisRateLimitStore("order-admin-reconciliation-work-items-address"),
+    standardHeaders: true,
+    legacyHeaders: false,
+    keyGenerator: ADMIN_CASE_ADDRESS_KEY,
+    message: ADMIN_CASE_ADDRESS_MESSAGE,
+  }),
   isAuthenticated,
   isAdmin,
   rateLimit({
@@ -916,6 +934,17 @@ router.get(
 );
 router.post(
   "/admin-reconciliation-work-items/:id/take",
+  // The network's bucket, in front of the guard: see ADMIN_CASE_ADDRESS_LIMIT for the
+  // ceiling and why it is 120.
+  rateLimit({
+    windowMs: ADMIN_CASE_ADDRESS_LIMIT.windowMs,
+    max: ADMIN_CASE_ADDRESS_LIMIT.max,
+    store: new RedisRateLimitStore("order-admin-take-reconciliation-work-item-address"),
+    standardHeaders: true,
+    legacyHeaders: false,
+    keyGenerator: ADMIN_CASE_ADDRESS_KEY,
+    message: ADMIN_CASE_ADDRESS_MESSAGE,
+  }),
   isAuthenticatedFresh,
   isAdmin,
   rateLimit({
@@ -936,6 +965,17 @@ router.post(
 );
 router.post(
   "/admin-reconciliation-work-items/:id/decide",
+  // The network's bucket, in front of the guard: see ADMIN_CASE_ADDRESS_LIMIT for the
+  // ceiling and why it is 120.
+  rateLimit({
+    windowMs: ADMIN_CASE_ADDRESS_LIMIT.windowMs,
+    max: ADMIN_CASE_ADDRESS_LIMIT.max,
+    store: new RedisRateLimitStore("order-admin-decide-reconciliation-work-item-address"),
+    standardHeaders: true,
+    legacyHeaders: false,
+    keyGenerator: ADMIN_CASE_ADDRESS_KEY,
+    message: ADMIN_CASE_ADDRESS_MESSAGE,
+  }),
   isAuthenticatedFresh,
   isAdmin,
   rateLimit({

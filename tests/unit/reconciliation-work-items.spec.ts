@@ -351,7 +351,10 @@ describe("the routes this surface is reached by", () => {
     "/admin-reconciliation-work-items/:id/decide": "order-admin-decide-reconciliation-work-item",
   };
 
-  const storeIn = (block: string) => block.match(/new RedisRateLimitStore\("([^"]+)"\)/)?.[1];
+  // Every store a block names, in order. Two per route since row 1193: the network bucket in
+  // front of the guard and the account bucket behind it, each with its own store.
+  const storesIn = (block: string) =>
+    [...block.matchAll(/new RedisRateLimitStore\("([^"]+)"\)/g)].map((match) => match[1]);
 
   it("registers the list and the two writes behind an admin check", () => {
     for (const route of Object.keys(storeFor)) {
@@ -369,9 +372,13 @@ describe("the routes this surface is reached by", () => {
     for (const [route, store] of Object.entries(storeFor)) {
       const block = registration(route);
       expect(block).toContain("rateLimit({");
-      expect(storeIn(block)).toBe(store);
+      expect(storesIn(block)).toContain(store);
+      expect(storesIn(block)).toContain(`${store}-address`);
       for (const other of Object.values(storeFor)) {
-        if (other !== store) expect(block).not.toContain(other);
+        if (other !== store) {
+          expect(block).not.toContain(other);
+          expect(block).not.toContain(`${other}-address`);
+        }
       }
     }
   });
@@ -380,9 +387,12 @@ describe("the routes this surface is reached by", () => {
     // The case above proves each route names its own store; this proves the three names are three
     // buckets. One store copied into another route's block reds both, which is the point: a
     // limiter that reads right and counts in someone else's allowance is not a limiter.
-    const stores = Object.keys(storeFor).map((route) => storeIn(registration(route)));
+    const stores = Object.keys(storeFor).flatMap((route) => storesIn(registration(route)));
     expect(stores.every((store) => typeof store === "string" && store.length > 0)).toBe(true);
-    expect(new Set(stores).size).toBe(Object.keys(storeFor).length);
+    // Six stores: the account bucket and the network bucket on each of the three routes, no name
+    // used twice.
+    expect(stores.length).toBe(6);
+    expect(new Set(stores).size).toBe(stores.length);
   });
 
   it("guards both writes with a CSRF check and a fresh sign-in, because they record a person", () => {

@@ -35,6 +35,44 @@ export const ADMIN_CASE_LIMIT = {
     `user-${(req as any).user?.id ?? ipKeyGenerator(String((req as any).ip ?? ''), 56)}`,
 };
 
+/**
+ * The network's bucket, in front of the admin guards on the reconciliation queue routes.
+ *
+ * Two limiters per route, not one, because they answer different questions. The account bucket
+ * below counts an admin's own allowance and it sits behind isAuthenticated, so a request that
+ * fails the guard never reaches it - an unauthenticated loop against these routes is bounded
+ * only by the gateway's per-address mount limiter. This one counts the address, in front of the
+ * guard, so it bounds that loop at the route itself.
+ *
+ * 120 a minute is six times the account ceiling: six admins behind one office address can each
+ * run at their full twenty before the network binds, so a team working the queue is not
+ * throttled by sharing a connection. It also binds before the gateway's 200-a-minute order
+ * mount and its 600-a-minute api backstop, so it is the tighter of the two rather than a second
+ * copy of a limit the request has already passed.
+ */
+export const ADMIN_CASE_ADDRESS_LIMIT = {
+  windowMs: 60 * 1000,
+  max: 120,
+};
+
+/**
+ * The address key for the bucket above: `ip-<address>`, with express-rate-limit's own
+ * ipKeyGenerator and the /56 the rest of this file uses, so a v6 client cannot count once per
+ * address inside its own block and the key is not a second spelling of `req.ip`.
+ */
+export const ADMIN_CASE_ADDRESS_KEY = (req: any) =>
+  `ip-${ipKeyGenerator(String((req as any).ip ?? ''), 56)}`;
+
+/**
+ * The network bucket's words. Not the account bucket's: the admin who reads this refusal may
+ * not be the one whose loop spent the allowance, so it names the network rather than the person.
+ */
+export const ADMIN_CASE_ADDRESS_MESSAGE = {
+  success: false,
+  message: 'Too many reconciliation requests from this network. Please wait a minute before trying again.',
+  retryAfter: 60,
+};
+
 interface RateLimitOptions {
   windowMs: number;
   maxRequests: number;
