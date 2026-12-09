@@ -67,3 +67,50 @@ describe("the seller's delivery stepper", () => {
     expect(screen.queryByTestId("delivery-stepper")).toBeNull();
   });
 });
+
+describe("the seller's status control", () => {
+  it("names a cancelled delivery and disables the control instead of falling back to Ordered", async () => {
+    await renderOrder("Cancelled");
+    const select = screen.getByLabelText("Update Delivery Status:") as HTMLSelectElement;
+    expect(select.disabled).toBe(true);
+    expect(select.value).toBe("Cancelled");
+    expect(Array.from(select.options).map((option) => option.textContent)).toEqual(["Cancelled"]);
+    expect(select.textContent).not.toContain("Ordered");
+  });
+
+  it("names a status it does not know as Unrecognised, and disables the control", async () => {
+    await renderOrder("Returned");
+    const select = screen.getByLabelText("Update Delivery Status:") as HTMLSelectElement;
+    expect(select.disabled).toBe(true);
+    expect(select.value).toBe("Unrecognised");
+    expect(Array.from(select.options).map((option) => option.textContent)).toEqual(["Unrecognised"]);
+    expect(select.textContent).not.toContain("Ordered");
+  });
+
+  it("leaves an ordinary step enabled, still one step at a time", async () => {
+    await renderOrder("Packed");
+    const select = screen.getByLabelText("Update Delivery Status:") as HTMLSelectElement;
+    expect(select.disabled).toBe(false);
+    const offered = Array.from(select.options)
+      .filter((option) => !option.disabled)
+      .map((option) => option.textContent);
+    expect(offered).toEqual(["Packed", "Shipped"]);
+  });
+});
+
+describe("the estimated-delivery field", () => {
+  it("is offered when the next step is Shipped", async () => {
+    await renderOrder("Packed");
+    expect(screen.getByText("Estimated delivery (optional)")).toBeTruthy();
+  });
+
+  it("is not offered for a cancelled delivery", async () => {
+    await renderOrder("Cancelled");
+    expect(screen.queryByText("Estimated delivery (optional)")).toBeNull();
+  });
+
+  it("is not offered for a status the page does not know", async () => {
+    await renderOrder("Returned");
+    expect(screen.queryByText("Estimated delivery (optional)")).toBeNull();
+  });
+});

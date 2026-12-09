@@ -127,4 +127,11 @@ describe("the buyer's delivery word and colour", () => {
     const tile = label.closest("div")!.parentElement!;
     expect(tile.textContent).toContain("2");
   });
+
+  it("says a status it does not know is not recognised, in grey, through the page", () => {
+    withOrders([card("order-returned", "Returned")]);
+    render(<ProfilePage />);
+    const badge = cardFor("order-returned").getByText("Status not recognised");
+    expect(badge.className).toContain("bg-gray-100");
+  });
 });

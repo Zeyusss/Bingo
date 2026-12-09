@@ -215,6 +215,17 @@ const Page = () => {
   // ahead of a delivery that is not walking the steps.
   const currentStatusIdx =
     deliveryProgress.kind === "step" ? deliveryProgress.index : -1;
+  // A status the select cannot offer is named rather than dropped. With the five
+  // steps as its only options, a cancelled order made the control fall back to
+  // its first option and say "Ordered" under a panel saying the delivery was
+  // cancelled, and a status the page does not know did the same. One disabled
+  // option carrying the real answer says what the page already knows.
+  const fixedStatusLabel =
+    deliveryProgress.kind === "cancelled"
+      ? "Cancelled"
+      : deliveryProgress.kind === "unrecognised"
+        ? "Unrecognised"
+        : null;
   // What this order's money is allowed to say. The words and the numbers come
   // from one place (row 1222): the status position used to print the database
   // status, so a refunded order read "Paid" in amber with nothing but the colour
@@ -274,48 +285,53 @@ const Page = () => {
               </label>
               <select
                 id="status-select"
-                value={order.deliveryStatus}
+                value={fixedStatusLabel ?? order.deliveryStatus}
                 onChange={handleStatusChange}
-                disabled={updating}
+                disabled={updating || fixedStatusLabel !== null}
                 className="border border-gray-300 bg-white text-gray-800 px-4 py-2 rounded-full focus:outline-none focus:ring-2 focus:ring-orange-500 focus:border-orange-500 transition duration-150 min-w-[180px] font-[Work Sans]"
               >
-                {DELIVERY_STEPS.map((status, idx) => (
-                  <option
-                    key={status}
-                    value={status}
-                    // Only the step that follows is offered: the route refuses a
-                    // jump, so offering one would be a control that always fails.
-                    disabled={
-                      idx < currentStatusIdx || idx > currentStatusIdx + 1
-                    }
-                    title={
-                      idx < currentStatusIdx
-                        ? "Cannot revert to previous status"
-                        : idx > currentStatusIdx + 1
-                          ? "Delivery moves one step at a time"
-                          : ""
-                    }
-                  >
-                    {status}
-                  </option>
-                ))}
+                {fixedStatusLabel !== null ? (
+                  <option value={fixedStatusLabel}>{fixedStatusLabel}</option>
+                ) : (
+                  DELIVERY_STEPS.map((status, idx) => (
+                    <option
+                      key={status}
+                      value={status}
+                      // Only the step that follows is offered: the route refuses a
+                      // jump, so offering one would be a control that always fails.
+                      disabled={
+                        idx < currentStatusIdx || idx > currentStatusIdx + 1
+                      }
+                      title={
+                        idx < currentStatusIdx
+                          ? "Cannot revert to previous status"
+                          : idx > currentStatusIdx + 1
+                            ? "Delivery moves one step at a time"
+                            : ""
+                      }
+                    >
+                      {status}
+                    </option>
+                  ))
+                )}
               </select>
-              {DELIVERY_STEPS[currentStatusIdx + 1] === "Shipped" && (
-                <label className="flex items-center gap-2 text-sm text-gray-700 font-[Work Sans]">
-                  Estimated delivery (optional)
-                  <input
-                    type="date"
-                    value={estimatedDelivery}
-                    onChange={(e) => setEstimatedDelivery(e.target.value)}
-                    disabled={updating}
-                    min={new Date().toISOString().slice(0, 10)}
-                    // The server refuses anything past 60 days as well: this only
-                    // saves the seller the round trip.
-                    max={new Date(Date.now() + 60 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10)}
-                    className="border border-gray-300 bg-white text-gray-800 px-3 py-2 rounded-full focus:outline-none focus:ring-2 focus:ring-orange-500 focus:border-orange-500"
-                  />
-                </label>
-              )}
+              {deliveryProgress.kind === "step" &&
+                DELIVERY_STEPS[deliveryProgress.index + 1] === "Shipped" && (
+                  <label className="flex items-center gap-2 text-sm text-gray-700 font-[Work Sans]">
+                    Estimated delivery (optional)
+                    <input
+                      type="date"
+                      value={estimatedDelivery}
+                      onChange={(e) => setEstimatedDelivery(e.target.value)}
+                      disabled={updating}
+                      min={new Date().toISOString().slice(0, 10)}
+                      // The server refuses anything past 60 days as well: this only
+                      // saves the seller the round trip.
+                      max={new Date(Date.now() + 60 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10)}
+                      className="border border-gray-300 bg-white text-gray-800 px-3 py-2 rounded-full focus:outline-none focus:ring-2 focus:ring-orange-500 focus:border-orange-500"
+                    />
+                  </label>
+                )}
               {updating && (
                 <Loader2 className="animate-spin w-4 h-4 text-orange-500 ml-2" />
               )}

@@ -80,27 +80,28 @@ export const DELIVERY_PROGRESS: Record<DeliveryStatus, DeliveryProgress> = {
   Cancelled: { kind: "cancelled" },
 };
 
+// The status a row means when it carries none. Named so the three readers below
+// say the same thing about the same row instead of each writing "Ordered", and
+// so one of them cannot invent "Processing", which no order has ever held
+// (row 893).
+export const deliveryStatusOrOrdered = (status?: string | null): DeliveryStatus =>
+  isDeliveryStatus(status) ? status : "Ordered";
+
 // Absent reads as "Ordered", which is what the header above says every consumer
 // already does for a row written before the column existed. A string that is not
 // in the vocabulary answers "unrecognised" rather than being folded into a step:
 // a screen that shows "Ordered" for a status nobody has written is the same
 // defect as the -1, one step quieter.
 export const deliveryProgressOf = (status?: string | null): DeliveryProgress => {
-  if (!status) return DELIVERY_PROGRESS.Ordered;
-  return isDeliveryStatus(status) ? DELIVERY_PROGRESS[status] : { kind: "unrecognised" };
+  if (status && !isDeliveryStatus(status)) return { kind: "unrecognised" };
+  return DELIVERY_PROGRESS[deliveryStatusOrOrdered(status)];
 };
-
-// The status a row means when it carries none. Named so the two screens say the
-// same thing about the same row instead of one of them inventing "Processing",
-// which no order has ever held (row 893).
-export const deliveryStatusOrOrdered = (status?: string | null): DeliveryStatus =>
-  isDeliveryStatus(status) ? status : "Ordered";
 
 // The words a buyer reads for a status. Total over the vocabulary, with an
 // honest answer for a value that is not in it.
 export const deliveryLabelOf = (status?: string | null): string => {
-  if (!status) return "Ordered";
-  return isDeliveryStatus(status) ? status : "Status not recognised";
+  if (status && !isDeliveryStatus(status)) return "Status not recognised";
+  return deliveryStatusOrOrdered(status);
 };
 
 // The badge classes for the same statuses, beside the words so the colour and
@@ -117,12 +118,13 @@ export const DELIVERY_CLASS: Record<DeliveryStatus, string> = {
 };
 
 export const deliveryClassOf = (status?: string | null): string =>
-  isDeliveryStatus(status) ? DELIVERY_CLASS[status] : DELIVERY_CLASS.Ordered;
+  DELIVERY_CLASS[deliveryStatusOrOrdered(status)];
 
 // Whether an order still has a delivery ahead of it. The buyer's profile card
 // counted "Processing" as everything that was not Delivered and not null, so a
-// cancelled order and a row with no status both sat inside a word the server
-// never wrote. Under the name "In progress" the count is this, and nothing else.
+// cancelled order sat inside a word the server never wrote, while a row with no
+// status was left out of the count entirely. Under the name "In progress" the
+// count is this, and nothing else.
 export const isDeliveryInProgress = (status?: string | null): boolean => {
   const answered = deliveryStatusOrOrdered(status);
   return answered !== "Delivered" && answered !== "Cancelled";
