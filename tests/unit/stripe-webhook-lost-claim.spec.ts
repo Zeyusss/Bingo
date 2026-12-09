@@ -361,6 +361,27 @@ describe("a payment whose order lost its claim after the pre-split", () => {
   });
 });
 
+// The session-wide read the any-order branch makes now. The pre-split read filters
+// by status; this one asks for the session alone, and the difference is what tells
+// the two apart in the fake.
+const sessionOrdersRead = (rows: any[]) => {
+  db.orders.findMany.mockImplementation(async (args: any) => {
+    if (args?.where?.sessionId && !args.where.status) return rows;
+    return [];
+  });
+  // The same rows served to a single-row read, so these cases run unchanged against
+  // the code that read one arbitrary row: the difference between the two readings is
+  // what the multi-shop case is about, and the before-run has to be able to reach the
+  // assertions rather than dying on a missing mock.
+  db.orders.findFirst.mockImplementation(async (args: any) => {
+    if (args?.where?.sessionId) {
+      if (args.where.refundStatus) return rows.find((row: any) => row.refundStatus) ?? null;
+      return rows[0] ?? null;
+    }
+    return null;
+  });
+};
+
 describe("a payment that lands on a cancelled order with nothing recorded", () => {
   it("records the debt and says so, instead of acknowledging it as a duplicate", async () => {
     // The session's live orders are gone (the read filters to pending_payment and
@@ -369,12 +390,9 @@ describe("a payment that lands on a cancelled order with nothing recorded", () =
     // used to fall through to "already handled" - event marked processed, 200
     // returned, and a charge nothing would ever revisit.
     constructEvent.mockReturnValue(paidEvent);
-    db.orders.findMany.mockImplementation(async () => []);
-    db.orders.findFirst.mockImplementation(async (args: any) => {
-      // The sweep-cancelled lookup asks for a refundStatus; this order has none.
-      if (args?.where?.refundStatus) return null;
-      return { id: "order-9", paymentIntentId: null, status: "Cancelled", refundStatus: null };
-    });
+    sessionOrdersRead([
+      { id: "order-9", paymentIntentId: null, status: "Cancelled", refundStatus: null },
+    ]);
 
     const { res } = await run();
 
@@ -397,21 +415,88 @@ describe("a payment that lands on a cancelled order with nothing recorded", () =
     );
   });
 
-  it("still acknowledges an ordinary duplicate when the order records this payment", async () => {
-    // The same branch, one field different: the cancelled order already holds
-    // this intent, so the sweep or a refund job owns it and there is nothing new
-    // to queue.
+  // The expiry-cancelled shape: an order cancelled by an operator answering the
+  // expiry queue with "no payment taken", which writes Cancelled and clears the
+  // reconciliation stamp but never clears paymentIntentId (order-expiry-decision.ts
+  // clears four fields, none of them this one). The intent stamped at checkout is
+  // still on the row, so the payment that lands afterwards carries the row's own
+  // intent. It used to be called an ordinary duplicate on the premise that the sweep
+  // or a refund job owns it; the sweep only cancels "abandoned" rows and writes a
+  // refundStatus when it does, and the refund jobs key on that status, so nothing
+  // owns this row. It is a debt, and this is the case that says so.
+  it("calls a cancelled order carrying its own paid intent a debt, not a duplicate", async () => {
     constructEvent.mockReturnValue(paidEvent);
-    db.orders.findMany.mockImplementation(async () => []);
-    db.orders.findFirst.mockImplementation(async (args: any) => {
-      if (args?.where?.refundStatus) return null;
-      return { id: "order-9", paymentIntentId: "pi_1", status: "Cancelled", refundStatus: null };
-    });
+    sessionOrdersRead([
+      { id: "order-9", paymentIntentId: "pi_1", status: "Cancelled", refundStatus: null },
+    ]);
+
+    const { res } = await run();
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    // The money is with the platform, the order was never completed and nothing is
+    // refunding it, so this delivery may not answer "handled".
+    expect(cache.set).toHaveBeenCalledWith("stripe-event:evt_1", "needs-reconciliation", "EX", 86400);
+    expect(cache.set).not.toHaveBeenCalledWith("stripe-event:evt_1", "processed", "EX", 86400);
+
+    const notice = noticeWithTitle("Paid order was cancelled before it completed");
+    expect(notice).toBeDefined();
+    expect(notice.message).toContain("order-9");
+
+    expect(recordReconciliation).toHaveBeenCalledWith(
+      expect.objectContaining({
+        eventId: "evt_1",
+        intentId: "pi_1",
+        sessionId: "session-1",
+        orderIds: ["order-9"],
+      }),
+    );
+  });
+
+  // A multi-shop cart is several orders on one session, and checkout stamps one
+  // intent on all of them (payment.ts:822-826). If the payment completed one order
+  // and an expiry decision cancelled another, the cancelled sibling carries the same
+  // intent and no refund status - indistinguishable from the debt above unless the
+  // read sees the whole session. This case fails if the session read goes back to a
+  // single arbitrary row (findFirst): whichever row it happens to return decides the
+  // answer.
+  it("leaves a multi-shop cart alone when a sibling on the same intent was completed", async () => {
+    constructEvent.mockReturnValue(paidEvent);
+    sessionOrdersRead([
+      { id: "order-8", paymentIntentId: "pi_1", status: "Paid", refundStatus: null },
+      { id: "order-9", paymentIntentId: "pi_1", status: "Cancelled", refundStatus: null },
+    ]);
+
+    const { res } = await run();
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    // The money is accounted for by the order that completed: no notice, no queue.
+    expect(cache.set).toHaveBeenCalledWith("stripe-event:evt_1", "processed", "EX", 86400);
+    expect(recordReconciliation).not.toHaveBeenCalled();
+    expect(noticeWithTitle("Paid order was cancelled before it completed")).toBeUndefined();
+  });
+
+  // A cancellation that records a lost chargeback writes refundStatus: null on
+  // purpose (order-cancel.ts:109-118): the bank already returned the money, so
+  // nothing is owed and no refund status belongs on the row. The intent stays. Paging
+  // an admin about it would ask them to refund money that is already back.
+  it("leaves a cancelled order alone when its bank already returned the money", async () => {
+    constructEvent.mockReturnValue(paidEvent);
+    sessionOrdersRead([
+      {
+        id: "order-9",
+        paymentIntentId: "pi_1",
+        status: "Cancelled",
+        refundStatus: null,
+        chargebackLostAt: new Date("2026-11-02T10:00:00Z"),
+        chargebackLostMinor: 20000,
+      },
+    ]);
 
     const { res } = await run();
 
     expect(res.status).toHaveBeenCalledWith(200);
     expect(cache.set).toHaveBeenCalledWith("stripe-event:evt_1", "processed", "EX", 86400);
     expect(recordReconciliation).not.toHaveBeenCalled();
+    expect(noticeWithTitle("Paid order was cancelled before it completed")).toBeUndefined();
   });
 });

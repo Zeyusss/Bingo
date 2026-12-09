@@ -97,8 +97,13 @@ describe("payment_intent.succeeded metadata guard", () => {
   });
 
   it("still processes a normal intent with both values", async () => {
-    db.orders.findMany.mockResolvedValue([]);
-    db.orders.findFirst.mockResolvedValue({ id: "o1", paymentIntentId: "pi_1" });
+    // No completable orders; the session-wide read answers the order the branch then
+    // decides about, which already holds this intent.
+    db.orders.findMany.mockImplementation(async (args: any) =>
+      args?.where?.sessionId && !args.where.status
+        ? [{ id: "o1", paymentIntentId: "pi_1", status: "Paid", refundStatus: null }]
+        : [],
+    );
     db.users.findUnique.mockResolvedValue({ id: "user-1" });
 
     const { res } = await run({ sessionId: "session-1", userId: "user-1" });
