@@ -5619,7 +5619,6 @@ export const cancelOrder = async (
                       orderTotalMinor(order.total) - Math.round(Number(order.refundedMinor ?? 0))
                     )
                   : null,
-              // Written with the cap and cleared with it (row 1300).
               // Written with the cap and cleared with it, from the same row the cap came
               // from: a base read separately is a second instant (row 1300).
               refundSettledBaseMinor:
