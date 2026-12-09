@@ -1,0 +1,10 @@
+// A computed bracket on something that is not a client is not a Prisma write.
+// The client gate is the same one every other call site goes through: the
+// segment before the model has to be a name this file knows.
+export const updateEachInTurn = async (items: any[], index: number) => {
+  await items[index].update({ where: { id: index }, data: { status: "done" } });
+};
+
+export const spreadWithAKey = async (row: any, key: string) => {
+  return { [key]: row };
+};

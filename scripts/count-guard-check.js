@@ -1322,12 +1322,15 @@ function readData(masked, code, open, { loose = false } = {}) {
 // The file-level aliases this reader can follow: other names for a client, a
 // destructured model, a method pulled off a model. Collected before any call is
 // read, because a call may use an alias declared above it.
-function collectAliases(masked) {
+function collectAliases(masked, unreadable = []) {
   const clients = new Set(CLIENT_NAMES);
   const models = new Map();
   const methods = new Map();
 
+  let offset = 0;
   for (const line of masked.split("\n")) {
+    const at = offset;
+    offset += line.length + 1;
     let m = line.match(/^\s*(?:const|let|var)\s+([\w$]+)\s*=\s*([\w$]+)\s*;?\s*$/);
     if (m && clients.has(m[2])) {
       clients.add(m[1]);
@@ -1345,7 +1348,20 @@ function collectAliases(masked) {
     m = line.match(
       /^\s*(?:const|let|var)\s+([\w$]+)\s*=\s*([\w$]+)\s*(?:\.\s*([\w$]+)|\[\s*["']([\w$]+)["']\s*\])\s*\.\s*(updateMany|deleteMany|update|delete)\s*;?\s*$/
     );
-    if (m && clients.has(m[2])) methods.set(m[1], { model: m[3] || m[4], method: m[5] });
+    if (m && clients.has(m[2])) {
+      methods.set(m[1], { model: m[3] || m[4], method: m[5] });
+      continue;
+    }
+    // The same declaration with a bracket that is not a string. It matched
+    // nothing above, so the alias was never collected and every call through it
+    // was invisible - not unreadable, not counted. The declaration is where the
+    // model is lost, so it is reported there.
+    m = line.match(
+      /^\s*(?:const|let|var)\s+([\w$]+)\s*=\s*([\w$]+)\s*(\[[^\]]*\])\s*\.\s*(updateMany|deleteMany|update|delete)\s*;?\s*$/
+    );
+    if (m && clients.has(m[2]) && !STRING_BRACKET.test(m[3])) {
+      unreadable.push({ at, method: m[4], name: m[1] });
+    }
   }
   return { clients, models, methods };
 }
@@ -1657,6 +1673,12 @@ const DOTTED = /((?:[\w$]+\s*\.\s*)*[\w$]+)\s*\.\s*(updateMany|deleteMany|update
 const BRACKETED =
   /((?:[\w$]+\s*\.\s*)*[\w$]+)\s*\[\s*["'][^"']*["']\s*\]\s*\.\s*(updateMany|deleteMany|update|delete)\s*\(/g;
 const BRACKET_NAME = /\[\s*["']([\w$]+)["']\s*\]/;
+// A bracket that is not a string names no model at the call site. It matched
+// neither pattern above, so the write was not unreadable and not counted - it
+// was invisible. It is reported as a write this reader cannot read instead.
+const COMPUTED_BRACKET =
+  /((?:[\w$]+\s*\.\s*)*[\w$]+)\s*(\[[^\]]*\])\s*\.\s*(updateMany|deleteMany|update|delete)\s*\(/g;
+const STRING_BRACKET = /^\[\s*["'][^"']*["']\s*\]$/;
 
 function callSites(masked, code, aliases) {
   const sites = [];
@@ -1676,6 +1698,19 @@ function callSites(masked, code, aliases) {
   };
 
   let m;
+  COMPUTED_BRACKET.lastIndex = 0;
+  while ((m = COMPUTED_BRACKET.exec(masked))) {
+    if (STRING_BRACKET.test(m[2])) continue;
+    const segments = m[1].split(".").map((s) => s.trim());
+    // Same scope rule as every other site: the segment before the model has to be
+    // a client this file knows. A computed key on anything else is not a Prisma
+    // write and stays out of scope.
+    if (!aliases.clients.has(segments[segments.length - 1])) continue;
+    const key = `${m.index}:${m[3]}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    sites.push({ index: m.index, model: null, method: m[3], full: m[0], unreadableModel: true });
+  }
   BRACKETED.lastIndex = 0;
   while ((m = BRACKETED.exec(masked))) {
     const name = BRACKET_NAME.exec(code.slice(m.index, m.index + m[0].length));
@@ -1703,8 +1738,33 @@ function scanFile(relative, source, findings, helpers = new Map(), state = []) {
   const readable = blankStringsKeepingExpressions(code);
   const lines = masked.split("\n");
   const lineOf = lineIndex(code);
-  const aliases = collectAliases(masked);
-  scanStateFile(relative, code, masked, lines, lineOf, state);
+  const aliasGaps = [];
+  const aliases = collectAliases(masked, aliasGaps);
+  scanStateFile(relative, code, masked, lines, lineOf, state, aliases.clients);
+  // An alias declared through a computed bracket names no model, so nothing
+  // called through it can be read. Reported where the model is lost.
+  const codeLines = code.split("\n");
+  for (const gap of aliasGaps) {
+    const line = lineOf(gap.at);
+    const scope = enclosingFunction(masked, lines, line - 1, gap.at);
+    findings.push({
+      rule: PLURAL.has(gap.method) ? "A" : "B",
+      file: relative,
+      line,
+      fn: scope.name,
+      fnHash: crypto
+        .createHash("sha256")
+        .update(normalise(code.slice(scope.start, scope.end)))
+        .digest("hex")
+        .slice(0, 16),
+      fnSpan: `${lineOf(scope.start)}-${lineOf(scope.end)}`,
+      fnFirstLine: (codeLines[lineOf(scope.start) - 1] || "").trim(),
+      model: "(computed)",
+      method: gap.method,
+      statement: normalise(codeLines[line - 1] || ""),
+      unreadable: "the model is computed here, so this write cannot be read",
+    });
+  }
 
   for (const site of callSites(readable, code, aliases)) {
     const { index: at, model, method, full } = site;
@@ -1738,6 +1798,26 @@ function scanFile(relative, source, findings, helpers = new Map(), state = []) {
       .slice(0, 16);
     const fnSpan = `${lineOf(scope.start)}-${lineOf(scope.end)}`;
     const fnFirstLine = (code.split("\n")[lineOf(scope.start) - 1] || "").trim();
+
+    // A write whose model is a computed bracket cannot be tied to a table, so
+    // nothing about it can be read. It is reported, in the same voice as every
+    // other unreadable: the alternative is a write that no rule ever saw.
+    if (site.unreadableModel) {
+      findings.push({
+        rule: PLURAL.has(method) ? "A" : "B",
+        file: relative,
+        line,
+        fn: scope.name,
+        fnHash,
+        fnSpan,
+        fnFirstLine,
+        model: "(computed)",
+        method,
+        statement,
+        unreadable: "the model is computed here, so this write cannot be read",
+      });
+      continue;
+    }
 
     // The call's argument has to be an object literal before its where and data
     // can be read. When it is not, say so rather than skipping it.
@@ -1935,7 +2015,7 @@ const STATE_TRANSITIONS = [
 // create counts: a row born in a state has to be born with what the state says.
 const STATE_METHODS = new Set(["create", "createMany", "update", "updateMany", "upsert"]);
 const STATE_CALL =
-  /((?:[\w$]+\s*\.\s*)*[\w$]+)\s*(?:\[\s*["'][^"']*["']\s*\])?\s*\.\s*(createMany|create|updateMany|update|upsert)\s*\(/g;
+  /((?:[\w$]+\s*\.\s*)*[\w$]+)\s*(?:(\[[^\]]*\])\s*)?\.\s*(createMany|create|updateMany|update|upsert)\s*\(/g;
 
 const lastSegment = (prefix) => {
   const parts = prefix.split(".").map((part) => part.trim()).filter(Boolean);
@@ -1987,10 +2067,23 @@ function supplierLines(masked, code, lineOf, scope, model, at, field) {
   return lines;
 }
 
-function scanStateFile(relative, code, masked, lines, lineOf, state) {
-  for (const site of callSitesRaw(masked)) {
+function scanStateFile(relative, code, masked, lines, lineOf, state, clients) {
+  for (const site of callSitesRaw(masked, clients)) {
     const { at, model, method } = site;
     if (!STATE_METHODS.has(method)) continue;
+    if (site.unreadableModel) {
+      const close = matching(masked, site.open, "(", ")");
+      state.push({
+        file: relative,
+        line: lineOf(at),
+        fn: enclosingFunction(masked, lines, lineOf(at) - 1, at).name,
+        model: null,
+        method,
+        statement: normalise(code.slice(at, close < 0 ? masked.length : close + 1)),
+        unprovable: "the model is computed here, so this write cannot be read",
+      });
+      continue;
+    }
     const transition = STATE_TRANSITIONS.filter((item) => item.model === model);
     if (transition.length === 0) continue;
 
@@ -2068,7 +2161,7 @@ function scanStateFile(relative, code, masked, lines, lineOf, state) {
 }
 
 // Every call site whose model this file can name, whatever the method.
-function callSitesRaw(masked) {
+function callSitesRaw(masked, clients = null) {
   const sites = [];
   const seen = new Set();
   let m;
@@ -2077,12 +2170,22 @@ function callSitesRaw(masked) {
     const open = m.index + m[0].length - 1;
     if (seen.has(open)) continue;
     seen.add(open);
+    // A bracket that is not a string names no model. It used to fail this
+    // pattern entirely, so a state write through it was not unreadable and not
+    // counted - it was invisible. It is reported as a write this reader cannot
+    // read, under the same client gate as every other site.
+    if (m[2] && !STRING_BRACKET.test(m[2])) {
+      const segments = m[1].split(".").map((part) => part.trim()).filter(Boolean);
+      if (!clients || !clients.has(segments[segments.length - 1])) continue;
+      sites.push({ at: m.index, open, model: null, method: m[3], full: m[0], unreadableModel: true });
+      continue;
+    }
     const bracket = m[0].match(/\[\s*["']([\w$]+)["']\s*\]/);
     sites.push({
       at: m.index,
       open,
       model: bracket ? bracket[1] : lastSegment(m[1]),
-      method: m[2],
+      method: m[3],
       full: m[0],
     });
   }

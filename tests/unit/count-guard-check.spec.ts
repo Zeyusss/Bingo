@@ -92,6 +92,28 @@ describe("the guarded-write check", () => {
     for (const finding of findings) expect(finding.rule).toBe("A");
   });
 
+  it("reports a write whose model is a computed bracket instead of leaving it unscanned", () => {
+    const { findings, state } = run("caught-computed-model");
+    // One write, reported by both readers rather than by neither: the call site
+    // and the declaration that pulled the method off the same unnamed model.
+    expect(findings.map((finding: any) => finding.line).sort((a: number, b: number) => a - b)).toEqual([8, 14]);
+    expect(findings.every((finding: any) => finding.rule === "A")).toBe(true);
+    for (const finding of findings) {
+      expect(finding.unreadable).toBe("the model is computed here, so this write cannot be read");
+    }
+    // The state reader sees the same write and says it cannot check it, instead
+    // of failing to match and reporting nothing at all.
+    expect(state).toHaveLength(1);
+    expect(state[0].line).toBe(8);
+    expect(state[0].unprovable).toBe("the model is computed here, so this write cannot be read");
+  });
+
+  it("leaves a computed bracket on something that is not a client out of scope", () => {
+    const { findings, state } = run("out-of-scope-computed-bracket");
+    expect(findings).toHaveLength(0);
+    expect(state).toHaveLength(0);
+  });
+
   it("reports a singular write under a guard inside a catch that only logs", () => {
     const { findings } = run("caught-rule-b");
     expect(findings).toHaveLength(1);
