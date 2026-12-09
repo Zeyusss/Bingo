@@ -56,7 +56,10 @@ describe("public product review rendering", () => {
   it("shows delete for the signed-in owner when their own review id matches", () => {
     const html = renderPage({ user: { id: reviewerId }, userReview: { id: publicReview.id } });
 
-    expect(html).toContain(">Delete</button>");
+    // The authenticated own-review panel has one Delete; the public row that
+    // matches the owner's review id carries the second. A guard that compared
+    // account ids instead of review ids would leave only the panel's one.
+    expect((html.match(/>Delete<\/button>/g) || []).length).toBe(2);
     expect(html).not.toContain(reviewerId);
   });
 });
