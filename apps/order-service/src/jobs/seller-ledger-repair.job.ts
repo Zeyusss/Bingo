@@ -44,6 +44,7 @@ import {
   sellerLedgerCardEarningWhere,
   sellerLedgerCashEarningWhere,
   sellerLedgerReversalWhere,
+  sellerLedgerUnknownDirectionWhere,
 } from "../utils/seller-ledger-repair-filters";
 
 const logger = createLogger("order-service");
@@ -60,6 +61,8 @@ export type RepairResult = {
   reversalRowsWritten: number;
   /** Earning rows on cash orders with no remittance recorded: reported, never rewritten. */
   unremittedEarnings: number;
+  /** Ledger rows whose direction is neither value: reported, never rewritten. */
+  unknownDirectionRows: number;
   /** Orders whose read or write threw. One bad order no longer stops the pass. */
   errors: number;
 };
@@ -126,6 +129,7 @@ export const repairSellerLedger = async (): Promise<RepairResult> => {
     earningRowsWritten: 0,
     reversalRowsWritten: 0,
     unremittedEarnings: 0,
+    unknownDirectionRows: 0,
     errors: 0,
   };
   const counters = { errors: 0 };
@@ -294,11 +298,39 @@ export const repairSellerLedger = async (): Promise<RepairResult> => {
     if (page.length < PAGE_SIZE) break;
   }
 
+  // 5. Rows whose direction is neither "credit" nor "debit". The writer refuses to create
+  // one now, so a row like this was written outside this service or before that check, and
+  // it is a wrong number in whichever direction it misses: the balance reads anything that
+  // is not "debit" as a credit the seller can withdraw, while the order totals read an exact
+  // "debit" and count the row as no reversal at all. Reported, never rewritten - choosing
+  // which of the two meanings a row has is a decision about money that a person makes.
+  // The selection and its warning live in the filter module.
+  cursor = null;
+  for (;;) {
+    const where = sellerLedgerUnknownDirectionWhere();
+    const page = (await prisma.ledger_entries.findMany({
+      where: cursor ? { ...where, id: { gt: cursor } } : where,
+      select: { id: true, orderId: true, direction: true },
+      orderBy: { id: "asc" },
+      take: PAGE_SIZE,
+    })) as any[];
+    if (page.length === 0) break;
+    cursor = page[page.length - 1].id;
+    for (const row of page) {
+      result.unknownDirectionRows += 1;
+      logger.error(
+        `[seller-ledger] INCONSISTENT: row ${row.id} on order ${row.orderId} has direction ${JSON.stringify(row.direction)}, which is neither "credit" nor "debit". Not rewritten: this needs a person.`,
+      );
+    }
+    if (page.length < PAGE_SIZE) break;
+  }
+
   result.errors = counters.errors;
   if (
     result.earningRowsWritten ||
     result.reversalRowsWritten ||
     result.unremittedEarnings ||
+    result.unknownDirectionRows ||
     result.errors
   ) {
     logger.info(`[seller-ledger] repair pass: ${JSON.stringify(result)}`);
