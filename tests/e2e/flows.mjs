@@ -1898,8 +1898,15 @@ await check("a provider silent on the reads cannot hold a refund request open ei
   expect(made.length === 0, `${made.length} refunds were created without ever reading the intent`);
   const after = await prisma.orders.findUnique({ where: { id: order.id } });
   expect(after.refundStatus !== "refunded", `refund status is ${after.refundStatus} after a refund nobody could read`);
+  // Three coherent answers, not two. "manual" joined them with the pre-send check:
+  // when the provider cannot be read at all, nothing is sent and no machine will
+  // send it, so the row goes in front of a person. "pending" would claim the
+  // provider holds a refund it never received, and it is in
+  // REFUND_STATUSES_THAT_MOVED_MONEY, so the decision would read it as money that
+  // moved. Cancelled-with-manual is cancelled-with-refund-owed, owed to a person.
   const coherent =
-    (after.status === "Cancelled" && after.refundStatus === "pending") ||
+    (after.status === "Cancelled" &&
+      (after.refundStatus === "pending" || after.refundStatus === "manual")) ||
     (after.status === "Paid" && after.refundStatus == null);
   expect(coherent, `order is ${after.status} with refund status ${after.refundStatus}`);
   expect(r.status === 200 || r.status === 502, `the cancel answered ${r.status} with the reads silent`);
