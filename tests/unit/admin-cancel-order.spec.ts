@@ -127,6 +127,8 @@ const paidOrder = (extra: Record<string, any> = {}) => ({
   deliveryStatus: null,
   refundStatus: null,
   refundedMinor: 0,
+  refundOwedMinor: null,
+  refundNote: null,
   ...extra,
 });
 
@@ -204,14 +206,76 @@ it("refuses a delivered order: that is a return, not a cancellation", async () =
   expect(processRefund).not.toHaveBeenCalled();
 });
 
-it("cannot refund twice: an order already being refunded is refused", async () => {
-  db.orders.findUnique.mockResolvedValue(paidOrder({ refundStatus: "pending" }));
+it("refuses an operator cancel while a refund exists and leaves its record untouched", async () => {
+  const order = paidOrder({
+    refundStatus: "pending",
+    refundOwedMinor: 10_000,
+    refundNote: "provider refund is still settling",
+  });
+  db.orders.findUnique.mockResolvedValue(order);
+
+  const res = await cancel();
+  const body = await res.json();
+
+  expect(res.status).toBe(409);
+  expect(body.message).toBe(
+    "This order is already being refunded or is under a payment dispute. It cannot be cancelled here.",
+  );
+  expect(processRefund).not.toHaveBeenCalled();
+  expect(tx.orders.updateMany).not.toHaveBeenCalled();
+});
+
+it("loses the operator cancel claim if a refund appears after the order was read", async () => {
+  const liveOrder = paidOrder({
+    refundStatus: "pending",
+    refundOwedMinor: 10_000,
+    refundNote: "provider refund is still settling",
+  });
+  const readOrder = paidOrder();
+  db.orders.findUnique.mockResolvedValue(readOrder);
+  // The initial read was clear, but a concurrent refund writer changed the
+  // persisted row before the transactional claim. The unset refund predicate
+  // must make this claim lose instead of replacing that record.
+  let refundAtClaim: any = null;
+  // The fake is the proof of the predicate: it returns count 0 exactly when the claim's
+  // where requires an unset refundStatus and the row the claim reached carries one, which
+  // is door 4's guard losing the race. The spelling of that clause is not asserted here on
+  // purpose - an equivalent rewrite would red it while this fake still passed, and a test
+  // that reds correct work gets deleted rather than read.
+  tx.orders.updateMany.mockImplementation(async ({ where, data }: any) => {
+    const requiresNoRefund = where.AND?.some((arm: any) =>
+      arm.OR?.some((branch: any) => branch.refundStatus?.isSet === false),
+    );
+    if (liveOrder.refundStatus != null && requiresNoRefund) {
+      // Recorded at the claim rather than after it: which refund the order held
+      // when the claim was made is what tells door 4's guard apart from a benign
+      // miss, and it is the fact the refusal turns on.
+      refundAtClaim = {
+        refundStatus: liveOrder.refundStatus,
+        refundOwedMinor: liveOrder.refundOwedMinor,
+        refundNote: liveOrder.refundNote,
+      };
+      return { count: 0 };
+    }
+    Object.assign(liveOrder, data);
+    return { count: 1 };
+  });
 
   const res = await cancel();
 
   expect(res.status).toBe(409);
+  expect(refundAtClaim).toEqual({
+    refundStatus: "pending",
+    refundOwedMinor: 10_000,
+    refundNote: "provider refund is still settling",
+  });
+  expect(liveOrder).toMatchObject({
+    status: "Paid",
+    refundStatus: "pending",
+    refundOwedMinor: 10_000,
+    refundNote: "provider refund is still settling",
+  });
   expect(processRefund).not.toHaveBeenCalled();
-  expect(tx.orders.updateMany).not.toHaveBeenCalled();
 });
 
 it("refuses a request with no admin session before anything is written", async () => {
