@@ -1633,30 +1633,35 @@ model refund_obligations {
 // twice.
 //
 // The decision columns are what make it a queue and not a flag: a row leaves only with a
-// named person, a decision and a note. Nothing here offers a control that expires or
-// completes an order.
+// decision and a note, and behind them a person's name or a named writer - decidedBy for a
+// person, decidedByType "system:<cause>" for a machine path that answers the question itself.
+// Nothing here offers a control that expires or completes an order.
 model reconciliation_work_items {
-  id           String    @id @default(auto()) @map("_id") @db.ObjectId
-  queue        String
-  subjectId    String
+  id            String    @id @default(auto()) @map("_id") @db.ObjectId
+  queue         String
+  subjectId     String
   // payment_unconfirmed_at_expiry | provider_unreachable_at_expiry for the order_expiry
   // queue. Two codes because they are two people's problems: a money question and a vendor
   // question.
-  reasonCode   String
-  ownerId      String?   @db.ObjectId
+  reasonCode    String
+  ownerId       String?   @db.ObjectId
   // When the decision became owed. Nothing automatic is coming for the row once it is here,
   // so it is written as the moment the row was created; the column exists so a queue can
   // sort and age rows, and a later queue may set it ahead of now.
-  dueAt        DateTime
-  decidedAt    DateTime?
-  decidedBy    String?   @db.ObjectId
+  dueAt         DateTime
+  decidedAt     DateTime?
+  decidedBy     String?   @db.ObjectId
+  // A person's type ("admin") or "system:<cause>". Anything beginning "system:" is a writer and
+  // not a person, the same distinction audit-log.ts draws with actorType. decidedBy stays unset for
+  // a machine, so the pair says who closed the row instead of an absence meaning two things at once.
+  decidedByType String?
   // payment_taken | no_payment_taken | payment_refunded | still_unknown for the order_expiry
   // queue: what the person found, in a closed set so the next reader can tell one finding
   // from another. decisionNote is where the reasoning goes.
-  decision     String?
-  decisionNote String?
-  createdAt    DateTime  @default(now())
-  updatedAt    DateTime  @updatedAt
+  decision      String?
+  decisionNote  String?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
 
   @@unique([queue, subjectId])
   @@index([queue, decidedAt, dueAt])
