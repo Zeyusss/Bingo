@@ -42,6 +42,7 @@ export const isBankIssuer = (value: unknown): boolean =>
   typeof value === "string" && (BANK_ISSUERS as readonly string[]).includes(value);
 
 import { formatEgp } from "./currency";
+import type { DestinationType } from "./seller-payout-destinations";
 
 /** One EGP, in the minor units every amount here is stated in. */
 const EGP = 100;
@@ -94,7 +95,9 @@ export const settlementForIssuer = (issuer: PayoutIssuer): SettlementPromise => 
  * can keep. `null` rather than absent, so the table covers every type and a type added to one
  * side and not the other is a failing test rather than a silent fallback.
  */
-export const SETTLEMENT_WINDOW_BY_TYPE: Readonly<Record<string, SettlementPromise | null>> = Object.freeze({
+export const SETTLEMENT_WINDOW_BY_TYPE: Readonly<
+  Record<DestinationType, SettlementPromise | null>
+> = Object.freeze({
   vodafone: settlementForIssuer("vodafone"),
   etisalat: settlementForIssuer("etisalat"),
   orange: settlementForIssuer("orange"),
