@@ -237,7 +237,7 @@ If an order does not meet the following expectations, the outcome may be a full 
 </p>
 {/* <section className="max-w-3xl mx-auto bg-white rounded-2xl shadow p-6 md:p-8"> */}
   <h2 className=" font-bold tracking-tight text-gray-700">Purchase Protection Program — Conditions:</h2>
-  <ol className="mt-4 list-decimal pl-6 space-y-4">
+  <ol className="mt-4 list-decimal pl-6 space-y-4 ml-10">
     <li>
       {/* <ol className="list-decimal pl-5 space-y-1 text-gray-500 mt-2 ml-10"></ol> */}
       <h3 className="font-bold text-gray-700">On-time Delivery</h3>
@@ -275,7 +275,7 @@ Some exclusions apply, subject to review by Bingo’s case system. Eligible buye
       at the end of a sentence and the list below it had no heading at all. */}
   <h3 className="font-bold text-gray-700">Ineligible Transactions</h3>
     <p className="text-gray-700   ml-2 font-bold">Unless required by law, some disputes don’t qualify for Bingo’s case system. These include:</p>
-   <ul className="mt-4 list-disc pl-6 space-y-2 text-gray-500 ml-8">
+   <ul className="mt-4 list-disc pl-6 space-y-2 text-gray-500 ml-10">
     <li>Items that have been altered, used, worn, washed, or discarded after receipt.</li>
     <li>Items that are returned without a return agreement.</li>
     <li>Items that are accurately described but don’t meet a buyer’s expectations.</li>
