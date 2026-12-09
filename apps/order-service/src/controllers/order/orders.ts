@@ -4629,6 +4629,20 @@ export const getRefundsNeedingAttention = async (
   }
 };
 
+/**
+ * A filter term that matches the figure a request read, in both shapes that figure takes:
+ * a number, or a column that is absent rather than zero.
+ *
+ * The difference matters on these rows. `refundSettledMinor` absent and `refundSettledMinor`
+ * 0 both price at zero, but a filter that asks for 0 matches only the second, so a write
+ * pinned to a figure that was absent would never land and the queue would refuse every
+ * settle on a row that had never seen a refund.
+ */
+const sameNumberAsRead = (field: string, value: number | null | undefined) =>
+  value === null || value === undefined
+    ? { OR: [{ [field]: null }, { [field]: { isSet: false } }] }
+    : { [field]: Math.round(Number(value)) };
+
 // A person paid the buyer, so the row leaves the queue.
 //
 // The queue holds two kinds of order: the ones a case owns (a cash decision that
@@ -4905,17 +4919,35 @@ export const settleManualOrderRefund = async (
     // refundedMinor holds the whole total there as a reservation, not as money
     // that went out.
     const owedMinor = refundStillOwedMinor(order);
+    // What has gone back once this payout lands: what a person sends now plus what
+    // the marker already says went back. Computed here, before the write, because the
+    // marker below is written from the same two figures.
+    const goneBackMinor =
+      owedMinor + Math.max(0, Math.round(Number(order.refundSettledMinor ?? 0)));
+    // Every figure the payout above was priced from, as this request read it, pinned
+    // into the write's own filter (rows 1303 and 1444). The status alone is not enough:
+    // a partial provider refund raises the marker and leaves the status where it is, so
+    // the price read before the provider round trip above would be paid over money that
+    // has already gone back. Pinned, that write refuses instead, and the admin re-reads
+    // a row whose price is the money that is actually still owed.
+    const pricedAsRead = [
+      sameNumberAsRead("refundOwedMinor", order.refundOwedMinor),
+      sameNumberAsRead("refundSettledMinor", order.refundSettledMinor),
+      sameNumberAsRead("refundSettledBaseMinor", order.refundSettledBaseMinor),
+    ];
 
     let wrote = false;
     try {
       await prisma.$transaction(async (tx: any) => {
         if (await disputeAtCommit(tx)) return;
-        // The status read above is the guard: two admins clicking at once both see
+        // The figures read above are the guard: two admins clicking at once both see
         // "manual", and only the first write finds it still there.
         const settled = await tx.orders.updateMany({
           // The status it read, so a row that moved (a live pending refund the
-          // job settled meanwhile) is left alone.
-          where: { id: orderId, refundStatus: order.refundStatus as string },
+          // job settled meanwhile) is left alone - and the three figures the payout
+          // was priced from, so a settlement that lands without moving the status
+          // cannot be paid at a price taken before it.
+          where: { id: orderId, refundStatus: order.refundStatus as string, AND: pricedAsRead },
           data: {
             refundStatus: "refunded",
             // refundedMinor already carries the committed amount, written by
@@ -4925,9 +4957,31 @@ export const settleManualOrderRefund = async (
             // time nothing had gone back yet - so an absent amount is filled in
             // below, from what has gone back once this payout lands, and a present
             // one is left alone.
+
+            // The cap and the base go together, and the base stays null here as a
+            // decision rather than an omission. A base is the marker a cap was written
+            // beside, so a reader can tell money that settled since the cap from money
+            // that settled before it; clearing the cap leaves no committed decision for a
+            // base to be a base of. Carrying the old one forward, or writing this row's
+            // marker into it, would tell a later reader that a cap was written at a figure
+            // no cap ever saw. A later cap sets its own base from the marker it reads.
             refundOwedMinor: null,
             refundSettledBaseMinor: null,
             refundNote: null,
+            // The money moved by hand, so the marker that says how much has moved records
+            // it here, in the write that moves the status: raised by what this payout sent,
+            // never assigned to the decision's figure, so a provider partial that landed
+            // earlier is added to instead of replaced (row 1303). Nothing owed means no
+            // money moved, and the stamp is left as it was.
+            ...(owedMinor > 0
+              ? settledMarkerFor({
+                  currentMarker: order.refundSettledMinor ?? null,
+                  statusBefore: order.refundStatus,
+                  amountMovedMinor: owedMinor,
+                  committedTotalAfterMinor: goneBackMinor,
+                  now: new Date(),
+                })
+              : {}),
           },
         });
         if (settled.count !== 1) return;
@@ -4946,15 +5000,14 @@ export const settleManualOrderRefund = async (
         // back - what the provider already settled. Filling this from the payout
         // alone wrote 0 on that arm, and a row reading "refunded" with 0 committed
         // is priced by netRevenueOf's first branch at the whole order: revenue on
-        // the one row where the money went back.
+        // the one row where the money went back. Computed with the marker above, from
+        // the same read, so the two writes cannot disagree about what went back.
         // GUARD, not a fix for a reachable row. Owed plus settled is what has gone back
         // after this payout; max(owed, settled) undercounts it. The shape that shows the
         // difference (no refundedMinor, settled above zero) is unreachable through every
         // current writer, because each one sets refundedMinor in the same guarded write
         // that sets refundSettledMinor. It stays correct for a future writer that sets
         // the marker without the amount.
-        const goneBackMinor =
-          owedMinor + Math.max(0, Math.round(Number(order.refundSettledMinor ?? 0)));
         if (amountMissing) {
           await tx.orders.updateMany({
             where: {
