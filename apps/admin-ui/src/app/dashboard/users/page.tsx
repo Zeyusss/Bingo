@@ -850,10 +850,14 @@ const UsersPage = () => {
       >
         <div className="space-y-4">
           <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">
+            <label
+              htmlFor="edit-user-name"
+              className="block text-sm font-medium text-gray-700 mb-1"
+            >
               Name
             </label>
             <Input
+              id="edit-user-name"
               value={editFormData.name}
               onChange={(e) =>
                 setEditFormData((prev: any) => ({
@@ -865,10 +869,14 @@ const UsersPage = () => {
             />
           </div>
           <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">
+            <label
+              htmlFor="edit-user-email"
+              className="block text-sm font-medium text-gray-700 mb-1"
+            >
               Email
             </label>
             <Input
+              id="edit-user-email"
               type="email"
               value={editFormData.email}
               onChange={(e) =>
