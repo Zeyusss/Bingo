@@ -8,7 +8,7 @@ import {
   lastSettledContent,
   readSendFailure,
   splitOptimistic,
-} from "../../apps/user-ui/src/shared/components/chats/chat-frames";
+} from "@packages/utils/chat-frames";
 
 const stored = { id: "m1", content: "an older message", senderType: "user" };
 const inFlight = { id: "temp-1", content: "too long", senderType: "user", isOptimistic: true };

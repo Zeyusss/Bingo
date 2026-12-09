@@ -8,6 +8,11 @@ import useSeller from "apps/seller-ui/src/hooks/useSeller";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import axiosInstance from "apps/seller-ui/src/utils/axiosInstance";
 import { withoutUnread } from "@packages/utils/chat-badge";
+import {
+  lastSettledContent,
+  readSendFailure,
+  splitOptimistic,
+} from "@packages/utils/chat-frames";
 import { isImageMessage, messageBody, messageText, UNSHOWABLE } from "@packages/utils/message-content";
 import {
   incomingMessageKeys,
@@ -460,8 +465,45 @@ const ChatPageInner = () => {
   useEffect(() => {
     if (!ws) return;
 
+    // A message the server did not store comes back as an ERROR frame, and this
+    // page drew its bubble before the server had a say. Left alone, the bubble
+    // stays on screen and the sidebar keeps the last line the send wrote, so the
+    // seller is told their message went when it did not. The buyer's inbox has
+    // answered this frame since row 441; the decision is the same one, so it comes
+    // from the same helpers rather than being written a second time here.
+    const handleSendFailure = (frame: any) => {
+      const failure = readSendFailure(frame);
+      const target = failure.conversationId || conversationId;
+      const cached = target
+        ? queryClient.getQueryData<any[]>(["messages", target])
+        : undefined;
+      setSendError(failure.message);
+      if (!target || !cached) return;
+      const { kept, failed } = splitOptimistic(cached, failure.clientMessageId);
+      queryClient.setQueryData(["messages", target], kept);
+      // The composer was emptied when the bubble was drawn. Hand the text back so
+      // a rejected message is one the seller can still send, not one they retype.
+      const lost = failed.find(
+        (msg: any) => typeof msg?.content === "string" && msg.content
+      )?.content;
+      if (lost) setMessage((current) => (current ? current : lost));
+      // The sidebar's last line was drawn from the same bubble, so it goes back to
+      // the newest line the server has confirmed.
+      const previousLine = lastSettledContent(cached);
+      setChats((prevChats) =>
+        prevChats.map((chat) =>
+          chat.conversationId === target ? { ...chat, lastMessage: previousLine } : chat
+        )
+      );
+      queryClient.invalidateQueries({ queryKey: ["conversations"] });
+    };
+
     const handleMessage = (event: any) => {
       const data = JSON.parse(event.data);
+      if (data.type === "ERROR") {
+        handleSendFailure(data);
+        return;
+      }
       if (data.type === "MESSAGE_DELETED") {
         const gone = data.payload;
         // Only a thread that was opened has a cached list to edit; do not
