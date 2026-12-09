@@ -739,10 +739,17 @@ export const getCase = async (req: Request, res: Response, next: NextFunction) =
     // the buyer, then record it here" and the record is refused after the money has
     // left. The rule is the settle route's own, from one definition.
     let handPayoutBlocked: string | null = null;
+    let orderStamp: {
+      status: string | null;
+      needsReconciliationAt: Date | null;
+      reconciliationKind: string | null;
+      reconciliationReason: string | null;
+    } | null = null;
     if (isAdmin) {
       const order = await prisma.orders.findUnique({
         where: { id: String(req.params.orderId) },
         select: {
+          status: true,
           needsReconciliationAt: true,
           reconciliationReason: true,
           reconciliationKind: true,
@@ -752,10 +759,22 @@ export const getCase = async (req: Request, res: Response, next: NextFunction) =
       });
       const block = handPayoutBlockedByDispute(order ?? {});
       handPayoutBlocked = block.blocked ? block.message : null;
+      // Row 1302: the order's own state, for the screen that closes a case without a
+      // payout. A no-refund close on a pending_payment order completes the sale, and
+      // when it cannot, the order is stamped for the reconciliation queue - so the
+      // panel has to be able to say which of those happened rather than leaving the
+      // row looking exactly as it did before the click. Admin only: this is the
+      // operator's copy of the order, not the buyer's or the seller's.
+      orderStamp = {
+        status: order?.status ?? null,
+        needsReconciliationAt: order?.needsReconciliationAt ?? null,
+        reconciliationKind: order?.reconciliationKind ?? null,
+        reconciliationReason: order?.reconciliationReason ?? null,
+      };
     }
     return res
       .status(200)
-      .json({ case: shown, events, handPayoutBlocked, role: isAdmin ? "admin" : isBuyer ? "buyer" : "seller" });
+      .json({ case: shown, events, handPayoutBlocked, orderStamp, role: isAdmin ? "admin" : isBuyer ? "buyer" : "seller" });
   } catch (error: any) {
     return next(error);
   }

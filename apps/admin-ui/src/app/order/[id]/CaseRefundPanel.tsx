@@ -3,6 +3,7 @@ import React, { useEffect, useState } from 'react';
 import { CheckCircle2, Loader2 } from "lucide-react";
 import axiosInstance from 'apps/admin-ui/src/utils/axiosInstance';
 import { formatEgp } from "@/utils/format-currency";
+import { noRefundConfirmation, REPLACEMENT_SENTENCE } from "../../../utils/case-close-copy";
 
 /**
  * The screen a hand refund was missing.
@@ -24,6 +25,8 @@ import { formatEgp } from "@/utils/format-currency";
 type CaseRow = {
   id: string;
   refundStatus?: string | null;
+  /** Row 1302: a decided case is closed to further decisions; reopen is its control. */
+  decidedAt?: string | null;
   decisionAmountMinor?: number | null;
   refundOwedMinor?: number | null;
 };
@@ -34,7 +37,7 @@ const stateWords = (status?: string | null): string => {
   return (status ?? "no refund").replace(/_/g, " ");
 };
 
-export default function CaseRefundPanel({ orderId, orderRef }: { orderId: string; orderRef: string }) {
+export default function CaseRefundPanel({ orderId, orderRef, orderStatus }: { orderId: string; orderRef: string; orderStatus?: string | null }) {
   const [row, setRow] = useState<CaseRow | null>(null);
   const [loading, setLoading] = useState(true);
   const [reference, setReference] = useState('');
@@ -52,6 +55,16 @@ export default function CaseRefundPanel({ orderId, orderRef }: { orderId: string
   // back. One sentence for all three told an admin the payout was recorded when it
   // was not - and told them the buyer had been told, which nothing does.
   const [settledNote, setSettledNote] = useState<string | null>(null);
+  // Row 1302: the two closes that pay nobody, and what the last one did. `closing`
+  // is the outcome being confirmed, never a boolean, because the two outcomes carry
+  // different sentences and one of them is about money.
+  const [closing, setClosing] = useState<"no_refund" | "replacement" | null>(null);
+  const [closeNote, setCloseNote] = useState<string | null>(null);
+  const [orderStamp, setOrderStamp] = useState<{
+    status?: string | null;
+    reconciliationKind?: string | null;
+    needsReconciliationAt?: string | null;
+  } | null>(null);
 
   useEffect(() => {
     let live = true;
@@ -119,6 +132,35 @@ export default function CaseRefundPanel({ orderId, orderRef }: { orderId: string
     }
   };
 
+  // Row 1302. The route existed and nothing on any screen called it, so a case that
+  // could not be paid by hand was a dead end. After either close the panel re-reads
+  // the case and the order's stamp: a control that changes something and then looks
+  // the same as before is how a person presses twice.
+  const closeCase = async (outcome: "no_refund" | "replacement") => {
+    setPosting(true);
+    setFailure(null);
+    setCloseNote(null);
+    try {
+      await axiosInstance.post(`/order/api/cases/${row.id}/decision`, { outcome });
+      const res = await axiosInstance.get(`/order/api/cases/${orderId}`);
+      setRow(res?.data?.case ?? row);
+      setOrderStamp(res?.data?.orderStamp ?? null);
+      setCloseNote(
+        outcome === "no_refund"
+          ? "Closed with no refund. The case is decided and no money was sent to the buyer."
+          : "Closed as a replacement. The case is decided and no money was sent to the buyer."
+      );
+      setClosing(null);
+    } catch (err: any) {
+      setFailure(
+        err?.response?.data?.message ||
+          "The case was not closed. Nothing was decided; the reason is above if the server gave one."
+      );
+    } finally {
+      setPosting(false);
+    }
+  };
+
   return (
     <section className="mb-10" aria-labelledby="case-refund-heading">
       <div className="bg-gray-800/80 rounded-xl shadow-lg p-6 border border-amber-700/40">
@@ -161,6 +203,75 @@ export default function CaseRefundPanel({ orderId, orderRef }: { orderId: string
             </dd>
           </div>
         </dl>
+
+        {/* Row 1302: the closes that pay nobody. Offered only while the case is still
+            open - a decided case has its own control, reopen, and offering a second
+            decision here would be a button that always refuses. */}
+        {!row.decidedAt && (
+          <div className="mt-2 mb-5 border-t border-gray-700 pt-5">
+            <h3 className="text-sm font-semibold text-gray-200 mb-2">
+              Close this case without paying the buyer
+            </h3>
+            {closing === null ? (
+              <div className="flex flex-wrap gap-3">
+                <button
+                  type="button"
+                  onClick={() => setClosing("no_refund")}
+                  disabled={posting}
+                  className="px-4 py-2 rounded-md border border-gray-600 text-gray-200 hover:bg-gray-700 disabled:opacity-60"
+                >
+                  Close with no refund
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setClosing("replacement")}
+                  disabled={posting}
+                  className="px-4 py-2 rounded-md border border-gray-600 text-gray-200 hover:bg-gray-700 disabled:opacity-60"
+                >
+                  Close as a replacement
+                </button>
+              </div>
+            ) : (
+              <div className="rounded-lg border border-amber-600/50 bg-amber-950/30 p-4">
+                <p className="text-sm text-amber-200 mb-3">
+                  {closing === "no_refund"
+                    ? noRefundConfirmation(orderStatus)
+                    : REPLACEMENT_SENTENCE}
+                </p>
+                <div className="flex flex-wrap gap-3">
+                  <button
+                    type="button"
+                    onClick={() => closeCase(closing)}
+                    disabled={posting}
+                    className="px-4 py-2 rounded-md bg-amber-600 text-white font-semibold hover:bg-amber-500 disabled:opacity-60 flex items-center gap-2"
+                  >
+                    {posting && <Loader2 className="animate-spin w-4 h-4" />}
+                    Yes, close the case
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setClosing(null)}
+                    disabled={posting}
+                    className="px-4 py-2 rounded-md border border-gray-600 text-gray-300 hover:bg-gray-700"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            )}
+            {closeNote && (
+              <p className="text-sm text-emerald-300 mt-3" role="status">
+                {closeNote}
+              </p>
+            )}
+            {orderStamp?.reconciliationKind === "completion_refused" && (
+              <p className="text-sm text-amber-300 mt-2" role="status">
+                The order could not complete, so it is stamped for the reconciliation queue and a
+                person has to clear it there.
+              </p>
+            )}
+          </div>
+        )}
 
         {waiting && (
           <>

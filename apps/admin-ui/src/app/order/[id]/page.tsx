@@ -300,7 +300,11 @@ const Page = () => {
         {/* A hand refund is settled here, on the order it belongs to: the queue
             refuses these rows on purpose and sends a person to the order. */}
         {order.refundStatus === "manual_pending" && (
-          <CaseRefundPanel orderId={order.id} orderRef={`Order #${order.id.slice(-6)}`} />
+          <CaseRefundPanel
+            orderId={order.id}
+            orderRef={`Order #${order.id.slice(-6)}`}
+            orderStatus={order.status}
+          />
         )}
 
         <div className="border-t border-gray-800 my-10" />
