@@ -160,7 +160,7 @@ export default function Home() {
               <li>Alcohol.</li>
               <li>Tobacco products, smokeable products, e-cigarettes, and e-liquid.</li>
               <li>
-                Drugs and certain herbal substances, including substances used for recreational and medicinal purposes, regardless of their legality. <br /> &nbsp;&nbsp;&nbsp; We prohibit depictions of these substances in listing photos, as well as listings for instructions or materials intended to create such items.
+                Drugs and certain herbal substances, including substances used for recreational and medicinal purposes, regardless of their legality. We prohibit depictions of these substances in listing photos, as well as listings for instructions or materials intended to create such items.
               </li>
               <li>
                 Drug paraphernalia, including, for example: items with a carburetor; slides and/or items with a slide; bongs and bubblers; vaporizers and their components.
@@ -247,7 +247,7 @@ export default function Home() {
 <p className="  mb-3  text-gray-700 ml-4 font-bold text-[20px]">The following items are not allowed on Bingo:</p>
  <ul className="list-decimal list-inside space-y-2 mt-2 text-gray-500 ml-6">
         <li>Content which directly or indirectly contains violent or degrading commentary against protected classes.</li>
-        <li>Items that support or commemorate current or historical hate groups or their leaders, including propaganda or collectibles.<br/> &nbsp;  Examples of hate groups include Nazi or Neo-Nazi groups, white supremacist groups, misogynist groups, anti-immigrant.</li>
+        <li>Items that support or commemorate current or historical hate groups or their leaders, including propaganda or collectibles. Examples of hate groups include Nazi or Neo-Nazi groups, white supremacist groups, misogynist groups, anti-immigrant.</li>
         <li>Items that contain slurs or derogatory terms in reference to protected classes.</li>
       </ul>
 

@@ -3,17 +3,18 @@
 // wherever someone pressed return - a third of the way across, with the rest of the
 // sentence back at the left margin - instead of wrapping on the container.
 //
-// The 183 inside paragraphs are gone, and the one that split a sentence inside a
-// list item ("the Egyptian <br /> Endangered Species Act") went with them. What is
-// left is 134 breaks that separate blocks rather than words: 90 directly in a
-// <section> between elements, 41 inside an <li> (a <strong> or heading label from
+// The 183 inside paragraphs are gone, and so are the three inside list items where
+// prose ran on both sides of the break - "the Egyptian <br /> Endangered Species
+// Act", and the two that cut a numbered item in half at a sentence boundary. What
+// is left is 132 breaks that separate blocks rather than words: 90 directly in a
+// <section> between elements, 39 inside an <li> (a <strong> or heading label from
 // the body under it, or one block from the next), 2 in a div and 1 in an ol. They
 // are named here per page and per container, so a new hard break anywhere fails,
 // and the rule below keeps every one of them out of the middle of a sentence.
 //
-// The 10 &nbsp; entities that did not belong to a break are named too, so the
-// hand-spacing that is still in the pages stays visible: 6 in one paragraph in
-// prohibites holding "Corning" and "Ware" apart, 4 in two of its list items.
+// The 6 &nbsp; entities that did not belong to a break are named too, so the
+// hand-spacing that is still in the pages stays visible: all six in one paragraph in
+// prohibites, holding "Corning" and "Ware" apart.
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
@@ -94,7 +95,7 @@ describe("policy pages wrap on their container instead of breaking by hand", () 
       handmade: { section: 16 },
       intellectual: { section: 8 },
       "off-platform": {},
-      prohibites: { section: 20, ul: 2, li: 3 },
+      prohibites: { section: 20, ul: 2, li: 1 },
       purchies: { section: 12 },
       "seller-policy": { section: 3, li: 38 },
     });
@@ -107,11 +108,11 @@ describe("policy pages wrap on their container instead of breaking by hand", () 
       for (const b of breaks) {
         const before = b.before.trimEnd();
         const after = b.after.trimStart();
-        // A break is structural when a tag or nothing sits on one side of it, or when
-        // the text before it has finished a sentence. It is mid-sentence when prose
-        // runs straight through it, which is how "the Egyptian / Endangered Species
-        // Act" read.
-        const openBefore = before === "" || before.endsWith(">") || /[.:!?]$/.test(before);
+        // A break is structural only when a tag or nothing sits on one side of it.
+        // Prose on both sides means the reader gets a line ending they cannot explain,
+        // whether it falls mid-sentence ("the Egyptian / Endangered Species Act") or
+        // at a full stop in the middle of a numbered item.
+        const openBefore = before === "" || before.endsWith(">");
         const openAfter = after === "" || after.startsWith("<");
         if (!openBefore && !openAfter) hits.push(`${name}:${b.line} "${before.slice(-40)}|${after.slice(0, 40)}"`);
       }
@@ -125,6 +126,6 @@ describe("policy pages wrap on their container instead of breaking by hand", () 
       const { nbsp } = scan(readFileSync(join(dir, name, "page.tsx"), "utf8"));
       if (Object.keys(nbsp).length > 0) counted[name] = nbsp;
     }
-    expect(counted).toEqual({ prohibites: { p: 6, li: 4 } });
+    expect(counted).toEqual({ prohibites: { p: 6 } });
   });
 });
