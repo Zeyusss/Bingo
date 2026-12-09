@@ -33,6 +33,10 @@ import {
   reauthRefusal,
   settlementForDestination,
 } from "../../packages/utils/seller-payout-destinations";
+import {
+  SETTLEMENT_WINDOW_BY_TYPE,
+  settlementWindowForType,
+} from "../../packages/utils/seller-withdrawal";
 
 const today = payoutRailConfig({
   PAYOUT_LIVE_TYPES: "vodafone,etisalat,orange,bank_wallet,bank_card,instant_bank,post,manual_bank_transfer",
@@ -248,11 +252,77 @@ describe("the settlement promise", () => {
         type,
         settlement: {
           known: false,
-          label: "No settlement time is agreed yet: we do not have an account to send this payout from.",
+          label:
+            "No settlement time is agreed yet for this destination, so nothing here can promise when the money lands.",
         },
       });
     }
     expect(settlementForDestination("instapay")).toBeNull();
+  });
+
+  it("has an entry for every destination type, so a type cannot exist on one side only", () => {
+    // The window table is the source of truth for what a channel publishes and
+    // DESTINATION_TYPES is the source of truth for which types exist. A type added to one and
+    // not the other used to fall back silently; this fails instead. Null is an answer, "no
+    // window published", and absence is not.
+    expect(Object.keys(SETTLEMENT_WINDOW_BY_TYPE).sort()).toEqual([...DESTINATION_TYPES].sort());
+    // Which types publish a window, pinned. Adding one for a global rail changes what a seller
+    // is promised, so it is a decision that edits this list rather than a quiet table entry.
+    expect(DESTINATION_TYPES.filter((type) => settlementWindowForType(type) !== null)).toEqual([
+      "vodafone",
+      "etisalat",
+      "orange",
+      "bank_wallet",
+      "bank_card",
+      "instant_bank",
+      "post",
+    ]);
+  });
+
+  it("reads the window table for the destination answer too, so the two cannot disagree", () => {
+    // A table where the two sets differ: a non-Paymob rail that publishes a window, and a
+    // Paymob channel that publishes none. Both answers have to follow the table, which is what
+    // makes this about the source of truth rather than about today's coincidence that the
+    // window set and the issuer set are the same seven.
+    const table = {
+      ...SETTLEMENT_WINDOW_BY_TYPE,
+      wise: { kind: "hours" as const, label: "Arrives within a few hours" },
+      vodafone: null,
+    };
+    expect(settlementForDestination("wise", table)).toMatchObject({
+      known: true,
+      promise: { label: "Arrives within a few hours" },
+    });
+    expect(settlementForDestination("vodafone", table)).toMatchObject({ known: false });
+    // The real table still answers the seven, so the lines above are about the table.
+    expect(settlementForDestination("vodafone")).toMatchObject({ known: true });
+    // The reachability half of the row: a rail can be live and still publish no window, so a
+    // live non-Paymob rail reaches the approval list as the unscheduled answer alone.
+    const wiseLive = payoutRailConfig({ PAYOUT_LIVE_TYPES: "wise" });
+    expect(destinationCapability("wise", wiseLive)?.payable).toBe(true);
+    expect(settlementForDestination("wise")).toMatchObject({ known: false });
+  });
+
+  it("says the window is missing, not the account, on a rail that is live and publishes none", () => {
+    // The reviewer's defect: the unscheduled answer said "we do not have an account to send this
+    // payout from", which is false on a rail that is live. Wise is live in this state, and the
+    // reason it has no window is that none is agreed, not that we cannot send the money. One
+    // sentence answers both states, so it has to be true in both: it names the missing window
+    // and stops there. This case is the reachability half of the row; the injected table above
+    // is what shows the answer follows the table rather than agreeing with it today.
+    const wiseLive = payoutRailConfig({ PAYOUT_LIVE_TYPES: "wise" });
+    expect(destinationCapability("wise", wiseLive)?.payable).toBe(true);
+    const live = settlementForDestination("wise");
+    expect(live?.known).toBe(false);
+    const label = (live as { label: string }).label;
+    expect(label).toBe(
+      "No settlement time is agreed yet for this destination, so nothing here can promise when the money lands.",
+    );
+    // The claim that was untrue: an account we do not have.
+    expect(label).not.toMatch(/account/i);
+    // The same sentence is what a seller sees on a rail we have no account on, so it has to be
+    // true there as well rather than only on the live one.
+    expect(settlementForDestination("paypal")).toMatchObject({ known: false, label });
   });
 });
 

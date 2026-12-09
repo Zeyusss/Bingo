@@ -14,12 +14,16 @@ import {
   COUNTED_TOWARD_CAPS,
   MINIMUM_MINOR_BY_ISSUER,
   PAYOUT_ISSUERS,
+  SETTLEMENT_NOT_SCHEDULED,
+  SETTLEMENT_WINDOW_BY_TYPE,
   WALLET_CAP_MINOR,
   WALLET_ISSUERS,
   isBankIssuer,
   isPayoutIssuer,
   isWalletIssuer,
+  settlementChoicesFor,
   settlementForIssuer,
+  settlementWindowForType,
   withdrawalAmountRefusal,
 } from "../../packages/utils/seller-withdrawal";
 
@@ -160,5 +164,56 @@ describe("the wallet caps, which are per recipient and not per shop", () => {
     // passed this check and the rail refused the second at send time. A declined or
     // cancelled row stops counting by its own status, so the headroom comes back.
     expect([...COUNTED_TOWARD_CAPS]).toEqual(["pending", "approved"]);
+  });
+});
+
+describe("what an approval may promise", () => {
+  it("offers a channel's own window where one is published, and nothing else where none is", () => {
+    // The table in both directions: every entry with a window offers the unscheduled answer
+    // and that window's own label, and every null entry offers the unscheduled answer alone.
+    let withWindow = 0;
+    let withoutWindow = 0;
+    for (const [type, window] of Object.entries(SETTLEMENT_WINDOW_BY_TYPE)) {
+      const choices = settlementChoicesFor(type);
+      if (window) {
+        withWindow += 1;
+        expect({ type, choices }).toEqual({ type, choices: [SETTLEMENT_NOT_SCHEDULED, window.label] });
+      } else {
+        withoutWindow += 1;
+        expect({ type, choices }).toEqual({ type, choices: [SETTLEMENT_NOT_SCHEDULED] });
+      }
+    }
+    // Counted, so a table that quietly lost its windows cannot pass by looping over fewer.
+    expect(withWindow).toBe(PAYOUT_ISSUERS.length);
+    expect(withoutWindow).toBe(Object.keys(SETTLEMENT_WINDOW_BY_TYPE).length - PAYOUT_ISSUERS.length);
+  });
+
+  it("follows the window table, not the payout-issuer list", () => {
+    // The defect this row closes: the list was decided by isPayoutIssuer, so a global rail
+    // with a published window could still only be recorded as unscheduled, and a Paymob
+    // channel whose window had been withdrawn would still have offered one. Both directions
+    // are asserted here, on a table that differs from the real one in exactly those two keys.
+    expect(isPayoutIssuer("wise")).toBe(false);
+    const table = {
+      ...SETTLEMENT_WINDOW_BY_TYPE,
+      wise: { kind: "hours" as const, label: "Arrives within a few hours" },
+      post: null,
+    };
+    expect(settlementChoicesFor("wise", table)).toEqual([
+      SETTLEMENT_NOT_SCHEDULED,
+      "Arrives within a few hours",
+    ]);
+    expect(settlementChoicesFor("post", table)).toEqual([SETTLEMENT_NOT_SCHEDULED]);
+    // The real table is untouched by that, which is what makes the two lines above about the
+    // table rather than about the type: post still publishes its window here.
+    expect(settlementChoicesFor("post")).toHaveLength(2);
+  });
+
+  it("answers nothing for a type the table does not know, rather than guessing a window", () => {
+    expect(settlementWindowForType("instapay")).toBeNull();
+    expect(settlementChoicesFor("instapay")).toEqual([SETTLEMENT_NOT_SCHEDULED]);
+    expect(settlementChoicesFor(null)).toEqual([SETTLEMENT_NOT_SCHEDULED]);
+    expect(settlementChoicesFor(undefined)).toEqual([SETTLEMENT_NOT_SCHEDULED]);
+    expect(settlementWindowForType("  wise  ")).toBeNull();
   });
 });
