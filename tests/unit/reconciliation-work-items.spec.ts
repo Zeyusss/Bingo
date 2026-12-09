@@ -38,6 +38,7 @@ jest.mock("@packages/libs/logs/structured-logger", () => ({
 }));
 
 import prisma from "@packages/libs/prisma";
+import { COMPLETE_SENTENCE } from "../../apps/order-service/src/utils/order-expiry-decision";
 import { applyExpiryDecision } from "../../apps/order-service/src/utils/order-expiry-decision";
 import { writeAuditLog } from "@packages/libs/audit/audit-log";
 import {
@@ -351,7 +352,9 @@ describe("recording a decision", () => {
       decision: "payment_taken",
       landing: "complete",
       reason: null,
-      sentence: "Completes the order as Paid, takes its units, and clears the stamp in the same write.",
+      // The applier's own sentence rather than a copy of it: this mock stands in for what the
+      // applier returns, and a copied sentence drifts from the one the screen actually shows.
+      sentence: COMPLETE_SENTENCE,
       orderStatus: "pending_payment",
       refundKind: "none",
     });

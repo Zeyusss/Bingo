@@ -20,7 +20,10 @@ import {
   CLEAR_STAMP_SENTENCE,
   COMPLETE_SENTENCE,
   HOLD_SENTENCE,
+  CAPTURE_UNKNOWN_SENTENCE,
+  CAPTURE_UNSUPPORTED_SENTENCE,
   ORDER_MISSING_SENTENCE,
+  PAYMENT_NOT_CAPTURED_SENTENCE,
   ROW_DECIDED_SENTENCE,
   applyExpiryDecision,
   expiryDecisionOptions,
@@ -40,6 +43,10 @@ jest.mock("../../apps/order-service/src/utils/stock-reservation", () => ({
   releaseReservation: jest.fn(async () => ({ released: 1, stuck: 0 })),
 }));
 
+import {
+  captureStateAtProvider,
+  isUnsupportedCaptureRail,
+} from "../../apps/order-service/src/utils/payment-capture";
 import { cancelOrderClaim } from "../../apps/order-service/src/utils/order-cancel";
 import { releaseReservation } from "../../apps/order-service/src/utils/stock-reservation";
 
@@ -390,9 +397,16 @@ const INPUT = {
   now: new Date("2026-12-09T08:00:00Z"),
 };
 
-const deps = (client: any, completeOrder: jest.Mock = jest.fn(async (_order: any) => ({ completed: true }))) => ({
+const deps = (
+  client: any,
+  completeOrder: jest.Mock = jest.fn(async (_order: any) => ({ completed: true })),
+  // "captured" by default: every case about the completion is about the completion, and the cases
+  // that are about the provider's answer pass their own.
+  readCaptureState: jest.Mock = jest.fn(async () => "captured"),
+) => ({
   prisma: client,
   completeOrder,
+  readCaptureState,
 });
 
 const writes = (calls: Call[], model: string, op = "updateMany") =>
@@ -779,5 +793,131 @@ describe("the options the screen renders are the plans the handler runs", () => 
     const notRefundable = expiryDecisionOptions(CANCELLED_UNSTAMPED);
     expect(notRefundable.find((option) => option.decision === "payment_refunded")!.refundAmountMinor).toBeNull();
     expect(notRefundable.find((option) => option.decision === "payment_taken")!.refundAmountMinor).toBeNull();
+  });
+});
+
+describe("payment_taken asks the provider before it records a sale", () => {
+  const CARD: ExpiryOrderFacts = {
+    ...PENDING_STAMPED,
+    paymentMethod: "Credit Card",
+    paymentIntentId: "pi_1",
+  };
+  const answer = (state: string) => jest.fn(async () => state);
+
+  it("asks about the order's own payment, and refuses a payment the provider says was never taken", async () => {
+    const { client, calls } = fakeClient({ order: CARD });
+    const completeOrder = jest.fn(async () => ({ completed: true }));
+    const readCaptureState = answer("not-captured");
+
+    const result = await applyExpiryDecision(
+      deps(client, completeOrder, readCaptureState),
+      { ...INPUT, decision: "payment_taken" },
+    );
+
+    expect(readCaptureState).toHaveBeenCalledWith({
+      id: "order-1",
+      paymentMethod: "Credit Card",
+      paymentIntentId: "pi_1",
+    });
+    expect(result.arm).toBe("refused");
+    expect(result.reason).toBe("payment_not_captured");
+    expect(result.sentence).toBe(PAYMENT_NOT_CAPTURED_SENTENCE);
+    // Nothing was changed: no completion, no order write, no row write, so the row is still work.
+    expect(completeOrder).not.toHaveBeenCalled();
+    expect(calls.filter((call) => call.model === "orders" && call.op !== "findUnique")).toHaveLength(0);
+    expect(writes(calls, "reconciliation_work_items")).toHaveLength(0);
+  });
+
+  it("refuses on a provider it could not read, and says so rather than guessing", async () => {
+    const { client, calls } = fakeClient({ order: CARD });
+    const completeOrder = jest.fn(async () => ({ completed: true }));
+    const result = await applyExpiryDecision(deps(client, completeOrder, answer("unknown")), {
+      ...INPUT,
+      decision: "payment_taken",
+    });
+
+    expect(result.arm).toBe("refused");
+    expect(result.reason).toBe("capture_unknown");
+    expect(result.sentence).toBe(CAPTURE_UNKNOWN_SENTENCE);
+    expect(completeOrder).not.toHaveBeenCalled();
+    expect(writes(calls, "reconciliation_work_items")).toHaveLength(0);
+  });
+
+  it("refuses when the read answers that the rail has no implementation, on a rail the plan let through", async () => {
+    // The plan refuses the unsupported rail before this read runs (the case below proves that), so in
+    // production this arm is the applier's own last line rather than the path a Paymob order takes:
+    // it fires for a caller that reaches the applier without the plan, or for a rail the helper does
+    // not yet know and the read does. Driving it here with a card order and a read that answers
+    // not-supported is what keeps it honest - a case that used a Paymob order would pass on the
+    // plan's refusal and never reach this branch at all.
+    const { client, calls } = fakeClient({
+      order: { ...PENDING_STAMPED, paymentMethod: "Credit Card", paymentIntentId: "pi_1" },
+    });
+    const completeOrder = jest.fn(async () => ({ completed: true }));
+    const result = await applyExpiryDecision(deps(client, completeOrder, answer("not-supported")), {
+      ...INPUT,
+      decision: "payment_taken",
+    });
+
+    expect(result.arm).toBe("refused");
+    expect(result.reason).toBe("capture_unsupported");
+    expect(result.sentence).toBe(CAPTURE_UNSUPPORTED_SENTENCE);
+    expect(completeOrder).not.toHaveBeenCalled();
+    expect(writes(calls, "reconciliation_work_items")).toHaveLength(0);
+  });
+
+  it("records the sale the provider confirms, and clears the stamp in the same landing", async () => {
+    const { client, calls } = fakeClient({ order: CARD });
+    const completeOrder = jest.fn(async (order: any) => {
+      order.status = "Paid";
+      order.needsReconciliationAt = null;
+      return { completed: true };
+    });
+    const result = await applyExpiryDecision(deps(client, completeOrder, answer("captured")), {
+      ...INPUT,
+      decision: "payment_taken",
+    });
+
+    expect(completeOrder).toHaveBeenCalledTimes(1);
+    expect(result.arm).toBe("applied");
+    expect(result.landing).toBe("complete");
+    expect(result.sentence).toBe(COMPLETE_SENTENCE);
+    expect(writes(calls, "reconciliation_work_items")).toHaveLength(1);
+  });
+
+  it("completes a cash order without asking a provider, because no provider holds its money", async () => {
+    // The real capture read, not a mock: cash returns not-applicable before any provider is loaded,
+    // so a completion here is the proof that no provider was asked.
+    const { client } = fakeClient({
+      order: { ...PENDING_STAMPED, paymentMethod: "Cash on Delivery", paymentIntentId: null },
+    });
+    const completeOrder = jest.fn(async (order: any) => {
+      order.status = "Paid";
+      order.needsReconciliationAt = null;
+      return { completed: true };
+    });
+    const result = await applyExpiryDecision(
+      { prisma: client, completeOrder, readCaptureState: captureStateAtProvider },
+      { ...INPUT, decision: "payment_taken" },
+    );
+
+    expect(result.arm).toBe("applied");
+    expect(result.landing).toBe("complete");
+    expect(completeOrder).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not ask when the order is already Paid: that landing only clears a foreign stamp", async () => {
+    const { client } = fakeClient({
+      order: { ...PAID_STAMPED, paymentMethod: "Credit Card", paymentIntentId: "pi_1" },
+    });
+    const readCaptureState = jest.fn(async () => "not-captured");
+    const result = await applyExpiryDecision(deps(client, jest.fn(), readCaptureState), {
+      ...INPUT,
+      decision: "payment_taken",
+    });
+
+    expect(result.arm).toBe("applied");
+    expect(result.landing).toBe("clear_stamp");
+    expect(readCaptureState).not.toHaveBeenCalled();
   });
 });
