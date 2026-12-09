@@ -277,6 +277,11 @@ describe("GET /seller/api/get-seller/:id", () => {
 
   it("does not select or serialize the reviewer account id", async () => {
     const res = await callGetSellerInfo();
+    // Positive control: an empty review list names no account either, so pin the
+    // reviews that should be here before asserting what they leave out.
+    expect(res.body.shop.reviews.map((r: any) => r.id)).toEqual(
+      expect.arrayContaining([visibleReview.id, legacyReview.id])
+    );
     const reviewSelect = db.shops.findFirst.mock.calls[0][0].select.reviews.select;
     expect(reviewSelect.user.select).not.toHaveProperty("id");
     expect(reviewSelect.user.select.avatar).toEqual({ select: { url: true } });
