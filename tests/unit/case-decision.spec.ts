@@ -426,7 +426,16 @@ describe("cash writes no ledger row until an admin settles it", () => {
     expect(settleReservationWrites).toHaveLength(0);
     expect(prisma.__tx.orders.updateMany).toHaveBeenCalledWith({
       where: { id: "order-1", refundStatus: "manual_pending" },
-      data: { refundStatus: "refunded", refundOwedMinor: null, refundSettledBaseMinor: null, refundNote: null },
+      data: {
+        refundStatus: "refunded",
+        // Row 1287: the payout is money that moved, so the queue clear carries the
+        // marker too - the row had none, so this is the first figure it can vouch for.
+        refundSettledMinor: 80_00,
+        refundSettledAt: expect.any(Date),
+        refundOwedMinor: null,
+        refundSettledBaseMinor: null,
+        refundNote: null,
+      },
     });
     expect(prisma.__tx.orders.updateMany.mock.calls[0][0].data).not.toHaveProperty("refundedMinor");
     // The reversal commits with the status: the writer reads this order's rows through
@@ -591,6 +600,77 @@ describe("which refund statuses mean money moved", () => {
     expect(moneyMovedByRefundStatus("part_settled")).toBe(false);
     expect(moneyMovedByRefundStatus(null)).toBe(false);
     expect(moneyMovedByRefundStatus(undefined)).toBe(false);
+  });
+});
+
+// Row 1287. The settle records the payout in the platform ledger, closes the case and
+// clears the order out of the queue, all in one transaction - and it used to leave the
+// order's settled marker at zero with no settled timestamp, so a row the platform had
+// paid cash out on said nothing had come back. No money reader shows it today (revenue
+// asks the status first and a refunded row answers from `refundedMinor`), but four
+// writers price a base from the marker and are safe only because each refuses a refunded
+// order before it reads: this is the record gap that keeps that trap from being one edit
+// away from opening.
+describe("the hand settle records the money it moved (row 1287)", () => {
+  const decidedByHand = (extra: Record<string, any> = {}) => {
+    prisma.order_cases.findUnique.mockResolvedValue({
+      ...openCase,
+      status: "decided",
+      decidedAt: new Date(),
+      decisionAmountMinor: 80_00,
+      refundStatus: "manual_pending",
+      refundKey: "case-refund-case-1",
+      reopenedAt: null,
+    });
+    prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: 80_00, shopId: "shop-1", ...extra });
+  };
+  // The settle's own write to the order, chosen by the status it sets rather than by
+  // position, because the seller-ledger writer runs in this same transaction.
+  const queueClear = () =>
+    prisma.__tx.orders.updateMany.mock.calls
+      .map(([arg]: any[]) => arg)
+      .find((arg: any) => arg?.data?.refundStatus === "refunded");
+
+  it("stamps the settled marker with the payout it just made", async () => {
+    decidedByHand();
+    const result = await settleManualRefund({ caseId: "case-1", adminId: "admin-1", reference: "vodafone-1" });
+    expect(result).toEqual({ ok: true });
+    const write = queueClear();
+    expect(write).toBeTruthy();
+    // The row had no marker, so this payout is the first money it can vouch for, and it
+    // is written at the payout - the figure the ledger row above it carries - not at the
+    // decision, which a provider refund may have paid part of.
+    expect(write.data.refundSettledMinor).toBe(80_00);
+    expect(write.data.refundSettledAt).toBeInstanceOf(Date);
+    // The obligation and the base it was priced against still leave with the queue row.
+    expect(write.data.refundOwedMinor).toBeNull();
+    expect(write.data.refundSettledBaseMinor).toBeNull();
+  });
+
+  it("adds the payout to the marker a partial provider settle left, instead of restating it", async () => {
+    // 30.00 of the 80.00 decision came back at the provider after it was made, so the
+    // hand payout is the 50.00 remainder - and the marker has to end at 80.00. Assigning
+    // the payout instead of adding it would leave the row claiming 50.00 moved when 80.00
+    // had.
+    decidedByHand({ refundSettledMinor: 30_00, refundSettledBaseMinor: 0 });
+    const result = await settleManualRefund({ caseId: "case-1", adminId: "admin-1", reference: "vodafone-1" });
+    expect(result).toEqual({ ok: true });
+    expect(prisma.__tx.ledger_entries.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ entryType: "cod_settlement", amountMinor: 50_00 }),
+    });
+    const write = queueClear();
+    expect(write.data.refundSettledMinor).toEqual({ increment: 50_00 });
+    expect(write.data.refundSettledAt).toBeInstanceOf(Date);
+  });
+
+  it("writes no marker when it refuses a decision the provider has already covered", async () => {
+    // 80.00 decided and 80.00 already back at the provider: there is no hand payout, and
+    // the refusal must not stamp a settle that did not happen.
+    decidedByHand({ refundSettledMinor: 80_00, refundSettledBaseMinor: 0 });
+    const result = await settleManualRefund({ caseId: "case-1", adminId: "admin-1", reference: "vodafone-1" });
+    expect(result).toMatchObject({ ok: false, code: 409, reason: "settled_at_or_above_decision" });
+    expect(prisma.__tx.orders.updateMany).not.toHaveBeenCalled();
+    expect(prisma.__tx.ledger_entries.create).not.toHaveBeenCalled();
   });
 });
 
