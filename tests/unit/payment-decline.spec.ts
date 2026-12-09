@@ -63,7 +63,22 @@ describe("paymentDeclineOf", () => {
     expect(paymentDeclineOf(declined)).toEqual({
       reason: "Your card was declined.",
       line: "Your card payment did not go through. Your card was declined.",
+      closesOnItsOwn: true,
     });
+  });
+
+  // Row 1184. The page promised that an order waiting on a declined payment closes on its
+  // own, which stopped being true when the order was stamped for reconciliation: the
+  // abandonment sweep excludes a stamped order. The decline is still true and still shown;
+  // the promise about what happens next is what goes.
+  it("stops promising the order closes itself once a person is holding it", () => {
+    const stamped = { ...declined, underReview: true };
+    const decline = paymentDeclineOf(stamped);
+
+    expect(decline?.line).toBe("Your card payment did not go through. Your card was declined.");
+    expect(decline?.closesOnItsOwn).toBe(false);
+    // The same row before the stamp: the promise is what the block was written for.
+    expect(paymentDeclineOf(declined)?.closesOnItsOwn).toBe(true);
   });
 
   it("spells the attempt count rather than printing a number", () => {

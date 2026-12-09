@@ -15,7 +15,11 @@ import {
 } from "../../utils/reconciliation-stock";
 import { completeOrders, CouponCapReachedError, OutOfStockError } from "./shared";
 import { stampedOrderStatuses } from "../../utils/reconciliation-statuses";
-import { DISPUTE_RECONCILIATION_REASON } from "@packages/utils/reconciliation-reason";
+import {
+  DISPUTE_RECONCILIATION_REASON,
+  isCompletionRefusedReconciliationReason,
+} from "@packages/utils/reconciliation-reason";
+import { captureStateAtProvider } from "../../utils/payment-capture";
 import {
   chargebackCloseReceipt,
   lostChargebackCloseable,
@@ -212,6 +216,56 @@ export const clearReconciliation = async (
         409,
         `${refund.completionRefusal} Nothing was changed and the reconciliation stamp is still on it.`,
       );
+    }
+
+    // A row stamped by a keep-the-money decision that could not complete the order asks the
+    // provider one question before anything is completed, released or claimed: was the money
+    // actually taken? The case recorded its refusal without that answer - it may have refused
+    // because the provider was unreadable, because the card was declined, or because the rail
+    // has no capture check at all - so the action a person takes here must not turn any of
+    // those into a sale. The arms say what the case's own arm said, so the queue and the case
+    // agree about the same row.
+    //
+    // Scoped to this one reason on purpose. Every other stamped row - stock released, a lost
+    // claim, a dispute - completes exactly as it did before and never asks for a capture
+    // state: those stamps are written about money the platform is already known to hold, and
+    // a guard on all of them would refuse rows that are the queue's whole purpose.
+    if (isCompletionRefusedReconciliationReason(order.reconciliationReason)) {
+      const capture = await captureStateAtProvider({
+        id: order.id,
+        paymentMethod: order.paymentMethod ?? null,
+        paymentIntentId: order.paymentIntentId ?? null,
+      });
+      if (capture === "unknown") {
+        logger.warning(
+          `Reconciliation clear refused for order ${order.id}: the provider could not be read, so whether the money was taken is unknown.`,
+        );
+        return sendApiError(
+          res,
+          409,
+          "The provider could not be read, so whether this order's money was taken is unknown, and a sale is not recorded on a guess. Nothing was changed and the reconciliation stamp is still on it.",
+        );
+      }
+      if (capture === "not-captured") {
+        logger.warning(
+          `Reconciliation clear refused for order ${order.id}: the provider does not report its intent as succeeded, so there is no sale to stand.`,
+        );
+        return sendApiError(
+          res,
+          409,
+          "The order's payment was never taken: the provider does not report its intent as succeeded, so there is no sale to stand. Nothing was changed and the reconciliation stamp is still on it.",
+        );
+      }
+      if (capture === "not-supported") {
+        logger.warning(
+          `Reconciliation clear refused for order ${order.id}: the capture check is not implemented for ${order.paymentMethod ?? "this payment rail"}.`,
+        );
+        return sendApiError(
+          res,
+          409,
+          "The capture check is not implemented for this order's payment rail (Paymob), so whether the money was taken cannot be asked, and a sale is not recorded without an answer. Nothing was changed and the reconciliation stamp is still on it.",
+        );
+      }
     }
 
     const lines: Array<OrderLine> = order.items ?? [];

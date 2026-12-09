@@ -88,6 +88,34 @@ it("still tells the buyer when the attempt recorded no reason", async () => {
   expect(screen.getByText(/We have no record of a payment for this order/)).toBeTruthy();
 });
 
+it("does not promise a stamped order will close on its own", async () => {
+  // Row 1184. A stamped order is one a person is deciding about, and both lifecycle sweeps
+  // leave it alone, so the promise is false on exactly these rows - on the same page that
+  // invites the buyer to pay again.
+  getMock.mockResolvedValue({
+    data: {
+      order: { ...declinedOrder, underReview: true },
+    },
+  });
+
+  render(<OrderPage />);
+
+  await waitFor(() =>
+    expect(
+      screen.getByText(
+        "Your card payment did not go through twice. Your card was declined.",
+      ),
+    ).toBeTruthy(),
+  );
+  const text = document.body.textContent ?? "";
+  // The decline is still said, and the retry is still offered.
+  expect(text).toContain("We have no record of a payment for this order");
+  expect(text).toContain("try the payment again");
+  // The false promise is gone, and nothing is written in its place.
+  expect(text).not.toContain("close on its own");
+  expect(text).toContain("from your cart.");
+});
+
 it("prints a human status and does not say Paid while the order waits", async () => {
   getMock.mockResolvedValue({ data: { order: declinedOrder } });
 

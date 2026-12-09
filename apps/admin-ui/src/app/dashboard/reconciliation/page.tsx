@@ -22,7 +22,9 @@ import { formatEgp } from "@packages/utils/currency";
 import { REFUND_DECIDED_STATES } from "@packages/utils/order-status";
 import { isCashOnDelivery } from "@packages/utils/payment-method";
 import {
+  COMPLETION_REFUSED_RECONCILIATION_REASON,
   DEFAULT_RECONCILIATION_REASON,
+  isCompletionRefusedReconciliationReason,
   isLostClaimReconciliationReason,
 } from "@packages/utils/reconciliation-reason";
 import {
@@ -83,6 +85,10 @@ const ownReason = (reason?: string | null) => {
   // says a short label beside that control and carries the whole sentence on it,
   // rather than trading a scannable column for a complete sentence.
   if (isLostClaimReconciliationReason(trimmed)) return "";
+  // The completion-refused sentence is said once, in the action cell, for the same
+  // reason: it is why the row's action exists, and a second copy in a 106px column is
+  // the sliver the lost-claim row already stopped printing.
+  if (isCompletionRefusedReconciliationReason(trimmed)) return "";
   return trimmed === DEFAULT_RECONCILIATION_REASON ? "" : trimmed;
 };
 
@@ -523,6 +529,24 @@ const ReconciliationQueuePage = () => {
                             carries its reason, and on this row it carries the action's
                             reason too rather than repeating it in a second paragraph. The
                             Order column keeps the id and the date, and nothing else. */}
+                        {/* Row 1184. The stamped sentence, in the cell where the action is,
+                            because it is the reason the action exists: the order did not
+                            complete, the money was kept, and a person decides. It is the
+                            shared constant rather than a second wording, so the row and the
+                            order cannot disagree. The generic note under the button stays on
+                            these rows too - that is about what pressing it does - and the
+                            button names both blocks. */}
+                        {isCompletionRefusedReconciliationReason(row.reconciliationReason) && (
+                          <div
+                            id={`completion-refused-why-${row.id}`}
+                            className="mb-1 max-w-[18rem] text-[11px] leading-snug text-gray-500"
+                          >
+                            <span className="block font-medium text-gray-700">
+                              The order did not complete
+                            </span>
+                            {COMPLETION_REFUSED_RECONCILIATION_REASON}
+                          </div>
+                        )}
                         {isLostClaimReconciliationReason(row.reconciliationReason) && (
                           <div
                             id={`lost-claim-why-${row.id}`}
@@ -598,9 +622,11 @@ const ReconciliationQueuePage = () => {
                               // this button does, so the button names it instead of printing a
                               // second block under itself.
                               aria-describedby={
-                                isLostClaimReconciliationReason(row.reconciliationReason)
-                                  ? `lost-claim-why-${row.id}`
-                                  : `action-why-${row.id}`
+                                isCompletionRefusedReconciliationReason(row.reconciliationReason)
+                                  ? `completion-refused-why-${row.id} action-why-${row.id}`
+                                  : isLostClaimReconciliationReason(row.reconciliationReason)
+                                    ? `lost-claim-why-${row.id}`
+                                    : `action-why-${row.id}`
                               }
                               className="inline-flex items-center gap-2 whitespace-nowrap rounded-lg border border-gray-300 px-3 py-1.5 text-xs font-medium text-gray-700 hover:border-gray-900 hover:bg-gray-900 hover:text-white focus:border-gray-900 focus:bg-gray-900 focus:text-white disabled:opacity-50"
                             >
