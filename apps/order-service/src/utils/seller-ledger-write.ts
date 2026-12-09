@@ -158,6 +158,13 @@ export type LedgerRefusal = {
   movementKey: string;
   entryType: string;
   amountMinor: number;
+  /**
+   * True when the amount is what could not be computed, so `amountMinor` is a placeholder and
+   * not a figure. A refusal collection is a record of money the wallet could not take: an
+   * entry that states a number nobody knows is a fabricated figure in a money record, and one
+   * that states zero reads as "nothing was lost". This says which it is.
+   */
+  amountUnknown?: boolean;
   reason:
     | "earning-unknown"
     | "reversal-unwritable"
@@ -495,6 +502,10 @@ export const syncSellerLedgerForOrder = async (
       // another pass can invalidate, so the conditional increment on the order's cap
       // document decides how much this dispute may actually debit (claimChargebackMinor).
       const earningMinor = Math.max(0, Math.round(Number(orderMoneyOf(order).sellerEarning ?? 0) * 100));
+      // One row for a per-order loss, however many disputes the order carries: the second
+      // dispute that finds the earning gone is the same loss, and a row per dispute is the
+      // refusal collection counting it twice.
+      let perOrderLossRecorded = false;
       for (const dispute of disputes) {
         if (dispute.state === "won") continue;
         const beforeRows = await recordedRowsOf();
@@ -522,15 +533,18 @@ export const syncSellerLedgerForOrder = async (
           disputes.length === 1 && !ownDebitWritten && legacyRowPresent;
         // What this dispute is asking the wallet for: the plan's capped amount, or, when the
         // plan found nothing left to take, what the bank says it took on this dispute.
-        // What the bank says it took, when the event carried a figure at all: Number(undefined)
-        // is NaN, and NaN would make the shortfall below read as zero and vanish.
+        // What the bank says it took, or null when the event carried no figure at all.
+        // Number(undefined) is NaN and NaN compares false against every bound, so a want built
+        // from it made the shortfall below read as zero and vanish: a figure that disappears
+        // without an error, in a money record. Unknown has to stay unknown here and reach the
+        // refusal as unknown, not as the earning this service guessed at.
         const bankTookMinor =
           typeof dispute.providerAmountMinor === "number" && Number.isFinite(dispute.providerAmountMinor)
             ? Math.max(0, Math.round(dispute.providerAmountMinor))
-            : earningMinor;
+            : null;
         const wantMinor = plan.entry
           ? plan.entry.amountMinor
-          : Math.min(earningMinor, bankTookMinor);
+          : Math.min(earningMinor, bankTookMinor ?? earningMinor);
         const granted =
           plan.entry && !ownDebitWritten
             ? await claimChargebackMinor(client, {
@@ -558,30 +572,54 @@ export const syncSellerLedgerForOrder = async (
             await releaseChargebackMinor(client, order.id, granted);
           }
         }
-        // Nothing left to debit is not nothing to record: the dispute took money the wallet
-        // could not give up, and the platform carries it. Written where a person works
-        // through the ledger's holes rather than dropped because the balance was empty.
-        //
-        // The figure is what the claim refused, not a figure recomputed from the earning:
-        // the increment is the thing that decided how much was available.
-        const refusedMinor = Math.max(0, wantMinor - wroteMinor);
-        if (refusedMinor > 0 && !ownDebitWritten && !legacyDebitCoversThisDispute) {
-          const bankTook =
-            dispute.providerAmountMinor === null || dispute.providerAmountMinor === undefined
-              ? "an amount the event did not state"
-              : `${Math.round(Number(dispute.providerAmountMinor))} minor units`;
+        // A debit written under the per-order key on an order that now carries more than one
+        // dispute belongs to none of them. Its loss is recorded once for the order and names no
+        // dispute: a person reading it learns the wallet gave up money before either dispute
+        // existed, which is true, and neither dispute is blamed for it.
+        if (legacyRowPresent && !legacyDebitCoversThisDispute && !perOrderLossRecorded) {
+          perOrderLossRecorded = true;
           refusals.push(
             await recordRefusal({
               orderId: order.id,
               shopId,
-              movementKey: chargebackDisputeKeyOf(order.id, dispute.disputeId),
+              movementKey: legacyChargebackKeyOf(order.id),
               entryType: SELLER_ENTRY.chargeback,
-              amountMinor: refusedMinor,
+              amountMinor: Math.max(0, Math.min(earningMinor, takenMinor)),
               reason: "chargeback-exceeds-earning",
               detail:
-                `the bank took ${bankTook} on dispute ${dispute.disputeId}, and this order's wallet had already given up ${takenMinor} of its ${earningMinor} minor-unit earning, so ${refusedMinor} minor units of this loss is the platform's and no debit could be written for it`,
+                `this order's wallet had already given up ${Math.min(earningMinor, takenMinor)} of its ${earningMinor} minor-unit earning under the per-order key, before it carried more than one dispute, so no dispute on it can be named for that loss`,
             }, client),
           );
+        }
+        // Nothing left to debit is not nothing to record: the dispute took money the wallet
+        // could not give up, and the platform carries it. Written where a person works
+        // through the ledger's holes rather than dropped because the balance was empty.
+        //
+        // The figure is what the bank took, less what this dispute actually took from the
+        // wallet - never the earning this service assumed the bank wanted. When the event
+        // carried no figure the row still goes in, with no amount on it, because a dispute
+        // that took money nobody can price is exactly what a person needs to look at, and a
+        // number invented for it is a fabricated figure in a money record.
+        if (!ownDebitWritten && !legacyDebitCoversThisDispute) {
+          const shortfallMinor =
+            bankTookMinor === null ? null : Math.max(0, Math.min(earningMinor, bankTookMinor) - wroteMinor);
+          const unquantified = shortfallMinor === null && wroteMinor === 0;
+          if (unquantified || (shortfallMinor !== null && shortfallMinor > 0)) {
+            refusals.push(
+              await recordRefusal({
+                orderId: order.id,
+                shopId,
+                movementKey: chargebackDisputeKeyOf(order.id, dispute.disputeId),
+                entryType: SELLER_ENTRY.chargeback,
+                amountMinor: shortfallMinor ?? 0,
+                ...(unquantified ? { amountUnknown: true } : {}),
+                reason: "chargeback-exceeds-earning",
+                detail: unquantified
+                  ? `dispute ${dispute.disputeId} took money the wallet could not give up, and the event carried no amount for it, so this loss cannot be priced: the order's ${earningMinor} minor-unit earning was already given up when it arrived`
+                  : `the bank took ${bankTookMinor} on dispute ${dispute.disputeId}, and this order's wallet had already given up ${takenMinor} of its ${earningMinor} minor-unit earning, so ${shortfallMinor} minor units of this loss is the platform's and no debit could be written for it`,
+              }, client),
+            );
+          }
         }
       }
 

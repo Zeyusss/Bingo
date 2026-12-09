@@ -1622,8 +1622,11 @@ model ledger_refusals {
   // The row type the wallet is missing: sale_reversal, chargeback_loss.
   entryType   String
   // What the movement is worth when that is known, in minor units. Zero when the
-  // amount itself is what cannot be computed.
-  amountMinor Int      @default(0)
+  // amount itself is what cannot be computed, and `amountUnknown` is what tells a reader
+  // which of the two that zero is: a loss nobody could price, or a loss of nothing.
+  amountMinor   Int      @default(0)
+  // True when amountMinor is a placeholder because the amount could not be computed.
+  amountUnknown Boolean  @default(false)
   // earning-unknown | reversal-unwritable | chargeback-unknown |
   // chargeback-exceeds-earning: the bank took this order's money on a dispute and the
   // wallet had already given up all of the order's earning on an earlier one, so the

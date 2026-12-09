@@ -162,7 +162,9 @@ describe("the cap is claimed, not read", () => {
       (row: any) => row.reason === "chargeback-exceeds-earning",
     );
     expect(refusals).toHaveLength(1);
-    expect(refusals[0].amountMinor).toBe(45_000);
+    // The event carried no amount for the loser, so its row says the loss could not be
+    // priced rather than stating the earning as if the bank had taken it.
+    expect(refusals[0].amountUnknown).toBe(true);
     expect(refusals[0].movementKey).not.toBe(chargebackDebits()[0].idempotencyKey);
     expect(state().caps.get("o1").takenMinor).toBe(45_000);
   });
@@ -222,10 +224,44 @@ describe("a per-order debit on an order that now carries two disputes", () => {
     // second dispute finds the earning gone and is refused rather than debited.
     expect(debitedTotal()).toBe(45_000);
     expect(state().caps.get("o1").takenMinor).toBe(45_000);
-    expect(state().refusals).toHaveLength(1);
-    expect(state().refusals[0].movementKey).toBe("order:o1:chargeback:dp_B");
+    const refusals = state().refusals.filter(
+      (row: any) => row.reason === "chargeback-exceeds-earning",
+    );
+    // Two rows and two different things: the per-order loss, which belongs to no dispute, and
+    // the dispute the wallet could not pay, whose loss nobody can price because the event
+    // carried no amount for it.
+    expect(refusals).toHaveLength(2);
+    const perOrder = refusals.find((row: any) => row.movementKey === "order:o1:chargeback");
+    expect(perOrder?.amountMinor).toBe(20_000);
+    const dispute = refusals.find((row: any) => row.movementKey === "order:o1:chargeback:dp_B");
+    expect(dispute?.amountUnknown).toBe(true);
   });
 
+});
+
+describe("the shortfall is what the bank took, not what this service assumed", () => {
+  it("prices the second dispute's loss at its own amount", async () => {
+    // Both disputes say 30,000. The first takes the wallet's whole 45,000 earning; the second
+    // took 30,000 the wallet could not cover, and 30,000 is what a person has to see. The old
+    // figure was min(earning, taken) - the earning, whatever the bank actually wanted.
+    reset([{ disputeId: "dp_A", state: "lost" }], []);
+    state().disputeQueue = [
+      [
+        { disputeId: "dp_A", state: "lost", providerAmountMinor: 30_000 },
+        { disputeId: "dp_B", state: "lost", providerAmountMinor: 30_000 },
+      ],
+    ];
+
+    await syncSellerLedgerForOrder("o1");
+
+    const refusals = state().refusals.filter(
+      (row: any) => row.reason === "chargeback-exceeds-earning",
+    );
+    expect(refusals).toHaveLength(1);
+    expect(refusals[0].amountMinor).toBe(30_000);
+    expect(refusals[0].amountUnknown).toBeUndefined();
+    expect(refusals[0].movementKey).toBe("order:o1:chargeback:dp_B");
+  });
 });
 
 describe("a debit written before the identity is given back by one win", () => {

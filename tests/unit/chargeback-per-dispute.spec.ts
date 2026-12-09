@@ -221,8 +221,8 @@ describe("a second loss after a win is debited, not swallowed", () => {
     // left (nothing), and the part the platform carries is a row a person can see.
     reset(
       [
-        { disputeId: "dp_A", state: "lost" },
-        { disputeId: "dp_B", state: "lost" },
+        { disputeId: "dp_A", state: "lost", providerAmountMinor: 45_000 },
+        { disputeId: "dp_B", state: "lost", providerAmountMinor: 45_000 },
       ],
       [debit("dp_A")],
     );
