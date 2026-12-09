@@ -34,6 +34,11 @@ jest.mock("@packages/libs/logs/structured-logger", () => ({
 import prisma from "@packages/libs/prisma";
 import { writeAuditLog } from "@packages/libs/audit/audit-log";
 import {
+  ADMIN_CASE_ADDRESS_KEY,
+  ADMIN_CASE_ADDRESS_LIMIT,
+  ADMIN_CASE_ADDRESS_MESSAGE,
+} from "../../apps/order-service/src/middleware/rateLimiter";
+import {
   WORK_ITEM_DECISIONS,
   decideReconciliationWorkItem,
   decisionSentence,
@@ -399,6 +404,45 @@ describe("the routes this surface is reached by", () => {
     const stores = Object.keys(storeFor).map((route) => storeIn(definition(storeFor[route].limiter)));
     expect(stores.every((store) => typeof store === "string" && store.length > 0)).toBe(true);
     expect(new Set(stores).size).toBe(Object.keys(storeFor).length);
+  });
+
+  // The network bucket each route carries in front of its guards, and its own Redis store.
+  const networkStoreFor: Record<string, string> = {
+    "/admin-reconciliation-work-items": "order-admin-reconciliation-work-items-net",
+    "/admin-reconciliation-work-items/:id/take": "order-admin-take-reconciliation-work-item-net",
+    "/admin-reconciliation-work-items/:id/decide": "order-admin-decide-reconciliation-work-item-net",
+  };
+
+  it("puts a network bucket ahead of the guards on all three, and the account bucket behind them", () => {
+    // The analysis that flags these routes wants a limiter ahead of the authorization check, and
+    // that is the position the probe measured as green. The account bucket has to stay behind the
+    // guards, because its key reads req.user - in front of them it would count the address, which
+    // is the bucket above it.
+    for (const route of Object.keys(networkStoreFor)) {
+      const block = registration(route);
+      const firstBucket = block.indexOf("rateLimit({");
+      expect(firstBucket).toBeGreaterThan(-1);
+      expect(firstBucket).toBeLessThan(block.indexOf("isAuthenticated"));
+      expect(block.indexOf(storeFor[route].limiter)).toBeGreaterThan(block.indexOf("isAdmin"));
+    }
+  });
+
+  it("counts the network bucket per address, at the shared number, in a store of its own", () => {
+    expect(ADMIN_CASE_ADDRESS_LIMIT).toEqual({ windowMs: 60 * 1000, max: 120 });
+    // The refusal names the network, not the account: the admin who hits it may have their account
+    // bucket untouched, so a sentence about the account would point at the wrong limit.
+    expect(ADMIN_CASE_ADDRESS_MESSAGE).toContain("network");
+    expect(ADMIN_CASE_ADDRESS_MESSAGE).not.toContain("account");
+    expect(String(ADMIN_CASE_ADDRESS_KEY({ ip: "203.0.113.9" }))).toContain("ip-");
+    for (const [route, store] of Object.entries(networkStoreFor)) {
+      const block = registration(route);
+      expect(block).toContain("windowMs: ADMIN_CASE_ADDRESS_LIMIT.windowMs");
+      expect(block).toContain("max: ADMIN_CASE_ADDRESS_LIMIT.max");
+      expect(block).toContain("keyGenerator: ADMIN_CASE_ADDRESS_KEY");
+      expect(block).toContain(`new RedisRateLimitStore("${store}")`);
+      // A copy-paste must not be able to put the network bucket in the account bucket's store.
+      expect(store).not.toBe(storeFor[route].store);
+    }
   });
 
   it("guards both writes with a CSRF check and a fresh sign-in, because they record a person", () => {

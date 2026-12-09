@@ -73,6 +73,9 @@ jest.mock("@packages/middleware/closed-account-order-reads", () => ({
 jest.mock("apps/order-service/src/middleware/rateLimiter", () => {
   const passthrough = (_req: any, _res: any, next: any) => next();
   return {
+    ADMIN_CASE_ADDRESS_LIMIT: { windowMs: 60000, max: 120 },
+    ADMIN_CASE_ADDRESS_KEY: () => "ip-test",
+    ADMIN_CASE_ADDRESS_MESSAGE: "Too many requests from this network.",
     ADMIN_CASE_LIMIT: {},
     createRateLimiter: () => passthrough,
     couponRateLimiter: passthrough,

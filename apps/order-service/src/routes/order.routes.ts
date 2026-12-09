@@ -63,6 +63,9 @@ import { requireRecentReauth } from "@packages/middleware/requireRecentReauth";
 import { rateLimit, ipKeyGenerator } from "express-rate-limit";
 import { RedisRateLimitStore } from "@packages/libs/redis/rate-limit-store";
 import {
+  ADMIN_CASE_ADDRESS_KEY,
+  ADMIN_CASE_ADDRESS_LIMIT,
+  ADMIN_CASE_ADDRESS_MESSAGE,
   ADMIN_CASE_LIMIT,
   caseBuyerRateLimiter,
   caseSellerRateLimiter,
@@ -886,8 +889,30 @@ router.get(
 // rules. Its own bucket per route on the same per-account limiter: a queue whose action
 // spends the allowance that reads it throttles itself.
 //
-// The consts stay behind the guards, which is where they were built: ADMIN_CASE_LIMIT.key reads
-// req.user, so in front of isAdmin the bucket would be the address instead of the account.
+// Each of the three carries two buckets, and they answer different questions. The one in front of
+// the guards counts the network: it bounds unauthenticated load on a route that is about to read
+// the database for whoever asks, and it is what the analysis that flags these routes wants - a
+// limiter ahead of the authorization check, which is what cleared its three annotations when it was
+// measured. The one behind isAdmin counts the account, and it stays behind because
+// ADMIN_CASE_LIMIT.key reads req.user: in front of the guard that bucket would be the address,
+// which is the bucket above it.
+//
+// 120 a minute per network is sized for one request per page load and one per action. The queue
+// screen loads once in a useEffect and posts on an action, with no refetchInterval, and the admin
+// query config that does poll runs at ten minutes. If any of these three routes ever gains a poll,
+// this number has to be re-sized: a five-second poll across ten open tabs would spend the bucket on
+// idle browsers. It is not raised for the opposite reason: the worst case here is one 60-second
+// window with no backoff, so a refusal is a minute of waiting rather than a growing lockout, and
+// the account bucket behind the guards is already 20 a minute, six times tighter, so this one
+// cannot make a looping client's experience worse. Per-route stores already give the
+// multiplication that would otherwise argue for sharing one.
+//
+// The address is only real when the order service sees the client rather than the gateway, which is
+// what TRUST_PROXY unset (the default) gives as long as the gateway is on a private address. Where
+// it does not hold - unset with the gateway on a public address - every admin is keyed by the
+// gateway and this becomes one shared ceiling of 120 a minute for the whole admin surface. That
+// failure is a shared bucket, not a bypass. DEPLOY.md carries the same requirement beside
+// TRUST_PROXY.
 const reconciliationWorkItemsReadRateLimiter = rateLimit({
   windowMs: ADMIN_CASE_LIMIT.windowMs,
   max: ADMIN_CASE_LIMIT.max,
@@ -929,6 +954,15 @@ const reconciliationWorkItemDecideRateLimiter = rateLimit({
 });
 router.get(
   "/admin-reconciliation-work-items",
+  rateLimit({
+    windowMs: ADMIN_CASE_ADDRESS_LIMIT.windowMs,
+    max: ADMIN_CASE_ADDRESS_LIMIT.max,
+    store: new RedisRateLimitStore("order-admin-reconciliation-work-items-net"),
+    standardHeaders: true,
+    legacyHeaders: false,
+    keyGenerator: ADMIN_CASE_ADDRESS_KEY,
+    message: { success: false, message: ADMIN_CASE_ADDRESS_MESSAGE, retryAfter: 60 },
+  }),
   isAuthenticated,
   isAdmin,
   reconciliationWorkItemsReadRateLimiter,
@@ -936,6 +970,15 @@ router.get(
 );
 router.post(
   "/admin-reconciliation-work-items/:id/take",
+  rateLimit({
+    windowMs: ADMIN_CASE_ADDRESS_LIMIT.windowMs,
+    max: ADMIN_CASE_ADDRESS_LIMIT.max,
+    store: new RedisRateLimitStore("order-admin-take-reconciliation-work-item-net"),
+    standardHeaders: true,
+    legacyHeaders: false,
+    keyGenerator: ADMIN_CASE_ADDRESS_KEY,
+    message: { success: false, message: ADMIN_CASE_ADDRESS_MESSAGE, retryAfter: 60 },
+  }),
   isAuthenticatedFresh,
   isAdmin,
   reconciliationWorkItemTakeRateLimiter,
@@ -944,6 +987,15 @@ router.post(
 );
 router.post(
   "/admin-reconciliation-work-items/:id/decide",
+  rateLimit({
+    windowMs: ADMIN_CASE_ADDRESS_LIMIT.windowMs,
+    max: ADMIN_CASE_ADDRESS_LIMIT.max,
+    store: new RedisRateLimitStore("order-admin-decide-reconciliation-work-item-net"),
+    standardHeaders: true,
+    legacyHeaders: false,
+    keyGenerator: ADMIN_CASE_ADDRESS_KEY,
+    message: { success: false, message: ADMIN_CASE_ADDRESS_MESSAGE, retryAfter: 60 },
+  }),
   isAuthenticatedFresh,
   isAdmin,
   reconciliationWorkItemDecideRateLimiter,
