@@ -236,11 +236,31 @@ const RESERVATION_STUCK_SENTENCE =
 const REFUND_ON_RECORD_SENTENCE =
   "A refund is recorded on this order - an amount refunded or an amount still owed back - so nothing was taken cannot be true. Record payment refunded instead.";
 
-const ORDER_MOVED_SENTENCE = (order: ExpiryOrderFacts) => {
+// Row 1463. One sentence used to serve three different facts, and it said "moved" for all of them.
+// The order as read can simply be in a state this decision has nothing to do with, and no write has
+// happened at all; the order can be found different from how it was read, inside the transaction;
+// or a write can lose its compare-and-swap, when the only state in hand is the one read before it.
+// Each says only what that call site knows.
+const stateWords = (order: ExpiryOrderFacts) => {
   const status = String(order.status ?? "an unknown status");
   const stamp = order.needsReconciliationAt != null ? "still stamped" : "no longer stamped";
-  return `The order moved while this decision was being recorded: it is now ${status} and ${stamp}. Nothing was recorded on the order or the row; reload the queue.`;
+  return `${status} and ${stamp}`;
 };
+
+// The plan is pure and reads one order, so it cannot know anything moved: it reports the state it was
+// handed, as the state it found.
+const ORDER_NOT_ACTIONABLE_SENTENCE = (order: ExpiryOrderFacts) =>
+  `This order is ${stateWords(order)}, so there is nothing for this decision to change. Nothing was recorded.`;
+
+// A fresh read inside the transaction that differs from the read the plan was first made on: the
+// state printed is the fresh one, so "now" is true.
+const ORDER_MOVED_SENTENCE = (order: ExpiryOrderFacts) =>
+  `The order moved while this decision was being recorded: it is now ${stateWords(order)}. Nothing was recorded on the order or the row; reload the queue.`;
+
+// A write lost its compare-and-swap. The only state in hand is the one read before the write, which is
+// the state the order has just left, so it is named as the state read and never as the state now.
+const ORDER_MOVED_SINCE_READ_SENTENCE = (read: ExpiryOrderFacts) =>
+  `The order changed while this decision was being recorded, so nothing was recorded. It was ${stateWords(read)} when it was read; reload the queue to see where it is now.`;
 
 // The completion landed but the row could not be recorded in the same step. The order is in the
 // decision's target state and the retry takes the recorded arm, which is why this is not a refusal
@@ -340,7 +360,7 @@ export const planExpiryDecision = (
     }
     if (stampedStatuses.includes(status)) {
       if (!stamped) {
-        return { arm: "refused", reason: "order_moved", sentence: ORDER_MOVED_SENTENCE(order) };
+        return { arm: "refused", reason: "order_moved", sentence: ORDER_NOT_ACTIONABLE_SENTENCE(order) };
       }
       // The same predicate the Paid and Cancelled arms already use: a stamp another writer put here
       // (a lost claim, a stranded payment) is not this queue's to clear, and completing the order
@@ -369,7 +389,7 @@ export const planExpiryDecision = (
         ? { arm: "applied", landing: "clear_stamp", sentence: CLEAR_STAMP_SENTENCE }
         : { arm: "recorded", landing: "already_completed", sentence: ALREADY_COMPLETED_SENTENCE };
     }
-    return { arm: "refused", reason: "order_moved", sentence: ORDER_MOVED_SENTENCE(order) };
+    return { arm: "refused", reason: "order_moved", sentence: ORDER_NOT_ACTIONABLE_SENTENCE(order) };
   }
 
   if (decision === "no_payment_taken") {
@@ -383,7 +403,7 @@ export const planExpiryDecision = (
     }
     if (stampedStatuses.includes(status)) {
       if (!stamped) {
-        return { arm: "refused", reason: "order_moved", sentence: ORDER_MOVED_SENTENCE(order) };
+        return { arm: "refused", reason: "order_moved", sentence: ORDER_NOT_ACTIONABLE_SENTENCE(order) };
       }
       return { arm: "applied", landing: "cancel", sentence: CANCEL_SENTENCE };
     }
@@ -395,7 +415,7 @@ export const planExpiryDecision = (
         ? { arm: "applied", landing: "clear_stamp", sentence: CLEAR_STAMP_SENTENCE }
         : { arm: "recorded", landing: "already_cancelled", sentence: ALREADY_CANCELLED_SENTENCE };
     }
-    return { arm: "refused", reason: "order_moved", sentence: ORDER_MOVED_SENTENCE(order) };
+    return { arm: "refused", reason: "order_moved", sentence: ORDER_NOT_ACTIONABLE_SENTENCE(order) };
   }
 
   // payment_refunded. The in-flight status is read first: it is a statement that money is moving, and
@@ -418,7 +438,7 @@ export const planExpiryDecision = (
     // clear's own full-refund arm already cancels a Paid stamped order, so this route cancels it too,
     // up to the same line the cancel route draws.
     if (!stamped) {
-      return { arm: "refused", reason: "order_moved", sentence: ORDER_MOVED_SENTENCE(order) };
+      return { arm: "refused", reason: "order_moved", sentence: ORDER_NOT_ACTIONABLE_SENTENCE(order) };
     }
     if (!isCancellableDeliveryStatus(order.deliveryStatus)) {
       return { arm: "refused", reason: "order_delivered", sentence: RETURN_SENTENCE(order) };
@@ -432,11 +452,11 @@ export const planExpiryDecision = (
   }
   if (stampedStatuses.includes(status)) {
     if (!stamped) {
-      return { arm: "refused", reason: "order_moved", sentence: ORDER_MOVED_SENTENCE(order) };
+      return { arm: "refused", reason: "order_moved", sentence: ORDER_NOT_ACTIONABLE_SENTENCE(order) };
     }
     return { arm: "applied", landing: "cancel_refunded", sentence: REFUND_SENTENCE(total) };
   }
-  return { arm: "refused", reason: "order_moved", sentence: ORDER_MOVED_SENTENCE(order) };
+  return { arm: "refused", reason: "order_moved", sentence: ORDER_NOT_ACTIONABLE_SENTENCE(order) };
 };
 
 /**
@@ -542,6 +562,17 @@ const fromPlan = (
   }
   return result({ arm: plan.arm, decision, landing: plan.landing, sentence: plan.sentence }, order);
 };
+
+// A plan refused on a fresh read inside the transaction, after the plan on the first read let the
+// decision through: if the reason is "order_moved" the order did move, so it is told as a move.
+const fromFreshPlan = (
+  plan: ExpiryDecisionPlan,
+  decision: WorkItemDecision,
+  fresh: ExpiryOrderFacts,
+): ExpiryDecisionResult =>
+  plan.arm === "refused" && plan.reason === "order_moved"
+    ? result({ arm: "refused", decision, reason: "order_moved", sentence: ORDER_MOVED_SENTENCE(fresh) }, fresh)
+    : fromPlan(plan, decision, fresh);
 
 const refused = (
   reason: ExpiryRefusalReason,
@@ -714,7 +745,7 @@ const decideInTransaction = async (
   }
   const plan = planExpiryDecision(fresh, input.decision);
   if (plan.arm === "refused" || plan.arm === "held") {
-    return fromPlan(plan, input.decision, fresh);
+    return fromFreshPlan(plan, input.decision, fresh);
   }
 
   // The row first, and the order second. If the row cannot be recorded nothing on the order has been
@@ -773,7 +804,7 @@ const recordCompletion = async (
     // Something else moved the order between the completion and this write. The decision is not
     // recorded, because the state it was made about is gone.
     return plan.arm === "refused"
-      ? fromPlan(plan, input.decision, fresh)
+      ? fromFreshPlan(plan, input.decision, fresh)
       : refused("order_moved", COMPLETION_NOT_RECORDED_SENTENCE, input.decision, fresh);
   }
   const conflict = await recordRow(tx, input);
@@ -902,7 +933,7 @@ export const applyExpiryDecision = async (
             ? STOCK_SHORT_SENTENCE
             : reason === "coupon_refused"
               ? COUPON_REFUSED_SENTENCE
-              : ORDER_MOVED_SENTENCE(order);
+              : ORDER_MOVED_SINCE_READ_SENTENCE(order);
       return refused(reason, sentence, input.decision, order);
     }
     return deps.prisma.$transaction((tx: any) => recordCompletion(tx, input));
@@ -937,7 +968,7 @@ export const applyExpiryDecision = async (
     // The order CAS missed after the row was written: the throw rolled the row back, so nothing is
     // recorded and the person is told the order moved rather than that their decision landed.
     if (error instanceof OrderMovedDuringDecision) {
-      return refused("order_moved", ORDER_MOVED_SENTENCE(order), input.decision, order);
+      return refused("order_moved", ORDER_MOVED_SINCE_READ_SENTENCE(order), input.decision, order);
     }
     throw error;
   }
