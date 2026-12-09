@@ -387,11 +387,11 @@ const WithdrawalsPage = () => {
         </div>
       </div>
 
-      {/* items-start, not the default stretch: the wait card is taller than the available card
-          now that it carries two labelled figures, and a stretched card left the primary figure
-          stranded at the top of a box with nothing under it (row 1220). */}
-      <div className="mt-6 grid items-start gap-4 sm:grid-cols-3">
-        <div className="rounded-2xl border border-gray-200 bg-white p-5 shadow-sm sm:col-span-2">
+      {/* One card: the available figure is the top of it and the two waits sit inline beneath a
+          rule. Two equal columns rather than flex-wrap, so a longer caption cannot push the second
+          wait onto its own row and change the card's height with the copy (row 1220). */}
+      <div className="mt-6 rounded-2xl border border-gray-200 bg-white p-5 shadow-sm">
+        <div>
           <div className="flex items-center gap-2 text-sm text-gray-500">
             <Wallet className="h-4 w-4" />
             Available to withdraw
@@ -422,7 +422,7 @@ const WithdrawalsPage = () => {
             </p>
           ) : null}
         </div>
-        <div className="rounded-2xl border border-gray-200 bg-white p-5 shadow-sm">
+        <div className="mt-4 border-t border-gray-100 pt-4">
           <div className="flex items-center gap-2 text-sm text-gray-500">
             <Clock3 className="h-4 w-4" />
             Waiting on us
@@ -434,7 +434,7 @@ const WithdrawalsPage = () => {
               Nothing of yours is waiting on us.
             </p>
           ) : (
-            <dl className="mt-3 space-y-3">
+            <dl className="mt-2 grid grid-cols-1 gap-4 min-[360px]:grid-cols-2">
               {waits.map((wait) => (
                 <div key={wait.key}>
                   <dt className="text-xs text-gray-500">{wait.label}</dt>
