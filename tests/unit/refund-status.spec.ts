@@ -87,10 +87,17 @@ describe("orderAfterCancel", () => {
 
 describe("the buyer-facing words", () => {
   it("never tells a buyer their money is on its way while it is still pending", () => {
+    // The whole sentence, not fragments: the buyer's page and the case page both
+    // print this string after "Money back:", so a reworded fragment has to fail
+    // here rather than reach two surfaces at once.
+    expect(refundLine("pending")).toBe(
+      "We have not been able to confirm this refund yet. We are still watching it, and if we cannot confirm it, our team takes it over.",
+    );
     const line = refundLine("pending").toLowerCase();
-    expect(line).toContain("confirming");
-    expect(line).toContain("confirmed");
-    expect(line).toContain("within a day");
+    // The old sentence said the provider had the refund and put a day on the
+    // escalation. Both are asserted absent, so restoring either one reds this test.
+    expect(line).not.toContain("payment provider");
+    expect(line).not.toContain("within a day");
     expect(line).not.toContain("has it");
     expect(line).not.toContain("settl");
     expect(line).not.toContain("clears");

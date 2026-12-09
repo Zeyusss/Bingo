@@ -440,9 +440,14 @@ describe("settlePendingRefund", () => {
       .find((data: any) => data.receiverId === "user-1");
     expect(buyer.title).toBe("We are still confirming your refund");
     expect(buyer.message).toBe(
-      "Order order-1 was cancelled. We are confirming the refund with the payment provider and will tell you as soon as it is confirmed; if it cannot be confirmed within a day, our team takes over.",
+      "Order order-1 was cancelled. We have not been able to confirm this refund yet. We are still watching it, and if we cannot confirm it, our team takes it over.",
     );
+    // The two lies the old sentence told: that a provider had it, and that a day
+    // bounded the escalation. Both are asserted absent so either can come back only
+    // as a red test.
     expect(buyer.message).not.toMatch(/on its way|provider has it/i);
+    expect(buyer.message).not.toContain("payment provider");
+    expect(buyer.message).not.toContain("within a day");
   });
 
   it("does nothing twice when another runner already settled the order", async () => {

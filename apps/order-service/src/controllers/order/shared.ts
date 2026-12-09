@@ -550,7 +550,10 @@ export const tellBuyerAboutTheRefund = async (details: {
               // sends one. The amount is formatted - a raw number reaches a buyer as
               // 40.489999999999995 EGP.
               `${what}, so we cancelled the order. The ${details.amount.toFixed(2)} EGP refund is still owed, and our team pays these back by hand.`
-            : `${what}, so we cancelled the order. The ${details.amount.toFixed(2)} EGP refund is being processed and we will confirm when it settles.`,
+            : // Pending means unconfirmed, and unconfirmed is not the same as on its
+              // way: the same words have to be true of a Paymob row and a cash row,
+              // and the deadline this used to carry was one the sweep cannot keep.
+              `${what}, so we cancelled the order. The ${details.amount.toFixed(2)} EGP refund is not confirmed yet. We are still watching it, and if we cannot confirm it, our team takes it over.`,
         creatorId: details.userId,
         receiverId: details.userId,
         redirect_link: details.orderIds[0]

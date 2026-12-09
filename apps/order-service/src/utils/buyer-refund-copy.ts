@@ -189,7 +189,10 @@ export const buyerRefundCopy: Record<
         ? `${openingClause(options)}. ${cashPendingSentence({ ...options, followUp })}`
         : followUp === "none"
           ? `${openingClause(options)}. The refund has been accepted by the payment provider and can take ${REFUND_WAITING_TIME} to appear on your statement, depending on your bank.`
-          : `${openingClause(options)}. We are confirming the refund with the payment provider and will tell you as soon as it is confirmed; if it cannot be confirmed ${REFUND_HANDOVER_DEADLINE}, our team takes over.`,
+          : // The same rule as the page's pending line: the provider may never have had
+            // this refund, and the day was a promise the escalation clock cannot keep,
+            // because the sweep's own attempts are what move the age it measures.
+            `${openingClause(options)}. We have not been able to confirm this refund yet. We are still watching it, and if we cannot confirm it, our team takes it over.`,
     };
   },
 

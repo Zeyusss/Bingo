@@ -56,7 +56,21 @@ export const refundLineFor = (state: RefundState, method?: "card" | "cash" | nul
     return `It has been issued to your payment method. It can take ${REFUND_WAITING_TIME} to appear on your statement, depending on your bank.`;
   }
   if (state === "pending") {
-    return "We are confirming this refund with the payment provider and will tell you as soon as it is confirmed. If we cannot confirm it within a day, our team will take over.";
+    // No time bound, and no channel. The escalation clock measures the order row's
+    // age and the sweep's own attempts move that age, so "within a day" promised
+    // something this code cannot keep; and the Paymob and cash rows reach this same
+    // state, so naming the provider was false on them.
+    //
+    // "Watching" rather than "checking", because on the no-provider arms nothing asks
+    // a provider again. What is true of every arm is that the refund sweep keeps the
+    // row in its queue, and that a person takes it over at the first sweep strictly
+    // after 24 hours from the row's last write: 24h to 24h30m where the cancel is that
+    // write, 24h45m to 25h15m where one attempt is counted, 33h15m to 33h45m where the
+    // retry ladder runs. Those are floors, not estimates - the sweep takes fifty rows
+    // oldest first, so a backlog only ever pushes a row later. "Checking" was the same
+    // over-claim in the first person that "confirming with the payment provider" was in
+    // the third.
+    return "We have not been able to confirm this refund yet. We are still watching it, and if we cannot confirm it, our team takes it over.";
   }
   if (state === "manual") {
     return "The automatic refund did not go through. It is still owed, and our team pays these back by hand.";
