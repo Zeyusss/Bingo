@@ -41,21 +41,26 @@ beforeEach(() => {
 });
 
 describe("getProductReviews", () => {
-  it("returns the public review rows in its response", async () => {
+  it("does not return the reviewer id in the public response", async () => {
     const databaseReview = {
       id: "review-1",
       userId: "64b7f0f0f0f0f0f0f0f0f0f1",
       rating: 5,
       reviews: "Helpful",
       createdAt: new Date("2026-11-20T10:00:00Z"),
-      user: { id: "64b7f0f0f0f0f0f0f0f0f0f1", name: "Nour", avatar: null, isDeleted: false },
+      user: { id: "64b7f0f0f0f0f0f0f0f0f0f1", name: "Nour", avatar: { id: "image-1", url: "https://cdn.test/nour.png" }, isDeleted: false },
     };
     db.productReviews.findMany.mockImplementation(async (args: any) => {
       const select = args.select || { id: true, userId: true, rating: true, reviews: true, createdAt: true, ...args.include };
       return [Object.fromEntries(Object.entries(select).map(([key, spec]: [string, any]) => {
         if (spec === true) return [key, (databaseReview as any)[key]];
         if (spec?.select) {
-          return [key, Object.fromEntries(Object.keys(spec.select).map((field) => [field, (databaseReview as any)[key][field]]))];
+          return [key, Object.fromEntries(Object.entries(spec.select).map(([field, nestedSpec]: [string, any]) => {
+            const nestedValue = (databaseReview as any)[key][field];
+            if (nestedSpec === true) return [field, nestedValue];
+            if (nestedSpec?.select) return [field, Object.fromEntries(Object.keys(nestedSpec.select).map((nestedField) => [nestedField, nestedValue?.[nestedField]]))];
+            return [field, undefined];
+          }))];
         }
         return [key, undefined];
       }))];
@@ -68,12 +73,14 @@ describe("getProductReviews", () => {
 
     const payload = res.json.mock.calls[0][0];
     expect(payload.success).toBe(true);
-    expect(payload.reviews[0].user).toEqual({ name: "Nour", avatar: null, isDeleted: false });
+    expect(payload.reviews[0].user).toEqual({ name: "Nour", avatar: { url: "https://cdn.test/nour.png" }, isDeleted: false });
+    expect(payload.reviews[0].user.avatar).not.toHaveProperty("id");
     expect(payload.reviews[0]).not.toHaveProperty("userId");
     expect(JSON.stringify(payload)).not.toContain("64b7f0f0f0f0f0f0f0f0f0f1");
     const reviewSelect = db.productReviews.findMany.mock.calls[0][0].select;
     expect(reviewSelect).not.toHaveProperty("userId");
     expect(reviewSelect.user.select).not.toHaveProperty("id");
+    expect(reviewSelect.user.select.avatar).toEqual({ select: { url: true } });
   });
 
   it("answers 404 when the product does not exist or was deleted", async () => {
