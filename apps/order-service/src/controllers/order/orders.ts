@@ -2959,9 +2959,9 @@ export const orderItemView = (audience: OrderAudience): Record<string, true> =>
 // The refund figures the seller's own order page prints (row 1222).
 //
 // They are not on ORDER_LINE_VIEW because the other two audiences do not render
-// them - the buyer's page has its own refund copy and an admin reads the refund
-// queue - and the seller's order LIST does not either, so this is added to the
-// detail only.
+// them - the buyer's page has its own refund copy, and an admin's detail reads only
+// the committed figure (row 1354) - and the seller's order LIST does not either, so
+// this is added to the detail only.
 //
 // `refundedMinor` is what a refund committed, `refundSettledMinor` is what
 // actually went back, `refundOwedMinor` is what is still owed to the buyer and
@@ -2969,7 +2969,9 @@ export const orderItemView = (audience: OrderAudience): Record<string, true> =>
 // The page must not price any of that itself: `netRevenueOf` already answers
 // "what did this order keep" for every dashboard, and a second definition on a
 // screen is how the Payments page came to disagree with the revenue card
-// (row 407). It is sent to the seller, whose money it is, and to nobody else.
+// (row 407). It is sent to the seller, whose money it is. The admin's detail carries
+// `refundedMinor` alone, added by ORDER_ADMIN_REFUND_VIEW below (row 1354); the other
+// three stay the seller's.
 const ORDER_SELLER_REFUND_VIEW = {
   refundedMinor: true,
   refundSettledMinor: true,
@@ -3005,16 +3007,32 @@ const ORDER_SELLER_REFUND_VIEW = {
 // on the reconciliation queue, and the buyer's page has its own refund words.
 const ORDER_ADMIN_CHARGEBACK_LOSS_VIEW = { chargebackLostAt: true } as const;
 
+// What a refund committed, for the admin's order detail (row 1354).
+//
+// The state word alone says a refund happened; it cannot say whether the whole order
+// came back or half of it, so a full refund, a partial one and a paid order printed the
+// same gross total. The figure is `refundedMinor`, the same one the seller's page and
+// the payments page read - one definition, no arithmetic on the screen.
+//
+// Why this does not contradict "the amount stays on the reconciliation queue": that
+// queue is a work list. It answers `stampedOrderWhere()`, so an order leaves it the
+// moment a person clears it - which is exactly when an admin opening the order later
+// needs the figure. The decision does survive for the money the bank took on a lost
+// chargeback: `closeLostChargeback` writes no refunded amount on purpose
+// (reconciliation.ts:641-643), so that figure is not a refund and stays on the queue's
+// own record.
+const ORDER_ADMIN_REFUND_VIEW = { refundedMinor: true } as const;
+
 /**
  * The line view the order DETAIL answers with: the audience's own fields, plus
- * the refund figures the seller's page prints and the bank's loss record the
- * admin's page reads. The select and the response both use this, so the two
+ * the refund figures the seller's page prints, and the bank's loss record and the
+ * committed figure the admin's page reads. The select and the response both use this, so the two
  * cannot drift.
  */
 export const orderDetailLineView = (audience: OrderAudience): Record<string, true> => ({
   ...orderLineView(audience),
   ...(audience === "seller" ? ORDER_SELLER_REFUND_VIEW : {}),
-  ...(audience === "admin" ? ORDER_ADMIN_CHARGEBACK_LOSS_VIEW : {}),
+  ...(audience === "admin" ? { ...ORDER_ADMIN_CHARGEBACK_LOSS_VIEW, ...ORDER_ADMIN_REFUND_VIEW } : {}),
 });
 
 /** The query for one order: what the page sees, plus what the handler needs. */

@@ -53,6 +53,10 @@ interface Order {
   user?: { name?: string | null; email?: string | null } | null;
   // A refunded order has had the money taken back, so it is not paid either.
   refundStatus?: string | null;
+  // What a refund committed, in minor units (row 1354). The state word says a refund
+  // happened; this says how much of the order came back, so a half refund stops
+  // reading like a full one beside the same gross total.
+  refundedMinor?: number | null;
   // When the bank decided a chargeback, not what it decided: the close clears the refund
   // status in the same transaction, so this timestamp is the only field that separates a
   // loss from a dispute still in flight. Admin detail only.
@@ -326,6 +330,15 @@ const Page = () => {
                 <div className="flex items-center gap-2">
                   <span className='font-semibold text-gray-300'>Refund:</span>
                   <span className='font-bold text-yellow-400'>{refundWord}</span>
+                </div>
+              )}
+              {typeof order.refundedMinor === "number" && order.refundedMinor > 0 && (
+                // The money, as its own row rather than inside the word above (row 1354):
+                // the figure is the order's, the word is the state, and a reader looking
+                // for one should not have to read the other.
+                <div className="flex items-center gap-2">
+                  <span className='font-semibold text-gray-300'>Refunded:</span>
+                  <span className='font-bold text-yellow-400'>{formatEgp(order.refundedMinor / 100)}</span>
                 </div>
               )}
               {order.discountAmount > 0 && (
