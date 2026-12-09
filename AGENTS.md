@@ -14,7 +14,8 @@ Every commit pushed here carries Zeyad's identity in both fields, exactly:
 
 Two spaces between the names. That is the account's spelling, not a typo.
 
-- Author and committer both, on every commit, including a merge commit.
+- Author and committer both, on every commit. No merge commit is ever created (see Landing),
+  so there is no exception to carry.
 - No `Co-authored-by`, no `Generated-by`, and no tool or assistant named anywhere in the message.
 - The subject ends in the PR number: `Case refund: the close that pays nobody is offered (#1254)`.
 - Read both fields back before every push, and refuse the push if either is wrong:
@@ -65,6 +66,17 @@ character for character. Copy the line above; do not retype it.
 Check: the sha on `master` is the branch's reviewed head, unchanged, and that sha has a green push
 run on `merge/pr-<n>`. Both are on the commit page, and `git log --format=%p` shows one parent, so
 the commit that landed is not a merge.
+
+Two things this rule rests on:
+
+- `master` accepts a direct fast-forward push. If branch protection ever requires a pull request,
+  that push is refused, and it becomes a decision for Zeyad: do not route around it by merging
+  through the API, which stamps `GitHub <noreply@github.com>` as the committer and creates the merge
+  commit this rule removes.
+- `e2e.yml` and `ui-e2e.yml` run on a pull request and on a push to `master`, not on `merge/**`, so
+  the e2e coverage of the landing tree before it lands is the pull-request run. That run tests the
+  merge ref, and its tree equals the head's only because this protocol requires a fast-forward.
+  After `master` moves, the push run on `master` tests the landing sha itself.
 
 ## Review
 
