@@ -186,10 +186,12 @@ describe("what an approval may promise", () => {
       }
     }
     // Counted, so a table that quietly lost its windows cannot pass by looping over fewer. The
-    // seven Paymob channels plus the six rails whose windows row 1212 publishes; the two that
-    // publish none are the manual transfer and the retired Stripe destination.
-    expect(withWindow).toBe(PAYOUT_ISSUERS.length + 6);
-    expect(withoutWindow).toBe(2);
+    // seven Paymob channels plus the five rails whose windows row 1212 publishes; the three that
+    // publish none are the manual transfer, the retired Stripe destination, and Western Union,
+    // whose cash-pickup arm the cited page times in minutes while the sending leg for our
+    // corridors is not published at all.
+    expect(withWindow).toBe(PAYOUT_ISSUERS.length + 5);
+    expect(withoutWindow).toBe(3);
   });
 
   it("follows the window table, not the payout-issuer list", () => {
@@ -245,16 +247,17 @@ describe("the settlement window table follows the destination type table", () =>
   });
 
   it("offers the unscheduled answer alone on every type that publishes no window", () => {
-    // The two that publish none, each with a stated reason rather than an empty cell: a person
-    // moves a manual transfer, and the Stripe destination is retired from the offer (row 1212).
-    for (const type of ["manual_bank_transfer", "stripe_connect"] as const) {
+    // The three that publish none, each with a stated reason rather than an empty cell: a person
+    // moves a manual transfer, the Stripe destination is retired from the offer (row 1212), and
+    // Western Union pays out at an agent counter whose sending leg the cited page does not time.
+    for (const type of ["manual_bank_transfer", "stripe_connect", "western_union"] as const) {
       expect(SETTLEMENT_WINDOW_BY_TYPE[type]).toBeNull();
       expect(settlementChoicesFor(type)).toEqual([SETTLEMENT_NOT_SCHEDULED]);
       expect(SETTLEMENT_WINDOW_REASON_BY_TYPE[type]).toEqual(expect.any(String));
     }
-    // And the rails that publish one are exactly the seven Paymob channels plus six named rails.
+    // And the rails that publish one are exactly the seven Paymob channels plus five named rails.
     const publishers = DESTINATION_TYPES.filter((type) => SETTLEMENT_WINDOW_BY_TYPE[type] !== null);
-    expect(publishers).toHaveLength(PAYOUT_ISSUERS.length + 6);
+    expect(publishers).toHaveLength(PAYOUT_ISSUERS.length + 5);
   });
 
   it("offers the channel's own window where the destination publishes one", () => {

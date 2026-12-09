@@ -266,7 +266,7 @@ describe("the settlement promise", () => {
   it("is not invented for a rail that publishes none, and says why it publishes none", () => {
     // The two that publish no window, each with a stated reason rather than an empty cell: a
     // manual transfer because a person moves it, and the retired rail because it is not offered.
-    for (const type of ["manual_bank_transfer", "stripe_connect"] as const) {
+    for (const type of ["manual_bank_transfer", "stripe_connect", "western_union"] as const) {
       // The stated reason is the sentence, not a comment beside it: the answer has to come from
       // SETTLEMENT_WINDOW_REASON_BY_TYPE, or the table is dead code claiming an effect.
       expect({ type, settlement: settlementForDestination(type) }).toEqual({
@@ -305,7 +305,6 @@ describe("the settlement promise", () => {
       "paypal",
       "payoneer",
       "wise",
-      "western_union",
       "moneygram",
       "swift_wire",
     ]);
