@@ -1,6 +1,7 @@
 
 "use client";
 import { useEffect, useState } from "react";
+import { CHECKOUT_PAYMENT_METHODS } from "@packages/utils/payment-method";
 
 export default function Home() {
   const sections = [
@@ -155,9 +156,8 @@ Interference
           <li>Provided accurate shipping information to the seller.</li> 
  </ol>
         <p className="text-gray-500 ml-2">-You also agree to comply with our Bingo Gift Card, Credits & Coupons Policy when you purchase or redeem Bingo Gift Cards, Bingo Credits or Bingo Coupons.
-<br />&nbsp;When purchasing from sellers using Bingo Payments, buyers may authorize a payment with any major credit or debit <br />&nbsp;card accepted by Bingo, with Bingo Gift Cards, Bingo Credits and Bingo Coupons (subject to applicable limitations. See Bingo Gift Cards, Credits & Coupons <br />&nbsp;Policy), by certain bank transfer services, through PayPal (where available), Apple Pay, Google Pay, or through Vodafone Cash (where available).
-By using a third-<br />&nbsp;party service, you may also be subject to an agreement with the third party. For example, PayPal is a third-party service provided by PayPal Holdings, Inc. and your use of PayPal is subject to the PayPal User Agreement. Apple Pay is a third-party service provided by Apple Inc. and is subject to the Apple Pay Terms and Conditions. Google Pay is a third-party service provided by Google Payment Corp. and is subject to the Google Pay Terms of Service.
-When purchasing from sellers who use PayPal only, buyers may pay through PayPal only. Bingo may share your personal or transactional information with those third-party service providers for purposes related to payments processing. The provider and processing time for your payment will vary based on the country in which you’re located. If there are insufficient funds in your bank account when our provider processes the payment for your purchase, Bingo reserves the right to contact you directly and to seek payment.
+<br />&nbsp;When purchasing from sellers using Bingo Payments, buyers may pay with: {CHECKOUT_PAYMENT_METHODS.map((method) => method.label).join(" or ")}. Card payments are processed by Stripe, a third-party service, and your use of it may be subject to an agreement with Stripe.
+Bingo may share your personal or transactional information with the payment provider for purposes related to payments processing. The provider and processing time for your payment will vary based on the country in which you’re located. If there are insufficient funds in your bank account when our provider processes the payment for your purchase, Bingo reserves the right to contact you directly and to seek payment.
 For the safety of our community, and to avoid scams and fraud, all transactions must take place through the Bingo checkout system, and only transactions that take place through the Bingo checkout system are eligible for our case system.
 It is prohibited to share contact information or QR codes for the purposes of making an off-platform transaction. If you need to discuss the details of your order with your seller, please keep your communication on the Bingo platform (via Messages).
 </p>
@@ -230,11 +230,11 @@ By leaving a review, video, or photograph, you acknowledge that your content may
           <h2 className="text-2xl font-bold mb-4 text-gray-700">Order Issues & Returns</h2>
           <strong className="text-gray-700">Bingo’s Case System</strong>
      <p className="text-gray-500  ml-2">-Although Bingo is not directly involved in a transaction between a buyer and a seller, we provide a case system in the unlikely event that your order does not go as expected and you are unable to reach a resolution with the seller. If you experience an order issue, the first thing you must do is contact the seller through our contact us page or help center. Sellers should be given 48 hours to try to resolve the issue. After this period, you can use Bingo’s case system to alert Bingo of an unresolved order issue from the contact us page, or if an item you receive is not as described in the listing. These issues may be covered by Bingo’s Purchase Protection Program, including how to open a case and your eligibility for opening a case. Bingo will decide, in its sole discretion, if a transaction is granted eligibility under the Bingo Purchase Protection Program or not. Bingo reserves the right to change, suspend, or discontinue the program at any time, for any reason, and we will not be liable to you for the effect that any changes to the program may have on you. You have no legal claim under the Bingo Purchase Protection Program. In the event that Bingo does not refund you, this will not affect your claims against the seller from whom you purchased. Your legal rights remain intact.
-By using Bingo’s case system, you understand that Bingo may use your personal information for the purpose of resolving disputes with other members. If you choose a refund as your preferred resolution, keep in mind that Bingo only allows on-platform refunds for a period of 180 days post-transaction. After this 180 day window has elapsed, Bingo cannot support on-platform refunds for your order. However, you may still communicate directly with the seller to come to an off-platform resolution. Refunds issued by Bingo will be in your original form of payment, and if such payment is not available, an Bingo credit will be issued.
+By using Bingo’s case system, you understand that Bingo may use your personal information for the purpose of resolving disputes with other members. A case can be opened up to 30 days after the order’s estimated delivery date. After that window has closed, the case can no longer be opened and Bingo cannot support an on-platform resolution for your order. However, you may still communicate directly with the seller to come to an off-platform resolution. Refunds issued by Bingo will be in your original form of payment, and if such payment is not available, an Bingo credit will be issued.
 </p>
 <strong className="text-gray-700">Bingo’s Purchase Protection Program:</strong>
-<p className="text-gray-500  ml-2">-In many cases, order issues can be resolved directly with the seller, or items can be returned according to the seller’s return policy. However, we believe that you should always get the item you ordered or get your money back, so when those expectations aren’t met, Bingo will step in to support you. Buyers may receive a full refund for purchases that never arrive, arrive late, arrive damaged, or do not match the listing description.
-If an order does not meet the following expectations, you may receive a full refund, including all taxes and shipping costs.
+<p className="text-gray-500  ml-2">-In many cases, order issues can be resolved directly with the seller, or items can be returned according to the seller’s return policy. However, we believe that you should always get the item you ordered or get your money back, so when those expectations aren’t met, Bingo will step in to support you. For purchases that never arrive, arrive late, arrive damaged, or do not match the listing description, Bingo decides each case as a full refund, a partial refund, no refund, or a replacement. A full refund is not guaranteed.
+If an order does not meet the following expectations, the outcome may be a full refund, including all taxes and shipping costs, or one of the other outcomes above.
 </p>
 {/* <section className="max-w-3xl mx-auto bg-white rounded-2xl shadow p-6 md:p-8"> */}
   <h2 className=" font-bold tracking-tight text-gray-700">Purchase Protection Program — Conditions:</h2>
@@ -282,13 +282,13 @@ Ineligible Transactions
     <li>Items that are accurately described but don’t meet a buyer’s expectations.</li>
     <li>Cost of shipping disputes.</li>
     <li>Items that are purchased in person.</li>
-    <li>Transactions where payment is not processed by Bingo Payments, for example in an offsite transaction, or via PayPal.</li>
+    <li>Transactions where payment is not processed by Bingo Payments, for example in an offsite transaction.</li>
     <li>Disputes covered by local warranty or return laws applicable to a seller or their product
 Wherever a qualifying case is escalated for Bingo’s review, we will evaluate the claim to the best of our ability. Please be prepared to supply additional documentation if requested.
 </li>
   </ul>
   <br /><strong className="text-gray-700  ml-4">Requesting a Cancellation:</strong><br />
-<p className="text-gray-500  ml-6">-Only sellers may cancel transactions. Buyers may request that a seller cancel an order via Messages. Note that all cancellations must comply with our Anti- <br />&nbsp;&nbsp;Discrimination Policy.</p>
+<p className="text-gray-500  ml-6">-A buyer can cancel a paid order, or a cash on delivery order that is still pending, from the order page until the seller packs it (while its status is Ordered). A cancelled paid order is refunded. After that, buyers may ask a seller to cancel an order via Messages. Note that all cancellations must comply with our Anti- <br />&nbsp;&nbsp;Discrimination Policy.</p>
 <br /><strong className="text-gray-700  ml-4">Returning an Item:</strong><br />
 <p className="text-gray-500  ml-6">-Each seller has his or her own return policies, which should be outlined in their Shop Policies. Not all sellers accept returns.For returns on digital items, please <br />&nbsp;&nbsp;see seller listing.</p>
 

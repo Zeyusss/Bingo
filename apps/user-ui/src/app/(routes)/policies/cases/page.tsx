@@ -112,7 +112,7 @@ Here are a couple of things to keep in mind:
        <p className="text-gray-500 ml-2" >In order for a case to be opened with Bingo, an order must meet the following criteria:</p>
       
    <ol className="list-decimal pl-5 space-y-1 text-gray-500 mt-2  ">
-  <li>The order is within the eligible time frame to open a case, based on an order's estimated delivery date (if applicable) or processing time and “ship by” date</li>
+  <li>The case is opened within 30 days after the order’s estimated delivery date. After that the case can no longer be opened.</li>
   <li>The buyer has reported the order issue to the seller by selecting Help with Order within the Purchases and Reviews section, and has given the seller 48 hours to resolve the issue.</li>
   <li>The buyer wants to open a case because the item never arrived, arrived after the estimated delivery date window, or does not match the listing description, as described below.</li>
 </ol><br />
@@ -122,13 +122,13 @@ Here are a couple of things to keep in mind:
   However, we believe that you should always get the item you ordered, or get your money back, so when those expectations aren’t met, Bingo will step in to support you.
 </p><br />
 <p className="text-gray-500 ml-2">
-  Buyers will receive a full refund for purchases that never arrive, arrive after the estimated delivery date window, or do not match the listing description.
+  For purchases that never arrive, arrive after the estimated delivery date window, or do not match the listing description, Bingo decides each case as a full refund, a partial refund, no refund, or a replacement. A full refund is not guaranteed.
 </p><br />
   
 
 <div>
   <h1 className="text-gray-700 text-[18px]  text-semibold">
-  Full Refund for Orders That Don’t Meet Program Standards
+  Orders That Don’t Meet Program Standards
 </h1>
 <strong><h1 className="text-gray-700 text-[18px]  text-bold">A. Items Delivered on Time</h1></strong>
 
