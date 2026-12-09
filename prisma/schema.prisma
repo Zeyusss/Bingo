@@ -272,12 +272,24 @@ model stock_reservations {
 
 // A use of a coupon, written when the money arrives.
 //
-// The row carries the identity of its use in one field, so a second row for the same use
-// can be refused instead of written. The unique index that turns that into a guarantee is
-// not here yet: it cannot be built while duplicate rows exist, and the rule for those is
-// to leave them alone rather than delete or merge one to make an index build. The column
-// is written now and both writes below it read it, so the index is a schema change and not
-// a behaviour change when it comes (row 698).
+// The row carries the identity of its use in one field, and the unique index on that field
+// is what refuses a second row for the same use. Prisma cannot declare a partial index, so
+// the index is not in this file and `prisma db push` never creates it: the order service
+// builds it as it starts (apps/order-service/src/utils/coupon-redemption-index.ts), after
+// collapsing the duplicate keys that block a build and archiving each row it removes, and it
+// refuses to serve until it has read the index back. A database that already carries it does
+// no work at boot. Rows written before the column existed keep no key and stay outside the
+// index, which is why the key is partial rather than unique over the whole collection.
+//
+// That collapse deletes redemption rows, and it is allowed to: the key is the order (or the
+// claim, when there is no order), the buyer and the coupon, so two rows carrying it are one
+// use recorded twice, never two uses. The row it removes is a duplicate of a use that
+// survives, not a use of its own. Which row survives is fixed rather than picked: the oldest
+// by `createdAt`, then by `_id`, which is write order. The removed row is inserted into
+// coupon_redemption_dedupe_records before it is deleted, that insert answers 11000 for a row
+// an earlier attempt already recorded, so nothing is deleted without its record and running
+// it again changes nothing. On a database with no duplicate keys it does nothing at all,
+// which is the state this ships into.
 model coupon_redemptions {
   id        String   @id @default(auto()) @map("_id") @db.ObjectId
   couponId  String   @db.ObjectId
