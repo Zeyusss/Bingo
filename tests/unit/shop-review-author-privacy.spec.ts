@@ -162,6 +162,10 @@ describe("GET /seller/api/get-reviews/:id", () => {
 
   it("names no reviewer account id at any depth, live or deleted", async () => {
     const res = await callList();
+    // Positive control. Without it this case passes on an empty payload, because a
+    // body that carries no reviews names no account either. Emptying the fake is
+    // what showed it: the assertion stayed green until these ids were pinned.
+    expect(res.body.reviews.map((r: any) => r.id)).toEqual([liveReview.id, deletedReview.id]);
     const body = JSON.stringify(res.body);
     for (const id of [LIVE_REVIEWER, DELETED_REVIEWER, LIVE_AVATAR_ROW, "img-deleted"]) {
       expect(body).not.toContain(id);
