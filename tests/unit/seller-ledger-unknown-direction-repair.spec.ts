@@ -23,9 +23,14 @@ jest.mock("../../apps/order-service/src/utils/seller-ledger-repair-filters", () 
   const actual = jest.requireActual("../../apps/order-service/src/utils/seller-ledger-repair-filters");
   return {
     ...actual,
-    // A spy rather than the function itself: the arm has to ask with the module's filter,
-    // and a literal that happens to equal it is exactly what this catches.
-    sellerLedgerUnknownDirectionWhere: jest.fn(actual.sellerLedgerUnknownDirectionWhere),
+    // A spy that returns a marker of its own, not the function itself. A spy alone proves
+    // the arm CALLED the filter; it says nothing about whether the filter's answer reached
+    // the query, and an arm that called it and then built its own literal passed all three
+    // cases. The marker can only be in the query if the returned object is the one used.
+    sellerLedgerUnknownDirectionWhere: jest.fn(() => ({
+      ...actual.sellerLedgerUnknownDirectionWhere(),
+      ledgerDirectionProbe: "asked-with-the-filter",
+    })),
   };
 });
 jest.mock("@packages/libs/prisma", () => {
@@ -84,6 +89,13 @@ it("asks with the shared filter rather than a literal of its own", async () => {
   ];
   const result = await repairSellerLedger();
   expect(sellerLedgerUnknownDirectionWhere).toHaveBeenCalled();
+  // The marker, not the clause: the clause alone is deep-equal to a hand-written copy, so
+  // it passes whether or not the filter's answer is the one the query carries.
+  expect(db.ledger_entries.findMany).toHaveBeenCalledWith(
+    expect.objectContaining({
+      where: expect.objectContaining({ ledgerDirectionProbe: "asked-with-the-filter" }),
+    }),
+  );
   expect(db.ledger_entries.findMany).toHaveBeenCalledWith(
     expect.objectContaining({
       where: expect.objectContaining({

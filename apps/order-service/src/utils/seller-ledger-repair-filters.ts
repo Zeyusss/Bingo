@@ -136,10 +136,10 @@ export const sellerLedgerCardEarningWhere = (now: Date = new Date()) => ({
  * as a credit the seller can withdraw while the order totals read it as no reversal, and
  * which of those a given row is meant to be is a decision about money, not a repair.
  *
- * A row holding an explicit null may not be selected here: `isSet` needs an optional field
- * and this one is required, so the client refuses it. The writer cannot produce a null -
- * the same check that refuses a third value refuses null - so that shape would also be an
- * outside write, and this arm does not claim to see it.
+ * This arm cannot target a null row: `isSet` is refused on a required field. Whether
+ * `notIn` happens to select one is not measured, and no writer in this tree can produce
+ * one - the funnel guard refuses anything but the constant, a create carrying a null
+ * literal would fail the write-site scan, and nothing updates the column at all.
  */
 export const sellerLedgerUnknownDirectionWhere = () => ({
   direction: { notIn: [LEDGER_DIRECTION.credit, LEDGER_DIRECTION.debit] },
