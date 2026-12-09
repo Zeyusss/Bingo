@@ -1,0 +1,783 @@
+// The exit a decision on an expiry row gives the order. Row 1139.
+//
+// The queue used to record what a person found and leave the order where the sweep found it, so a
+// row was somebody's work and nobody's exit. What a decision now does to the order is one table, and
+// these cases pin it row by row: for each stable state the queue can produce, which decision lands,
+// what it writes, and which ones are refused.
+//
+// Three of these are money rules and get their own cases rather than a table row:
+//   - the refund arm records only what the order's record already answers in full, and writes no
+//     amount of its own, because `refundedMinor` is subtracted by net revenue, the seller's net and
+//     the wallet;
+//   - "at or above the total" is the refund target, not "at the total": an order recording more than
+//     it was charged is reachable, and equality would make it fail its own target forever;
+//   - "no refund on the record" includes an amount owed back, because an order that still says money
+//     is owed is an order money was taken on.
+import {
+  ALREADY_CANCELLED_SENTENCE,
+  ALREADY_REFUNDED_SENTENCE,
+  CANCEL_SENTENCE,
+  CLEAR_STAMP_SENTENCE,
+  COMPLETE_SENTENCE,
+  HOLD_SENTENCE,
+  ORDER_MISSING_SENTENCE,
+  ROW_DECIDED_SENTENCE,
+  applyExpiryDecision,
+  expiryDecisionOptions,
+  hasRefundOnRecord,
+  planExpiryDecision,
+  refundKindOf,
+  type ExpiryOrderFacts,
+} from "../../apps/order-service/src/utils/order-expiry-decision";
+import type { WorkItemDecision } from "@packages/utils/reconciliation-work-decisions";
+
+// The cancellation and the reservation release are the route's own code, mocked here so these cases
+// can assert that the decision calls them rather than writing a smaller cancellation beside them.
+jest.mock("../../apps/order-service/src/utils/order-cancel", () => ({
+  cancelOrderClaim: jest.fn(async () => ({ salesRestored: new Set(), releasedRedemptions: [] })),
+}));
+jest.mock("../../apps/order-service/src/utils/stock-reservation", () => ({
+  releaseReservation: jest.fn(async () => ({ released: 1, stuck: 0 })),
+}));
+
+import { cancelOrderClaim } from "../../apps/order-service/src/utils/order-cancel";
+import { releaseReservation } from "../../apps/order-service/src/utils/stock-reservation";
+
+const cancelClaim = cancelOrderClaim as jest.Mock;
+const release = releaseReservation as jest.Mock;
+
+// The five stable states the queue can produce. Written once, because every case below is about one
+// of them and a state invented inside a case is a state the table was never checked against.
+const PENDING_STAMPED: ExpiryOrderFacts = {
+  id: "order-1",
+  status: "pending_payment",
+  total: 450,
+  // The sweep writes the kind with the stamp (row 1189), and it is what says the stamp is the expiry
+  // queue's to clear. A row without one is a legacy row and its sentence decides.
+  reconciliationKind: "payment_unconfirmed_at_expiry",
+  sessionId: "sess-1",
+  items: [{ productId: "p1", quantity: 2 }],
+  needsReconciliationAt: new Date("2026-12-01T10:00:00Z"),
+  refundedMinor: 0,
+};
+
+// Paid and stamped is real: the chargeback loss stamps without a status filter, and the webhook's
+// lost claim re-stamps an order it then leaves pending.
+const PAID_STAMPED: ExpiryOrderFacts = {
+  ...PENDING_STAMPED,
+  status: "Paid",
+};
+
+// A cancelled order the cancel path left stamped: it writes Cancelled without touching the stamp.
+const CANCELLED_STAMPED: ExpiryOrderFacts = {
+  ...PENDING_STAMPED,
+  status: "Cancelled",
+};
+
+const CANCELLED_UNSTAMPED: ExpiryOrderFacts = {
+  ...CANCELLED_STAMPED,
+  needsReconciliationAt: null,
+};
+
+// The same order after a refund landed in full, at its total.
+const CANCELLED_REFUNDED: ExpiryOrderFacts = {
+  ...CANCELLED_UNSTAMPED,
+  refundStatus: "refunded",
+  // Minor units: the order was charged 450.00, which is 45000 here. The two figures are different
+  // units on purpose in the schema and mixing them in a fixture is how a "partial" is invented.
+  refundedMinor: 45000,
+};
+
+const STATES: Array<[string, ExpiryOrderFacts]> = [
+  ["pending_payment + stamped", PENDING_STAMPED],
+  ["Paid + stamped", PAID_STAMPED],
+  ["Cancelled + stamped", CANCELLED_STAMPED],
+  ["Cancelled + unstamped", CANCELLED_UNSTAMPED],
+  ["Cancelled + unstamped + refunded", CANCELLED_REFUNDED],
+];
+
+describe("the decision table, one row at a time", () => {
+  it("payment_taken completes a stamped pending order", () => {
+    expect(planExpiryDecision(PENDING_STAMPED, "payment_taken")).toEqual({
+      arm: "applied",
+      landing: "complete",
+      sentence: COMPLETE_SENTENCE,
+    });
+  });
+
+  it("payment_taken on a Paid order clears the stamp and leaves the status alone", () => {
+    expect(planExpiryDecision(PAID_STAMPED, "payment_taken")).toEqual({
+      arm: "applied",
+      landing: "clear_stamp",
+      sentence: CLEAR_STAMP_SENTENCE,
+    });
+  });
+
+  it("payment_taken refuses a cancelled order and names the exit that fits", () => {
+    const plan = planExpiryDecision(CANCELLED_STAMPED, "payment_taken");
+    expect(plan.arm).toBe("refused");
+    if (plan.arm !== "refused") throw new Error("unreachable");
+    expect(plan.reason).toBe("order_cancelled");
+    expect(plan.sentence).toContain("payment refunded");
+  });
+
+  it("no_payment_taken cancels a stamped pending order", () => {
+    expect(planExpiryDecision(PENDING_STAMPED, "no_payment_taken")).toEqual({
+      arm: "applied",
+      landing: "cancel",
+      sentence: CANCEL_SENTENCE,
+    });
+  });
+
+  it("no_payment_taken refuses a Paid order", () => {
+    const plan = planExpiryDecision(PAID_STAMPED, "no_payment_taken");
+    expect(plan.arm).toBe("refused");
+    if (plan.arm !== "refused") throw new Error("unreachable");
+    expect(plan.reason).toBe("order_paid");
+  });
+
+  it("no_payment_taken on a cancelled order clears the stamp", () => {
+    expect(planExpiryDecision(CANCELLED_STAMPED, "no_payment_taken")).toEqual({
+      arm: "applied",
+      landing: "clear_stamp",
+      sentence: CLEAR_STAMP_SENTENCE,
+    });
+  });
+
+  it("no_payment_taken on a cancelled, unstamped order records without writing the order", () => {
+    expect(planExpiryDecision(CANCELLED_UNSTAMPED, "no_payment_taken")).toEqual({
+      arm: "recorded",
+      landing: "already_cancelled",
+      sentence: ALREADY_CANCELLED_SENTENCE,
+    });
+  });
+
+  it("no_payment_taken refuses an order that records a refund", () => {
+    const plan = planExpiryDecision(CANCELLED_REFUNDED, "no_payment_taken");
+    expect(plan.arm).toBe("refused");
+    if (plan.arm !== "refused") throw new Error("unreachable");
+    expect(plan.reason).toBe("refund_on_record");
+    expect(plan.sentence).toContain("payment refunded");
+  });
+
+  it("payment_refunded refuses when the record does not answer in full", () => {
+    const plan = planExpiryDecision(PENDING_STAMPED, "payment_refunded");
+    expect(plan.arm).toBe("refused");
+    if (plan.arm !== "refused") throw new Error("unreachable");
+    expect(plan.reason).toBe("refund_not_full");
+    expect(plan.sentence).toContain("no refund at all");
+  });
+
+  it("payment_refunded cancels a stamped pending order whose refund is on the record", () => {
+    const order = { ...PENDING_STAMPED, refundStatus: "refunded", refundedMinor: 45000 };
+    const plan = planExpiryDecision(order, "payment_refunded");
+    expect(plan.arm).toBe("applied");
+    if (plan.arm !== "applied") throw new Error("unreachable");
+    expect(plan.landing).toBe("cancel_refunded");
+    expect(plan.sentence).toContain("450.00 EGP");
+  });
+
+  it("payment_refunded on a cancelled, stamped order confirms the refund and clears the stamp", () => {
+    // Cancelled and stamped: the cancel path wrote the status without touching the stamp, and the
+    // refund is already on the record. Nothing about the status or the amount changes here - the
+    // write is the stamp and the refund fields.
+    const order = { ...CANCELLED_REFUNDED, needsReconciliationAt: new Date("2026-12-01T10:00:00Z") };
+    const plan = planExpiryDecision(order, "payment_refunded");
+    expect(plan.arm).toBe("applied");
+    if (plan.arm !== "applied") throw new Error("unreachable");
+    expect(plan.landing).toBe("refund_recorded");
+    expect(plan.sentence).toContain("450.00 EGP");
+  });
+
+  it("payment_refunded on a cancelled, unstamped order records without writing the order", () => {
+    expect(planExpiryDecision(CANCELLED_REFUNDED, "payment_refunded")).toEqual({
+      arm: "recorded",
+      landing: "already_refunded",
+      sentence: ALREADY_REFUNDED_SENTENCE,
+    });
+  });
+
+  it("payment_refunded cancels a Paid order whose parcel has not been packed", () => {
+    // A Paid order whose money came back in full and is left at Paid stays in the undelivered queue
+    // and the goods still ship; the money readers stay right and the parcel is the loss. The clear's
+    // full-refund arm already cancels a Paid stamped order, so this route does too.
+    const order = { ...PAID_STAMPED, refundStatus: "refunded", refundedMinor: 45000 };
+    const plan = planExpiryDecision(order, "payment_refunded");
+    expect(plan.arm).toBe("applied");
+    if (plan.arm !== "applied") throw new Error("unreachable");
+    expect(plan.landing).toBe("cancel_refunded");
+    // Absent deliveryStatus means "Ordered", which is before the line.
+    expect(planExpiryDecision({ ...order, deliveryStatus: "Ordered" }, "payment_refunded").arm).toBe("applied");
+  });
+
+  it("payment_refunded refuses a Paid order that is packed or later, naming the return", () => {
+    const order = { ...PAID_STAMPED, refundStatus: "refunded", refundedMinor: 45000 };
+    for (const deliveryStatus of ["Packed", "Shipped", "Out for Delivery", "Delivered"]) {
+      const plan = planExpiryDecision({ ...order, deliveryStatus }, "payment_refunded");
+      expect({ deliveryStatus, arm: plan.arm }).toEqual({ deliveryStatus, arm: "refused" });
+      if (plan.arm !== "refused") throw new Error("unreachable");
+      expect(plan.reason).toBe("order_delivered");
+      expect(plan.sentence).toContain("returns are not built");
+      expect(plan.sentence).toContain("case and refund queues");
+    }
+  });
+
+  it("payment_refunded refuses an order whose own record says the refund is in flight", () => {
+    // refundStatus pending with a fully recorded amount: the amount is not the only evidence, and
+    // writing "refunded" here would overwrite an in-flight refund with a settled one.
+    for (const refundStatus of ["pending", "manual", "manual_pending", "disputed"]) {
+      const order = { ...CANCELLED_UNSTAMPED, refundStatus, refundedMinor: 45000 };
+      const plan = planExpiryDecision(order, "payment_refunded");
+      expect({ refundStatus, arm: plan.arm, reason: plan.arm === "refused" ? plan.reason : null }).toEqual({
+        refundStatus,
+        arm: "refused",
+        reason: "refund_in_flight",
+      });
+    }
+  });
+
+  it("still_unknown holds, on every state", () => {
+    for (const [, order] of STATES) {
+      expect(planExpiryDecision(order, "still_unknown")).toEqual({ arm: "held", sentence: HOLD_SENTENCE });
+    }
+  });
+
+  it("refuses every decision when the order is gone", () => {
+    for (const decision of ["payment_taken", "no_payment_taken", "payment_refunded", "still_unknown"] as WorkItemDecision[]) {
+      expect(planExpiryDecision(null, decision)).toEqual({
+        arm: "refused",
+        reason: "order_missing",
+        sentence: ORDER_MISSING_SENTENCE,
+      });
+    }
+  });
+
+  // The property the table exists for: every stable state has at least one decision that leaves it.
+  // A state with no exit is the defect this whole change is about, so it is asserted as a property
+  // rather than as five more cases someone could delete one at a time.
+  it("gives every stable state at least one decision that lands", () => {
+    for (const [name, order] of STATES) {
+      const landing = (["payment_taken", "no_payment_taken", "payment_refunded"] as WorkItemDecision[]).filter(
+        (decision) => {
+          const plan = planExpiryDecision(order, decision);
+          return plan.arm === "applied" || plan.arm === "recorded";
+        },
+      );
+      expect({ name, landing: landing.length > 0 }).toEqual({ name, landing: true });
+    }
+  });
+
+  it("keeps the money guards on the states that must not move", () => {
+    // A completed order cannot be cancelled by a later decision, and a cancelled one cannot be
+    // completed. Both are the sentence a person would otherwise write over someone else's answer.
+    expect(planExpiryDecision(PAID_STAMPED, "no_payment_taken").arm).toBe("refused");
+    // Refused because the record answers no refund, not because the order is Paid.
+    expect(planExpiryDecision(PAID_STAMPED, "payment_refunded").arm).toBe("refused");
+    expect(planExpiryDecision(CANCELLED_STAMPED, "payment_taken").arm).toBe("refused");
+  });
+});
+
+describe("the refund target is at or above the total", () => {
+  it("records an order that refunded more than it charged", () => {
+    // Cancelled, unstamped, refundedMinor 550 on a 450 total: the over-refund shape. With equality in
+    // the target this order would fail its own target, the applier would answer 409, and the row could
+    // never record - while the record arm refuses a partial below the total and the provider write
+    // treats refunded <= recorded as nothing to add.
+    const overRefunded: ExpiryOrderFacts = { ...CANCELLED_UNSTAMPED, refundStatus: "refunded", refundedMinor: 55000 };
+    expect(refundKindOf(overRefunded)).toBe("refunded_in_full");
+    expect(planExpiryDecision(overRefunded, "payment_refunded")).toEqual({
+      arm: "recorded",
+      landing: "already_refunded",
+      sentence: ALREADY_REFUNDED_SENTENCE,
+    });
+  });
+
+  it("records it from a stamped pending order too, quoting the order's total", () => {
+    const overRefunded: ExpiryOrderFacts = {
+      ...PENDING_STAMPED,
+      refundStatus: "refunded",
+      refundedMinor: 55000,
+    };
+    const plan = planExpiryDecision(overRefunded, "payment_refunded");
+    expect(plan.arm).toBe("applied");
+    if (plan.arm !== "applied") throw new Error("unreachable");
+    expect(plan.sentence).toContain("450.00 EGP");
+  });
+});
+
+describe("no refund on the record includes an amount owed back", () => {
+  it("refuses no_payment_taken on an order with refundOwedMinor set", () => {
+    // No refundStatus, nothing refunded yet, and 300 owed back: money was taken and is owed, so
+    // "nothing was taken" cannot be recorded.
+    const owed: ExpiryOrderFacts = { ...CANCELLED_UNSTAMPED, refundedMinor: 0, refundOwedMinor: 30000 };
+    expect(hasRefundOnRecord(owed)).toBe(true);
+    const plan = planExpiryDecision(owed, "no_payment_taken");
+    expect(plan.arm).toBe("refused");
+    if (plan.arm !== "refused") throw new Error("unreachable");
+    expect(plan.reason).toBe("refund_on_record");
+  });
+
+  it("counts each of the three shapes a refund takes", () => {
+    expect(hasRefundOnRecord({ ...CANCELLED_UNSTAMPED, refundStatus: "refunded" })).toBe(true);
+    expect(hasRefundOnRecord({ ...CANCELLED_UNSTAMPED, refundedMinor: 1 })).toBe(true);
+    expect(hasRefundOnRecord({ ...CANCELLED_UNSTAMPED, refundOwedMinor: 1 })).toBe(true);
+    expect(hasRefundOnRecord(CANCELLED_UNSTAMPED)).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// The applier. A fake client, because the behaviour under test is which write is issued, in what
+// order, inside which transaction, and with what guard - not what Mongo does with it.
+// ---------------------------------------------------------------------------------------------
+
+type Call = { model: string; op: string; args: any; inTransaction: boolean };
+
+const fakeClient = (initial: { order?: any; row?: any; orderWriteCount?: number }) => {
+  const state: any = {
+    order: initial.order ? { ...initial.order } : null,
+    row: initial.row === undefined ? { id: "row-1", ownerId: null, decidedAt: null } : initial.row,
+    orderWriteCount: initial.orderWriteCount ?? 1,
+  };
+  const calls: Call[] = [];
+  let inTransaction = false;
+
+  const client: any = {
+    orders: {
+      findUnique: async (args: any) => {
+        calls.push({ model: "orders", op: "findUnique", args, inTransaction });
+        return state.order;
+      },
+      updateMany: async (args: any) => {
+        calls.push({ model: "orders", op: "updateMany", args, inTransaction });
+        if (state.orderWriteCount === 1 && state.order) Object.assign(state.order, args.data);
+        return { count: state.orderWriteCount };
+      },
+    },
+    reconciliation_work_items: {
+      findUnique: async (args: any) => {
+        calls.push({ model: "reconciliation_work_items", op: "findUnique", args, inTransaction });
+        return state.row;
+      },
+      updateMany: async (args: any) => {
+        calls.push({ model: "reconciliation_work_items", op: "updateMany", args, inTransaction });
+        if (state.rowWriteThrows) throw new Error("row write failed");
+        return { count: state.row ? 1 : 0 };
+      },
+    },
+    $transaction: async (fn: any) => {
+      inTransaction = true;
+      try {
+        return await fn(client);
+      } finally {
+        inTransaction = false;
+      }
+    },
+  };
+  return { client, calls, state };
+};
+
+beforeEach(() => {
+  (cancelOrderClaim as jest.Mock).mockClear();
+  (releaseReservation as jest.Mock).mockClear();
+  (cancelOrderClaim as jest.Mock).mockResolvedValue({ salesRestored: new Set(), releasedRedemptions: [] });
+  (releaseReservation as jest.Mock).mockResolvedValue({ released: 1, stuck: 0 });
+});
+
+const INPUT = {
+  orderId: "order-1",
+  actorId: "admin-9",
+  note: "Checked the provider, the money came back in full.",
+  now: new Date("2026-12-09T08:00:00Z"),
+};
+
+const deps = (client: any, completeOrder: jest.Mock = jest.fn(async (_order: any) => ({ completed: true }))) => ({
+  prisma: client,
+  completeOrder,
+});
+
+const writes = (calls: Call[], model: string, op = "updateMany") =>
+  calls.filter((call) => call.model === model && call.op === op);
+
+describe("the applier writes the landing and the row in one transaction", () => {
+  it("cancels a stamped pending order and records the row in the same transaction", async () => {
+    const { client, calls } = fakeClient({ order: PENDING_STAMPED });
+    const result = await applyExpiryDecision(deps(client), { ...INPUT, decision: "no_payment_taken" });
+
+    expect(result.arm).toBe("applied");
+    expect(result.landing).toBe("cancel");
+
+    // The cancellation is the route's own body, called with the stamp as its guard and the cleared
+    // stamp as the data it adds: status, deliveryStatus, restock and the coupon give-back are all
+    // inside it, so the decision performs the same cancellation rather than a smaller one.
+    expect(cancelClaim).toHaveBeenCalledTimes(1);
+    const [txArg, orderArg, itemsArg, optsArg] = cancelClaim.mock.calls[0];
+    expect(txArg).toBe(client);
+    expect(orderArg).toMatchObject({ id: "order-1", status: "pending_payment" });
+    // No items: the units are in a reservation the release already returned, and restocking them here
+    // would put the sellable count above what it started at.
+    expect(itemsArg).toEqual([]);
+    expect(optsArg.guard).toEqual([{ needsReconciliationAt: { not: null } }]);
+    expect(optsArg.extraData).toMatchObject({ needsReconciliationAt: null });
+    expect(optsArg.asAdmin).toBe(true);
+    // The order never completed, so there is no sale to unwind: the helper restocks nothing and
+    // releases no redemption, and the reservation released below is the whole of the units.
+    expect(optsArg.unitsAlreadyReturned).toBe(true);
+    // The units go back before the order leaves pending_payment, which is the ordering the lifecycle
+    // job's own comment exists for.
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(release.mock.invocationCallOrder[0]).toBeLessThan(cancelClaim.mock.invocationCallOrder[0]);
+
+    const rowWrites = writes(calls, "reconciliation_work_items");
+    expect(rowWrites).toHaveLength(1);
+    expect(rowWrites[0].args.data).toMatchObject({
+      decision: "no_payment_taken",
+      decidedBy: "admin-9",
+      decidedByType: "admin",
+      decisionNote: INPUT.note,
+      ownerId: "admin-9",
+    });
+    expect(rowWrites[0].inTransaction).toBe(true);
+  });
+
+  it("clears the stamp on a Paid order without touching the status or the money", async () => {
+    const { client, calls } = fakeClient({ order: PAID_STAMPED });
+    const result = await applyExpiryDecision(deps(client), { ...INPUT, decision: "payment_taken" });
+
+    expect(result.arm).toBe("applied");
+    expect(result.landing).toBe("clear_stamp");
+    const data = writes(calls, "orders")[0].args.data;
+    expect(data).toEqual({
+      needsReconciliationAt: null,
+      reconciliationClearedAt: INPUT.now,
+      reconciliationClearedBy: "admin-9",
+      reconciliationClearedReason: INPUT.note.slice(0, 500),
+    });
+  });
+
+  it("refuses when the order moved under the read", async () => {
+    const { client } = fakeClient({ order: PENDING_STAMPED, orderWriteCount: 0 });
+    cancelClaim.mockResolvedValue(false);
+    const result = await applyExpiryDecision(deps(client), { ...INPUT, decision: "no_payment_taken" });
+
+    expect(result.arm).toBe("refused");
+    expect(result.reason).toBe("order_moved");
+  });
+
+  it("refuses and writes nothing at all when the decision cannot land", async () => {
+    const { client, calls } = fakeClient({ order: PAID_STAMPED });
+    const result = await applyExpiryDecision(deps(client), { ...INPUT, decision: "no_payment_taken" });
+
+    expect(result.arm).toBe("refused");
+    expect(result.reason).toBe("order_paid");
+    expect(calls.filter((call) => call.op !== "findUnique")).toHaveLength(0);
+  });
+});
+
+describe("the blocking findings from the review round", () => {
+  it("F1: refuses and records nothing when the reservation cannot be released", async () => {
+    release.mockResolvedValue({ released: 0, stuck: 1 });
+    const { client } = fakeClient({ order: PENDING_STAMPED });
+    const result = await applyExpiryDecision(deps(client), { ...INPUT, decision: "no_payment_taken" });
+
+    expect(result.arm).toBe("refused");
+    expect(result.reason).toBe("reservation_stuck");
+    expect(cancelClaim).not.toHaveBeenCalled();
+  });
+
+  it("F2: payment_taken refuses an order carrying a refund, and names payment_refunded", async () => {
+    const order = { ...PENDING_STAMPED, refundStatus: "refunded", refundedMinor: 45000 };
+    const { client } = fakeClient({ order });
+    const result = await applyExpiryDecision(deps(client), { ...INPUT, decision: "payment_taken" });
+
+    expect(result.arm).toBe("refused");
+    expect(result.reason).toBe("refund_on_record");
+    expect(result.sentence).toContain("payment refunded");
+    expect(cancelClaim).not.toHaveBeenCalled();
+  });
+
+  it("F3: refuses to clear a stamp another writer wrote", async () => {
+    const order = { ...PAID_STAMPED, reconciliationKind: "dispute" };
+    const { client, calls } = fakeClient({ order });
+    const result = await applyExpiryDecision(deps(client), { ...INPUT, decision: "payment_taken" });
+
+    expect(result.arm).toBe("refused");
+    expect(result.reason).toBe("stamp_not_expiry");
+    expect(result.sentence).toContain("dispute");
+    expect(writes(calls, "orders")).toHaveLength(0);
+  });
+
+  it("F3: refuses to complete an order stamped by another writer", async () => {
+    const order = { ...PENDING_STAMPED, reconciliationKind: "lost_claim" };
+    const { client } = fakeClient({ order });
+    const result = await applyExpiryDecision(deps(client), { ...INPUT, decision: "payment_taken" });
+
+    expect(result.arm).toBe("refused");
+    expect(result.reason).toBe("stamp_not_expiry");
+    expect(cancelClaim).not.toHaveBeenCalled();
+  });
+
+  it("F3: clears the stamp the expiry sweep wrote", async () => {
+    const order = { ...PAID_STAMPED, reconciliationKind: "payment_unconfirmed_at_expiry" };
+    const { client } = fakeClient({ order });
+    const result = await applyExpiryDecision(deps(client), { ...INPUT, decision: "payment_taken" });
+    expect(result.arm).toBe("applied");
+    expect(result.landing).toBe("clear_stamp");
+  });
+
+  it("F4: records the row before the order, so a taken row writes nothing on the order", async () => {
+    const { client } = fakeClient({
+      order: PENDING_STAMPED,
+      row: { id: "row-1", ownerId: null, decidedAt: new Date("2026-12-08T00:00:00Z") },
+    });
+    const result = await applyExpiryDecision(deps(client), { ...INPUT, decision: "no_payment_taken" });
+
+    expect(result.arm).toBe("refused");
+    expect(result.reason).toBe("row_already_decided");
+    expect(cancelClaim).not.toHaveBeenCalled();
+    expect(release).not.toHaveBeenCalled();
+  });
+
+  it("F4: a lost order CAS rolls the row write back and refuses", async () => {
+    const { client, calls } = fakeClient({ order: PAID_STAMPED, orderWriteCount: 0 });
+    const result = await applyExpiryDecision(deps(client), { ...INPUT, decision: "payment_taken" });
+
+    expect(result.arm).toBe("refused");
+    expect(result.reason).toBe("order_moved");
+    // The row was written first and the throw rolled the transaction back; the fake cannot roll back,
+    // so what is asserted is the order: the row write happened before the order write.
+    const rowWrite = writes(calls, "reconciliation_work_items")[0];
+    const orderWrite = writes(calls, "orders")[0];
+    expect(rowWrite).toBeTruthy();
+    expect(orderWrite).toBeTruthy();
+    expect(calls.indexOf(rowWrite)).toBeLessThan(calls.indexOf(orderWrite));
+  });
+});
+
+describe("the recorded arm writes no order field, and checks the target inside the transaction", () => {
+  it("records an already-cancelled order without an order write", async () => {
+    const { client, calls } = fakeClient({ order: CANCELLED_UNSTAMPED });
+    const result = await applyExpiryDecision(deps(client), { ...INPUT, decision: "no_payment_taken" });
+
+    expect(result.arm).toBe("recorded");
+    expect(result.landing).toBe("already_cancelled");
+    expect(writes(calls, "orders")).toHaveLength(0);
+    expect(writes(calls, "reconciliation_work_items")).toHaveLength(1);
+    // The target check reads the order inside the transaction that decides the row: the state it was
+    // checked against is the state at the moment the row is decided.
+    const reads = writes(calls, "orders", "findUnique");
+    expect(reads.some((call) => call.inTransaction)).toBe(true);
+  });
+
+  it("confirms the refund on a cancelled, stamped order and writes no amount", async () => {
+    const { client, calls } = fakeClient({
+      order: { ...CANCELLED_REFUNDED, needsReconciliationAt: new Date("2026-12-01T10:00:00Z") },
+    });
+    const result = await applyExpiryDecision(deps(client), { ...INPUT, decision: "payment_refunded" });
+
+    expect(result.arm).toBe("applied");
+    expect(result.landing).toBe("refund_recorded");
+    const data = writes(calls, "orders")[0].args.data;
+    expect(data).toMatchObject({ needsReconciliationAt: null, refundStatus: "refunded", refundOwedMinor: null });
+    // The status is already Cancelled and the amount is already on the record: neither is written.
+    expect(data).not.toHaveProperty("status");
+    expect(data).not.toHaveProperty("refundedMinor");
+  });
+
+
+  it("records an already-refunded order without an order write", async () => {
+    const { client, calls } = fakeClient({ order: CANCELLED_REFUNDED });
+    const result = await applyExpiryDecision(deps(client), { ...INPUT, decision: "payment_refunded" });
+
+    expect(result.arm).toBe("recorded");
+    expect(result.landing).toBe("already_refunded");
+    expect(writes(calls, "orders")).toHaveLength(0);
+  });
+
+  it("answers the retry of a completion that could not record its row", async () => {
+    // The completion lands, the row write fails. The retry must not complete the order a second time,
+    // and it must not be refused for the change the first attempt made.
+    const first = fakeClient({ order: PENDING_STAMPED });
+    first.state.rowWriteThrows = true;
+    const completeOrder = jest.fn(async (order: any) => {
+      order.status = "Paid";
+      order.needsReconciliationAt = null;
+      return { completed: true };
+    });
+
+    await expect(
+      applyExpiryDecision(deps(first.client, completeOrder), { ...INPUT, decision: "payment_taken" }),
+    ).rejects.toThrow("row write failed");
+    expect(completeOrder).toHaveBeenCalledTimes(1);
+
+    // The row write is fine on the retry; the order is not completed a second time.
+    first.state.rowWriteThrows = false;
+    const retry = await applyExpiryDecision(deps(first.client, completeOrder), { ...INPUT, decision: "payment_taken" });
+    expect(completeOrder).toHaveBeenCalledTimes(1);
+    expect(retry.arm).toBe("recorded");
+    expect(retry.landing).toBe("already_completed");
+    expect(writes(first.calls, "orders")).toHaveLength(0);
+  });
+});
+
+describe("the completion landing orders the two writes the only safe way", () => {
+  it("completes first and records second, and records nothing when the completion refuses", async () => {
+    const { client, calls } = fakeClient({ order: PENDING_STAMPED });
+    const completeOrder = jest.fn(async (order: any) => {
+      order.status = "Paid";
+      order.needsReconciliationAt = null;
+      return { completed: true };
+    });
+    const result = await applyExpiryDecision(deps(client, completeOrder), { ...INPUT, decision: "payment_taken" });
+
+    expect(result.arm).toBe("applied");
+    expect(result.landing).toBe("complete");
+    expect(completeOrder).toHaveBeenCalledTimes(1);
+    // The completion writes the order through its own call; this module writes no order field for it.
+    expect(writes(calls, "orders")).toHaveLength(0);
+    expect(writes(calls, "reconciliation_work_items")).toHaveLength(1);
+  });
+
+  it("records nothing when the units ran out", async () => {
+    const { client, calls } = fakeClient({ order: PENDING_STAMPED });
+    const completeOrder = jest.fn(async () => ({ completed: false, refusal: "stock_short" }));
+    const result = await applyExpiryDecision(deps(client, completeOrder), { ...INPUT, decision: "payment_taken" });
+
+    expect(result.arm).toBe("refused");
+    expect(result.reason).toBe("stock_short");
+    expect(result.sentence).toContain("payment refunded");
+    expect(writes(calls, "reconciliation_work_items")).toHaveLength(0);
+  });
+
+  it("records nothing when the order has no buyer", async () => {
+    const { client, calls } = fakeClient({ order: { ...PENDING_STAMPED, userId: null } });
+    const completeOrder = jest.fn(async () => ({ completed: false, refusal: "no_buyer" }));
+    const result = await applyExpiryDecision(deps(client, completeOrder), { ...INPUT, decision: "payment_taken" });
+
+    expect(result.arm).toBe("refused");
+    expect(result.reason).toBe("no_buyer");
+    expect(writes(calls, "reconciliation_work_items")).toHaveLength(0);
+  });
+});
+
+describe("the refund arm records no amount", () => {
+  it("writes the status and the owed amount only, never the refunded figure", async () => {
+    const order = { ...PENDING_STAMPED, refundStatus: "refunded", refundedMinor: 45000 };
+    const { client } = fakeClient({ order });
+    const result = await applyExpiryDecision(deps(client), { ...INPUT, decision: "payment_refunded" });
+
+    expect(result.arm).toBe("applied");
+    // The cancellation carries the refund fields as extraData, so they land in the same write as the
+    // status, the delivery stop and the restock.
+    const opts = cancelClaim.mock.calls[0][3];
+    const data = opts.extraData;
+    // cancel_refunded on a pending order: the landing is the refund one, but the order still never
+    // completed, so it is the held shape. Reading the shape off the landing would restock a sale that
+    // never happened.
+    expect(opts.unitsAlreadyReturned).toBe(true);
+    expect(data).toMatchObject({ needsReconciliationAt: null, refundStatus: "refunded" });
+    // The rule providerRefundWrite already owns: refunded <= recorded is nothing to add. The record
+    // covers the total (that is what the kind means), so this arm never writes a number.
+    expect(data).not.toHaveProperty("refundedMinor");
+    expect(data.refundOwedMinor).toBeNull();
+  });
+
+  it("on a Paid order the same landing is the committed shape: restock, no reservation", async () => {
+    const order = { ...PAID_STAMPED, refundStatus: "refunded", refundedMinor: 45000 };
+    const { client } = fakeClient({ order });
+    const result = await applyExpiryDecision(deps(client), { ...INPUT, decision: "payment_refunded" });
+
+    expect(result.arm).toBe("applied");
+    expect(result.landing).toBe("cancel_refunded");
+    // Completion took these units off the counter and wrote the redemption, so this arm puts both
+    // back - and there is no reservation left, so it asks for none.
+    expect(cancelClaim.mock.calls[0][3].unitsAlreadyReturned).toBe(false);
+    expect(release).not.toHaveBeenCalled();
+  });
+
+  it("takes the amount from the order, not from the request", async () => {
+    const order = { ...PENDING_STAMPED, refundStatus: "refunded", refundedMinor: 45000 };
+    const { client } = fakeClient({ order });
+    // The route carries no amount field at all; this asserts that even a body that smuggles one
+    // changes nothing about the write.
+    const result = await applyExpiryDecision(deps(client), {
+      ...INPUT,
+      decision: "payment_refunded",
+      ...({ refundedMinor: 99999, amount: 99999 } as any),
+    });
+
+    expect(result.arm).toBe("applied");
+    expect(cancelClaim.mock.calls[0][3].extraData).not.toHaveProperty("refundedMinor");
+    expect(result.sentence).toContain("450.00 EGP");
+  });
+});
+
+describe("a hold writes no order field and leaves the row open", () => {
+  it("writes the hold columns with decidedAt unset", async () => {
+    const { client, calls } = fakeClient({ order: PENDING_STAMPED });
+    const result = await applyExpiryDecision(deps(client), { ...INPUT, decision: "still_unknown" });
+
+    expect(result.arm).toBe("held");
+    expect(calls.filter((call) => call.op !== "findUnique" && call.model === "orders")).toHaveLength(0);
+    const rowWrites = writes(calls, "reconciliation_work_items");
+    expect(rowWrites).toHaveLength(1);
+    expect(rowWrites[0].args.data).toEqual({
+      heldAt: INPUT.now,
+      heldBy: "admin-9",
+      heldReason: INPUT.note.slice(0, 500),
+    });
+    // decidedAt is not in the write, and the where requires it to be unset: a hold is not a decision.
+    expect(rowWrites[0].args.data).not.toHaveProperty("decidedAt");
+    expect(JSON.stringify(rowWrites[0].args.where)).toContain("decidedAt");
+  });
+});
+
+describe("the row is the record, and only one decision can be it", () => {
+  it("refuses a decision on a row that already has one", async () => {
+    const { client, calls } = fakeClient({
+      order: CANCELLED_UNSTAMPED,
+      row: { id: "row-1", ownerId: "admin-1", decidedAt: new Date("2026-12-08T00:00:00Z") },
+    });
+    const result = await applyExpiryDecision(deps(client), { ...INPUT, decision: "no_payment_taken" });
+
+    expect(result.arm).toBe("refused");
+    expect(result.reason).toBe("row_already_decided");
+    expect(result.sentence).toBe(ROW_DECIDED_SENTENCE);
+    expect(writes(calls, "reconciliation_work_items")).toHaveLength(0);
+  });
+
+  it("keeps the owner the row already had", async () => {
+    const { client, calls } = fakeClient({
+      order: CANCELLED_UNSTAMPED,
+      row: { id: "row-1", ownerId: "admin-1", decidedAt: null },
+    });
+    await applyExpiryDecision(deps(client), { ...INPUT, decision: "no_payment_taken" });
+
+    expect(writes(calls, "reconciliation_work_items")[0].args.data.ownerId).toBe("admin-1");
+  });
+});
+
+describe("the options the screen renders are the plans the handler runs", () => {
+  it("carries the landing sentence and the refusal reason for every decision", () => {
+    const options = expiryDecisionOptions(PENDING_STAMPED);
+    expect(options.map((option) => option.decision)).toEqual([
+      "payment_taken",
+      "no_payment_taken",
+      "payment_refunded",
+      "still_unknown",
+    ]);
+    const refund = options.find((option) => option.decision === "payment_refunded")!;
+    expect(refund.enabled).toBe(false);
+    expect(refund.disabledReason).toBe(planExpiryDecision(PENDING_STAMPED, "payment_refunded").sentence);
+    const taken = options.find((option) => option.decision === "payment_taken")!;
+    expect(taken.enabled).toBe(true);
+    expect(taken.sentence).toBe(COMPLETE_SENTENCE);
+  });
+
+  it("puts the amount on the refund option only when the refund can be recorded", () => {
+    const refundable = expiryDecisionOptions({ ...CANCELLED_UNSTAMPED, refundStatus: "refunded", refundedMinor: 45000 });
+    expect(refundable.find((option) => option.decision === "payment_refunded")!.refundAmountMinor).toBe(45000);
+    const notRefundable = expiryDecisionOptions(CANCELLED_UNSTAMPED);
+    expect(notRefundable.find((option) => option.decision === "payment_refunded")!.refundAmountMinor).toBeNull();
+    expect(notRefundable.find((option) => option.decision === "payment_taken")!.refundAmountMinor).toBeNull();
+  });
+});

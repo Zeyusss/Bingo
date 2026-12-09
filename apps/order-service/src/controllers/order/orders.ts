@@ -3,6 +3,8 @@ import Stripe from "stripe";
 import redis from "@packages/libs/redis";
 import { NotFoundError, ValidationError } from "@packages/error-handler";
 import { sendApiError } from "@packages/error-handler/send-api-error";
+import { isCancellableDeliveryStatus } from "@packages/utils/delivery-status";
+import { cancelOrderClaim } from "../../utils/order-cancel";
 import prisma from "@packages/libs/prisma";
 import { adminRecipient } from "@packages/libs/notify/admins";
 import {
@@ -5047,16 +5049,17 @@ export const cancelOrder = async (
     const held = caseHoldsTheMoney(order);
     if (held) return sendApiError(res, 409, held);
 
-    // Can only cancel if not yet packed
-    const nonCancellableStatuses = ["Packed", "Shipped", "Out for Delivery", "Delivered"];
-    if (order.deliveryStatus && nonCancellableStatuses.includes(order.deliveryStatus)) {
+    // Can only cancel if not yet packed. The line lives in packages/utils/delivery-status.ts, because
+    // the expiry decision cancels orders too (row 1139) and a second copy of this rule is how one
+    // route ends up cancelling what the other refuses.
+    if (!isCancellableDeliveryStatus(order.deliveryStatus)) {
       // Name the state it is actually in: "after it has been packed" is wrong
       // for an order that has already shipped or been delivered.
       return next(
         new ValidationError(
           order.deliveryStatus === "Packed"
             ? "Order cannot be cancelled after it has been packed."
-            : `Order cannot be cancelled: it is already ${order.deliveryStatus.toLowerCase()}. A refund from here is a return, and returns are not built yet.`,
+            : `Order cannot be cancelled: it is already ${String(order.deliveryStatus).toLowerCase()}. A refund from here is a return, and returns are not built yet.`,
         ),
       );
     }
@@ -5071,127 +5074,13 @@ export const cancelOrder = async (
         // status, the same delivery step and no refund. A seller marking Packed
         // or Shipped between the read and this write would otherwise let both
         // through - the buyer refunded and the goods on their way.
-        const result = await tx.orders.updateMany({
-          where: {
-            id: orderId,
-            status: order.status,
-            AND: [
-              order.deliveryStatus
-                ? { deliveryStatus: order.deliveryStatus }
-                : unset("deliveryStatus"),
-              unset("refundStatus"),
-            ],
-          },
-          data: {
-            status: "Cancelled",
-            deliveryStatus: "Cancelled",
-            // Only an order that was paid owes anything. A cash on delivery
-            // order that is still Pending had nothing collected, so it gets no
-            // refund fields at all: written here, they left refundOwedMinor at
-            // the full total on a row that was never paid, and for the length of
-            // this request a "pending" refund the lifecycle job would act on.
-            ...(order.status === "Paid"
-              ? {
-                  refundStatus: "pending",
-                  // Why it is pending, so a refund that gets stuck reaches the
-                  // queue with a reason instead of a blank line.
-                  refundNote: isCashOnDeliveryOrder(order.paymentMethod)
-                    ? "The buyer paid in cash, so a person has to hand the cash back and record it."
-                    : opts.asAdmin
-                      ? `An operator cancelled this order: ${operatorReason}. The refund is with the payment provider and has not settled yet.`
-                      : "The buyer cancelled: the refund is with the payment provider and has not settled yet.",
-                  // What a person would owe if the retries stop helping.
-                  refundOwedMinor: Math.max(
-                    0,
-                    orderTotalMinor(order.total) - Math.round(Number(order.refundedMinor ?? 0))
-                  ),
-                }
-              : {}),
-            updatedAt: new Date(),
-          },
+        // Nothing returned the units outside this call: completion committed them, so this body
+        // restocks and releases the redemption.
+        return cancelOrderClaim(tx, order, items, {
+          asAdmin: opts.asAdmin,
+          operatorReason,
+          unitsAlreadyReturned: false,
         });
-        if (result.count !== 1) return false;
-        const salesRestored = new Set<string>();
-        for (const item of items) {
-          // updateMany, not update: a hard-deleted product makes update throw
-          // P2025, which used to 500 the whole cancellation. Restocking a
-          // product that no longer exists is a no-op; the cancel must proceed.
-          // totalSales only comes down while it has something to come down
-          // from: an order placed before the counter existed would otherwise
-          // drive it negative. Stock is restored either way.
-          const restored = await tx.products.updateMany({
-            where: { id: item.productId, totalSales: { gte: item.quantity } },
-            data: { stock: { increment: item.quantity }, totalSales: { decrement: item.quantity } },
-          });
-          if (restored.count === 0) {
-            await tx.products.updateMany({
-              where: { id: item.productId },
-              data: { stock: { increment: item.quantity } },
-            });
-          } else {
-            // Remember it, so undoing this cancellation only gives totalSales
-            // back on the products it actually took it from.
-            salesRestored.add(item.productId);
-          }
-        }
-        // Give the coupon use back too: a cancelled order must not burn the
-        // buyer's one-time code forever. The rows are read before they are
-        // deleted, because an undo has to be able to put them back: restoring the
-        // order and the stock but not the code left the buyer holding a one-time
-        // code they had already spent.
-        const releasedRedemptions: { couponId: string; createdAt: Date }[] = [];
-        if (order.couponCode) {
-          const rows = await tx.coupon_redemptions.findMany({
-            where: { orderId: order.id, userId: order.userId },
-            select: { id: true, couponId: true, createdAt: true },
-          });
-          // One row at a time, so the set given back and released for the undo
-          // is the set removed. deleteMany over the whole read set answers with
-          // a count, and a count cannot say which of the rows went: a row another
-          // writer removed between the read and the delete would still be given
-          // back and released below. A delete by one id removes at most one row,
-          // so a call that reports a row is one row this order gave back.
-          const removedRows: { id: string; couponId: string; createdAt: Date }[] = [];
-          for (const row of rows) {
-            const gone = await tx.coupon_redemptions.deleteMany({ where: { id: row.id } });
-            if (Number(gone?.count ?? 0) > 0) removedRows.push(row);
-          }
-          const removedCount = removedRows.length;
-          if (removedCount > 0) {
-            // Same floor as claimAndRestock, for the same reason: the rows an
-            // order holds and the counter it decrements disagree when a legacy
-            // duplicate redemption row exists, and a counter below zero stops
-            // limiting the code. A floor, not a fix - the duplicate row is.
-            const givenBack = await tx.discount_codes.updateMany({
-              where: { discountCode: order.couponCode, usedCount: { gte: removedCount } },
-              data: { usedCount: { decrement: removedCount } },
-            });
-            if (givenBack.count === 0) {
-              const floored = await tx.discount_codes.updateMany({
-                where: { discountCode: order.couponCode, usedCount: { lt: removedCount } },
-                data: { usedCount: 0 },
-              });
-              if (floored.count === 0) {
-                logger.warning(
-                  `Cancelling order ${order.id}: ${removedCount} redemption row(s) for coupon ${order.couponCode} were given back, but the counter matched nothing to floor, so it was already zero or the code row is gone.`,
-                );
-              }
-            }
-            // The allowance gives the use back with the row, or the buyer keeps
-            // a code their next checkout is refused on.
-            for (const row of removedRows) {
-              await giveBackCouponUse({
-                prisma: tx,
-                couponId: row.couponId,
-                userId: order.userId,
-                // No claim here either: the row is the use, the order names it.
-                claimRef: order.id,
-              });
-            }
-            releasedRedemptions.push(...removedRows);
-          }
-        }
-        return { salesRestored, releasedRedemptions };
       });
     // Two cancels at the same time can collide in Mongo with a write conflict.
     // That race is transient, so try once more, then answer 409 like any lost race.

@@ -165,11 +165,13 @@
 //    That is a limit of the reader, not a defect in the write, and it is the first
 //    thing to check when a site looks wrongly reported.
 //  - Two byte-identical statements in the same function cannot be told apart by
-//    an entry, so neither can be allow-listed. `claimAndRestock` in orders.ts
-//    holds two copies of the same product fallback restock (the order path and
-//    the cancel path); one entry matches both findings and is refused as
-//    ambiguous, two entries cover one finding each and are refused as
-//    duplicates. Both sites stay unlisted on purpose. Listing them needs an
+//    an entry, so neither can be allow-listed while both sit in one function.
+//    That used to be the case here: `claimAndRestock` in orders.ts held the
+//    order path and the cancel path, so the two identical statements could not
+//    be told apart and neither was listed. The cancel path's copy now lives in
+//    `cancelOrderClaim` in utils/order-cancel.ts, a different function in a
+//    different file, so each is listed by its own file and function name.
+//    Listing them used to need an
 //    entry that names the line as well as the statement, and a line-keyed entry
 //    needs a test proving a stale line is a dead entry and does not quietly
 //    cover whatever moved into it.
@@ -503,6 +505,16 @@ const ALLOW = [
   },
   {
     rule: "A",
+    file: "apps/order-service/src/utils/order-cancel.ts",
+    fn: "cancelOrderClaim",
+    stmt:
+      "tx.products.updateMany({ where: { id: item.productId }, data: { stock: { increment: item.quantity } }, })",
+    reason:
+      "The fallback restock after the guarded one missed, on the cancel path. The where is the id alone, so zero means the product row is gone, and a product that does not exist has no stock to put back - the code's own comment says restocking it is a no-op. It cannot miss on a row that exists.",
+    fnHash: "9cb78cbecc5f4e12",
+  },
+  {
+    rule: "A",
     file: "apps/order-service/src/controllers/order/orders.ts",
     fn: "claimAndRestock#1",
     stmt:
@@ -510,16 +522,6 @@ const ALLOW = [
     reason:
       "The fallback restock after the guarded one missed. The where is the id alone, so zero means the product row is gone, and a product that does not exist has no stock to put back - the code's own comment says restocking it is a no-op. It cannot miss on a row that exists.",
     fnHash: "c23a343145ff9186",
-  },
-  {
-    rule: "A",
-    file: "apps/order-service/src/controllers/order/orders.ts",
-    fn: "claimAndRestock#2",
-    stmt:
-      "tx.products.updateMany({ where: { id: item.productId }, data: { stock: { increment: item.quantity } }, })",
-    reason:
-      "The same fallback restock in the second claimAndRestock closure, on the cancel path. Zero means the product row is gone and there is no stock to put back; it cannot miss on a row that exists.",
-    fnHash: "aabe07477fe44aea",
   },
   {
     rule: "A",

@@ -27,11 +27,18 @@ jest.mock("@packages/libs/prisma", () => ({
 }));
 
 jest.mock("@packages/libs/audit/audit-log", () => ({ writeAuditLog: jest.fn() }));
+// The applier has its own spec (order-expiry-decision.spec.ts); these cases are about what the route
+// does with its answer, so it is mocked here rather than re-proved through a fake database.
+jest.mock("../../apps/order-service/src/utils/order-expiry-decision", () => ({
+  ...jest.requireActual("../../apps/order-service/src/utils/order-expiry-decision"),
+  applyExpiryDecision: jest.fn(),
+}));
 jest.mock("@packages/libs/logs/structured-logger", () => ({
   createLogger: () => ({ info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() }),
 }));
 
 import prisma from "@packages/libs/prisma";
+import { applyExpiryDecision } from "../../apps/order-service/src/utils/order-expiry-decision";
 import { writeAuditLog } from "@packages/libs/audit/audit-log";
 import {
   ADMIN_CASE_ADDRESS_KEY,
@@ -46,6 +53,7 @@ import {
   takeReconciliationWorkItem,
 } from "../../apps/order-service/src/controllers/order/reconciliation-work-items";
 
+const applyDecision = applyExpiryDecision as jest.Mock;
 const items = (prisma as any).reconciliation_work_items;
 const orders = (prisma as any).orders;
 
@@ -226,6 +234,77 @@ describe("listing the expiry queue", () => {
   });
 });
 
+describe("the held rows", () => {
+  it("counts and lists only rows held and not decided", async () => {
+    items.findMany.mockResolvedValue([]);
+    items.count.mockResolvedValue(0);
+
+    await getReconciliationWorkItems(req({ query: {} }), response(), jest.fn());
+
+    // The held count is the third count (total, overdue, held) and the held view is the second read.
+    const heldWhere = items.count.mock.calls[2][0].where;
+    expect(heldWhere).toEqual({
+      queue: "order_expiry",
+      heldAt: { isSet: true },
+      AND: [expect.objectContaining({ OR: expect.any(Array) })],
+    });
+    // A hold that was later decided leaves a row carrying both fields; the decidedAt arm is what keeps
+    // it out of the figure that exists to show the queue failing quietly.
+    expect(JSON.stringify(heldWhere)).toContain("decidedAt");
+    expect(items.findMany.mock.calls[1][0].where).toEqual(heldWhere);
+  });
+
+  it("leaves the work list's sort exactly as it was", async () => {
+    items.findMany.mockResolvedValue([]);
+    items.count.mockResolvedValue(0);
+
+    await getReconciliationWorkItems(req({ query: {} }), response(), jest.fn());
+
+    expect(items.findMany.mock.calls[0][0].orderBy).toEqual([{ dueAt: "asc" }, { createdAt: "asc" }, { id: "asc" }]);
+  });
+
+  it("says both numbers, because a queue whose rows mostly end in a handoff is a statement about powers", async () => {
+    items.findMany.mockResolvedValue([]);
+    items.count.mockResolvedValue(0);
+    items.groupBy.mockResolvedValue([]);
+
+    const res = response();
+    await getReconciliationWorkItems(req({ query: {} }), res, jest.fn());
+
+    expect(res.body).toHaveProperty("decisions");
+    expect(res.body.held).toEqual({ total: 0, items: [] });
+  });
+});
+
+describe("what each row shows about its decisions", () => {
+  it("carries the four options, their landing sentences, and why a refused one is refused", async () => {
+    items.findMany.mockResolvedValue([row()]);
+    items.count.mockResolvedValue(1);
+    items.groupBy.mockResolvedValue([]);
+    orders.findMany.mockResolvedValue([
+      { id: "order_1", status: "Paid", total: 450, refundStatus: null, refundedMinor: 0, refundOwedMinor: null, needsReconciliationAt: new Date(), reconciliationKind: "payment_unconfirmed_at_expiry", user: null, shop: null },
+    ]);
+
+    const res = response();
+    await getReconciliationWorkItems(req({ query: {} }), res, jest.fn());
+
+    const options = res.body.items[0].options;
+    expect(options.map((option: any) => option.decision)).toEqual([
+      "payment_taken",
+      "no_payment_taken",
+      "payment_refunded",
+      "still_unknown",
+    ]);
+    const taken = options.find((option: any) => option.decision === "payment_taken");
+    expect(taken.enabled).toBe(true);
+    expect(taken.sentence).toContain("Clears the reconciliation stamp");
+    const nothing = options.find((option: any) => option.decision === "no_payment_taken");
+    expect(nothing.enabled).toBe(false);
+    expect(nothing.disabledReason).toBe(nothing.sentence);
+    expect(nothing.disabledReason).toContain("Paid");
+  });
+});
+
 describe("taking a row", () => {
   it("makes the row this admin's, so the queue shows who is on it", async () => {
     items.findUnique.mockResolvedValue(row());
@@ -265,7 +344,20 @@ describe("taking a row", () => {
 });
 
 describe("recording a decision", () => {
-  it("writes the person, the decision and the note, and owns the row if nobody had", async () => {
+  beforeEach(() => {
+    applyDecision.mockReset();
+    applyDecision.mockResolvedValue({
+      arm: "applied",
+      decision: "payment_taken",
+      landing: "complete",
+      reason: null,
+      sentence: "Completes the order as Paid, takes its units, and clears the stamp in the same write.",
+      orderStatus: "pending_payment",
+      refundKind: "none",
+    });
+  });
+
+  it("hands the decision to the applier with the caller, the note and the order it is about", async () => {
     items.findUnique.mockResolvedValue(row());
 
     const res = response();
@@ -275,43 +367,82 @@ describe("recording a decision", () => {
       jest.fn(),
     );
 
-    expect(items.updateMany).toHaveBeenCalledWith({
-      where: { id: "wi_1", AND: [expect.objectContaining({ OR: expect.any(Array) })] },
-      data: expect.objectContaining({
-        decidedBy: "admin_1",
-        // The person half of the decidedByType convention: a decided row says a person did it.
-        decidedByType: "admin",
-        ownerId: "admin_1",
+    expect(applyDecision).toHaveBeenCalledWith(
+      expect.objectContaining({ prisma, completeOrder: expect.any(Function) }),
+      {
+        orderId: "order_1",
         decision: "payment_taken",
-        decisionNote: "Payment captured at Stripe on 8 Dec.",
-        decidedAt: expect.any(Date),
-      }),
-    });
+        actorId: "admin_1",
+        note: "Payment captured at Stripe on 8 Dec.",
+        now: expect.any(Date),
+      },
+    );
     expect(res.statusCode).toBe(200);
+    expect(res.body.item).toMatchObject({ id: "wi_1", decision: "payment_taken", decided: true, arm: "applied" });
+  });
+
+  it("puts the arm that ran in the audit row, so a refused decision is not read as one that landed", async () => {
+    items.findUnique.mockResolvedValue(row());
+    applyDecision.mockResolvedValue({
+      arm: "refused",
+      decision: "payment_refunded",
+      landing: null,
+      reason: "refund_not_full",
+      sentence: "The money came back in part. The refund queue owns that order.",
+      orderStatus: "pending_payment",
+      refundKind: "refused",
+    });
+
+    const res = response();
+    await decideReconciliationWorkItem(
+      req({ params: { id: "wi_1" }, body: { decision: "payment_refunded", note: "Refunded at the provider by hand." } }),
+      res,
+      jest.fn(),
+    );
+
     expect(writeAuditLog).toHaveBeenCalledWith(
       expect.objectContaining({
         action: "order.reconciliation_work_item_decided",
         targetId: "order_1",
-        metadata: expect.objectContaining({ decision: "payment_taken" }),
+        metadata: expect.objectContaining({
+          decision: "payment_refunded",
+          arm: "refused",
+          landing: null,
+          refusalReason: "refund_not_full",
+          orderStatus: "pending_payment",
+          refundReading: "order_record",
+        }),
       }),
     );
+    // A refusal is a 409 with the applier's own sentence, which is the sentence the screen showed.
+    expect(res.statusCode).toBe(409);
+    expect(res.body.message).toBe("The money came back in part. The refund queue owns that order.");
   });
 
-  it("keeps the owner who took the row rather than handing it to whoever decided", async () => {
-    items.findUnique.mockResolvedValue(row({ ownerId: "admin_2" }));
+  it("answers a held row with 200 and says it was not decided", async () => {
+    items.findUnique.mockResolvedValue(row());
+    applyDecision.mockResolvedValue({
+      arm: "held",
+      decision: "still_unknown",
+      landing: null,
+      reason: null,
+      sentence: "Leaves the order exactly as it is.",
+      orderStatus: "pending_payment",
+      refundKind: "none",
+    });
 
+    const res = response();
     await decideReconciliationWorkItem(
-      req({ params: { id: "wi_1" }, body: { decision: "no_payment_taken", note: "No payment at Stripe at all." } }),
-      response(),
+      req({ params: { id: "wi_1" }, body: { decision: "still_unknown", note: "The provider has no answer for this one." } }),
+      res,
       jest.fn(),
     );
 
-    expect(items.updateMany).toHaveBeenCalledWith(
-      expect.objectContaining({ data: expect.objectContaining({ ownerId: "admin_2", decidedBy: "admin_1" }) }),
-    );
+    expect(res.statusCode).toBe(200);
+    expect(res.body.item).toMatchObject({ decided: false, held: true, arm: "held" });
   });
 
-  it("refuses a decision that is not one of the four, and writes nothing", async () => {
+  it("refuses a decision that is not one of the four, and calls nothing", async () => {
     items.findUnique.mockResolvedValue(row());
     const next = jest.fn();
 
@@ -323,7 +454,7 @@ describe("recording a decision", () => {
 
     expect(next).toHaveBeenCalled();
     expect(String(next.mock.calls[0][0]?.message)).toContain("Which decision?");
-    expect(items.updateMany).not.toHaveBeenCalled();
+    expect(applyDecision).not.toHaveBeenCalled();
   });
 
   it("refuses a note that says nothing", async () => {
@@ -338,10 +469,10 @@ describe("recording a decision", () => {
 
     expect(next).toHaveBeenCalled();
     expect(String(next.mock.calls[0][0]?.message)).toContain("Write what you found");
-    expect(items.updateMany).not.toHaveBeenCalled();
+    expect(applyDecision).not.toHaveBeenCalled();
   });
 
-  it("refuses a second decision on the same row", async () => {
+  it("refuses a second decision on the same row, before anything is applied", async () => {
     items.findUnique.mockResolvedValue(row({ decidedAt: new Date("2026-12-09T01:00:00Z"), decision: "payment_taken" }));
     const next = jest.fn();
 
@@ -353,20 +484,7 @@ describe("recording a decision", () => {
 
     expect(next).toHaveBeenCalled();
     expect(String(next.mock.calls[0][0]?.message)).toContain("already has a decision");
-    expect(items.updateMany).not.toHaveBeenCalled();
-  });
-
-  it("never writes the order: the decision is a record, not an action", async () => {
-    items.findUnique.mockResolvedValue(row());
-
-    await decideReconciliationWorkItem(
-      req({ params: { id: "wi_1" }, body: { decision: "payment_refunded", note: "Refunded at the provider by hand." } }),
-      response(),
-      jest.fn(),
-    );
-
-    expect(orders.updateMany).not.toHaveBeenCalled();
-    expect(orders.update).not.toHaveBeenCalled();
+    expect(applyDecision).not.toHaveBeenCalled();
   });
 
   it("gives each decision its own sentence, so two findings are not read as one", () => {
