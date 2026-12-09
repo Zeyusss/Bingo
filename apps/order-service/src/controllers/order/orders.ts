@@ -815,6 +815,9 @@ export const createOrder = async (
           // and the two manual arms (Paymob, no paymentIntentId) leave this false and
           // keep the "could not confirm" sentence; this marks only the pending answer.
           let refundPending = false;
+          // The Paymob arm and a row with no paymentIntentId answer with manual: no
+          // machine will send that refund, and a person has to move the money.
+          let refundManual = false;
           try {
             const { processRefund } = require("../../utils/processRefund");
             const result = await processRefund({
@@ -830,6 +833,7 @@ export const createOrder = async (
             });
             refunded = result?.refunded === true;
             refundPending = result?.pending === true;
+            refundManual = result?.manual === true;
           } catch (refundError: any) {
             logger.error(
               `Replaced-session refund failed for session ${sessionId} (payment ${paymentIntent.id}): ${refundError?.message}`
@@ -926,6 +930,7 @@ export const createOrder = async (
               amount,
               refunded,
               refundPending,
+              refundManual,
             });
           } catch (notifyError) {
             logger.error(
@@ -950,6 +955,9 @@ export const createOrder = async (
         // return refunded:false without throwing (Paymob, no paymentIntentId), all
         // leave it false and keep the email's "could not confirm" sentence.
         let refundPending = false;
+        // Same as the replaced-session arm: manual means a person moves the money,
+        // and the email must not promise a retry.
+        let refundManual = false;
         try {
           const { processRefund } = require("../../utils/processRefund");
           const result = await processRefund({
@@ -960,6 +968,7 @@ export const createOrder = async (
           });
           refunded = result?.refunded === true;
           refundPending = result?.pending === true;
+          refundManual = result?.manual === true;
         } catch (refundError: any) {
           logger.error(
             `Seller-unavailable refund failed for session ${sessionId} (payment ${paymentIntent.id}): ${refundError?.message}`
@@ -1021,10 +1030,10 @@ export const createOrder = async (
             amount,
             refunded,
             refundPending,
+            refundManual,
             template: "order-cancelled-seller-unavailable",
-            subject: refunded
-              ? "Your Bingo order was cancelled and refunded"
-              : "Your Bingo order was cancelled, refund being confirmed",
+            // No subject here: tellBuyerAboutTheRefund names the arm, and one copy of
+            // that mapping is the point - a second one drifts.
             reason: "seller-unavailable",
           });
         } catch (notifyError) {

@@ -73,6 +73,8 @@
       <p>
         <% if (refunded) { %>
           We are sorry. The discount code on your order could no longer be applied, so we cancelled the order and refunded your payment in full. We did not charge you the full price instead.
+        <% } else if (typeof refundManual !== "undefined" && refundManual) { %>
+          We are sorry. The discount code on your order could no longer be applied, so we cancelled the order. We did not charge you the full price instead. Your refund has not gone back to you yet.
         <% } else { %>
           We are sorry. The discount code on your order could no longer be applied, so we cancelled the order. We did not charge you the full price instead. Your refund is being processed.
         <% } %>
@@ -92,6 +94,8 @@
           Card refunds usually reach your account within 5 to 10 business days, depending on your bank. You do not need to do anything.
         <% } else if (typeof refundPending !== "undefined" && refundPending) { %>
           You do not need to do anything.
+        <% } else if (typeof refundManual !== "undefined" && refundManual) { %>
+          We could not send this refund back automatically. It has to be finished by hand on our side, and you do not need to do anything.
         <% } else { %>
           We could not confirm the refund with our payment provider on the first try. It is being retried automatically, and our team is notified if it does not settle. You do not need to do anything.
         <% } %>

@@ -78,7 +78,7 @@ it("refunds under the coupon's own key, tells the buyer why, and gives the use b
   // The coupon copy, not the sold-out copy.
   expect(mail).toHaveBeenCalledWith(
     "z@example.com",
-    expect.any(String),
+    "Your Bingo order was cancelled and refunded",
     "order-coupon-unavailable-refund",
     expect.objectContaining({
       coupon: "SAVE10",
@@ -122,4 +122,22 @@ it("carries a pending answer to the coupon email as pending, not as a failure", 
     expect.objectContaining({ refunded: false, refundPending: true, refundLine: "Being processed" }),
   );
   expect(db.orders.updateMany.mock.calls[0][0].data.refundStatus).toBe("pending");
+});
+
+it("carries a hand refund to the coupon email as manual", async () => {
+  processRefund.mockResolvedValue({
+    refunded: false,
+    pending: false,
+    manual: true,
+    message: "Paymob refund not yet implemented — process manually.",
+  });
+
+  await handlePaidOrderCannotComplete(details);
+
+  expect(mail).toHaveBeenCalledWith(
+    "z@example.com",
+    expect.any(String),
+    "order-coupon-unavailable-refund",
+    expect.objectContaining({ refunded: false, refundManual: true }),
+  );
 });

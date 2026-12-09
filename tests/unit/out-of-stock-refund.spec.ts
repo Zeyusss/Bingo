@@ -412,22 +412,101 @@ describe("handlePaidOrderCannotComplete", () => {
     expect(db.notifications.create.mock.calls[0][0].data.message).toContain("is being processed");
   });
 
+  it("emails a hand refund as one we could not send automatically", async () => {
+    // The Paymob arm and the row with no paymentIntentId answer manual: nothing
+    // retries them, and the retry sentence would be a promise no machine keeps.
+    processRefund.mockResolvedValue({
+      refunded: false,
+      pending: false,
+      manual: true,
+      message: "No paymentIntentId on record — process refund manually in Stripe dashboard.",
+    });
+
+    await handlePaidOrderCannotComplete({ ...details, statuses: ["abandoned"] });
+
+    expect(mail.mock.calls[0][3]).toEqual(
+      expect.objectContaining({
+        refunded: false,
+        refundPending: false,
+        refundManual: true,
+        // The box reads "Refund: Still owed", not "Being processed".
+        refundLine: "Still owed",
+      }),
+    );
+    // This arm names itself, and promises no confirmation.
+    expect(mail.mock.calls[0][1]).toBe("Your Bingo order was cancelled, refund to be paid by hand");
+    expect(mail.mock.calls[0][1]).not.toMatch(/confirm/i);
+    // The in-app notice says the money is owed and a person pays it, and promises
+    // no confirmation, because nothing sends one. The amount is formatted.
+    expect(db.notifications.create.mock.calls[0][0].data).toEqual(
+      expect.objectContaining({
+        title: "Your order was cancelled",
+        message:
+          "Blue kettle sold out after you paid, so we cancelled the order. The 200.00 EGP refund is still owed, and our team pays these back by hand.",
+      }),
+    );
+  });
+
+  it("keeps the pending notice's message, under a title that promises nothing", async () => {
+    // The pending state is real: the provider has the refund and it has not settled.
+    // Its sentence stays. The title no longer says a confirmation is under way,
+    // which was false on every arm that is not this one.
+    processRefund.mockResolvedValue({
+      refunded: false,
+      pending: true,
+      message: "Stripe accepted the refund and it is still pending; it has not settled yet.",
+    });
+
+    await handlePaidOrderCannotComplete({ ...details, statuses: ["abandoned"] });
+
+    expect(db.notifications.create.mock.calls[0][0].data).toEqual(
+      expect.objectContaining({
+        title: "Your order was cancelled",
+        message:
+          "Blue kettle sold out after you paid, so we cancelled the order. The 200.00 EGP refund is being processed and we will confirm when it settles.",
+      }),
+    );
+    expect(mail.mock.calls[0][1]).toBe("Your Bingo order was cancelled, refund being confirmed");
+  });
+
   it("keeps a thrown refund on the failure copy", async () => {
     processRefund.mockRejectedValue(new Error("stripe down"));
 
     await handlePaidOrderCannotComplete({ ...details, statuses: ["abandoned"] });
 
     expect(mail.mock.calls[0][3]).toEqual(
-      expect.objectContaining({ refunded: false, refundPending: false }),
+      expect.objectContaining({ refunded: false, refundPending: false, refundManual: false }),
     );
+    // A throw promises nothing: its subject says the refund was not sent, and the
+    // notice title says only that the order was cancelled.
+    expect(mail.mock.calls[0][1]).toBe("Your Bingo order was cancelled, refund not sent yet");
+    expect(db.notifications.create.mock.calls[0][0].data.title).toBe("Your order was cancelled");
   });
 
   it("does not mark a settled refund as pending", async () => {
+    // Two orders, because a fractional total is where a raw number shows itself:
+    // 20.99 + 19.5 is 40.489999999999995 in a double, and that is the string that
+    // reaches the buyer's notice unless the amount is formatted. The settled arm's
+    // message had no assertion on it at all, so its toFixed was a comment.
+    db.orders.findMany.mockResolvedValue([
+      { id: "o1", total: 20.99, status: "abandoned", items: [{ productId: "p1", quantity: 1 }] },
+      { id: "o2", total: 19.5, status: "abandoned", items: [{ productId: "p2", quantity: 1 }] },
+    ]);
     await handlePaidOrderCannotComplete({ ...details, statuses: ["abandoned"] });
 
     expect(mail.mock.calls[0][3]).toEqual(
       expect.objectContaining({ refunded: true, refundPending: false }),
     );
+    // The settled arm keeps the word the old single subject had. That assertion is
+    // what refused the last head, so it is pinned here and in the path specs.
+    expect(mail.mock.calls[0][1]).toBe("Your Bingo order was cancelled and refunded");
+    expect(mail.mock.calls[0][1]).toContain("refund");
+    // The amount reaches the notice as money, not as a double: 40.49 EGP, never
+    // 40.489999999999995 EGP. Both halves are asserted, so a raw interpolation
+    // fails the positive line and a new long decimal fails the negative one.
+    const settledNotice = db.notifications.create.mock.calls[0][0].data.message;
+    expect(settledNotice).toContain("refunded 40.49 EGP");
+    expect(settledNotice).not.toMatch(/\d\.\d{3,}/);
   });
 
   it("still defaults to pending_payment for the normal path", async () => {

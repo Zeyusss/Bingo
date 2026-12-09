@@ -145,6 +145,29 @@ describe("a seller who is blocked or deleted by the time the payment lands", () 
     expect(db.orders.updateMany.mock.calls[0][0].data.refundStatus).toBe("pending");
   });
 
+  it("tells the buyer a hand refund has to be finished by hand", async () => {
+    db.orders.findMany.mockResolvedValue([orderWith({ isBlocked: true, isDeleted: false })]);
+    processRefund.mockResolvedValue({
+      refunded: false,
+      pending: false,
+      manual: true,
+      message: "Paymob refund not yet implemented — process manually.",
+    });
+
+    await run();
+
+    expect(tellBuyerAboutTheRefund).toHaveBeenCalledWith(
+      expect.objectContaining({
+        refunded: false,
+        refundManual: true,
+        reason: "seller-unavailable",
+        // No subject here: the call site stopped overriding it, so the arm's subject
+        // is named inside tellBuyerAboutTheRefund. That mapping is pinned where the
+        // real sender runs, in out-of-stock-refund.spec.ts.
+      }),
+    );
+  });
+
   it("completes normally when the seller is fine", async () => {
     db.orders.findMany.mockResolvedValue([orderWith({ isBlocked: false, isDeleted: false })]);
 

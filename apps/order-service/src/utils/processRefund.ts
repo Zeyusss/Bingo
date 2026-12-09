@@ -113,7 +113,13 @@ export const processRefund = async (
   // the key it must be issued under. Both default to today's behaviour, so the
   // existing callers are unchanged: the whole order, under its own key.
   options: { amountMinor?: number; idempotencyKey?: string } = {},
-): Promise<{ refunded: boolean; pending: boolean; message: string }> => {
+  // Three answers, not two. `pending` is a refund the provider accepted and has not
+  // settled; `manual` is one no machine will ever send, because a person has to move
+  // the money - the Paymob arm below and a row with no paymentIntentId. Everything
+  // else throws. A caller that reads only `refunded` cannot tell manual from a
+  // throw, and the buyer's email then promises a retry that never comes for a refund
+  // a person has to make by hand.
+): Promise<{ refunded: boolean; pending: boolean; manual?: boolean; message: string }> => {
   // One test for "is this a cash order", shared with the controllers: a label
   // written by an older build ("COD", "Cash-on-Delivery") is still cash, and a
   // cash order must never reach the card refund call.
@@ -127,6 +133,7 @@ export const processRefund = async (
     return {
       refunded: false,
       pending: false,
+      manual: true,
       message: "Paymob refund not yet implemented — process manually.",
     };
   }
@@ -137,6 +144,7 @@ export const processRefund = async (
     return {
       refunded: false,
       pending: false,
+      manual: true,
       message:
         "No paymentIntentId on record — process refund manually in Stripe dashboard.",
     };
