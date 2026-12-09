@@ -107,7 +107,7 @@ export default function Home() {
     </p>
 </ul>
 
-       <ol className="list-decimal pl-5 space-y-1 text-gray-500 mt-2 ml-10">
+       <ol className="list-decimal pl-5 space-y-1 text-gray-500 mt-2 ml-14">
   <li>Alcohol, Tobacco, Drugs, Drug Paraphernalia, Medical Drugs and Devices, and Items making Medical Claims</li>
   <li>Animal Products and Human Remains</li>
   <li>Dangerous Items: Hazardous Materials, Recalled Items, and Weapons</li>
@@ -156,7 +156,7 @@ export default function Home() {
    
    <strong className="text-gray-700 ml-4 text-bold text-[18px]">More Details:</strong>
       
- <ul className="list-decimal list-inside space-y-2 mt-2 text-gray-700  whitespace-pre-line ml-10">
+ <ul className="list-decimal list-inside space-y-2 mt-2 text-gray-700  whitespace-pre-line ml-14">
               <li>Alcohol.</li>
               <li>Tobacco products, smokeable products, e-cigarettes, and e-liquid.</li>
               <li>
@@ -175,7 +175,7 @@ export default function Home() {
    <p className="text-gray-500 text-[18px] ml-4">-Certain animal products are highly regulated and prohibited on Bingo due to the risk of harm to live, companion, or endangered animals.</p><br/><br/>
   <strong className="text-gray-700 ml-4 text-bold text-[18px]">More Details:</strong>
    {/* <ul className="list-decimal list-inside space-y-2 mt-2 text-gray-700  whitespace-pre-line"> */}
-     <ul className="list-decimal list-inside space-y-2 mt-2 text-gray-700  whitespace-pre-line ml-10">
+     <ul className="list-decimal list-inside space-y-2 mt-2 text-gray-700  whitespace-pre-line ml-14">
               <li>Live animals.</li>
               <li>
                 Items created using any endangered or threatened animal species. We define these as animal species
@@ -207,7 +207,7 @@ export default function Home() {
       <p className="text-gray-500 ml-6 "> -Due to the potential harm caused by hazardous materials, as well as complex legal and shipping regulations surrounding such materials, hazardous materials are  <br/>&nbsp; prohibited on Bingo. We also prohibit kits, instructions, patterns, and designs enabling the creation of these items.</p>
        
        <p className="text-gray-500 ml-6 ">-While not exhaustive, the following materials are examples of prohibited hazardous materials:</p>
-       <ul className="list-decimal list-inside space-y-2 mt-2 text-gray-500  whitespace-pre-line ml-10">
+       <ul className="list-decimal list-inside space-y-2 mt-2 text-gray-500  whitespace-pre-line ml-14">
         <li>Explosives (fireworks or sparklers)</li>
         <li>Explosive precursors</li>
         <li>Flammable items</li>
@@ -226,7 +226,7 @@ export default function Home() {
         The following items are generally not allowed on Bingo:
       </p>
 
-      <ul className="list-decimal list-inside space-y-2 mt-2 text-gray-500  whitespace-pre-line ml-10">
+      <ul className="list-decimal list-inside space-y-2 mt-2 text-gray-500  whitespace-pre-line ml-14">
         <li>Guns, knives, or other blatant weapons, even if they are vintage.</li>
         <li>Imitation firearms and weapons that look real or are prohibited by Egyptian law.</li>
         <li>Patterns, designs, plans, or instructions, for the creation of prohibited weapons.</li>
@@ -245,7 +245,7 @@ export default function Home() {
   <p className="text-gray-500  ml-4">- Bingo does not allow items or listings with violent or degrading language toward people based upon: race, ethnicity, national origin, religion, gender, identity, <br />&nbsp; disability, sexual orientation, immigration status, or caste (collectively, “protected classes”). We also prohibit items or content that promote organizations with such <br />&nbsp; views.</p><br/>
 
 <p className="  mb-3  text-gray-700 ml-4 font-bold text-[20px]">The following items are not allowed on Bingo:</p>
- <ul className="list-decimal list-inside space-y-2 mt-2 text-gray-500 ml-10">
+ <ul className="list-decimal list-inside space-y-2 mt-2 text-gray-500 ml-14">
         <li>Content which directly or indirectly contains violent or degrading commentary against protected classes.</li>
         <li>Items that support or commemorate current or historical hate groups or their leaders, including propaganda or collectibles.<br/> &nbsp;  Examples of hate groups include Nazi or Neo-Nazi groups, white supremacist groups, misogynist groups, anti-immigrant.</li>
         <li>Items that contain slurs or derogatory terms in reference to protected classes.</li>
@@ -264,7 +264,7 @@ export default function Home() {
   <p className="text-gray-500  mb-3 ml-4">- Illegal items, items that promote illegal activity, and stolen items are not allowed on Bingo. Neither are certain items that are subject to complex legal regulations <br/> &nbsp;&nbsp;or registration systems. We require sellers to follow all applicable laws for the items they list. Listings may be unavailable for users in regions where the item is<br /> &nbsp; restricted to purchase or sell.</p>
 <p className="text-gray-500 ml-4">- Because Bingo is an Egyptian team, it’s important to abide by the laws of the markets in which you are selling. What is legal in one country may be illegal in another.   <br /> &nbsp;&nbsp;&nbsp;All forms of illegal activity are strictly prohibited. This includes, but is not limited to the sale of:</p>
 
- <ol className="list-decimal list-inside space-y-2 mt-2 text-gray-500 ml-10 ">
+ <ol className="list-decimal list-inside space-y-2 mt-2 text-gray-500 ml-14 ">
   <li>Unauthorized or counterfeit goods</li>
   <li>Personal information</li>
   <li>Highly regulated items, such as currency and real estate</li>
@@ -382,7 +382,7 @@ export default function Home() {
                The following items are not allowed on Bingo:
               </p>
              
-<ol className="list-decimal list-inside space-y-2 mt-2 text-gray-500 ml-10 ">
+<ol className="list-decimal list-inside space-y-2 mt-2 text-gray-500 ml-14 ">
   <li>Items that glorify human suffering or tragedies, including items that praise or honor perpetrators of violence</li>
   <li>Items that glorify or celebrate real world incidents of violence or natural disasters</li>
   <li>Items that threaten or encourage credible acts of violence against individuals or groups</li>
