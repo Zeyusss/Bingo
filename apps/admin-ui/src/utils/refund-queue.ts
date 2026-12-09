@@ -7,7 +7,7 @@
 // refundError on an order; that field belongs to a case.
 
 import { formatEgp } from "@packages/utils/currency";
-import { refundStillOwedMinor } from "@packages/utils/order-status";
+import { refundOwedOf } from "@packages/utils/order-status";
 
 export interface RefundQueueRow {
   id: string;
@@ -191,13 +191,14 @@ export function refundReason(order: RefundQueueRow): string {
  * `refundOwedMinor` is the cap the queue recorded when it parked the row, and
  * nothing lowers it when money moves afterwards. `refundSettledMinor` is the money
  * that actually went back. Neither is the answer alone, and the settle route pays
- * `refundStillOwedMinor` - the cap less the money back - so this screen asks the
- * same function and shows the same figure. A number here that disagrees with the
- * amount the route writes is the defect this queue exists to avoid.
+ * `refundStillOwedMinor` - the cap less the money back - so this screen asks
+ * `refundOwedOf`, the same reader the seller's order card and the payments page
+ * ask, and shows the figure it answers (row 1275). Two screens naming different
+ * amounts for one order is the defect this queue exists to avoid, and the way to
+ * keep that from happening is to have one reader rather than two that agree.
  */
 export function refundOutstanding(order: RefundQueueRow): number | null {
   const raw = order.refundOwedMinor;
-  const total = Number(order.total ?? 0);
   const recorded = raw === null || raw === undefined ? null : Number(raw);
 
   // Every state the queue holds, not only the hand refunds: a pending refund is in
@@ -207,26 +208,25 @@ export function refundOutstanding(order: RefundQueueRow): number | null {
     order.refundStatus === "manual_pending" ||
     order.refundStatus === "pending";
 
-  // A recorded cap is the row's own answer, less the money that has gone back since
-  // it was written: the same figure the settle route pays. The raw column alone is a
-  // cap frozen at queue time, so a partial refund that settled afterwards left it
-  // offering the whole amount a second time.
-  if (recorded !== null && Number.isFinite(recorded) && recorded > 0) {
-    return refundStillOwedMinor(order) / 100;
-  }
-  if (queued) {
-    // No cap recorded: absent, or the 0 the old arithmetic wrote from a reservation.
-    // That is not "nothing owed" - the screen says so rather than clearing it - and
-    // the settle route prices it from the order less the money back when a person
-    // confirms at the provider. Naming a figure here is a change to what this screen
-    // promises, so it stays a separate decision.
-    return null;
-  }
+  const hasCap = recorded !== null && Number.isFinite(recorded) && recorded > 0;
+  if (hasCap) return refundOwedOf(order);
 
-  // The states that are not a hand refund: what went back is real, so it is
-  // subtracted.
+  // No cap recorded on a row the queue holds: absent, or the 0 the old arithmetic
+  // wrote from a reservation. That is not "nothing owed" - the screen says so rather
+  // than clearing it - and the settle route prices it from the order less the money
+  // back when a person confirms at the provider. Naming a figure here is a change to
+  // what this screen promises, so it stays a separate decision.
+  if (queued) return null;
+
+  // What is left of the states that are not a hand refund, from `refundedMinor` and
+  // the order. This is the one place in the file that does not ask the shared reader,
+  // and the queue's own query does not return these rows - the case-driven rows that
+  // do arrive carry `settleThroughCase` and the table prints the case sentence before
+  // it ever asks for a figure. The seller's card prices the same row from
+  // `refundSettledMinor` instead, so unifying the two is a decision about which number
+  // is right rather than a tidy-up (row 1275 records the difference, with the shapes).
   const refunded = Number(order.refundedMinor ?? 0) / 100;
-  const outstanding = total - refunded;
+  const outstanding = Number(order.total ?? 0) - refunded;
   return outstanding > 0 ? outstanding : 0;
 }
 
