@@ -7,6 +7,8 @@ import { formatEgp } from "@packages/utils/currency";
 import { updateStatusMessage } from "apps/seller-ui/src/shared/utils/update-status-message";
 import { shortOrderId } from "apps/seller-ui/src/shared/utils/short-order-id";
 import { orderPaymentSummary } from "apps/seller-ui/src/shared/utils/order-payment-summary";
+import { DELIVERY_STEPS, deliveryProgressOf } from "@packages/utils/delivery-status";
+import { DeliveryProgress } from "apps/seller-ui/src/shared/components/delivery-progress";
 
 interface OrderItem {
   productId: string;
@@ -62,14 +64,6 @@ interface Order {
   items: OrderItem[];
 }
 
-const statuses = [
-  "Ordered",
-  "Packed",
-  "Shipped",
-  "Out for Delivery",
-  "Delivered",
-];
-
 const fallbackImg = "/placeholder.png";
 
 // What the money block's colour is allowed to say, chosen per state rather than
@@ -110,57 +104,6 @@ const Toast = ({
     >
       ×
     </button>
-  </div>
-);
-
-const Stepper = ({ current }: { current: number }) => (
-  <div className="flex flex-col sm:flex-row items-center gap-4 sm:gap-0 w-full">
-    {statuses.map((step, idx) => {
-      const isDelivered = current === statuses.length - 1 && idx === current;
-      const isActive = idx === current && !isDelivered;
-      const isCompleted = idx < current || isDelivered;
-      return (
-        <React.Fragment key={step}>
-          <div className="flex flex-col items-center flex-1">
-            <div
-              className={`w-10 h-10 flex items-center justify-center rounded-full border-2 transition-all duration-200 font-[Work Sans] font-semibold
-              ${
-                isCompleted
-                  ? "bg-green-600 border-green-600 text-white"
-                  : isActive
-                  ? "bg-orange-500 border-orange-500 text-white"
-                  : "bg-gray-100 border-gray-300 text-gray-500"
-              }`}
-            >
-              {isCompleted ? <CheckCircle2 className="w-5 h-5" /> : idx + 1}
-            </div>
-            <span
-              className={`mt-2 text-xs font-semibold font-[Work Sans] text-center ${
-                isCompleted
-                  ? "text-green-600"
-                  : isActive
-                  ? "text-orange-600"
-                  : "text-gray-500"
-              }`}
-            >
-              {step}
-            </span>
-          </div>
-          {idx !== statuses.length - 1 && (
-            <div
-              className={`hidden sm:block flex-1 h-2 mx-2 rounded-full transition-all duration-200
-              ${
-                idx < current
-                  ? "bg-green-500"
-                  : idx === current
-                  ? "bg-orange-400"
-                  : "bg-gray-200"
-              }`}
-            />
-          )}
-        </React.Fragment>
-      );
-    })}
   </div>
 );
 
@@ -264,7 +207,14 @@ const Page = () => {
     );
   }
 
-  const currentStatusIdx = statuses.indexOf(order.deliveryStatus);
+  // The delivery answer rather than an index. A status outside the five steps
+  // used to answer -1 here and the stepper drew five grey circles with nothing
+  // marked, which is what a cancelled delivery looked like (row 892).
+  const deliveryProgress = deliveryProgressOf(order.deliveryStatus);
+  // The select still steps one at a time, and -1 keeps it as it was: nothing
+  // ahead of a delivery that is not walking the steps.
+  const currentStatusIdx =
+    deliveryProgress.kind === "step" ? deliveryProgress.index : -1;
   // What this order's money is allowed to say. The words and the numbers come
   // from one place (row 1222): the status position used to print the database
   // status, so a refunded order read "Paid" in amber with nothing but the colour
@@ -313,7 +263,7 @@ const Page = () => {
         <section className="mb-10">
           <div className="bg-white rounded-2xl shadow-lg p-6 border border-orange-100">
             <div className="mb-6">
-              <Stepper current={currentStatusIdx} />
+              <DeliveryProgress progress={deliveryProgress} />
             </div>
             <div className="flex flex-col sm:flex-row items-center gap-4">
               <label
@@ -329,7 +279,7 @@ const Page = () => {
                 disabled={updating}
                 className="border border-gray-300 bg-white text-gray-800 px-4 py-2 rounded-full focus:outline-none focus:ring-2 focus:ring-orange-500 focus:border-orange-500 transition duration-150 min-w-[180px] font-[Work Sans]"
               >
-                {statuses.map((status, idx) => (
+                {DELIVERY_STEPS.map((status, idx) => (
                   <option
                     key={status}
                     value={status}
@@ -350,7 +300,7 @@ const Page = () => {
                   </option>
                 ))}
               </select>
-              {statuses[currentStatusIdx + 1] === "Shipped" && (
+              {DELIVERY_STEPS[currentStatusIdx + 1] === "Shipped" && (
                 <label className="flex items-center gap-2 text-sm text-gray-700 font-[Work Sans]">
                   Estimated delivery (optional)
                   <input

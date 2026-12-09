@@ -41,6 +41,11 @@ import { useMutation } from '@tanstack/react-query';
 import axiosInstance from 'apps/user-ui/src/utils/axiosInstance';
 import FollowingSection from 'apps/user-ui/src/shared/components/profile/FollowingSection';
 import { formatEgp } from "@packages/utils/currency";
+import {
+  deliveryClassOf,
+  deliveryLabelOf,
+  isDeliveryInProgress,
+} from "@packages/utils/delivery-status";
 import { refundWordsFor } from 'apps/user-ui/src/shared/refund-status';
 
 const Page = () => {
@@ -134,8 +139,12 @@ function ProfileContent() {
 
   const orders = ordersData?.orders || [];
   const totalOrders = orders.length || 0;
-  const processingOrders = orders.filter((order: any) => 
-    order.deliveryStatus !== 'Delivered' && order.deliveryStatus !== null
+  // The card says "In progress", so it counts the deliveries that are still
+  // ahead of the buyer: not delivered and not cancelled. It used to be called
+  // "Processing" and counted everything that was not Delivered and not null,
+  // which swept cancelled orders into a word the server never wrote (row 893).
+  const inProgressOrders = orders.filter((order: any) =>
+    isDeliveryInProgress(order.deliveryStatus)
   ).length || 0;
   const completedOrders = orders.filter((order: any) => order.deliveryStatus === 'Delivered').length || 0;
   const recentOrders = orders.slice(0, 3) || [];
@@ -146,21 +155,6 @@ function ProfileContent() {
       setActiveTab(tab);
     }
   }, [searchParams]);
-
-  const getStatusColor = (status: string) => {
-    switch (status?.toLowerCase()) {
-      case 'delivered':
-        return 'bg-green-100 text-green-800 border-green-200';
-      case 'processing':
-        return 'bg-yellow-100 text-yellow-800 border-yellow-200';
-      case 'shipped':
-        return 'bg-blue-100 text-blue-800 border-blue-200';
-      case 'cancelled':
-        return 'bg-red-100 text-red-800 border-red-200';
-      default:
-        return 'bg-gray-100 text-gray-800 border-gray-200';
-    }
-  };
 
   const logOutHandler = useCallback(async () => {
     await axiosInstance.post("/api/logout-user").then(() => {
@@ -553,8 +547,11 @@ function ProfileContent() {
       </div>
       <div className="text-right">
         <p className="font-semibold text-gray-900 mb-1">{formatEgp(order.total?.toFixed(2) || '0.00')}</p>
-        <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium border ${getStatusColor(order.deliveryStatus || 'Processing')}`}>
-          {order.deliveryStatus || 'Processing'}
+        {/* The word and the colour come from the shared maps, so a Packed order
+            says Packed in its own colour and a row with no status says Ordered
+            rather than a state the server never set (row 893). */}
+        <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium border ${deliveryClassOf(order.deliveryStatus)}`}>
+          {deliveryLabelOf(order.deliveryStatus)}
         </span>
         {refundWords && (
           <p className="text-xs text-gray-600 mt-1">{refundWords}</p>
@@ -676,8 +673,8 @@ function ProfileContent() {
                   />
                   <StatCard
                     icon={Clock}
-                    title="Processing"
-                    value={processingOrders}
+                    title="In progress"
+                    value={inProgressOrders}
                     color="orange"
                   />
                   <StatCard
