@@ -18,6 +18,8 @@ import { stampedOrderStatuses } from "../../utils/reconciliation-statuses";
 import {
   disputeStampWhere,
   isCompletionRefusedReconciliation,
+  isPaymentUnconfirmedAtExpiry,
+  isProviderUnreachableAtExpiry,
 } from "@packages/utils/reconciliation-reason";
 import { captureStateAtProvider } from "../../utils/payment-capture";
 import {
@@ -218,19 +220,32 @@ export const clearReconciliation = async (
       );
     }
 
-    // A row stamped by a keep-the-money decision that could not complete the order asks the
-    // provider one question before anything is completed, released or claimed: was the money
-    // actually taken? The case recorded its refusal without that answer - it may have refused
-    // because the provider was unreadable, because the card was declined, or because the rail
-    // has no capture check at all - so the action a person takes here must not turn any of
-    // those into a sale. The arms say what the case's own arm said, so the queue and the case
-    // agree about the same row.
+    // A row stamped by a decision that could not establish the money asks the provider one
+    // question before anything is completed, released or claimed: was it actually taken? The
+    // case recorded its refusal without that answer - it may have refused because the provider
+    // was unreadable, because the card was declined, or because the rail has no capture check
+    // at all - so the action a person takes here must not turn any of those into a sale. The
+    // arms say what the case's own arm said, so the queue and the case agree about the same row.
     //
-    // Scoped to this one reason on purpose. Every other stamped row - stock released, a lost
-    // claim, a dispute - completes exactly as it did before and never asks for a capture
-    // state: those stamps are written about money the platform is already known to hold, and
-    // a guard on all of them would refuse rows that are the queue's whole purpose.
-    if (isCompletionRefusedReconciliation(order)) {
+    // Row 1193's two expiry kinds belong in this same guard, and the reason is the one that
+    // makes the scoping below dangerous. The sweep stamps a `pending_payment` order, which is
+    // one of `stampedOrderStatuses()`, and it stamps it without establishing anything about the
+    // money: `payment_unconfirmed_at_expiry` is written when the provider still reports the
+    // intent live, which includes `requires_capture`, and `provider_unreachable_at_expiry` when
+    // the provider could not be read at all. Neither is money the platform is known to hold,
+    // and this queue's action completes the order as Paid, so without these two arms an order
+    // the sweep refused to touch because it could not establish a payment was one click from
+    // being sold.
+    //
+    // Still scoped, now to three kinds. Every other stamped row - stock released, a lost claim,
+    // a dispute - completes exactly as it did before and never asks for a capture state: those
+    // stamps are written about money the platform is already known to hold, and a guard on all
+    // of them would refuse rows that are the queue's whole purpose.
+    if (
+      isCompletionRefusedReconciliation(order) ||
+      isPaymentUnconfirmedAtExpiry(order) ||
+      isProviderUnreachableAtExpiry(order)
+    ) {
       const capture = await captureStateAtProvider({
         id: order.id,
         paymentMethod: order.paymentMethod ?? null,
