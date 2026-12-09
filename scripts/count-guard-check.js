@@ -2007,12 +2007,23 @@ function scanStateFile(relative, code, masked, lines, lineOf, state) {
       for (const declared of transition) {
         const valueEntry = entries.find((entry) => entry.key === declared.field);
         if (!valueEntry) continue;
-        const seenKey = `${at}:${dataAt}:${declared.field}`;
+        // The value is part of the key: two transitions can share a field, and a key
+        // of the field alone let the first one processed retire the second unread
+        // (row 1296, the "manual" transition).
+        const seenKey = `${at}:${dataAt}:${declared.field}:${declared.value}`;
         if (seenHere.has(seenKey)) continue;
         seenHere.add(seenKey);
         const raw = (valueEntry.value || "").trim();
-        const literal = raw.match(/^"([^"]*)"$/);
+        // "computed here" is a fact about the field, not about a transition value, so
+        // it is reported once per field however many values the field can take.
+        const unreadableKey = `${at}:${dataAt}:${declared.field}`;
+        // Both quote classes, because the value is the same value either way: a
+        // single-quoted "refunded" used to fall through as unreadable, which took the
+        // whole write out of the pairing check by punctuation alone (row 1296).
+        const literal = raw.match(/^(?:"([^"]*)"|'([^']*)')$/);
         if (!literal) {
+          if (seenHere.has(unreadableKey)) continue;
+          seenHere.add(unreadableKey);
           state.push({
             file: relative,
             line: lineOf(at),
@@ -2024,7 +2035,7 @@ function scanStateFile(relative, code, masked, lines, lineOf, state) {
           });
           continue;
         }
-        if (literal[1] !== declared.value) continue;
+        if ((literal[1] ?? literal[2]) !== declared.value) continue;
         const missing = [];
         for (const implied of declared.implies) {
           const set = entries.find((entry) => entry.key === implied.field);
