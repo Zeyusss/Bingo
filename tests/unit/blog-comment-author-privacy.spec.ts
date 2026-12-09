@@ -67,7 +67,12 @@ const blogRow = (overrides: Record<string, unknown> = {}) => ({
         id: commenterId,
         name: commenterName,
         isDeleted: false,
-        avatar: { url: "https://img/commenter.png" },
+        // The avatar row carries its own userId, and for a commenter that is the
+        // same account id (images.userId, schema.prisma:10-24). A payload can
+        // still leak it through user.avatar.userId after a patch that only
+        // names user.id, so the fixture carries it and every payload assertion
+        // below reads the whole serialised body rather than one key.
+        avatar: { url: "https://img/commenter.png", userId: commenterId },
       },
     },
   ],
@@ -124,6 +129,10 @@ describe("the public blog detail", () => {
     expect(author.select.isDeleted).toBe(true);
     // The avatar stays: both wider reads served it and the page renders it.
     expect(author.select.avatar.select.url).toBe(true);
+    // The avatar row carries its own userId, so asking for the whole row would
+    // put the account id back under a different key.
+    expect(author.select.avatar.select).not.toHaveProperty("userId");
+    expect(author.select.avatar.select).not.toHaveProperty("id");
   });
 
   it("answers with no commenter account id even when the row it was handed carries one", async () => {
@@ -151,7 +160,12 @@ describe("the paginated comments read", () => {
           id: commenterId,
           name: commenterName,
           isDeleted: false,
-          avatar: { url: "https://img/commenter.png" },
+          // The avatar row carries its own userId, and for a commenter that is the
+        // same account id (images.userId, schema.prisma:10-24). A payload can
+        // still leak it through user.avatar.userId after a patch that only
+        // names user.id, so the fixture carries it and every payload assertion
+        // below reads the whole serialised body rather than one key.
+        avatar: { url: "https://img/commenter.png", userId: commenterId },
         },
       },
     ]);

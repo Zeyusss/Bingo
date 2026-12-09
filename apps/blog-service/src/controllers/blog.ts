@@ -715,6 +715,15 @@ const PUBLIC_COMMENT_AUTHOR_SELECT = {
 const publicCommentAuthor = (comment: any) => {
   if (!comment?.user) return comment;
   const { id: _accountId, ...author } = comment.user;
+  // The avatar row carries its own userId (images.userId), and for a commenter's
+  // own avatar that is the same account id - so a patch that only names
+  // user.id leaves the id in the payload as user.avatar.userId. The select asks
+  // for the url and nothing else; this is the same belt-and-braces for a row
+  // that arrives wider.
+  if (author.avatar && typeof author.avatar === "object") {
+    const { userId: _avatarOwnerId, ...avatar } = author.avatar;
+    return { ...comment, user: { ...author, avatar } };
+  }
   return { ...comment, user: author };
 };
 
