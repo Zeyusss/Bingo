@@ -280,7 +280,15 @@ const Page = () => {
   // bubble that asked (apps/chatting-service/src/websocket.ts, the sender's
   // NEW_MESSAGE), and a refused one is answered with the ERROR frame. No answer
   // within this window is the only evidence a discarded frame leaves behind.
-  const SEND_ACK_TIMEOUT_MS = 6000;
+  // Ten seconds, not six. The buyers on this marketplace are mostly on mobile
+  // data, where a round trip that takes six seconds happens on a bad evening
+  // rather than on a broken network. The two mistakes do not cost the same: a
+  // false "not sent" invites a duplicate message, which is visible and can be
+  // deleted, while waiting four more seconds costs nothing anyone notices. So
+  // the window sits on the safe side of that asymmetry, and a message that
+  // arrives after it takes its own failure line back - which is what makes the
+  // longer wait safe.
+  const SEND_ACK_TIMEOUT_MS = 10000;
   const pendingAcks = useRef(new Map<string, ReturnType<typeof setTimeout>>());
   // An answer that lands after the window closed still has to take the failure
   // line back: the message did arrive, and leaving "not sent" over a thread that

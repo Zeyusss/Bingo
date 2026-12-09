@@ -59,7 +59,7 @@ jest.mock("apps/user-ui/src/shared/components/chats/chatinput", () => ({
 import Inbox from "../../apps/user-ui/src/app/(routes)/inbox/page";
 
 const settled = { id: "m0", content: "earlier line", senderType: "user", createdAt: "2026-12-09T10:00:00.000Z" };
-const WINDOW = 6000;
+const WINDOW = 10000;
 const thread = () => store.get(JSON.stringify(["messages", "c1"])) ?? [];
 const optimistic = () => thread().filter((m: any) => m.isOptimistic);
 const deliver = (frame: any) => act(() => { socket.onmessage({ data: JSON.stringify(frame) }); });
