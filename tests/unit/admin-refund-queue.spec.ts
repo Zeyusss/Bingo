@@ -843,13 +843,29 @@ describe("settleManualOrderRefund", () => {
     expect(res.status).toHaveBeenCalledWith(200);
     expect(body(res)).toEqual({ settled: true, amountMinor: 40000 });
     const write = db.orders.updateMany.mock.calls[0][0];
-    // Guarded on the status it read: two admins clicking at once cannot both win.
-    expect(write.where).toEqual({ id: "o1", refundStatus: "manual" });
+    // Guarded on the status it read - two admins clicking at once cannot both win -
+    // and on the three figures the payout was priced from, so a partial that lands
+    // between the read and this write refuses here instead of being paid over
+    // (row 1444). An absent column is pinned as absent, not as zero: a row that has
+    // never seen a refund carries no marker, and asking for 0 would never match it.
+    expect(write.where).toEqual({
+      id: "o1",
+      refundStatus: "manual",
+      AND: [
+        { refundOwedMinor: 40000 },
+        { OR: [{ refundSettledMinor: null }, { refundSettledMinor: { isSet: false } }] },
+        { OR: [{ refundSettledBaseMinor: null }, { refundSettledBaseMinor: { isSet: false } }] },
+      ],
+    });
     expect(write.data).toEqual({
       refundStatus: "refunded",
       refundOwedMinor: null,
       refundSettledBaseMinor: null,
       refundNote: null,
+      // The money moved, so the marker records it in the same write: nothing was
+      // settled on this row before, so the whole payout is the marker (row 1303).
+      refundSettledMinor: 40000,
+      refundSettledAt: expect.any(Date),
     });
     // refundedMinor already holds the committed amount; adding it again would
     // record one payout twice, so this row takes no amount write at all.
@@ -1079,10 +1095,16 @@ describe("settleManualOrderRefund", () => {
       paymentIntentId: "pi_1",
       total: 400,
     });
-    // Guarded on the state it read, which here is "pending".
+    // Guarded on the state it read, which here is "pending", and on the figures the
+    // payout was priced from (row 1444).
     expect(db.orders.updateMany.mock.calls[0][0].where).toEqual({
       id: "o1",
       refundStatus: "pending",
+      AND: [
+        { refundOwedMinor: 40000 },
+        { OR: [{ refundSettledMinor: null }, { refundSettledMinor: { isSet: false } }] },
+        { OR: [{ refundSettledBaseMinor: null }, { refundSettledBaseMinor: { isSet: false } }] },
+      ],
     });
     expect(db.ledger_entries.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
