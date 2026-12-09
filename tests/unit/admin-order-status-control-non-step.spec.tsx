@@ -66,6 +66,20 @@ describe("the admin order page's delivery control", () => {
     ]);
   });
 
+  it("draws the shared stepper for a delivery that is walking the steps", async () => {
+    await renderOrder("Packed");
+    // Row 1443: the page drew its own five circles for this case - blue where the
+    // shared stepper is orange, smaller, with a thinner connector - so the admin and
+    // the seller saw two different pictures of one delivery. The shared component
+    // marks itself, and the page's own copy is gone.
+    const stepper = screen.getByTestId("delivery-stepper");
+    expect(stepper).toBeTruthy();
+    // The step in progress wears the shared colour, not the page's old blue.
+    const active = stepper.querySelector(".bg-orange-500");
+    expect(active?.textContent).toBe("2");
+    expect(stepper.querySelector(".bg-blue-600")).toBeNull();
+  });
+
   it("says a cancelled delivery cannot move, and shows no control at all", async () => {
     await renderOrder("Cancelled");
     expect(document.getElementById("status-select")).toBeNull();
