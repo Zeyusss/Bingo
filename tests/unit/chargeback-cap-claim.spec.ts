@@ -101,6 +101,7 @@ jest.mock("@packages/libs/prisma", () => {
   return { __esModule: true, default: api };
 });
 
+import { chargebackWonEntryFor } from "@packages/utils/seller-ledger";
 import { syncSellerLedgerForOrder } from "../../apps/order-service/src/utils/seller-ledger-write";
 
 const state = () => (globalThis as any).__capclaim;
@@ -425,6 +426,7 @@ describe("a debit written before the identity is given back by one win", () => {
   });
 
   it("gives that debit back once, not once per won dispute", async () => {
+    const debitMinor = 45_000;
     reset(
       [
         { disputeId: "dp_A", state: "won" },
@@ -434,18 +436,32 @@ describe("a debit written before the identity is given back by one win", () => {
         {
           entryType: "chargeback_loss",
           direction: "debit",
-          amountMinor: 45_000,
+          amountMinor: debitMinor,
           idempotencyKey: "order:o1:chargeback",
           availableAt: null,
           orderId: "o1",
         },
       ],
     );
+    // Both wins have to reach the same pass, or the pass sees one dispute and "once, not
+    // once per won dispute" is not the thing being tested. reset() queues one answer per
+    // findMany so the concurrency cases above can hand each pass its own dispute; emptying
+    // the queue makes every read return the whole set, which is the pass this case is about.
+    state().disputeQueue = [];
 
     await syncSellerLedgerForOrder("o1");
 
     const credits = state().rows.filter((row: any) => row.entryType === "chargeback_won");
     expect(credits).toHaveLength(1);
-    expect(credits.reduce((sum: number, row: any) => sum + row.amountMinor, 0)).toBe(45_000);
+    // The figure is asked of the function that sizes the credit rather than restated here,
+    // so this case follows the money: one won dispute gives back one debit, and a second
+    // credit for the second win doubles this total. The absolute amount is pinned by the
+    // case above, which reads the credit's own amountMinor.
+    const planned = chargebackWonEntryFor(
+      { id: "o1", refundStatus: null, chargebackLostAt: null, chargebackLostMinor: 0 } as any,
+      debitMinor,
+    );
+    expect(planned).not.toBeNull();
+    expect(credits.reduce((sum: number, row: any) => sum + row.amountMinor, 0)).toBe(planned!.amountMinor);
   });
 });
