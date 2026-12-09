@@ -517,7 +517,14 @@ describe("handlePaidOrderCannotComplete", () => {
     await handlePaidOrderCannotComplete({ ...details, statuses: ["abandoned"] });
 
     expect(mail.mock.calls[0][3]).toEqual(
-      expect.objectContaining({ refunded: false, refundPending: false, refundManual: false }),
+      expect.objectContaining({
+        refunded: false,
+        refundPending: false,
+        refundManual: false,
+        // Row 1389: the box does not say "Being processed" on an arm where nothing
+        // establishes that a refund is moving.
+        refundLine: "Not confirmed yet",
+      }),
     );
     // A throw does not establish that nothing was sent: a Stripe call that times out
     // after creating the refund throws too. So the subject says the refund is being

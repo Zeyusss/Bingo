@@ -32,7 +32,8 @@ const data = (refunded: boolean, refundPending: boolean, extra: Record<string, a
   orderIds: ["order-1"],
   amount: "120.00",
   refunded,
-  refundLine: refunded ? "Refunded to your card" : "Being processed",
+  // The sender's own choice, mirrored: the throw arm's box does not say "Being processed".
+  refundLine: refunded ? "Refunded to your card" : refundPending ? "Being processed" : "Not confirmed yet",
   refundPending,
   ...extra,
 });
@@ -73,6 +74,9 @@ describe.each(templates)("$name", (t) => {
     expect(html).toContain(FAILURE);
     expect(html).toContain("being retried automatically");
     expect(html).toContain("You do not need to do anything.");
+    // Row 1389: the box on this arm says only what is certain. The paragraph still says
+    // the refund is being retried, which is row 1391's to fix, not this cut's.
+    expect(html).toContain("Not confirmed yet");
   });
 
   it("renders the failure arm for a caller that never passes the pending flag", () => {
