@@ -79,7 +79,7 @@ beforeEach(() => jest.clearAllMocks());
 
 describe("the admin's case read says what a reopen would be refused for", () => {
   it.each([
-    ["CASE_MONEY_OUT", { ...baseOrder, refundedMinor: 50_00 }, [earning]],
+    ["CASE_MONEY_OUT", { ...baseOrder, refundedMinor: 50_00, refundSettledMinor: 50_00 }, [earning]],
     ["CASE_EARNING_UNKNOWN", baseOrder, []],
     ["CASE_SELLER_DEBT", baseOrder, [earning, withdrawal]],
   ])("%s: the sentence before the click is the sentence the route refuses with", async (code, order, ledger) => {
@@ -132,18 +132,34 @@ describe("the reopen answer on a case the hand-refund panel cannot price", () =>
     refundSettledAt: new Date(),
   };
 
-  it("offers reopen when the cap is the case's own reservation and the wallet can take the hold", async () => {
-    arrangePending(heldOrder, [earning]);
+  it("offers reopen when the cap is the case's own reservation and nothing has settled", async () => {
+    // The shape the subtraction at 965-968 existed for: a plain manual_pending case whose
+    // cap is its own reservation. Nothing has moved, so the reopen is available.
+    arrangePending({ ...heldOrder, refundSettledMinor: 0 }, [earning]);
     const body = await read({ id: "admin-1", role: "admin" });
     expect(body.reopen).toEqual({ available: true, refusal: null });
   });
 
+  it("refuses when money settled on the order inside the case's own reservation", async () => {
+    // This used to answer available: true, because the refusal subtracted the case's whole
+    // decision amount and found nothing outside it. 250.00 of that 300.00 had settled, so a
+    // reopen would have released the 300.00 and let the next decision pay again over money
+    // that already went back. The settled figure is what decides it now.
+    arrangePending(heldOrder, [earning]);
+    const body = await read({ id: "admin-1", role: "admin" });
+    expect(body.reopen.available).toBe(false);
+    expect(body.reopen.refusal.code).toBe("CASE_MONEY_OUT");
+  });
+
   it("answers the route's own refusal when the wallet has no earning row for the order", async () => {
-    arrangePending(heldOrder, []);
+    // Nothing settled, so the money-out question does not answer first and the wallet's
+    // missing earning row is what refuses.
+    const unsettled = { ...heldOrder, refundSettledMinor: 0 };
+    arrangePending(unsettled, []);
     const body = await read({ id: "admin-1", role: "admin" });
     expect(body.reopen.available).toBe(false);
     expect(body.reopen.refusal.code).toBe("CASE_EARNING_UNKNOWN");
-    arrangePending(heldOrder, []);
+    arrangePending(unsettled, []);
     expect(body.reopen.refusal.message).toBe((await reopenMessage()).message);
   });
 

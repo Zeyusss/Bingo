@@ -1,13 +1,15 @@
-// Row 1378: the state a settled partial inside a hand payout leaves behind.
+// Row 1378: a settled partial sitting inside a case's reservation, and the reopen that
+// used to release it.
 //
 // The claim is a chain: an order whose refundedMinor is a settled partial plus an
 // amount a case is holding, a case in manual_pending whose decision amount equals
-// that committed figure, and then a reopen. The reopen releases the case's hold,
-// so refundedMinor comes back off and refundSettledMinor - the money that really
-// went back - is deliberately left where it is.
-//
-// What this file measures is the row after that reopen, and what the seller's own
-// pricing figure says about it. It is a measurement, not a fix.
+// that committed figure, and then a reopen. The reopen used to release the case's hold,
+// taking refundedMinor back off while refundSettledMinor - the money that really went
+// back - was deliberately left where it is. The reopen is refused now, because money
+// has settled on the order, so this file asserts two things instead: that refusal, on
+// the fixture above; and, on a hand-built row of the same shape, what the seller's own
+// pricing figure says about a reservation standing over money that moved. Both are
+// measurements, not a fix.
 jest.mock("@packages/libs/prisma", () => {
   type Row = Record<string, any>;
   const tables: Record<string, Row[]> = {
@@ -172,8 +174,16 @@ const caseRow = (over: Record<string, any> = {}) => ({
   ...over,
 });
 
-describe("row 1378: a reopen over a hand payout that has a settled partial inside it", () => {
-  it("releases the case's hold and leaves the settled money standing on its own", async () => {
+describe("row 1378: a hand payout that has a settled partial inside it", () => {
+  // The reopen this file used to measure is now refused. A case holding 80.00 with 30.00
+  // of it already paid by hand was reopened, the reopen released the whole 80.00, and the
+  // next decision on the case would have computed a fresh amount and paid again over the
+  // 30.00 that had moved. The refusal is priced from the settled figure now, so that
+  // reopen does not happen. Both halves are asserted here: the refusal on the original
+  // fixture, and the pricing of a hand-built row that still holds a reservation with money
+  // settled inside it - a shape the functions have to answer for, not one any path
+  // produces.
+  it("refuses to reopen it, because the reopen would pay again over money that moved", async () => {
     prisma.__seed({
       orders: [orderRow()],
       order_cases: [caseRow()],
@@ -184,29 +194,43 @@ describe("row 1378: a reopen over a hand payout that has a settled partial insid
     const res = makeRes();
     await reopenCase({ params: { id: "case-1" }, user: { id: "admin-1" } } as any, res, jest.fn());
 
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(res.json.mock.calls[0][0].message).toContain("A reversal has to happen first");
+
+    // Nothing was written: the case is still decided and the order still carries the
+    // whole hold, so the reservation the release would have taken is untouched.
     const order = prisma.__rows("orders")[0];
-    const openedCase = prisma.__rows("order_cases")[0];
-
-    // What the reopen did, before any pricing question: the hold is gone, the
-    // committed figure is off by the case's amount, and the settled marker - which
-    // releaseRefundedMinor deliberately does not touch - still says 30.00 went back.
-    expect(openedCase.status).toBe("open");
-    expect(order.refundedMinor).toBe(0);
+    const heldCase = prisma.__rows("order_cases")[0];
+    expect(heldCase.status).toBe("decided");
+    expect(order.refundedMinor).toBe(settledPartial + owedByCase);
     expect(order.refundSettledMinor).toBe(settledPartial);
-    expect(order.refundStatus).toBeNull();
+    expect(order.refundStatus).toBe("manual_pending");
+  });
 
-    // What the seller's screens price this row at. The money that went back is in
-    // the marker and nowhere else now, and the pricing figure reads the marker, so
-    // the settled partial still comes off.
+  it("leaves the settled money standing on its own, and the screens price it there", () => {
+    // The row is hand-built, and it is not what a hand settle leaves behind: that writer
+    // sets the case manual_settled and the order refunded, and both provider writers raise
+    // the recorded figure to the order total. What this row is for is measuring the pricing
+    // functions on a shape that can exist - a reservation still standing on an order with
+    // money settled inside it. No path in this tree produces it, and the functions have to
+    // answer for it anyway. The figures are the ones this file measured after the reopen
+    // before; the reopen no longer happens, the row does.
+    const order = orderRow();
+    expect(order.refundedMinor).toBe(settledPartial + owedByCase);
+    expect(order.refundSettledMinor).toBe(settledPartial);
+    // The money that went back is in the marker, and the pricing figure reads the marker,
+    // so the settled partial comes off and the part the case is still holding does not.
     expect(netRevenueOf(order)).toBe(50);
     expect(reportedRevenueOf(order)).toBe(50);
   });
 
   // The guard line the register wants on this row's tail: a row that reads "refunded"
   // with nothing committed is priced at the whole order, because the refunded arm
-  // subtracts `refundedMinor` and 0 is not absent. Measured rather than read, so the
-  // register's last line is a number: this is the state the fill at orders.ts:4996
-  // would leave behind if it skipped a row whose committed figure was 0.
+  // subtracts `refundedMinor` and 0 is not absent. These are object literals measured
+  // against the pricing functions, not rows any code produced, so what they pin is the
+  // function's answer on those states and nothing about how a state is reached. Measured
+  // rather than read, so the register's last line is a number: this is the state the fill
+  // at orders.ts:4996 would leave behind if it skipped a row whose committed figure was 0.
   it("prices a refunded row with nothing committed at the whole order, which is the guard's reason", () => {
     const nothingCommitted = { total: 80, refundStatus: "refunded", refundedMinor: 0, refundSettledMinor: null };
     const absent = { total: 80, refundStatus: "refunded", refundedMinor: null, refundSettledMinor: null };

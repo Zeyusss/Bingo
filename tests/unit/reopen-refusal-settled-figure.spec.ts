@@ -1,0 +1,255 @@
+// The reopen refusal is priced from money that moved, not from the cap the order records.
+//
+// reopenRefusalOf used to price from refundedMinor less this case's own decision amount.
+// refundedMinor carries reservations as well as refunds, so that arithmetic refused on
+// money that never left and, worse, subtracted the whole decision amount even when part
+// of it had already been paid by hand: a case holding 80.00 with 30.00 settled found
+// nothing outside the case, let the reopen through, and the reopen then released the
+// 80.00 so the next decision could pay again over the 30.00 that had moved.
+//
+// One case per shape below. Each is discriminated by a mutation in the commit body.
+jest.mock("@packages/libs/prisma", () => {
+  const tx = {
+    order_cases: { update: jest.fn(), updateMany: jest.fn() },
+    orders: { findUnique: jest.fn(), updateMany: jest.fn() },
+    case_events: { create: jest.fn() },
+    withdrawal_requests: { findMany: jest.fn() },
+  };
+  const prisma: any = {
+    order_cases: { findUnique: jest.fn(), findFirst: jest.fn() },
+    case_events: { findMany: jest.fn() },
+    orders: tx.orders,
+    shops: { findUnique: jest.fn() },
+    withdrawal_requests: tx.withdrawal_requests,
+    $transaction: jest.fn(async (fn: any) => fn(tx)),
+  };
+  prisma.__tx = tx;
+  return { __esModule: true, default: prisma };
+});
+
+jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
+  ...jest.requireActual("../../apps/order-service/src/utils/seller-ledger-write"),
+  readShopLedger: jest.fn(async () => []),
+  heldMinorForShop: jest.fn(async () => 0),
+  reservedRefundHoldMinorForShop: jest.fn(async () => 0),
+  syncSellerLedgerQuietly: jest.fn(async () => {}),
+  syncSellerLedgerInTransaction: jest.fn(async () => {}),
+}));
+
+jest.mock("../../apps/order-service/src/utils/case-decision", () => ({
+  decideCase: jest.fn(),
+  settleManualRefund: jest.fn(),
+  setFundsFrozen: jest.fn(async () => {}),
+}));
+
+const prisma = require("@packages/libs/prisma").default;
+const ledgerWrite = require("../../apps/order-service/src/utils/seller-ledger-write");
+const {
+  reopenRefusalOf,
+  reopenCase,
+} = require("../../apps/order-service/src/controllers/order/cases");
+
+const NOW = new Date("2026-12-09T12:00:00Z");
+
+// Call counts are part of what these cases assert, so nothing carries over between them.
+beforeEach(() => jest.clearAllMocks());
+
+const caseRow = (over: Record<string, any> = {}) => ({
+  id: "case-1",
+  orderId: "order-1",
+  userId: "buyer-1",
+  shopId: "shop-1",
+  status: "decided",
+  decidedAt: new Date("2026-12-02T00:00:00Z"),
+  refundStatus: "manual_pending",
+  decisionAmountMinor: 8000,
+  ...over,
+});
+
+const orderRow = (over: Record<string, any> = {}) => ({
+  id: "order-1",
+  userId: "buyer-1",
+  shopId: "shop-1",
+  total: 200,
+  status: "Paid",
+  refundStatus: "manual_pending",
+  refundedMinor: 8000,
+  refundSettledMinor: 0,
+  refundSettledBaseMinor: 0,
+  ...over,
+});
+
+// The wallet's own side of the refusal, held constant and out of the way: an earning row
+// for the order that the shop still holds, so neither the unknown-earning nor the
+// seller-debt refusal answers instead of the money-out question under test.
+const earning = {
+  orderId: "order-1",
+  entryType: "sale_earning",
+  direction: "credit",
+  amountMinor: 200_00,
+  availableAt: new Date("2026-12-01T00:00:00Z"),
+};
+
+const refusalFor = async (order: Record<string, any>, orderCase: Record<string, any>) => {
+  ledgerWrite.readShopLedger.mockResolvedValue([earning]);
+  const client: any = {
+    orders: { findUnique: jest.fn(async () => ({ ...order })) },
+    withdrawal_requests: { findMany: jest.fn(async () => []) },
+  };
+  return reopenRefusalOf(client, orderCase, NOW);
+};
+
+describe("the reopen refusal is priced from money that moved", () => {
+  it("shape 1: a reservation with nothing settled does not refuse", async () => {
+    // The shape the removed subtraction existed for. Nothing lets it through by accident:
+    // the settled figure is 0 and the status is manual_pending, so neither arm of the
+    // refusal fires, and it is the settled figure alone that answers here.
+    const refusal = await refusalFor(
+      orderRow({ refundedMinor: 8000, refundSettledMinor: 0 }),
+      caseRow({ decisionAmountMinor: 8000 }),
+    );
+    expect(refusal).toBeNull();
+  });
+
+  it("shape 1b: a decision larger than anything settled still does not refuse", async () => {
+    // The case holds more than the order records as settled, which is the ordinary state
+    // of a fresh hand decision. Nothing has moved, so there is nothing to reverse.
+    const refusal = await refusalFor(
+      orderRow({ refundedMinor: 50000, refundSettledMinor: 0 }),
+      caseRow({ decisionAmountMinor: 50000 }),
+    );
+    expect(refusal).toBeNull();
+  });
+
+  it("shape 2: money settled inside the case's own reservation refuses", async () => {
+    // 80.00 held, 30.00 of it already paid by hand. This is the case the change is for:
+    // the old arithmetic subtracted the whole 80.00 and found nothing outside the case.
+    const refusal = await refusalFor(
+      orderRow({ refundedMinor: 8000, refundSettledMinor: 3000 }),
+      caseRow({ decisionAmountMinor: 8000 }),
+    );
+    expect(refusal?.code).toBe("CASE_MONEY_OUT");
+  });
+
+  it("shape 3: another case's live reservation with nothing settled does not refuse", async () => {
+    // 30.00 held by this case and 20.00 by another, and nothing has moved. The old
+    // arithmetic found the other case's 20.00 "refunded outside this case" and refused.
+    const refusal = await refusalFor(
+      orderRow({ refundedMinor: 50000, refundSettledMinor: 0 }),
+      caseRow({ decisionAmountMinor: 30000 }),
+    );
+    expect(refusal).toBeNull();
+  });
+
+  it("shape 4: a row with no settled-base marker and a partial settled refuses", async () => {
+    // A row written before the base column existed. The refusal asks only whether money
+    // moved, so the missing marker does not matter here, and no figure is asserted:
+    // the number in the detail is internal and the admin's sentence carries none.
+    const refusal = await refusalFor(
+      orderRow({
+        refundedMinor: 20000,
+        refundSettledMinor: 10000,
+        refundSettledBaseMinor: undefined,
+        refundStatus: "manual_pending",
+      }),
+      caseRow({ refundStatus: null, decisionAmountMinor: 0 }),
+    );
+    expect(refusal?.code).toBe("CASE_MONEY_OUT");
+  });
+
+  it("shape 5: an order the provider marked refunded refuses with nothing recorded", async () => {
+    const refusal = await refusalFor(
+      orderRow({ refundStatus: "refunded", refundedMinor: 0, refundSettledMinor: 0 }),
+      caseRow({ refundStatus: null, decisionAmountMinor: 0 }),
+    );
+    expect(refusal?.code).toBe("CASE_MONEY_OUT");
+  });
+
+  it("shape 6: a fully settled refund refuses", async () => {
+    const refusal = await refusalFor(
+      orderRow({ refundedMinor: 8000, refundSettledMinor: 8000 }),
+      caseRow({ decisionAmountMinor: 8000 }),
+    );
+    expect(refusal?.code).toBe("CASE_MONEY_OUT");
+  });
+
+  it("gives the two money-out shapes different sentences: only the figure arm reports an amount", async () => {
+    // Both arms refuse with CASE_MONEY_OUT, so the sentence is the only thing that
+    // separates them. The figure arm has an amount to report and says so in minor units;
+    // the status arm's row records no amount at all, so it must not borrow that sentence -
+    // on shape 5 it read "has 0 minor units settled as a refund", which states the
+    // opposite of why the row refused. Pinned as a pair so a rewording of either sentence
+    // survives and a merge of the two arms does not.
+    const figureArm = await refusalFor(
+      orderRow({ refundedMinor: 8000, refundSettledMinor: 3000 }),
+      caseRow({ decisionAmountMinor: 8000 }),
+    );
+    const statusArm = await refusalFor(
+      orderRow({ refundStatus: "refunded", refundedMinor: 0, refundSettledMinor: 0 }),
+      caseRow({ refundStatus: null, decisionAmountMinor: 0 }),
+    );
+    expect(figureArm?.code).toBe("CASE_MONEY_OUT");
+    expect(statusArm?.code).toBe("CASE_MONEY_OUT");
+    expect(String(figureArm?.detail)).toContain("minor units");
+    expect(String(statusArm?.detail)).not.toContain("minor units");
+  });
+});
+
+describe("the reopen route on the two shapes the release depends on", () => {
+  const res = () => {
+    const r: any = { status: jest.fn(() => r), json: jest.fn(() => r) };
+    return r;
+  };
+
+  const arrange = (order: Record<string, any>, orderCase: Record<string, any>) => {
+    const row = { ...order };
+    prisma.order_cases.findUnique.mockResolvedValue({ ...orderCase });
+    prisma.orders.findUnique.mockResolvedValue({ ...order });
+    prisma.withdrawal_requests.findMany.mockResolvedValue([]);
+    prisma.__tx.order_cases.updateMany.mockResolvedValue({ count: 1 });
+    prisma.__tx.case_events.create.mockResolvedValue({});
+    prisma.__tx.orders.updateMany.mockImplementation(async (args: any) => {
+      const data = args?.data ?? {};
+      for (const [key, value] of Object.entries(data)) {
+        if (value && typeof value === "object" && "decrement" in (value as any)) {
+          row[key] = Number(row[key] ?? 0) - Number((value as any).decrement);
+        } else {
+          row[key] = value;
+        }
+      }
+      return { count: 1 };
+    });
+    ledgerWrite.readShopLedger.mockResolvedValue([earning]);
+    return row;
+  };
+
+  it("releases this case's own reservation when nothing has settled", async () => {
+    const row = arrange(orderRow({ refundedMinor: 8000, refundSettledMinor: 0 }), caseRow());
+    const r = res();
+    await reopenCase({ params: { id: "case-1" }, user: { id: "admin-1" }, body: {} } as any, r);
+    expect(r.status).toHaveBeenCalledWith(200);
+    expect(row.refundedMinor).toBe(0);
+  });
+
+  it("releases only this case's amount, leaving another case's hold where it is", async () => {
+    const row = arrange(
+      orderRow({ refundedMinor: 50000, refundSettledMinor: 0 }),
+      caseRow({ decisionAmountMinor: 30000 }),
+    );
+    const r = res();
+    await reopenCase({ params: { id: "case-1" }, user: { id: "admin-1" }, body: {} } as any, r);
+    expect(r.status).toHaveBeenCalledWith(200);
+    // The other case's 20.00 is untouched, which is what the old refusal was protecting
+    // by accident and what a careless removal would have spent.
+    expect(row.refundedMinor).toBe(20000);
+  });
+
+  it("releases nothing when the refusal fires", async () => {
+    const row = arrange(orderRow({ refundedMinor: 8000, refundSettledMinor: 3000 }), caseRow());
+    const r = res();
+    await reopenCase({ params: { id: "case-1" }, user: { id: "admin-1" }, body: {} } as any, r);
+    expect(r.status).toHaveBeenCalledWith(409);
+    expect(row.refundedMinor).toBe(8000);
+    expect(prisma.__tx.order_cases.updateMany).not.toHaveBeenCalled();
+  });
+});

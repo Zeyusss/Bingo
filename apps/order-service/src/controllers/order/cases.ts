@@ -956,22 +956,40 @@ export const reopenRefusalOf = async (
   // nothing in the ledger looks wrong for. Refusing here means a reopen after a
   // refund needs an explicit reversal path, which does not exist yet.
   //
-  // The amount this case is holding is not money that went out. A cash decision
-  // reserves its amount on the order until an admin pays it, and reopening is
-  // how that reservation comes back off - so the case's own reservation is
-  // subtracted before the refusal, or every reopen of a manual_pending case
-  // would be refused and the release path below would be dead.
+  // What decides it is money that moved, and the field that records that is
+  // refundSettledMinor. refundedMinor is a cap that also carries reservations: a cash
+  // decision writes its amount there before anything is paid, so pricing this refusal
+  // from it refuses on money that never left, and misses money that did.
+  //
+  // It used to price from refundedMinor less this case's own decision amount, which was
+  // there so a plain manual_pending case could still be reopened. That subtraction is
+  // what hid the dangerous shape: a case holding 80.00 whose 30.00 had already been paid
+  // by hand subtracted the whole 80.00, found nothing outside the case, and let the reopen
+  // through - which then released the 80.00 and let the next decision pay again over the
+  // 30.00 that had moved. Pricing from the settled figure refuses that on its own, and
+  // the plain case passes because its settled figure is zero, so the subtraction is gone
+  // rather than corrected.
+  //
+  // Order-wide, not per case, because the sentence this refusal carries is order-wide:
+  // "money has already gone back on this order". A reopen clears this case's decision and
+  // the next decision pays a fresh amount, so money that moved on this order is what
+  // makes a second payment possible, whichever case it settled under. The cost is that a
+  // case whose own money never moved is refused when another case settled on the same
+  // order; a per-case figure would have to come from the case's events, and that is its
+  // own row.
   const order = await client.orders.findUnique({ where: { id: orderCase.orderId } });
-  const heldByThisCase =
-    orderCase.refundStatus === "manual_pending"
-      ? Math.max(0, Math.round(Number(orderCase.decisionAmountMinor ?? 0)))
-      : 0;
-  const refundedMinor = Math.max(0, Math.round(Number(order?.refundedMinor ?? 0)));
-  const refundedOutsideThisCase = Math.max(0, refundedMinor - heldByThisCase);
-  const refundedWithoutAmount =
-    order?.refundStatus === "refunded" && refundedMinor === 0;
-  if (refundedOutsideThisCase > 0 || refundedWithoutAmount) {
-    return { detail: `order ${orderCase.orderId} has ${refundedOutsideThisCase} minor units refunded outside this case`, code: "CASE_MONEY_OUT" };
+  const refundedSettledMinor = Math.max(0, Math.round(Number(order?.refundSettledMinor ?? 0)));
+  // The status is the second reader, and it answers for rows the settled figure cannot:
+  // "refunded" is written only when a refund went through, and it is written on rows whose
+  // settled column predates the refund or was never filled. It refuses on the same fact and
+  // keeps its own arm anyway, because it carries no amount: the sentence above would read
+  // "0 minor units settled" over the one row where the amount is what the row cannot say.
+  const refundedStatus = String(order?.refundStatus ?? "").trim() === "refunded";
+  if (refundedSettledMinor > 0) {
+    return { detail: `order ${orderCase.orderId} has ${refundedSettledMinor} minor units settled as a refund`, code: "CASE_MONEY_OUT" };
+  }
+  if (refundedStatus) {
+    return { detail: `order ${orderCase.orderId} is marked refunded and records no settled amount, so the refund cannot be priced`, code: "CASE_MONEY_OUT" };
   }
   // The seller's side of the same question, which this handler never asked.
   //

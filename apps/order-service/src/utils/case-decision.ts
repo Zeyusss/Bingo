@@ -723,10 +723,13 @@ export const settleManualRefund = async (input: {
       // Money moved on this order after the case was decided and the row does not say
       // how much of it did. Paying the decision would send that money a second time, and
       // paying the marker-subtracted figure could send the wrong amount the other way.
-      // Refusing leaves the row where a person can still settle it at the provider.
+      // Refusing leaves the row where a person can still settle it at the provider. The
+      // sentence says that and does not offer a reopen: a reopen is refused while anything
+      // has settled on the order (reopenRefusalOf), so naming it here would send a person
+      // to a route that answers with a different refusal.
       refusal = {
         reason: "settled_after_decision_unpriced",
-        message: `This case was decided before this build recorded what the order had already returned, and the payment provider has settled money on the order since the decision, so this row cannot say how much of the ${(amountMinor / 100).toFixed(2)} EGP it decided is still owed by hand. Nothing was written. The money is not back in full as far as this order can say, so the way out is to reopen the case, which is allowed while the money back does not exceed what the case itself is holding, and decide it again.`,
+        message: `This case was decided before this build recorded what the order had already returned, and the payment provider has settled money on the order since the decision, so this row cannot say how much of the ${(amountMinor / 100).toFixed(2)} EGP it decided is still owed by hand. Nothing was written. Reopening will not clear this: a reopen is refused while anything has settled on the order, so the case stays decided and the row stays here for a person to settle at the payment provider.`,
       };
       return;
     }
