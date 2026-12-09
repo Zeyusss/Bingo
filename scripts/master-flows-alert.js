@@ -1,8 +1,8 @@
 // What the master alert has to notice, and what an unfinished run leaves
-// unproven. The keys are workflow names, not job ids: both gating workflows name
-// their only job in a way that collided, so a job id could not tell the two
-// suites apart, and on 2026-12-09 every piece of evidence that cited "the flows
-// check" was ambiguous because of it.
+// unproven. The keys are workflow names, not job ids: until 2026-12-09 both
+// gating workflows named their only job `flows`, so a job id could not tell the
+// two suites apart and every piece of evidence that cited "the flows check" was
+// ambiguous because of it.
 //
 // This is a module so a unit test can drive the decision the workflow makes, and
 // it has to be testable because the workflow cannot show the decision itself:

@@ -59,14 +59,13 @@ permissions:
   contents: read
 
 jobs:
-  # `flows`, kept as it is. E2E flows names its only job `flows` too, so both
-  # check runs at one head are called `flows` and evidence that cites "the flows
-  # check" is ambiguous. Renaming this one to `ui-flows` would fix the name, and
-  # if `flows` is a required status check in this repository's settings it would
-  # also drop this suite out of the required set, which is a worse hole than a
-  # confusing name. The rename waits for someone who can read those settings.
-  # The alert does not care either way: it keys on workflow names, not job ids.
-  flows:
+  # `ui-flows`, not `flows`. E2E flows names its only job `flows` too, so until
+  # this rename both check runs at one head were called `flows` and evidence that
+  # cited "the flows check" was ambiguous. The rename waited for the repository's
+  # required status checks to be read: they are `main`, `typecheck` and `CodeQL`,
+  # none of them a job id from either suite, so renaming this one changes no
+  # required check and drops this suite out of nothing.
+  ui-flows:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     env:
