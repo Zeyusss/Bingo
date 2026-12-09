@@ -8,7 +8,7 @@ import {
   lastSettledContent,
   readSendFailure,
   splitOptimistic,
-} from "apps/user-ui/src/shared/components/chats/chat-frames";
+} from "@packages/utils/chat-frames";
 import axiosInstance from "apps/user-ui/src/utils/axiosInstance";
 import { isProtected } from "apps/user-ui/src/utils/protected";
 import Image from "next/image";
