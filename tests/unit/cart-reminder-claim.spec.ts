@@ -2,7 +2,8 @@
 // 24-hour dedupe in memory, then sent and stamped. Nothing was claimed, so two
 // copies of the same sweep both passed the read and both mailed the buyer - and
 // two copies are normal here, because the cron lock fails open (a Redis command
-// timeout makes acquireCronLock return true) and no job sets noOverlap.
+// timeout makes acquireCronLock return true) and scheduleJob's noOverlap only
+// skips a tick inside one process, so a second replica runs its own copy.
 //
 // The fix is the shape order-notifications and mark-abandoned already use: a
 // claim per row, taken before the send and released or stamped after it.
