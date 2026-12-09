@@ -668,6 +668,22 @@ describe("the bank returns the money from a dispute", () => {
 // dispute must leave the loss a person recorded for the other exactly where it is: the
 // bank kept that money. The clear used to run over every dispute-stamped order of the
 // payment, because the stamp carried no dispute id to match on.
+// A client that drops undefined filters before it builds the query. It is how a term like
+// { chargebackDisputeId: undefined } becomes {}, and {} matches every row - the widening this
+// guard exists to stop.
+const asTheClientReadsIt = (where: any): any => {
+  if (Array.isArray(where)) return where.map(asTheClientReadsIt);
+  if (!where || typeof where !== "object") return where;
+  return Object.fromEntries(
+    Object.entries(where)
+      .filter(([, value]) => value !== undefined)
+      .map(([key, value]) => [
+        key,
+        key === "AND" || key === "OR" ? asTheClientReadsIt(value) : value,
+      ]),
+  );
+};
+
 describe("a win clears the dispute it is about, and no other", () => {
   const stampedRow = (disputeId?: string) => ({
     paymentIntentId: "pi_1",
@@ -692,6 +708,32 @@ describe("a win clears the dispute it is about, and no other", () => {
     // that can ever take its stamp off.
     expect(whereMatches(clear.where, stampedRow())).toBe(true);
   });
+
+  // The stamp writes dispute.id unvalidated, so an empty or absent one reaches this where.
+  // The OR matches the rows that carry no id at all - a legacy stamp, which only a win can
+  // take off - and it must match nothing else. Built from an absent id, the arm becomes
+  // { chargebackDisputeId: undefined }, a client that drops undefined filters leaves the OR
+  // holding a bare {}, and {} matches every row: a win on a dispute nobody can name would
+  // clear the loss a person recorded for another dispute on the payment.
+  for (const disputeId of ["", undefined] as const) {
+    const shape = disputeId === "" ? "empty" : "absent";
+    it(`does not widen the clear to every stamped row when the dispute id is ${shape}`, async () => {
+      await run("charge.dispute.closed", {
+        id: disputeId,
+        payment_intent: "pi_1",
+        status: "won",
+        amount: 25000,
+        currency: "egp",
+      });
+
+      const clear = stampWrite();
+      const where = asTheClientReadsIt(clear.where);
+      expect(whereMatches(where, stampedRow("dp_A"))).toBe(false);
+      expect(whereMatches(where, stampedRow("dp_B"))).toBe(false);
+      // A row that carries no id keeps its arm: only a win can ever take a legacy stamp off.
+      expect(whereMatches(where, stampedRow())).toBe(true);
+    });
+  }
 
   it("clears the disputed refund state only on the order whose dispute was won", async () => {
     await run("charge.dispute.closed", {
