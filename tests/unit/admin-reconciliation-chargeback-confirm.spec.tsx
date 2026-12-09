@@ -94,6 +94,53 @@ it("cancelling sends nothing and closes the panel", async () => {
   expect(http.post).not.toHaveBeenCalled();
 });
 
+it("refuses an amount of zero and keeps the panel open with nothing sent", async () => {
+  respondWith([row()]);
+  await openPanel();
+
+  fireEvent.change(screen.getByLabelText("Amount the bank took (EGP)"), { target: { value: "0" } });
+  fireEvent.change(screen.getByLabelText(/Why is this order being closed/), {
+    target: { value: "bank decided for the buyer" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Record the loss" }));
+
+  await waitFor(() =>
+    expect(screen.getByText(/required, in EGP, as a number above zero/)).toBeTruthy()
+  );
+  expect(screen.getByRole("dialog")).toBeTruthy();
+  expect(http.post).not.toHaveBeenCalled();
+});
+
+it("refuses an empty amount and keeps the panel open with nothing sent", async () => {
+  respondWith([row()]);
+  await openPanel();
+
+  fireEvent.change(screen.getByLabelText(/Why is this order being closed/), {
+    target: { value: "bank decided for the buyer" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Record the loss" }));
+
+  await waitFor(() =>
+    expect(screen.getByText(/required, in EGP, as a number above zero/)).toBeTruthy()
+  );
+  expect(screen.getByRole("dialog")).toBeTruthy();
+  expect(http.post).not.toHaveBeenCalled();
+});
+
+it("refuses an empty reason and keeps the panel open with nothing sent", async () => {
+  respondWith([row()]);
+  await openPanel();
+
+  fireEvent.change(screen.getByLabelText("Amount the bank took (EGP)"), { target: { value: "487" } });
+  fireEvent.click(screen.getByRole("button", { name: "Record the loss" }));
+
+  await waitFor(() =>
+    expect(screen.getByText(/A reason is required: the route records it against the order/)).toBeTruthy()
+  );
+  expect(screen.getByRole("dialog")).toBeTruthy();
+  expect(http.post).not.toHaveBeenCalled();
+});
+
 it("refuses a figure above the order and sends only the corrected one", async () => {
   respondWith([row()]);
   http.post.mockResolvedValue({ data: { success: true, message: "Recorded." } });

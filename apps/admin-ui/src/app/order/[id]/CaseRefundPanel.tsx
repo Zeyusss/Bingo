@@ -57,10 +57,17 @@ const stateWords = (status?: string | null): string => {
 // "this case needs closing without a hand payout" in both cases, which on an order that
 // does not read as refunded pointed at a control that was not on the screen - the route
 // refuses that row, and the person reading it had no way to tell why.
-const closeExit = (closeOnly: boolean): string =>
+//
+// The unreadable state gets its own ending. It cannot say the order holds no evidence that
+// the money came back, because the first sentence has just said this screen could not read
+// what came back: the honest second half is that the order does not read as refunded and
+// the screen cannot tell.
+const closeExit = (closeOnly: boolean, cannotRead = false): string =>
   closeOnly
     ? "The order reads as refunded, so this case can be closed from here without a hand payout."
-    : "The order does not read as refunded, so this case cannot be closed from here yet: nothing on it says the money came back.";
+    : cannotRead
+      ? "The order does not read as refunded, so this case cannot be closed from here yet, and this screen cannot tell whether the money came back."
+      : "The order does not read as refunded, so this case cannot be closed from here yet: nothing on it says the money came back.";
 
 // A number, null for "the read says there is none", or undefined for a response that
 // did not carry the field at all - an older server. The difference is the whole point:
@@ -318,7 +325,7 @@ export default function CaseRefundPanel({ orderId, orderRef, orderStatus }: { or
           <p className="text-sm text-gray-400 mb-4">
             {noFigure === "unreadable"
               ? "This screen could not read what the payment provider has already returned on this order, so it will not name an amount to pay. Check the refund at the provider before paying anything. " +
-                closeExit(closeOnly)
+                closeExit(closeOnly, true)
               : noFigure === "covered"
                 ? "The payment provider has already returned the whole of this decision to the buyer since it was made, so there is nothing to pay by hand. Check the refund at the provider. " +
                   closeExit(closeOnly)

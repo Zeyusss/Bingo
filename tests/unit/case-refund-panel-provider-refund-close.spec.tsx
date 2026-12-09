@@ -128,3 +128,16 @@ it("says the order reads as refunded where the close is offered", async () => {
     screen.getByText(/the order reads as refunded, so this case can be closed from here/i)
   ).toBeTruthy();
 });
+
+it("does not claim the order holds no evidence on a state whose own sentence says it could not read it", async () => {
+  getMock.mockResolvedValue(unreadableBody({ orderRefundStatus: null }));
+  await mount();
+
+  expect(screen.queryByText("Close without a hand payout")).toBeNull();
+  expect(
+    screen.getByText(
+      /the order does not read as refunded, so this case cannot be closed from here yet, and this screen cannot tell whether the money came back/i
+    )
+  ).toBeTruthy();
+  expect(screen.queryByText(/nothing on it says the money came back/)).toBeNull();
+});
