@@ -4824,15 +4824,21 @@ export const settleManualOrderRefund = async (
         // down to the total and left the order reading as less refunded than the
         // money that moved. raiseRefundedMinorToTotal re-reads inside the
         // transaction and adds only the difference; the status keeps its guard.
+        //
+        // What the record holds as refunded once this write lands, carried out of the
+        // transaction because the answer below reports it. Row 1371: the answer used
+        // to report the order's total there, and the two are different figures on a
+        // row whose record is ahead of the total - a case decision writes what the
+        // provider actually paid, which can be more than the order was charged.
         const settled = await prisma.$transaction(async (tx: any) => {
-          if (await disputeAtCommit(tx)) return false;
+          if (await disputeAtCommit(tx)) return null;
           const raised = await raiseRefundedMinorToTotal({
             tx,
             orderId,
             totalMinor: orderTotalMinor(order.total),
             guard: { refundStatus: order.refundStatus as string },
           });
-          if (!raised.ok) return false;
+          if (!raised.ok) return null;
           const marked = await tx.orders.updateMany({
             // The status it read: a sweep that moved the row meanwhile loses here.
             where: { id: orderId, refundStatus: order.refundStatus as string },
@@ -4843,12 +4849,12 @@ export const settleManualOrderRefund = async (
               refundNote: null,
             },
           });
-          if (marked.count !== 1) return false;
+          if (marked.count !== 1) return null;
           // The reversal commits with the status: the refund reservation hold stops at this
           // commit and the debit that replaces it lands at the same one. Outside it the shop
           // reads the seller's share as available for as long as the writer takes.
           await syncSellerLedgerInTransaction(orderId, tx);
-          return true;
+          return { refundedTotal: raised.refundedTotal };
         });
         if (disputeInside) return sendApiError(res, 409, disputeInside);
         if (!settled) {
@@ -4902,7 +4908,13 @@ export const settleManualOrderRefund = async (
         return res.status(200).json({
           settled: true,
           providerRefund: true,
-          amountMinor: orderTotalMinor(order.total),
+          // The money that has gone back, as this write left the order's record - not
+          // the order's total, which the field used to carry (row 1371). On a record
+          // ahead of the total the total is less than what the provider paid, and on an
+          // order with no total it is zero while the refund was real. What the provider
+          // sent back is not in the four-state answer this arm was reached from, so the
+          // record's own figure is the one figure here that is not invented.
+          amountMinor: settled.refundedTotal,
         });
       }
       if (providerState === "inflight") {

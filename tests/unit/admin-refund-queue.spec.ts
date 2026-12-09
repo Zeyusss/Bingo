@@ -1196,6 +1196,66 @@ describe("settleManualOrderRefund", () => {
     expect(statusWrite.data.refundedMinor).toBeUndefined();
   });
 
+  it("answers with the money that went back, not the order's total, when the record is ahead of the total (row 1371)", async () => {
+    // The provider sent 450.00 back on an order whose total is 400.00, and a case
+    // decision recorded that figure on the order. The answer carried the total in
+    // `amountMinor` - the field a reader takes for the refunded figure - so the one
+    // response that says a refund settled reported 400.00 of money back when 450.00
+    // had moved. The assertion below is the figure, not the shape of the object.
+    let reads = 0;
+    db.orders.findUnique.mockImplementation(async () => {
+      reads += 1;
+      if (reads === 1) {
+        return {
+          id: "o1",
+          userId: "u1",
+          refundStatus: "manual",
+          refundOwedMinor: 40000,
+          total: 400,
+          refundedMinor: 30000,
+          paymentMethod: "card",
+          paymentIntentId: "pi_1",
+        };
+      }
+      // The record by the time the write runs: what the provider actually paid.
+      return { refundedMinor: 45000 };
+    });
+    (refundStateAtProvider as jest.Mock).mockResolvedValue("succeeded");
+    db.orders.updateMany.mockResolvedValue({ count: 1 });
+
+    const { res } = await settle();
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(body(res).amountMinor).toBe(45000);
+    expect(body(res).amountMinor).not.toBe(40000);
+    expect(body(res)).toEqual({ settled: true, providerRefund: true, amountMinor: 45000 });
+  });
+
+  it("answers with the record's figure on an order that carries no total to fall back on", async () => {
+    // The provider read answers "succeeded" for an order with no total as soon as one
+    // settled refund carries its id (expected is undefined, so nothing measures the
+    // amount). This arm is therefore reachable on a row whose total is missing, and the
+    // old answer printed the total - 0.00 - for money that really moved.
+    db.orders.findUnique.mockResolvedValue({
+      id: "o1",
+      userId: "u1",
+      refundStatus: "manual",
+      refundOwedMinor: 20000,
+      total: null,
+      refundedMinor: 20000,
+      paymentMethod: "card",
+      paymentIntentId: "pi_1",
+    });
+    (refundStateAtProvider as jest.Mock).mockResolvedValue("succeeded");
+    db.orders.updateMany.mockResolvedValue({ count: 1 });
+
+    const { res } = await settle();
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(body(res).amountMinor).toBe(20000);
+    expect(body(res).amountMinor).not.toBe(0);
+  });
+
   it("tells the buyer the refund is back once the provider has confirmed it", async () => {
     // The webhook no longer announces a refund the moment Stripe creates it, so a
     // paid order whose refund settles on its own waits in this queue. This click is
