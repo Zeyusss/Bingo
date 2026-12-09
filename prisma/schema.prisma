@@ -1648,6 +1648,10 @@ model reconciliation_work_items {
   dueAt        DateTime
   decidedAt    DateTime?
   decidedBy    String?   @db.ObjectId
+  // payment_taken | no_payment_taken | payment_refunded | still_unknown for the order_expiry
+  // queue: what the person found, in a closed set so the next reader can tell one finding
+  // from another. decisionNote is where the reasoning goes.
+  decision     String?
   decisionNote String?
   createdAt    DateTime  @default(now())
   updatedAt    DateTime  @updatedAt

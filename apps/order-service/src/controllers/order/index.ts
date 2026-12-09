@@ -23,6 +23,12 @@ export {
 } from "./orders";
 export { cancelOrder, adminCancelOrder } from "./orders";
 export { clearReconciliation, closeLostChargeback } from "./reconciliation";
+export {
+  getReconciliationWorkItems,
+  takeReconciliationWorkItem,
+  decideReconciliationWorkItem,
+  WORK_ITEM_DECISIONS,
+} from "./reconciliation-work-items";
 export { resendOrderConfirmation } from "./order-confirmation";
 export { getSellerAbandonmentAnalytics } from "./analytics";
 export { getAdminAbandonmentAnalytics } from "./analytics";

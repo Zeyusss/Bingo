@@ -54,6 +54,9 @@ import {
   clearUnattributedRefund,
   clearReconciliation,
   closeLostChargeback,
+  getReconciliationWorkItems,
+  takeReconciliationWorkItem,
+  decideReconciliationWorkItem,
 } from "../controllers/order";
 import { hasUserAccount, isAdmin, isSeller } from "@packages/middleware/authorizeRoles";
 import { requireRecentReauth } from "@packages/middleware/requireRecentReauth";
@@ -871,6 +874,78 @@ router.get(
   isAdmin,
   reconciliationQueueAdminRateLimiter,
   getReconciliationQueue
+);
+// Row 1193. The queue the expiry sweep writes: an order whose payment was still open, or
+// whose provider could not be asked, when its window ended. The sweep used to skip those
+// orders forever with a warning line as the only trace; now each one is a row here, with a
+// reason code, a due time and the person who owns it.
+//
+// Read-only list, and the two writes beside it record a person and a decision - neither
+// completes, cancels, expires nor refunds an order. Whatever the decision says has to happen
+// happens through the order's own route, which re-checks the money, the stock and the case
+// rules. Its own bucket per route on the same per-account limiter: a queue whose action
+// spends the allowance that reads it throttles itself.
+const reconciliationWorkItemsReadRateLimiter = rateLimit({
+  windowMs: ADMIN_CASE_LIMIT.windowMs,
+  max: ADMIN_CASE_LIMIT.max,
+  store: new RedisRateLimitStore("order-admin-reconciliation-work-items"),
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: ADMIN_CASE_LIMIT.key,
+  message: {
+    success: false,
+    message: "Too many reconciliation queue reads. Please wait a minute before trying again.",
+    retryAfter: 60,
+  },
+});
+const reconciliationWorkItemTakeRateLimiter = rateLimit({
+  windowMs: ADMIN_CASE_LIMIT.windowMs,
+  max: ADMIN_CASE_LIMIT.max,
+  store: new RedisRateLimitStore("order-admin-take-reconciliation-work-item"),
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: ADMIN_CASE_LIMIT.key,
+  message: {
+    success: false,
+    message: "Too many queue claims. Please wait a minute before trying again.",
+    retryAfter: 60,
+  },
+});
+const reconciliationWorkItemDecideRateLimiter = rateLimit({
+  windowMs: ADMIN_CASE_LIMIT.windowMs,
+  max: ADMIN_CASE_LIMIT.max,
+  store: new RedisRateLimitStore("order-admin-decide-reconciliation-work-item"),
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: ADMIN_CASE_LIMIT.key,
+  message: {
+    success: false,
+    message: "Too many queue decisions. Please wait a minute before trying again.",
+    retryAfter: 60,
+  },
+});
+router.get(
+  "/admin-reconciliation-work-items",
+  isAuthenticated,
+  isAdmin,
+  reconciliationWorkItemsReadRateLimiter,
+  getReconciliationWorkItems
+);
+router.post(
+  "/admin-reconciliation-work-items/:id/take",
+  isAuthenticatedFresh,
+  isAdmin,
+  reconciliationWorkItemTakeRateLimiter,
+  adminCsrf,
+  takeReconciliationWorkItem
+);
+router.post(
+  "/admin-reconciliation-work-items/:id/decide",
+  isAuthenticatedFresh,
+  isAdmin,
+  reconciliationWorkItemDecideRateLimiter,
+  adminCsrf,
+  decideReconciliationWorkItem
 );
 // A person paid the buyer; this records it so the row leaves the queue.
 router.post(
