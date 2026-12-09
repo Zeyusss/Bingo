@@ -164,7 +164,8 @@ export default function CaseRefundPanel({ orderId, orderRef, orderStatus }: { or
   // A row this screen cannot price still has one exit on this screen: when the order reads
   // "refunded" the settle route closes the case without a figure (case-decision.ts, the
   // refunded branch, which runs before it prices anything). Without that status the route
-  // refuses, so no click is offered and the sentence names the reopen instead.
+  // refuses, so no click is offered and the sentence says what the server says about
+  // reopening the case (the control, its refusal, or that the answer could not be read).
   const closeOnly = waiting && noFigure === "unprovable" && orderRefundStatus === "refunded";
 
   const settle = async () => {
@@ -306,7 +307,12 @@ export default function CaseRefundPanel({ orderId, orderRef, orderStatus }: { or
                   : noFigure === "unprovable"
                     ? closeOnly
                       ? "This case was decided before this build recorded what the order had already returned, and the order now reads as refunded, so the money is already back with the buyer. Nothing is paid by hand: recording this closes the case as settled without a figure."
-                      : "This case was decided before this build recorded what the order had already returned, and the payment provider has settled money on the order since, so this screen cannot say how much of the decision is still owed by hand, and the route refuses this row too. Pay nothing. The way out is to reopen the case, which is allowed while the money back does not exceed what the case itself is holding, and decide it again."
+                      : "This case was decided before this build recorded what the order had already returned, and the payment provider has settled money on the order since, so this screen cannot say how much of the decision is still owed by hand, and the route refuses this row too. Pay nothing. " +
+                        (reopen === null
+                          ? "This screen could not read whether the case can be reopened."
+                          : reopen.available
+                            ? "The way out is to reopen the case with the button below, then decide it again."
+                            : "The case cannot be reopened either; the reason is below.")
                     : "This order's refund was decided by hand and has not been paid out yet. The money moves outside this dashboard: pay the buyer, then record it here."}
           </p>
         ) : recorded ? null : (
@@ -422,8 +428,9 @@ export default function CaseRefundPanel({ orderId, orderRef, orderStatus }: { or
 
         {/* Commit 2: reopen, on the decided case. The refusals are said here, before any
             click, from the server's own rule: a button that fails after it is pressed
-            is the thing this control must not be. */}
-        {row.decidedAt && (
+            is the thing this control must not be. Not drawn when the server sent no answer:
+            a heading with no sentence under it says nothing. */}
+        {row.decidedAt && reopen && (
           <div className="mt-2 mb-5 border-t border-gray-700 pt-5">
             <h3 className="text-sm font-semibold text-gray-200 mb-2">This case is decided</h3>
             {reopen && !reopen.available ? (

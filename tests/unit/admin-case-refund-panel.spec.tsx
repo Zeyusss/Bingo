@@ -356,16 +356,38 @@ describe("the amount this screen tells a person to hand over", () => {
     await waitFor(() => expect(screen.getByText(/already paid this refund/)).toBeTruthy());
   });
 
-  it("unprovable on an order that is not refunded offers no click and names the reopen", async () => {
+  it("unprovable on an order that is not refunded offers no click and says what the server says about reopening", async () => {
+    // Offered: the sentence points at the control the server says exists.
+    // Refused: the sentence is the route's own refusal, not a restated rule.
+    // Unknown: the sentence says the screen could not read it, and names no exit.
+    const cases: Array<[any, RegExp, RegExp[]]> = [
+      [{ available: true, refusal: null }, /reopen the case with the button below/, [/cannot be reopened either/]],
+      [
+        { available: false, refusal: { code: "CASE_EARNING_UNKNOWN", message: "The seller's earning for this order could not be found." } },
+        /The case cannot be reopened either; the reason is below\./,
+        [/with the button below/],
+      ],
+      [null, /could not read whether the case can be reopened/, [/with the button below/, /cannot be reopened either/]],
+    ];
     for (const status of [null, "manual_pending", "partially_refunded"]) {
-      getMock.mockResolvedValue(unprovableBody({ orderRefundStatus: status }));
-      render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
-      await waitFor(() => expect(screen.getByText("Refund by hand")).toBeTruthy());
-      expect(screen.queryByText("Close without a hand payout")).toBeNull();
-      expect(screen.queryByText("I paid this by hand")).toBeNull();
-      expect(screen.getByText(/reopen the case/)).toBeTruthy();
-      expect(screen.queryByText(/settle the rest at the provider/)).toBeNull();
-      cleanup();
+      for (const [reopen, shown, absent] of cases) {
+        getMock.mockResolvedValue(unprovableBody({ orderRefundStatus: status, reopen }));
+        render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
+        await waitFor(() => expect(screen.getByText("Refund by hand")).toBeTruthy());
+        expect(screen.queryByText("Close without a hand payout")).toBeNull();
+        expect(screen.queryByText("I paid this by hand")).toBeNull();
+        expect(screen.getByText(shown)).toBeTruthy();
+        // The route's words appear once, in the reopen block, and never in the paragraph; the
+        // block is dropped when the server sent no answer, so no heading stands over nothing.
+        const refusalText = reopen?.refusal?.message;
+        if (refusalText) expect(screen.getAllByText(new RegExp(refusalText.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")))).toHaveLength(1);
+        if (reopen === null) expect(screen.queryByText("This case is decided")).toBeNull();
+        else expect(screen.getByText("This case is decided")).toBeTruthy();
+        for (const re of absent) expect(screen.queryByText(re)).toBeNull();
+        expect(screen.queryByText(/settle the rest at the provider/)).toBeNull();
+        expect(screen.queryByText(/allowed while the money back does not exceed/)).toBeNull();
+        cleanup();
+      }
     }
   });
 
