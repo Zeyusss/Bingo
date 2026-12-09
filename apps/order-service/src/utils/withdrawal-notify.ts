@@ -105,6 +105,12 @@ const expectationLine = (expectation: unknown): string => {
  * Approving does not promise a time: the transfer is made by hand and the page is where it
  * will show as paid. Paying reports what the rail actually paid, not what was asked for,
  * because that figure is what left and what the ledger recorded.
+ *
+ * The fail notice names the rail's reason and says nothing about where the money is. A failed
+ * request only stops holding back the balance - nothing is credited - so available comes back
+ * whole only if nothing else took it down first or since, and a notification stays in the
+ * seller's list long after the moment the sentence was true. The reason is the part the seller
+ * acts on, and it is required by the decision rule, so the message cannot end on a bare label.
  */
 export const withdrawalDecisionNotice = (
   input: WithdrawalDecisionNoticeInput,
@@ -140,8 +146,8 @@ export const withdrawalDecisionNotice = (
       return {
         title: "Your payout did not arrive",
         message:
-          `Your approved payout of ${amount} to ${masked} came back from the rail, so the ` +
-          `money is back in your available balance. The rail's reason: ${note}`,
+          `Your approved payout of ${amount} to ${masked} came back from the rail. ` +
+          `The rail's reason: ${note}`,
       };
     default:
       // The seller's own cancel, and anything added later: a notice about an action the
