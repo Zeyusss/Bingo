@@ -89,15 +89,35 @@ describe("what the refunds queue says after a settle", () => {
     expect(notice).not.toBe("Marked refunded. The order has left the queue.");
   });
 
-  it("names the order total on the provider arm, because that is the figure that arm sends", async () => {
+  it("carries no figure on the provider arm when the total is larger than what went back", async () => {
+    // The provider sent 200.00 back on an order whose total is 480.00. The answer
+    // carries the total and nothing about the refund, so a sentence naming 480.00
+    // beside "had already refunded" reads as what the buyer got, and it is not.
     const notice = await settleAndReadNotice({
       settled: true,
       providerRefund: true,
-      amountMinor: 30000,
+      amountMinor: 48000,
     });
     expect(notice).toBe(
-      "The payment provider had already refunded this order, whose total is 300.00 EGP. It is marked refunded and has left the queue.",
+      "The payment provider had already refunded this order. It is marked refunded and has left the queue.",
     );
+    // Both halves: no figure at all, and never the total.
+    expect(notice).not.toContain("EGP");
+    expect(notice).not.toContain("480.00");
+    expect(notice).not.toContain("whose total is");
+  });
+
+  it("carries no figure on the provider arm when the total is zero", async () => {
+    const notice = await settleAndReadNotice({
+      settled: true,
+      providerRefund: true,
+      amountMinor: 0,
+    });
+    expect(notice).toBe(
+      "The payment provider had already refunded this order. It is marked refunded and has left the queue.",
+    );
+    expect(notice).not.toContain("EGP");
+    expect(notice).not.toContain("0.00");
   });
 
   it("says the amount was not reported rather than filling in a zero the route never sent", async () => {

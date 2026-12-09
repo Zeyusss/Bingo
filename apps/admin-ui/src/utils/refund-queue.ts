@@ -121,17 +121,22 @@ const recordedMinorFrom = (value: unknown): number | null => {
  * Each sentence says only what the answer carries. The zero sentence says a payout
  * was not recorded and does not say why, because the route reaches zero by more than
  * one path: the whole refund already went back, or the row could not be priced at
- * all. The provider sentence names the order's total as the total, because that arm
- * answers with the total and not with what the provider sent back.
+ * all. The provider sentence carries no figure at all, because that arm answers with
+ * the order's total and says nothing about what the provider sent back, and on a
+ * partial refund the two are different numbers.
  */
 export const settleNoticeText = (
   answer?: { providerRefund?: boolean | null; amountMinor?: number | string | null } | null,
 ): string => {
   const recordedMinor = recordedMinorFrom(answer?.amountMinor);
   if (answer?.providerRefund) {
-    return recordedMinor === null
-      ? "The payment provider had already refunded this order. It is marked refunded and has left the queue."
-      : `The payment provider had already refunded this order, whose total is ${formatEgp(recordedMinor / 100)}. It is marked refunded and has left the queue.`;
+    // This arm answers with the order's total and with nothing about what the provider
+    // sent back. On a partial refund those are two different numbers, so naming the
+    // total beside "had already refunded" tells the person deciding about money that the
+    // buyer got the whole order back. The sentence carries no figure, which is also the
+    // honest answer for a row whose total is zero or missing: the route had no figure to
+    // send, and a printed 0.00 would assert a total nobody recorded.
+    return "The payment provider had already refunded this order. It is marked refunded and has left the queue.";
   }
   if (recordedMinor === null) {
     return "Marked refunded. The order has left the queue, and the amount recorded was not reported.";
