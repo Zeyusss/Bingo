@@ -50,10 +50,13 @@ export const getProductReviews = async (
         skip,
         take: limit,
         orderBy: { createdAt: "desc" },
-        include: {
+        select: {
+          id: true,
+          rating: true,
+          reviews: true,
+          createdAt: true,
           user: {
             select: {
-              id: true,
               name: true,
               avatar: true,
               isDeleted: true,

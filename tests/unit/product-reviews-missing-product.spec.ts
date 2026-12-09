@@ -41,6 +41,41 @@ beforeEach(() => {
 });
 
 describe("getProductReviews", () => {
+  it("returns the public review rows in its response", async () => {
+    const databaseReview = {
+      id: "review-1",
+      userId: "64b7f0f0f0f0f0f0f0f0f0f1",
+      rating: 5,
+      reviews: "Helpful",
+      createdAt: new Date("2026-11-20T10:00:00Z"),
+      user: { id: "64b7f0f0f0f0f0f0f0f0f0f1", name: "Nour", avatar: null, isDeleted: false },
+    };
+    db.productReviews.findMany.mockImplementation(async (args: any) => {
+      const select = args.select || { id: true, userId: true, rating: true, reviews: true, createdAt: true, ...args.include };
+      return [Object.fromEntries(Object.entries(select).map(([key, spec]: [string, any]) => {
+        if (spec === true) return [key, (databaseReview as any)[key]];
+        if (spec?.select) {
+          return [key, Object.fromEntries(Object.keys(spec.select).map((field) => [field, (databaseReview as any)[key][field]]))];
+        }
+        return [key, undefined];
+      }))];
+    });
+    db.products.findFirst.mockResolvedValue({ id: productId });
+    db.productReviews.count.mockResolvedValue(1);
+    const res = makeRes();
+
+    await getProductReviews({ params: { id: productId }, query: {} } as any, res, jest.fn());
+
+    const payload = res.json.mock.calls[0][0];
+    expect(payload.success).toBe(true);
+    expect(payload.reviews[0].user).toEqual({ name: "Nour", avatar: null, isDeleted: false });
+    expect(payload.reviews[0]).not.toHaveProperty("userId");
+    expect(JSON.stringify(payload)).not.toContain("64b7f0f0f0f0f0f0f0f0f0f1");
+    const reviewSelect = db.productReviews.findMany.mock.calls[0][0].select;
+    expect(reviewSelect).not.toHaveProperty("userId");
+    expect(reviewSelect.user.select).not.toHaveProperty("id");
+  });
+
   it("answers 404 when the product does not exist or was deleted", async () => {
     db.products.findFirst.mockResolvedValue(null);
     const res = makeRes();

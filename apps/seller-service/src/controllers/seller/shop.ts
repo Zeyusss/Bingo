@@ -306,7 +306,6 @@ export const getSellerInfo = async (
           createdAt: true,
           user: {
             select: {
-              id: true,
               name: true,
               avatar: { select: { id: true, url: true } },
             },
