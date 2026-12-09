@@ -55,6 +55,8 @@ import {
   COMPLETION_REFUSED_RECONCILIATION_REASON,
   DEFAULT_RECONCILIATION_REASON,
   LOST_CLAIM_RECONCILIATION_REASON,
+  PAYMENT_UNCONFIRMED_AT_EXPIRY_REASON,
+  PROVIDER_UNREACHABLE_AT_EXPIRY_REASON,
   isCompletionRefusedReconciliationReason,
 } from "@packages/utils/reconciliation-reason";
 import { clearReconciliation } from "../../apps/order-service/src/controllers/order/reconciliation";
@@ -343,6 +345,66 @@ describe("clearing a row whose completion was refused", () => {
     expect(write.data.needsReconciliationAt).toBeNull();
     expect(write.data.refundedMinor).toBe(45000);
     expect(write.data.refundStatus).toBe("refunded");
+  });
+});
+
+describe("clearing a row the expiry sweep stamped (row 1193)", () => {
+  // The sweep stamps a `pending_payment` order, which is one of the statuses this clear
+  // accepts, and it stamps it without establishing that money was taken. These cases run the
+  // clear itself, on the status the sweep actually writes, with a Stripe order and no refunds
+  // so the refund question comes back "none" and the capture question is what decides.
+
+  it("refuses a row whose payment the provider still reported as live, even with no refunds", async () => {
+    // `requires_capture`: the provider holds an authorisation and no money has been taken.
+    captureStateAtProvider.mockResolvedValue("not-captured");
+    db.orders.findUnique.mockResolvedValue(
+      stampedOrder({
+        status: "pending_payment",
+        reconciliationKind: "payment_unconfirmed_at_expiry",
+        reconciliationReason: PAYMENT_UNCONFIRMED_AT_EXPIRY_REASON,
+      }),
+    );
+
+    const { res } = await call();
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(messageOf(res)).toContain("never taken");
+    expect(messageOf(res)).toContain("stamp is still on it");
+    expect(completeOrders).not.toHaveBeenCalled();
+  });
+
+  it("refuses a row whose provider could not be asked, even with no refunds", async () => {
+    captureStateAtProvider.mockResolvedValue("unknown");
+    db.orders.findUnique.mockResolvedValue(
+      stampedOrder({
+        status: "pending_payment",
+        reconciliationKind: "provider_unreachable_at_expiry",
+        reconciliationReason: PROVIDER_UNREACHABLE_AT_EXPIRY_REASON,
+      }),
+    );
+
+    const { res } = await call();
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(messageOf(res)).toContain("could not be read");
+    expect(completeOrders).not.toHaveBeenCalled();
+  });
+
+  it("still completes an expiry row whose money the provider reports as captured", async () => {
+    // The guard asks, it does not blanket-refuse: a row the sweep stamped but whose payment
+    // the provider confirms completed is the queue's ordinary case and must not be blocked.
+    captureStateAtProvider.mockResolvedValue("captured");
+    db.orders.findUnique.mockResolvedValue(
+      stampedOrder({
+        reconciliationKind: "payment_unconfirmed_at_expiry",
+        reconciliationReason: PAYMENT_UNCONFIRMED_AT_EXPIRY_REASON,
+      }),
+    );
+
+    const { res } = await call();
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(completeOrders).toHaveBeenCalledTimes(1);
   });
 });
 

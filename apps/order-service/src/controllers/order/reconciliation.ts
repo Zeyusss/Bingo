@@ -18,6 +18,8 @@ import { stampedOrderStatuses } from "../../utils/reconciliation-statuses";
 import {
   disputeStampWhere,
   isCompletionRefusedReconciliation,
+  isPaymentUnconfirmedAtExpiry,
+  isProviderUnreachableAtExpiry,
 } from "@packages/utils/reconciliation-reason";
 import { captureStateAtProvider } from "../../utils/payment-capture";
 import {
@@ -227,13 +229,12 @@ export const clearReconciliation = async (
     const completionRefused = isCompletionRefusedReconciliation(order);
     const refundUnsettled = refundQuestionUnsettled(refund);
 
-    // A row stamped by a keep-the-money decision that could not complete the order asks the
-    // provider one question before anything is completed, released or claimed: was the money
-    // actually taken? The case recorded its refusal without that answer - it may have refused
-    // because the provider was unreadable, because the card was declined, or because the rail
-    // has no capture check at all - so the action a person takes here must not turn any of
-    // those into a sale. The arms say what the case's own arm said, so the queue and the case
-    // agree about the same row.
+    // A row stamped by a decision that could not establish the money asks the provider one
+    // question before anything is completed, released or claimed: was it actually taken? The
+    // case recorded its refusal without that answer - it may have refused because the provider
+    // was unreadable, because the card was declined, or because the rail has no capture check
+    // at all - so the action a person takes here must not turn any of those into a sale. The
+    // arms say what the case's own arm said, so the queue and the case agree about the same row.
     //
     // Scoped to this one reason on purpose. Every other stamped row - stock released, a lost
     // claim, a dispute - completes exactly as it did before and never asks for a capture
