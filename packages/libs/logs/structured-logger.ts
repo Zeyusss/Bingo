@@ -52,7 +52,7 @@ export class StructuredLogger {
                 }
             });
         } catch (error) {
-            console.error(`[${this.source}] Failed to send log:`, error);
+            console.error(`[%s] Failed to send log:`, this.source, error);
             console.log(`[${new Date().toISOString()}] ${this.source} [${level.toUpperCase()}] ${message}`);
         }
     }
