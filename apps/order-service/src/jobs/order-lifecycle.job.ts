@@ -36,6 +36,11 @@ export type { PendingRefundOrder, SettleRefundDeps };
 import { syncSellerLedgerQuietly } from "../utils/seller-ledger-write";
 import { receiptSweepQuery } from '../utils/receipt-reminder-filters';
 import { adminRecipient } from '@packages/libs/notify/admins';
+import {
+  escalateUnsettledOrder,
+  PAYMENT_UNCONFIRMED_AT_EXPIRY,
+  PROVIDER_UNREACHABLE_AT_EXPIRY,
+} from '../utils/order-expiry-escalation';
 
 const logger = createLogger('order-service');
 
@@ -464,6 +469,11 @@ export const sweepAbandonedOrders = async () => {
     );
 
     const abandonIds: string[] = [];
+    // Orders the automatic action cannot settle are not abandoned: they are handed to the
+    // reconciliation queue with a reason code, so the decision has an owner instead of a
+    // warning line. Counted rather than logged per order, because one run can meet a page of
+    // them and a hundred lines is not a report.
+    let escalatedCount = 0;
     for (const order of candidates) {
       if (order.paymentIntentId) {
         try {
@@ -474,6 +484,13 @@ export const sweepAbandonedOrders = async () => {
             // writes nothing otherwise, so its sort key never moves and it
             // would hold the head of the fifty every run.
             await markSweepAttempt(order.id);
+            // A live intent is not this sweep's to close, and it is not nobody's either:
+            // left alone it sits in pending_payment until the intent changes on its own,
+            // which for a payment nobody completed may never happen. The queue row is what
+            // makes it a money question with a person on it.
+            if (await escalateUnsettledOrder({ prisma, logger }, { orderId: order.id, reasonCode: PAYMENT_UNCONFIRMED_AT_EXPIRY })) {
+              escalatedCount += 1;
+            }
             continue;
           }
           if (intent.status === 'requires_action') {
@@ -496,6 +513,12 @@ export const sweepAbandonedOrders = async () => {
           // abandoning a checkout that may already be paid.
           logger.error(`[order-lifecycle] Could not check payment intent for order ${order.id}; skipping this run: ${checkError}`);
           await markSweepAttempt(order.id);
+          // The other code on purpose: an unreadable provider is a vendor question, not the
+          // money question a live intent raises, and one code for both sends it to the wrong
+          // person. The order is still not abandoned - it may already be paid.
+          if (await escalateUnsettledOrder({ prisma, logger }, { orderId: order.id, reasonCode: PROVIDER_UNREACHABLE_AT_EXPIRY })) {
+            escalatedCount += 1;
+          }
           continue;
         }
       }
@@ -514,6 +537,9 @@ export const sweepAbandonedOrders = async () => {
 
     if (abandonedCount > 0) {
       logger.info(`[order-lifecycle] Marked ${abandonedCount} orders as abandoned`);
+    }
+    if (escalatedCount > 0) {
+      logger.info(`[order-lifecycle] Handed ${escalatedCount} order(s) at expiry to the reconciliation queue instead of closing them: their payment was still open at the provider, or the provider could not be asked. Each carries its own reason code and no automatic action will touch it.`);
     }
     if (closedRefundedCount > 0) {
       logger.info(`[order-lifecycle] Closed ${closedRefundedCount} order(s) whose refund had already gone back, instead of abandoning them`);
