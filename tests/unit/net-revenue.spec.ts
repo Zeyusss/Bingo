@@ -21,7 +21,7 @@ jest.mock("@packages/libs/prisma", () => ({
 }));
 
 import prisma from "@packages/libs/prisma";
-import { netRevenueOf, atRiskOf, refundOwedOf, countsAsSale, netSaleOrderWhere } from "@packages/utils/order-status";
+import { netRevenueOf, reportedRevenueOf, atRiskOf, refundOwedOf, countsAsSale, netSaleOrderWhere, NET_MONEY_SELECT } from "@packages/utils/order-status";
 import { fetchShopRevenueData, fetchShopStats } from "../../apps/seller-service/src/utils/dashboardData";
 import { fetchRevenueData } from "../../apps/admin-service/src/utils/dashboardData";
 
@@ -97,6 +97,76 @@ describe("netRevenueOf", () => {
     // 40 recorded on a disputed row is the writer's reservation, not money back,
     // so the bank can still take the whole 100.
     expect(atRiskOf({ total: 100, refundedMinor: 4000 })).toBe(100);
+  });
+
+  it("prices a chargeback the bank decided at nothing on the reported figure", () => {
+    // Row 1267. The loss is money the bank took, so it is not revenue the seller kept.
+    // The open dispute beside it keeps its full value, because nothing is taken yet.
+    expect(
+      reportedRevenueOf({
+        total: 500,
+        refundedMinor: null,
+        refundStatus: "disputed",
+        chargebackLostMinor: 50000,
+      }),
+    ).toBe(0);
+    expect(
+      reportedRevenueOf({
+        total: 500,
+        refundedMinor: null,
+        refundStatus: "disputed",
+        chargebackLostMinor: 20000,
+      }),
+    ).toBe(300);
+    expect(reportedRevenueOf({ total: 500, refundedMinor: null, refundStatus: "disputed" })).toBe(500);
+    // The refund rules already took this row to nothing, and the loss must not take it
+    // below: the same money is not counted twice.
+    expect(
+      reportedRevenueOf({
+        total: 500,
+        refundedMinor: 50000,
+        refundStatus: "refunded",
+        chargebackLostMinor: 50000,
+      }),
+    ).toBe(0);
+  });
+
+  it("prices a row that carries a settled refund AND a recorded loss from the net, not the total", () => {
+    // The only shape where the reported base and the order total differ: money that has
+    // already gone back, and a loss recorded after it. Priced from the total the figure
+    // would hand the refunded money back as revenue, overstating by exactly what the
+    // provider paid out. The reviewer's mutation - pricing from the total, keeping the
+    // loss subtraction and the zero guard - passed the whole suite before this case
+    // existed, because no other row here carries a positive net and a loss at once.
+    const settledThenLost = {
+      total: 500,
+      refundedMinor: 30000,
+      refundStatus: "refunded",
+      chargebackLostMinor: 10000,
+    };
+    expect(netRevenueOf(settledThenLost)).toBe(200);
+    expect(reportedRevenueOf(settledThenLost)).toBe(100);
+  });
+
+  it("keeps the loss out of the pricing figure the ledger plans from", () => {
+    // This one is the guard on the shape rather than on a number: `netRevenueOf` prices
+    // `sellerEarning`, and `earningEntryFor` plans the wallet's credit from that, so a
+    // loss netted here would silently change what the ledger writes. The seller's
+    // screens read `reportedRevenueOf` instead.
+    const lostRow = {
+      total: 500,
+      refundedMinor: null,
+      refundStatus: "disputed",
+      chargebackLostMinor: 50000,
+    };
+    expect(netRevenueOf(lostRow)).toBe(500);
+  });
+
+  it("carries the recorded loss in the select the revenue readers use", () => {
+    // Pinned because the fix is two files: without the field in this select the
+    // reported figure is never handed a loss and every screen prices it at the full
+    // order, while the arithmetic above still passes.
+    expect(NET_MONEY_SELECT.chargebackLostMinor).toBe(true);
   });
 
   it("reads an over-refund of 120 on a 100 order as -20", () => {

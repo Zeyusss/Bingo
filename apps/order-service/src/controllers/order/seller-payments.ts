@@ -4,7 +4,7 @@ import { NotFoundError } from "@packages/error-handler";
 import { DELIVERY_STATUSES, isDeliveryStatus } from "@packages/utils/delivery-status";
 import { escapeRegex } from "@packages/libs/validation/escape-regex";
 import { orderIdSearchClause, sellerDeliveryWhere } from "../../utils/order-list-filters";
-import { NET_MONEY_SELECT, atRiskOf, refundOwedOf } from "@packages/utils/order-status";
+import { NET_MONEY_SELECT, atRiskOf, refundOwedOf, reportedRevenueOf } from "@packages/utils/order-status";
 import { chargebackLossRecorded } from "@packages/utils/reconciliation-chargeback";
 import { orderMoneyOf } from "@packages/utils/order-money";
 
@@ -207,9 +207,14 @@ export const getSellerPayments = async (
     for (const order of matching) {
       const money = orderMoneyOf(order);
       const gross = Number(order.total ?? 0);
+      // The reported figure, so a decided chargeback loss leaves the revenue it was
+      // taken out of (row 1267). The gap this line names therefore includes losses as
+      // well as refunds, which the card's own words still call refunds; naming that is
+      // the next thing this screen needs, and it is filed rather than folded in here.
+      const reported = reportedRevenueOf(order);
       grossRevenue += gross;
-      refundsTotal += gross - money.netRevenue;
-      totalRevenue += money.netRevenue;
+      refundsTotal += gross - reported;
+      totalRevenue += reported;
       if (order.refundStatus === "disputed" && !chargebackLossRecorded(order)) {
         atRiskTotal += atRiskOf(order);
       }

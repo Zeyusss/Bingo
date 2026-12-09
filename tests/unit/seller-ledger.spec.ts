@@ -201,6 +201,40 @@ describe("what the bank takes", () => {
     expect(entry!.idempotencyKey).toBe(`order:${order().id}:chargeback`);
   });
 
+  it("still debits the earning on a row whose chargeback loss is recorded", () => {
+    // Row 1267. The earning is the seller's figure and the loss is the business's, so
+    // the debit is priced before the loss is netted out: 500 charged, 50 fee, 450 in
+    // the wallet, and a loss closed at 500 still debits 450. Debiting the 500 would
+    // take the platform's fee out of the seller on a sale that was reversed, and on a
+    // row whose refund settled the reversal has already debited this same earning.
+    const entry = chargebackEntryFor(
+      order({
+        refundStatus: "disputed",
+        chargebackLostAt: new Date("2026-12-08T10:00:00Z"),
+        chargebackLostMinor: 50000,
+      }),
+    );
+    expect(entry!.amountMinor).toBe(45000);
+    expect(entry!.idempotencyKey).toBe(`order:${order().id}:chargeback`);
+  });
+
+  it("still plans the earning credit on a row whose chargeback loss is recorded", () => {
+    // A lost order must still plan its earning credit, because the ledger debits it
+    // back at the earning. Netting the loss inside netRevenueOf would price this
+    // credit at nothing, and an order synced for the first time after the loss would
+    // then have neither the credit nor the debit, which is a ledger whose shape
+    // depends on the order of events.
+    const entry = earningEntryFor(
+      order({
+        refundStatus: "disputed",
+        chargebackLostAt: new Date("2026-12-08T10:00:00Z"),
+        chargebackLostMinor: 50000,
+      }),
+    );
+    expect(entry).not.toBeNull();
+    expect(entry!.amountMinor).toBe(45000);
+  });
+
   it("writes nothing for an order that is not disputed", () => {
     expect(chargebackEntryFor(order())).toBeNull();
   });

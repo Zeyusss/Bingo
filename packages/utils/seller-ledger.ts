@@ -348,6 +348,16 @@ export const chargebackEntryFor = (order: OrderForLedger): PlannedEntry | null =
   // the wallet for it would charge the seller twice for one dispute. Absent means
   // unknown, and an unknown destination is not a licence to debit either.
   if (order.fundsHeldBy !== "platform") return null;
+  // The debit is what the wallet credited, and it is priced BEFORE the loss is netted
+  // out (row 1267): `orderMoneyOf` prices from `netRevenueOf`, which does not read
+  // `chargebackLostMinor` at all - the pricing figure the ledger plans from is pinned
+  // as one that keeps the loss out, in net-revenue.spec.ts - so the earning here is
+  // already the un-netted one and there is no field to blank. The earning is the seller's figure and the loss is the business's,
+  // and a bank can take more or less than the earning: on 500 charged with a 50 fee the
+  // wallet holds 450, and debiting the 500 a person recorded would take the platform's
+  // fee out of the seller on a sale that was reversed. The row whose refund settled has
+  // already debited this same earning through its reversal, so charging the recorded
+  // loss on top would take one order's money twice.
   const money = orderMoneyOf(order);
   if (money.sellerEarning === null) return null;
   const amountMinor = Math.round(money.sellerEarning * 100);
