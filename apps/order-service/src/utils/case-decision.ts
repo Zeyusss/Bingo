@@ -13,6 +13,7 @@
 // A provider that fails, or answers that no money moved, leaves the case exactly
 // where it was, with the failure recorded, so the same decision can be retried
 // under the same key.
+import { LEDGER_DIRECTION } from "@packages/utils/seller-ledger";
 import { handPayoutBlockedByDispute } from "@packages/utils/reconciliation-chargeback";
 import { COMPLETION_REFUSED_RECONCILIATION_REASON } from "@packages/utils/reconciliation-reason";
 import {
@@ -606,7 +607,7 @@ export const settleManualRefund = async (input: {
             orderId: orderCase.orderId,
             account: "platform",
             entryType: "cod_settlement",
-            direction: "debit",
+            direction: LEDGER_DIRECTION.debit,
           },
           select: { id: true },
         }),
@@ -685,7 +686,7 @@ export const settleManualRefund = async (input: {
         entryType: "cod_settlement",
         amountMinor,
         currency: "EGP",
-        direction: "debit",
+        direction: LEDGER_DIRECTION.debit,
         reference: input.reference ?? null,
         idempotencyKey: `${key}-settled`,
       },
@@ -1575,7 +1576,7 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
             entryType: "refund",
             amountMinor: check.amountMinor,
             currency: "EGP",
-            direction: "debit",
+            direction: LEDGER_DIRECTION.debit,
             reference: providerReference ?? null,
             idempotencyKey: refundKey,
           },
@@ -1764,7 +1765,7 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
                 entryType: "refund",
                 amountMinor: check.amountMinor,
                 currency: "EGP",
-                direction: "debit",
+                direction: LEDGER_DIRECTION.debit,
                 reference: providerReference ?? null,
                 idempotencyKey: refundKey,
               },

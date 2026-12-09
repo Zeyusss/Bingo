@@ -94,10 +94,39 @@ export type OrderForLedger = {
   cashRemittedAt?: Date | string | null;
 };
 
+/**
+ * The two values a row's `direction` can hold.
+ *
+ * The column is a `String` in the schema and Prisma generates it as `string`, so a
+ * literal typo at a write site compiles. Spelling the value from here is what makes
+ * that typo a type error, and the writer checks it at runtime as well because four of
+ * the five write sites are raw creates that no type reaches.
+ */
+export const LEDGER_DIRECTION = { credit: "credit", debit: "debit" } as const;
+
+export type LedgerDirection = (typeof LEDGER_DIRECTION)[keyof typeof LEDGER_DIRECTION];
+
+/**
+ * The direction, or a refusal.
+ *
+ * Nothing in the schema or the generated client constrains this column, and the two
+ * readers disagree about a value that is neither: `walletBalanceOf` below treats
+ * everything that is not "debit" as a credit, so the seller can withdraw it, while the
+ * order totals require an exact "debit" and would count the same row as never reversed.
+ * A row like that is a wrong number in whichever direction the value happens to miss,
+ * so the writer refuses it rather than choosing one meaning for it.
+ */
+export const ledgerDirectionOf = (value: unknown): LedgerDirection => {
+  if (value === LEDGER_DIRECTION.credit || value === LEDGER_DIRECTION.debit) return value;
+  throw new Error(
+    `seller ledger: direction must be "credit" or "debit", got ${JSON.stringify(value)}`,
+  );
+};
+
 /** One row this file says should exist. The writer adds `shopId` and writes it. */
 export type PlannedEntry = {
   entryType: SellerEntryType;
-  direction: "credit" | "debit";
+  direction: LedgerDirection;
   amountMinor: number;
   availableAt: Date | null;
   memo: string;
