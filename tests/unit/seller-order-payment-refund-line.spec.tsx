@@ -110,6 +110,11 @@ it("shows a partial refund as three numbers that cannot be read as one", async (
   expect(screen.getByText("150.00 EGP")).toBeTruthy();
   expect(screen.getByText("Net after refund:")).toBeTruthy();
   expect(screen.getByText("350.00 EGP")).toBeTruthy();
+  // The non-disputed arm's gate, pinned on its own: 350 is money the order kept, so
+  // there is no over-refund to describe. Drop `net < 0` from that arm and this card
+  // prints "-150.00 EGP more has been refunded than this order was paid", a negative
+  // amount of "more", which is why the gate needs a case that reds when it goes.
+  expect(screen.queryByText(/more has been refunded than this order was paid/i)).toBeNull();
 });
 
 it("gives the three figures a hierarchy instead of one colour", async () => {
