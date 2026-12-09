@@ -270,6 +270,92 @@ const Page = () => {
     }
   };
 
+  // Row 1386. A send the socket took and never answered is the failure this page
+  // could not see. WebSocket.send() only throws while the socket is CONNECTING;
+  // on CLOSING or CLOSED it discards the data without a word, and nothing awaits
+  // this handler, so the bubble this tab drew stayed in the thread as if the
+  // message had gone, the composer was already emptied and the reader was told
+  // nothing. What the page can hold the service to is its answer: every stored
+  // message is echoed back to its sender carrying the clientMessageId of the
+  // bubble that asked (apps/chatting-service/src/websocket.ts, the sender's
+  // NEW_MESSAGE), and a refused one is answered with the ERROR frame. No answer
+  // within this window is the only evidence a discarded frame leaves behind.
+  const SEND_ACK_TIMEOUT_MS = 6000;
+  const pendingAcks = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  // An answer that lands after the window closed still has to take the failure
+  // line back: the message did arrive, and leaving "not sent" over a thread that
+  // shows it is the same lie pointing the other way. The text is kept per bubble
+  // so only the line this timer wrote is withdrawn.
+  const lateAcks = useRef(new Map<string, string>());
+
+  const settleAck = useCallback((clientMessageId?: string) => {
+    if (!clientMessageId) return;
+    const timer = pendingAcks.current.get(clientMessageId);
+    if (timer) {
+      clearTimeout(timer);
+      pendingAcks.current.delete(clientMessageId);
+    }
+    const lateText = lateAcks.current.get(clientMessageId);
+    if (lateText) {
+      lateAcks.current.delete(clientMessageId);
+      setSendError((current) => (current === lateText ? null : current));
+    }
+  }, []);
+
+  const armAck = useCallback(
+    (clientMessageId: string, target: string, kind: "text" | "image") => {
+      const existing = pendingAcks.current.get(clientMessageId);
+      if (existing) clearTimeout(existing);
+      const text =
+        kind === "text"
+          ? "Chat is reconnecting. Your message was not sent. Try again when connected."
+          : "Chat is reconnecting. Your image was not sent. Try again when connected.";
+      pendingAcks.current.set(
+        clientMessageId,
+        setTimeout(() => {
+          pendingAcks.current.delete(clientMessageId);
+          const cached = queryClient.getQueryData<any[]>(["messages", target]) ?? [];
+          const { kept, failed } = splitOptimistic(cached, clientMessageId);
+          // Only a bubble still on screen and still unconfirmed is this timer's
+          // to settle. An echo, a rejection, or the refetch a reconnect runs may
+          // already have answered for it, and then there is nothing to say.
+          if (!failed.length) return;
+          lateAcks.current.set(clientMessageId, text);
+          queryClient.setQueryData(["messages", target], kept);
+          setSendError(text);
+          if (kind === "text") {
+            // The composer was emptied when the send went out; the words come
+            // back the way the rejection frame hands them back.
+            const lost = failed.find(
+              (msg: any) => typeof msg?.content === "string" && msg.content
+            )?.content;
+            if (lost) setMessage((current) => (current ? current : lost));
+          }
+          // The conversation list was drawn from the same bubble, so it goes
+          // back to the newest line the server has confirmed - the same repair
+          // the rejection frame makes.
+          const previousLine = lastSettledContent(cached);
+          setChats((prevChats) =>
+            prevChats.map((chat) =>
+              chat.conversationId === target ? { ...chat, lastMessage: previousLine } : chat
+            )
+          );
+          queryClient.invalidateQueries({ queryKey: ["conversations"] });
+        }, SEND_ACK_TIMEOUT_MS)
+      );
+    },
+    [queryClient]
+  );
+
+  // A timer that outlives the page has nothing left to settle.
+  useEffect(
+    () => () => {
+      pendingAcks.current.forEach((timer) => clearTimeout(timer));
+      pendingAcks.current.clear();
+    },
+    []
+  );
+
   useEffect(() => {
     if (!ws) return;
 
@@ -278,6 +364,9 @@ const Page = () => {
     // sent, show the reason, and hand the text back so it is not lost.
     const handleSendFailure = (data: any) => {
       const failure = readSendFailure(data);
+      // The server answered for this bubble, so the pending-ack timer has
+      // nothing left to wait for and must not speak a second time.
+      settleAck(failure.clientMessageId);
       const target = failure.conversationId || conversationId;
       const cached = target
         ? queryClient.getQueryData<any[]>(["messages", target])
@@ -325,6 +414,9 @@ const Page = () => {
       }
       if (data.type === 'NEW_MESSAGE') {
         const newMsg = data.payload;
+        // Only the sender's own echo carries the id of the bubble that asked;
+        // that is the answer the pending-ack timer is waiting for.
+        settleAck(typeof newMsg?.clientMessageId === "string" ? newMsg.clientMessageId : undefined);
         const isOwnMessage = newMsg.senderType === "user" && newMsg.senderId === user?.id;
 
         if (newMsg.conversationId === conversationId) {
@@ -397,7 +489,7 @@ const Page = () => {
     return () => {
       ws.onmessage = null;
     };
-  }, [ws, queryClient, conversationId, sendSeen]);
+  }, [ws, queryClient, conversationId, sendSeen, settleAck]);
 
   // The socket reconnects on its own when its token expires or the service
   // restarts, and every frame sent while it was down is gone. The thread on
@@ -677,8 +769,11 @@ const Page = () => {
       (old: any = []) => [...old, optimisticMessage]
     );
 
+    // Armed before the frame goes, so a send that is discarded on the way out is
+    // already being waited on.
+    armAck(tempMessageId, selectedChat.conversationId, "text");
     ws?.send(JSON.stringify(payload));
-    
+
     // Sending is reading: whatever the thread is showing has been seen. The
     // thread's newest page is what a send puts on screen, so that is what this
     // names - not every page a reader has paged back through.
@@ -738,6 +833,7 @@ const Page = () => {
       (old: any = []) => [...old, optimisticMessage]
     );
 
+    armAck(tempMessageId, selectedChat.conversationId, "image");
     ws.send(JSON.stringify(payload));
 
     // Sending is reading, image or text - of the page the composer sits on.
