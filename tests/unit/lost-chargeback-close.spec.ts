@@ -231,14 +231,48 @@ describe("closing a lost chargeback", () => {
     );
 
     expect(statusOf(res)).toBe(200);
-    // Two writes now: the loss on the order, then the dispute's own status off it.
-    expect(db.orders.updateMany.mock.calls[0][0].data.chargebackLostAt).toBeInstanceOf(Date);
+    // Three writes now: the notice stamp off the entry into manual_pending, the loss on
+    // the order, then the dispute's own status off it. The loss is found by what it
+    // writes rather than by its position, so a write added ahead of it cannot silently
+    // become the thing this asserts.
+    const loss = db.orders.updateMany.mock.calls
+      .map((call: any[]) => call[0])
+      .find((args: any) => args?.data?.chargebackLostAt instanceof Date);
+    expect(loss).toBeDefined();
+    expect(loss.data.chargebackLostAt).toBeInstanceOf(Date);
   });
 
-  it("asks the provider about a pending refund and closes when nothing is live, cancelling it", async () => {
+  it("clears the hand-refund notice stamp when the close abandons a manual_pending refund", async () => {
     // Row 1102: the order says a refund is in the refund path. If nothing is live at the
     // provider, that refund is not owed - the bank already returned the buyer's money -
     // so the loss is the whole story and the queued refund is cancelled by this close.
+    refundStateAtProvider.mockResolvedValue("none");
+    const { res } = await call(
+      undefined,
+      lostChargebackOrder({
+        refundStatus: "manual_pending",
+        refundOwedMinor: 48700,
+        // The hand-refund notice was stamped when the decision queued the payout. This
+        // close ends that entry into manual_pending, so the stamp leaves with it.
+        refundNotifiedAt: new Date("2026-12-01T09:00:00Z"),
+      }),
+    );
+
+    expect(statusOf(res)).toBe(200);
+    // The clear is its own write, first, guarded on the status it is leaving.
+    const clear = db.orders.updateMany.mock.calls
+      .map((call: any[]) => call[0])
+      .find((args: any) => args?.data && "refundNotifiedAt" in args.data);
+    expect(clear).toBeDefined();
+    expect(clear.where).toEqual({ id: ORDER_ID, refundStatus: "manual_pending" });
+    expect(clear.data).toEqual({ refundNotifiedAt: null });
+    const clearAt = db.orders.updateMany.mock.calls.findIndex((call: any[]) => call[0]?.data && "refundNotifiedAt" in call[0].data);
+    const closedAt = db.orders.updateMany.mock.calls.findIndex((call: any[]) => call[0]?.data?.chargebackLostAt);
+    expect(clearAt).toBeGreaterThanOrEqual(0);
+    expect(clearAt).toBeLessThan(closedAt);
+  });
+
+  it("asks the provider about a pending refund and closes when nothing is live, cancelling it", async () => {
     refundStateAtProvider.mockResolvedValue("none");
     const { res } = await call(
       undefined,

@@ -786,6 +786,29 @@ export const closeLostChargeback = async (
     const now = new Date();
     let movedOn = false;
     await prisma.$transaction(async (tx: any) => {
+      // The hand-refund notice stamp belongs to one entry into manual_pending, and this
+      // close is one of the ways out of it: the abandoned refund below writes the status
+      // to null. Its own compare-and-set, guarded on the status it is leaving, with the
+      // count read - a miss is benign only when the order carries no refund status at
+      // all, which is the rule every other exit follows - and any other miss rolls the
+      // close back rather than un-arming a notice for a refund this close does not own.
+      if (String(order.refundStatus ?? "").trim() === "manual_pending") {
+        const rearmed = await tx.orders.updateMany({
+          where: { id: order.id, refundStatus: "manual_pending" },
+          data: { refundNotifiedAt: null },
+        });
+        if (rearmed?.count !== 1) {
+          const current = await tx.orders.findUnique({
+            where: { id: order.id },
+            select: { refundStatus: true },
+          });
+          if ((current?.refundStatus ?? null) !== null) {
+            throw new Error(
+              `order ${order.id} was not holding the manual_pending this close read, so its hand-refund notice was not cleared and nothing was written`,
+            );
+          }
+        }
+      }
       const closed = await tx.orders.updateMany({
         where: {
           id: order.id,
