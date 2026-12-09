@@ -737,7 +737,7 @@ const decideInTransaction = async (
     // releases before this runs. Handing the items here would restock units that release just put
     // back - the sellable count would end above what it started at.
     const claimed = await cancelOrderClaim(tx, fresh, [], {
-      guard: [{ needsReconciliationAt: { not: null } }],
+      extraGuard: [{ needsReconciliationAt: { not: null } }],
       extraData: write.data,
       unitsAlreadyReturned: write.unitsAlreadyReturned,
       asAdmin: true,

@@ -4,7 +4,7 @@ import redis from "@packages/libs/redis";
 import { NotFoundError, ValidationError } from "@packages/error-handler";
 import { sendApiError } from "@packages/error-handler/send-api-error";
 import { isCancellableDeliveryStatus } from "@packages/utils/delivery-status";
-import { cancelOrderClaim } from "../../utils/order-cancel";
+import { cancelOrderClaim, cancelSafetyArms } from "../../utils/order-cancel";
 import prisma from "@packages/libs/prisma";
 import { adminRecipient } from "@packages/libs/notify/admins";
 import {
@@ -2471,14 +2471,28 @@ export const createOrder = async (
       const pendingOrders = sessionId
         ? await prisma.orders.findMany({
             where: { sessionId, status: "pending_payment", isDeleted: false },
-            select: { id: true, items: true },
+            // The three fields the shared arms read. A close that asks only for the id
+            // and the status cancels a row whose money was already decided, and this is
+            // an event door: nothing a person typed asks it to.
+            select: {
+              id: true,
+              items: true,
+              deliveryStatus: true,
+              refundStatus: true,
+              chargebackLostAt: true,
+              chargebackLostMinor: true,
+            },
           })
         : [];
 
       const closedIds: string[] = [];
       for (const order of pendingOrders) {
         const closed = await prisma.orders.updateMany({
-          where: { id: order.id, status: "pending_payment" },
+          where: {
+            id: order.id,
+            status: "pending_payment",
+            AND: cancelSafetyArms(order),
+          },
           data: { status: "Cancelled" },
         });
         if (closed.count === 1) closedIds.push(order.id);

@@ -430,7 +430,9 @@ describe("the applier writes the landing and the row in one transaction", () => 
     // No items: the units are in a reservation the release already returned, and restocking them here
     // would put the sellable count above what it started at.
     expect(itemsArg).toEqual([]);
-    expect(optsArg.guard).toEqual([{ needsReconciliationAt: { not: null } }]);
+    // The door's own condition, passed as extraGuard so the helper ANDs it onto the
+    // shared arms instead of substituting for them.
+    expect(optsArg.extraGuard).toEqual([{ needsReconciliationAt: { not: null } }]);
     expect(optsArg.extraData).toMatchObject({ needsReconciliationAt: null });
     expect(optsArg.asAdmin).toBe(true);
     // The order never completed, so there is no sale to unwind: the helper restocks nothing and

@@ -43,14 +43,46 @@ export type CancelableOrder = {
   chargebackLostMinor?: number | null;
 };
 
+/**
+ * The arms every cancellation carries, whichever door it comes through.
+ *
+ * Exported because the doors that do not go through cancelOrderClaim - the webhook
+ * that closes a session whose payment intent was cancelled - must ask the same three
+ * questions in the same words. A second copy of them is a second answer.
+ *
+ * The three: the row has not moved to another delivery step since it was read, no
+ * refund decision is recorded on it, and the chargeback-loss shape is the one the
+ * caller read. The last one matters because a loss landing between the read and the
+ * write makes the row a different row, and the shape the write produces was decided
+ * from the one that was read.
+ */
+export const cancelSafetyArms = (order: {
+  deliveryStatus?: string | null;
+  chargebackLostAt?: Date | string | null;
+  chargebackLostMinor?: number | null;
+}): Record<string, any>[] => [
+  order.deliveryStatus ? { deliveryStatus: order.deliveryStatus } : unset("deliveryStatus"),
+  unset("refundStatus"),
+  chargebackLossRecorded(order) ? chargebackLossRecordedWhere() : chargebackLossAbsentWhere(),
+];
+
 export type CancelClaimResult = {
   salesRestored: Set<string>;
   releasedRedemptions: { couponId: string; createdAt: Date }[];
 };
 
 export type CancelClaimOptions = {
-  /** The arms the claim depends on beyond the id and the status. */
-  guard?: Record<string, any>[];
+  /**
+   * What this caller's own door depends on, on top of the id and the status.
+   *
+   * ANDed with the shared arms below, never instead of them. The option used to be
+   * called `guard` and its value replaced the shared arms outright, so a caller that
+   * passed one silently cancelled with no `unset("refundStatus")` and no loss arm -
+   * the expiry door did exactly that and cancelled a row that carried a refund
+   * decision. The name is why: a `guard` reads as the complete guard, and it was
+   * only ever one more condition.
+   */
+  extraGuard?: Record<string, any>[];
   /** Spread into the same write, after the route's own columns, so a caller can override them. */
   extraData?: Record<string, any>;
   asAdmin?: boolean;
@@ -90,14 +122,17 @@ export const cancelOrderClaim = async (
   // shape written below was decided from the one that was read: a row being refunded must
   // still carry no loss, and a lost row must still carry the loss the decision saw.
   const lossRecorded = chargebackLossRecorded(order);
-  const defaultGuard = [
-    order.deliveryStatus ? { deliveryStatus: order.deliveryStatus } : unset("deliveryStatus"),
-    unset("refundStatus"),
-    lossRecorded ? chargebackLossRecordedWhere() : chargebackLossAbsentWhere(),
-  ];
+  const defaultGuard = cancelSafetyArms(order);
   const { unitsAlreadyReturned } = options;
   const result = await tx.orders.updateMany({
-    where: { id: order.id, status: order.status, AND: options.guard ?? defaultGuard },
+    // The shared arms are an invariant, not a default: a caller's own condition is
+    // ANDed onto them. A substitution here is what let one door cancel a row whose
+    // money was already decided.
+    where: {
+      id: order.id,
+      status: order.status,
+      AND: [...defaultGuard, ...(options.extraGuard ?? [])],
+    },
     data: {
       status: "Cancelled",
       deliveryStatus: "Cancelled",
