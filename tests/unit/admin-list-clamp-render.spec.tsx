@@ -199,6 +199,166 @@ describe("cron jobs", () => {
     failedRuns: 0,
   });
 
+  it("puts two different words on a stopped job and a job that never started", async () => {
+    // Row 1387. Both rows used to read Pending, so the screen could not show the
+    // one thing an operator needs from it: whether a job that should be running
+    // has stopped. The row the server marks overdue carries how late it is.
+    const statsPayload = { data: { total: 4, active: 4, successful: 1, failed: 0, running: 1, pending: 1, overdue: 3, categories: { maintenance: 4 } } };
+    const stopped = {
+      id: "case_sweep",
+      name: "Case sweep",
+      status: "Overdue",
+      lastStatus: "Success",
+      category: "maintenance",
+      schedule: "*/15 * * * *",
+      lastRun: "2026-11-01T10:00:00Z",
+      registered: true,
+      service: "order-service",
+      overdue: true,
+      overdueByMs: 41 * 60 * 1000,
+      intervalMs: 15 * 60 * 1000,
+    };
+    // A run in flight: the row reads Running and says since when, so a slow run is
+    // not mistaken for a stopped job. It is also past its own gap, which is the
+    // case the two notes used to disagree about: the controller still reports the
+    // lateness, and the row must not print it beside the word Running.
+    const inFlight = {
+      ...stopped,
+      id: "reconciliation_sweep",
+      name: "Reconciliation sweep",
+      status: "Running",
+      lastStatus: "Success",
+      overdue: true,
+      overdueByMs: 12 * 60 * 1000,
+      runningSince: "2026-11-01T10:02:00Z",
+    };
+    // Seconds past its gap, not minutes: the figure must never read "0m late".
+    const justLate = {
+      ...stopped,
+      id: "seller_ledger_repair",
+      name: "Seller ledger repair",
+      overdueByMs: 20_000,
+    };
+    const never = {
+      ...stopped,
+      id: "help_notify_sweep",
+      name: "Help notify sweep",
+      status: "Pending",
+      lastStatus: "Pending",
+      lastRun: null,
+      overdue: false,
+      overdueByMs: null,
+    };
+
+    // The list honours the status query, because a stub that ignored it would make
+    // "the cards did not follow the filter" unprovable.
+    global.fetch = jest.fn(async (url: any) => {
+      const href = String(url);
+      const wanted = new URL(href, "http://x").searchParams.get("status");
+      const rows = [stopped, inFlight, justLate, never];
+      const shown = wanted && wanted !== "all" ? rows.filter((row) => row.status.toLowerCase() === wanted) : rows;
+      if (href.includes("/cron-jobs/stats")) {
+        return { ok: true, json: async () => statsPayload } as any;
+      }
+      if (href.includes("/cron-jobs/categories")) {
+        return { ok: true, json: async () => ({ data: ["maintenance"] }) } as any;
+      }
+      if (href.includes("/cron-jobs")) {
+        return {
+          ok: true,
+          json: async () => ({
+            data: {
+              jobs: shown,
+              pagination: { currentPage: 1, totalPages: 1, totalItems: 2, itemsPerPage: 10, hasNext: false, hasPrev: false },
+              // Present and empty, so the record-failure panel renders and its copy
+              // is on the screen to be read.
+              recordFailures: { rows: [], readError: null },
+            },
+          }),
+        } as any;
+      }
+      return { ok: true, json: async () => ({ data: {} }) } as any;
+    }) as any;
+
+    render(React.createElement(CronJobsPage));
+
+    await waitFor(() => expect(screen.getByText("Case sweep")).toBeTruthy());
+    // The badge, not the filter option that offers the same word.
+    const badge = (word: string) =>
+      screen.getAllByText(word).filter((element) => element.tagName === "SPAN");
+    expect(badge("Overdue")).toHaveLength(2);
+    expect(badge("Pending")).toHaveLength(1);
+    // The count is on the page, not only in the payload: the card exists and
+    // carries the number the server sent.
+    const overdueCard = screen.getByText("Overdue", { selector: "p" });
+    expect(overdueCard.parentElement?.textContent).toContain("3");
+    // How late, said in the unit that reads at that size, and on one line: the
+    // frame at 1024 broke "late by 41m" across two lines when the figure came
+    // after the words, so the figure leads and the cell cannot break it.
+    const late = screen.getByText("41m late");
+    expect(late.className).toContain("whitespace-nowrap");
+    // The stopped row also says what its last run did, so a failed-then-stopped
+    // job does not read as a plain stop.
+    expect(screen.getAllByText("last run success").length).toBeGreaterThanOrEqual(1);
+    // A run in flight is Running, not Overdue, and the row says since when.
+    expect(badge("Running")).toHaveLength(1);
+    expect(screen.getByText(/^since /)).toBeTruthy();
+    // Under a minute reads as under a minute, never as zero.
+    expect(screen.getByText("under 1m late")).toBeTruthy();
+    // The help text claims only what the code establishes: Overdue means the last
+    // recorded run is older than the job's own schedule, not that the process is
+    // known to have stopped. The modal is opened so the sentence is read where an
+    // operator reads it, not inferred from the source.
+    fireEvent.click(screen.getByText("Help"));
+    await waitFor(() => expect(screen.getByText("Cron Jobs Management Help")).toBeTruthy());
+    expect(document.body.textContent).toContain("older than its own schedule plus slack");
+    expect(document.body.textContent).not.toContain("so it has stopped");
+    // And the record-failure panel does not name a state this row removed: a job
+    // whose write failed keeps its previous run and reads Overdue, it does not
+    // show as Never. Both halves are checked, because a sentence that only has to
+    // be absent is a sentence that could be absent from a panel that never
+    // rendered.
+    // The cards count the whole fleet, and the row says so on the screen rather
+    // than in a comment: filtering to Overdue leaves two rows and the counts
+    // unmoved, with the label above them explaining the gap.
+    const cardCounts = () =>
+      Object.fromEntries(
+        Array.from(document.querySelectorAll("p.text-sm.font-medium")).map((el) => [
+          el.textContent?.trim() ?? "",
+          el.nextElementSibling?.textContent?.trim() ?? "",
+        ]),
+      );
+    expect(screen.getByText("Across all jobs")).toBeTruthy();
+    expect(screen.getByText("The filters below narrow the table, not these counts.")).toBeTruthy();
+    expect(cardCounts()["Total"]).toBe("4");
+    expect(cardCounts()["Overdue"]).toBe("3");
+
+    // One row, one story: the run in flight says since when it has been going and
+    // does not also print "12m late" beside the word Running, while the job that
+    // has stopped keeps its lateness.
+    const rowFor = (name: string) => screen.getByText(name).closest("tr") as HTMLElement;
+    expect(rowFor("Reconciliation sweep").textContent).toContain("since");
+    expect(rowFor("Reconciliation sweep").textContent).not.toContain("late");
+    expect(rowFor("Case sweep").textContent).toContain("41m late");
+
+    fireEvent.change(screen.getByDisplayValue("All Status"), { target: { value: "overdue" } });
+    // Both conditions in one wait: the table is empty while the filtered fetch is
+    // in flight, and "the other row is gone" is true then for the wrong reason.
+    await waitFor(() => {
+      expect(screen.getByText("Case sweep")).toBeTruthy();
+      expect(screen.queryByText("Reconciliation sweep")).toBeNull();
+    });
+    // Two rows left in the table, and the counts above it unchanged.
+    expect(screen.queryByText("Help notify sweep")).toBeNull();
+    expect(cardCounts()["Total"]).toBe("4");
+    expect(cardCounts()["Overdue"]).toBe("3");
+    expect(screen.getByText("Across all jobs")).toBeTruthy();
+
+    const panel = screen.getByTestId("record-failures");
+    expect(panel.textContent).toContain("keeps the last run that was written");
+    expect(panel.textContent).not.toContain("the same as a job that stopped");
+  });
+
   it("adopts the server's page only when that page has rows", async () => {
     const requested: number[] = [];
     // Until page 3 is asked for the list is 25 rows over 3 pages. Asking for

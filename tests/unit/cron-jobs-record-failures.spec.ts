@@ -12,6 +12,16 @@ jest.mock("@packages/libs/job-runs", () => ({
   getJobRecordFailures: (...args: unknown[]) => mockGetJobRecordFailures(...args),
   getJobRegistry: jest.fn(async () => []),
   getRecordedJobIds: jest.fn(async () => []),
+  // scheduleJob marks a run as in flight for the cron dashboard (row 1387),
+  // so a mock of this module has to carry these two or every registered job
+  // throws.
+  recordJobStart: jest.fn(),
+  clearJobStart: jest.fn(),
+  // The mark is a heartbeat, not a fixed lifetime: scheduleJob asks how
+  // often to refresh it and refreshes it while the run is alive, so the
+  // mock carries both rather than leaving a registered job to throw.
+  refreshJobStart: jest.fn(),
+  runningHeartbeatOf: jest.requireActual("@packages/libs/job-runs").runningHeartbeatOf,
 }));
 
 import { getAllCronJobs } from "../../apps/admin-service/src/controllers/cron-jobs";

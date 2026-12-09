@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect } from "react";
 import { pageToClamp } from "@packages/utils/list-page";
-import { Clock,  AlertCircle, CheckCircle, Eye, Search, ChevronLeft, ChevronRight, Activity, Database, Mail, Users } from "lucide-react";
+import { Clock,  AlertCircle, AlertTriangle, CheckCircle, Eye, Search, ChevronLeft, ChevronRight, Activity, Database, Mail, Users } from "lucide-react";
 import { toast } from "react-hot-toast";
 import HelpModal, { HelpSection } from "../../shared/components/HelpModal";
 import HelpButton from "../../shared/components/HelpButton";
@@ -20,9 +20,17 @@ interface CronJob {
   // more: the job is shown, not hidden, so a deleted job and a broken one do not
   // look the same (row 392).
   registered: boolean;
-  status: 'Success' | 'Failed' | 'Pending' | 'Running';
+  // Overdue is the word for a job that has run and has stopped: its last
+  // recorded run is older than its own interval plus slack (row 1387). Pending is
+  // the word for one that has never run, and the two used to share it.
+  status: 'Success' | 'Failed' | 'Pending' | 'Running' | 'Overdue';
+  lastStatus: 'Success' | 'Failed' | 'Pending' | 'Running';
   lastRun: string | null;
   lastDuration: number | null;
+  overdue: boolean;
+  overdueByMs: number | null;
+  intervalMs: number | null;
+  runningSince: string | null;
   errorMessage?: string;
 }
 
@@ -81,6 +89,7 @@ interface CronJobStats {
   failed: number;
   running: number;
   pending: number;
+  overdue: number;
   categories: Record<string, number>;
 }
 
@@ -117,6 +126,7 @@ export default function CronJobsPage() {
     failed: 0,
     running: 0,
     pending: 0,
+    overdue: 0,
     categories: {}
   });
 
@@ -147,6 +157,9 @@ export default function CronJobsPage() {
 
       const [jobsResponse, statsResponse] = await Promise.all([
         fetch(`/admin/api/cron-jobs/all?${params.toString()}`),
+        // The cards are the whole fleet, not the filtered list, and that is
+        // deliberate: a filtered "Total Jobs" is a number about the filter rather
+        // than about the system. The table below is what the filters narrow.
         fetch('/admin/api/cron-jobs/stats')
       ]);
 
@@ -229,11 +242,20 @@ export default function CronJobsPage() {
   };
 
   const getStatusBadge = (status: string) => {
+    // Four states have to be told apart at a glance, so the palette is picked as a
+    // set and measured rather than by name: green means it worked, red means it
+    // failed, amber means it stopped, and Pending - "never ran", which is not a
+    // warning - sits on neutral slate instead of the yellow it used to share with
+    // the amber this needs. Amber is amber-200 and not amber-100 because
+    // amber-100 and yellow-100 are four units apart on the blue channel and read
+    // as the same pill; the icon differs too, because a 12px triangle and circle
+    // are the same shape at that size.
     const statusConfig = {
       Success: { color: 'bg-green-100 text-green-800', icon: CheckCircle },
       Failed: { color: 'bg-red-100 text-red-800', icon: AlertCircle },
       Running: { color: 'bg-blue-100 text-blue-800', icon: Activity },
-      Pending: { color: 'bg-yellow-100 text-yellow-800', icon: Clock }
+      Pending: { color: 'bg-slate-100 text-slate-700', icon: Clock },
+      Overdue: { color: 'bg-amber-200 text-amber-900', icon: AlertTriangle }
     };
     
     const config = statusConfig[status as keyof typeof statusConfig];
@@ -262,6 +284,20 @@ export default function CronJobsPage() {
     return `${(ms / 1000).toFixed(1)}s`;
   };
 
+  // How late a stopped job is, in the unit that reads at that size: an operator
+  // reading "late by 41m" knows more than "overdue".
+  const formatGap = (ms: number) => {
+    // Never "0m": a job that is seconds past its gap is late, and a zero next to
+    // the word late reads as a broken figure rather than a small one.
+    if (ms < 60000) return "under 1m";
+    const minutes = Math.round(ms / 60000);
+    if (minutes < 60) return `${minutes}m`;
+    const hours = Math.floor(minutes / 60);
+    if (hours < 24) return `${hours}h ${minutes % 60}m`;
+    const days = Math.floor(hours / 24);
+    return `${days}d ${hours % 24}h`;
+  };
+
   const formatDate = (dateString: string | null) => {
     if (!dateString) return 'Never';
     
@@ -288,7 +324,7 @@ export default function CronJobsPage() {
         },
         {
           title: "Job Status",
-          content: "Success: Job completed successfully. Failed: Job encountered errors. Running: Job currently executing. Pending: Job scheduled but not yet started."
+          content: "Success: Job completed successfully. Failed: Job encountered errors. Running: a run is in flight right now. Pending: Job scheduled but not yet started. Overdue: the job has run before and its last recorded run is older than its own schedule plus slack, so it is not keeping to its schedule."
         }
       ]
     },
@@ -302,7 +338,7 @@ export default function CronJobsPage() {
         },
         {
           title: "Filtering",
-          content: "Use the search bar to find specific jobs. Filter by status (Success, Failed, Running, Pending) or category to focus on specific job types."
+          content: "Use the search bar to find specific jobs. Filter by status (Success, Failed, Running, Pending, Overdue) or category to focus on specific job types. A filter matches the word the row shows, so a job reading Overdue is found under Overdue and its last run's outcome is written under the badge."
         }
       ]
     }
@@ -326,14 +362,25 @@ export default function CronJobsPage() {
 
 
         
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 mb-8">
+        {/* The cards count the whole fleet, so they say so where the operator
+            reads them: with a filter applied the table shows three rows while
+            Total Jobs still reads seven, and a person should not have to work
+            out why. A comment in this file is not a label on the screen. */}
+        <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 mb-3">
+          <p className="text-xs font-semibold uppercase tracking-wide text-gray-500">Across all jobs</p>
+          <p className="text-xs text-gray-500">The filters below narrow the table, not these counts.</p>
+        </div>
+        {/* Five cards, but the row only holds five once the viewport does: at
+            1024 a five-column grid pushed the Overdue card off the right edge,
+            which is the card the row exists to add. */}
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-6 mb-8">
           <div className="bg-white rounded-lg shadow p-6">
             <div className="flex items-center">
               <div className="p-2 bg-blue-100 rounded-lg">
                 <Activity className="h-6 w-6 text-blue-600" />
               </div>
               <div className="ml-4">
-                <p className="text-sm font-medium text-gray-600">Total Jobs</p>
+                <p className="text-sm font-medium text-gray-600">Total</p>
                 <p className="text-2xl font-bold text-gray-900">{stats.total}</p>
               </div>
             </div>
@@ -365,12 +412,24 @@ export default function CronJobsPage() {
 
           <div className="bg-white rounded-lg shadow p-6">
             <div className="flex items-center">
-              <div className="p-2 bg-yellow-100 rounded-lg">
-                <Clock className="h-6 w-6 text-yellow-600" />
+              <div className="p-2 bg-blue-100 rounded-lg">
+                <Clock className="h-6 w-6 text-blue-600" />
               </div>
               <div className="ml-4">
                 <p className="text-sm font-medium text-gray-600">Running</p>
                 <p className="text-2xl font-bold text-gray-900">{stats.running}</p>
+              </div>
+            </div>
+          </div>
+
+          <div className="bg-white rounded-lg shadow p-6">
+            <div className="flex items-center">
+              <div className="p-2 bg-amber-200 rounded-lg">
+                <AlertTriangle className="h-6 w-6 text-amber-900" />
+              </div>
+              <div className="ml-4">
+                <p className="text-sm font-medium text-gray-600">Overdue</p>
+                <p className="text-2xl font-bold text-gray-900">{stats.overdue}</p>
               </div>
             </div>
           </div>
@@ -411,6 +470,7 @@ export default function CronJobsPage() {
                 <option value="failed">Failed</option>
                 <option value="running">Running</option>
                 <option value="pending">Pending</option>
+                <option value="overdue">Overdue</option>
               </select>
 
               <select
@@ -492,9 +552,29 @@ export default function CronJobsPage() {
                         </td>
                         <td className="px-3 py-4">
                           {getStatusBadge(job.status)}
+                          {job.status === "Overdue" && job.lastStatus ? (
+                            <div className="mt-1 text-xs text-gray-600">
+                              {`last run ${job.lastStatus.toLowerCase()}`}
+                            </div>
+                          ) : null}
+                          {job.status === "Running" && job.runningSince ? (
+                            <div className="mt-1 whitespace-nowrap text-xs text-gray-600">
+                              {`since ${new Date(job.runningSince).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`}
+                            </div>
+                          ) : null}
                         </td>
                         <td className="px-3 py-4 text-xs text-gray-900">
                           <div className="break-words">{formatDate(job.lastRun)}</div>
+                          {/* Not beside Running: when the in-flight mark is what
+                              set the status, the row says since when it has been
+                              going and the two words must not disagree about the
+                              same job. A run that has actually stopped still
+                              carries its lateness, and the Overdue card counts it. */}
+                          {!job.runningSince && job.overdue && job.overdueByMs !== null ? (
+                            <div className="whitespace-nowrap text-amber-800">
+                              {`${formatGap(job.overdueByMs)} late`}
+                            </div>
+                          ) : null}
                         </td>
                         <td className="px-3 py-4 text-xs text-gray-900">
                           <div className="break-words font-mono">{job.schedule || "unknown"}</div>
@@ -594,9 +674,10 @@ export default function CronJobsPage() {
           )}
         </div>
         {/* Runs that could not be recorded. A job whose record was not written
-            shows in the table above as "Never", which is what a stopped job
-            shows, so the ones that fell back to Mongo are listed here instead of
-            being inferred from a missing last run.
+            keeps the last run that was written, so the table above can read
+            Overdue while the job is running fine - which is why the ones that
+            fell back to Mongo are listed here rather than being inferred from a
+            missing or old last run.
 
             Below the table on purpose: above it, the search box and the two
             filters sat directly on this panel and read as its controls while the
@@ -606,7 +687,7 @@ export default function CronJobsPage() {
             <div className="px-6 py-4 border-b border-gray-200">
               <h2 className="text-lg font-semibold text-gray-900">Runs that could not be recorded</h2>
               <p className="text-xs text-gray-500 mt-1">
-                A job that ran while its record could not be written shows in the table above as &quot;Never&quot;, the same as a job that stopped.
+                A job whose record could not be written keeps the last run that was written, so it can read Overdue above while it is running.
                 These are the runs that fell back to the database, most recent first.
               </p>
               <p className="text-xs text-gray-500 mt-1">

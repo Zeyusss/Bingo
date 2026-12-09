@@ -14,7 +14,18 @@ jest.mock("@packages/libs/prisma", () => ({
   default: { orders: {}, job_watermarks: {} },
 }));
 jest.mock("@packages/libs/cron-lock", () => ({ acquireCronLock: jest.fn(async () => true) }));
-jest.mock("@packages/libs/job-runs", () => ({ recordJobRun: jest.fn() }));
+jest.mock("@packages/libs/job-runs", () => ({
+  recordJobRun: jest.fn(),
+  // scheduleJob marks a run as in flight for the cron dashboard (row 1387), so a
+  // mock of this module has to carry those two or every registered job throws.
+  recordJobStart: jest.fn(),
+  clearJobStart: jest.fn(),
+  // The mark is a heartbeat, not a fixed lifetime: scheduleJob asks how
+  // often to refresh it and refreshes it while the run is alive, so the
+  // mock carries both rather than leaving a registered job to throw.
+  refreshJobStart: jest.fn(),
+  runningHeartbeatOf: jest.requireActual("@packages/libs/job-runs").runningHeartbeatOf,
+}));
 jest.mock("@packages/libs/ratings/standing-reviews", () => ({ refreshRatingsForOrder: jest.fn() }));
 // The job file pulls in the controllers' shared module for its other jobs, which
 // constructs a Stripe client at import time. This spec never reaches it.
