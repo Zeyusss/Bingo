@@ -75,33 +75,6 @@ const Toast = ({ message, type, onClose }: { message: string; type: 'success' | 
   </div>
 );
 
-const Stepper = ({ current }: { current: number }) => (
-  <div className="flex flex-col sm:flex-row items-center gap-4 sm:gap-0 w-full">
-    {DELIVERY_STEPS.map((step, idx) => {
-      const isDelivered = current === DELIVERY_STEPS.length - 1 && idx === current;
-      const isActive = idx === current && !isDelivered;
-      const isCompleted = idx < current || isDelivered;
-      return (
-        <React.Fragment key={step}>
-          <div className="flex flex-col items-center flex-1">
-            <div className={`w-8 h-8 flex items-center justify-center rounded-full border-2 transition-all duration-200
-              ${isCompleted ? 'bg-green-500 border-green-500 text-white' : isActive ? 'bg-blue-600 border-blue-600 text-white' : 'bg-gray-200 border-gray-300 text-gray-500'}`}
-            >
-              {isCompleted ? <CheckCircle2 className="w-5 h-5" /> : idx + 1}
-            </div>
-            <span className={`mt-2 text-xs font-semibold ${isCompleted ? 'text-green-600' : isActive ? 'text-blue-600' : 'text-gray-400'}`}>{step}</span>
-          </div>
-          {idx !== DELIVERY_STEPS.length - 1 && (
-            <div className={`hidden sm:block flex-1 h-1 mx-1 rounded-full transition-all duration-200
-              ${idx < current ? 'bg-green-500' : idx === current ? 'bg-blue-400' : 'bg-gray-200'}`}
-            />
-          )}
-        </React.Fragment>
-      );
-    })}
-  </div>
-);
-
 const Page = () => {
   const params = useParams();
   const orderId = params.id as string;
@@ -217,16 +190,15 @@ const Page = () => {
         {/* Stepper */}
         <section className="mb-10">
           <div className="bg-gray-800/80 rounded-xl shadow-lg p-6">
-            {/* A delivery that is not walking the steps gets the same card the
-                seller's page draws, from one component, so the two screens cannot
-                describe the same fact differently (row 1431). The step case keeps
-                this page's own drawing. */}
+            {/* Every kind of delivery gets the same card the seller's page draws,
+                from one component, so the two screens cannot describe the same fact
+                differently (row 1431). The step case used to keep this page's own
+                drawing, and it had drifted from the shared one: blue where the shared
+                stepper is orange, smaller circles, a thinner connector - three of the
+                five colours on the row wrong, and nothing drew the two side by side to
+                notice (row 216, row 1443). */}
             <div className="mb-6">
-              {deliveryProgress.kind === "step" ? (
-                <Stepper current={currentStatusIdx} />
-              ) : (
-                <DeliveryProgressCard progress={deliveryProgress} audience="admin" />
-              )}
+              <DeliveryProgressCard progress={deliveryProgress} audience="admin" />
             </div>
             <div className="flex flex-col sm:flex-row items-center gap-4">
               {isCancelled ? (

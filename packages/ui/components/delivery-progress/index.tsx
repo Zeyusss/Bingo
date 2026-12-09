@@ -91,6 +91,8 @@ export const DeliveryProgress = ({
                     ? "text-green-600"
                     : isActive
                     ? "text-orange-600"
+                    : audience === "admin"
+                    ? "text-gray-400"
                     : "text-gray-500"
                 }`}
               >
