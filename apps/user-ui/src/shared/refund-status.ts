@@ -141,9 +141,9 @@ export const orderAfterCancel = <T extends OrderRefund>(order: T, refund: Cancel
 
 // Each line is a full sentence that stands on its own after the "Refund:" label.
 // "pending" means the refund was not confirmed - the provider may not have it
-// at all - so it must never read as money on its way. The reconciliation job
-// retries and marks the refund "manual" after a day, which is why the line can
-// promise the team takes over within a day (apps/order-service/src/jobs/order-lifecycle.job.ts).
+// at all - so it must never read as money on its way, and it carries no deadline:
+// the reconciliation job's own attempts move the age its escalation measures, so a
+// day in the sentence would be a promise the job cannot keep.
 export const refundLine = (status: RefundStatus, method?: "card" | "cash" | null): string =>
   refundLineFor(status, method);
 

@@ -590,7 +590,14 @@ describe("cancelOrder", () => {
     const buyer = db.notifications.create.mock.calls
       .map((c: any[]) => c[0].data)
       .find((d: any) => d.receiverId === "user-1");
-    expect(buyer.message).toContain("We are confirming the refund");
+    // The exact sentence, and neither of the two claims the old one made. The
+    // sentence is the same one the page prints, so the cancel path and the order
+    // page cannot drift into two accounts of the same unconfirmed refund.
+    expect(buyer.message).toContain(
+      "We have not been able to confirm this refund yet. We are still watching it, and if we cannot confirm it, our team takes it over.",
+    );
+    expect(buyer.message).not.toContain("payment provider");
+    expect(buyer.message).not.toContain("within a day");
   });
 
   it("says the provider holds the refund only when it actually does", async () => {
@@ -757,7 +764,7 @@ describe("cancelOrder", () => {
     const oidText = `Order ${oid} was cancelled.`;
     const expected = {
       refunded: `${oidText} The payment was refunded: the money has been issued to your payment method and can take 5 to 10 business days to appear on your statement, depending on your bank.`,
-      pending: `${oidText} We are confirming the refund with the payment provider and will tell you as soon as it is confirmed; if it cannot be confirmed within a day, our team takes over.`,
+      pending: `${oidText} We have not been able to confirm this refund yet. We are still watching it, and if we cannot confirm it, our team takes it over.`,
       manual: `${oidText} You will still be refunded; our team has been told and will review it. Once it is sent, it can take 5 to 10 business days to appear on your statement, depending on your bank.`,
       none: `${oidText} Nothing was paid online, so there is nothing to refund and nothing to pay on delivery.`,
     } as const;

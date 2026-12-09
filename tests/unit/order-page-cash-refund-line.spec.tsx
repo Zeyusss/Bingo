@@ -261,5 +261,5 @@ it("still prints the failure caveat when the refund line says something else", a
   render(<OrderPage />);
 
   await waitFor(() => expect(screen.getByText(/did not go through/)).toBeTruthy());
-  expect(screen.getByText(/confirming this refund/)).toBeTruthy();
+  expect(screen.getByText(/not been able to confirm this refund yet/)).toBeTruthy();
 });

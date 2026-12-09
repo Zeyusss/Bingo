@@ -374,10 +374,18 @@ describe("a card order cancelled for the buyer", () => {
     mockRefundState.mockResolvedValue("unknown");
     const { res } = await run("cancel-refund", card);
 
-    expect(messageOf()).toContain("We are confirming the refund with the payment provider");
+    // The same sentence the buyer's page prints, and it names no provider: nobody
+    // can say whether one has this refund.
+    expect(messageOf()).toContain(
+      "We have not been able to confirm this refund yet. We are still watching it, and if we cannot confirm it, our team takes it over.",
+    );
+    expect(messageOf()).not.toContain("payment provider");
+    expect(messageOf()).not.toContain("within a day");
     expect(messageOf()).not.toContain("did not go through");
     // The admin's toast says the same thing as the cancel path's pending toast.
-    expect(res.json.mock.calls[0][0].message).toContain("We are confirming the refund with the payment provider");
+    expect(res.json.mock.calls[0][0].message).toContain(
+      "We have not been able to confirm this refund yet. We are still watching it, and if we cannot confirm it, our team takes it over.",
+    );
     expect(res.json.mock.calls[0][0]).toMatchObject({ refundStatus: "pending" });
   });
 

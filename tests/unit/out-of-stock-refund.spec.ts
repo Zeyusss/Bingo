@@ -390,7 +390,7 @@ describe("handlePaidOrderCannotComplete", () => {
     expect(db.orders.updateMany.mock.calls[0][0].data.refundStatus).toBe("pending");
   });
 
-  it("emails a pending answer as a refund on its way, not as one we could not confirm", async () => {
+  it("emails a pending answer as unconfirmed, with the team taking it over", async () => {
     // Stripe accepted the refund and it has not settled. The money is not back, so
     // refunded stays false and the order keeps its pending record - but the email's
     // "could not confirm ... being retried" sentence is false here, so the branch has
@@ -408,8 +408,11 @@ describe("handlePaidOrderCannotComplete", () => {
     );
     // The order records it as unsettled, which is what the reconciliation sweep reads.
     expect(db.orders.updateMany.mock.calls[0][0].data.refundStatus).toBe("pending");
-    // The in-app notice already reads right for this state.
-    expect(db.notifications.create.mock.calls[0][0].data.message).toContain("is being processed");
+    // The in-app notice says the same thing the page does: not confirmed yet, and
+    // a team takes it over if it stays that way. It names no provider and no day.
+    expect(db.notifications.create.mock.calls[0][0].data.message).toContain(
+      "The 200.00 EGP refund is not confirmed yet. We are still watching it, and if we cannot confirm it, our team takes it over.",
+    );
   });
 
   it("emails a hand refund as one we could not send automatically", async () => {
@@ -463,9 +466,15 @@ describe("handlePaidOrderCannotComplete", () => {
       expect.objectContaining({
         title: "Your order was cancelled",
         message:
-          "Blue kettle sold out after you paid, so we cancelled the order. The 200.00 EGP refund is being processed and we will confirm when it settles.",
+          "Blue kettle sold out after you paid, so we cancelled the order. The 200.00 EGP refund is not confirmed yet. We are still watching it, and if we cannot confirm it, our team takes it over.",
       }),
     );
+    // The notice carries the same promise-free sentence as the page: no channel,
+    // no deadline, and nothing that reads as money on its way.
+    const pendingNotice = db.notifications.create.mock.calls[0][0].data.message;
+    expect(pendingNotice).not.toContain("payment provider");
+    expect(pendingNotice).not.toContain("within a day");
+    expect(pendingNotice).not.toContain("being processed");
     expect(mail.mock.calls[0][1]).toBe("Your Bingo order was cancelled, refund being confirmed");
   });
 
