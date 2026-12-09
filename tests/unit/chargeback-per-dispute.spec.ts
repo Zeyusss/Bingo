@@ -118,7 +118,12 @@ const order = () => ({
   cashRemittedAt: null,
 });
 
-const reset = (disputes: Array<{ disputeId: string; state: string }>, rows: any[] = []) => {
+// `providerAmountMinor` rides along on the dispute rows the writer selects, and the
+// shortfall it records is priced from it, so the fixture has to be able to state it.
+const reset = (
+  disputes: Array<{ disputeId: string; state: string; providerAmountMinor?: number | null }>,
+  rows: any[] = [],
+) => {
   const s = state();
   s.order = order();
   s.disputes = disputes;
