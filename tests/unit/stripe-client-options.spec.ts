@@ -94,7 +94,11 @@ it("bounds the provider calls each path actually makes inside the window it must
   const bodyStart = refundSrc.indexOf("const refundBody");
   const processStart = refundSrc.indexOf("export const processRefund");
   const repairStart = refundSrc.indexOf("export const refundAlreadyIssued");
-  const stateStart = refundSrc.indexOf("export const refundStateAtProvider");
+  // Rows 1190/1196: the read itself lives in refundReadingAtProvider now, and
+  // refundStateAtProvider is the same read flattened to the four string answers its other
+  // callers ask for. The count below is about the provider calls the read makes, so it
+  // measures the function that makes them.
+  const stateStart = refundSrc.indexOf("export const refundReadingAtProvider");
   // refundBody reads the intent; processRefund creates the refund with it.
   const bodyCalls = awaitedStripeCalls(refundSrc.slice(bodyStart, processStart));
   const processRefundCalls = awaitedStripeCalls(refundSrc.slice(processStart, repairStart)) + bodyCalls;

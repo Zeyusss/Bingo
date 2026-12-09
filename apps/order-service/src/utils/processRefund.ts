@@ -386,17 +386,16 @@ export const refundAlreadyIssued = async (
  * second question and wrote "refunded" on the answer - so a refund that can
  * still fail closed the order, told the buyer the money was returned, and left
  * nothing looking at it.
- *
- * succeeded = the provider paid this order's share back.
+ * * succeeded = the provider paid this order's share back.
  * inflight  = a live refund exists for this order but the provider has not paid
  *             it out yet; it can still succeed or fail, and the sweep keeps the
  *             row pending until a person takes it at its day-long cutoff.
  * none      = the provider holds no live refund for this order. Only this answer
  *             may lead to another refund attempt.
  * unknown   = the provider could not be read, or what it holds cannot be
- *             attributed to this order (a partial refund, a refund without an
- *             order id, an order with no total to compare against). Nothing is
- *             written or issued on this.
+ *             attributed to this order (a refund without an order id, an order
+ *             with no total to compare against). Nothing is written or issued on
+ *             this.
  *
  * Kept separate from refundAlreadyIssued rather than shared with it: that
  * function also repairs a set of failed attempts, and its callers are the cancel
@@ -404,18 +403,73 @@ export const refundAlreadyIssued = async (
  */
 export type RefundProviderState = "succeeded" | "inflight" | "none" | "unknown";
 
-export const refundStateAtProvider = async (order: {
+// Rows 1190 and 1196. "unknown" was one answer to six different situations, and the
+// sentence it produced could not name which one an operator was looking at: a rail that
+// has no refund listing, an order with no payment intent, a provider read that failed, a
+// refund that covers less than the order's share, attempts with no total to measure them
+// against, and a live refund that carries no order id. Only the first three are a
+// question that could not be put; the fourth is an answer with an amount in it, and the
+// last two are answers that cannot be tied to this order. A person sent to "check the
+// provider" for a read that never failed is sent looking for an outage that is not there,
+// so the read returns the state AND why, and the caller decides with both.
+//
+// The reading is the source of truth. refundStateAtProvider below is the same read
+// flattened to the four values its other callers ask for, so the classification can get
+// finer without any money path changing what it does with the answer.
+export type RefundQuestionUnaskable =
+  /** The rail has no refund listing at all, so the question has no implementation for it. */
+  | "rail_without_a_refund_listing"
+  /** The order names no payment intent, so there is no payment at the provider to ask about. */
+  | "no_payment_intent"
+  /** The read itself failed: a rate limit, a dropped connection, a provider error. */
+  | "provider_read_failed";
+
+export type RefundAnswerUnattributable =
+  /** Attempts exist, none carries this order's id or amount, and the order has no total to compare. */
+  | "no_order_total"
+  /** A live refund on the intent carries no order id: it may be this order's or another's. */
+  | "refund_carries_no_order_id";
+
+export type RefundProviderReading =
+  | { state: "succeeded" }
+  | { state: "inflight" }
+  | { state: "none" }
+  /**
+   * Row 1196. The provider answered with money that is this order's, and less of it than
+   * the order's share. The amounts travel with the state: before this they were discarded
+   * when the state was flattened, so the clear had nothing to classify with and the log
+   * had no figure to print - and the refusal it produced said the provider's answer could
+   * not be established while the provider was holding the amount.
+   */
+  | {
+      state: "partial";
+      /** What the provider has already paid back for this order. */
+      settledMinor: number;
+      /** Everything live for this order, settled money included: what is back or on its way. */
+      liveMinor: number;
+      /** The order's own total, the figure the share is measured against. */
+      expectedMinor: number;
+    }
+  /** The question could not be put, and why. */
+  | { state: "unaskable"; why: RefundQuestionUnaskable }
+  /** The provider answered and the answer cannot be tied to this order, and why. */
+  | { state: "unattributable"; why: RefundAnswerUnattributable };
+
+export const refundReadingAtProvider = async (order: {
   id?: string;
   paymentMethod: string | null;
   paymentIntentId: string | null;
   total?: number;
-}): Promise<RefundProviderState> => {
+}): Promise<RefundProviderReading> => {
   if (isCashOnDelivery(order.paymentMethod)) {
-    return "none";
+    return { state: "none" };
   }
   const method = order.paymentMethod?.toLowerCase() ?? "";
-  if (method === "paymob" || !order.paymentIntentId) {
-    return "unknown";
+  if (method === "paymob") {
+    return { state: "unaskable", why: "rail_without_a_refund_listing" };
+  }
+  if (!order.paymentIntentId) {
+    return { state: "unaskable", why: "no_payment_intent" };
   }
 
   let refunds;
@@ -428,14 +482,14 @@ export const refundStateAtProvider = async (order: {
     });
   } catch (error) {
     // This function answers what the provider holds, and a failed read holds
-    // nothing either way, so "unknown" stays the answer. The class still goes to
+    // nothing either way, so the question stays unanswered. The class still goes to
     // the log: "the provider refuses this request" and "the provider is down" send
     // whoever reads it to different places.
     logger.error(
       `Refund state for order ${order.id ?? "(no id)"} on ${order.paymentIntentId}: ` +
         `the provider could not be read (${providerFailureOf(error)}): ${String((error as any)?.message ?? error)}`,
     );
-    return "unknown";
+    return { state: "unaskable", why: "provider_read_failed" };
   }
 
   const expected = toMinorUnits(order.total);
@@ -444,23 +498,25 @@ export const refundStateAtProvider = async (order: {
   );
   const settledForOrder = refundsForOrder.filter((refund) => refund.status === "succeeded");
   const liveForOrder = refundsForOrder.filter(refundIsLive);
+  const settledMinor = settledForOrder.reduce((sum, refund) => sum + (refund.amount ?? 0), 0);
 
   // Money the provider has already paid comes first: a second refund still in
   // flight does not make the buyer less paid.
   if (settledForOrder.length > 0) {
-    const settled = settledForOrder.reduce((sum, refund) => sum + (refund.amount ?? 0), 0);
-    if (expected === undefined || settled >= expected) return "succeeded";
+    if (expected === undefined || settledMinor >= expected) return { state: "succeeded" };
   }
 
   if (liveForOrder.length > 0) {
-    if (expected === undefined) return "inflight";
+    if (expected === undefined) return { state: "inflight" };
     const covered = liveForOrder.reduce((sum, refund) => sum + (refund.amount ?? 0), 0);
     // Everything the order is owed is covered, but not all of it by money the
     // provider has paid: part of it is still moving, so it is not settled.
-    if (covered >= expected) return "inflight";
-    // Some of this order's money came back, but not the order's share. Neither
-    // paid nor on its way: a person has to look.
-    return "unknown";
+    if (covered >= expected) return { state: "inflight" };
+    // Some of this order's money came back, but not the order's share. This used to
+    // answer "unknown" and throw both figures away; it is the one shape where the
+    // provider's answer carries an amount that is this order's, so it is answered
+    // with them (row 1196).
+    return { state: "partial", settledMinor, liveMinor: covered, expectedMinor: expected };
   }
 
   // Refunds written before the metadata stamp carry no order id, so an exact
@@ -470,17 +526,17 @@ export const refundStateAtProvider = async (order: {
       (refund) => refundIsLive(refund) && !refund.metadata?.orderId && refund.amount === expected,
     );
     if (legacy.length > 0) {
-      return legacy.some((refund) => refund.status === "succeeded") ? "succeeded" : "inflight";
+      return { state: legacy.some((refund) => refund.status === "succeeded") ? "succeeded" : "inflight" };
     }
   }
 
   // Nothing was ever attempted.
-  if (refunds.data.length === 0) return "none";
+  if (refunds.data.length === 0) return { state: "none" };
 
   // Attempts exist but none carries this order's id or its exact amount, and
   // there is no total to compare against: nothing here can be tied to this
   // order, so no answer may be given.
-  if (expected === undefined) return "unknown";
+  if (expected === undefined) return { state: "unattributable", why: "no_order_total" };
 
   // A live refund on this intent with no order id: this order's money paid by
   // hand from the dashboard, or another legacy order's share. Not attributable,
@@ -495,9 +551,37 @@ export const refundStateAtProvider = async (order: {
         `(${unattributedLive.map((refund) => `${refund.id}:${refund.amount}:${refund.status}`).join(", ")}) ` +
         `against this order's ${expected}. Cannot say whether this order is refunded.`,
     );
-    return "unknown";
+    return { state: "unattributable", why: "refund_carries_no_order_id" };
   }
 
   // Every attempt on this intent failed or was cancelled: nothing moved.
-  return "none";
+  return { state: "none" };
+};
+
+/**
+ * The same read, flattened to the four answers every other caller asks for.
+ *
+ * Six call sites compare this to a string - the cancel path, the case path, the refund
+ * sweep, the admin refund queue and the chargeback close - and each of them is asking
+ * "is the money back", not "which question could not be answered". A partial and both
+ * kinds of unattributable answer are "unknown" to them, exactly as they were before the
+ * reading existed, so a finer classification changes no money path's behaviour. The clear
+ * route reads refundReadingAtProvider instead, because it is the one caller whose
+ * sentence to an operator depends on the difference.
+ */
+export const refundStateAtProvider = async (order: {
+  id?: string;
+  paymentMethod: string | null;
+  paymentIntentId: string | null;
+  total?: number;
+}): Promise<RefundProviderState> => {
+  const reading = await refundReadingAtProvider(order);
+  switch (reading.state) {
+    case "succeeded":
+    case "inflight":
+    case "none":
+      return reading.state;
+    default:
+      return "unknown";
+  }
 };

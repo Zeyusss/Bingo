@@ -31,8 +31,18 @@ jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
 }));
 
 const refundStateAtProvider = jest.fn();
+// Rows 1190/1196: the route reads the full reading, which carries why a question could not
+// be answered and the provider's amount when the money came back in part. Each case below
+// names a state, so the reading is built from it unless the case names a reading of its own.
+const refundReadingAtProvider: jest.Mock = jest.fn(async (order: any) => {
+  const state = await refundStateAtProvider(order);
+  // A case that names the old flat "unknown" means the read failed: that is the cause the
+  // classification separates out, and it keeps every case below saying one thing.
+  return state === "unknown" ? { state: "unaskable", why: "provider_read_failed" } : { state };
+});
 jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
   refundStateAtProvider: (...a: any[]) => refundStateAtProvider(...a),
+  refundReadingAtProvider: (...a: any[]) => refundReadingAtProvider(...a),
 }));
 
 const captureStateAtProvider = jest.fn();
@@ -226,6 +236,113 @@ describe("clearing a row whose completion was refused", () => {
     expect(captureStateAtProvider).toHaveBeenCalledTimes(1);
     expect(res.status).toHaveBeenCalledWith(409);
     expect(completeOrders).not.toHaveBeenCalled();
+  });
+
+  // Row 1191, and the reason this guard exists at all. The refund question used to run
+  // first, so a completion-refused row whose refund question could not be put was refused
+  // with "the refund question could not be established" and never reached the capture
+  // guard - and "the payment was never taken", which settles both questions, never reached
+  // an operator on the rows that most need it. Put the refusal back above the guard and
+  // this case fails: captureStateAtProvider is never called and the message is the refund
+  // sentence.
+  it("asks whether the money was taken before refusing on a refund question that could not be put", async () => {
+    refundReadingAtProvider.mockResolvedValue({ state: "unaskable", why: "provider_read_failed" });
+    captureStateAtProvider.mockResolvedValue("not-captured");
+
+    const { res } = await call();
+
+    expect(captureStateAtProvider).toHaveBeenCalledTimes(1);
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(messageOf(res)).toContain("never taken");
+    expect(messageOf(res)).not.toContain("could not be established");
+    expect(completeOrders).not.toHaveBeenCalled();
+  });
+
+  // The other half of the same order. On a rail that can answer neither question, one
+  // refusal names both: a refund sentence on its own sends the operator to look for a
+  // refund listing the rail does not have, and leaves the capture answer unsaid.
+  it("names both open questions in one refusal when the rail can answer neither", async () => {
+    db.orders.findUnique.mockResolvedValue(
+      stampedOrder({ paymentMethod: "Paymob", paymentIntentId: null }),
+    );
+    refundReadingAtProvider.mockResolvedValue({
+      state: "unaskable",
+      why: "rail_without_a_refund_listing",
+    });
+    captureStateAtProvider.mockResolvedValue("not-supported");
+
+    const { res } = await call();
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(messageOf(res)).toContain("Paymob");
+    expect(messageOf(res)).toContain("refund listing");
+    expect(messageOf(res)).toContain("not implemented");
+    expect(completeOrders).not.toHaveBeenCalled();
+  });
+
+  // The guard's reach, pinned from the other side: a refusal that answers the refund
+  // question is not reordered behind the capture question, and capture is not asked at
+  // all. Without this, "ask capture first" could become "ask capture always".
+  it("does not ask the capture question when the refund answer already decides the row", async () => {
+    refundReadingAtProvider.mockResolvedValue({
+      state: "partial",
+      settledMinor: 10000,
+      liveMinor: 10000,
+      expectedMinor: 45000,
+    });
+
+    const { res } = await call();
+
+    expect(captureStateAtProvider).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(messageOf(res)).toContain("came back in part");
+    expect(completeOrders).not.toHaveBeenCalled();
+  });
+
+  // Row 1196. The live-partial shape: the provider holds this order's money in an amount,
+  // and the state used to be flattened to "unknown" before the sentence was chosen, so the
+  // operator was told the provider's figure could not be established while the provider was
+  // holding it. Flatten it again and this case fails on both counts: the message loses the
+  // figure and comes back with "could not be established".
+  it("states the provider's figure when the money came back in part", async () => {
+    refundReadingAtProvider.mockResolvedValue({
+      state: "partial",
+      settledMinor: 10000,
+      liveMinor: 10000,
+      expectedMinor: 45000,
+    });
+
+    const { res } = await call();
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(messageOf(res)).toContain("100.00 EGP of the 450.00 EGP taken");
+    expect(messageOf(res)).not.toContain("could not be established");
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+    expect(completeOrders).not.toHaveBeenCalled();
+  });
+
+  // Row 1195. The arm order is behaviour, not preference: a completion-refused row whose
+  // money the provider reports refunded in full closes as Cancelled, and the capture
+  // question is never put to a provider whose answer cannot change that. No shipped case
+  // covered this combination, so moving the capture guard above the refunded-in-full arm
+  // left the suite green. Move it and this case fails: 409 instead of 200, and capture
+  // asked once.
+  it("closes a completion-refused row the provider reports refunded in full, without asking capture", async () => {
+    refundReadingAtProvider.mockResolvedValue({ state: "succeeded" });
+    captureStateAtProvider.mockResolvedValue("unknown");
+    db.orders.updateMany.mockResolvedValue({ count: 1 });
+
+    const { res } = await call();
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(messageOf(res)).toContain("closed as Cancelled");
+    expect(captureStateAtProvider).not.toHaveBeenCalled();
+    expect(completeOrders).not.toHaveBeenCalled();
+    const write = db.orders.updateMany.mock.calls[0][0];
+    expect(write.data.status).toBe("Cancelled");
+    expect(write.data.needsReconciliationAt).toBeNull();
+    expect(write.data.refundedMinor).toBe(45000);
+    expect(write.data.refundStatus).toBe("refunded");
   });
 });
 

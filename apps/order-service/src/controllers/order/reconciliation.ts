@@ -24,7 +24,11 @@ import {
   chargebackCloseReceipt,
   lostChargebackCloseable,
 } from "@packages/utils/reconciliation-chargeback";
-import { refundOutcome } from "../../utils/reconciliation-money";
+import {
+  describeRefundReading,
+  refundOutcome,
+  refundQuestionUnsettled,
+} from "../../utils/reconciliation-money";
 import { providerRefundWrite } from "../../utils/reconciliation-refund-write";
 import { syncSellerLedgerInTransaction } from "../../utils/seller-ledger-write";
 
@@ -118,14 +122,17 @@ export const clearReconciliation = async (
     // Stripe client at module load, and a deployment with no card key must still
     // be able to load this controller. Same pattern as payment-provider.ts.
     // eslint-disable-next-line @typescript-eslint/no-var-requires
-    const { refundStateAtProvider } = require("../../utils/processRefund");
-    const providerState = await refundStateAtProvider({
+    // The reading, not the flattened state: it carries why the provider could not answer
+    // and, when the money came back in part, how much of it (rows 1190 and 1196). The
+    // decision below is the same decision; what changes is that it can name the fact.
+    const { refundReadingAtProvider } = require("../../utils/processRefund");
+    const reading = await refundReadingAtProvider({
       id: order.id,
       paymentMethod: order.paymentMethod ?? null,
       paymentIntentId: order.paymentIntentId ?? null,
       total: Number(order.total ?? 0),
     });
-    const refund = refundOutcome(order, providerState);
+    const refund = refundOutcome(order, reading);
 
     if (refund.kind === "refunded_in_full") {
       // Row 462: the money goes on the order's record, in the same write that
@@ -192,12 +199,12 @@ export const clearReconciliation = async (
           refundedMinor: money.data.refundedMinor ?? recordedMinor,
           totalMinor: refund.totalMinor,
           refundRecordedOnTheOrder: money.recordsMoney,
-          providerState,
+          providerState: reading.state,
         },
         requestId: req.requestId ?? null,
       });
       logger.info(
-        `Reconciliation closed as refunded for order ${order.id} by admin ${req.user.id}: ${refund.note} (provider ${providerState})`,
+        `Reconciliation closed as refunded for order ${order.id} by admin ${req.user.id}: ${refund.note} (provider ${describeRefundReading(reading)})`,
       );
       return res.status(200).json({
         success: true,
@@ -207,16 +214,18 @@ export const clearReconciliation = async (
       });
     }
 
-    if (refund.kind === "refused") {
-      logger.warning(
-        `Reconciliation clear refused for order ${order.id}: ${refund.reason} (refundStatus ${order.refundStatus ?? "none"}, refundedMinor ${order.refundedMinor ?? 0}, total ${order.total ?? "none"}, provider ${providerState}).`,
-      );
-      return sendApiError(
-        res,
-        409,
-        `${refund.completionRefusal} Nothing was changed and the reconciliation stamp is still on it.`,
-      );
-    }
+    // Row 1191. The refund question and the capture question are both about this order's
+    // money, and the order they are asked in decides what an operator is told. A full refund
+    // closes the row above. A refusal that answers the refund question - money back in part,
+    // money in flight, a status this check cannot read - settles the row and keeps its place,
+    // because asking capture cannot change it. What must not run first is a refusal that
+    // answers nothing: "the refund question could not be put" used to stand in front of the
+    // capture question, so on a completion-refused row the two sentences the capture guard
+    // exists to say never reached the operator. And "the payment was never taken" answers the
+    // refund question too, because nothing was taken that could have been returned, so it
+    // has to speak before a refusal that only says a question was open.
+    const completionRefused = isCompletionRefusedReconciliation(order);
+    const refundUnsettled = refundQuestionUnsettled(refund);
 
     // A row stamped by a keep-the-money decision that could not complete the order asks the
     // provider one question before anything is completed, released or claimed: was the money
@@ -230,42 +239,66 @@ export const clearReconciliation = async (
     // claim, a dispute - completes exactly as it did before and never asks for a capture
     // state: those stamps are written about money the platform is already known to hold, and
     // a guard on all of them would refuse rows that are the queue's whole purpose.
-    if (isCompletionRefusedReconciliation(order)) {
+    //
+    // And asked only where the refund answer cannot decide the row. A refusal that settles
+    // the money question is the answer; asking capture cannot change it, so the guard's reach
+    // is the rows whose refund question is open or was answered "nothing came back", and not
+    // one row more.
+    if (completionRefused && !(refund.kind === "refused" && !refundUnsettled)) {
       const capture = await captureStateAtProvider({
         id: order.id,
         paymentMethod: order.paymentMethod ?? null,
         paymentIntentId: order.paymentIntentId ?? null,
       });
-      if (capture === "unknown") {
-        logger.warning(
-          `Reconciliation clear refused for order ${order.id}: the provider could not be read, so whether the money was taken is unknown.`,
-        );
-        return sendApiError(
-          res,
-          409,
-          "The provider could not be read, so whether this order's money was taken is unknown, and a sale is not recorded on a guess. Nothing was changed and the reconciliation stamp is still on it.",
-        );
-      }
       if (capture === "not-captured") {
+        // Speaks first, and speaks for both questions: a payment that was never taken has
+        // nothing to return, so this answer settles the refund question as well.
         logger.warning(
-          `Reconciliation clear refused for order ${order.id}: the provider does not report its intent as succeeded, so there is no sale to stand.`,
+          `Reconciliation clear refused for order ${order.id}: the provider does not report its intent as succeeded, so there is no sale to stand and nothing that could have been refunded.`,
         );
         return sendApiError(
           res,
           409,
-          "The order's payment was never taken: the provider does not report its intent as succeeded, so there is no sale to stand. Nothing was changed and the reconciliation stamp is still on it.",
+          "The order's payment was never taken: the provider does not report its intent as succeeded, so there is no sale to stand and nothing was taken that could have been refunded. Nothing was changed and the reconciliation stamp is still on it.",
         );
       }
-      if (capture === "not-supported") {
+      if (capture === "unknown" || capture === "not-supported") {
+        // The capture question is open. When the refund question is open too, one refusal
+        // names both: two refusals in a row show an operator one at a time and let them
+        // believe that settling the first would move the row.
+        const captureSentence =
+          capture === "unknown"
+            ? "The provider could not be read, so whether this order's money was taken is unknown."
+            : "The capture check is not implemented for this order's payment rail (Paymob), so whether the money was taken cannot be asked.";
         logger.warning(
-          `Reconciliation clear refused for order ${order.id}: the capture check is not implemented for ${order.paymentMethod ?? "this payment rail"}.`,
+          `Reconciliation clear refused for order ${order.id}: ${
+            capture === "unknown"
+              ? "the provider could not be read, so whether the money was taken is unknown"
+              : `the capture check is not implemented for ${order.paymentMethod ?? "this payment rail"}`
+          }${refundUnsettled ? "; the refund question is open too" : ""}.`,
         );
         return sendApiError(
           res,
           409,
-          "The capture check is not implemented for this order's payment rail (Paymob), so whether the money was taken cannot be asked, and a sale is not recorded without an answer. Nothing was changed and the reconciliation stamp is still on it.",
+          refundUnsettled && refund.kind === "refused"
+            ? `${refund.completionRefusal} ${captureSentence} Both questions are open, so the clear is refused on either one. Nothing was changed and the reconciliation stamp is still on it.`
+            : `${captureSentence} A sale is not recorded without an answer. Nothing was changed and the reconciliation stamp is still on it.`,
         );
       }
+      // The capture question was answered: the money was taken, or no provider holds it. The
+      // sale can stand - unless the refund question is still open, which the refusal below
+      // states.
+    }
+
+    if (refund.kind === "refused") {
+      logger.warning(
+        `Reconciliation clear refused for order ${order.id}: ${refund.reason}${refund.cause ? ` (${refund.cause})` : ""} (refundStatus ${order.refundStatus ?? "none"}, refundedMinor ${order.refundedMinor ?? 0}, total ${order.total ?? "none"}, provider ${describeRefundReading(reading)}).`,
+      );
+      return sendApiError(
+        res,
+        409,
+        `${refund.completionRefusal} Nothing was changed and the reconciliation stamp is still on it.`,
+      );
     }
 
     const lines: Array<OrderLine> = order.items ?? [];
