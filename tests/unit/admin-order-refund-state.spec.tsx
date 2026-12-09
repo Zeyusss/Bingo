@@ -124,10 +124,10 @@ describe("the admin order detail prints the refund state", () => {
 
 describe("a lost chargeback is not a dispute still in flight", () => {
   it("names the loss on the row the close actually leaves: no refund status at all", async () => {
-    // The lost-chargeback close writes chargebackLostAt and, when it cancels a queued refund
-    // in the same transaction, clears refundStatus to null. That row is the one that lost the
-    // money, and reading the status first printed no refund row for it at all - the silence
-    // this screen exists to end.
+    // The lost-chargeback close writes chargebackLostAt and clears refundStatus to null in the
+    // same transaction (reconciliation.ts:836-853), so this is the row an ordinary loss leaves.
+    // Reading the status first printed no refund row for it at all - the silence this screen
+    // exists to end.
     await mountWith({ refundStatus: null, chargebackLostAt: "2026-12-04T09:00:00Z" });
     const row = refundRow();
     expect(row).not.toBeNull();
@@ -135,8 +135,9 @@ describe("a lost chargeback is not a dispute still in flight", () => {
   });
 
   it("names it on a plain disputed row too, which the close leaves as disputed", async () => {
-    // A dispute with no queued refund is stamped "disputed" and the close leaves the status
-    // alone, so both shapes reach this screen and both are the bank's loss.
+    // The legacy shape: a row closed before row 1102 added the clear on 8 December still
+    // carries "disputed" beside its loss, so the screen must name the loss on it too rather
+    // than read the status first.
     await mountWith({ refundStatus: "disputed", chargebackLostAt: "2026-12-04T09:00:00Z" });
     expect(refundRow()!.word.textContent).toBe("Chargeback lost");
   });

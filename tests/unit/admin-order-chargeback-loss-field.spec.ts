@@ -1,8 +1,11 @@
 // The admin order detail could not tell a lost chargeback from a dispute still in
-// flight: both carry refundStatus "disputed", because the lost-chargeback close records
-// the loss and leaves the status alone. The seller's card has read `chargebackLostAt`
-// since row 1272 for exactly this reason; the admin's detail view never carried it, so
-// the admin screen had no fact to tell the two apart with.
+// flight: the close records the loss and takes the refund status off the row on the two
+// paths that act on one (reconciliation.ts:845-854, :817-827), so an ordinary lost
+// chargeback carries no status at all, and a "disputed" status beside a loss is legacy data
+// from rows closed before row 1102 on 8 December. A row that reached the close with any
+// other status keeps it beside the loss. The seller's card has read `chargebackLostAt` since
+// row 1272 for exactly this reason; the admin's detail view never carried it, so the admin
+// screen had no fact to tell the two apart with.
 //
 // This pins the projection: the admin's detail asks for the timestamp and answers with
 // it, the buyer's does neither, and the seller's view is unchanged.

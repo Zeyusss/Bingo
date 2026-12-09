@@ -51,9 +51,9 @@ interface Order {
   user?: { name?: string | null; email?: string | null } | null;
   // A refunded order has had the money taken back, so it is not paid either.
   refundStatus?: string | null;
-  // When the bank decided a chargeback, not what it decided: a lost chargeback keeps
-  // refundStatus "disputed", so this is the only field that separates a loss from a
-  // dispute still in flight. Admin detail only.
+  // When the bank decided a chargeback, not what it decided: the close clears the refund
+  // status in the same transaction, so this timestamp is the only field that separates a
+  // loss from a dispute still in flight. Admin detail only.
   chargebackLostAt?: string | null;
   items: OrderItem[];
 }
