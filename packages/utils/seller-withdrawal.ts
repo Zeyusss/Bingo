@@ -113,11 +113,23 @@ export const SETTLEMENT_WINDOW_BY_TYPE: Readonly<
   payoneer: { kind: "working_days", days: 3, label: "Arrives within 3 business days" },
   wise: {
     kind: "working_days",
-    days: 1,
+    days: 3,
     label: "Arrives within 1 business day; a currency conversion can add up to 2 working days",
   },
-  western_union: { kind: "working_days", days: 5, label: "Arrives within 1 to 5 business days" },
-  moneygram: { kind: "hours", label: "Usually within a few hours, and up to 3 business days" },
+  western_union: {
+    kind: "working_days",
+    // The page's own maximum: most transfers take one to three business days, processing can
+    // take up to a week, and in some countries or rare currencies up to 14 working days. The
+    // field means the most it can take, so it is 14 and the label says so.
+    days: 14,
+    label:
+      "Usually within 1 to 3 business days; some destinations and rare currencies can take up to a week, and rarely up to 14 working days",
+  },
+  // "Many transfers to bank accounts and mobile wallets are completed within just a few hours" is
+  // the whole of what the cited page says. The "up to 3 business days" tail it used to carry is
+  // not on that page - it is the neighbouring rail's sentence - so it is gone rather than sourced
+  // from somewhere convenient.
+  moneygram: { kind: "hours", label: "Usually within a few hours" },
   swift_wire: { kind: "working_days", days: 5, label: "Arrives within 1 to 5 business days" },
   // The two that publish no window carry a stated reason in SETTLEMENT_WINDOW_REASON_BY_TYPE: a
   // person moves a manual transfer when they move it, and Stripe is not offered here at all.
@@ -167,13 +179,13 @@ export const SETTLEMENT_WINDOW_SOURCE_BY_TYPE: Readonly<Partial<Record<Destinati
     payoneer:
       "Payoneer: local bank transfers and wire transfers can take up to 3 business days - payoneer.custhelp.com/app/answers/detail/a_id/33930",
     wise:
-      "Wise: usually the same working day, and a conversion can take up to 2 working days - wise.com/help/articles/2932148/guide-to-gbp-transfers",
+      "Wise: it usually arrives the same working day, bank transfers take up to 1 working day, and a conversion can take up to 2 working days - wise.com/help/articles/2932148/guide-to-gbp-transfers",
     western_union:
-      "Western Union: SEPA within one banking day, non-SEPA up to a week, in person up to five business days - westernunion.com/blog/en/how-long-does-an-international-money-transfer-take",
+      "Western Union: most transfers take one to three business days, processing can take up to a week, and in certain countries or rare currencies up to 14 working days - westernunion.com/blog/en/how-long-does-an-international-money-transfer-take",
     moneygram:
       "MoneyGram: many transfers to bank accounts and mobile wallets complete within a few hours - moneygram.com/us/en/help-center/faq/send-receive/track-transaction/when-will-my-receivers-money-be-available-in-their-bank-account-or-mobile",
     swift_wire:
-      "Stripe: international wire transfers typically take one to five business days - stripe.com/resources/more/how-long-do-international-payments-take-what-to-know-about-international-wire-transfers",
+      "Stripe: international wire transfers typically take one to five business days, which is the SWIFT network's range rather than a Stripe payout promise - stripe.com/resources/more/how-long-does-international-payments-take-what-to-know-about-international-wire-transfers",
   });
 
 /** The reason this type publishes no window, or null when it publishes one. */
