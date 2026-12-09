@@ -121,6 +121,23 @@ describe("deliveryStatusOrOrdered", () => {
   });
 });
 
+// Row 892/893 follow-up. The three readers above used to write "Ordered" each on
+// their own, so the answer for an absent status was three answers that happened
+// to agree. They now read it from deliveryStatusOrOrdered, and this pins that all
+// four agree for every shape an absent status arrives in.
+describe("the absent answer", () => {
+  it.each([
+    ["null", null],
+    ["undefined", undefined],
+    ["the empty string", ""],
+  ])("is one answer across the four functions for %s", (_name, value) => {
+    expect(deliveryStatusOrOrdered(value)).toBe<DeliveryStatus>("Ordered");
+    expect(deliveryLabelOf(value)).toBe("Ordered");
+    expect(deliveryClassOf(value)).toBe(DELIVERY_CLASS.Ordered);
+    expect(deliveryProgressOf(value)).toEqual(DELIVERY_PROGRESS.Ordered);
+  });
+});
+
 describe("isDeliveryInProgress", () => {
   it("counts the deliveries that are still ahead of the buyer", () => {
     expect(isDeliveryInProgress("Ordered")).toBe(true);
