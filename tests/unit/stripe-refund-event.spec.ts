@@ -1246,9 +1246,16 @@ describe("payment_intent.payment_failed and payment_intent.canceled", () => {
     const { res } = await run(intent, "payment_intent.canceled");
 
     expect(res.status).toHaveBeenCalledWith(200);
-    expect(db.orders.updateMany).toHaveBeenCalledWith({
-      where: { id: "o1", status: "pending_payment" },
-      data: { status: "Cancelled" },
+    const closeCall = db.orders.updateMany.mock.calls.find(
+      (c: any) => c[0]?.data?.status === "Cancelled",
+    );
+    // The shared arms travel with this door: the row it read carries no refund
+    // decision, so the close asks for exactly that rather than closing on id and
+    // status alone.
+    expect(closeCall[0].where.id).toBe("o1");
+    expect(closeCall[0].where.status).toBe("pending_payment");
+    expect(closeCall[0].where.AND).toContainEqual({
+      OR: [{ refundStatus: null }, { refundStatus: { isSet: false } }],
     });
     expect(releaseReservation).toHaveBeenCalledWith({
       sessionId: "sess-1",
@@ -1258,6 +1265,42 @@ describe("payment_intent.payment_failed and payment_intent.canceled", () => {
       ],
       reason: expect.stringContaining("canceled"),
     });
+  });
+
+  // The door's refusal, driven through the where rather than asserted from its shape: a
+  // pending order that already carries a refund decision does not match the close, so it
+  // is left where it is and its stock is not released here. The fake answers the way Mongo
+  // does - a row carrying a refund decision fails an arm that asks for none - so removing
+  // the arm from the door makes this case close the row and reds.
+  it("leaves a pending order alone when it already carries a refund decision", async () => {
+    sessionStores("pi_1");
+    const row = {
+      id: "o1",
+      items: [{ productId: "p1", quantity: 2 }],
+      deliveryStatus: "Ordered",
+      refundStatus: "pending",
+    };
+    db.orders.findMany.mockResolvedValue([row]);
+    db.orders.updateMany.mockImplementation(async (args: any) => {
+      const arms = (args?.where?.AND ?? []) as any[];
+      const requiresNoRefund = arms.some(
+        (arm) =>
+          arm?.OR?.some((o: any) => o?.refundStatus === null) &&
+          arm?.OR?.some((o: any) => o?.refundStatus?.isSet === false),
+      );
+      if (requiresNoRefund && row.refundStatus) return { count: 0 };
+      return { count: 1 };
+    });
+
+    const { res } = await run(intent, "payment_intent.canceled");
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    const closed = db.orders.updateMany.mock.calls.some(
+      (c: any) => c[0]?.data?.status === "Cancelled" && c[0]?.where?.id === "o1",
+    );
+    expect(closed).toBe(true);
+    // The claim asked and lost: the row is not the one this event may close.
+    expect(releaseReservation).not.toHaveBeenCalled();
   });
 
   it("releases nothing when a repeated delivery finds the orders already closed", async () => {
