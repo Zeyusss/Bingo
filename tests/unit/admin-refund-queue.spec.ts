@@ -947,6 +947,32 @@ describe("settleManualOrderRefund", () => {
     ).toBe(0);
   });
 
+  it("fills the amount as owed plus settled when the marker is set and the amount is not (guard)", async () => {
+    // GUARD, built by hand. This shape (no refundedMinor, refundSettledMinor above zero,
+    // money still owed) is unreachable through the writers today: every writer of
+    // refundSettledMinor sets refundedMinor in the same guarded write. The case pins the
+    // expression against a future writer that sets the marker without the amount. It is
+    // not coverage of a flow. max(owed, settled) writes 15000 here; the sum is 20000.
+    db.orders.findUnique.mockResolvedValue({
+      id: "o1",
+      refundStatus: "manual",
+      refundOwedMinor: 20000,
+      refundSettledBaseMinor: 0,
+      refundSettledMinor: 5000,
+      total: 300,
+      refundedMinor: null,
+    });
+    db.orders.updateMany.mockResolvedValue({ count: 1 });
+
+    const { res } = await settle();
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    const fill = db.orders.updateMany.mock.calls.find(
+      (call: any[]) => call[0]?.data?.refundedMinor !== undefined,
+    );
+    expect(fill?.[0].data).toEqual({ refundedMinor: 20000 });
+  });
+
   it("refuses a refund a case owns, and points at the case", async () => {
     db.orders.findUnique.mockResolvedValue({
       id: "o1",
