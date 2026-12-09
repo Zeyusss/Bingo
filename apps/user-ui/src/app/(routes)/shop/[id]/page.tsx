@@ -1,9 +1,17 @@
 import SellerProfile from "apps/user-ui/src/shared/modules/seller/seller-profile";
 import axiosInstance from "apps/user-ui/src/utils/axiosInstance";
 import { Metadata } from "next";
-import React from "react";
+import React, { cache } from "react";
 
-async function fetchSellerDetails(shopId: string) {
+// One shop page view used to fetch the shop twice: generateMetadata below and the
+// page body both call this, and Next only dedupes a `fetch`, not an axios call,
+// so the second call paid for the same four queries again (the shop row with its
+// embedded reviews, the followers count, the products count and the events
+// count). React's cache memoises per request, so the second call reads the first
+// result and the shop is read once per render. Measured on Next 16.5.1 with
+// React 19.3.1, same two call sites in one module: 2 requests without this
+// wrapper, 1 with it.
+const fetchSellerDetails = cache(async (shopId: string) => {
   try {
     const response = await axiosInstance.get(
       `/seller/api/get-seller/${shopId}`
@@ -36,7 +44,7 @@ async function fetchSellerDetails(shopId: string) {
         error instanceof Error ? error.message : "Failed to fetch shop details",
     };
   }
-}
+});
 
 // dynamic metadata
 export async function generateMetadata({
