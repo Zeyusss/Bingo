@@ -17,6 +17,7 @@ import {
   PAYMENT_UNCONFIRMED_AT_EXPIRY_REASON,
   PROVIDER_UNREACHABLE_AT_EXPIRY_REASON,
 } from "@packages/utils/reconciliation-reason";
+import type { WorkItemDecision } from "@packages/utils/reconciliation-work-decisions";
 
 // Which queue the row belongs to. The table is shared - the refund queue's version is a
 // later row that uses it rather than growing a second copy of the same columns - so every
@@ -119,4 +120,47 @@ export const escalateUnsettledOrder = async (
     );
     return false;
   }
+};
+
+// Row 1224. The work item is a snapshot taken at escalation, and nothing watches the order
+// afterwards: the three writers on this table create a row, take one and decide one, and not one
+// of them reads the order again. So a payment that lands after the checkout window leaves the row
+// still saying the payment was open at expiry, for an order that has since been paid, and two
+// queues hold the same order with reasons that contradict each other.
+//
+// It is closed at the order's own write, because that is the moment the fact changes and the only
+// write that cannot race a sweep: the escalation claims the order on unset(needsReconciliationAt),
+// so once the payment has stamped the order that claim matches nothing, and a sweep transaction
+// that read the order before the stamp gets a write conflict on the document it is stamping. A
+// read-time join would hide the row while leaving it counted as work, and the count of rows that
+// need a person is the figure a person triages on.
+//
+// Closed through the decision columns rather than deleted, because the row is the record that the
+// question was owed and how it ended. decidedBy is left unset on purpose: no person decided this,
+// and a machine-written name in that column would read as one. The decision is payment_taken
+// because that is what happened to the money, which is the axis the closed set is defined on, and
+// the note says who closed the row and why so it cannot be read as an operator's finding.
+const SUPERSEDING_DECISION: WorkItemDecision = "payment_taken";
+
+export const SUPERSEDED_BY_LATE_PAYMENT_NOTE =
+  "Closed automatically when the payment landed: the provider reported this order's payment as succeeded after the checkout window, so the question this row was raised about has been answered. No person recorded this and no order state was changed here; the order's own reconciliation row carries the payment.";
+
+export const closeSupersededExpiryWorkItem = async (
+  client: {
+    reconciliation_work_items: { updateMany: (args: any) => Promise<{ count: number }> };
+  },
+  orderId: string,
+  now: Date,
+): Promise<boolean> => {
+  // The row is identified by the pair the table is unique on, so this needs no read of the order
+  // first - and in particular no read of the expiry kind the payment write is about to replace.
+  const closed = await client.reconciliation_work_items.updateMany({
+    where: { queue: ORDER_EXPIRY_QUEUE, subjectId: orderId, AND: [unset("decidedAt")] },
+    data: {
+      decidedAt: now,
+      decision: SUPERSEDING_DECISION,
+      decisionNote: SUPERSEDED_BY_LATE_PAYMENT_NOTE,
+    },
+  });
+  return closed.count > 0;
 };

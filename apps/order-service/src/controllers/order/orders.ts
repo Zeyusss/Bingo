@@ -24,6 +24,7 @@ import { redemptionAlreadyRecorded, redemptionDedupeKey } from "../../utils/coup
 import { settledMarkerFor } from "../../utils/order-refund-record";
 import { recordReconciliation, refundIsUnsettled } from "../../utils/reconciliation-queue";
 import { unset } from "@packages/libs/mongo/unset";
+import { closeSupersededExpiryWorkItem } from "../../utils/order-expiry-escalation";
 import {
   chargebackLossStampWhere,
   chargebackWinClearData,
@@ -331,6 +332,11 @@ const flagPaidOrdersWithoutStock = async (details: {
   // edited later cannot silently move a row into another family.
   const kind = lostClaim ? "lost_claim" : "stranded_payment";
 
+  // One moment for the whole run: the stamp and the queue row it supersedes are written with the
+  // same time, so a reader comparing them cannot see an order stamped after its own queue row was
+  // closed.
+  const stampedAt = new Date();
+
   // Only the orders this run actually stamped are the buyer's to hear about:
   // one that left its status in between belongs to whatever moved it.
   const stampedIds: string[] = [];
@@ -343,7 +349,7 @@ const flagPaidOrdersWithoutStock = async (details: {
       where: { id: order.id, status: order.status },
       data: {
         paymentIntentId: details.paymentIntentId,
-        needsReconciliationAt: new Date(),
+        needsReconciliationAt: stampedAt,
         reconciliationReason: reason,
         reconciliationKind: kind,
         // Without this a stranded card order shows a blank method, and whoever
@@ -355,6 +361,24 @@ const flagPaidOrdersWithoutStock = async (details: {
     if (stamped.count > 0) {
       stampedIds.push(order.id);
       stampedTotal += Number(order.total ?? 0);
+      // Row 1224: this is the write that answers the expiry queue's question - the payment the
+      // sweep could not confirm has now landed - so the row it raised for this order is closed in
+      // the same breath. Left alone, the row keeps saying the payment was open at expiry for an
+      // order that has been paid, and a person works a fact that has ended.
+      try {
+        if (await closeSupersededExpiryWorkItem(prisma, order.id, stampedAt)) {
+          logger.info(
+            `Closed the expiry queue row for order ${order.id}: the payment landed after the window, so the question it was raised about has been answered. Nothing was completed, cancelled or refunded by closing it.`,
+          );
+        }
+      } catch (error) {
+        // The order is already stamped, and a bookkeeping row is not worth failing the webhook
+        // for: the event would be retried and stamp the same order again. The row stays
+        // undecided and still says the payment was open, so say so loudly.
+        logger.error(
+          `Order ${order.id} was stamped as ${kind} but its expiry queue row could not be closed: it is still undecided and still says the payment was open at expiry. ${error}`,
+        );
+      }
     }
     if (stamped.count === 0) {
       // The order left the status it was read in between the read and here, so

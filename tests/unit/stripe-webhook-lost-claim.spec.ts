@@ -30,6 +30,7 @@ jest.mock("@packages/libs/prisma", () => ({
   default: {
     $transaction: jest.fn(),
     orders: { findMany: jest.fn(), findFirst: jest.fn(), updateMany: jest.fn() },
+    reconciliation_work_items: { updateMany: jest.fn(), findUnique: jest.fn() },
     products: { findMany: jest.fn(), updateMany: jest.fn() },
     stock_reservations: {
       count: jest.fn().mockResolvedValue(0),
@@ -77,6 +78,8 @@ jest.mock("@packages/libs/logs/structured-logger", () => ({
 
 import redis from "@packages/libs/redis";
 import prisma from "@packages/libs/prisma";
+import { unset } from "@packages/libs/mongo/unset";
+import { PAYMENT_UNCONFIRMED_AT_EXPIRY_REASON } from "@packages/utils/reconciliation-reason";
 import { recordReconciliation } from "../../apps/order-service/src/utils/reconciliation-queue";
 import { createOrder } from "../../apps/order-service/src/controllers/order";
 
@@ -165,6 +168,7 @@ beforeEach(() => {
   db.orders.findFirst.mockResolvedValue(null);
   db.$transaction.mockImplementation((work: any) => work(db));
   db.orders.updateMany.mockResolvedValue({ count: 1 });
+  db.reconciliation_work_items.updateMany.mockResolvedValue({ count: 1 });
   db.discount_codes.findUnique.mockResolvedValue(null);
   db.discount_codes.updateMany.mockResolvedValue({ count: 1 });
   db.coupon_redemptions.count.mockResolvedValue(0);
@@ -241,6 +245,62 @@ describe("a payment whose order lost its claim after the pre-split", () => {
     expect(notice.message).toContain("order-1");
     expect(notice.message).not.toContain("released the stock");
     expect(stamp?.[0]?.data?.reconciliationReason).toContain("completion did not go through");
+    // Row 1226: the kind is the field readers decide on, and it is the field this re-stamp
+    // overwrites, so it is pinned here rather than left to the sentence. Its sibling, the dispute
+    // stamp, has had its kind pinned since it was written; this write had nothing asserting it.
+    expect(stamp?.[0]?.data?.reconciliationKind).toBe("lost_claim");
+  });
+
+  it("closes the expiry queue row the payment has just answered, and says both halves", async () => {
+    // Row 1224. The expiry sweep handed this order to the queue because the provider would not
+    // confirm its payment. That payment has now landed late: the order is re-stamped as a lost
+    // claim and the queue row is closed in the same run, so two queues cannot hold the same order
+    // saying opposite things and a person cannot be shown the reason that has ended.
+    //
+    // Both halves are asserted together on purpose. Either one alone passes while the other
+    // regresses: a closed row on an order still carrying the expiry kind is the same contradiction
+    // with a cleaner count, and a lost-claim kind with the row still undecided leaves a person
+    // working a fact that has ended.
+    ordersRead("pending_payment");
+    db.orders.updateMany
+      // the claim inside completeOrders
+      .mockResolvedValueOnce({ count: 0 })
+      // the reconciliation stamp, which is claimed on the status just read
+      .mockResolvedValue({ count: 1 });
+    db.reconciliation_work_items.updateMany.mockResolvedValue({ count: 1 });
+
+    const { res } = await run();
+
+    expect(res.status).toHaveBeenCalledWith(200);
+
+    const stamp = db.orders.updateMany.mock.calls.find(
+      (call: any[]) => call[0]?.data?.needsReconciliationAt,
+    );
+    // The order half: it is on the orders queue as a lost claim, and the expiry sentence it was
+    // escalated with is not what it says any more.
+    expect(stamp?.[0]?.data?.reconciliationKind).toBe("lost_claim");
+    expect(stamp?.[0]?.data?.reconciliationReason).not.toBe(PAYMENT_UNCONFIRMED_AT_EXPIRY_REASON);
+
+    // The queue half: the row the sweep raised for this order is closed, against the undecided
+    // filter the queue lists on, and no person is named as having decided it.
+    const close = db.reconciliation_work_items.updateMany.mock.calls.find(
+      (call: any[]) => call[0]?.where?.subjectId === "order-1",
+    );
+    expect(close).toBeDefined();
+    expect(close?.[0]?.where).toEqual({
+      queue: "order_expiry",
+      subjectId: "order-1",
+      AND: [unset("decidedAt")],
+    });
+    expect(close?.[0]?.data?.decidedAt).toBeInstanceOf(Date);
+    expect(close?.[0]?.data?.decision).toBe("payment_taken");
+    expect(close?.[0]?.data?.decidedBy).toBeUndefined();
+    expect(String(close?.[0]?.data?.decisionNote)).toContain("Closed automatically");
+
+    // One queue, not two: the stamp is what puts the order on the orders queue, and the expiry row
+    // is decided, so the undecided list cannot show it.
+    expect(stamp?.[0]?.data?.needsReconciliationAt).toBeInstanceOf(Date);
+    expect(close?.[0]?.data?.decidedAt).toBeInstanceOf(Date);
   });
 
   it("does not call an order that no longer exists a cancelled one", async () => {
