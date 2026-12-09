@@ -1,5 +1,5 @@
 "use client";
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { ORDER_STATUSES } from "@packages/utils/order-status";
 import { clampPage } from "@packages/utils/list-page";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
@@ -126,13 +126,24 @@ const OrdersPage = () => {
   const [page, setPage] = useState(1);
   const limit = 10;
 
+  // The term the server was last asked for, so the timer below can tell a search
+  // that changed from one that did not.
+  const askedTerm = useRef(searchTerm);
   useEffect(() => {
+    const term = searchInput.trim();
     const timer = setTimeout(() => {
-      setSearchTerm(searchInput.trim());
+      setSearchTerm(term);
       // The page reset happens in the same timer as the term: in a later effect
       // it let one request go out carrying the new search and the old page
       // number before the page-1 request landed.
-      setPage(1);
+      //
+      // Only a changed search is a new result set. This timer also runs on mount
+      // with the term unchanged, and resetting the page there snapped any page
+      // change made inside those 300ms back to page 1: the next page's answer was
+      // already in the cache, nothing was observing it, and the screen showed the
+      // old page (row 1421).
+      if (term !== askedTerm.current) setPage(1);
+      askedTerm.current = term;
     }, 300);
     return () => clearTimeout(timer);
   }, [searchInput]);

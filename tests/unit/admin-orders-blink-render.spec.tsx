@@ -92,3 +92,46 @@ it("keeps the rows, the pager and the count on screen while the next page loads"
   await waitFor(() => expect(screen.getByText("Buyer page 2")).toBeTruthy());
   expect(screen.getByText(/Page 2 of 3/)).toBeTruthy();
 });
+
+// The search box's debounce timer runs on mount as well as on typing, and it used
+// to call setPage(1) unconditionally. A page change made inside those 300ms was
+// then reverted: the next page's answer was already in the cache with nothing
+// observing it, and the screen went back to page 1 (row 1421). The timer has to
+// fire for this case to mean anything, so the wait below is the trigger, not a
+// budget: 350ms is past 300ms on any box, and the assertion is that the screen
+// did not move back.
+it("does not take back a page change when the search timer fires after it", async () => {
+  const first = deferred();
+  const second = deferred();
+  const calls: any[] = [];
+  getMock.mockImplementation((url: string) => {
+    calls.push(url);
+    if (calls.length === 1) return first.promise;
+    return second.promise;
+  });
+
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    React.createElement(QueryClientProvider, { client }, React.createElement(OrdersPage)),
+  );
+
+  await act(async () => {
+    first.resolve({ data: orderPage(1) });
+  });
+  await waitFor(() => expect(screen.getByText("Buyer page 1")).toBeTruthy());
+
+  fireEvent.click(screen.getByText("Next"));
+  await waitFor(() => expect(calls.length).toBe(2));
+  await act(async () => {
+    second.resolve({ data: orderPage(2) });
+  });
+  await waitFor(() => expect(screen.getByText("Buyer page 2")).toBeTruthy());
+
+  await act(async () => {
+    await new Promise((r) => setTimeout(r, 350));
+  });
+
+  expect(screen.getByText("Buyer page 2")).toBeTruthy();
+  expect(screen.getByText(/Page 2 of 3/)).toBeTruthy();
+  expect(calls.length).toBe(2);
+});
