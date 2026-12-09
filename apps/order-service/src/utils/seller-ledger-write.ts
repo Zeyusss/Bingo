@@ -526,9 +526,11 @@ export const syncSellerLedgerForOrder = async (
         // records the whole earning as a loss the platform carried, when the wallet gave it
         // up on this very dispute - a phantom loss in the collection a person works through
         // and may write off.
-        const legacyRowPresent = beforeRows.some(
+        const legacyRow = beforeRows.find(
           (row) => row.idempotencyKey === legacyChargebackKeyOf(order.id),
         );
+        const legacyRowPresent = legacyRow !== undefined;
+        const legacyDebitMinor = Math.round(Number(legacyRow?.amountMinor) || 0);
         const legacyDebitCoversThisDispute =
           disputes.length === 1 && !ownDebitWritten && legacyRowPresent;
         // What this dispute is asking the wallet for: the plan's capped amount, or, when the
@@ -578,16 +580,25 @@ export const syncSellerLedgerForOrder = async (
         // existed, which is true, and neither dispute is blamed for it.
         if (legacyRowPresent && !legacyDebitCoversThisDispute && !perOrderLossRecorded) {
           perOrderLossRecorded = true;
+          // The per-order row's own amount, read off that row. `takenMinor` is the order's
+          // whole chargeback total less its reversals, which on this order also carries a
+          // per-dispute debit that is in the wallet and is nobody's loss: stating it here
+          // would put a fabricated figure in a money record, and ledger_refusals is
+          // append-only with a unique key, so the first figure written is the figure kept.
+          const perOrderLossMinor = Math.max(
+            0,
+            Math.min(earningMinor, legacyDebitMinor),
+          );
           refusals.push(
             await recordRefusal({
               orderId: order.id,
               shopId,
               movementKey: legacyChargebackKeyOf(order.id),
               entryType: SELLER_ENTRY.chargeback,
-              amountMinor: Math.max(0, Math.min(earningMinor, takenMinor)),
+              amountMinor: perOrderLossMinor,
               reason: "chargeback-exceeds-earning",
               detail:
-                `this order's wallet had already given up ${Math.min(earningMinor, takenMinor)} of its ${earningMinor} minor-unit earning under the per-order key, before it carried more than one dispute, so no dispute on it can be named for that loss`,
+                `this order's wallet had already given up ${perOrderLossMinor} of its ${earningMinor} minor-unit earning under the per-order key, before it carried more than one dispute, so no dispute on it can be named for that loss`,
             }, client),
           );
         }
@@ -595,11 +606,17 @@ export const syncSellerLedgerForOrder = async (
         // could not give up, and the platform carries it. Written where a person works
         // through the ledger's holes rather than dropped because the balance was empty.
         //
-        // The figure is what the bank took, less what this dispute actually took from the
-        // wallet - never the earning this service assumed the bank wanted. When the event
-        // carried no figure the row still goes in, with no amount on it, because a dispute
-        // that took money nobody can price is exactly what a person needs to look at, and a
-        // number invented for it is a fabricated figure in a money record.
+        // The figure is what this dispute took from the wallet, subtracted from what the bank
+        // took - capped at the seller's earning, because the wallet cannot give up more than it
+        // held. What the bank took above that earning is the platform's share of the loss and
+        // is not recorded here; nothing in this writer records it.
+        //
+        // When the event carried no figure and nothing could be taken, the row still goes in
+        // with no amount on it, because a dispute that took money nobody can price is what a
+        // person needs to look at, and a number invented for it is a fabricated figure in a
+        // money record. This arm does not cover every unpriced dispute: when the wallet still
+        // has capacity, the plan sizes the debit at the remaining earning, nothing is refused,
+        // and no row is written - the wallet gives up a figure nobody knows without a word.
         if (!ownDebitWritten && !legacyDebitCoversThisDispute) {
           const shortfallMinor =
             bankTookMinor === null ? null : Math.max(0, Math.min(earningMinor, bankTookMinor) - wroteMinor);
@@ -616,7 +633,7 @@ export const syncSellerLedgerForOrder = async (
                 reason: "chargeback-exceeds-earning",
                 detail: unquantified
                   ? `dispute ${dispute.disputeId} took money the wallet could not give up, and the event carried no amount for it, so this loss cannot be priced: the order's ${earningMinor} minor-unit earning was already given up when it arrived`
-                  : `the bank took ${bankTookMinor} on dispute ${dispute.disputeId}, and this order's wallet had already given up ${takenMinor} of its ${earningMinor} minor-unit earning, so ${shortfallMinor} minor units of this loss is the platform's and no debit could be written for it`,
+                  : `the bank took ${bankTookMinor} on dispute ${dispute.disputeId} and this dispute took ${wroteMinor} of the order's ${earningMinor} minor-unit earning, so ${shortfallMinor} minor units is the platform's share of it - the figure is capped at the seller's earning, and anything the bank took above that earning is not recorded here`,
               }, client),
             );
           }

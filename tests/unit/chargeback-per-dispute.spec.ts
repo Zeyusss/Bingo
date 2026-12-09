@@ -67,7 +67,21 @@ jest.mock("@packages/libs/prisma", () => {
       },
     },
     ledger_refusals: {
+      // The unique index the service asserts at boot: (orderId, movementKey, reason). A fake
+      // that appends every create cannot show a duplicate refusal, which is the failure this
+      // collection is one index away from.
       create: async ({ data }: any) => {
+        const duplicate = state.refusals.some(
+          (row: any) =>
+            row.orderId === data.orderId &&
+            row.movementKey === data.movementKey &&
+            row.reason === data.reason,
+        );
+        if (duplicate) {
+          const error: any = new Error("duplicate key");
+          error.code = "P2002";
+          throw error;
+        }
         state.refusals.push({ ...data });
         return data;
       },

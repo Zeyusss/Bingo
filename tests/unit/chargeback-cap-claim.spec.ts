@@ -69,7 +69,21 @@ jest.mock("@packages/libs/prisma", () => {
       },
     },
     ledger_refusals: {
+      // The unique index the service asserts at boot: (orderId, movementKey, reason). A fake
+      // that appends every create cannot show a duplicate refusal, which is the failure this
+      // collection is one index away from.
       create: async ({ data }: any) => {
+        const duplicate = state.refusals.some(
+          (row: any) =>
+            row.orderId === data.orderId &&
+            row.movementKey === data.movementKey &&
+            row.reason === data.reason,
+        );
+        if (duplicate) {
+          const error: any = new Error("duplicate key");
+          error.code = "P2002";
+          throw error;
+        }
         state.refusals.push({ ...data });
         return data;
       },
@@ -237,6 +251,82 @@ describe("a per-order debit on an order that now carries two disputes", () => {
     expect(dispute?.amountUnknown).toBe(true);
   });
 
+});
+
+describe("the per-order row's figure", () => {
+  it("states the per-order loss, not everything the order's wallet ever gave up", async () => {
+    // 20,000 was given up under the per-order key; 25,000 was given up under dp_A's key and is
+    // a debit in the wallet, not a loss the platform carried. The row that names the per-order
+    // loss has to be 20,000, and its sentence has to say 20,000: ledger_refusals is append-only
+    // with a unique key, so a wrong figure written once is the figure kept.
+    reset(
+      [
+        { disputeId: "dp_A", state: "lost" },
+        { disputeId: "dp_B", state: "lost" },
+      ],
+      [
+        {
+          entryType: "chargeback_loss",
+          direction: "debit",
+          amountMinor: 20_000,
+          idempotencyKey: "order:o1:chargeback",
+          availableAt: null,
+          orderId: "o1",
+        },
+        {
+          entryType: "chargeback_loss",
+          direction: "debit",
+          amountMinor: 25_000,
+          idempotencyKey: "order:o1:chargeback:dp_A",
+          availableAt: null,
+          orderId: "o1",
+        },
+      ],
+    );
+    state().disputeQueue = [
+      [
+        { disputeId: "dp_A", state: "lost" },
+        { disputeId: "dp_B", state: "lost" },
+      ],
+    ];
+
+    await syncSellerLedgerForOrder("o1");
+
+    const perOrder = state().refusals.find(
+      (row: any) => row.movementKey === "order:o1:chargeback",
+    );
+    expect(perOrder?.amountMinor).toBe(20_000);
+    expect(perOrder?.detail).toContain("given up 20000 of its 45000");
+  });
+
+  it("writes that row once across three passes", async () => {
+    reset([{ disputeId: "dp_A", state: "lost" }], [
+      {
+        entryType: "chargeback_loss",
+        direction: "debit",
+        amountMinor: 20_000,
+        idempotencyKey: "order:o1:chargeback",
+        availableAt: null,
+        orderId: "o1",
+      },
+    ]);
+    state().disputeQueue = [
+      [{ disputeId: "dp_A", state: "lost" }],
+      [{ disputeId: "dp_B", state: "lost" }],
+      [
+        { disputeId: "dp_A", state: "lost" },
+        { disputeId: "dp_B", state: "lost" },
+      ],
+    ];
+
+    await syncSellerLedgerForOrder("o1");
+    await syncSellerLedgerForOrder("o1");
+    await syncSellerLedgerForOrder("o1");
+
+    expect(
+      state().refusals.filter((row: any) => row.movementKey === "order:o1:chargeback"),
+    ).toHaveLength(1);
+  });
 });
 
 describe("the shortfall is what the bank took, not what this service assumed", () => {
