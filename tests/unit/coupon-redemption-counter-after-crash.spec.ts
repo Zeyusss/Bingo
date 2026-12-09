@@ -23,7 +23,6 @@
 // lowering does after the deletes have committed. From the store's point of view that is
 // the same state a killed process leaves: rows gone, counter untouched, no index.
 import {
-  COUPON_REDEMPTION_ARCHIVE,
   COUPON_REDEMPTION_INDEX,
   collapseDuplicateRedemptionKeys,
   ensureCouponRedemptionIndex,
