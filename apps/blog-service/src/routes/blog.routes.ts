@@ -15,6 +15,7 @@ import {
   getAllPublishedBlogs,
   getBlogById,
   getBlogComments,
+  getMyCommentIds,
   addComment,
   toggleLike,
   getMyLike,
@@ -121,5 +122,15 @@ router.delete("/images/:fileId", blogAuthenticatedRateLimiter, isAuthenticated, 
 // that carries a limiter - a caller chooses the page, so the cost follows the
 // request rather than the row.
 router.get("/:blogId/comments", blogPublicRateLimiter, getBlogComments);
+// Row 439: the caller's own comment ids, behind the ordinary guards. The public
+// comments read above no longer names an account, so this is how the page knows
+// which of its comments are its own to edit.
+router.get(
+  "/:blogId/comments/mine",
+  blogAuthenticatedRateLimiter,
+  isAuthenticated,
+  isUser,
+  getMyCommentIds
+);
 router.get("/:blogId", blogPublicRateLimiter, getBlogById);
 export default router;
