@@ -6,6 +6,7 @@ import { useParams, useRouter } from 'next/navigation';
 import { formatEgp } from "@/utils/format-currency";
 import CaseRefundPanel from "./CaseRefundPanel";
 import { orderCouponUsedLabel, orderDiscountLine, orderDiscountParts } from "../../../utils/order-discount-line";
+import { adminRefundStateWord } from "../../../utils/order-refund-state";
 
 
 interface OrderItem {
@@ -109,6 +110,10 @@ const Page = () => {
   // one may wear the word. Same rule as the seller and buyer pages.
   const paid = order?.status === 'Paid' && !order?.refundStatus;
   const couponUsed = order ? orderCouponUsedLabel(order.couponCode, order.couponCodeUsed, order.createdAt) : null;
+  // Row 1360: the refund state the payload already carries, in the buyer's own words.
+  // Nothing moves an order off Paid when it is refunded, so the status line alone left
+  // an admin unable to tell a refunded order from a paid one from a charged-back one.
+  const refundWord = order ? adminRefundStateWord(order.refundStatus) : null;
   const [loading, setLoading] = useState(true);
   const [updating, setUpdating] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -270,6 +275,15 @@ const Page = () => {
                 <span className='font-semibold text-gray-300'>{paid ? 'Total Paid:' : 'Order total:'}</span>
                 <span className='font-bold text-blue-400'>{formatEgp(order.total)}</span>
               </div>
+              {refundWord && (
+                // The word, not the money: the amounts are their own row. Yellow is the
+                // colour this card already uses for the status that is not the good case
+                // (a refunded order's "Paid"), and green here would say the shop kept it.
+                <div className="flex items-center gap-2">
+                  <span className='font-semibold text-gray-300'>Refund:</span>
+                  <span className='font-bold text-yellow-400'>{refundWord}</span>
+                </div>
+              )}
               {order.discountAmount > 0 && (
                 // items-start, not items-center: a caveat can wrap to two or three lines, and a
                 // centred label then sits beside the middle line, with the value's first line
