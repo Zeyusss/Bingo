@@ -191,6 +191,15 @@ describe("GET /seller/api/get-seller/:id", () => {
     installFake();
   });
 
+  it("returns the nested reviewer id in the public HTTP response", async () => {
+    const res = await callGetSellerInfo();
+    const payload = res.body;
+    const review = payload.shop.reviews.find((r: any) => r.id === visibleReview.id);
+    expect(payload.success).toBe(true);
+    expect(review.user).toEqual({ name: "Nour", avatar: "https://cdn.test/nour.png" });
+    expect(JSON.stringify(payload)).not.toContain(VISIBLE_REVIEWER);
+  });
+
   it("does not return a review an admin hid", async () => {
     const res = await callGetSellerInfo();
     const body = JSON.stringify(res.body);
@@ -231,6 +240,14 @@ describe("GET /seller/api/get-seller/:id", () => {
     expect(Object.keys(reviewSelect)).not.toContain("hiddenReason");
     expect(Object.keys(reviewSelect)).not.toContain("userId");
     expect(Object.keys(args.select).every((k) => SHOP_FIELDS.has(k))).toBe(true);
+  });
+
+  it("does not select or serialize the reviewer account id", async () => {
+    const res = await callGetSellerInfo();
+    const reviewSelect = db.shops.findFirst.mock.calls[0][0].select.reviews.select;
+    expect(reviewSelect.user.select).not.toHaveProperty("id");
+    expect(JSON.stringify(res.body)).not.toContain(VISIBLE_REVIEWER);
+    expect(res.body.shop.reviews.some((r: any) => r.user.id)).toBe(false);
   });
 
   it("selects only id and url for the shop avatar, not the whole image row", async () => {
