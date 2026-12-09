@@ -246,6 +246,21 @@ describe("the guarded-write check", () => {
     expect(state[0].unprovable).toContain("computed");
   });
 
+  it("reports a helper whose returned data spreads something, instead of dropping the spread", () => {
+    const { findings } = run("caught-helper-data-spread");
+    const byFn: any = Object.fromEntries(findings.map((finding: any) => [finding.fn, finding]));
+    // Both writes are findings: a spread is not a way to leave the rule.
+    expect(Object.keys(byFn).sort()).toEqual(["mark", "stamp"]);
+    // The spread is what cannot be read, and the reason says so instead of
+    // claiming the data is not a helper call when it plainly is one.
+    expect(byFn.mark.unreadable).toBe(
+      "the data comes from a helper whose returned object spreads something this reader cannot see"
+    );
+    // A helper that writes its keys out is still read, so the report is about the
+    // spread and not about helpers.
+    expect(byFn.stamp.unreadable).toBeFalsy();
+  });
+
   it("reports a branch that resets the flag it reads", () => {
     expect(run("caught-catch-flag-reset").findings).toHaveLength(1);
   });

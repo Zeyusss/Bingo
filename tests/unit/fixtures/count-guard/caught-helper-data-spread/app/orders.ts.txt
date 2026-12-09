@@ -1,0 +1,16 @@
+// The data side read through a helper. The helper's returned literal is read
+// loosely, because a spread in it is the caller's own data coming back in - but
+// a spread the reader cannot follow used to be skipped without a word, so a
+// state field it carried was neither read nor reported (row 1296's failure in a
+// different reader). It is reported now, and a helper that writes its keys out
+// is still read exactly as before.
+const withBase = (base: any) => ({ ...base, status: "done" });
+const withStatus = (base: any) => ({ status: "done" });
+
+export const mark = async (prisma: any, id: string) => {
+  await prisma.orders.updateMany({ where: { id, status: "pending" }, data: withBase({ id }) });
+};
+
+export const stamp = async (prisma: any, id: string) => {
+  await prisma.orders.updateMany({ where: { id, status: "pending" }, data: withStatus({ id }) });
+};

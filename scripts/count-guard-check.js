@@ -1262,7 +1262,11 @@ function readShape(masked, code, at, kind, helpers, depth = 0, loose = false) {
     const readable = fromHelper.readable && (!fromArgument || fromArgument.readable);
     return kind === "where"
       ? { readable, guarded: fromHelper.guarded || Boolean(fromArgument && fromArgument.guarded) }
-      : { readable, state: fromHelper.state || Boolean(fromArgument && fromArgument.state) };
+      : {
+          readable,
+          state: fromHelper.state || Boolean(fromArgument && fromArgument.state),
+          spread: Boolean(fromHelper.spread || (fromArgument && fromArgument.spread)),
+        };
   }
 
   return unreadableShape(kind);
@@ -1308,7 +1312,12 @@ function readData(masked, code, open, { loose = false } = {}) {
   if (entries.length === 0) return { readable: true, state: false };
   for (const entry of entries) {
     if (entry.key === null) {
-      if (loose) continue;
+      // A spread inside a helper's returned data literal is a scope decision, not
+      // a read: this reader does not follow what a spread carries. At this tree
+      // the path is unreached, so a spread arriving here would be the first one.
+      // It is reported rather than dropped, because a key this reader skipped is
+      // indistinguishable from a key that was never there.
+      if (loose) return { readable: false, state: true, spread: true };
       return { readable: false, state: true };
     }
     if (STATE_NAME.test(entry.key)) return { readable: true, state: true };
@@ -1902,7 +1911,11 @@ function scanFile(relative, source, findings, helpers = new Map(), state = []) {
     }
     const unreadable =
       (where.readable ? "" : "the where clause is not an object literal, a variable, or a helper this reader can follow") ||
-      (data.readable ? "" : "the data is not an object literal, a variable, a helper call, or a ternary of those") ||
+      (data.readable
+        ? ""
+        : data.spread
+          ? "the data comes from a helper whose returned object spreads something this reader cannot see"
+          : "the data is not an object literal, a variable, a helper call, or a ternary of those") ||
       null;
 
     if (PLURAL.has(method)) {
