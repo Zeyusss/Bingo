@@ -23,9 +23,12 @@ jest.mock("apps/admin-ui/src/utils/axiosInstance", () => ({
 
 import axiosInstance from "apps/admin-ui/src/utils/axiosInstance";
 import {
+  COMPLETION_REFUSED_RECONCILIATION_REASON,
   DEFAULT_RECONCILIATION_REASON,
   DISPUTE_RECONCILIATION_REASON,
   LOST_CLAIM_RECONCILIATION_REASON,
+  PAYMENT_UNCONFIRMED_AT_EXPIRY_REASON,
+  PROVIDER_UNREACHABLE_AT_EXPIRY_REASON,
 } from "@packages/utils/reconciliation-reason";
 import ReconciliationQueuePage from "../../apps/admin-ui/src/app/dashboard/reconciliation/page";
 
@@ -404,4 +407,54 @@ it("keeps a total on one line instead of breaking the figure from its currency",
   expect(figure.className).toContain("whitespace-nowrap");
   const header = screen.getByRole("columnheader", { name: "Total" });
   expect(header.className).toContain("whitespace-nowrap");
+});
+
+describe("a row whose decision is owed on the expiry queue (row 1193)", () => {
+  // The clear route refuses these two kinds now, so a complete control here would be a button
+  // that always refuses. The row stays, says what it is waiting for, and points at the screen
+  // where the decision is recorded.
+  const expiryRows = () => [
+    row({
+      id: "ord_expiry_live",
+      reconciliationKind: "payment_unconfirmed_at_expiry",
+      reconciliationReason: PAYMENT_UNCONFIRMED_AT_EXPIRY_REASON,
+    }),
+    row({
+      id: "ord_expiry_unreadable",
+      reconciliationKind: "provider_unreachable_at_expiry",
+      reconciliationReason: PROVIDER_UNREACHABLE_AT_EXPIRY_REASON,
+    }),
+    row({
+      id: "ord_completion_refused",
+      reconciliationKind: "completion_refused",
+      reconciliationReason: COMPLETION_REFUSED_RECONCILIATION_REASON,
+    }),
+  ];
+
+  for (const width of [1280, 1024]) {
+    it(`offers no complete control for either kind at ${width}px, and still offers it for completion_refused`, async () => {
+      // jsdom has no layout, so the width is a container the tree renders inside rather than a
+      // measurement: what this pins is that the same three rows render the same way at both
+      // widths, and that the control's presence does not depend on the width. The real-browser
+      // render at these two widths is the UI reviewer's.
+      respondWith(expiryRows());
+      render(
+        <div style={{ width }}>
+          <ReconciliationQueuePage />
+        </div>,
+      );
+
+      await screen.findAllByText("Decision owed");
+
+      // Two rows say the decision is owed, one row still offers the action.
+      expect(screen.getAllByText("Decision owed")).toHaveLength(2);
+      expect(screen.getAllByText("Complete order")).toHaveLength(1);
+      // And the sentence names where the decision lives, once per row, so a person is not left
+      // with a true refusal and nowhere to go.
+      expect(screen.getAllByText(/dashboard\/reconciliation-work/)).toHaveLength(2);
+      // The rows themselves are not hidden: both reasons are on the screen.
+      expect(screen.getByText(/still reported this payment as open/)).toBeTruthy();
+      expect(screen.getByText(/could not be asked what this payment did/)).toBeTruthy();
+    });
+  }
 });

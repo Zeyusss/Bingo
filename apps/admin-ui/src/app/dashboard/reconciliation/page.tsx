@@ -25,6 +25,8 @@ import {
   COMPLETION_REFUSED_RECONCILIATION_REASON,
   isCompletionRefusedReconciliation,
   isLostClaimReconciliation,
+  isPaymentUnconfirmedAtExpiry,
+  isProviderUnreachableAtExpiry,
   isStrandedPaymentReconciliation,
 } from "@packages/utils/reconciliation-reason";
 import {
@@ -36,6 +38,33 @@ import { AlertTriangle, ChevronLeft, ChevronRight, Copy, RefreshCw } from "lucid
 import axiosInstance from "apps/admin-ui/src/utils/axiosInstance";
 
 const PAGE_SIZE = 20;
+
+/**
+ * Row 1193. Two stamps mean the decision is owed somewhere else.
+ *
+ * The sweep writes these when it could not establish that money was taken - the provider still
+ * reported the payment open, or the provider could not be asked at all - and the clear on this
+ * screen completes the order as Paid. The route now refuses that for both kinds, so the control
+ * here would be a button that always refuses: a lie, and the failure the reviewer found in
+ * #1131, where a true refusal told the person nothing they could do.
+ *
+ * So the row stays, says what it is waiting for, and points at the screen where the decision is
+ * recorded. Nothing on this screen writes for these rows: the decision is a record on the work
+ * item, and whatever it says has to happen happens through the order's own route.
+ */
+export const decisionOwedOnExpiryQueue = (row: {
+  reconciliationKind?: string | null;
+  reconciliationReason?: string | null;
+}): boolean => isPaymentUnconfirmedAtExpiry(row) || isProviderUnreachableAtExpiry(row);
+
+/** What this row is waiting for, in the words a person working it needs. */
+export const decisionOwedSentence = (row: {
+  reconciliationKind?: string | null;
+  reconciliationReason?: string | null;
+}): string =>
+  isPaymentUnconfirmedAtExpiry(row)
+    ? "The provider still reported this payment as open when the checkout window ended, so nothing here is a sale yet. The decision is owed on the expiry queue, at /dashboard/reconciliation-work: record what the payment did there, and this stamp leaves with it."
+    : "The provider could not be asked what this payment did when the checkout window ended, so nothing here is a sale yet. The decision is owed on the expiry queue, at /dashboard/reconciliation-work: record what the payment did there, and this stamp leaves with it.";
 
 export type ReconciliationQueueRow = {
   id: string;
@@ -621,6 +650,18 @@ const ReconciliationQueuePage = () => {
                             </span>
                             <p className="max-w-[18rem] text-[11px] leading-snug text-gray-500">
                               {onRecordRefusal(row)}
+                            </p>
+                          </div>
+                        ) : decisionOwedOnExpiryQueue(row) ? (
+                          <div className="flex flex-col items-end gap-1">
+                            <span className="whitespace-nowrap text-xs font-semibold text-gray-900">
+                              Decision owed
+                            </span>
+                            <p
+                              id={`expiry-decision-owed-${row.id}`}
+                              className="max-w-[18rem] text-[11px] leading-snug text-gray-500"
+                            >
+                              {decisionOwedSentence(row)}
                             </p>
                           </div>
                         ) : (
