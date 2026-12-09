@@ -204,6 +204,25 @@ describe("settlePendingRefund", () => {
     expect(claim.data.refundLastAttemptAt).toBeInstanceOf(Date);
   });
 
+  it("does not claim an attempt on a row the bank already took back", async () => {
+    // The mover guards itself rather than trusting each caller to have asked. The sweep's
+    // where excludes a lost row and the manual CLI reads the same projection, but a guard at
+    // the thing that reads the row is what stops the next caller being written without one,
+    // and a refund sent on a payment the bank already reversed pays the buyer twice.
+    const deps = makeDeps();
+    // The store answers the claim the way it would: a lost row matches nothing.
+    deps.prisma.orders.updateMany.mockResolvedValue({ count: 0 });
+    const lost = makeOrder({ chargebackLostAt: new Date(), chargebackLostMinor: 100_00 });
+
+    await settlePendingRefund(lost, deps);
+
+    const claim = deps.prisma.orders.updateMany.mock.calls[0][0];
+    expect(claim.where.AND).toEqual(expect.arrayContaining([chargebackLossAbsentWhere()]));
+    // A claim that matched nothing writes nothing, so no refund is sent on the row.
+    expect(deps.processRefund).not.toHaveBeenCalled();
+    expect(statusWrites(deps)).toEqual([]);
+  });
+
   it("does not count an attempt or tell the buyer when the provider could not be read", async () => {
     // The outage is not a fact about the refund. Counting it as an attempt burns
     // the backoff the retries depend on, and telling the buyer "we are still

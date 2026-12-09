@@ -144,6 +144,36 @@ describe("getRefundsNeedingAttention", () => {
     expect(queued({ refundStatus: "manual" })).toBe(true);
   });
 
+  it("tells a person why a stuck row carrying a loss is listed, instead of offering work", async () => {
+    // The row is listed on purpose: row 1298 tracks the missing exit. What it must not do is
+    // read like work, because the hand-payout guard refuses it - a person pressing it gets a
+    // 409 and files a support ticket for a row that says nothing is owed.
+    db.orders.findMany.mockResolvedValue([
+      {
+        id: "order-1",
+        status: "Cancelled",
+        paymentMethod: "Credit Card",
+        total: 300,
+        refundStatus: "pending",
+        refundAttempts: REFUND_QUEUE_STUCK_ATTEMPTS,
+        refundOwedMinor: 30000,
+        refundSettledMinor: 0,
+        chargebackLostAt: new Date(),
+        chargebackLostMinor: 30000,
+      },
+    ]);
+
+    const res = await call();
+
+    const row = body(res).orders[0];
+    expect(row.handPayoutBlocked).toBe(
+      "The bank already took this payment back, so nothing is owed. This row is listed so it can be reported.",
+    );
+    expect(row.handPayoutBlockedLost).toBe(true);
+    expect(row.canSettle).toBe(false);
+    expect(row.settleKind).toBeNull();
+  });
+
   it("holds the refunds a person has to act on, and the ones retrying cannot fix", async () => {
     await call();
 

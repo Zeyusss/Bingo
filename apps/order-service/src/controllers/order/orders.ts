@@ -4202,6 +4202,16 @@ export const getReconciliationQueue = async (
 // retried past the point where retrying can help, which look exactly like a
 // refund still in flight unless they are listed separately.
 export const REFUND_QUEUE_STATUSES = ["manual", "manual_pending"] as const;
+
+/**
+ * What a row says when it is listed with nothing left to do: a refund that stopped retrying
+ * on a payment the bank already took back. The row stays visible so a person can see and
+ * report it (the missing exit is tracked as row 1298). It is not work, and the hand-payout
+ * guard refuses it, so the sentence must not read like an instruction: a row that reads like
+ * work whose first move is a 409 is a support ticket.
+ */
+export const REFUND_QUEUE_LISTED_AFTER_LOSS_NOTE =
+  "The bank already took this payment back, so nothing is owed. This row is listed so it can be reported.";
 // The reconciliation job retries a pending refund on a fixed backoff:
 // REFUND_RETRY_BACKOFF_MS in order-lifecycle.job.ts has four steps, so the
 // attempt count that never gets a backoff - the first one the job will not
@@ -4280,10 +4290,21 @@ export const getRefundsNeedingAttention = async (
           // refund the provider may still be sending that a case then refused is not
           // work for a person either, and this arm reads the order's status alone just
           // as that one does (row 905's review, one arm over).
+          // No loss clause here, and the asymmetry is deliberate. This arm exists for a row
+          // that has run out of retries and has nobody else to settle it: a row that is
+          // pending with a loss and four attempts is a row with no exit, and hiding it would
+          // turn something a person can see and report into something nothing shows. The
+          // missing exit is tracked as row 1298. The hand-payout guard already refuses the
+          // payout on the loss, so what shows here is a display, not a way to send money.
           ...(refusedOrderIds.length ? { id: { notIn: refusedOrderIds } } : {}),
         },
         // The order a case decided and nobody has settled yet, whatever the
         // provider's own event wrote on the row afterwards.
+        //
+        // This arm keeps no loss clause for the same reason as the arm above: a case that
+        // decided a refund on a payment the bank then took back still has to be visible so a
+        // person can close it, and the hand-payout guard refuses the payout on the loss. A
+        // display is not a payout.
         ...(caseOrderIds.length ? [{ id: { in: caseOrderIds } }] : []),
       ],
     };
@@ -4342,9 +4363,22 @@ export const getRefundsNeedingAttention = async (
         // action the route will not take - and cannot tell a person to send money
         // the bank already took back.
         const disputeBlock = handPayoutBlockedByDispute(order);
+        // A row pending with a loss and no retries left has no exit, and it is listed on
+        // purpose so it can be seen and reported (row 1298). Its message says that instead
+        // of the refusal, because a person should not have to press a row to learn that
+        // nothing is owed.
+        const listedAfterLoss =
+          disputeBlock.blocked &&
+          disputeBlock.lost &&
+          order.refundStatus === "pending" &&
+          Number(order.refundAttempts ?? 0) >= REFUND_QUEUE_STUCK_ATTEMPTS;
         return {
         ...order,
-        handPayoutBlocked: disputeBlock.blocked ? disputeBlock.message : null,
+        handPayoutBlocked: disputeBlock.blocked
+          ? listedAfterLoss
+            ? REFUND_QUEUE_LISTED_AFTER_LOSS_NOTE
+            : disputeBlock.message
+          : null,
         // Lost or merely open: the row says which, because only one of the two
         // means the money has actually gone back.
         handPayoutBlockedLost: disputeBlock.blocked ? disputeBlock.lost : null,
