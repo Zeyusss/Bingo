@@ -186,4 +186,25 @@ describe.each(templates)("$name", (t) => {
     expect(html).not.toContain(MANUAL);
     expect(html).toContain("You do not need to do anything.");
   });
+
+  it("titles every arm with the same neutral document title, never \"and Refunded\"", () => {
+    // The title is neutral on purpose. The subject names the arm, and a per-arm title
+    // is one more surface that goes false when an arm is added or its meaning shifts.
+    // The fixed "Order Cancelled and Refunded" said the one thing the manual, pending
+    // and not-sent arms cannot say.
+    const titleOf = (flags: Record<string, any>) =>
+      /<title>([^<]*)<\/title>/.exec(render(t, flags))?.[1];
+
+    const arms: Array<Record<string, any>> = [
+      { refunded: true },
+      { refundManual: true },
+      { refundPending: true },
+      { refundManual: false },
+      {},
+    ];
+    for (const flags of arms) {
+      expect(titleOf(flags)).toBe("Order Cancelled - Bingo");
+      expect(titleOf(flags)).not.toMatch(/Refunded/);
+    }
+  });
 });
