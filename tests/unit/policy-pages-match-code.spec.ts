@@ -19,6 +19,16 @@ describe("policy pages match what the code does", () => {
     expect(sellers).not.toMatch(/automatically covered/i);
   });
 
+  it("states that COD orders may qualify for cases without promising a refund", () => {
+    expect(buyer).toContain("Cash on delivery orders may qualify for a case, subject to the same eligibility rules.");
+    expect(buyer).not.toContain("Cash on delivery orders are covered.");
+    // The eligibility rule has no payment-method exclusion; case outcomes are
+    // separately decided and can be a partial refund, no refund, or replacement.
+    expect([...DECISION_OUTCOMES]).toEqual(expect.arrayContaining([
+      "full_refund", "partial_refund", "no_refund", "replacement",
+    ]));
+  });
+
   it("lists the payment methods checkout takes, from the same list the cart panel reads", () => {
     expect(CHECKOUT_PAYMENT_METHODS.map((method) => method.id)).toEqual(["card", "cash"]);
     expect(buyer).toContain("CHECKOUT_PAYMENT_METHODS");
