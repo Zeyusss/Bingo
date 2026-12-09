@@ -51,8 +51,14 @@ export type OrderPaymentSummary = {
   /**
    * What the total line is called. It answers "was this order ever paid?", not
    * "is it still paid?": a fully refunded order was paid, and calling its total
-   * "Order total" there would tell an operator it never was. Only an order that
-   * never took money reads "Order total:".
+   * "Order total" there would tell an operator it never was.
+   *
+   * The label follows the order's status where nothing has happened to the
+   * money, so a paid order reads "Total Paid:" even at 0.00 and an unpaid one
+   * reads "Order total:"; every arm that reports a refund reads "Total Paid:"
+   * because a refund is proof the order took money. A fully discounted order is
+   * never marked Paid today, so it reads "Order total:"; one that did reach Paid
+   * would read "Total Paid: 0.00", which is a copy question, not a labelling one.
    */
   totalLabel: "Total Paid:" | "Order total:";
   /** How much came back, in EGP. Present only when the row records an amount. */
@@ -149,9 +155,13 @@ export const orderPaymentSummary = (
   // reopen it quietly, so it is written down here.
   if (refundStatus === "disputed") {
     const atRisk = toEgp(net);
+    // "Refunded in full" is a claim about money that went back, so it needs an
+    // order that took money. A zero-total order - a fully discounted one - has
+    // net 0 with nothing refunded, and net <= 0 alone would describe it as
+    // refunded in full.
     return {
       statusText:
-        net <= 0
+        total > 0 && net <= 0
           ? `${status}, refunded in full, payment disputed`
           : refunded > 0
             ? `${status}, partly refunded, payment disputed`

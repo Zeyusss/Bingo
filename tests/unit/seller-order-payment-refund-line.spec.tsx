@@ -240,6 +240,17 @@ it("prints no at-risk figure when the bank has nothing left to take", async () =
   expect(screen.getByText(/nothing left of this order for it to take back/)).toBeTruthy();
 });
 
+it("does not call a zero-total order refunded in full when it is disputed", async () => {
+  // A fully discounted order took no money, so net is 0 with nothing refunded.
+  // net <= 0 alone would read "refunded in full" about money nobody took.
+  await renderWith(order({ total: 0, refundStatus: "disputed" }));
+
+  expect(screen.getByText("Paid, payment disputed")).toBeTruthy();
+  expect(screen.queryByText(/refunded in full/)).toBeNull();
+  expect(screen.queryByText("Refunded:")).toBeNull();
+  expect(screen.queryByText("At risk:")).toBeNull();
+});
+
 it("says nothing is left to take when more went back than the order took", async () => {
   // A settled refund larger than the order: the anomaly is still visible, because
   // 550.00 prints above a total of 500.00, and the sentence stays true.
