@@ -1,0 +1,27 @@
+// Rule C, and the quote class is not part of the rule (row 1296).
+//
+// The value reader matched a double-quoted literal only, so a transition written
+// in single quotes fell through as "computed here" and left the pairing check
+// without ever being read. These three writes are the same code with different
+// punctuation: two transitions that have to be checked, and one value that is not
+// a transition at all and has to be left alone.
+export const parkForAPerson = async (prisma: any, orderId: string) => {
+  await prisma.orders.updateMany({
+    where: { id: orderId, refundStatus: 'pending' },
+    data: { refundStatus: 'manual', refundNote: 'A person owes this money.' },
+  });
+};
+
+export const closeAsRefunded = async (prisma: any, orderId: string) => {
+  await prisma.orders.updateMany({
+    where: { id: orderId, refundStatus: 'manual' },
+    data: { refundStatus: 'refunded', refundOwedMinor: null, refundNote: null },
+  });
+};
+
+export const backToWaiting = async (prisma: any, orderId: string) => {
+  await prisma.orders.updateMany({
+    where: { id: orderId, refundStatus: 'manual' },
+    data: { refundStatus: 'pending', refundNote: 'Waiting on the provider.' },
+  });
+};

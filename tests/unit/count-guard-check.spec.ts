@@ -196,6 +196,21 @@ describe("the guarded-write check", () => {
     expect(state[0].supplied).toBe("");
   });
 
+  it("reads a single-quoted state value, so a transition is not exempt by punctuation", () => {
+    // Row 1296: the value reader matched a double-quoted literal only, so 'manual'
+    // fell through as "computed here" and the write left the pairing check unread.
+    // Punctuation is not meaning: both quote classes name the same value.
+    const { state } = run("state-single-quoted");
+    const missing = state.map((item: any) => `${item.fn} ${item.missing ?? item.unprovable}`).sort();
+    expect(missing).toEqual([
+      "closeAsRefunded writes orders.refundStatus \"refunded\" without refundedMinor set",
+      "parkForAPerson writes orders.refundStatus \"manual\" without refundOwedMinor set",
+    ]);
+    // The third write sets 'pending', which is not a transition, so it is read and
+    // then left alone rather than reported.
+    expect(state.some((item: any) => item.fn === "backToWaiting")).toBe(false);
+  });
+
   it("names the write that supplies the field when the transition is a pair", () => {
     const { state } = run("state-paired-transition");
     expect(state).toHaveLength(1);
