@@ -15,13 +15,13 @@ export default function Page() {
           Bingo connects thoughtful consumers with creative entrepreneurs. It’s
           an ecosystem where people of all backgrounds inspire each other and
           build relationships through making, selling, and buying unique goods.
-          We want everyone on Masry to feel safe, and our priority is fostering
+          We want everyone on Bingo to feel safe, and our priority is fostering
           an inclusive environment. This policy explains the kind of behavior we
-          prohibit on Masry to make sure we all have a positive experience.
+          prohibit on Bingo to make sure we all have a positive experience.
         </p>
         <p className="text-gray-500 ">
-          This policy is a part of our Terms of Use. By using Masry, you’re
-          agreeing to this policy and our Terms of Use. Masry prohibits the use
+          This policy is a part of our Terms of Use. By using Bingo, you’re
+          agreeing to this policy and our Terms of Use. Bingo prohibits the use
           of our Services to discriminate against people based on the following
           personal attributes (collectively, “protected classes”):
         </p>
@@ -52,16 +52,16 @@ export default function Page() {
         <p className="text-gray-500 ">
           It is your responsibility to know your local laws and any other legal
           regulations on discrimination that might apply to you. Additionally,
-          Masry does not allow hateful content, including hate speech. Hate
+          Bingo does not allow hateful content, including hate speech. Hate
           speech occurs when violent or degrading language is directed at a
           person or group based on their one or more protected group attributes.
         </p>
         <p className="text-gray-500 ">
-          Whether you’re engaging with public features on Masry, such as listing
+          Whether you’re engaging with public features on Bingo, such as listing
           items, using community spaces, and writing reviews, or having direct
-          communication with other members of the Masry community, such as via
+          communication with other members of the Bingo community, such as via
           Messages, discrimination and hateful content are not allowed. As a
-          seller on Masry, your shop content, including shop announcements and
+          seller on Bingo, your shop content, including shop announcements and
           shop policies, cannot display discriminatory behavior toward protected
           classes. Examples of prohibited behavior include, but are not limited
           to:
@@ -98,12 +98,12 @@ export default function Page() {
       <div className=" bg-gray-45 hover:bg-white transition-all duration-300  border-l-4 border-orange-400 p-5 rounded-lg shadow-lg">
         <h2 className="text-xl font-semibold text-gray-700 mb-3">Reporting</h2>
         <p className="text-gray-500 leading-relaxed">
-          If you think discrimination or hateful content has occurred on Masry,
-          please report it by contacting Masry through the Help Center, and we
-          will investigate. If you see a listing on Masry which you believe
+          If you think discrimination or hateful content has occurred on Bingo,
+          please report it by contacting Bingo through the Help Center, and we
+          will investigate. If you see a listing on Bingo which you believe
           violates our Prohibited Items Policy, including prohibited hate items,
           we encourage you to flag the item by using the Report this item to
-          Masry link at the bottom of each listing page. We have a timely review
+          Bingo link at the bottom of each listing page. We have a timely review
           process for all reports.
         </p>
       </div>
