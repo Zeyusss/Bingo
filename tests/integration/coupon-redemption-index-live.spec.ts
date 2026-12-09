@@ -169,6 +169,12 @@ describe("the coupon redemption key, against a real server", () => {
     expect(recordIds.sort()).toEqual([newer.id, newest.id].sort());
     for (const record of records) {
       expect(String(record.keptId?.$oid ?? record.keptId)).toBe(oldest.id);
+      // Stored as a date, not as the ISO string Prisma writes when a JS Date goes through a raw
+      // command: a row whose createdAt is a string is a row Prisma cannot read back, so the
+      // record would not be the copy it claims to be.
+      expect(typeof record.createdAt).toBe("object");
+      expect(record.createdAt).toHaveProperty("$date");
+      expect(record.removedAt).toHaveProperty("$date");
     }
     // And the guard is now real for that key: the row just removed cannot come back.
     expect((await insert({ orderId: { $oid: ORDER }, dedupeKey: key() })).code).toBe(11000);

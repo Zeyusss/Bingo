@@ -180,10 +180,11 @@ describe("the coupon redemption key, built at boot (row 698)", () => {
       couponId: { $oid: "64b000000000000000000003" },
       orderId: { $oid: "64b000000000000000000001" },
       dedupeKey: KEY,
-      createdAt: "2026-01-02T00:00:00.000Z",
+      createdAt: { $date: "2026-01-02T00:00:00.000Z" },
       removedBy: COUPON_REDEMPTION_INDEX,
     });
-    expect(archived.removedAt).toEqual(expect.any(String));
+    // A date, not a string: the record is insertable back as it is.
+    expect(archived.removedAt).toEqual({ $date: expect.any(String) });
   });
 
   it("keeps the oldest row of a group, which is the first the database sorted", async () => {

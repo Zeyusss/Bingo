@@ -191,11 +191,13 @@ const archiveRow = async (
         userId: { $oid: row.userId },
         orderId: row.orderId ? { $oid: row.orderId } : null,
         dedupeKey: row.dedupeKey,
-        // A string, not a Date: Prisma serialises a JS Date in a raw command as an ISO string
-        // anyway, and the archive is read by a person or a script, never by the client.
+        // `$date`, not a JS Date and not an ISO string: Prisma serialises a JS Date in a raw
+        // command as a string, and a row whose `createdAt` is a string is a row Prisma cannot
+        // read (measured: P2023 "Failed to convert ... to 'DateTime'" on the next findMany). The
+        // record is meant to be insertable back as it is, so the date is stored as a date.
         createdAt:
-          row.createdAt instanceof Date ? row.createdAt.toISOString() : (row.createdAt ?? null),
-        removedAt: new Date().toISOString(),
+          row.createdAt instanceof Date ? { $date: row.createdAt.toISOString() } : null,
+        removedAt: { $date: new Date().toISOString() },
         removedBy: COUPON_REDEMPTION_INDEX,
       },
     ],
@@ -260,6 +262,17 @@ export const collapseDuplicateRedemptionKeys = async (
 const isDuplicateKeyError = (error: unknown): boolean =>
   /E11000|DuplicateKey/i.test(String((error as Error)?.message ?? error));
 
+/**
+ * The server's own words, cut down to the part an operator can use. Prisma wraps a raw command
+ * failure in several lines and an index-build id; what matters is the key it refused on.
+ */
+const refusalDetail = (error: unknown): string => {
+  const message = String((error as Error)?.message ?? error).replace(/\s+/g, " ").trim();
+  const key = /dup key: (\{[^}]*\})/.exec(message);
+  if (key) return key[1];
+  return message.length > 240 ? `${message.slice(0, 240)}...` : message;
+};
+
 const ATTEMPTS = 3;
 
 /**
@@ -286,7 +299,7 @@ export const ensureCouponRedemptionIndex = async (
   const named = existing.find((index) => String(index?.name ?? "") === COUPON_REDEMPTION_INDEX);
   if (named) {
     throw new Error(
-      `${COLLECTION} carries an index named ${COUPON_REDEMPTION_INDEX} that is not a unique partial key on dedupeKey (key ${JSON.stringify(named.key)}, unique ${String(named.unique)}, filter ${JSON.stringify(named.partialFilterExpression)}). ` +
+      `${COLLECTION} carries an index named ${COUPON_REDEMPTION_INDEX} that is not a unique partial key on dedupeKey (key ${JSON.stringify(named.key)}, unique ${named.unique === true}, filter ${JSON.stringify(named.partialFilterExpression ?? null)}). ` +
         `This service will not treat an index it did not build as the guard: drop it and start again, and the boot builds the one the row settled on.`,
     );
   }
@@ -315,7 +328,7 @@ export const ensureCouponRedemptionIndex = async (
       if (attempt === ATTEMPTS) {
         throw new Error(
           `${COUPON_REDEMPTION_INDEX} could not be built: a key was held by more than one redemption row on every one of ${ATTEMPTS} attempts, so a writer kept landing duplicates while the collection was being cleaned up. ` +
-            `The service does not serve without the key. Stop the writers that are completing orders, start this one, and it builds the index on the way up. (${String((error as Error)?.message ?? error)})`,
+            `The service does not serve without the key: stop the writers that are completing orders and start this one, and it builds the index on the way up. (${refusalDetail(error)})`,
           { cause: error },
         );
       }
