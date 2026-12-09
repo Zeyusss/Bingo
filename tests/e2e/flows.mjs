@@ -1909,17 +1909,33 @@ await check("a provider silent on the reads cannot hold a refund request open ei
   // accepts it lets the defect back in green, which is the one thing a flow written
   // for this row must not do.
   //
-  // Tying it to the status keeps one guard and stops asserting more than the route
-  // contracts. A 200 leaves Cancelled with a manual row. A 502 is not one shape: the
-  // route has three exits and one of them, `blocked`, deliberately leaves the order
-  // Cancelled with the refund marked for manual settling and raises an alert - so a
-  // 502 is "anything except refunded and except pending", not "untouched". Demanding
-  // `Paid` there would fail on a state the route calls correct.
+  // The two arms assert different things because the route answers them differently.
+  //
+  // A 200 on this arm is one shape. The pre-send check could not read the provider, so
+  // nothing was sent and no machine will send it, and the row goes in front of a person:
+  // Cancelled with refundStatus "manual". "pending" is not accepted there, and that is
+  // the point of the arm - `made.length === 0` above says no create was attempted, so
+  // nothing was sent, and pending would claim the provider holds a refund it never
+  // received. That is the state this row exists to remove; a flow that accepts it lets
+  // the defect back in green.
+  //
+  // A 502 is three exits and one predicate cannot describe them:
+  //   `reverted`         (orders.ts:5833) puts the order back and clears the refund
+  //                      status (orders.ts:5681), so Paid with none;
+  //   `changed-elsewhere`(:5840) matched nothing, so the row is whatever another writer
+  //                      left it as and no shape can be asserted;
+  //   `blocked`          (:5846) rolled the undo back, so the cancel's own
+  //                      `refundStatus: "pending"` (order-cancel.ts:158) stands - the
+  //                      reconciliation job retries it and only hands it to a person
+  //                      after 24 hours.
+  // So the 502 arm asserts the one thing true of all three: the record does not claim
+  // money moved. Allowing `pending` there costs nothing, because no create is attempted
+  // on this arm and the defect state cannot enter through the 502 door.
   expect(r.status === 200 || r.status === 502, `the cancel answered ${r.status} with the reads silent`);
   const coherent =
     r.status === 200
       ? after.status === "Cancelled" && after.refundStatus === "manual"
-      : after.refundStatus !== "refunded" && after.refundStatus !== "pending";
+      : after.refundStatus !== "refunded";
   expect(
     coherent,
     `the cancel answered ${r.status} and left ${after.status} with refund status ${after.refundStatus}`,
