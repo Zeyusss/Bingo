@@ -167,7 +167,13 @@ export const getHelpRequest = async (req: Request, res: Response, next: NextFunc
     const openCase = await prisma.order_cases.findFirst({
       where: { orderId: order.id, status: { in: ["open", "awaiting_seller"] } },
     });
-    const eligibility = caseEligibility({ order, helpRequest, openCase, now: new Date() });
+    // Row 1185: the order's decided case, so a second one cannot open over a question
+    // already answered. Read here rather than inside the rule, which is pure.
+    const decidedCase = await prisma.order_cases.findFirst({
+      where: { orderId: order.id, status: { in: ["decided", "closed"] } },
+      orderBy: { decidedAt: "desc" },
+    });
+    const eligibility = caseEligibility({ order, helpRequest, openCase, decidedCase, now: new Date() });
     return res.status(200).json({
       helpRequest,
       openCase,
@@ -534,7 +540,13 @@ export const openCase = async (req: Request, res: Response, next: NextFunction) 
     const openCase = await prisma.order_cases.findFirst({
       where: { orderId: order.id, status: { in: ["open", "awaiting_seller"] } },
     });
-    const eligibility = caseEligibility({ order, helpRequest, openCase, now: new Date() });
+    // Row 1185: the order's decided case, so a second one cannot open over a question
+    // already answered. Read here rather than inside the rule, which is pure.
+    const decidedCase = await prisma.order_cases.findFirst({
+      where: { orderId: order.id, status: { in: ["decided", "closed"] } },
+      orderBy: { decidedAt: "desc" },
+    });
+    const eligibility = caseEligibility({ order, helpRequest, openCase, decidedCase, now: new Date() });
     if (!eligibility.allowed) {
       const messages: Record<string, string> = {
         no_help_request: "Message the seller first: a case opens 48 hours after you do.",

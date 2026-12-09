@@ -144,6 +144,7 @@ export type EligibilityReason =
   | "order_refunded"
   | "order_disputed"
   | "case_already_open"
+  | "case_already_decided"
   | "funds_frozen"
   | "no_estimate"
   | "in_transit";
@@ -170,6 +171,14 @@ export const BUYER_REASON_SENTENCES: Record<EligibilityReason, string> = {
   // what is happening to their money (row 1104).
   order_disputed: "Your bank has taken this payment back through a chargeback, so a case cannot be opened for it.",
   case_already_open: "This order already has a case open.",
+  // Row 1185: the case on this order is over, and a new one would be a second window on
+  // a question already answered. The sentence stops at the two facts the order can show.
+  // It names no way back on purpose: reopening is an admin control that refuses when money
+  // went out, and the buyer's app has no route to ask for one, so a decided case is a dead
+  // end for the buyer today. "Can be reopened" would send them looking for a control that
+  // is not on their screen, or believing someone had already picked it up.
+  case_already_decided:
+    "This order already has a case that was decided. A second case cannot be opened for it.",
   funds_frozen: "This order already has money held for a case.",
   no_estimate:
     "This order has no delivery date yet, so a case for a parcel that never arrived cannot open.",
@@ -229,6 +238,27 @@ export const caseEligibility = (input: {
    * open case on the order refuses another, whatever the request says.
    */
   openCase?: { id: string } | null;
+  /**
+   * A case on this order that has been decided, read from order_cases by the caller.
+   *
+   * Row 1185. An open case refuses another, and a decided one left the order looking
+   * like one that never had a case: the flag on the request says only that this request
+   * was answered, the freeze is cleared on decision, and an order whose decision took no
+   * money carries no refundStatus to trip the refund refusal - so a fresh help request
+   * passed the gate and the buyer got a second window on a question already answered.
+   * The gate refuses a new case whatever its type, and the sentence states the two facts
+   * and promises nothing beyond them: the app has no buyer-facing route to ask for the
+   * case to be looked at again, so it does not pretend there is one.
+   *
+   * Read after the open case and before the request's own flag. The flag is written once,
+   * when the request opens the case, and nothing clears it, so the request that opened a
+   * now-decided case still carries it: checking the flag first answered
+   * "case_already_open" - and the buyer's case page prints that sentence - for a case
+   * that is over. The status read here is the live truth about whether a case is
+   * running, which makes the flag the redundant check of the two, and the flag is kept
+   * as it is because it records which request opened the case.
+   */
+  decidedCase?: { id: string; status?: string | null; decidedAt?: Date | null } | null;
   now: Date;
 }): Eligibility => {
   const { order, helpRequest, now } = input;
@@ -247,8 +277,20 @@ export const caseEligibility = (input: {
     return { allowed: false, reason: "order_disputed" };
   }
   if (order?.refundStatus) return { allowed: false, reason: "order_refunded" };
-  if (helpRequest.caseOpenedAt) return { allowed: false, reason: "case_already_open" };
+  // A running case speaks first: it is the state a buyer can still act on today.
   if (input.openCase) return { allowed: false, reason: "case_already_open" };
+  // Then the decided case, before the request's own flag and before the freeze. The flag
+  // only records that a request opened a case and nothing clears it, so after a decision
+  // the request that opened the case still carries it and would answer "a case is open"
+  // for a case that is over - which is the sentence the buyer's page prints. The freeze is
+  // cleared when the decision is written, so it cannot describe a decided case either.
+  // "closed" counts as decided: the status machine moves a decided case to closed when it
+  // is finished, and neither is open any more.
+  if (input.decidedCase) return { allowed: false, reason: "case_already_decided" };
+  // The flag keeps its guard for the one state it can still be reached in: a request
+  // marked caseOpenedAt with no case row at all, which is a data fault and not a buyer's
+  // situation.
+  if (helpRequest.caseOpenedAt) return { allowed: false, reason: "case_already_open" };
   if (order?.fundsFrozenAt) return { allowed: false, reason: "funds_frozen" };
 
   // A not-received case is a claim that the promise was broken, so the promise has

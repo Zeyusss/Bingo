@@ -284,6 +284,96 @@ describe("a case is per order, not per request", () => {
     expect(result).toEqual({ allowed: false, reason: "case_already_open" });
   });
 
+  it("refuses a second case once one has been decided on the order", () => {
+    // Row 1185. The gate read only a case that is open now, so a decided case left the
+    // order looking like one that never had a case: the request's flag says only that
+    // this request was answered, the freeze is cleared on decision, and a fresh request
+    // passed the gate - a second window on a question already answered.
+    const result = caseEligibility({
+      order,
+      helpRequest: unlockedRequest,
+      decidedCase: { id: "case-1", status: "decided", decidedAt: at("2026-03-04T09:00:00Z") },
+      now,
+    });
+
+    expect(result).toEqual({ allowed: false, reason: "case_already_decided" });
+  });
+
+  it("refuses it whatever the second problem is, because the order has had its case", () => {
+    const result = caseEligibility({
+      order,
+      helpRequest: { ...unlockedRequest, type: "not_as_described" },
+      decidedCase: { id: "case-1", status: "closed", decidedAt: at("2026-03-04T09:00:00Z") },
+      now,
+    });
+
+    expect(result.reason).toBe("case_already_decided");
+  });
+
+  it("keeps the open case's own refusal when the order has one running", () => {
+    // The two are not interchangeable: one says a case is running, the other that the
+    // order's case is over.
+    const result = caseEligibility({ order, helpRequest: unlockedRequest, openCase: { id: "case-1" }, now });
+    expect(result.reason).toBe("case_already_open");
+  });
+
+  it("answers the request that opened a decided case with the decided refusal, not the open one", () => {
+    // The buyer's real path after a decision. caseOpenedAt is written once, when the
+    // request opens the case, and nothing clears it, so the order's latest request still
+    // carries the flag once its case is decided. Checking the flag first answered "a case
+    // is open" - which is what the buyer's case page printed - for a case that is over.
+    const openedThenDecided = { ...unlockedRequest, caseOpenedAt: at("2026-03-02T09:00:00Z") };
+
+    const result = caseEligibility({
+      order,
+      helpRequest: openedThenDecided,
+      decidedCase: { id: "case-1", status: "decided", decidedAt: at("2026-03-04T09:00:00Z") },
+      now,
+    });
+
+    expect(result).toEqual({ allowed: false, reason: "case_already_decided" });
+  });
+
+  it("answers the decided refusal when money is still marked frozen on the order", () => {
+    // The freeze is cleared when the decision is written, so this pair should not occur;
+    // if it does, the case is over and the decided sentence is the true one, not a freeze
+    // a buyer would read as a case in progress.
+    const result = caseEligibility({
+      order: { ...order, fundsFrozenAt: at("2026-03-02T09:00:00Z") },
+      helpRequest: unlockedRequest,
+      decidedCase: { id: "case-1", status: "decided", decidedAt: at("2026-03-04T09:00:00Z") },
+      now,
+    });
+
+    expect(result.reason).toBe("case_already_decided");
+  });
+
+  it("still answers a running case with the open refusal while the flag is set", () => {
+    // The same request, before the decision: the flag and the order agree, and the open
+    // refusal is the true one.
+    const result = caseEligibility({
+      order,
+      helpRequest: { ...unlockedRequest, caseOpenedAt: at("2026-03-02T09:00:00Z") },
+      openCase: { id: "case-1" },
+      now,
+    });
+
+    expect(result.reason).toBe("case_already_open");
+  });
+
+  it("tells the buyer the order's case was decided, and that a second one cannot open", () => {
+    // Two facts and nothing else. The reopen control is admin-only and refuses when money
+    // went out, and the buyer's app has no route to ask for one, so the sentence promises no
+    // way back: "can be reopened" reads as a control the buyer can reach, or as someone
+    // already looking at it.
+    const sentence = buyerReasonSentence("case_already_decided");
+    expect(sentence).toBeTruthy();
+    expect(sentence).toContain("decided");
+    expect(sentence).toContain("second case cannot be opened");
+    expect(sentence!.toLowerCase()).not.toContain("reopen");
+    expect(sentence as string).not.toMatch(/support/i);
+  });
+
   it("says the same thing as the request's own flag, because it is the same refusal", () => {
     const byFlag = caseEligibility({ order, helpRequest: { ...unlockedRequest, caseOpenedAt: at("2026-03-02T09:00:00Z") }, now });
     const byOrder = caseEligibility({ order, helpRequest: unlockedRequest, openCase: { id: "case-1" }, now });
@@ -371,6 +461,7 @@ it("gives every eligibility reason a buyer sentence, and points at no support ro
     "order_refunded",
     "order_disputed",
     "case_already_open",
+    "case_already_decided",
     "funds_frozen",
     "no_estimate",
     "in_transit",
