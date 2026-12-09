@@ -46,3 +46,84 @@ export const NON_CANCELLABLE_DELIVERY_STATUSES = ["Packed", "Shipped", "Out for 
 
 export const isCancellableDeliveryStatus = (deliveryStatus?: string | null): boolean =>
   !deliveryStatus || !(NON_CANCELLABLE_DELIVERY_STATUSES as readonly string[]).includes(deliveryStatus);
+
+// The five steps a delivery walks through, in the order they happen. Cancelled
+// is a member of DeliveryStatus but not a step, which is exactly why the seller
+// page's stepper used to render nothing for it: the page held this list by hand
+// and asked indexOf, so every status outside it answered -1 and drew five grey
+// circles with nothing marked (row 892).
+export const DELIVERY_STEPS = [
+  "Ordered",
+  "Packed",
+  "Shipped",
+  "Out for Delivery",
+  "Delivered",
+] as const;
+
+export type DeliveryStep = (typeof DELIVERY_STEPS)[number];
+
+// What a stored status means to a screen. Three answers, and every member of
+// DeliveryStatus has one, because this is a Record rather than a search: a
+// status added to the vocabulary later fails to compile until it is answered
+// here, instead of falling through to a blank or a -1 at render time.
+export type DeliveryProgress =
+  | { kind: "step"; index: number; label: DeliveryStep }
+  | { kind: "cancelled" }
+  | { kind: "unrecognised" };
+
+export const DELIVERY_PROGRESS: Record<DeliveryStatus, DeliveryProgress> = {
+  Ordered: { kind: "step", index: 0, label: "Ordered" },
+  Packed: { kind: "step", index: 1, label: "Packed" },
+  Shipped: { kind: "step", index: 2, label: "Shipped" },
+  "Out for Delivery": { kind: "step", index: 3, label: "Out for Delivery" },
+  Delivered: { kind: "step", index: 4, label: "Delivered" },
+  Cancelled: { kind: "cancelled" },
+};
+
+// Absent reads as "Ordered", which is what the header above says every consumer
+// already does for a row written before the column existed. A string that is not
+// in the vocabulary answers "unrecognised" rather than being folded into a step:
+// a screen that shows "Ordered" for a status nobody has written is the same
+// defect as the -1, one step quieter.
+export const deliveryProgressOf = (status?: string | null): DeliveryProgress => {
+  if (!status) return DELIVERY_PROGRESS.Ordered;
+  return isDeliveryStatus(status) ? DELIVERY_PROGRESS[status] : { kind: "unrecognised" };
+};
+
+// The status a row means when it carries none. Named so the two screens say the
+// same thing about the same row instead of one of them inventing "Processing",
+// which no order has ever held (row 893).
+export const deliveryStatusOrOrdered = (status?: string | null): DeliveryStatus =>
+  isDeliveryStatus(status) ? status : "Ordered";
+
+// The words a buyer reads for a status. Total over the vocabulary, with an
+// honest answer for a value that is not in it.
+export const deliveryLabelOf = (status?: string | null): string => {
+  if (!status) return "Ordered";
+  return isDeliveryStatus(status) ? status : "Status not recognised";
+};
+
+// The badge classes for the same statuses, beside the words so the colour and
+// the word cannot be chosen from two different opinions. Packed and Out for
+// Delivery used to fall to the default grey: the buyer's card had no arm for
+// either, so an order on its way looked like an order nobody had touched.
+export const DELIVERY_CLASS: Record<DeliveryStatus, string> = {
+  Ordered: "bg-gray-100 text-gray-800 border-gray-200",
+  Packed: "bg-indigo-100 text-indigo-800 border-indigo-200",
+  Shipped: "bg-blue-100 text-blue-800 border-blue-200",
+  "Out for Delivery": "bg-orange-100 text-orange-800 border-orange-200",
+  Delivered: "bg-green-100 text-green-800 border-green-200",
+  Cancelled: "bg-red-100 text-red-800 border-red-200",
+};
+
+export const deliveryClassOf = (status?: string | null): string =>
+  isDeliveryStatus(status) ? DELIVERY_CLASS[status] : DELIVERY_CLASS.Ordered;
+
+// Whether an order still has a delivery ahead of it. The buyer's profile card
+// counted "Processing" as everything that was not Delivered and not null, so a
+// cancelled order and a row with no status both sat inside a word the server
+// never wrote. Under the name "In progress" the count is this, and nothing else.
+export const isDeliveryInProgress = (status?: string | null): boolean => {
+  const answered = deliveryStatusOrOrdered(status);
+  return answered !== "Delivered" && answered !== "Cancelled";
+};
