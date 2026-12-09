@@ -133,6 +133,9 @@ describe("the reconciliation queue", () => {
       "id",
       "needsReconciliationAt",
       "paymentMethod",
+      // Row 1189: the screen decides the row's action from the kind, with the sentence as
+      // the fallback, so the kind has to arrive with the row.
+      "reconciliationKind",
       "reconciliationReason",
       "refundStatus",
       "refundedMinor",

@@ -102,7 +102,30 @@ import { unset } from "@packages/libs/mongo/unset";
 import {
   DEFAULT_RECONCILIATION_REASON,
   DISPUTE_RECONCILIATION_REASON,
+  disputeStampWhere,
 } from "@packages/utils/reconciliation-reason";
+
+// Row 1189. The two clears below are queries, so what they mean is which rows they match.
+// Matching them here the way the store would - every top-level key equal, an OR arm true
+// when all of its own keys are - is what keeps these cases about the stamp rather than
+// about the shape of the object literal.
+const armMatches = (arm: Record<string, any>, row: Record<string, any>) =>
+  Object.entries(arm).every(([key, value]) => {
+    if (value && typeof value === "object" && "isSet" in value) {
+      return value.isSet === (row[key] !== undefined && row[key] !== null);
+    }
+    // The unknown-kind arm asks for a value outside the known list. A model that cannot read
+    // this shape would answer "no" for the arm and leave the arm untested while every other
+    // expectation stayed green, which is why it is modelled rather than skipped.
+    if (value && typeof value === "object" && "notIn" in value) {
+      return !(value.notIn as unknown[]).includes(row[key]);
+    }
+    return (row[key] ?? null) === value;
+  });
+const whereMatches = (where: Record<string, any>, row: Record<string, any>) =>
+  Object.entries(where).every(([key, value]) =>
+    key === "OR" ? (value as any[]).some((arm) => armMatches(arm, row)) : (row[key] ?? null) === value,
+  );
 
 describe("charge.dispute.created", () => {
   it("blocks shipping by marking the orders disputed", async () => {
@@ -160,6 +183,8 @@ describe("charge.dispute.created", () => {
     // decide which stamps are its to take off, so a stamp for another reason
     // (an order whose stock was released) survives a dispute about this payment.
     expect(stampWrite().data.reconciliationReason).toBe(DISPUTE_RECONCILIATION_REASON);
+    // Row 1189: written in the same update, so the win-clear above can match on it.
+    expect(stampWrite().data.reconciliationKind).toBe("dispute");
     // And the refund it found is still there to resume if the dispute is won.
     expect(disputedWrite().data.refundStatus).toBe("disputed");
   });
@@ -337,7 +362,7 @@ describe("charge.dispute.closed", () => {
 
     expect(stampWrite().where).toEqual({
       paymentIntentId: "pi_1",
-      reconciliationReason: DISPUTE_RECONCILIATION_REASON,
+      OR: disputeStampWhere().OR,
     });
     expect(stampWrite().data.needsReconciliationAt).toBeNull();
     expect(stampWrite().data.reconciliationReason).toBeNull();
@@ -359,17 +384,26 @@ describe("charge.dispute.closed", () => {
 
     const where = stampWrite().where as any;
     const rows = [
+      // Stamped before the kind existed: the sentence is the only thing that says which
+      // family this row is, so it has to keep clearing.
       { id: "paid", paymentIntentId: "pi_1", refundStatus: null, reconciliationReason: DISPUTE_RECONCILIATION_REASON },
       { id: "queued", paymentIntentId: "pi_1", refundStatus: "pending", reconciliationReason: DISPUTE_RECONCILIATION_REASON },
-      { id: "stock", paymentIntentId: "pi_1", refundStatus: null, reconciliationReason: DEFAULT_RECONCILIATION_REASON },
+      // Stamped since: the kind says it, and the sentence is history.
+      { id: "kind-only", paymentIntentId: "pi_1", refundStatus: null, reconciliationKind: "dispute" },
+      // A kind this code does not know, with the dispute sentence. The readers fall back to the
+      // sentence and call it a dispute, so the clear has to match it too; before the fourth arm
+      // it matched none of the other three, and the row was a dispute to every predicate and to
+      // neither of the writes.
+      { id: "typo-kind", paymentIntentId: "pi_1", refundStatus: null, reconciliationKind: "disput", reconciliationReason: DISPUTE_RECONCILIATION_REASON },
+      // A stock stamp. Its sentence is the stock one, and it must survive the clear.
+      { id: "stock", paymentIntentId: "pi_1", refundStatus: null, reconciliationReason: DEFAULT_RECONCILIATION_REASON, reconciliationKind: "stranded_payment" },
+      // The reverse: a stock kind with the dispute sentence left on it by an old edit. The
+      // kind decides, so the sentence does not clear it.
+      { id: "stock-with-dispute-sentence", paymentIntentId: "pi_1", refundStatus: null, reconciliationKind: "stranded_payment", reconciliationReason: DISPUTE_RECONCILIATION_REASON },
       { id: "other-payment", paymentIntentId: "pi_2", refundStatus: null, reconciliationReason: DISPUTE_RECONCILIATION_REASON },
     ];
-    const cleared = rows.filter(
-      (o) =>
-        o.paymentIntentId === where.paymentIntentId &&
-        o.reconciliationReason === where.reconciliationReason,
-    );
-    expect(cleared.map((o) => o.id)).toEqual(["paid", "queued"]);
+    const cleared = rows.filter((o) => whereMatches(where, o));
+    expect(cleared.map((o) => o.id)).toEqual(["paid", "queued", "kind-only", "typo-kind"]);
     // By reason alone: no refund state narrows it, which is what took the paid
     // order out of the dead end.
     expect(where).not.toHaveProperty("refundStatus");
@@ -394,13 +428,11 @@ describe("charge.dispute.closed", () => {
       paymentIntentId: "pi_1",
       reconciliationReason: DEFAULT_RECONCILIATION_REASON,
     };
-    // The reason is the whole guard: a clear that matched the payment alone would
-    // take this stamp with it.
-    expect(
-      stockStamped.paymentIntentId === where.paymentIntentId &&
-        stockStamped.reconciliationReason === where.reconciliationReason,
-    ).toBe(false);
-    expect(where.reconciliationReason).toBe(DISPUTE_RECONCILIATION_REASON);
+    // The stamp is the whole guard: a clear that matched the payment alone would take this
+    // stamp with it.
+    expect(whereMatches(where, stockStamped)).toBe(false);
+    expect(where.paymentIntentId).toBe("pi_1");
+    expect(JSON.stringify(where.OR)).toContain('"dispute"');
   });
 
   it("leaves the stamp on a lost dispute, so the row stays in the reconciliation queue", async () => {

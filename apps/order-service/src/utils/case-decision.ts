@@ -472,6 +472,7 @@ export const settleManualRefund = async (input: {
         // the retry re-reads it here.
         needsReconciliationAt: true,
         reconciliationReason: true,
+        reconciliationKind: true,
         chargebackLostAt: true,
         chargebackLostMinor: true,
       },
@@ -838,6 +839,7 @@ export const completeTheOrderTheCaseKept = async (input: {
           data: {
             needsReconciliationAt: input.now,
             reconciliationReason: COMPLETION_REFUSED_RECONCILIATION_REASON,
+            reconciliationKind: "completion_refused",
           },
         });
         if (stamped.count !== 1) {
@@ -1263,6 +1265,7 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
       select: {
         needsReconciliationAt: true,
         reconciliationReason: true,
+        reconciliationKind: true,
         chargebackLostAt: true,
         chargebackLostMinor: true,
       },

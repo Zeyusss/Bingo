@@ -145,6 +145,10 @@
       "kind": "tool",
       "why": "A one-off backfill of refund amounts owed on closed cases. Nothing to enforce on every build."
     },
+    "backfill-reconciliation-kind.js": {
+      "kind": "tool",
+      "why": "A one-off backfill of reconciliation kinds on stamped orders, run by hand with a dry pass first. Nothing to enforce on every build."
+    },
     "backfill-sale-price.js": {
       "kind": "tool",
       "why": "A one-off backfill of sale prices, run from npm run backfill:sale-price. Nothing to enforce on every build."

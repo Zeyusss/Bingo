@@ -79,6 +79,12 @@ describe("the completion asks the provider what became of the payment", () => {
     // And the operator is told why, on the case, in the row the screen reads.
     expect(db.case_events.create).toHaveBeenCalledTimes(1);
     expect(db.case_events.create.mock.calls[0][0].data.kind).toBe("completion_refused");
+    // Row 1189: the stamp is written with its kind in the same update, which is what the
+    // clear route's capture guard reads instead of the sentence.
+    const stamp = db.orders.updateMany.mock.calls
+      .map((call: any[]) => call[0])
+      .find((arg: any) => arg?.data?.needsReconciliationAt);
+    expect(stamp?.data?.reconciliationKind).toBe("completion_refused");
     expect(refusals()[0]).toContain("never taken");
     // The question was asked about this order and not about an empty row. A call that
     // passed nulls would refuse every completion in production for a reason this case

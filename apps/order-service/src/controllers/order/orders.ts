@@ -9,6 +9,7 @@ import {
   DEFAULT_RECONCILIATION_REASON,
   DISPUTE_RECONCILIATION_REASON,
   LOST_CLAIM_RECONCILIATION_REASON,
+  disputeStampWhere,
 } from "@packages/utils/reconciliation-reason";
 import { DELIVERY_STATUSES, isDeliveryStatus } from "@packages/utils/delivery-status";
 import { NET_MONEY_SELECT, ORDER_STATUSES, countsAsSale, isOrderStatus } from "@packages/utils/order-status";
@@ -325,6 +326,10 @@ const flagPaidOrdersWithoutStock = async (details: {
   const reason = lostClaim
     ? LOST_CLAIM_RECONCILIATION_REASON
     : DEFAULT_RECONCILIATION_REASON;
+  // Row 1189. The kind travels with the sentence in the same write, so a reader that asks
+  // which of the four facts this stamp is no longer has to match the words - and a sentence
+  // edited later cannot silently move a row into another family.
+  const kind = lostClaim ? "lost_claim" : "stranded_payment";
 
   // Only the orders this run actually stamped are the buyer's to hear about:
   // one that left its status in between belongs to whatever moved it.
@@ -340,6 +345,7 @@ const flagPaidOrdersWithoutStock = async (details: {
         paymentIntentId: details.paymentIntentId,
         needsReconciliationAt: new Date(),
         reconciliationReason: reason,
+        reconciliationKind: kind,
         // Without this a stranded card order shows a blank method, and whoever
         // refunds it by hand has to open the payment intent to find out how it
         // was paid.
@@ -1324,19 +1330,19 @@ export const createOrder = async (
       const now = new Date();
       await prisma.orders.updateMany({
         where: won
-          ? {
-              paymentIntentId: intentId,
-              // By reason alone, whatever the order's refund state. Narrowing
-              // this to a queued refund left a paid order - stamped, with no
-              // refund to resume - holding a stamp nothing would ever clear,
-              // which is a row a person can see and cannot close. An order
-              // stamped for another reason keeps its stamp and the person it is
-              // waiting for: one stamped paid-without-stock when its stock was
-              // released is abandoned, unstamped and unrefunded the moment this
-              // clears, and the intent sweep then pays a full refund the dispute
-              // system has just decided the buyer was not owed.
-              reconciliationReason: DISPUTE_RECONCILIATION_REASON,
-            }
+          ? // By reason alone, whatever the order's refund state. Narrowing
+            // this to a queued refund left a paid order - stamped, with no
+            // refund to resume - holding a stamp nothing would ever clear,
+            // which is a row a person can see and cannot close. An order
+            // stamped for another reason keeps its stamp and the person it is
+            // waiting for: one stamped paid-without-stock when its stock was
+            // released is abandoned, unstamped and unrefunded the moment this
+            // clears, and the intent sweep then pays a full refund the dispute
+            // system has just decided the buyer was not owed.
+            // Row 1189: the stamp is matched by the kind the dispute handler
+            // writes, with the sentence as the fallback for rows stamped before
+            // the kind existed.
+            disputeStampWhere(intentId)
           : // The stamp is the queue's only age signal - it sorts oldest first and
             // drives the dark row - so re-stamping a row that already waits would
             // move its timestamp to now and a row three days old would read "0 m"
@@ -1355,6 +1361,7 @@ export const createOrder = async (
             : {
                 needsReconciliationAt: now,
                 reconciliationReason: DISPUTE_RECONCILIATION_REASON,
+                reconciliationKind: "dispute",
                 // The loss record's identity, so the stamp can tell this dispute from
                 // the next one on the same payment, and from its own re-delivery.
                 chargebackDisputeId: dispute.id,
@@ -4054,6 +4061,7 @@ export const getReconciliationQueue = async (
           refundedMinor: true,
           needsReconciliationAt: true,
           reconciliationReason: true,
+          reconciliationKind: true,
           createdAt: true,
           user: { select: { id: true, name: true } },
           shop: { select: { id: true, name: true } },
@@ -4200,6 +4208,7 @@ export const getRefundsNeedingAttention = async (
           // payment is disputed, on purpose.
           needsReconciliationAt: true,
           reconciliationReason: true,
+          reconciliationKind: true,
           chargebackLostAt: true,
           chargebackLostMinor: true,
           createdAt: true,
@@ -4328,6 +4337,7 @@ export const settleManualOrderRefund = async (
         // Whether a chargeback stands between this order and a hand payout.
         needsReconciliationAt: true,
         reconciliationReason: true,
+        reconciliationKind: true,
         chargebackLostAt: true,
         chargebackLostMinor: true,
       },
@@ -4378,6 +4388,7 @@ export const settleManualOrderRefund = async (
         select: {
           needsReconciliationAt: true,
           reconciliationReason: true,
+          reconciliationKind: true,
           chargebackLostAt: true,
           chargebackLostMinor: true,
         },

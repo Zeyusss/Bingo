@@ -96,3 +96,114 @@ export const COMPLETION_REFUSED_RECONCILIATION_REASON =
  */
 export const isCompletionRefusedReconciliationReason = (reason?: string | null): boolean =>
   (reason ?? "").trim() === COMPLETION_REFUSED_RECONCILIATION_REASON;
+
+
+// Row 1189. Which of the four facts a stamp is, as a value the row carries.
+//
+// Every reader that cares which sentence a row carries used to compare the sentence
+// itself, and each of them broke silently when a sentence was edited: the capture guard
+// stopped asking the provider for a capture state, the lost-chargeback close's
+// compare-and-set matched nothing, a won dispute cleared nothing, and the queue printed the
+// sentence in the wrong place. The sentence stays on the row as history and stays the
+// fallback below, because every row stamped before this landed carries no kind; the kind is
+// what a writer records in the same update, so a reader stops depending on the words.
+export type ReconciliationKind =
+  | "stranded_payment"
+  | "lost_claim"
+  | "dispute"
+  | "completion_refused";
+
+export const RECONCILIATION_KINDS: readonly ReconciliationKind[] = [
+  "stranded_payment",
+  "lost_claim",
+  "dispute",
+  "completion_refused",
+];
+
+/** The sentence each kind was written with. Read as history, and as the fallback. */
+export const RECONCILIATION_REASON_BY_KIND: Record<ReconciliationKind, string> = {
+  stranded_payment: DEFAULT_RECONCILIATION_REASON,
+  lost_claim: LOST_CLAIM_RECONCILIATION_REASON,
+  dispute: DISPUTE_RECONCILIATION_REASON,
+  completion_refused: COMPLETION_REFUSED_RECONCILIATION_REASON,
+};
+
+const KIND_BY_SENTENCE = new Map<string, ReconciliationKind>(
+  (Object.entries(RECONCILIATION_REASON_BY_KIND) as Array<[ReconciliationKind, string]>).map(
+    ([kind, sentence]) => [sentence, kind],
+  ),
+);
+
+/** The two fields a reader needs: the kind, and the sentence it was written with. */
+export type ReconciliationStamp = {
+  reconciliationKind?: string | null;
+  reconciliationReason?: string | null;
+};
+
+/**
+ * Which fact a stamp is, or null when neither field says.
+ *
+ * The kind decides when it is one this code knows. When it is absent - every row stamped
+ * before row 1189 - the sentence decides, compared trimmed and exact, which is what the
+ * readers did on their own before this existed: that is what lets the eleven readers ship
+ * before the backfill has run, with behaviour unchanged. A kind this code does not know
+ * falls through to the sentence too, so a typo in a writer cannot make a row unclassifiable
+ * while its sentence is right.
+ */
+export const reconciliationKindOf = (
+  stamp?: ReconciliationStamp | null,
+): ReconciliationKind | null => {
+  const kind = (stamp?.reconciliationKind ?? "").trim();
+  if ((RECONCILIATION_KINDS as readonly string[]).includes(kind)) return kind as ReconciliationKind;
+  const sentence = (stamp?.reconciliationReason ?? "").trim();
+  if (!sentence) return null;
+  return KIND_BY_SENTENCE.get(sentence) ?? null;
+};
+
+export const isDisputeReconciliation = (stamp?: ReconciliationStamp | null): boolean =>
+  reconciliationKindOf(stamp) === "dispute";
+
+export const isLostClaimReconciliation = (stamp?: ReconciliationStamp | null): boolean =>
+  reconciliationKindOf(stamp) === "lost_claim";
+
+export const isCompletionRefusedReconciliation = (
+  stamp?: ReconciliationStamp | null,
+): boolean => reconciliationKindOf(stamp) === "completion_refused";
+
+export const isStrandedPaymentReconciliation = (stamp?: ReconciliationStamp | null): boolean =>
+  reconciliationKindOf(stamp) === "stranded_payment";
+
+/**
+ * The `where` that finds a stamp a chargeback wrote, for the two queries that match one: the
+ * lost-chargeback close's compare-and-set and the win-clear.
+ *
+ * Four arms. Three answer the kind and the two ways a store can answer "no value here", which
+ * are not the same question: `null` matches a field that is present and null, and `isSet: false`
+ * asks for one that is missing. Which of the two a given connector treats as the same is its
+ * rule and not ours, so both are asked and the redundant arm costs one comparison on a query
+ * that runs once per close.
+ *
+ * The fourth answers a kind this code does not recognise. The readers fall back to the sentence
+ * when the kind is not one of ours (`reconciliationKindOf`), so a row whose kind is a typo and
+ * whose sentence is right is a dispute to every predicate that reads it - and without this arm
+ * it matches none of the other three, which makes it a dispute to the readers and invisible to
+ * the two writes that act on one. It excludes every known kind rather than just `dispute`, so a
+ * real family in the field still decides on its own. Absent and null kinds keep their own two
+ * arms, so this one does not have to mean "absent" in any connector's dialect.
+ */
+export const disputeStampWhere = (paymentIntentId?: string): Record<string, any> => ({
+  // The payment id comes in here so the win-clear can match one payment's stamps through
+  // this helper. It has to: the write it feeds is read by scripts/count-guard-check.js, which
+  // cannot follow a spread inside an object literal, so both arms of that ternary are calls
+  // to a helper it can follow rather than one literal and one call.
+  ...(paymentIntentId ? { paymentIntentId } : {}),
+  OR: [
+    { reconciliationKind: "dispute" },
+    { reconciliationKind: null, reconciliationReason: DISPUTE_RECONCILIATION_REASON },
+    { reconciliationKind: { isSet: false }, reconciliationReason: DISPUTE_RECONCILIATION_REASON },
+    {
+      reconciliationKind: { notIn: [...RECONCILIATION_KINDS] },
+      reconciliationReason: DISPUTE_RECONCILIATION_REASON,
+    },
+  ],
+});
