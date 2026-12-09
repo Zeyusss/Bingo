@@ -180,13 +180,30 @@ const Page = () => {
       }));
       const pageOne = res.data.messages.reverse();
       pageOneRows.current[conversationId] = pageOne;
-      // A bubble whose send was never answered is not on the server, so this
-      // refetch would drop the only copy of those words. It stays at the bottom
-      // of the thread, wearing its failure, until the buyer retries or deletes
-      // it - the words are the bubble's now, not the composer's.
-      const unsent = (queryClient.getQueryData<any[]>(["messages", conversationId]) ?? []).filter(
-        (msg: any) => msg?.failed
-      );
+      // A failed bubble is kept, because this refetch cannot know whether its
+      // words reached the server: the history endpoint does not return
+      // clientMessageId, so there is no id to join a bubble to a row. What it
+      // can compare is what the buyer sees - the content, and the instant the
+      // bubble was drawn, which is the send instant and lands within a second of
+      // the stored row's createdAt. A bubble whose message is in this page was
+      // stored after all, with the echo lost between the write and the socket,
+      // so it goes and the server row is what the thread shows. What is left
+      // stays at the bottom, wearing its failure, until the buyer retries it.
+      const cachedThread = queryClient.getQueryData<any[]>(["messages", conversationId]) ?? [];
+      const unsent = cachedThread.filter((msg: any) => {
+        if (!msg?.failed) return false;
+        const sentAt = Date.parse(msg?.createdAt);
+        return !pageOne.some((row: any) => {
+          if (row?.id === msg?.id) return true;
+          if (String(row?.content ?? "") !== String(msg?.content ?? "")) return false;
+          const storedAt = Date.parse(row?.createdAt);
+          return (
+            Number.isFinite(sentAt) &&
+            Number.isFinite(storedAt) &&
+            Math.abs(storedAt - sentAt) <= 1000
+          );
+        });
+      });
       return [...pageOne, ...unsent];
     },
     enabled: !!conversationId,
