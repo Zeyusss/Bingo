@@ -159,7 +159,14 @@ it("reports an open chargeback as money at risk, not as money returned", async (
   // The order total and the amount at risk are the same figure here: the bank can
   // take the lot, and the page says so on both lines rather than hiding one.
   expect(screen.getAllByText("500.00 EGP")).toHaveLength(2);
-  expect(screen.getByText(/buyer's bank is holding this payment/)).toBeTruthy();
+  // Pinned in full, not by its opening clause: the second half is the part that
+  // says what the figure beside it means, and "so the whole order can still be
+  // taken back" contradicted the 350 printed above it with the suite green.
+  expect(
+    screen.getByText(
+      /The buyer's bank is holding this payment, so what this order kept can still be taken back\./,
+    ),
+  ).toBeTruthy();
   expect(screen.queryByText("Refunded:")).toBeNull();
   expect(screen.queryByText("Net after refund:")).toBeNull();
 });
@@ -208,7 +215,14 @@ it("does not call a part-refunded order finished when the rest is charged back",
   // 500, which would count the refunded part a second time.
   expect(screen.getByText("At risk:")).toBeTruthy();
   expect(screen.getByText("350.00 EGP")).toBeTruthy();
-  expect(screen.getByText(/buyer's bank is holding this payment/)).toBeTruthy();
+  // Pinned in full, not by its opening clause: the second half is the part that
+  // says what the figure beside it means, and "so the whole order can still be
+  // taken back" contradicted the 350 printed above it with the suite green.
+  expect(
+    screen.getByText(
+      /The buyer's bank is holding this payment, so what this order kept can still be taken back\./,
+    ),
+  ).toBeTruthy();
   // The at-risk figure is the net, so the net is not printed twice.
   expect(screen.queryByText("Net after refund:")).toBeNull();
 });
@@ -238,6 +252,8 @@ it("prints no at-risk figure when the bank has nothing left to take", async () =
   expect(screen.getAllByText("500.00 EGP")).toHaveLength(2);
   expect(screen.queryByText("At risk:")).toBeNull();
   expect(screen.getByText(/nothing left of this order for it to take back/)).toBeTruthy();
+  // Nothing went back beyond the total, so the over-refund sentence stays out.
+  expect(screen.queryByText(/More has been refunded/)).toBeNull();
 });
 
 it("does not call a zero-total order refunded in full when it is disputed", async () => {
@@ -249,6 +265,8 @@ it("does not call a zero-total order refunded in full when it is disputed", asyn
   expect(screen.queryByText(/refunded in full/)).toBeNull();
   expect(screen.queryByText("Refunded:")).toBeNull();
   expect(screen.queryByText("At risk:")).toBeNull();
+  // Same arm as the over-refund card, and it must not print that sentence.
+  expect(screen.queryByText(/More has been refunded/)).toBeNull();
 });
 
 it("says nothing is left to take when more went back than the order took", async () => {
@@ -262,6 +280,12 @@ it("says nothing is left to take when more went back than the order took", async
   expect(screen.getByText("550.00 EGP").className).toContain("text-orange-600");
   expect(screen.queryByText("At risk:")).toBeNull();
   expect(screen.getByText(/nothing left of this order for it to take back/)).toBeTruthy();
+  // Two numbers in two colours are only wrong if the seller does the subtraction.
+  expect(
+    screen.getByText(
+      /More has been refunded than this order was paid, so the refunded figure is above the total\. That is not a rounding difference\./,
+    ),
+  ).toBeTruthy();
 });
 
 it("names a dispute on a row whose refund amount was never attributed", async () => {

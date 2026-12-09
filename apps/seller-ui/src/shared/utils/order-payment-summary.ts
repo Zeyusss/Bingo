@@ -174,10 +174,19 @@ export const orderPaymentSummary = (
       // of zero rather than an absence of one; and a negative is not an amount a
       // bank can take at all. The sentence is true at both.
       ...(atRisk > 0 ? { atRisk } : {}),
-      note:
+      note: [
         atRisk > 0
           ? "The buyer's bank is holding this payment, so what this order kept can still be taken back."
           : "The buyer's bank is holding this payment, and there is nothing left of this order for it to take back.",
+        // A refund larger than the sale is the one figure that must stay visible
+        // (netRevenueOf has no clamp on purpose), and two numbers in two colours
+        // are only wrong if the seller does the subtraction. So the card says it.
+        ...(net < 0
+          ? [
+              "More has been refunded than this order was paid, so the refunded figure is above the total. That is not a rounding difference.",
+            ]
+          : []),
+      ].join(" "),
     };
   }
 
