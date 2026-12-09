@@ -48,6 +48,39 @@ const audits = prisma.seller_payout_audit as any;
 const notifications = prisma.notifications as any;
 const withdrawals = prisma.withdrawal_requests as any;
 
+// The mock honours the where clause it is given. A mock that hands back its seeded rows
+// whatever the query says makes a read-side test green under exactly the mutation it exists
+// to catch: restore the old inline `in: ["pending", "approved"]` at the caller and a seeded
+// `settling` row still comes back, so the refusal still happens and the test still passes.
+// That blind spot has now cost this row twice, so the status clause is evaluated. Only
+// `status` is modelled; every other key keeps the row, because the seeded rows are all this
+// mock has and no case here turns on a shop or method filter.
+const matchStatus = (clause: any, status: string): boolean => {
+  if (typeof clause === "string") return clause === status;
+  if (Array.isArray(clause)) return clause.includes(status);
+  if (clause && typeof clause === "object") {
+    if ("in" in clause) return (clause.in as string[]).includes(status);
+    if ("notIn" in clause) return !(clause.notIn as string[]).includes(status);
+    if ("equals" in clause) return clause.equals === status;
+    if ("not" in clause) return !matchStatus(clause.not, status);
+  }
+  return true;
+};
+const matchesWhere = (where: any, row: any): boolean => {
+  if (!where || typeof where !== "object") return true;
+  return Object.entries(where).every(([key, value]) => {
+    if (key === "AND") return (value as any[]).every((node) => matchesWhere(node, row));
+    if (key === "OR") return (value as any[]).some((node) => matchesWhere(node, row));
+    if (key === "NOT") return !matchesWhere(value, row);
+    if (key === "status") return matchStatus(value, row.status);
+    return true;
+  });
+};
+const seedWithdrawals = (rows: any[]) =>
+  withdrawals.findMany.mockImplementation(async ({ where }: any) =>
+    rows.filter((row) => matchesWhere(where, row)),
+  );
+
 const response = () => {
   const res: any = { statusCode: 0, body: null };
   res.status = (code: number) => {
@@ -427,7 +460,7 @@ describe("reading destinations", () => {
 describe("removing a destination", () => {
   it("is refused while a withdrawal on it is pending, and writes nothing", async () => {
     methods.findFirst.mockResolvedValue(rowFor());
-    withdrawals.findMany.mockResolvedValue([{ id: "wd_777", status: "pending" }]);
+    seedWithdrawals([{ id: "wd_777", status: "pending" }]);
 
     const res = response();
     await archivePayoutDestination(req({}, { id: "pm_1" }), res, jest.fn());
@@ -440,16 +473,48 @@ describe("removing a destination", () => {
 
   it("is refused for an approved withdrawal that has not settled either", async () => {
     methods.findFirst.mockResolvedValue(rowFor());
-    withdrawals.findMany.mockResolvedValue([{ id: "wd_888", status: "approved" }]);
+    seedWithdrawals([{ id: "wd_888", status: "approved" }]);
     const res = response();
     await archivePayoutDestination(req({}, { id: "pm_1" }), res, jest.fn());
     expect(res.statusCode).toBe(409);
     expect(methods.update).not.toHaveBeenCalled();
   });
 
+  // Row 1133. The read is part of the change: a withdrawal in a state nobody has classified
+  // never reached the predicate while this query asked for `pending` or `approved` only, so
+  // the widened freeze did nothing for exactly the rows it exists to protect. This test goes
+  // through the route, not the predicate, because a predicate test cannot prove reachability.
+  it("is refused for a withdrawal in a state nobody has classified", async () => {
+    methods.findFirst.mockResolvedValue(rowFor());
+    seedWithdrawals([{ id: "wd_999", status: "settling" }]);
+
+    const res = response();
+    await archivePayoutDestination(req({}, { id: "pm_1" }), res, jest.fn());
+
+    expect(res.statusCode).toBe(409);
+    expect(res.body.message).toContain("wd_999");
+    expect(res.body.message).toContain("settling");
+    expect(methods.update).not.toHaveBeenCalled();
+  });
+
+  it("reads every unfinished withdrawal, not only the two open states", async () => {
+    methods.findFirst.mockResolvedValue(rowFor());
+    seedWithdrawals([]);
+    methods.update.mockImplementation(({ data }: any) => rowFor({ ...data }));
+
+    await archivePayoutDestination(req({}, { id: "pm_1" }), response(), jest.fn());
+
+    // The clause the read sends: everything outside the four finished states. A row in an
+    // unrecognised state matches this and did not match `in: ["pending", "approved"]`.
+    expect(withdrawals.findMany.mock.calls[0][0].where).toEqual({
+      methodId: "pm_1",
+      status: { notIn: ["declined", "cancelled", "paid", "failed"] },
+    });
+  });
+
   it("archives and records it when nothing is open on the destination", async () => {
     methods.findFirst.mockResolvedValue(rowFor());
-    withdrawals.findMany.mockResolvedValue([{ id: "wd_1", status: "declined" }]);
+    seedWithdrawals([{ id: "wd_1", status: "declined" }]);
     methods.update.mockImplementation(({ data }: any) => rowFor({ ...data }));
 
     const res = response();
@@ -579,7 +644,7 @@ describe("C8: an admin never changes where a payout goes", () => {
   });
 
   it("gives the admin queue a masked read that asks for no identifier", async () => {
-    withdrawals.findMany.mockResolvedValue([
+    seedWithdrawals([
       {
         id: "wd_1",
         shopId: "shop_1",

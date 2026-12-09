@@ -382,6 +382,23 @@ export const settleManualRefund = async (input: {
   const orderCase = await prisma.order_cases.findUnique({ where: { id: input.caseId } });
   if (!orderCase) return { ok: false, code: 404, reason: "not_found", message: "That case does not exist." };
   if (orderCase.refundStatus !== "manual_pending") {
+    // Row 1133, and this one is consistency rather than a fix: the gate refuses everything
+    // it does not name, so an unknown value here refuses a payout rather than recording one.
+    // It is spelled out because the three sites further down this file read the same column
+    // the other way round, and one predicate reading one way in four places is what the row
+    // is about. The four values this column has are `manual_pending`, `manual_settled`,
+    // `refunded` and `failed`; a fifth is refused for its own reason rather than as "nothing
+    // waiting", so the person reading it knows the row needs a look rather than that the
+    // case is already settled.
+    const current = String(orderCase.refundStatus ?? "");
+    if (!["manual_settled", "refunded", "failed"].includes(current)) {
+      return {
+        ok: false,
+        code: 409,
+        reason: "unrecognised_case_refund_status",
+        message: `This case's refund status (${current || "empty"}) is not one this screen knows, so there is no cash refund it can settle. Nothing was written.`,
+      };
+    }
     return {
       ok: false,
       code: 409,

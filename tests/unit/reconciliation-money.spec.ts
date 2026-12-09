@@ -110,8 +110,21 @@ describe("refundOutcome", () => {
 
   it("lets the completion through when the provider says nothing has gone back", () => {
     expect(refundOutcome(order({ refundStatus: null }), "none").kind).toBe("none");
-    // A status nobody recognises is not a refund either.
-    expect(refundOutcome(order({ refundStatus: "unattributed" }), "none").kind).toBe("none");
+    // The empty status is what a row written before the column existed carries.
+    expect(refundOutcome(order({ refundStatus: "" }), "none").kind).toBe("none");
+  });
+
+  // Row 1133, and the line this replaces is the assumption the row overturns: it read a
+  // status nobody recognises as "not a refund either", which completed the order on a
+  // value no writer had classified. The old fixture was "unattributed", which no writer
+  // puts on this column - it stood for whatever the next writer adds, and that refuses.
+  it("refuses a refund status it does not know rather than reading it as no refund", () => {
+    const outcome = refundOutcome(order({ refundStatus: "part_settled" }), "none");
+    expect(outcome.kind).toBe("refused");
+    if (outcome.kind !== "refused") throw new Error("unreachable");
+    expect(outcome.reason).toBe("unrecognised_refund_status");
+    expect(outcome.completionRefusal).toContain("part_settled");
+    expect(outcome.completionRefusal).toMatch(/has to be one this check knows/);
   });
 
   // Row 1168. An "unknown" provider answer is not the provider answering "nothing". This

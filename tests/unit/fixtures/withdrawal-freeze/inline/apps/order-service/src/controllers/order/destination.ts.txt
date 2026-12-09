@@ -1,0 +1,7 @@
+// A read that builds its own status set. The predicate it feeds would refuse an
+// unrecognised state, but this query never returns one - the shape row 1133 shipped dead.
+export const readOpen = async (prisma: any, methodId: string) =>
+  prisma.withdrawal_requests.findMany({
+    where: { methodId, status: { in: ["pending", "approved"] } },
+    select: { id: true, status: true },
+  });

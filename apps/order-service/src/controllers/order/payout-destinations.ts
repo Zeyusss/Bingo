@@ -15,6 +15,7 @@ import {
   destinationRefusal,
   destinationSummaryOf,
   maskIdentifier,
+  unfinishedWithdrawalsWhere,
 } from "@packages/utils/seller-payout-destinations";
 import { logger } from "./shared";
 import { writePayoutDestination } from "../../utils/payout-default-guard";
@@ -223,9 +224,14 @@ export const archivePayoutDestination = async (req: any, res: Response, next: an
     }
 
     // C5: the row is the record of where a withdrawal's money is going, so it is frozen
-    // while one is pending or approved-not-settled. Not a warning: a refusal.
+    // while any withdrawal on it is unfinished. Not a warning: a refusal.
+    //
+    // Row 1133. The read and the predicate are one change. This used to fetch only the two
+    // states that mean "open" to a reader, so a withdrawal in a state nobody has classified
+    // never reached destinationEditRefusal at all and the widened freeze did nothing for
+    // exactly the rows it was written for. Both sides now read the same list.
     const open = await prisma.withdrawal_requests.findMany({
-      where: { methodId, status: { in: ["pending", "approved"] } },
+      where: unfinishedWithdrawalsWhere(methodId),
       select: { id: true, status: true },
     });
     const frozen = destinationEditRefusal({ openWithdrawals: open as any });

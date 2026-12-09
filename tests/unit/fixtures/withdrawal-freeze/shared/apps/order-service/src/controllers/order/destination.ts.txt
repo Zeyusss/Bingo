@@ -1,0 +1,9 @@
+// The read the guard wants: the builder the predicate's own module exports, so the two
+// cannot disagree about which states are open.
+import { unfinishedWithdrawalsWhere } from "@packages/utils/seller-payout-destinations";
+
+export const readOpen = async (prisma: any, methodId: string) =>
+  prisma.withdrawal_requests.findMany({
+    where: unfinishedWithdrawalsWhere(methodId),
+    select: { id: true, status: true },
+  });

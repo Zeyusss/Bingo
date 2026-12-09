@@ -256,6 +256,16 @@ jobs:
       - name: Guarded writes read their count
         run: node scripts/count-guard-check.js --strict
 
+      # Row 1133 shipped a freeze whose read asked for the two open states only, so a
+      # withdrawal in a state nobody has classified never reached the predicate and the
+      # widened rule did nothing - and every gate passed, because a predicate test feeds
+      # the predicate a row the query would never return. This fails the build when a read
+      # of withdrawal_requests inside the order controllers builds a status set of its own
+      # instead of calling unfinishedWithdrawalsWhere, and it fails closed when the walk
+      # reads nothing at all.
+      - name: Withdrawal reads share the freeze builder
+        run: node scripts/check-withdrawal-freeze-read.js
+
       # Money figures a test derives for itself instead of asking the code that owns
       # them. Twice in two days a money defect merged green this way; the shape is
       # tests/unit/case-decision.spec.ts, whose balance() counted a credit only
