@@ -490,8 +490,8 @@ const ALLOW = [
     stmt:
       "tx.orders.updateMany({ where: { id: { in: done.map((order: any) => order.id) } }, data: { notifyPendingAt: new Date() }, })",
     reason:
-      "The stamp lands on orders this run claimed in the same transaction, so a mismatch means the transaction is broken, not that a caller was wrong. Zero is the claim failing, and the claim itself already reports that.",
-    fnHash: "eb955c00733fc08c",
+      "The stamp lands on orders this run claimed in the same transaction, so a mismatch means the transaction is broken, not that a caller was wrong. Zero is the claim failing, and the claim itself already reports that. The hash moved on 2026-12-09 when this function grew the redemption-duplicate arm, and this entry was re-read on that move: the guarded statement and its where are unchanged, and the new arm does not give a zero a second meaning. A duplicate redemption throws P2002 from inside the same `$transaction`, which rolls the whole thing back and retries the claim, so this write never commits over part of `done` - it either stamps every id this run claimed or the transaction is gone and its answer was never read. Zero still means the claim did not land, and the claim reports that.",
+    fnHash: "077c524e189d0d35",
   },
   {
     rule: "A",
