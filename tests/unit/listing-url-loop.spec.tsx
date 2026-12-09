@@ -312,6 +312,31 @@ describe("/products: the URL guard is a fixed point, not a string comparison", (
   });
 });
 
+describe("/offers: the route that looped first, on the same fixed point", () => {
+  // /offers is where row 287 was found, and it survived on luck: its own writes
+  // happened to be byte-canonical, so the string comparison held. Give it a
+  // shared link whose params are in another order and an equal-but-new array,
+  // and the string comparison writes the URL it is already on - which is the
+  // loop. At master this case is red.
+  it("does not rewrite filters it already shows when they are spelled in another order", async () => {
+    currentQuery = "categories=Books&page=1&priceRange=0,10000";
+    render(<OffersPage />);
+    await settle();
+
+    const sidebar = (globalThis as any).__filterSidebar;
+    expect(sidebar).toBeTruthy();
+    const before = dataFetches().length;
+
+    await act(async () => {
+      sidebar.setPriceRange([...sidebar.priceRange]);
+    });
+    await settle();
+
+    expect(replace).not.toHaveBeenCalled();
+    expect(dataFetches()).toHaveLength(before);
+  });
+});
+
 describe("a string comparison is not the fixed point the guard needs", () => {
   const built = (q: string) => new URLSearchParams(q);
 

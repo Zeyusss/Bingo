@@ -1,5 +1,6 @@
 "use client";
 import { PRICE_SLIDER_MAX, rangeForCeiling } from "apps/user-ui/src/configs/price-range";
+import { sameFilters } from "apps/user-ui/src/utils/same-filters";
 import { usePriceCeiling } from "apps/user-ui/src/hooks/usePriceCeiling";
 import { useQuery } from "@tanstack/react-query";
 import ProductCard from "apps/user-ui/src/shared/components/cards/product-card";
@@ -78,6 +79,20 @@ function OffersContent() {
 
   const sizes = ["XS", "S", "M", "L", "XL", "XXL"];
 
+  // What the filter state means, as one string. Two renders that would write the
+  // same URL produce the same key, so the effect below does not re-arm on a fresh
+  // array identity.
+  const filterKey = [
+    priceRange.join(","),
+    selectedCategories.join(","),
+    selectedColors.join(","),
+    selectedSizes.join(","),
+    selectedStatus.join(","),
+    page,
+    sortOption,
+    itemsToShow,
+  ].join("|");
+
   const updateURL = () => {
     const params = new URLSearchParams();
     params.set("priceRange", priceRange.join(","));
@@ -108,13 +123,19 @@ function OffersContent() {
     }
 
     params.set("page", page.toString());
-    // Row 287: a write that would produce the query string already on screen is
-    // a no-op. Without this, every new array identity in the effect below buys
-    // another replace, and a replace that re-renders the page re-arms that
-    // effect - which on a bare /offers visit became an endless update.
-    const next = params.toString();
-    if (next === searchParams.toString()) return;
-    router.replace(`/offers?${next}`);
+    // Row 287, hardened the same way /products was after that route threw
+    // "Maximum update depth exceeded" in CI: the write is a no-op when the URL
+    // already says what it would say.
+    //
+    // This route was the one that looped first, and it survived only because its
+    // own writes happened to be byte-canonical. That is luck, not a fixed point:
+    // `categories=Books&page=1&priceRange=0,10000` and the order this page builds
+    // are the same filters and two different strings, so a string comparison says
+    // "changed", the replace re-renders the page, the next array identity re-arms
+    // the effect below, and the guard keeps saying yes. Comparing what each side
+    // means rather than how it is spelled is what makes this a fixed point.
+    if (sameFilters(params, searchParams)) return;
+    router.replace(`/offers?${params.toString()}`);
   };
 
   const fetchFilteredProducts = async () => {
@@ -293,16 +314,11 @@ function OffersContent() {
 
     updateURL();
     fetchFilteredProducts();
-  }, [
-    priceRange,
-    selectedCategories,
-    selectedColors,
-    selectedSizes,
-    page,
-    selectedStatus,
-    sortOption,
-    itemsToShow,
-  ]);
+    // Keyed by value, not by identity: these are arrays, and a re-render that
+    // hands back an equal-but-new one re-armed this effect for nothing. The
+    // effect reads the current arrays through the closure, so a key that only
+    // moves when the contents move is the whole fix.
+  }, [filterKey]);
 
   useEffect(() => {
     const handler = setTimeout(
