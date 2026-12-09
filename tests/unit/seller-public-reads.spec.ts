@@ -191,7 +191,7 @@ describe("GET /seller/api/get-seller/:id", () => {
     installFake();
   });
 
-  it("returns the nested reviewer id in the public HTTP response", async () => {
+  it("does not return the reviewer id in the public HTTP response", async () => {
     const res = await callGetSellerInfo();
     const payload = res.body;
     const review = payload.shop.reviews.find((r: any) => r.id === visibleReview.id);
@@ -246,6 +246,7 @@ describe("GET /seller/api/get-seller/:id", () => {
     const res = await callGetSellerInfo();
     const reviewSelect = db.shops.findFirst.mock.calls[0][0].select.reviews.select;
     expect(reviewSelect.user.select).not.toHaveProperty("id");
+    expect(reviewSelect.user.select.avatar).toEqual({ select: { url: true } });
     expect(JSON.stringify(res.body)).not.toContain(VISIBLE_REVIEWER);
     expect(res.body.shop.reviews.some((r: any) => r.user.id)).toBe(false);
   });

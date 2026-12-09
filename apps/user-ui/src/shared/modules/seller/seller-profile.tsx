@@ -579,7 +579,7 @@ const handleImageChange = async (e: React.ChangeEvent<HTMLInputElement>, type: "
                             ))}
                           </div>
                         </div>
-                        {user && review.user?.id === user.id && (
+                        {user && userReview?.id === review.id && (
                           <button
                             onClick={() =>
                               deleteReviewMutation.mutate(review.id)

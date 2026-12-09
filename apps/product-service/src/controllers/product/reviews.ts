@@ -58,7 +58,7 @@ export const getProductReviews = async (
           user: {
             select: {
               name: true,
-              avatar: true,
+              avatar: { select: { url: true } },
               isDeleted: true,
             },
           },
