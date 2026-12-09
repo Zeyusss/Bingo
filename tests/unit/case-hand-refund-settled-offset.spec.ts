@@ -1,0 +1,306 @@
+// Row 1300: a case's hand refund pays its whole decision amount over money the
+// provider has already sent back.
+//
+// Measured on 3749bf4d by driving settleManualRefund with the row the
+// charge.refunded webhook leaves behind: order total 1000.00, a case decision of
+// 300.00, a 200.00 partial settles at the provider after the decision, then an
+// admin confirms the hand payout. The route returned ok and wrote a cod_settlement
+// debit of 300.00 where 100.00 was owed, and the same transaction marked the case
+// manual_settled and cleared the order to "refunded", so nothing downstream saw the
+// excess.
+//
+// A subtraction from the settled marker is not the fix, and this file is written so
+// that the wrong fix cannot pass. The marker is the order's whole history; the cap a
+// decision writes is incremental - decideCase caps it at total less refundedMinor
+// (case-rules.ts:352-364) - so a 300.00 decision on an order that had already
+// returned 200.00 is allowed, and it owes 300.00, not 100.00. The two shapes leave
+// the SAME row: committed 500.00, marker 200.00, decision 300.00, manual_pending.
+// Nothing on the row says which it is, which is why the decision records the marker
+// as it stood (refundSettledBaseMinor) and the route pays the difference since then.
+//
+// So this file asserts four things, and each of them can fail on its own:
+//   1. the after-decision shape pays the decision less what settled after it;
+//   2. the before-decision shape pays the whole decision - the shape a plain
+//      subtraction gets wrong, and the one that would have caught it;
+//   3. the route refuses when the money that settled since the decision covers it;
+//   4. the reads that price the payout carry both columns, because a guard against a
+//      column a projection does not select reads undefined and passes.
+//
+// What the seller-ledger writer does with the settlement is proved in its own
+// specs; here it is a double, so the only reads of the order row are this route's.
+
+jest.mock("@packages/libs/prisma", () => {
+  const tx = {
+    order_cases: { update: jest.fn(), updateMany: jest.fn(), count: jest.fn(async () => 0) },
+    orders: { update: jest.fn(), findUnique: jest.fn(), updateMany: jest.fn() },
+    case_events: { create: jest.fn() },
+    ledger_entries: { create: jest.fn(), findMany: jest.fn(async () => []), findFirst: jest.fn() },
+    ledger_refusals: { create: jest.fn() },
+    wallet_locks: { upsert: jest.fn(async () => ({ serial: 1 })) },
+    shops: { findUnique: jest.fn(async () => null) },
+  };
+  const prisma: any = {
+    order_cases: { findUnique: jest.fn(), findMany: jest.fn(), update: jest.fn() },
+    orders: { findUnique: jest.fn() },
+    order_items: { findMany: jest.fn() },
+    case_events: { create: jest.fn(), findMany: jest.fn() },
+    notifications: { create: jest.fn() },
+    shops: { findUnique: jest.fn() },
+    users: { findUnique: jest.fn() },
+    ledger_entries: { findFirst: jest.fn() },
+    $transaction: jest.fn(async (fn: any) => fn(tx)),
+  };
+  prisma.__tx = tx;
+  return { __esModule: true, default: prisma };
+});
+
+jest.mock("@packages/libs/redis", () => ({
+  __esModule: true,
+  default: { set: jest.fn(), del: jest.fn(), eval: jest.fn() },
+}));
+
+jest.mock("../../apps/order-service/src/utils/payment-provider", () => ({
+  resolveProvider: jest.fn(),
+}));
+
+jest.mock("../../apps/order-service/src/utils/payment-capture", () => ({
+  captureStateAtProvider: jest.fn(async () => "captured"),
+}));
+
+// The writer is a double here: its reads of the order would otherwise arrive
+// through the same findUnique the guard uses, and the point of this file is which
+// columns the guard's own read carries.
+jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
+  syncSellerLedgerQuietly: jest.fn(async () => ({ written: [], skipped: "", refusals: [] })),
+  syncSellerLedgerInTransaction: jest.fn(async () => ({ written: [], skipped: "", refusals: [] })),
+  syncSellerLedgerForOrder: jest.fn(),
+  readShopLedger: jest.fn(),
+  heldMinorForShop: jest.fn(),
+  paidDirectlyToSellerMinor: jest.fn(),
+  unattributedMinorForShop: jest.fn(),
+  discountMinorForShop: jest.fn(),
+  ledgerStartOf: jest.fn(),
+  releaseDelayDaysForShop: jest.fn(),
+  ORDER_LEDGER_SELECT: {},
+}));
+
+jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
+  __esModule: true,
+  completeOrders: jest.fn(),
+}));
+
+const prisma = require("@packages/libs/prisma").default;
+const { settleManualRefund } = require("../../apps/order-service/src/utils/case-decision");
+
+const db = prisma as any;
+const ORDER_ID = "64b7f0f0f0f0f0f0f0f0f0f0";
+
+// The case the decision left behind: decided for 300.00, and its refund is waiting
+// on a person because the provider would not send it.
+const decidedCase = {
+  id: "case-1",
+  orderId: ORDER_ID,
+  userId: "buyer-1",
+  status: "decided",
+  decidedAt: new Date("2026-12-09T06:00:00.000Z"),
+  decisionAmountMinor: 300_00,
+  refundStatus: "manual_pending",
+  refundKey: "case-refund-case-1",
+  reopenedAt: null,
+  autoDecidedAt: null,
+};
+
+// The order as the webhook leaves it after a 200.00 partial settles: the committed
+// figure and the settled marker both rise (orders.ts:1854-1869), and the status
+// stays "manual_pending" because the promotion after that write leaves a case-owned
+// row alone (orders.ts:1904-1914).
+//
+// The two shapes this file tells apart carry the same three figures and differ only
+// in the base the decision recorded: 0 when the 200.00 landed after the decision,
+// 200.00 when it landed before.
+const orderRow = {
+  id: ORDER_ID,
+  userId: "buyer-1",
+  shopId: "shop-1",
+  status: "Paid",
+  isDeleted: false,
+  paymentMethod: "Cash on Delivery",
+  paymentIntentId: null,
+  total: 1000,
+  platformFeeMinor: 0,
+  platformFeeRecordedAt: null,
+  refundedMinor: 500_00,
+  refundSettledMinor: 200_00,
+  refundSettledBaseMinor: 0,
+  refundStatus: "manual_pending",
+  refundUnattributedAt: null,
+  fundsHeldBy: null,
+  chargebackLostAt: null,
+  chargebackLostMinor: null,
+  needsReconciliationAt: null,
+  reconciliationReason: null,
+  reconciliationKind: null,
+  deliveryStatus: null,
+  deliveredAt: null,
+  deliveryConfirmedAt: null,
+  cashRemittedAt: null,
+};
+
+// The transaction's read, projected the way Prisma projects it: a select that does
+// not name a column returns a row without it. A mock that hands back every column
+// whatever the select says cannot fail when the select loses one, which is exactly
+// how this defect would survive its own fix.
+const project = (row: Record<string, any>, select?: Record<string, any>) =>
+  select ? Object.fromEntries(Object.keys(select).map((key) => [key, row[key]])) : { ...row };
+
+const readAs = (row: Record<string, any>) => {
+  db.__tx.orders.findUnique.mockImplementation(async (args: any) => project(row, args?.select));
+};
+
+const pricedReads = () =>
+  db.__tx.orders.findUnique.mock.calls
+    .map(([args]: any[]) => args?.select)
+    .filter((select: any) => select && "refundedMinor" in select);
+
+const settle = (reference = "vodafone-1") =>
+  settleManualRefund({ caseId: "case-1", adminId: "admin-1", reference });
+
+const settlementDebits = () =>
+  db.__tx.ledger_entries.create.mock.calls
+    .map(([args]: any[]) => args?.data)
+    .filter((data: any) => data && data.entryType === "cod_settlement");
+
+const settlementEvents = () =>
+  db.__tx.case_events.create.mock.calls
+    .map(([args]: any[]) => args?.data)
+    .filter((data: any) => data && data.kind === "refund_settled");
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  db.$transaction.mockImplementation(async (fn: any) => fn(db.__tx));
+  db.order_cases.findUnique.mockResolvedValue({ ...decidedCase });
+  db.orders.findUnique.mockResolvedValue({ ...orderRow });
+  readAs(orderRow);
+  db.__tx.orders.updateMany.mockResolvedValue({ count: 1 });
+  db.__tx.order_cases.update.mockResolvedValue({});
+  db.__tx.case_events.create.mockResolvedValue({});
+  db.__tx.ledger_entries.create.mockResolvedValue({});
+  db.ledger_entries.findFirst.mockResolvedValue(null);
+});
+
+describe("a hand payout after money already went back", () => {
+  it("debits the decision less what the provider settled after it", async () => {
+    const result = await settle();
+
+    expect(result).toEqual({ ok: true });
+    const debits = settlementDebits();
+    expect(debits).toHaveLength(1);
+    // 300.00 decided, 200.00 back with the buyer after the decision: 100.00 is owed.
+    expect(debits[0].amountMinor).toBe(100_00);
+    expect(debits[0].idempotencyKey).toBe("case-refund-case-1-settled");
+    // The case event carries the money that moved, and says why it is less than the
+    // decision: months later that note is the only place a person can read it.
+    const event = settlementEvents()[0];
+    expect(event.amountMinor).toBe(100_00);
+    expect(event.note).toContain("200.00 EGP");
+    expect(event.note).toContain("100.00 EGP");
+    // The order still leaves the queue in the same transaction.
+    expect(db.__tx.orders.updateMany).toHaveBeenCalledWith({
+      where: { id: ORDER_ID, refundStatus: "manual_pending" },
+      data: { refundStatus: "refunded", refundOwedMinor: null, refundNote: null },
+    });
+  });
+
+  it("pays the whole decision when the money settled before it was decided", async () => {
+    // The same row, and the opposite meaning: the 200.00 went back before this case
+    // was decided, so the decision's 300.00 is money the buyer is still owed and all
+    // of it is payable by hand. A subtraction from the marker pays 100.00 here and
+    // leaves the buyer 200.00 short, which is why the base is recorded at the
+    // decision rather than inferred from the row.
+    readAs({ ...orderRow, refundSettledBaseMinor: 200_00 });
+
+    const result = await settle();
+
+    expect(result).toEqual({ ok: true });
+    const debits = settlementDebits();
+    expect(debits).toHaveLength(1);
+    expect(debits[0].amountMinor).toBe(300_00);
+    // Nothing settled since the decision, so the event says nothing about an offset.
+    expect(settlementEvents()[0].amountMinor).toBe(300_00);
+  });
+
+  it("refuses when the money that settled since the decision is the whole decision", async () => {
+    readAs({ ...orderRow, refundedMinor: 300_00, refundSettledMinor: 300_00, refundSettledBaseMinor: 0 });
+
+    const result = await settle();
+
+    // Paying nothing and closing would record a hand payout that never happened and
+    // take the row out of the queue with it, so the route refuses and a person reads
+    // the two figures.
+    expect(result.ok).toBe(false);
+    if (result.ok) throw new Error("the route settled a refund that owed nothing by hand");
+    expect(result.code).toBe(409);
+    expect(result.reason).toBe("settled_at_or_above_decision");
+    expect(result.message).toContain("300.00 EGP");
+    expect(settlementDebits()).toHaveLength(0);
+    expect(db.__tx.order_cases.update).not.toHaveBeenCalled();
+    expect(db.__tx.case_events.create).not.toHaveBeenCalled();
+    expect(db.__tx.orders.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("refuses when the money that settled since the decision is more than the decision", async () => {
+    readAs({ ...orderRow, refundedMinor: 450_00, refundSettledMinor: 400_00, refundSettledBaseMinor: 0 });
+
+    const result = await settle();
+
+    expect(result.ok).toBe(false);
+    if (result.ok) throw new Error("the route settled a refund that owed nothing by hand");
+    expect(result.reason).toBe("settled_at_or_above_decision");
+    expect(result.message).toContain("400.00 EGP");
+    expect(settlementDebits()).toHaveLength(0);
+  });
+
+  it("still pays the whole decision when nothing has settled", async () => {
+    readAs({ ...orderRow, refundedMinor: 300_00, refundSettledMinor: null, refundSettledBaseMinor: 0 });
+
+    const result = await settle();
+
+    expect(result).toEqual({ ok: true });
+    const debits = settlementDebits();
+    expect(debits).toHaveLength(1);
+    expect(debits[0].amountMinor).toBe(300_00);
+  });
+
+  it("pays the decision in full on a row written before the base existed, as it did before", async () => {
+    // No base on the row: this route behaves exactly as it did before the field
+    // existed, which is to pay the decision and subtract nothing. The row cannot say
+    // which of the two shapes it is, and a guess in either direction moves money on a
+    // row nobody has measured, so the arm stays as it was. Every decision made on this
+    // build writes the base, so no new row lands here.
+    readAs({
+      id: ORDER_ID,
+      shopId: "shop-1",
+      total: 1000,
+      refundedMinor: 500_00,
+      refundSettledMinor: 200_00,
+      refundStatus: "manual_pending",
+    });
+
+    const result = await settle();
+
+    expect(result).toEqual({ ok: true });
+    expect(settlementDebits()[0].amountMinor).toBe(300_00);
+  });
+
+  it("prices the payout from reads that carry both the marker and the base", async () => {
+    await settle();
+    const reads = pricedReads();
+    expect(reads.length).toBeGreaterThan(0);
+    // The columns, not only their effect: a guard against a column the projection
+    // does not select reads undefined and passes, and the payout goes out unchanged.
+    for (const select of reads) {
+      expect(Object.keys(select)).toContain("refundSettledMinor");
+      expect(Object.keys(select)).toContain("refundSettledBaseMinor");
+    }
+  });
+});

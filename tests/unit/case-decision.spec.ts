@@ -325,6 +325,36 @@ describe("cash writes no ledger row until an admin settles it", () => {
     expect(orderWrite.data.refundLastAttemptAt).toBeInstanceOf(Date);
   });
 
+  it("records the settled marker as the base the hand refund is priced from", async () => {
+    // Row 1300. The marker is the order's whole history and the obligation this
+    // decision writes is incremental, so what settles against it is the marker less
+    // the figure recorded here. Read inside the transaction: a settlement landing
+    // between the read before the provider call and this write would otherwise be
+    // charged to this decision as though it had already been paid by hand.
+    // 25.00 already back on the order, and the marker says the same, so the decision
+    // has 55.00 of room and asks for 50.00 of it.
+    prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: 25_00, refundSettledMinor: 25_00 });
+    provider(async () => ({ provider: "cod", refunded: false, pending: false, manual: true, message: "by hand" }));
+
+    const result = await decideCase({
+      caseId: "case-1",
+      actorId: "admin-1",
+      outcome: "partial_refund",
+      amountMinor: 50_00,
+      lineIds: ["line-1"],
+    } as any);
+    expect(result).toMatchObject({ ok: true, refundStatus: "manual_pending", amountMinor: 50_00 });
+
+    const orderWrite = prisma.__tx.orders.updateMany.mock.calls
+      .map(([arg]: any[]) => arg)
+      .find((arg: any) => arg?.data?.refundStatus === "manual_pending");
+    expect(orderWrite).toBeTruthy();
+    expect(orderWrite.data.refundOwedMinor).toBe(50_00);
+    // The base is the marker as it stood, not the amount this decision owes: the two
+    // differ here by exactly the money that was already back with the buyer.
+    expect(orderWrite.data.refundSettledBaseMinor).toBe(25_00);
+  });
+
   it("leaves the attempt stamp alone when the provider sent the refund", async () => {
     provider(async () => ({ provider: "stripe", refunded: true, pending: false, message: "refunded" }));
     await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
