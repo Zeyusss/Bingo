@@ -605,7 +605,12 @@ const orderWriteFor = (
   // (reconciliation-statuses.ts) - those units are still held in the checkout's reservation and the
   // coupon use is still a claim - and it has for a Paid order, whose units completion committed and
   // whose coupon use it wrote as a redemption.
-  const unitsStillHeld = stampedOrderStatuses().includes(String(order.status ?? ""));
+  // The name says the moment, because the two moments are what make this look inverted: for a stamped
+  // order the units ARE held when the decision starts, and the caller releases them before this
+  // transaction opens (releaseReservationBeforeCancel in applyExpiryDecision). By the time this write
+  // is composed they are back, which is what the flag means. Naming this local for the earlier moment
+  // is how a later reader talks themselves into flipping the polarity - do not.
+  const callerReleasedUnits = stampedOrderStatuses().includes(String(order.status ?? ""));
   switch (landing) {
     // The two landings that touch no refund field do not ask for a refund write at all: composing its
     // clause here would put "the record holds nothing refunded" into the guard of a write that is not
@@ -616,7 +621,7 @@ const orderWriteFor = (
     // the delivery. cancelOrderClaim is the route's own body, so the decision performs the same
     // cancellation rather than a smaller one beside it.
     case "cancel":
-      return { kind: "cancel", unitsAlreadyReturned: unitsStillHeld, data: { ...cleared } };
+      return { kind: "cancel", unitsAlreadyReturned: callerReleasedUnits, data: { ...cleared } };
     case "cancel_refunded":
     case "refund_recorded": {
       // The refund fields are the ones providerRefundWrite owns, so the rule "never write less than
@@ -632,7 +637,7 @@ const orderWriteFor = (
         // The note the cancel write would leave says the refund is with the provider and has not
         // settled. That is the route's sentence for a refund it is about to send; here the money is
         // already back, so the decision's own note is the record.
-        return { kind: "cancel", unitsAlreadyReturned: unitsStillHeld, data: { ...data, refundNote: input.note.slice(0, 500) } };
+        return { kind: "cancel", unitsAlreadyReturned: callerReleasedUnits, data: { ...data, refundNote: input.note.slice(0, 500) } };
       }
       return { kind: "update", where, data };
     }

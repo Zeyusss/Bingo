@@ -114,26 +114,26 @@ export const cancelOrderClaim = async (
   if (result.count !== 1) return false;
   const salesRestored = new Set<string>();
   for (const item of unitsAlreadyReturned ? [] : items) {
-  // updateMany, not update: a hard-deleted product makes update throw
-  // P2025, which used to 500 the whole cancellation. Restocking a
-  // product that no longer exists is a no-op; the cancel must proceed.
-  // totalSales only comes down while it has something to come down
-  // from: an order placed before the counter existed would otherwise
-  // drive it negative. Stock is restored either way.
-  const restored = await tx.products.updateMany({
-    where: { id: item.productId, totalSales: { gte: item.quantity } },
-    data: { stock: { increment: item.quantity }, totalSales: { decrement: item.quantity } },
-  });
-  if (restored.count === 0) {
-    await tx.products.updateMany({
-      where: { id: item.productId },
-      data: { stock: { increment: item.quantity } },
+    // updateMany, not update: a hard-deleted product makes update throw
+    // P2025, which used to 500 the whole cancellation. Restocking a
+    // product that no longer exists is a no-op; the cancel must proceed.
+    // totalSales only comes down while it has something to come down
+    // from: an order placed before the counter existed would otherwise
+    // drive it negative. Stock is restored either way.
+    const restored = await tx.products.updateMany({
+      where: { id: item.productId, totalSales: { gte: item.quantity } },
+      data: { stock: { increment: item.quantity }, totalSales: { decrement: item.quantity } },
     });
-  } else {
-    // Remember it, so undoing this cancellation only gives totalSales
-    // back on the products it actually took it from.
-    salesRestored.add(item.productId);
-  }
+    if (restored.count === 0) {
+      await tx.products.updateMany({
+        where: { id: item.productId },
+        data: { stock: { increment: item.quantity } },
+      });
+    } else {
+      // Remember it, so undoing this cancellation only gives totalSales
+      // back on the products it actually took it from.
+      salesRestored.add(item.productId);
+    }
   }
   // Give the coupon use back too: a cancelled order must not burn the
   // buyer's one-time code forever. The rows are read before they are
@@ -142,58 +142,58 @@ export const cancelOrderClaim = async (
   // code they had already spent.
   const releasedRedemptions: { couponId: string; createdAt: Date }[] = [];
   if (!unitsAlreadyReturned && couponCode) {
-  const rows = await tx.coupon_redemptions.findMany({
-    // The route has always matched on the order and the code, not the buyer: a row written for this
-    // order is this order's to give back whatever the order row says about who placed it. The buyer is
-    // passed to the allowance below, which is per buyer and does nothing without one.
-    where: { orderId: order.id, ...(userId ? { userId } : {}) },
-    select: { id: true, couponId: true, createdAt: true },
-  });
-  // One row at a time, so the set given back and released for the undo
-  // is the set removed. deleteMany over the whole read set answers with
-  // a count, and a count cannot say which of the rows went: a row another
-  // writer removed between the read and the delete would still be given
-  // back and released below. A delete by one id removes at most one row,
-  // so a call that reports a row is one row this order gave back.
-  const removedRows: { id: string; couponId: string; createdAt: Date }[] = [];
-  for (const row of rows) {
-    const gone = await tx.coupon_redemptions.deleteMany({ where: { id: row.id } });
-    if (Number(gone?.count ?? 0) > 0) removedRows.push(row);
-  }
-  const removedCount = removedRows.length;
-  if (removedCount > 0) {
-    // Same floor as claimAndRestock, for the same reason: the rows an
-    // order holds and the counter it decrements disagree when a legacy
-    // duplicate redemption row exists, and a counter below zero stops
-    // limiting the code. A floor, not a fix - the duplicate row is.
-    const givenBack = await tx.discount_codes.updateMany({
-      where: { discountCode: couponCode, usedCount: { gte: removedCount } },
-      data: { usedCount: { decrement: removedCount } },
+    const rows = await tx.coupon_redemptions.findMany({
+      // The route has always matched on the order and the code, not the buyer: a row written for this
+      // order is this order's to give back whatever the order row says about who placed it. The buyer is
+      // passed to the allowance below, which is per buyer and does nothing without one.
+      where: { orderId: order.id, ...(userId ? { userId } : {}) },
+      select: { id: true, couponId: true, createdAt: true },
     });
-    if (givenBack.count === 0) {
-      const floored = await tx.discount_codes.updateMany({
-        where: { discountCode: couponCode, usedCount: { lt: removedCount } },
-        data: { usedCount: 0 },
+    // One row at a time, so the set given back and released for the undo
+    // is the set removed. deleteMany over the whole read set answers with
+    // a count, and a count cannot say which of the rows went: a row another
+    // writer removed between the read and the delete would still be given
+    // back and released below. A delete by one id removes at most one row,
+    // so a call that reports a row is one row this order gave back.
+    const removedRows: { id: string; couponId: string; createdAt: Date }[] = [];
+    for (const row of rows) {
+      const gone = await tx.coupon_redemptions.deleteMany({ where: { id: row.id } });
+      if (Number(gone?.count ?? 0) > 0) removedRows.push(row);
+    }
+    const removedCount = removedRows.length;
+    if (removedCount > 0) {
+      // Same floor as claimAndRestock, for the same reason: the rows an
+      // order holds and the counter it decrements disagree when a legacy
+      // duplicate redemption row exists, and a counter below zero stops
+      // limiting the code. A floor, not a fix - the duplicate row is.
+      const givenBack = await tx.discount_codes.updateMany({
+        where: { discountCode: couponCode, usedCount: { gte: removedCount } },
+        data: { usedCount: { decrement: removedCount } },
       });
-      if (floored.count === 0) {
-        logger.warning(
-          `Cancelling order ${order.id}: ${removedCount} redemption row(s) for coupon ${couponCode} were given back, but the counter matched nothing to floor, so it was already zero or the code row is gone.`,
-        );
+      if (givenBack.count === 0) {
+        const floored = await tx.discount_codes.updateMany({
+          where: { discountCode: couponCode, usedCount: { lt: removedCount } },
+          data: { usedCount: 0 },
+        });
+        if (floored.count === 0) {
+          logger.warning(
+            `Cancelling order ${order.id}: ${removedCount} redemption row(s) for coupon ${couponCode} were given back, but the counter matched nothing to floor, so it was already zero or the code row is gone.`,
+          );
+        }
       }
+      // The allowance gives the use back with the row, or the buyer keeps
+      // a code their next checkout is refused on.
+      for (const row of removedRows) {
+        await giveBackCouponUse({
+          prisma: tx,
+          couponId: row.couponId,
+          userId: userId as string,
+          // No claim here either: the row is the use, the order names it.
+          claimRef: order.id,
+        });
+      }
+      releasedRedemptions.push(...removedRows);
     }
-    // The allowance gives the use back with the row, or the buyer keeps
-    // a code their next checkout is refused on.
-    for (const row of removedRows) {
-      await giveBackCouponUse({
-        prisma: tx,
-        couponId: row.couponId,
-        userId: userId as string,
-        // No claim here either: the row is the use, the order names it.
-        claimRef: order.id,
-      });
-    }
-    releasedRedemptions.push(...removedRows);
-  }
   }
   return { salesRestored, releasedRedemptions };
 };
