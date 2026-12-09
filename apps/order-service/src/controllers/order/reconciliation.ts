@@ -818,6 +818,7 @@ export const closeLostChargeback = async (
             ? {
                 refundStatus: null,
                 refundOwedMinor: null,
+                refundSettledBaseMinor: null,
                 refundNote:
                   `The refund queued on this order was not sent: the bank took the payment back through a chargeback and the payment provider shows no refund on it. Abandoned by the reconciliation close: ${reason}`.slice(
                     0,

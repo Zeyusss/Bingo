@@ -21,7 +21,7 @@ jest.mock("@packages/libs/prisma", () => ({
 }));
 
 import prisma from "@packages/libs/prisma";
-import { netRevenueOf, reportedRevenueOf, atRiskOf, refundOwedOf, countsAsSale, netSaleOrderWhere, NET_MONEY_SELECT } from "@packages/utils/order-status";
+import { netRevenueOf, reportedRevenueOf, atRiskOf, refundOwedOf, refundStillOwedMinor, countsAsSale, netSaleOrderWhere, NET_MONEY_SELECT } from "@packages/utils/order-status";
 import { fetchShopRevenueData, fetchShopStats } from "../../apps/seller-service/src/utils/dashboardData";
 import { fetchRevenueData } from "../../apps/admin-service/src/utils/dashboardData";
 
@@ -167,6 +167,27 @@ describe("netRevenueOf", () => {
     // reported figure is never handed a loss and every screen prices it at the full
     // order, while the arithmetic above still passes.
     expect(NET_MONEY_SELECT.chargebackLostMinor).toBe(true);
+  });
+
+  it("carries the base its cap was written beside, so the page prices what the ledger pays", () => {
+    // Row 1300. The payments page prints `refundStillOwedMinor`, and on a row whose cap
+    // records the marker it was written beside that is the cap less what settled since
+    // it. Without the base in this select the same row falls to the absent-base arm and
+    // prices the order's whole history against one cap - 800.00 where the ledger pays
+    // 600.00 - which is the disagreement the column exists to end.
+    expect(NET_MONEY_SELECT.refundSettledBaseMinor).toBe(true);
+    const row: Record<string, any> = {
+      total: 1000,
+      refundOwedMinor: 80000,
+      refundSettledMinor: 20000,
+      refundSettledBaseMinor: 0,
+    };
+    const projected: Record<string, any> = {};
+    for (const key of Object.keys(NET_MONEY_SELECT)) if (key in row) projected[key] = row[key];
+    expect(refundStillOwedMinor(projected)).toBe(60000);
+    // And the arm it would otherwise take, so the number above is not a coincidence.
+    const { refundSettledBaseMinor: _base, ...unbased } = projected;
+    expect(refundStillOwedMinor(unbased)).toBe(80000);
   });
 
   it("reads an over-refund of 120 on a 100 order as -20", () => {

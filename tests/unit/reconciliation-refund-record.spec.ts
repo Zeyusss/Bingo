@@ -131,7 +131,7 @@ it("puts the provider-confirmed refund on the order's own record, in the write t
       refundStatus: "refunded",
       // Nothing is owed once the money is back, and the three sibling writes that
       // set this status clear it in the same write.
-      refundOwedMinor: null,
+      refundOwedMinor: null, refundSettledBaseMinor: null,
       // The order's total in minor units - the unit the ledger, the provider and
       // a case decision all use.
       refundedMinor: 30000,

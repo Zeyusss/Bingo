@@ -207,7 +207,7 @@ describe("a hand payout after money already went back", () => {
     // The order still leaves the queue in the same transaction.
     expect(db.__tx.orders.updateMany).toHaveBeenCalledWith({
       where: { id: ORDER_ID, refundStatus: "manual_pending" },
-      data: { refundStatus: "refunded", refundOwedMinor: null, refundNote: null },
+      data: { refundStatus: "refunded", refundOwedMinor: null, refundSettledBaseMinor: null, refundNote: null },
     });
   });
 

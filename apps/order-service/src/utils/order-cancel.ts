@@ -116,6 +116,7 @@ export const cancelOrderClaim = async (
               // is ever sent on this payment.
               refundStatus: null,
               refundOwedMinor: null,
+              refundSettledBaseMinor: null,
               refundNote: CHARGEBACK_LOSS_NO_REFUND_NOTE,
             }
           : {
@@ -132,6 +133,13 @@ export const cancelOrderClaim = async (
                 0,
                 orderTotalMinor(order.total) - Math.round(Number(order.refundedMinor ?? 0))
               ),
+              // The marker this cap is measured from, taken from the same row the cap's
+              // own refundedMinor comes from, so the two figures are from one instant.
+              // Both callers load the whole order row (orders.ts:5091 and
+              // order-expiry-decision.ts:532, neither with a select), so the column is
+              // always there. A cap without a base is priced as though the whole order's
+              // history settled against it (row 1300).
+              refundSettledBaseMinor: Math.max(0, Math.round(Number((order as any).refundSettledMinor ?? 0))),
             }
         : {}),
       ...(options.extraData ?? {}),

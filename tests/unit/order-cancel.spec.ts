@@ -15,6 +15,12 @@ const fakeTx = (options: { redemptions?: any[] } = {}) => {
   };
   const tx = {
     orders: {
+      // The cancellation prices its cap against the settled marker, so it reads the
+      // marker in the same transaction (row 1300).
+      findUnique: async (args: any) => {
+        record("orders", "findUnique", args);
+        return { refundSettledMinor: 0 };
+      },
       updateMany: async (args: any) => {
         record("orders", "updateMany", args);
         return { count: 1 };
@@ -65,8 +71,11 @@ describe("cancelOrderClaim", () => {
     expect(calls.filter((c) => c.model === "products")).toHaveLength(1);
     expect(calls.find((c) => c.model === "coupon_redemptions" && c.op === "findMany")).toBeTruthy();
     expect(calls.find((c) => c.model === "coupon_redemptions" && c.op === "deleteMany")).toBeTruthy();
-    const write = calls.find((c) => c.model === "orders")!.args.data;
+    const write = calls.find((c) => c.model === "orders" && c.op === "updateMany")!.args.data;
     expect(write).toMatchObject({ status: "Cancelled", deliveryStatus: "Cancelled", refundStatus: "pending" });
+    // The cap carries the marker it was measured from, so the reader prices it against
+    // this obligation rather than against the order's whole history (row 1300).
+    expect(write).toHaveProperty("refundSettledBaseMinor", 0);
   });
 
   it("restocks nothing and touches no redemption for an order that never completed", async () => {

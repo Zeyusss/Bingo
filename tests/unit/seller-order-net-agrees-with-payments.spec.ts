@@ -87,7 +87,7 @@ const partRefundedOrder = () => ({
   refundStatus: null,
   refundedMinor: 15000,
   refundSettledMinor: 15000,
-  refundOwedMinor: null,
+  refundOwedMinor: null, refundSettledBaseMinor: null,
   refundUnattributedAt: null,
   isDeleted: false,
   shippingAddressId: null,

@@ -569,9 +569,13 @@ model orders {
   // owes 300.00, and the same row with the 200.00 arriving after the decision owes
   // 100.00).
   //
-  // Written on every write of a cap, including the ones whose cap is the whole order's
-  // remainder: one formula then prices every row, and a writer that forgets the base
-  // leaves its row on the arithmetic it had before this column existed.
+  // Every write of a cap writes this beside it, including the ones whose cap is the
+  // whole order's remainder, and every write that clears the cap clears this with it in
+  // the same write. The second half is not tidiness: a base that outlives its cap prices
+  // the next cap against a figure from an older obligation, which reads as a smaller
+  // amount owed rather than as an error (a case decided at 0, reopened, a 200.00 refund
+  // settled, then cancelled - the cancellation's 800.00 cap priced against the stale 0
+  // reads 600.00 and the buyer is 200.00 short).
   //
   // Nullable on purpose: absent means the row was written before the column existed, and
   // every reader then behaves exactly as it did before, so no row written before it is

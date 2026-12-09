@@ -204,7 +204,7 @@ beforeEach(() => {
     paymentIntentId: "pi_1",
     refundStatus: null,
     refundedMinor: null,
-    refundOwedMinor: null,
+    refundOwedMinor: null, refundSettledBaseMinor: null,
     refundNote: null,
     openCaseId: "case-1",
     fundsFrozenAt: new Date("2026-12-01T00:00:00Z"),

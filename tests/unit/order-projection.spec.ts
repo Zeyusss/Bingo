@@ -219,6 +219,11 @@ const SELLER_REFUND_KEYS = [
   // lost one, and it told the seller the payment could still be taken back after it had.
   "chargebackLostAt",
   "refundOwedMinor",
+  // Row 1300: the marker this cap was written beside. The seller's page prices the
+  // same figure the hand payout pays, and that figure is the cap less what settled
+  // since this base, so a seller read without it prints a number the ledger will not
+  // record.
+  "refundSettledBaseMinor",
   "refundSettledMinor",
   "refundUnattributedAt",
   "refundedMinor",

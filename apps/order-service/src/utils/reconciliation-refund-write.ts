@@ -27,7 +27,7 @@ export type ProviderRefundWrite = {
   recordsMoney: boolean;
   /** The clause the write must still match, or null when there is no amount to write. */
   where: Record<string, any> | null;
-  data: { refundStatus: string; refundOwedMinor: null; refundedMinor?: number };
+  data: { refundStatus: string; refundOwedMinor: null; refundSettledBaseMinor?: null; refundedMinor?: number };
 };
 
 /**
@@ -63,7 +63,7 @@ export const providerRefundWrite = (input: {
       // writes do it (case-decision.ts:314, orders.ts:1329, orders.ts:3539): a row
       // that says the money is back must not still say an amount is owed, and the
       // admin refund queue's display helper reads that field without the status.
-      data: { refundStatus: REFUND_STATUS_REFUNDED, refundOwedMinor: null },
+      data: { refundStatus: REFUND_STATUS_REFUNDED, refundOwedMinor: null, refundSettledBaseMinor: null },
     };
   }
 
@@ -76,7 +76,7 @@ export const providerRefundWrite = (input: {
     data: {
       refundStatus: REFUND_STATUS_REFUNDED,
       // Same reason as the arm above: the money is back, so nothing is owed.
-      refundOwedMinor: null,
+      refundOwedMinor: null, refundSettledBaseMinor: null,
       refundedMinor: refunded,
     },
   };

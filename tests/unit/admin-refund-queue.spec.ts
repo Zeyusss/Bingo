@@ -67,7 +67,7 @@ jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
 }));
 
 import prisma from "@packages/libs/prisma";
-import { netRevenueOf } from "@packages/utils/order-status";
+import { netRevenueOf, refundStillOwedMinor } from "@packages/utils/order-status";
 import { refundAlreadyIssued, refundStateAtProvider } from "../../apps/order-service/src/utils/processRefund";
 import {
   getRefundsNeedingAttention,
@@ -848,6 +848,7 @@ describe("settleManualOrderRefund", () => {
     expect(write.data).toEqual({
       refundStatus: "refunded",
       refundOwedMinor: null,
+      refundSettledBaseMinor: null,
       refundNote: null,
     });
     // refundedMinor already holds the committed amount; adding it again would
@@ -1096,6 +1097,7 @@ describe("settleManualOrderRefund", () => {
     expect(writes[0].data).toEqual({
       refundStatus: "refunded",
       refundOwedMinor: null,
+      refundSettledBaseMinor: null,
       refundNote: null,
     });
     // No payout was made, so there is nothing to record.
@@ -1873,5 +1875,50 @@ describe("a row a chargeback took back", () => {
     expect(reason).toBe("This payment was taken back through a chargeback.");
     // And the old invitation is not also on the row.
     expect(reason).not.toMatch(/sent by hand/);
+  });
+});
+
+// Row 1300: the queue's own projection is what the screen prices. The amount a row
+// offers a person is `refundStillOwedMinor` of the row the queue returns, so a select
+// that lost the base hands the screen a row priced on the absent-base arm - 800.00
+// where the settle route writes 600.00 for the same row.
+describe("the row the queue hands the screen", () => {
+  it("carries the base its cap was written beside, so the offer matches the payout", async () => {
+    const row: Record<string, any> = {
+      id: "o1",
+      status: "Paid",
+      paymentMethod: "Credit Card",
+      refundStatus: "manual",
+      refundOwedMinor: 80000,
+      refundSettledMinor: 20000,
+      refundSettledBaseMinor: 0,
+      total: 1000,
+      refundedMinor: 80000,
+      refundAttempts: 0,
+      refundLastAttemptAt: new Date("2026-12-08T00:00:00.000Z"),
+      refundNote: null,
+      needsReconciliationAt: null,
+      reconciliationReason: null,
+      reconciliationKind: null,
+      chargebackLostAt: null,
+      chargebackLostMinor: null,
+      createdAt: new Date("2026-12-08T00:00:00.000Z"),
+      updatedAt: new Date("2026-12-08T00:00:00.000Z"),
+      user: { id: "buyer-1", name: "Buyer", email: "b@example.test" },
+      shop: { id: "shop-1", name: "Shop" },
+    };
+    db.order_cases.findMany.mockResolvedValue([]);
+    db.orders.count.mockResolvedValue(1);
+    db.orders.findMany.mockImplementation(async ({ select }: any) => {
+      const projected: Record<string, any> = {};
+      for (const key of Object.keys(select)) if (key in row) projected[key] = row[key];
+      return [projected];
+    });
+
+    const res = await call();
+    const listed = body(res).orders[0];
+
+    expect(Object.keys(listed)).toContain("refundSettledBaseMinor");
+    expect(refundStillOwedMinor(listed)).toBe(60000);
   });
 });

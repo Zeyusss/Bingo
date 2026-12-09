@@ -568,7 +568,7 @@ export const settleManualRefund = async (input: {
       });
       const released = await tx.orders.updateMany({
         where: { id: orderCase.orderId, refundedMinor: reserved },
-        data: { refundedMinor: reserved - release, refundOwedMinor: null, refundNote: null },
+        data: { refundedMinor: reserved - release, refundOwedMinor: null, refundSettledBaseMinor: null, refundNote: null },
       });
       if (released.count !== 1) {
         throw new Error(
@@ -745,7 +745,7 @@ export const settleManualRefund = async (input: {
     // settlement: a row that cannot be cleared is a list nobody can finish.
     const cleared = await tx.orders.updateMany({
       where: { id: orderCase.orderId, refundStatus: "manual_pending" },
-      data: { refundStatus: "refunded", refundOwedMinor: null, refundNote: null },
+      data: { refundStatus: "refunded", refundOwedMinor: null, refundSettledBaseMinor: null, refundNote: null },
     });
     if (cleared.count !== 1) {
       // The case and its order were read above and a missing one answers 404, so a
@@ -1463,6 +1463,7 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
                 data: {
                   refundedMinor: reserved - releaseMinor,
                   refundOwedMinor: null,
+                  refundSettledBaseMinor: null,
                   refundNote: null,
                 },
               });

@@ -152,6 +152,9 @@ export const NET_MONEY_SELECT = {
   // projection that omitted it would read a settled partial refund as a reservation and
   // report the order at full value - the defect this column exists to end.
   refundSettledMinor: true,
+  // The figure it stood at when this row's cap was written, so a reader can tell
+  // money that settled since the cap from money that settled before it (row 1300).
+  refundSettledBaseMinor: true,
   // What a person still owes on the order, which is the "owed, not sent" figure
   // the payments page prints beside the net revenue (row 840).
   refundOwedMinor: true,
@@ -321,6 +324,12 @@ export const atRiskOf = (order: { total?: number | null; refundedMinor?: number 
  * from before the column existed) caps at the order itself, which is what the
  * two settle paths used to fall back to - and now minus the money already back.
  *
+ * A cap that carries the marker it was written beside (refundSettledBaseMinor)
+ * answers for itself: what is still owed is that cap less the money that settled
+ * since the marker stood there, because a case decision's cap is what THAT
+ * decision owes and the marker is the order's whole history (row 1300). Every
+ * other row keeps the arithmetic below, unchanged.
+ *
  * A row with no total recorded keeps its cap: there is nothing to subtract the
  * settled figure from, and inventing a total would price the payout at zero.
  * A refunded or disputed order owes nothing: the refund is done, or the bank is
@@ -333,6 +342,7 @@ export const refundStillOwedMinor = (order: {
   refundStatus?: string | null;
   refundOwedMinor?: number | null;
   refundSettledMinor?: number | null;
+  refundSettledBaseMinor?: number | null;
 }): number => {
   if (order.refundStatus === "refunded" || order.refundStatus === "disputed") return 0;
   const recordedMinor = Math.max(0, Math.round(Number(order.refundOwedMinor ?? 0)));
@@ -340,6 +350,18 @@ export const refundStillOwedMinor = (order: {
   if (totalMinor <= 0) return recordedMinor;
   const settledMinor = Math.max(0, Math.round(Number(order.refundSettledMinor ?? 0)));
   const capMinor = recordedMinor > 0 ? recordedMinor : totalMinor;
+  const baseMinor = order.refundSettledBaseMinor;
+  // A cap that records the marker it was written beside answers for itself: what is
+  // still owed is the cap less the money that settled since that figure, floored at
+  // zero. Without this, the order's whole history is charged to one obligation, and
+  // a decision made after money already went back reads as fully settled (row 1300).
+  if (recordedMinor > 0 && baseMinor !== null && baseMinor !== undefined) {
+    const sinceMinor = Math.max(0, settledMinor - Math.max(0, Math.round(Number(baseMinor))));
+    return Math.max(0, capMinor - sinceMinor);
+  }
+  // Every other row keeps the arithmetic it had: no cap recorded means the cap is
+  // the order itself, and a row written before the base existed cannot say which of
+  // the two shapes it is, so a guess would move money nobody has measured.
   return Math.min(capMinor, Math.max(0, totalMinor - settledMinor));
 };
 

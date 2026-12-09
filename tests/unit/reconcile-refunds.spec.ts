@@ -161,7 +161,7 @@ describe("settlePendingRefund", () => {
     expect(statusWrites(deps)).toEqual([
       {
         where: { id: "order-1", refundStatus: "pending" },
-        data: { refundStatus: "refunded", refundedMinor: 100_00, refundOwedMinor: null, refundNote: null },
+        data: { refundStatus: "refunded", refundedMinor: 100_00, refundOwedMinor: null, refundSettledBaseMinor: null, refundNote: null },
       },
     ]);
   });
@@ -190,7 +190,7 @@ describe("settlePendingRefund", () => {
     expect(statusWrites(deps)).toEqual([
       {
         where: { id: "order-1", refundStatus: "pending" },
-        data: { refundStatus: "refunded", refundedMinor: 100_00, refundOwedMinor: null, refundNote: null },
+        data: { refundStatus: "refunded", refundedMinor: 100_00, refundOwedMinor: null, refundSettledBaseMinor: null, refundNote: null },
       },
     ]);
     expect(titles(deps)).toEqual(["Your refund was issued"]);
@@ -357,6 +357,9 @@ describe("settlePendingRefund", () => {
           // the queue would read "nothing left to refund" on an order that owes
           // everything.
           refundOwedMinor: 100_00,
+          // The marker this cap is measured from, written with it: nothing has gone
+          // back on this order, so the whole cap is still owed (row 1300).
+          refundSettledBaseMinor: 0,
           refundNote: "The refund could not be confirmed with the payment provider for more than a day, so a person has to settle it.",
         },
       },

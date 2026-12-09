@@ -1140,7 +1140,7 @@ export const reopenCase = async (req: Request, res: Response, next: NextFunction
       // says which refund the order holds instead.
       const cleared = await tx.orders.updateMany({
         where: { id: orderCase.orderId, refundStatus: "manual_pending" },
-        data: { refundStatus: null, refundOwedMinor: null, refundNote: null },
+        data: { refundStatus: null, refundOwedMinor: null, refundSettledBaseMinor: null, refundNote: null },
       });
       if (cleared?.count !== 1) {
         // What the order carries instead decides this. Nothing at all is the

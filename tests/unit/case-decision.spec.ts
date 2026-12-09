@@ -292,7 +292,7 @@ describe("cash writes no ledger row until an admin settles it", () => {
     provider(async () => ({ provider: "cod", refunded: false, pending: false, manual: true, message: "by hand" }));
     const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
 
-    const orderRow: Record<string, any> = { id: "order-1", status: "pending_payment", refundOwedMinor: null };
+    const orderRow: Record<string, any> = { id: "order-1", status: "pending_payment", refundOwedMinor: null, refundSettledBaseMinor: null };
     // The decision's own order write, chosen by the obligation it carries rather than
     // by position: the release attempt that runs in this same transaction writes the
     // order too, so the last updateMany is not always the decision's.
@@ -403,7 +403,7 @@ describe("cash writes no ledger row until an admin settles it", () => {
     expect(settleReservationWrites).toHaveLength(0);
     expect(prisma.__tx.orders.updateMany).toHaveBeenCalledWith({
       where: { id: "order-1", refundStatus: "manual_pending" },
-      data: { refundStatus: "refunded", refundOwedMinor: null, refundNote: null },
+      data: { refundStatus: "refunded", refundOwedMinor: null, refundSettledBaseMinor: null, refundNote: null },
     });
     expect(prisma.__tx.orders.updateMany.mock.calls[0][0].data).not.toHaveProperty("refundedMinor");
     // The reversal commits with the status: the writer reads this order's rows through
