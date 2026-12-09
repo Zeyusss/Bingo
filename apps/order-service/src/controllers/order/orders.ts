@@ -60,7 +60,7 @@ import {
 } from "../../utils/buyer-refund-copy";
 import { writeAuditLog } from "@packages/libs/audit/audit-log";
 import { syncSellerLedgerInTransaction, syncSellerLedgerQuietly } from "../../utils/seller-ledger-write";
-import { refundEventIdOf } from "@packages/utils/seller-ledger";
+import { LEDGER_DIRECTION, refundEventIdOf } from "@packages/utils/seller-ledger";
 
 // A charge's refunds, each with its own amount and the order it names.
 //
@@ -4688,7 +4688,7 @@ export const settleManualOrderRefund = async (
               entryType: "cod_settlement",
               amountMinor: owedMinor,
               currency: "EGP",
-              direction: "debit",
+              direction: LEDGER_DIRECTION.debit,
               reference: req.body?.reference ? String(req.body.reference).slice(0, 200) : null,
               idempotencyKey: `order-hand-refund-${orderId}-settled`,
             },

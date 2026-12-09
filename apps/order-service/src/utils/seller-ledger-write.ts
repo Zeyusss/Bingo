@@ -31,6 +31,7 @@ import {
   chargebackEntryFor,
   chargebackWonEntryFor,
   earningEntryFor,
+  ledgerDirectionOf,
   reversalEntryFor,
   sellerEarningMinorOf,
   type OrderForLedger,
@@ -91,6 +92,12 @@ const writePlanned = async (
   // window this file is being taught to close.
   client: any = prisma,
 ): Promise<"written" | "already"> => {
+  // The schema types the column as a string, so this is the only place a value that is
+  // neither "credit" nor "debit" can be stopped. It has to be stopped rather than
+  // corrected: the balance reads anything that is not "debit" as a credit and the order
+  // totals read an exact "debit", so a third value would be money the seller can
+  // withdraw to one reader and money never reversed to the other.
+  const direction = ledgerDirectionOf(plan.direction);
   try {
     await client.ledger_entries.create({
       data: {
@@ -99,7 +106,7 @@ const writePlanned = async (
         account: SELLER_LEDGER_ACCOUNT,
         entryType: plan.entryType,
         amountMinor: plan.amountMinor,
-        direction: plan.direction,
+        direction,
         availableAt: plan.availableAt,
         memo: plan.memo,
         idempotencyKey: plan.idempotencyKey,

@@ -8,7 +8,12 @@
 // never counts, and a debit with no paid row is money taken twice on the next attempt.
 import prisma from "@packages/libs/prisma";
 import { formatEgp } from "@packages/utils/currency";
-import { SELLER_ENTRY, SELLER_LEDGER_ACCOUNT, walletBalanceOf } from "@packages/utils/seller-ledger";
+import {
+  LEDGER_DIRECTION,
+  SELLER_ENTRY,
+  SELLER_LEDGER_ACCOUNT,
+  walletBalanceOf,
+} from "@packages/utils/seller-ledger";
 import {
   WALLET_LOCK_RETRY_ATTEMPTS,
   bumpWalletLock,
@@ -181,7 +186,7 @@ export const decideWithdrawalById = async (
           account: SELLER_LEDGER_ACCOUNT,
           entryType: SELLER_ENTRY.withdrawal,
           amountMinor: settled,
-          direction: "debit",
+          direction: LEDGER_DIRECTION.debit,
           memo: `Withdrawal paid to ${String(row.methodMasked ?? "your destination")}`,
           idempotencyKey: withdrawalLedgerKey(request.id),
         },
