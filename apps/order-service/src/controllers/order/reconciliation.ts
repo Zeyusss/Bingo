@@ -767,7 +767,7 @@ export const closeLostChargeback = async (
     // asked: a lost dispute whose closed event never arrived is the one case where the
     // record is behind the truth, and refusing on the record alone would leave that
     // row closable by nothing.
-    let disputeId: string | null = String(order.chargebackDisputeId ?? "").trim() || null;
+    const disputeId: string | null = String(order.chargebackDisputeId ?? "").trim() || null;
     if (disputeId) {
       const recorded = await prisma.chargeback_disputes.findFirst({
         where: { orderId: order.id, disputeId },
