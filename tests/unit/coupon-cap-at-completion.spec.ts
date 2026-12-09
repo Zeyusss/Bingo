@@ -266,13 +266,19 @@ describe("a coupon row written before usedCount existed", () => {
 
   it("takes the first use with one raw write, and counts the row it modified", async () => {
     absentRow();
-    db.$runCommandRaw.mockResolvedValue({ n: 1, nModified: 1 });
+    // The redemption rows are counted first (none here), then the one write.
+    db.$runCommandRaw.mockImplementation(async (command: any) =>
+      command.aggregate === "coupon_redemptions"
+        ? { cursor: { firstBatch: [] }, ok: 1 }
+        : { n: 1, nModified: 1 },
+    );
 
     const completed = await complete(order());
 
     // One document write, filter and write together: `usedCount: null` is what
     // matches an absent field on Mongo, and `nModified` is the evidence the
     // caller decides on - the same evidence updateMany's count gave before.
+    expect(db.$runCommandRaw).toHaveBeenCalledTimes(2);
     expect(db.$runCommandRaw).toHaveBeenCalledWith({
       update: "discount_codes",
       updates: [
@@ -293,6 +299,7 @@ describe("a coupon row written before usedCount existed", () => {
     // Nothing modified, and the row is no longer absent: someone set the counter
     // first, so this is the cap race the conditional increment already refuses.
     db.$runCommandRaw
+      .mockResolvedValueOnce({ cursor: { firstBatch: [] }, ok: 1 })
       .mockResolvedValueOnce({ n: 1, nModified: 0 })
       .mockResolvedValueOnce({ n: 0 });
 
@@ -306,6 +313,7 @@ describe("a coupon row written before usedCount existed", () => {
     // reach it at all. That is the old diagnostic's case, and it must not read
     // as a usage cap - the buyer is not refused for a row nobody can count.
     db.$runCommandRaw
+      .mockResolvedValueOnce({ cursor: { firstBatch: [] }, ok: 1 })
       .mockResolvedValueOnce({ n: 1, nModified: 0 })
       .mockResolvedValueOnce({ n: 1 });
 

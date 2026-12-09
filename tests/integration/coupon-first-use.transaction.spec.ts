@@ -91,6 +91,7 @@ afterAll(async () => {
 
 beforeEach(async () => {
   await prisma.$runCommandRaw({ delete: "discount_codes", deletes: [{ q: {}, limit: 0 }] });
+  await prisma.$runCommandRaw({ delete: "coupon_redemptions", deletes: [{ q: {}, limit: 0 }] });
 });
 
 it("writes the first use onto a row whose counter is absent, and modifies one row", async () => {
@@ -151,4 +152,26 @@ it("rolls the first use back with the transaction it ran in", async () => {
 
   const row = await readCoupon(couponId);
   expect(row.usedCount).toBeUndefined();
+});
+
+it("seeds the counter from the coupon's redemption rows, and only that coupon's", async () => {
+  const couponId = await insertCoupon();
+  const otherId = await insertCoupon();
+  const row = (id: string) => ({
+    _id: { $oid: hexId() },
+    couponId: { $oid: id },
+    userId: { $oid: hexId() },
+    createdAt: { $date: OLD },
+  });
+  const documents = [...Array.from({ length: 5 }, () => row(couponId)), row(otherId), row(otherId)];
+  const inserted: any = await prisma.$runCommandRaw({ insert: "coupon_redemptions", documents });
+  if (inserted.n !== documents.length) throw new Error(`insert failed: ${JSON.stringify(inserted)}`);
+
+  const counted = await prisma.$transaction((tx) => takeFirstCouponUse(tx, couponId));
+
+  // The counter is the history plus this use. Writing 1 here let a capped code
+  // with a full history allow every use again.
+  expect(counted).toBe(true);
+  expect((await readCoupon(couponId)).usedCount).toBe(6);
+  expect((await readCoupon(otherId)).usedCount).toBeUndefined();
 });
