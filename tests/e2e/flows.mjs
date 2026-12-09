@@ -1909,14 +1909,17 @@ await check("a provider silent on the reads cannot hold a refund request open ei
   // accepts it lets the defect back in green, which is the one thing a flow written
   // for this row must not do.
   //
-  // Tying it to the status buys a second guard: a 200 must have left the order
-  // Cancelled with a manual row, and a 502 must have left it untouched. A 502 that
-  // half-applied the cancel fails here, which nothing asserted before.
+  // Tying it to the status keeps one guard and stops asserting more than the route
+  // contracts. A 200 leaves Cancelled with a manual row. A 502 is not one shape: the
+  // route has three exits and one of them, `blocked`, deliberately leaves the order
+  // Cancelled with the refund marked for manual settling and raises an alert - so a
+  // 502 is "anything except refunded and except pending", not "untouched". Demanding
+  // `Paid` there would fail on a state the route calls correct.
   expect(r.status === 200 || r.status === 502, `the cancel answered ${r.status} with the reads silent`);
   const coherent =
     r.status === 200
       ? after.status === "Cancelled" && after.refundStatus === "manual"
-      : after.status === "Paid" && after.refundStatus == null;
+      : after.refundStatus !== "refunded" && after.refundStatus !== "pending";
   expect(
     coherent,
     `the cancel answered ${r.status} and left ${after.status} with refund status ${after.refundStatus}`,
