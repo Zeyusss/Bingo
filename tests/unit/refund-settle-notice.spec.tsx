@@ -49,12 +49,46 @@ const queueRow = {
 const noticeText = (container: HTMLElement): string =>
   container.querySelector(".border-green-200")?.textContent ?? "";
 
+it("asks for the reference the route requires, and sends it, before anything is recorded", async () => {
+  // Row 1442. This screen posted an empty body, so the route had nothing to tie the
+  // payout to and now refuses one that carries no reference. The form is what makes
+  // the queue usable again: the write waits for the reference, and the reference is
+  // what the request carries.
+  http.get.mockResolvedValue({ data: { orders: [queueRow], total: 1, totalPages: 1 } });
+  http.post.mockResolvedValue({ data: { settled: true, amountMinor: 20000 } });
+  render(<RefundsNeedingAttentionPage />);
+
+  fireEvent.click(await screen.findByRole("button", { name: "Record a hand payout" }));
+  // Nothing is posted by the click that opens the form.
+  expect(http.post).not.toHaveBeenCalled();
+  // A pay_by_hand row records a payout, so the write waits for the reference.
+  expect((screen.getByRole("button", { name: "Record it" }) as HTMLButtonElement).disabled).toBe(true);
+
+  fireEvent.change(screen.getByLabelText(/Transfer or receipt reference/), {
+    target: { value: "  VF-9  " },
+  });
+  expect((screen.getByRole("button", { name: "Record it" }) as HTMLButtonElement).disabled).toBe(false);
+  fireEvent.click(screen.getByRole("button", { name: "Record it" }));
+
+  await waitFor(() => expect(http.post).toHaveBeenCalledTimes(1));
+  expect(http.post.mock.calls[0][0]).toContain("/order/api/admin-settle-refund/order_1");
+  // Trimmed on the way out: a trailing space is a different key from the one on the
+  // bank line, and the ledger row keeps what it is given.
+  expect(http.post.mock.calls[0][1]).toEqual({ reference: "VF-9" });
+});
+
 const settleAndReadNotice = async (answer: unknown): Promise<string> => {
   http.get.mockResolvedValue({ data: { orders: [queueRow], total: 1, totalPages: 1 } });
   http.post.mockResolvedValue({ data: answer });
   const { container } = render(<RefundsNeedingAttentionPage />);
   const button = await screen.findByRole("button", { name: "Record a hand payout" });
   fireEvent.click(button);
+  // Row 1442. The click opens the form that carries the reference; the write happens
+  // from that form, because the route refuses a hand payout with no reference.
+  fireEvent.change(screen.getByLabelText(/Transfer or receipt reference/), {
+    target: { value: "VF-9" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Record it" }));
   await waitFor(() => expect(noticeText(container)).not.toBe(""));
   return noticeText(container);
 };

@@ -33,6 +33,17 @@ const RefundsNeedingAttentionPage = () => {
   // A failed settlement is not a failed read: the rows are on screen and still
   // good, so it gets its own line and leaves the footer alone.
   const [settleError, setSettleError] = useState("");
+  // The row a person is settling, and the reference they are about to record it
+  // with. Row 1442: the route refuses a hand payout that carries no reference, and
+  // this screen used to post an empty body, so the queue could not record one at
+  // all. The form replaces the confirm dialog rather than sitting beside it: the
+  // reference is part of the decision, not a detail after it.
+  const [pendingSettle, setPendingSettle] = useState<{
+    id: string;
+    refundStatus?: string | null;
+    settleKind?: RefundQueueRow["settleKind"];
+  } | null>(null);
+  const [reference, setReference] = useState("");
 
   const load = useCallback(async (wantedPage: number) => {
     setLoading(true);
@@ -76,22 +87,18 @@ const RefundsNeedingAttentionPage = () => {
   // what this records is a payout the person made by hand. "Have you already sent
   // this refund?" reads on a pending row as "yes, the provider sent it", which is
   // the opposite of what the route writes.
-  const settle = async (
-    id: string,
-    refundStatus?: string | null,
-    settleKind?: RefundQueueRow["settleKind"],
-  ) => {
-    const sure = window.confirm(settleConfirmText(refundStatus, settleKind));
-    if (!sure) return;
+  const settle = async (id: string, referenceText?: string) => {
     setSettling(id);
     setSettleError("");
     setNotice("");
     try {
       const res = await axiosInstance.post(
         `/order/api/admin-settle-refund/${id}`,
-        {},
+        { reference: String(referenceText ?? "").trim() },
         { requestOptions: { quiet: true } }
       );
+      setPendingSettle(null);
+      setReference("");
       await load(page);
       // The route asks the provider first on a pending row, so it can answer that
       // the refund was already sent and only the status write was missing. It also
@@ -149,12 +156,64 @@ const RefundsNeedingAttentionPage = () => {
         </div>
       )}
 
+      {pendingSettle && (
+        <div className="mb-4 rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900">
+          <p className="mb-3">{settleConfirmText(pendingSettle.refundStatus, pendingSettle.settleKind)}</p>
+          <label htmlFor="settle-reference" className="block font-medium mb-1">
+            Transfer or receipt reference
+            {pendingSettle.settleKind === "pay_by_hand" ? " (required)" : ""}
+          </label>
+          <input
+            id="settle-reference"
+            value={reference}
+            onChange={(e) => setReference(e.target.value)}
+            placeholder="The bank, wallet or receipt reference for the transfer you made"
+            className="block w-full sm:w-96 rounded-lg border border-amber-300 bg-white px-3 py-2 text-amber-900 focus:outline-none focus:ring-2 focus:ring-amber-500"
+          />
+          <p className="mt-1 mb-3 text-xs">
+            {/* Row 1442. Said before the click, because the route refuses a hand payout
+                with no reference and the person reading this has usually already sent
+                the money: the sentence has to send them to the transfer they made, not
+                back to the buyer. */}
+            The reference the transfer carries. A hand payout is recorded with it, and the route refuses
+            to record one without it. If you have already sent the money, use that transfer&apos;s
+            reference rather than sending it again.
+          </p>
+          <div className="flex flex-wrap gap-3">
+            <button
+              type="button"
+              onClick={() => void settle(pendingSettle.id, reference)}
+              disabled={
+                settling === pendingSettle.id ||
+                (pendingSettle.settleKind === "pay_by_hand" && reference.trim().length === 0)
+              }
+              className="inline-flex items-center gap-2 rounded-lg bg-amber-600 px-4 py-2 font-semibold text-white hover:bg-amber-500 disabled:opacity-60"
+            >
+              Record it
+            </button>
+            <button
+              type="button"
+              onClick={() => setPendingSettle(null)}
+              disabled={settling === pendingSettle.id}
+              className="inline-flex items-center rounded-lg border border-amber-400 px-4 py-2 text-amber-900 hover:bg-amber-100 disabled:opacity-60"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+
       <div className="rounded-lg border border-gray-200 bg-white shadow-sm overflow-x-auto">
         <RefundsTable
           rows={rows}
           loading={loading}
           error={error}
-          onSettle={(id, status, kind) => void settle(id, status, kind)}
+          onSettle={(id, status, kind) => {
+            setSettleError("");
+            setNotice("");
+            setReference("");
+            setPendingSettle({ id, refundStatus: status, settleKind: kind });
+          }}
           settling={settling}
         />
       </div>

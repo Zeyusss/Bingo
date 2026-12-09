@@ -820,13 +820,82 @@ describe("which queue rows a person can settle", () => {
 // orders no case owns: the job marks them "manual" and nothing ever took them
 // off the queue.
 describe("settleManualOrderRefund", () => {
-  const settle = async (orderId = "o1") => {
-    const req: any = { params: { orderId }, user: { id: "admin-1" } };
+  const settle = async (orderId = "o1", body: any = { reference: "vodafone-1" }) => {
+    const req: any = { params: { orderId }, user: { id: "admin-1" }, body };
     const res = makeRes();
     const next = jest.fn();
     await settleManualOrderRefund(req, res, next);
     return { res, next };
   };
+
+  it("refuses a hand payout that carries no reference, and writes nothing (row 1442)", async () => {
+    // Without a reference the ledger row is a promise with a figure on it: nothing
+    // ties it to the transfer, so a later reader cannot tell it from a payout that was
+    // never sent. Refused before the write, not after it.
+    db.orders.findUnique.mockResolvedValue({
+      id: "o1",
+      refundStatus: "manual",
+      refundOwedMinor: 40000,
+      total: 400,
+      refundedMinor: 40000,
+    });
+
+    const { res, next } = await settle("o1", {});
+
+    expect(next).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(body(res).details?.reason).toBe("reference_required");
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+    expect(db.ledger_entries.create).not.toHaveBeenCalled();
+    // The admin reading this has usually already sent the money. The sentence has to
+    // send them to that transfer, never back to the buyer: an instruction to pay
+    // again on a payment that already went is the one reading that pays twice.
+    expect(body(res).message).toMatch(/do not send it again/i);
+    // The only "send it again" the sentence may carry is the one it forbids. Any other
+    // form is an instruction, and an instruction is the defect (rows 1413, 1414).
+    expect(body(res).message).not.toMatch(/(?<!do not )send it again/i);
+    expect(body(res).message).toMatch(/reference/i);
+  });
+
+  it("refuses a reference that is only spaces, because a blank field reads as a filled one", async () => {
+    db.orders.findUnique.mockResolvedValue({
+      id: "o1",
+      refundStatus: "manual",
+      refundOwedMinor: 40000,
+      total: 400,
+      refundedMinor: 40000,
+    });
+
+    const { res } = await settle("o1", { reference: "   " });
+
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(body(res).details?.reason).toBe("reference_required");
+    expect(db.ledger_entries.create).not.toHaveBeenCalled();
+  });
+
+  it("still closes on the provider's own refund with no reference entered, because nothing is paid from here", async () => {
+    // The rule is a condition on recording a payout, not on the button. This arm sends
+    // no money of ours, so it has no transfer to name and must not be blocked by a
+    // field that would only be filled with something made up.
+    db.orders.findUnique.mockResolvedValue({
+      id: "o1",
+      refundStatus: "pending",
+      refundOwedMinor: 40000,
+      total: 400,
+      refundedMinor: 40000,
+      refundAttempts: REFUND_QUEUE_STUCK_ATTEMPTS,
+      paymentMethod: "card",
+      paymentIntentId: "pi_1",
+    });
+    (refundStateAtProvider as jest.Mock).mockResolvedValue("succeeded");
+    db.orders.updateMany.mockResolvedValue({ count: 1 });
+
+    const { res } = await settle("o1", {});
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(body(res)).toMatchObject({ settled: true, providerRefund: true });
+    expect(db.ledger_entries.create).not.toHaveBeenCalled();
+  });
 
   it("marks a hand refund settled and takes the order off the queue", async () => {
     db.orders.findUnique.mockResolvedValue({
@@ -1618,7 +1687,9 @@ describe("the refund queue page", () => {
     expect(settleConfirmText(null)).toMatch(/Have you already sent this refund\?/);
     // The page chooses its words from the status it is handed, and says so when
     // the provider had already refunded the order.
-    expect(page).toMatch(/settleConfirmText\(refundStatus, settleKind\)/);
+    // The sentence is still the module's, asked with the row's own status and kind:
+    // the form that replaced the dialog reads them off the row a person clicked.
+    expect(page).toMatch(/settleConfirmText\(pendingSettle\.refundStatus, pendingSettle\.settleKind\)/);
     expect(page).toMatch(/onSettle=\{\(id, status, kind\) =>/);
     // The sentence after the write now sits beside the dialog's, in the same module, because
     // it has to report the figure the route recorded and whether the provider had already
@@ -1627,9 +1698,21 @@ describe("the refund queue page", () => {
     expect(page).toMatch(/settleNoticeText\(res\?\.data\)/);
   });
 
-  it("offers the settle action, and asks first", () => {
-    expect(page).toContain("window.confirm");
+  it("offers the settle action, asks first, and collects the reference the route requires", () => {
+    // Row 1442. The route refuses a hand payout that carries no reference, and this
+    // screen used to post an empty body, so the queue could not record one at all.
+    // The confirm dialog became a form for that reason: the reference is part of the
+    // decision, not a detail after it.
     expect(page).toContain("admin-settle-refund");
+    expect(page).not.toContain("window.confirm");
+    expect(page).toMatch(/Transfer or receipt reference/);
+    expect(page).toMatch(/referenceText/);
+    // Sent, not merely shown: a field the request drops is the same defect with a
+    // friendlier face.
+    expect(page).toMatch(/reference: String\(referenceText \?\? ""\)\.trim\(\)/);
+    // Required on the arm where a payout is certainly recorded, optional on the arm
+    // that may find the provider already paid, where the route needs none.
+    expect(page).toMatch(/pendingSettle\.settleKind === "pay_by_hand" && reference\.trim\(\)\.length === 0/);
   });
 });
 
@@ -1820,7 +1903,7 @@ describe("settleManualOrderRefund on a payment with a chargeback", () => {
   const { DISPUTE_RECONCILIATION_REASON } = require("@packages/utils/reconciliation-reason");
 
   const settle = async (orderId = "o1") => {
-    const req: any = { params: { orderId }, user: { id: "admin-1" } };
+    const req: any = { params: { orderId }, user: { id: "admin-1" }, body: { reference: "vodafone-1" } };
     const res = makeRes();
     const next = jest.fn();
     await settleManualOrderRefund(req, res, next);

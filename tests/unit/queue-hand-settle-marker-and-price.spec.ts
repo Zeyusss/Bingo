@@ -176,7 +176,7 @@ const rowStore = (row: Record<string, any>) => {
 const settle = async () => {
   const res = makeRes();
   await settleManualOrderRefund(
-    { params: { orderId: ORDER_ID }, user: { id: "admin-1" }, body: {} } as any,
+    { params: { orderId: ORDER_ID }, user: { id: "admin-1" }, body: { reference: "vodafone-1" } } as any,
     res,
     jest.fn(),
   );

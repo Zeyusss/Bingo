@@ -474,6 +474,63 @@ describe("cash writes no ledger row until an admin settles it", () => {
     });
   });
 
+  it("refuses a hand settlement that carries no reference, and writes nothing (row 1442)", async () => {
+    // The ledger row's reference and the case's refundReference are the only two things
+    // tying this payout to the transfer that carried it. Without one the row is a
+    // promise with a figure on it, and the closes below that pay nobody must not be
+    // caught by the same rule - which is why it sits in this branch, not at the top.
+    prisma.order_cases.findUnique.mockResolvedValue({
+      ...openCase,
+      decidedAt: new Date(),
+      decisionAmountMinor: 80_00,
+      refundStatus: "manual_pending",
+      reopenedAt: null,
+    });
+    prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: 80_00, shopId: "shop-1" });
+
+    const result = await settleManualRefund({ caseId: "case-1", adminId: "admin-1" });
+
+    expect(result).toMatchObject({ ok: false, code: 400, reason: "reference_required" });
+    expect(prisma.__tx.ledger_entries.create).not.toHaveBeenCalled();
+    expect(prisma.__tx.order_cases.update).not.toHaveBeenCalled();
+    expect(prisma.__tx.orders.updateMany).not.toHaveBeenCalled();
+    // The admin has usually already sent the money by the time they read this. The
+    // sentence sends them to that transfer, and the only "send it again" in it is the
+    // one it forbids.
+    const message = String((result as any).message);
+    expect(message).toMatch(/do not send it again/i);
+    expect(message).not.toMatch(/(?<!do not )send it again/i);
+    expect(message).toMatch(/reference/i);
+  });
+
+  it("refuses a reference of spaces, and stores the reference trimmed", async () => {
+    prisma.order_cases.findUnique.mockResolvedValue({
+      ...openCase,
+      decidedAt: new Date(),
+      decisionAmountMinor: 80_00,
+      refundStatus: "manual_pending",
+      reopenedAt: null,
+    });
+    prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: 80_00, shopId: "shop-1" });
+
+    const blank = await settleManualRefund({ caseId: "case-1", adminId: "admin-1", reference: "   " });
+    expect(blank).toMatchObject({ ok: false, code: 400, reason: "reference_required" });
+    expect(prisma.__tx.ledger_entries.create).not.toHaveBeenCalled();
+
+    const settled = await settleManualRefund({
+      caseId: "case-1",
+      adminId: "admin-1",
+      reference: "  vodafone-1  ",
+    });
+    expect(settled).toEqual({ ok: true });
+    // What the ledger row and the case carry is the reference, not the whitespace
+    // around it: a trailing space is a different key from the one on the bank line.
+    const ledger = prisma.__tx.ledger_entries.create.mock.calls[0][0].data;
+    expect(ledger.reference).toBe("vodafone-1");
+    const caseWrite = prisma.__tx.order_cases.update.mock.calls[0][0];
+    expect(caseWrite.data.refundReference).toBe("vodafone-1");
+  });
+
   it("writes the row when the admin confirms the payout", async () => {
     prisma.order_cases.findUnique.mockResolvedValue({
       ...openCase,
@@ -549,8 +606,8 @@ describe("cash writes no ledger row until an admin settles it", () => {
       );
 
     const [first, second] = await Promise.all([
-      settleManualRefund({ caseId: "case-1", adminId: "admin-1" }),
-      settleManualRefund({ caseId: "case-1", adminId: "admin-2" }),
+      settleManualRefund({ caseId: "case-1", adminId: "admin-1", reference: "vodafone-1" }),
+      settleManualRefund({ caseId: "case-1", adminId: "admin-2", reference: "vodafone-1" }),
     ]);
 
     expect(first).toEqual({ ok: true });
@@ -1538,7 +1595,7 @@ describe("a transaction whose order write matches nothing", () => {
     const committed = rolledBackTransaction();
 
     await expect(
-      settleManualRefund({ caseId: "case-1", adminId: "admin-1" }),
+      settleManualRefund({ caseId: "case-1", adminId: "admin-1", reference: "vodafone-1" }),
     ).rejects.toThrow(/no longer in the state the case recorded/i);
 
     // The writes were attempted, in order, and none of them survived the abort.
@@ -1584,7 +1641,7 @@ describe("a transaction whose order write matches nothing", () => {
     prisma.__tx.orders.updateMany.mockImplementation(orderWriteCount(1));
     const committed = rolledBackTransaction();
 
-    const result = await settleManualRefund({ caseId: "case-1", adminId: "admin-1" });
+    const result = await settleManualRefund({ caseId: "case-1", adminId: "admin-1", reference: "vodafone-1" });
 
     expect(result).toEqual({ ok: true });
     expect(committed).toEqual([
@@ -1643,6 +1700,39 @@ describe("a case whose refund the provider paid first", () => {
     expect(String(event.data.note)).toMatch(/provider had already paid/i);
   });
 
+  it("keys the reference rule on the money, not on reaching the payout branch (row 1442)", () => {
+    // The guard is only correct today because every close above it returns, and because
+    // caseHandRefundPrice answers "owed" only with a positive owedMinor. That is an
+    // invariant of the code above the line, not a condition stated at it: a fifth kind of
+    // price, or a close that starts falling through, would make an unconditional guard
+    // refuse a row that pays nobody - the made-up-reference failure the shared module
+    // exists to prevent. So the condition names the money.
+    const source = require("fs").readFileSync(
+      require("path").join(__dirname, "../../apps/order-service/src/utils/case-decision.ts"),
+      "utf8",
+    );
+    expect(source).toContain("if (payoutMinor > 0 && !reference) {");
+    expect(source).not.toContain("if (!reference) {");
+  });
+
+  it("prints the reference trimmed in the close that pays nobody, and never prints empty brackets", async () => {
+    // Row 1442, review round. These closes wrote the raw input into their sentence, so a
+    // field of spaces printed as "()" in the note a person reads months later - a note
+    // that says a reference exists and then shows nothing.
+    const closeWith = async (reference: string) => {
+      prisma.__tx.order_cases.update.mockClear();
+      prisma.order_cases.findUnique.mockResolvedValue({ ...settledCase });
+      prisma.orders.findUnique.mockResolvedValue({ ...order, total: 800, refundedMinor: 80_00 });
+      prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: 80_00, refundStatus: "refunded" });
+      const result = await settleManualRefund({ caseId: "case-1", adminId: "admin-1", reference });
+      expect(result).toEqual({ ok: true, closedWithoutPayout: "provider_refund" });
+      return String(prisma.__tx.order_cases.update.mock.calls[0][0].data.refundReference);
+    };
+
+    expect(await closeWith("   ")).toBe("paid by the payment provider, not by hand");
+    expect(await closeWith("  VC-1  ")).toBe("paid by the payment provider, not by hand (VC-1)");
+  });
+
   it("still refuses when the order moved to any other state", async () => {
     // The branch is narrow on purpose: only "refunded" closes the case without a
     // settlement. Anything else keeps the throw, so a row that vanished or was moved
@@ -1653,7 +1743,7 @@ describe("a case whose refund the provider paid first", () => {
     prisma.__tx.orders.updateMany.mockImplementation(orderWriteCount(0));
 
     await expect(
-      settleManualRefund({ caseId: "case-1", adminId: "admin-1" }),
+      settleManualRefund({ caseId: "case-1", adminId: "admin-1", reference: "vodafone-1" }),
     ).rejects.toThrow(/no longer in the state the case recorded/i);
 
     expect(prisma.__tx.order_cases.update).toHaveBeenCalled();
@@ -2164,7 +2254,7 @@ describe("a chargeback outranks a hand payout", () => {
       reconciliationReason: LOST_CLAIM_RECONCILIATION_REASON,
     });
 
-    const result = await settleManualRefund({ caseId: "case-1", adminId: "admin-1" });
+    const result = await settleManualRefund({ caseId: "case-1", adminId: "admin-1", reference: "vodafone-1" });
 
     expect(result).toMatchObject({ ok: true });
     expect(prisma.__tx.ledger_entries.create).toHaveBeenCalled();

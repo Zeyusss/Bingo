@@ -37,6 +37,10 @@ import {
   handPayoutBlockedByDispute,
 } from "@packages/utils/reconciliation-chargeback";
 import { pathParam } from "@packages/middleware/params";
+import {
+  HAND_PAYOUT_REFERENCE_REQUIRED,
+  handPayoutReference,
+} from "@packages/utils/hand-payout-reference";
 import { isCashOnDelivery as isCashOnDeliveryOrder } from "../../utils/payment-method";
 import { escapeRegex } from "@packages/libs/validation/escape-regex";
 import {
@@ -5041,6 +5045,20 @@ export const settleManualOrderRefund = async (
     // refundedMinor holds the whole total there as a reservation, not as money
     // that went out.
     const owedMinor = refundStillOwedMinor(order);
+    // Row 1442. This is the route a person uses after they have already sent the
+    // money, and the reference is the only thing on the record that ties the ledger
+    // row to that transfer. Refused before anything is written, and only on the arm
+    // that records a payout: the arm above that finds the provider already refunded
+    // sends no money of ours and needs no reference from the person clicking.
+    const reference = handPayoutReference(req.body?.reference);
+    if (owedMinor > 0 && !reference) {
+      return sendApiError(
+        res,
+        HAND_PAYOUT_REFERENCE_REQUIRED.code,
+        HAND_PAYOUT_REFERENCE_REQUIRED.message,
+        { reason: HAND_PAYOUT_REFERENCE_REQUIRED.reason }
+      );
+    }
     // What has gone back once this payout lands: what a person sends now plus what
     // the marker already says went back. Computed here, before the write, because the
     // marker below is written from the same two figures.
@@ -5151,7 +5169,7 @@ export const settleManualOrderRefund = async (
               amountMinor: owedMinor,
               currency: "EGP",
               direction: LEDGER_DIRECTION.debit,
-              reference: req.body?.reference ? String(req.body.reference).slice(0, 200) : null,
+              reference: reference || null,
               idempotencyKey: `order-hand-refund-${orderId}-settled`,
             },
           });

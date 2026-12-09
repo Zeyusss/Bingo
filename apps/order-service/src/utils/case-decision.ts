@@ -16,6 +16,10 @@
 import { LEDGER_DIRECTION } from "@packages/utils/seller-ledger";
 import { handPayoutBlockedByDispute } from "@packages/utils/reconciliation-chargeback";
 import { caseHandRefundPrice } from "@packages/utils/order-status";
+import {
+  HAND_PAYOUT_REFERENCE_REQUIRED,
+  handPayoutReference,
+} from "@packages/utils/hand-payout-reference";
 import { COMPLETION_REFUSED_RECONCILIATION_REASON } from "@packages/utils/reconciliation-reason";
 import {
   RELEASE_REFUSED_EARNING_UNKNOWN,
@@ -399,6 +403,11 @@ export const settleManualRefund = async (input: {
   | { ok: false; code: 400 | 404 | 409; reason: string; message: string }
 > => {
   const now = input.now ?? new Date();
+  // Row 1442. The reference as it will be stored: trimmed, and empty when there is no
+  // usable one. Read once here so the two closes below print the same string the payout
+  // branch writes - a field of spaces used to reach their sentences raw and print as
+  // empty parentheses in a note a person reads months later.
+  const reference = handPayoutReference(input.reference);
   const orderCase = await prisma.order_cases.findUnique({ where: { id: input.caseId } });
   if (!orderCase) return { ok: false, code: 404, reason: "not_found", message: "That case does not exist." };
   if (orderCase.refundStatus !== "manual_pending") {
@@ -560,8 +569,8 @@ export const settleManualRefund = async (input: {
         where: { id: input.caseId },
         data: {
           refundStatus: "manual_settled",
-          refundReference: input.reference
-            ? `not paid by hand: ${bankClosed} (${input.reference})`
+          refundReference: reference
+            ? `not paid by hand: ${bankClosed} (${reference})`
             : `not paid by hand: ${bankClosed}`,
         },
       });
@@ -674,11 +683,11 @@ export const settleManualRefund = async (input: {
         data: {
           refundStatus: "manual_settled",
           refundReference: paidByHand
-            ? input.reference
-              ? `not paid twice: ${handPaidClosed} (${input.reference})`
+            ? reference
+              ? `not paid twice: ${handPaidClosed} (${reference})`
               : `not paid twice: ${handPaidClosed}`
-            : input.reference
-              ? `${providerPaidClosed} (${input.reference})`
+            : reference
+              ? `${providerPaidClosed} (${reference})`
               : providerPaidClosed,
         },
       });
@@ -752,6 +761,21 @@ export const settleManualRefund = async (input: {
     }
     // The helper has already refused the sizes at which this would be negative.
     const payoutMinor = price.kind === "owed" ? price.owedMinor : 0;
+    // Row 1442. The ledger row's reference and the case's refundReference are the
+    // only two things that tie this payout to the transfer that carried it, so a
+    // settlement with no usable one is refused here - at the branch that records
+    // money - and not on the closes above, which pay nobody and have no transfer to
+    // name.
+    //
+    // Keyed on the money, not on the branch. That the closes above have all returned by
+    // here, and that caseHandRefundPrice answers only "owed" with a positive owedMinor,
+    // is an invariant of the code above this line rather than a condition stated here; a
+    // fifth kind of price, or a close that starts falling through, would otherwise make
+    // this rule refuse a row that pays nobody.
+    if (payoutMinor > 0 && !reference) {
+      refusal = { ...HAND_PAYOUT_REFERENCE_REQUIRED };
+      return;
+    }
     const settledSinceDecisionMinor = Math.max(0, amountMinor - payoutMinor);
     await tx.ledger_entries.create({
       data: {
@@ -762,13 +786,15 @@ export const settleManualRefund = async (input: {
         amountMinor: payoutMinor,
         currency: "EGP",
         direction: LEDGER_DIRECTION.debit,
-        reference: input.reference ?? null,
+        // `|| null`, not the empty string: a row that pays nothing has no reference to
+        // carry, and an empty string on a money row reads as a field somebody filled.
+        reference: reference || null,
         idempotencyKey: `${key}-settled`,
       },
     });
     await tx.order_cases.update({
       where: { id: input.caseId },
-      data: { refundStatus: "manual_settled", refundReference: input.reference ?? null },
+      data: { refundStatus: "manual_settled", refundReference: reference || null },
     });
     // The order leaves the queue in the same transaction that records the
     // settlement: a row that cannot be cleared is a list nobody can finish.
@@ -850,13 +876,13 @@ export const settleManualRefund = async (input: {
         // nothing on it explains the difference.
         note:
           payoutMinor < amountMinor
-            ? `${input.reference ? `reference ${input.reference}. ` : ""}The payment provider returned ${(
+            ? `${reference ? `reference ${reference}. ` : ""}The payment provider returned ${(
                 settledSinceDecisionMinor / 100
               ).toFixed(2)} EGP of this ${(amountMinor / 100).toFixed(2)} EGP decision after it was made, so ${(
                 payoutMinor / 100
               ).toFixed(2)} EGP was paid by hand.`
-            : input.reference
-              ? `reference ${input.reference}`
+            : reference
+              ? `reference ${reference}`
               : null,
       },
     });
@@ -892,7 +918,7 @@ export const settleManualRefund = async (input: {
       (refusal.reason === "not_reserved"
         ? "This order no longer holds a reservation for this cash refund, so paying it out would move money the order has no record of. Check the case before settling."
         : refundedMinorRefusal(refusal));
-    return { ok: false, code: 409, reason: refusal.reason, message };
+    return { ok: false, code: refusal.code ?? 409, reason: refusal.reason, message };
   }
   // The seller's side of a refund settled by hand. A cash order earns at the
   // courier's remittance, so an order that earned, was decided through a case and

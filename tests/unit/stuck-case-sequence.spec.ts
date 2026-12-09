@@ -416,7 +416,7 @@ describe("the notice stamp belongs to one entry into manual_pending", () => {
     // The admin pays it out by hand and settles the case. The entry into the queue is
     // over, so the stamp goes with it in the same transaction that moves the status -
     // otherwise the order's next hand refund finds a stamp nobody wrote for it.
-    const settled = await settleManualRefund({ caseId: "case-1", adminId: "admin-1" });
+    const settled = await settleManualRefund({ caseId: "case-1", adminId: "admin-1", reference: "vodafone-1" });
     expect(settled).toMatchObject({ ok: true });
     const orderAfterSettle = store.orders.find((row: any) => row.id === "order-1");
     expect(orderAfterSettle.refundStatus).not.toBe("manual_pending");

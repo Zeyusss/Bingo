@@ -504,15 +504,25 @@ export default function CaseRefundPanel({ orderId, orderRef, orderStatus }: { or
         {(closeOnly || (waiting && payableMinor !== null)) && (
           <>
             <label htmlFor="settle-reference" className="block text-sm font-semibold text-gray-300 mb-1">
-              {closeOnly ? "Note for the case (optional)" : "Transfer or receipt reference (optional)"}
+              {closeOnly ? "Note for the case (optional)" : "Transfer or receipt reference (required)"}
             </label>
             <input
               id="settle-reference"
               value={reference}
               onChange={(e) => setReference(e.target.value)}
-              placeholder={closeOnly ? "Where you saw the refund, if you want it kept on the case" : "Anything you will want in the ledger row"}
+              placeholder={closeOnly ? "Where you saw the refund, if you want it kept on the case" : "The bank, wallet or receipt reference for the transfer you made"}
               className="block w-full sm:w-96 border border-gray-700 bg-gray-900 text-gray-200 px-3 py-2 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 mb-4"
             />
+            {!closeOnly && (
+              // Row 1442. The settle route records the payout with this reference and
+              // refuses without one, so the field says so before the click rather than
+              // after it. It is not marked optional here: on this arm a payout is what
+              // the click records.
+              <p className="text-xs text-gray-400 -mt-3 mb-4">
+                The reference the transfer carries. A hand payout is recorded with it, and the route
+                refuses to record one without it.
+              </p>
+            )}
             {confirming ? (
               <div className="rounded-lg border border-amber-600/50 bg-amber-950/30 p-4">
                 <p className="text-sm text-amber-200 mb-3">

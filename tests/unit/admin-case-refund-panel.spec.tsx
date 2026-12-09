@@ -112,6 +112,19 @@ it("shows no panel on an order that needs no hand refund", async () => {
   expect(screen.queryByText("Refund by hand")).toBeNull();
 });
 
+it("says the reference is required where a payout is recorded, and does not read as optional", async () => {
+  // Row 1442: the settle route refuses a hand payout that carries no reference, so the
+  // field cannot be labelled optional on the arm that records one. The hint says what
+  // the route will do before the click rather than after it.
+  getMock.mockResolvedValue(panelBody(handCase()));
+  render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
+  await waitFor(() => expect(screen.getByText("Refund by hand")).toBeTruthy());
+
+  expect(screen.getByLabelText("Transfer or receipt reference (required)")).toBeTruthy();
+  expect(screen.getByText(/refuses to record one without it/)).toBeTruthy();
+  expect(screen.queryByText("Transfer or receipt reference (optional)")).toBeNull();
+});
+
 it("records the payout against the case route, with the reference the admin typed", async () => {
   getMock.mockResolvedValue(panelBody(handCase()));
   postMock.mockResolvedValue({ data: { settled: true } });
@@ -348,6 +361,9 @@ describe("the amount this screen tells a person to hand over", () => {
     // route keeps whatever is typed as a note on the case (case-decision.ts, refunded branch).
     expect(screen.queryByText(/Transfer or receipt reference/)).toBeNull();
     expect(screen.getByText("Note for the case (optional)")).toBeTruthy();
+    // Nothing is recorded as paid on this arm, so the reference is not required and
+    // the label must not say it is (row 1442 asks for one only where money is recorded).
+    expect(screen.queryByText(/\(required\)/)).toBeNull();
     fireEvent.change(screen.getByLabelText("Note for the case (optional)"), { target: { value: "seen in Stripe" } });
     fireEvent.click(screen.getByText("Close without a hand payout"));
     expect(screen.getByText(/closes the case as settled without a hand payout/)).toBeTruthy();
