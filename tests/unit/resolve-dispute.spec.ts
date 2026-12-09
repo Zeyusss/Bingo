@@ -211,6 +211,42 @@ describe("resolveDeliveryDispute", () => {
     expect(mockProcessRefund).not.toHaveBeenCalled();
   });
 
+  it("refuses a dispute refund when a refund already exists and leaves that record untouched", async () => {
+    const order = {
+      ...disputed,
+      status: "Paid",
+      refundStatus: "pending",
+      refundOwedMinor: 12_500,
+      refundNote: "provider refund is still settling",
+    };
+    db.orders.findUnique.mockResolvedValue(order);
+    // Model the database's unset-field predicate at the claim boundary. If the
+    // route stops requiring an empty refund record, this update succeeds and
+    // the request will cancel the order and overwrite the existing refund.
+    db.orders.updateMany.mockImplementation(async ({ where, data }: any) => {
+      const requiresNoRefund = where.AND?.some((arm: any) =>
+        arm.OR?.some((branch: any) => branch.refundStatus?.isSet === false),
+      );
+      if (order.refundStatus != null && requiresNoRefund) return { count: 0 };
+      Object.assign(order, data);
+      return { count: 1 };
+    });
+
+    const { res } = await run("cancel-refund", order);
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({ message: "The order changed. Reload and try again." }),
+    );
+    expect(order).toMatchObject({
+      status: "Paid",
+      refundStatus: "pending",
+      refundOwedMinor: 12_500,
+      refundNote: "provider refund is still settling",
+    });
+    expect(mockProcessRefund).not.toHaveBeenCalled();
+  });
+
   it("claims the cancellation only on an order whose money was not dealt with yet", async () => {
     await run("cancel-refund");
     expect(db.orders.updateMany).toHaveBeenCalledWith({
