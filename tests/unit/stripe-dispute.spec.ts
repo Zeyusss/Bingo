@@ -104,6 +104,7 @@ import {
   DISPUTE_RECONCILIATION_REASON,
   disputeStampWhere,
 } from "@packages/utils/reconciliation-reason";
+import { chargebackWinClearData } from "@packages/utils/reconciliation-chargeback";
 
 // Row 1189. The two clears below are queries, so what they mean is which rows they match.
 // Matching them here the way the store would - every top-level key equal, an OR arm true
@@ -518,6 +519,93 @@ describe("charge.dispute.closed", () => {
     });
     expect(db.notifications.create.mock.calls[0][0].data.title).toBe("Chargeback won");
   });
+
+// Row 1455: the bank can hand the money back, and until this arm existed nothing
+// listened. A lost chargeback left the seller debited for a loss the bank reversed,
+// and a `closed` event that never arrived left no other signal to recover it.
+describe("the bank returns the money from a dispute", () => {
+  const lostOrder = {
+    ...order,
+    refundStatus: "disputed",
+    chargebackLostAt: new Date("2026-12-04T09:00:00Z"),
+    chargebackLostMinor: 25000,
+    chargebackDisputeId: "dp_1",
+  };
+
+  const reinstated = (over: Record<string, any> = {}) =>
+    run("charge.dispute.funds_reinstated", {
+      id: "dp_1",
+      payment_intent: "pi_1",
+      // Still "lost": a payment whose loss the bank reversed can keep that word on the
+      // dispute, so the arm must not read it as the money's last word.
+      status: "lost",
+      amount: 25000,
+      currency: "egp",
+      reason: "fraudulent",
+      ...over,
+    });
+
+  it("clears the loss record and its stamp, the same clear a win writes", async () => {
+    db.orders.findMany.mockResolvedValue([lostOrder]);
+
+    await reinstated();
+
+    const stamp = stampWrite();
+    expect(stamp.where).toEqual(disputeStampWhere("pi_1"));
+    expect(stamp.data).toEqual({ ...chargebackWinClearData(), updatedAt: expect.any(Date) });
+  });
+
+  it("takes the order off the blocked state a lost chargeback put it in", async () => {
+    db.orders.findMany.mockResolvedValue([lostOrder]);
+
+    await reinstated();
+
+    expect(db.orders.updateMany).toHaveBeenCalledWith({
+      where: { paymentIntentId: "pi_1", refundStatus: "disputed" },
+      data: { refundStatus: null, updatedAt: expect.any(Date) },
+    });
+  });
+
+  it("says the funds came back rather than claiming the dispute was won", async () => {
+    db.orders.findMany.mockResolvedValue([lostOrder]);
+
+    await reinstated();
+
+    const notice = db.notifications.create.mock.calls[0][0].data;
+    expect(notice.title).toBe("Chargeback funds returned");
+    // The seller's debit is the money this row is about, so the sentence names it.
+    expect(notice.message).toContain("seller's debit is reversed");
+  });
+
+  it("writes nothing when Stripe delivers the same event again", async () => {
+    // A replay is the case that matters: Stripe retries webhooks, and a second pass that
+    // credited the seller twice would invent money. The claim at the top of the handler
+    // answers it, and this pins that it does - by replaying the delivery, not by counting
+    // how many times the handler ran.
+    db.orders.findMany.mockResolvedValue([lostOrder]);
+    await reinstated();
+    const writesAfterFirst = db.orders.updateMany.mock.calls.length;
+    const noticesAfterFirst = db.notifications.create.mock.calls.length;
+
+    // The second delivery finds the claim already settled.
+    cache.set.mockResolvedValue(null);
+    cache.get.mockResolvedValue("processed");
+    const { res } = await reinstated();
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(db.orders.updateMany).toHaveBeenCalledTimes(writesAfterFirst);
+    expect(db.notifications.create).toHaveBeenCalledTimes(noticesAfterFirst);
+  });
+
+  it("asks for reconciliation when the payment matches no order", async () => {
+    db.orders.findMany.mockResolvedValue([]);
+
+    await reinstated();
+
+    expect(cache.set).toHaveBeenCalledWith("stripe-event:evt_d1", "needs-reconciliation", "EX", 86400);
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+  });
+});
 
   it("keeps the order blocked for an unknown closed status", async () => {
     await run("charge.dispute.closed", {
