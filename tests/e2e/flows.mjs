@@ -1410,7 +1410,8 @@ await check("the refund queue lists the refunds a person must settle, with their
   // coverage - which is why a stale caller surfaced instead of this guard.
   const unreferenced = await call("POST", `/order/api/admin-settle-refund/${manual.id}`, { jar: adminJar });
   expect(
-    unreferenced.status === 400 && unreferenced.json?.reason === "reference_required",
+    unreferenced.status === 400 &&
+      unreferenced.json?.details?.reason === "reference_required",
     `a settle with no reference answered ${unreferenced.status}: ${JSON.stringify(unreferenced.json)}`,
   );
   const untouched = await prisma.orders.findUnique({ where: { id: manual.id } });
