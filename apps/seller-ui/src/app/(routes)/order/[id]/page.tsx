@@ -4,9 +4,9 @@ import { ArrowLeft, Loader2, CheckCircle2, XCircle } from "lucide-react";
 import axiosInstance from "apps/seller-ui/src/utils/axiosInstance";
 import { useParams, useRouter } from "next/navigation";
 import { formatEgp } from "@packages/utils/currency";
-import { orderStatusLabel } from "@packages/utils/order-status";
 import { updateStatusMessage } from "apps/seller-ui/src/shared/utils/update-status-message";
 import { shortOrderId } from "apps/seller-ui/src/shared/utils/short-order-id";
+import { orderPaymentSummary } from "apps/seller-ui/src/shared/utils/order-payment-summary";
 
 interface OrderItem {
   productId: string;
@@ -45,6 +45,14 @@ interface Order {
   shippingAddress?: ShippingAddress;
   // A refunded order has had the money taken back, so it is not paid either.
   refundStatus?: string | null;
+  // The refund figures, in minor units, read by `orderPaymentSummary` through
+  // `netRevenueOf`. The seller's order detail carries them and the other two
+  // audiences do not: the buyer's page has its own refund copy and the admin
+  // reads the queue.
+  refundedMinor?: number | null;
+  refundSettledMinor?: number | null;
+  refundOwedMinor?: number | null;
+  refundUnattributedAt?: string | null;
   // The date promised to the buyer when this order shipped. The server fills it
   // from the seller's input, or seven days from the moment of shipping when the
   // seller left it empty.
@@ -63,6 +71,16 @@ const statuses = [
 ];
 
 const fallbackImg = "/placeholder.png";
+
+// What the money block's colour is allowed to say, chosen per state rather than
+// fallen out of a predicate (row 1222). A completed refund is a closed state,
+// not an alarm: amber there put a finished refund in the same colour as one that
+// has not been sent. Green stays for money that arrived and stayed.
+const STATUS_TONE_CLASS = {
+  paid: "text-green-600",
+  closed: "text-gray-700",
+  attention: "text-yellow-600",
+} as const;
 
 const Toast = ({
   message,
@@ -247,6 +265,22 @@ const Page = () => {
   }
 
   const currentStatusIdx = statuses.indexOf(order.deliveryStatus);
+  // What this order's money is allowed to say. The words and the numbers come
+  // from one place (row 1222): the status position used to print the database
+  // status, so a refunded order read "Paid" in amber with nothing but the colour
+  // telling it apart from a paid one, and the total was printed as though the
+  // seller had been paid all of it.
+  const payment = orderPaymentSummary(order, paid);
+  // Once a second money figure sits under the gross, the gross is context: three
+  // numbers all wearing the page's accent is three numbers nobody reads first.
+  const grossIsContext =
+    payment.refunded !== undefined || payment.owed !== undefined || payment.atRisk !== undefined;
+  // The accent follows the figure that carries the fact: the net while there is
+  // something left, and the amount that came back when the net is nothing - an
+  // orange zero over a grey 500 made the reader hunt upward for the fact. A
+  // negative net keeps the accent, because that is the anomaly to look at.
+  const netCarriesAccent = typeof payment.net === "number" && payment.net !== 0;
+  const refundCarriesAccent = typeof payment.refunded === "number" && !netCarriesAccent;
 
   return (
     <div className="min-h-screen bg-[#F4F2EF] bg-[url('/wood-texture.jpg')] bg-cover bg-center bg-fixed pb-10">
@@ -381,32 +415,103 @@ const Page = () => {
           <div className="bg-white rounded-2xl shadow-lg p-6 flex flex-col sm:flex-row gap-8 border border-orange-100">
             <div className="flex-1 space-y-3">
               <div className="flex items-center gap-2">
-                <span className="font-semibold text-gray-700 font-[Work Sans]">
+                {/* The status can be a long sentence now ("Paid, partly refunded,
+                    payment disputed"), so the label does not shrink with it: a
+                    label that wraps to "Payment / Status:" reads as two fields. */}
+                <span className="font-semibold text-gray-700 font-[Work Sans] shrink-0">
                   Payment Status:
                 </span>
-                {/* Green is the page's verdict on the money, so it follows the
-                    same predicate as the label below: a refunded order still
-                    reads Paid in the database and must not wear green. */}
+                {/* The words carry the money fact and the colour agrees with
+                    them. Colour used to be the only thing that told a refunded
+                    order from a paid one - the text printed the database status
+                    for both, and a screen reader heard "Paid" either way. */}
                 <span
-                  className={`font-bold font-[Work Sans] ${
-                    paid ? "text-green-600" : "text-yellow-600"
-                  }`}
+                  className={`font-bold font-[Work Sans] ${STATUS_TONE_CLASS[payment.tone]}`}
                 >
-                  {orderStatusLabel(order.status)}
+                  {payment.statusText}
                 </span>
               </div>
               <div className="flex items-center gap-2">
-                {/* The line holds the order's total, so that is what it is called
-                    until the money has arrived. "Total Paid" over a pending cash
-                    order, or over a coupon order whose total is zero, told the
-                    seller they had been paid when they had not. */}
+                {/* The label answers "was this order ever paid?", not "is it
+                    still paid?". It used to follow the paid predicate, so a
+                    fully refunded order - which was paid - called its total
+                    "Order total", and an operator comparing two orders read the
+                    same 500 under two names. "Order total" is now only for an
+                    order that never took money: a pending cash order, or a
+                    coupon order whose total is zero. */}
                 <span className="font-semibold text-gray-700 font-[Work Sans]">
-                  {paid ? "Total Paid:" : "Order total:"}
+                  {payment.totalLabel}
                 </span>
-                <span className="font-bold text-orange-600 font-[Work Sans]">
+                {/* Three figures need a hierarchy or none of them is read: the
+                    net is what the seller keeps, so it carries the page's
+                    accent, and the gross goes neutral once a refund sits under
+                    it. With no refund the gross keeps the accent it has always
+                    had, so a paid order's card is unchanged. */}
+                <span
+                  className={`font-bold font-[Work Sans] ${
+                    grossIsContext ? "text-gray-800" : "text-orange-600"
+                  }`}
+                >
                   {formatEgp(order.total)}
                 </span>
               </div>
+              {/* The refund, in the payments page's own words, and only when
+                  there is an amount to name: a requested refund, a chargeback
+                  and a refund recorded without an amount are said below instead
+                  of being printed as a figure. */}
+              {typeof payment.refunded === "number" && (
+                <div className="flex items-center gap-2">
+                  <span className="font-semibold text-gray-700 font-[Work Sans]">
+                    Refunded:
+                  </span>
+                  <span
+                    className={`font-bold font-[Work Sans] ${
+                      refundCarriesAccent ? "text-orange-600" : "text-gray-800"
+                    }`}
+                  >
+                    {formatEgp(payment.refunded)}
+                  </span>
+                </div>
+              )}
+              {typeof payment.net === "number" && typeof payment.refunded === "number" && (
+                <div className="flex items-center gap-2">
+                  <span className="font-semibold text-gray-700 font-[Work Sans]">
+                    Net after refund:
+                  </span>
+                  <span
+                    className={`font-bold font-[Work Sans] ${
+                      netCarriesAccent ? "text-orange-600" : "text-gray-800"
+                    }`}
+                  >
+                    {formatEgp(payment.net)}
+                  </span>
+                </div>
+              )}
+              {typeof payment.owed === "number" && (
+                <div className="flex items-center gap-2">
+                  <span className="font-semibold text-gray-700 font-[Work Sans]">
+                    Owed, not sent:
+                  </span>
+                  <span className="font-bold text-yellow-700 font-[Work Sans]">
+                    {formatEgp(payment.owed)}
+                  </span>
+                </div>
+              )}
+              {typeof payment.atRisk === "number" && (
+                <div className="flex items-center gap-2">
+                  <span className="font-semibold text-gray-700 font-[Work Sans]">
+                    At risk:
+                  </span>
+                  <span className="font-bold text-yellow-700 font-[Work Sans]">
+                    {formatEgp(payment.atRisk)}
+                  </span>
+                </div>
+              )}
+              {payment.note && (
+                <p className="text-sm text-gray-700 font-[Work Sans]">
+                  {payment.note}
+                </p>
+              )}
               {order.discountAmount > 0 && (
                 <div className="flex items-center gap-2">
                   <span className="font-semibold text-gray-700 font-[Work Sans]">Discount:</span>

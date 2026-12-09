@@ -210,8 +210,17 @@ const STAFF_KEYS = BUYER_KEYS.filter(
     key !== "caseDecision",
 );
 
-const ADDRESS_KEYS = ["city", "country", "name", "phone", "street", "zip"];
+// Row 1222: the refund figures the seller's order page prints, and the only place
+// the seller's detail shape differs from the admin's. One named list, read by both
+// pins below, so the next patch extends the list rather than re-spelling it.
+const SELLER_REFUND_KEYS = [
+  "refundOwedMinor",
+  "refundSettledMinor",
+  "refundUnattributedAt",
+  "refundedMinor",
+];
 
+const ADDRESS_KEYS = ["city", "country", "name", "phone", "street", "zip"];
 beforeEach(() => {
   jest.clearAllMocks();
   db.orders.findUnique.mockResolvedValue(fullOrderRow());
@@ -403,10 +412,22 @@ describe("the order a buyer gets", () => {
 });
 
 describe("the order a seller gets", () => {
-  it("is the buyer's shape without the buyer's own references", async () => {
+  it("is the buyer's shape without the buyer's own references, plus the refund figures its page prints", async () => {
     const order = await runDetail("seller");
 
-    expect(Object.keys(order).sort()).toEqual(STAFF_KEYS);
+    expect(Object.keys(order).sort()).toEqual([...STAFF_KEYS, ...SELLER_REFUND_KEYS].sort());
+    // The row's own values, not the row: the page must read what the writer
+    // recorded, not a projection that happened to include a default.
+    expect(order.refundedMinor).toBe(0);
+    expect(order.refundOwedMinor).toBe(25000);
+  });
+
+  it("does not hand the refund figures to the buyer or the admin", async () => {
+    const buyer = await runDetail("user");
+    for (const key of SELLER_REFUND_KEYS) expect(buyer).not.toHaveProperty(key);
+
+    const admin = await runDetail("admin");
+    for (const key of SELLER_REFUND_KEYS) expect(admin).not.toHaveProperty(key);
   });
 
   it("carries the personalisation the seller has to make", async () => {
@@ -625,7 +646,12 @@ describe("the projection itself", () => {
       // only where they already did.
       "sessionId",
     ]);
-    expect(Object.keys(seller).sort()).toEqual(Object.keys(admin).sort());
+    expect(Object.keys(seller).sort()).toEqual(
+      // Row 1222 is the one place the two staff shapes differ: the seller's detail
+      // reads the refund figures its own page prints, and the admin reads the
+      // refund queue instead. The buyer's page has its own refund copy.
+      [...Object.keys(admin), ...SELLER_REFUND_KEYS].sort(),
+    );
   });
 
   it("gives the list the same line fields and no line items", () => {

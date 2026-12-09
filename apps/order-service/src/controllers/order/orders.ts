@@ -2751,9 +2751,40 @@ export const orderItemView = (audience: OrderAudience): Record<string, true> =>
     ? { ...ORDER_ITEM_VIEW, personalizationData: true }
     : { ...ORDER_ITEM_VIEW };
 
+// The refund figures the seller's own order page prints (row 1222).
+//
+// They are not on ORDER_LINE_VIEW because the other two audiences do not render
+// them - the buyer's page has its own refund copy and an admin reads the refund
+// queue - and the seller's order LIST does not either, so this is added to the
+// detail only.
+//
+// `refundedMinor` is what a refund committed, `refundSettledMinor` is what
+// actually went back, `refundOwedMinor` is what is still owed to the buyer and
+// `refundUnattributedAt` says money moved with no amount recorded on the row.
+// The page must not price any of that itself: `netRevenueOf` already answers
+// "what did this order keep" for every dashboard, and a second definition on a
+// screen is how the Payments page came to disagree with the revenue card
+// (row 407). It is sent to the seller, whose money it is, and to nobody else.
+const ORDER_SELLER_REFUND_VIEW = {
+  refundedMinor: true,
+  refundSettledMinor: true,
+  refundOwedMinor: true,
+  refundUnattributedAt: true,
+} as const;
+
+/**
+ * The line view the order DETAIL answers with: the audience's own fields, plus
+ * the refund figures the seller's page prints. The select and the response both
+ * use this, so the two cannot drift.
+ */
+export const orderDetailLineView = (audience: OrderAudience): Record<string, true> => ({
+  ...orderLineView(audience),
+  ...(audience === "seller" ? ORDER_SELLER_REFUND_VIEW : {}),
+});
+
 /** The query for one order: what the page sees, plus what the handler needs. */
 export const orderDetailSelect = (audience: OrderAudience) => ({
-  ...orderLineView(audience),
+  ...orderDetailLineView(audience),
   ...ORDER_INTERNAL_FIELDS,
   // One definition of the item fields for the query and the response, so the
   // two cannot drift: the seller's screens show the personalisation, the
@@ -2940,7 +2971,7 @@ export const getOrderDetails = async (
     res.status(200).json({
       success: true,
       order: {
-        ...orderResponse(order, orderLineView(audience)),
+        ...orderResponse(order, orderDetailLineView(audience)),
         items,
         shippingAddress: finalShippingAddress,
         couponCode: coupon ? pickFields(coupon, ORDER_COUPON_VIEW) : null,

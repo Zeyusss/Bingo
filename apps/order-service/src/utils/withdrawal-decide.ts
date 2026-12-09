@@ -21,7 +21,7 @@ import {
   readShopLedger,
   reservedRefundHoldMinorForShop,
 } from "./seller-ledger-write";
-import { COUNTED_TOWARD_CAPS } from "@packages/utils/seller-withdrawal";
+import { COUNTED_TOWARD_CAPS, withdrawalWaitSplitOf } from "@packages/utils/seller-withdrawal";
 import {
   decideWithdrawal,
   type WithdrawalAction,
@@ -121,17 +121,15 @@ export const decideWithdrawalById = async (
         reservedRefundHoldMinorForShop(shopId, tx),
         tx.withdrawal_requests.findMany({
           where: { shopId, status: { in: [...COUNTED_TOWARD_CAPS] } },
-          select: { id: true, amountMinor: true },
+          select: { id: true, status: true, amountMinor: true },
         }),
       ]);
-      const pendingRequestMinor = (pendingRows as any[]).reduce(
-        (sum, other) =>
-          sum +
-          (String(other.id) === String(request.id)
-            ? 0
-            : Math.max(0, Math.round(Number(other.amountMinor) || 0))),
-        0,
-      );
+      // The same split the seller's screen reads, with this request left out: an approved
+      // request is already subtracted from available, and the question here is whether the
+      // wallet covers the payout, not whether it covers it twice (row 1220).
+      const pendingRequestMinor = withdrawalWaitSplitOf(pendingRows as any[], {
+        excludeRequestId: request.id,
+      }).countedTowardCapsMinor;
       const available = walletBalanceOf(ledgerRows, {
         now: new Date(),
         heldMinor,

@@ -1,0 +1,301 @@
+/**
+ * @jest-environment jsdom
+ */
+// What the seller's order page says about the money (row 1222).
+//
+// The page printed the database status as its payment verdict and the gross
+// total as the amount, so a refunded order read "Payment Status: Paid" and
+// "Total Paid: 500.00 EGP" with nothing saying 150.00 came back. Colour was the
+// only thing that told a refunded order from a paid one, which is a money fact
+// carried in a hue: a screen reader heard "Paid" either way.
+//
+// Every case below asserts the words, and the two refund cases assert the three
+// numbers, because the defect was two answers to two questions on one screen:
+// "was I paid" and "what was this order worth". The arithmetic is not the page's
+// own - it is `netRevenueOf`, the same function the dashboards use - so a test
+// that pins the numbers here also pins the page to the dashboards.
+import { render, screen, cleanup, waitFor } from "@testing-library/react";
+
+jest.mock("next/navigation", () => ({
+  useParams: () => ({ id: "64b7f0f0f0f0f0f0f0f0f0f0" }),
+  useRouter: () => ({ push: jest.fn(), back: jest.fn(), replace: jest.fn() }),
+}));
+jest.mock("next/link", () => ({
+  __esModule: true,
+  default: ({ href, children, ...rest }: any) => (
+    <a href={typeof href === "string" ? href : "#"} {...rest}>
+      {children}
+    </a>
+  ),
+}));
+jest.mock("react-hot-toast", () => ({
+  __esModule: true,
+  default: { success: jest.fn(), error: jest.fn() },
+  toast: { success: jest.fn(), error: jest.fn() },
+}));
+jest.mock("@packages/utils/currency", () => ({
+  formatEgp: (value: number) => `${value.toFixed(2)} EGP`,
+}));
+
+const sellerGetMock = jest.fn();
+jest.mock("apps/seller-ui/src/utils/axiosInstance", () => ({
+  __esModule: true,
+  default: { get: (...args: any[]) => sellerGetMock(...args), put: jest.fn() },
+}));
+
+import SellerOrderPage from "../../apps/seller-ui/src/app/(routes)/order/[id]/page";
+
+const order = (extra: any = {}) => ({
+  id: "64b7f0f0f0f0f0f0f0f0f0f0",
+  status: "Paid",
+  deliveryStatus: "Delivered",
+  total: 500,
+  discountAmount: 0,
+  paymentMethod: "Credit Card",
+  createdAt: "2026-12-01T10:00:00Z",
+  items: [],
+  ...extra,
+});
+
+const renderWith = async (row: any) => {
+  sellerGetMock.mockResolvedValue({ data: { order: row } });
+  render(<SellerOrderPage />);
+  await waitFor(() => expect(screen.getByText("Payment Status:")).toBeTruthy());
+};
+
+afterEach(() => {
+  cleanup();
+  sellerGetMock.mockReset();
+});
+
+it("says a fully refunded order was refunded, not paid", async () => {
+  await renderWith(order({ refundStatus: "refunded", refundedMinor: 50000, refundSettledMinor: 50000 }));
+
+  // The words, not the colour: this is what a screen reader gets.
+  expect(screen.getByText("Refunded in full")).toBeTruthy();
+  expect(screen.queryByText("Paid")).toBeNull();
+  // It was paid, and the money came back: the total line still says so, or an
+  // operator reading two orders sees the same 500 under two names.
+  expect(screen.getByText("Total Paid:")).toBeTruthy();
+  expect(screen.queryByText("Order total:")).toBeNull();
+  // A completed refund is over, not an alarm.
+  const label = screen.getByText("Refunded in full");
+  expect(label.className).toContain("text-gray-700");
+  expect(label.className).not.toContain("green");
+  expect(label.className).not.toContain("yellow");
+  expect(screen.getByText("Refunded:")).toBeTruthy();
+  // The gross and the amount given back are the same number on a full refund:
+  // two lines, both right, and the net says what is left.
+  const figures = screen.getAllByText("500.00 EGP");
+  expect(figures).toHaveLength(2);
+  expect(screen.getByText("Net after refund:")).toBeTruthy();
+  // The accent follows the figure that carries the fact. With nothing kept, the
+  // fact is the 500 that went back - an orange zero over a grey 500 made the
+  // reader hunt upward for it.
+  expect(figures[1].className).toContain("text-orange-600");
+  expect(figures[0].className).toContain("text-gray-800");
+  expect(screen.getByText("0.00 EGP").className).toContain("text-gray-800");
+});
+
+it("shows a partial refund as three numbers that cannot be read as one", async () => {
+  // The shape the row was filed on: 500 charged, 150 settled back, 350 kept.
+  // `refundSettledMinor` is the marker that says the money moved, and the status
+  // is left at Paid because there is no refunded status in the enum.
+  await renderWith(order({ refundSettledMinor: 15000, refundedMinor: 15000 }));
+
+  expect(screen.getByText("Paid, partly refunded")).toBeTruthy();
+  expect(screen.getByText("Total Paid:")).toBeTruthy();
+  expect(screen.getByText("500.00 EGP")).toBeTruthy();
+  expect(screen.getByText("Refunded:")).toBeTruthy();
+  expect(screen.getByText("150.00 EGP")).toBeTruthy();
+  expect(screen.getByText("Net after refund:")).toBeTruthy();
+  expect(screen.getByText("350.00 EGP")).toBeTruthy();
+});
+
+it("gives the three figures a hierarchy instead of one colour", async () => {
+  await renderWith(order({ refundSettledMinor: 15000 }));
+
+  // The net is what the seller keeps, so it carries the accent. The gross and the
+  // amount that went back are context and stay neutral - three identical accents
+  // means none of them is emphasised, which reads as three warnings.
+  expect(screen.getByText("350.00 EGP").className).toContain("text-orange-600");
+  expect(screen.getByText("500.00 EGP").className).toContain("text-gray-800");
+  expect(screen.getByText("500.00 EGP").className).not.toContain("text-orange-600");
+  expect(screen.getByText("150.00 EGP").className).toContain("text-gray-800");
+});
+
+it("does not wear the paid colour on a partly refunded order", async () => {
+  await renderWith(order({ refundSettledMinor: 15000 }));
+
+  const label = screen.getByText("Paid, partly refunded");
+  expect(label.className).not.toContain("text-green-600");
+  expect(label.className).toContain("text-gray-700");
+});
+
+it("says a requested refund has not been sent instead of printing it as returned", async () => {
+  // A hand refund decision records the amount as a reservation. `netRevenueOf`
+  // keeps the order at full value because the money has not gone back, and the
+  // page has to say which of the two waits this is.
+  await renderWith(order({ refundStatus: "manual", refundedMinor: 15000, refundOwedMinor: 15000 }));
+
+  expect(screen.getByText("Paid, refund requested")).toBeTruthy();
+  expect(screen.getByText("Owed, not sent:")).toBeTruthy();
+  expect(screen.getByText("150.00 EGP")).toBeTruthy();
+  // The gross is context here too: the figure that wants the eye is the one still
+  // to be sent, and it is the only one in the attention colour.
+  expect(screen.getByText("500.00 EGP").className).toContain("text-gray-800");
+  expect(screen.getByText("150.00 EGP").className).toContain("text-yellow-700");
+  expect(screen.getByText(/has not been sent yet/)).toBeTruthy();
+  // Nothing came back, so nothing claims it did.
+  expect(screen.queryByText("Refunded:")).toBeNull();
+  expect(screen.queryByText("Net after refund:")).toBeNull();
+});
+
+it("reports an open chargeback as money at risk, not as money returned", async () => {
+  await renderWith(order({ refundStatus: "disputed" }));
+
+  expect(screen.getByText("Paid, payment disputed")).toBeTruthy();
+  expect(screen.getByText("At risk:")).toBeTruthy();
+  // The order total and the amount at risk are the same figure here: the bank can
+  // take the lot, and the page says so on both lines rather than hiding one.
+  expect(screen.getAllByText("500.00 EGP")).toHaveLength(2);
+  expect(screen.getByText(/buyer's bank is holding this payment/)).toBeTruthy();
+  expect(screen.queryByText("Refunded:")).toBeNull();
+  expect(screen.queryByText("Net after refund:")).toBeNull();
+});
+
+it("refuses to price a refund the row recorded without an amount", async () => {
+  await renderWith(
+    order({ refundUnattributedAt: "2026-12-02T10:00:00Z", refundedMinor: null, refundStatus: null }),
+  );
+
+  expect(screen.getByText("Paid, refund recorded")).toBeTruthy();
+  expect(screen.getByText(/without an amount/)).toBeTruthy();
+  // No figure at all: any number here would be a guess about someone's money.
+  expect(screen.queryByText("Refunded:")).toBeNull();
+  expect(screen.queryByText("Net after refund:")).toBeNull();
+  expect(screen.queryByText("At risk:")).toBeNull();
+});
+
+it("reads a provider-refunded order as refunded in full even with no amount on the row", async () => {
+  // The provider's dashboard can move the money and only set the status. The
+  // status rule says the whole order went back, so that figure is backed and the
+  // page prices it rather than falling into the "no amount recorded" arm.
+  await renderWith(
+    order({ refundStatus: "refunded", refundedMinor: null, refundUnattributedAt: "2026-12-02T10:00:00Z" }),
+  );
+
+  expect(screen.getByText("Refunded in full")).toBeTruthy();
+  expect(screen.getByText("Net after refund:")).toBeTruthy();
+  expect(screen.getByText("0.00 EGP")).toBeTruthy();
+});
+
+it("does not call a part-refunded order finished when the rest is charged back", async () => {
+  // Reachable, not theoretical: a settled partial moves the marker and leaves
+  // refundStatus null (order-refund-record.ts:145-175), and the dispute writer
+  // accepts a null refundStatus (orders.ts:1391-1405). The row then carries both
+  // facts, and reporting only the refund made it a finished refund with the money
+  // the bank may still take invisible.
+  await renderWith(
+    order({ refundStatus: "disputed", refundedMinor: 15000, refundSettledMinor: 15000 }),
+  );
+
+  const label = screen.getByText("Paid, partly refunded, payment disputed");
+  expect(label.className).toContain("text-yellow-600");
+  expect(screen.getByText("Refunded:")).toBeTruthy();
+  expect(screen.getByText("150.00 EGP")).toBeTruthy();
+  // What the bank can still take is what the order kept, not the gross: 350, not
+  // 500, which would count the refunded part a second time.
+  expect(screen.getByText("At risk:")).toBeTruthy();
+  expect(screen.getByText("350.00 EGP")).toBeTruthy();
+  expect(screen.getByText(/buyer's bank is holding this payment/)).toBeTruthy();
+  // The at-risk figure is the net, so the net is not printed twice.
+  expect(screen.queryByText("Net after refund:")).toBeNull();
+});
+
+it("says a cancelled order still has a refund it has not sent", async () => {
+  // refund-obligations.ts:253 writes status Cancelled, refundStatus pending and no
+  // refundOwedMinor, so the row has no amount to print and used to fall through to
+  // a bare "Cancelled" with nothing said about the refund at all.
+  await renderWith(order({ status: "Cancelled", refundStatus: "pending" }));
+
+  const label = screen.getByText("Cancelled, refund pending");
+  expect(label.className).toContain("text-yellow-600");
+  expect(screen.getByText(/queued and has not been sent yet/)).toBeTruthy();
+  expect(screen.queryByText("Refunded:")).toBeNull();
+});
+
+it("prints no at-risk figure when the bank has nothing left to take", async () => {
+  // Fully refunded, then disputed. The figure would be zero, and a zero in the
+  // attention colour on the one card that exists to show exposure reads as an
+  // exposure of zero rather than an absence of one.
+  await renderWith(
+    order({ refundStatus: "disputed", refundedMinor: 50000, refundSettledMinor: 50000 }),
+  );
+
+  expect(screen.getByText("Paid, refunded in full, payment disputed")).toBeTruthy();
+  expect(screen.getByText("Refunded:")).toBeTruthy();
+  expect(screen.getAllByText("500.00 EGP")).toHaveLength(2);
+  expect(screen.queryByText("At risk:")).toBeNull();
+  expect(screen.getByText(/nothing left of this order for it to take back/)).toBeTruthy();
+});
+
+it("says nothing is left to take when more went back than the order took", async () => {
+  // A settled refund larger than the order: the anomaly is still visible, because
+  // 550.00 prints above a total of 500.00, and the sentence stays true.
+  await renderWith(
+    order({ refundStatus: "disputed", refundedMinor: 55000, refundSettledMinor: 55000 }),
+  );
+
+  expect(screen.getByText("Paid, refunded in full, payment disputed")).toBeTruthy();
+  expect(screen.getByText("550.00 EGP").className).toContain("text-orange-600");
+  expect(screen.queryByText("At risk:")).toBeNull();
+  expect(screen.getByText(/nothing left of this order for it to take back/)).toBeTruthy();
+});
+
+it("names a dispute on a row whose refund amount was never attributed", async () => {
+  // The unattributed arm has to stay first, because it refuses to price a row
+  // netRevenueOf answers 0 for. A dispute can sit on top of it - the stamp is not
+  // cleared when a chargeback arrives - so the words carry both facts.
+  await renderWith(
+    order({
+      refundStatus: "disputed",
+      refundedMinor: null,
+      refundUnattributedAt: "2026-12-02T10:00:00Z",
+    }),
+  );
+
+  expect(screen.getByText("Paid, refund recorded, payment disputed")).toBeTruthy();
+  expect(screen.getByText(/without an amount/)).toBeTruthy();
+  expect(screen.getByText(/buyer's bank is holding the payment as well/)).toBeTruthy();
+  expect(screen.queryByText("Refunded:")).toBeNull();
+  expect(screen.queryByText("At risk:")).toBeNull();
+});
+
+it("names a refund nobody could send automatically as needing a person", async () => {
+  // The same arm as manual_pending, one status over: both mean "a person has to
+  // send this", and both are reachable from the refund writers.
+  await renderWith(order({ refundStatus: "manual" }));
+
+  expect(screen.getByText("Paid, refund needs a person")).toBeTruthy();
+  expect(screen.getByText(/waiting for someone to send it/)).toBeTruthy();
+});
+
+it("names a refund the provider would not send as needing a person", async () => {
+  await renderWith(order({ status: "Cancelled", refundStatus: "manual_pending" }));
+
+  expect(screen.getByText("Cancelled, refund needs a person")).toBeTruthy();
+  expect(screen.getByText(/waiting for someone to send it/)).toBeTruthy();
+});
+
+it("leaves a paid order with no refund alone", async () => {  await renderWith(order());
+
+  const label = screen.getByText("Paid");
+  expect(label.className).toContain("text-green-600");
+  expect(screen.getByText("Total Paid:")).toBeTruthy();
+  // A paid order's card is exactly what it was: the gross keeps the accent.
+  expect(screen.getByText("500.00 EGP").className).toContain("text-orange-600");
+  expect(screen.queryByText("Refunded:")).toBeNull();
+  expect(screen.queryByText("Net after refund:")).toBeNull();
+  expect(screen.queryByText(/refund/)).toBeNull();
+});

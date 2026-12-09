@@ -293,3 +293,73 @@ export type WithdrawalStatus = (typeof WITHDRAWAL_STATUSES)[number];
  * status, so the headroom comes back without a second write.
  */
 export const COUNTED_TOWARD_CAPS: readonly WithdrawalStatus[] = ["pending", "approved"];
+
+/**
+ * Which of the seller's two waits a status sits in.
+ *
+ * `pending` is a request nobody has decided. `approved` is one we decided and have not paid.
+ * Those are two different promises and the seller is owed different words for each, so the
+ * split is stated once, here, rather than by a caption on a screen borrowing a predicate
+ * written for the caps.
+ *
+ * Typed as a total Record over `WithdrawalStatus`, so a status added to the list above fails
+ * to compile until someone says which wait it belongs to. `closed` is not a wait at all:
+ * declined, cancelled, paid and failed are answers, not something outstanding.
+ */
+export const WITHDRAWAL_WAIT: Record<
+  WithdrawalStatus,
+  "awaiting_decision" | "awaiting_payment" | "closed"
+> = {
+  pending: "awaiting_decision",
+  approved: "awaiting_payment",
+  declined: "closed",
+  cancelled: "closed",
+  paid: "closed",
+  failed: "closed",
+};
+
+export type WithdrawalWaitSplit = {
+  /** Requests nobody has decided yet: waiting on us to decide. */
+  awaitingDecisionMinor: number;
+  /** Requests we decided and have not paid yet: waiting on us to pay. */
+  awaitingPaymentMinor: number;
+  /**
+   * Everything the caps count, which is what the wallet subtracts from the balance and what
+   * the request route refuses against. The same sum this figure has always been, so headroom
+   * does not move: the split classifies the rows, it does not narrow them.
+   */
+  countedTowardCapsMinor: number;
+};
+
+/**
+ * Split the rows a cap read returned into the two waits, without changing what they sum to.
+ *
+ * The caller's query has already filtered to COUNTED_TOWARD_CAPS, so every row handed in
+ * counts toward the total and the status only decides which wait it is in. That is deliberate:
+ * re-filtering here would be a second place that decides what counts toward the caps, and the
+ * two could disagree. `excludeRequestId` is for the pay path, which adds the request it is
+ * paying back to the balance and must not count it twice.
+ */
+export const withdrawalWaitSplitOf = (
+  rows: ReadonlyArray<{ id?: unknown; status?: unknown; amountMinor?: unknown }>,
+  options: { excludeRequestId?: unknown } = {},
+): WithdrawalWaitSplit => {
+  let awaitingDecisionMinor = 0;
+  let awaitingPaymentMinor = 0;
+  let countedTowardCapsMinor = 0;
+  for (const row of rows ?? []) {
+    if (
+      options.excludeRequestId !== undefined &&
+      options.excludeRequestId !== null &&
+      String(row?.id ?? "") === String(options.excludeRequestId)
+    ) {
+      continue;
+    }
+    const amount = Math.max(0, Math.round(Number(row?.amountMinor) || 0));
+    countedTowardCapsMinor += amount;
+    const wait = WITHDRAWAL_WAIT[String(row?.status ?? "") as WithdrawalStatus];
+    if (wait === "awaiting_decision") awaitingDecisionMinor += amount;
+    else if (wait === "awaiting_payment") awaitingPaymentMinor += amount;
+  }
+  return { awaitingDecisionMinor, awaitingPaymentMinor, countedTowardCapsMinor };
+};

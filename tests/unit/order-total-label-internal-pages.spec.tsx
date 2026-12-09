@@ -100,8 +100,17 @@ describe("seller order page", () => {
   it("does not call it paid when the money has been refunded", async () => {
     // A refund made in the payment provider's dashboard moves the money and only
     // sets refundStatus; the order still reads Paid. The seller has nothing, and
-    // the status word is still the stored one, but the page must not paint it as
-    // money in hand.
+    // the page must not paint it as money in hand.
+    //
+    // Row 1222 moved the word as well as the colour: this case used to assert
+    // that the status still read "Paid" with an amber colour, and that made the
+    // colour the only thing carrying the money fact. The words now say what the
+    // colour said, which is the assertion below.
+    //
+    // The total's label moved too, on purpose and in the other direction: it used
+    // to follow the paid predicate, so a fully refunded order called its total
+    // "Order total" - the label that says the order never took money. The label
+    // now answers "was this order ever paid?", and a fully refunded order was.
     sellerGetMock.mockResolvedValue({
       data: {
         order: order({ status: "Paid", paymentMethod: "Credit Card", refundStatus: "refunded" }),
@@ -111,9 +120,10 @@ describe("seller order page", () => {
     render(<SellerOrderPage />);
 
     await waitFor(() => expect(screen.getByText("Payment Status:")).toBeTruthy());
-    expect(screen.getByText("Order total:")).toBeTruthy();
-    expect(screen.queryByText("Total Paid:")).toBeNull();
-    expect(screen.getByText("Paid").className).not.toContain("green");
+    expect(screen.getByText("Total Paid:")).toBeTruthy();
+    expect(screen.queryByText("Order total:")).toBeNull();
+    expect(screen.queryByText("Paid")).toBeNull();
+    expect(screen.getByText("Refunded in full").className).not.toContain("green");
   });
 });
 

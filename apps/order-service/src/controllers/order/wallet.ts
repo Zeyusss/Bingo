@@ -2,7 +2,7 @@ import { Response } from "express";
 import prisma from "@packages/libs/prisma";
 import { sendApiError } from "@packages/error-handler/send-api-error";
 import { earningKeyOf, walletBalanceOf } from "@packages/utils/seller-ledger";
-import { COUNTED_TOWARD_CAPS } from "@packages/utils/seller-withdrawal";
+import { COUNTED_TOWARD_CAPS, withdrawalWaitSplitOf } from "@packages/utils/seller-withdrawal";
 import { WITHDRAWALS_OPEN } from "@packages/utils/seller-payout-destinations";
 import { isCashOnDelivery } from "@packages/utils/payment-method";
 import {
@@ -62,18 +62,21 @@ export const getSellerWallet = async (req: any, res: Response, next: any) => {
     ]);
     const discountMinor = await discountMinorForShop(shopId);
 
-    // What the seller has asked for and nobody has decided yet. Read from the requests
+    // What the seller has asked for and we have not finished paying. Read from the requests
     // themselves, in the statuses the caps count, so the figure this screen offers and the
     // figure the request route enforces are the same subtraction - and so the page never
     // has to subtract it a second time to be right.
+    //
+    // Two waits, not one: `pending` is waiting on us to decide and `approved` is waiting on
+    // us to pay, and only the first of those is a decision outstanding. `withdrawalWaitSplitOf`
+    // is the one place that says which is which (row 1220). The total is the same sum the caps
+    // and the balance have always used, so what the seller can ask for does not move.
     const pendingRequests = await prisma.withdrawal_requests.findMany({
       where: { shopId, status: { in: [...COUNTED_TOWARD_CAPS] } },
-      select: { amountMinor: true },
+      select: { status: true, amountMinor: true },
     });
-    const pendingRequestMinor = pendingRequests.reduce(
-      (sum: number, row: any) => sum + Math.max(0, Math.round(Number(row.amountMinor) || 0)),
-      0,
-    );
+    const waitSplit = withdrawalWaitSplitOf(pendingRequests as any[]);
+    const pendingRequestMinor = waitSplit.countedTowardCapsMinor;
 
     const balance = walletBalanceOf(rows, {
       now: new Date(),
@@ -126,8 +129,13 @@ export const getSellerWallet = async (req: any, res: Response, next: any) => {
         // 1183, and a shop holding 1,000 against a 1,000 request read as 1,000 in debt.
         owedMinor: balance.owedMinor,
         // Reported so the screen can say where the difference went, not so it can do the
-        // arithmetic itself.
+        // arithmetic itself. The two figures below it are the same rows split by what they
+        // are waiting for, and they add up to this one.
         pendingRequestMinor,
+        // Waiting on us to decide: nothing has happened to these yet.
+        awaitingDecisionMinor: waitSplit.awaitingDecisionMinor,
+        // Waiting on us to pay: decided, and the money has not left.
+        awaitingPaymentMinor: waitSplit.awaitingPaymentMinor,
         // What the shop's coupons cost it, on the orders it earned on. Its own
         // line: a discount comes out of the seller's money, and folding it into
         // the gross would hide the deduction on exactly the orders that carried it.

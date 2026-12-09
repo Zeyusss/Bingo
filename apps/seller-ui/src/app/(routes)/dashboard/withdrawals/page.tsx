@@ -269,6 +269,31 @@ const WithdrawalsPage = () => {
   // out of `availableMinor` by the endpoint, so this is a figure to explain, never one to
   // subtract again.
   const refundReservedMinor = Number(wallet.data?.refundReservedMinor ?? 0);
+  // Two waits, not one. The endpoint splits the requests it counts toward the caps (row 1220):
+  // a request nobody has decided and a request we approved and have not paid are different
+  // promises, and the second one is not a decision outstanding. Both figures are sent, so the
+  // page prints them and never subtracts one from the other.
+  const awaitingDecisionMinor = Number(wallet.data?.awaitingDecisionMinor ?? 0);
+  const awaitingPaymentMinor = Number(wallet.data?.awaitingPaymentMinor ?? 0);
+  // One rule for both blocks: a wait is shown when something is in it. A request's amount is
+  // always positive - the request route refuses a non-positive amount - so a figure of zero
+  // means nothing is in that wait, not that zero money is waiting. Without this the empty state
+  // read "To pay 0.00 EGP / Requests we approved", which asserts approved requests on an
+  // account that has none.
+  const waits = [
+    {
+      key: "decision",
+      label: "To decide",
+      caption: "Requests we have not decided yet.",
+      amountMinor: awaitingDecisionMinor,
+    },
+    {
+      key: "payment",
+      label: "To pay",
+      caption: "Requests we approved. The money has not left yet.",
+      amountMinor: awaitingPaymentMinor,
+    },
+  ].filter((wait) => wait.amountMinor > 0);
   const currency = wallet.data?.currency ?? "EGP";
   // Money a case is holding, which is a bucket of its own rather than a reserved refund: the
   // two are named together below when both are present.
@@ -362,7 +387,10 @@ const WithdrawalsPage = () => {
         </div>
       </div>
 
-      <div className="mt-6 grid gap-4 sm:grid-cols-3">
+      {/* items-start, not the default stretch: the wait card is taller than the available card
+          now that it carries two labelled figures, and a stretched card left the primary figure
+          stranded at the top of a box with nothing under it (row 1220). */}
+      <div className="mt-6 grid items-start gap-4 sm:grid-cols-3">
         <div className="rounded-2xl border border-gray-200 bg-white p-5 shadow-sm sm:col-span-2">
           <div className="flex items-center gap-2 text-sm text-gray-500">
             <Wallet className="h-4 w-4" />
@@ -399,10 +427,25 @@ const WithdrawalsPage = () => {
             <Clock3 className="h-4 w-4" />
             Waiting on us
           </div>
-          <div className="mt-2 text-3xl font-semibold tracking-tight text-gray-900">
-            {wallet.isLoading ? "—" : formatEgp((Number(wallet.data?.pendingRequestMinor ?? 0)) / 100)}
-          </div>
-          <p className="mt-3 text-xs text-gray-500">Requests we have not decided yet.</p>
+          {wallet.isLoading ? (
+            <div className="mt-2 text-xl font-semibold tracking-tight text-gray-900">—</div>
+          ) : waits.length === 0 ? (
+            <p className="mt-2 text-sm leading-relaxed text-gray-600">
+              Nothing of yours is waiting on us.
+            </p>
+          ) : (
+            <dl className="mt-3 space-y-3">
+              {waits.map((wait) => (
+                <div key={wait.key}>
+                  <dt className="text-xs text-gray-500">{wait.label}</dt>
+                  <dd className="text-xl font-semibold tracking-tight text-gray-900">
+                    {formatEgp(wait.amountMinor / 100)}
+                  </dd>
+                  <dd className="mt-0.5 text-xs leading-relaxed text-gray-500">{wait.caption}</dd>
+                </div>
+              ))}
+            </dl>
+          )}
         </div>
       </div>
 
