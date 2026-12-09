@@ -80,6 +80,9 @@ const db = prisma as any;
 const txClient = {
   orders: { updateMany: jest.fn() },
   reconciliation_work_items: { updateMany: jest.fn() },
+  // The audit row is part of this commit (row 1247), so it is written through the
+  // transaction handle rather than the untransacted client.
+  audit_logs: { create: jest.fn().mockResolvedValue({}) },
 };
 const STAMP = new Date("2026-12-06T08:00:00.000Z");
 
@@ -169,6 +172,7 @@ describe("clearing a row whose completion was refused", () => {
     // Nothing was released or claimed on the way to the refusal.
     expect(db.stock_reservations.updateMany).not.toHaveBeenCalled();
     expect(db.audit_logs.create).not.toHaveBeenCalled();
+    expect(txClient.audit_logs.create).not.toHaveBeenCalled();
   });
 
   it("refuses on a payment the provider says was never taken, and says so", async () => {

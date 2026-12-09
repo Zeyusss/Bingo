@@ -205,6 +205,25 @@ export const clearReconciliation = async (
           new Date(),
           refundInFullSupersedes(refund.note),
         );
+        await writeAuditLog({
+          actorType: "admin",
+          actorId: req.user.id,
+          shopId: order.shopId,
+          action: "order.reconciliation_closed_refunded",
+          targetType: "order",
+          targetId: order.id,
+          metadata: {
+            status: "Cancelled",
+            completed: false,
+            // The order's own field, not only this row's metadata: row 462 is that
+            // the metadata was the only structured record of the amount.
+            refundedMinor: money.data.refundedMinor ?? recordedMinor,
+            totalMinor: refund.totalMinor,
+            refundRecordedOnTheOrder: money.recordsMoney,
+            providerState: reading.state,
+          },
+          requestId: req.requestId ?? null,
+        }, tx, { throwOnFailure: true });
         return result;
       });
       if (closed.count !== 1) {
@@ -227,25 +246,6 @@ export const clearReconciliation = async (
           `Reconciliation clear for order ${order.id}: the order was closed as refunded, but no undecided expiry queue row was closed with it - the row was already decided, or the order had none.`,
         );
       }
-      await writeAuditLog({
-        actorType: "admin",
-        actorId: req.user.id,
-        shopId: order.shopId,
-        action: "order.reconciliation_closed_refunded",
-        targetType: "order",
-        targetId: order.id,
-        metadata: {
-          status: "Cancelled",
-          completed: false,
-          // The order's own field, not only this row's metadata: row 462 is that
-          // the metadata was the only structured record of the amount.
-          refundedMinor: money.data.refundedMinor ?? recordedMinor,
-          totalMinor: refund.totalMinor,
-          refundRecordedOnTheOrder: money.recordsMoney,
-          providerState: reading.state,
-        },
-        requestId: req.requestId ?? null,
-      });
       logger.info(
         `Reconciliation closed as refunded for order ${order.id} by admin ${req.user.id}: ${refund.note} (provider ${describeRefundReading(reading)})`,
       );
@@ -859,6 +859,38 @@ export const closeLostChargeback = async (
       // twice and is the only thing that writes it at all on a row whose refund was
       // still pending.
       await syncSellerLedgerInTransaction(order.id, tx);
+
+      await writeAuditLog({
+        actorType: "admin",
+        actorId: req.user.id,
+        shopId: order.shopId,
+        action: "order.reconciliation_chargeback_lost",
+        targetType: "order",
+        targetId: order.id,
+        metadata: {
+          status: order.status,
+          completed: false,
+          refunded: false,
+          // The order's own field as well as this row's: the number a report reads
+          // is on the order, and a log is not a field.
+          chargebackLostMinor: amountMinor,
+          totalMinor,
+          // Named so a reader can see this action took no money and moved none.
+          providerAsked: abandonedRefund !== null,
+          moneyMoved: false,
+          // The refund that was expected on this order and will never be sent. This is
+          // the only record that one was ever owed: the order's own fields are cleared
+          // by the same commit, and nothing else was written when the refund was queued.
+          ...(abandonedRefund
+            ? {
+                refundAbandoned: true,
+                refundAbandonedMinor: abandonedRefund.owedMinor,
+                refundAbandonedStatus: abandonedRefund.status,
+              }
+            : {}),
+        },
+        requestId: req.requestId ?? null,
+      }, tx, { throwOnFailure: true });
     });
     if (movedOn) {
       return sendApiError(
@@ -868,37 +900,6 @@ export const closeLostChargeback = async (
       );
     }
 
-    await writeAuditLog({
-      actorType: "admin",
-      actorId: req.user.id,
-      shopId: order.shopId,
-      action: "order.reconciliation_chargeback_lost",
-      targetType: "order",
-      targetId: order.id,
-      metadata: {
-        status: order.status,
-        completed: false,
-        refunded: false,
-        // The order's own field as well as this row's: the number a report reads
-        // is on the order, and a log is not a field.
-        chargebackLostMinor: amountMinor,
-        totalMinor,
-        // Named so a reader can see this action took no money and moved none.
-        providerAsked: abandonedRefund !== null,
-        moneyMoved: false,
-        // The refund that was expected on this order and will never be sent. This is
-        // the only record that one was ever owed: the order's own fields are cleared
-        // by the same commit, and nothing else was written when the refund was queued.
-        ...(abandonedRefund
-          ? {
-              refundAbandoned: true,
-              refundAbandonedMinor: abandonedRefund.owedMinor,
-              refundAbandonedStatus: abandonedRefund.status,
-            }
-          : {}),
-      },
-      requestId: req.requestId ?? null,
-    });
 
     logger.warning(
       `Reconciliation closed as a lost chargeback for order ${order.id} by admin ${req.user.id}: ${formatEgp(amountMinor / 100)} of ${formatEgp(totalMinor / 100)} taken, status left ${order.status}. Reason: ${reason.slice(0, 200)}`,

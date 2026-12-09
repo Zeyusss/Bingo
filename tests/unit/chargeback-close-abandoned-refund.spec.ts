@@ -71,7 +71,11 @@ const closeOnce = async (order: any) => {
   const txOrders = { updateMany: jest.fn().mockResolvedValue({ count: 1 }) };
   (prisma.orders.findUnique as jest.Mock).mockResolvedValue(order);
   (prisma.$transaction as jest.Mock).mockImplementation(async (fn: any) =>
-    fn({ orders: txOrders, $runCommandRaw: jest.fn() }),
+    // `audit_logs` is here because the close writes its audit row inside this
+    // transaction and asks it to throw on failure (row 1247). A transaction client
+    // without the collection makes that write throw, so the close 500s on a fixture
+    // gap rather than on the behaviour under test.
+    fn({ orders: txOrders, audit_logs: { create: jest.fn().mockResolvedValue({}) }, $runCommandRaw: jest.fn() }),
   );
   refundStateAtProvider.mockResolvedValue("none");
 
