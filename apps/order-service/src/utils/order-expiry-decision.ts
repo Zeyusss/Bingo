@@ -44,6 +44,7 @@ import { ORDER_EXPIRY_QUEUE, ORDER_EXPIRY_REASON_CODES } from "./order-expiry-es
 import { reconciliationKindOf } from "@packages/utils/reconciliation-reason";
 import { cancelOrderClaim } from "./order-cancel";
 import { releaseReservation } from "./stock-reservation";
+import { captureStateAtProvider, isUnsupportedCaptureRail, type CaptureState } from "./payment-capture";
 
 // The order facts the decision reads. A subset of the order row, stated so the queue's own select
 // and the applier's read cannot drift: a field this type names and a reader forgets is a plan
@@ -102,7 +103,12 @@ export type ExpiryRefusalReason =
   | "stock_short"
   | "coupon_refused"
   | "row_missing"
-  | "row_already_decided";
+  | "row_already_decided"
+  // The three the capture read answers with. A payment_taken decision asserts a sale, and a sale is
+  // not recorded on a question the provider left open.
+  | "payment_not_captured"
+  | "capture_unknown"
+  | "capture_unsupported";
 
 export type ExpiryDecisionPlan =
   | { arm: "applied"; landing: Exclude<ExpiryLanding, "already_completed" | "already_cancelled" | "already_refunded">; sentence: string }
@@ -138,11 +144,23 @@ export const ROW_DECIDED_SENTENCE =
 export const ROW_MISSING_SENTENCE =
   "This queue row no longer exists. Nothing was recorded.";
 
+// The clear route's own words for the same three answers (reconciliation.ts), copied rather than
+// re-written: an operator who reads one surface and then the other must not be told two different
+// things about the same provider state.
+export const PAYMENT_NOT_CAPTURED_SENTENCE =
+  "The order's payment was never taken: the provider does not report its intent as succeeded, so there is no sale to stand and nothing was taken that could have been refunded. Nothing was changed and the reconciliation stamp is still on it.";
+
+export const CAPTURE_UNKNOWN_SENTENCE =
+  "The provider could not be read, so whether this order's money was taken is unknown. A sale is not recorded without an answer. Nothing was changed and the reconciliation stamp is still on it.";
+
+export const CAPTURE_UNSUPPORTED_SENTENCE =
+  "The capture check is not implemented for this order's payment rail (Paymob), so whether the money was taken cannot be asked. A sale is not recorded without an answer. Nothing was changed and the reconciliation stamp is still on it.";
+
 export const HOLD_SENTENCE =
   "Leaves the order exactly as it is, writes nothing on it, and keeps this row open with your reason so the next person sees what could not be settled.";
 
 export const COMPLETE_SENTENCE =
-  "Completes the order as Paid, takes its units, and clears the stamp in the same write.";
+  "Completes the order as Paid, takes its units and clears the stamp in the same write, and refuses instead when a payment provider does not confirm the money was taken.";
 
 // The stamp is the record that the money question is open, so a decision that answers it clears the
 // stamp in the write that answers it. Both sentences say so, because a person who is told only that
@@ -345,6 +363,13 @@ export const planExpiryDecision = (
       if (!isExpiryStamp(order)) {
         return { arm: "refused", reason: "stamp_not_expiry", sentence: FOREIGN_STAMP_SENTENCE(order) };
       }
+      // The rail this check has no implementation for is knowable from the payment method alone, so
+      // the option says so on the screen instead of letting an operator press a permanent dead end
+      // and learn it from the refusal. The provider read keeps its own answer; this only lets the
+      // plan agree with it without asking.
+      if (isUnsupportedCaptureRail(order.paymentMethod)) {
+        return { arm: "refused", reason: "capture_unsupported", sentence: CAPTURE_UNSUPPORTED_SENTENCE };
+      }
       return { arm: "applied", landing: "complete", sentence: COMPLETE_SENTENCE };
     }
     if (status === "Paid") {
@@ -468,6 +493,16 @@ export type ExpiryDecisionDeps = {
     context: { now: Date; actorId: string; note: string },
   ) => Promise<ExpiryCompletion>;
   logger?: { warning: (message: string) => void };
+  /**
+   * Asks the provider what became of the order's payment. A seam rather than a direct call so a case
+   * can answer without a provider; the default is the function the clear route calls, so production
+   * asks the same question in the same words.
+   */
+  readCaptureState?: (order: {
+    id?: string;
+    paymentMethod: string | null;
+    paymentIntentId: string | null;
+  }) => Promise<CaptureState>;
 };
 
 export type ApplyExpiryDecisionInput = {
@@ -768,10 +803,34 @@ const recordCompletion = async (
  *
  * A second hold overwrites the first; the sequence lives in the audit log rather than on the row.
  */
+/** How far a hold pushes the row's due time out: another day from the look that held it. */
+const HOLD_REDUE_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Holds the row open for another look, and pushes its due time a day out.
+ *
+ * The re-due is what stops a held row going overdue for ever. The overdue count is the queue's own
+ * alarm, and a row nobody can settle yet would otherwise sit in it permanently and stop meaning
+ * anything - the queue would read as failing when it is waiting. A hold therefore re-dues instead:
+ * the row leaves the overdue count, stays visible in the held view with who looked and why, and the
+ * number of times it has been held lives in the audit log, which records the arm of every decision.
+ *
+ * The time is computed from the decision's clock, never from the row's old dueAt, so a row held
+ * twice a week apart re-dues a day from the second look rather than a day from the first: the wait
+ * a person is choosing is "another day from now". It is written in the same updateMany as the hold,
+ * under the same guard, so a row someone else decided in the window is not re-dated. `decidedAt`
+ * and the decision stay unset - a hold is a look, not an answer - and `createdAt` keeps the row's
+ * age.
+ */
 const holdRow = async (tx: any, input: ApplyExpiryDecisionInput): Promise<ExpiryDecisionResult> => {
   const held = await tx.reconciliation_work_items.updateMany({
     where: { queue: ORDER_EXPIRY_QUEUE, subjectId: input.orderId, AND: [unset("decidedAt")] },
-    data: { heldAt: input.now, heldBy: input.actorId, heldReason: input.note.slice(0, 500) },
+    data: {
+      heldAt: input.now,
+      heldBy: input.actorId,
+      heldReason: input.note.slice(0, 500),
+      dueAt: new Date(input.now.getTime() + HOLD_REDUE_MS),
+    },
   });
   if (held.count === 0) {
     const row = await tx.reconciliation_work_items.findUnique({
@@ -815,6 +874,35 @@ export const applyExpiryDecision = async (
     // sentences below. Anything else it throws is a defect and travels uncaught on purpose: a decision
     // that swallowed an unexpected completion failure would record itself against an order nobody can
     // explain, so there is no catch here to give it a default.
+    // Whether the money was actually taken is the provider's answer to give, and this is the one
+    // landing that asserts a sale. The plan cannot ask it - the plan is pure and the queue renders
+    // it, and a read cannot live where a render can reach - so it is asked here: after every
+    // refusal the plan makes, and before the completion writes anything.
+    //
+    // The clear asks the same function the same question and these sentences are the clear's own,
+    // so the two surfaces cannot drift. A refusal here writes nothing at all - no order field, no
+    // row field, decidedAt unset and the stamp still on - which is what keeps the row workable
+    // rather than merely answered: a decision is a queue row, not a one-shot request.
+    //
+    // The Paid-and-stamped order does not come through this branch (it lands as clear_stamp): its
+    // status was written when the money was taken, and that landing only removes a stamp another
+    // writer put there, so asking again would refuse a clear on a row whose sale already exists.
+    const readCaptureState = deps.readCaptureState ?? captureStateAtProvider;
+    const capture = await readCaptureState({
+      id: order.id,
+      paymentMethod: order.paymentMethod ?? null,
+      paymentIntentId: order.paymentIntentId ?? null,
+    });
+    if (capture === "not-captured") {
+      return refused("payment_not_captured", PAYMENT_NOT_CAPTURED_SENTENCE, input.decision, order);
+    }
+    if (capture === "unknown") {
+      return refused("capture_unknown", CAPTURE_UNKNOWN_SENTENCE, input.decision, order);
+    }
+    if (capture === "not-supported") {
+      return refused("capture_unsupported", CAPTURE_UNSUPPORTED_SENTENCE, input.decision, order);
+    }
+
     const completion: ExpiryCompletion = await deps.completeOrder(order, {
       now: input.now,
       actorId: input.actorId,

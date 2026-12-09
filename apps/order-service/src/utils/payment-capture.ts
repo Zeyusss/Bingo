@@ -37,6 +37,17 @@ export type CaptureState =
  * is not Stripe and a Stripe intent lookup is the wrong question for it, and anything else
  * with an intent is a card payment the gateway took.
  */
+/**
+ * The rail the capture check has no implementation for, decided from the payment method alone.
+ *
+ * Exported so the queue can mark that option unavailable without asking anybody: which rails are
+ * supported is a property of the rail, not of the payment, so the answer is the same before and
+ * after a provider is called. `captureStateAtProvider` uses this too, so the plan and the read cannot
+ * disagree about it - and the read stays the source of truth for every answer that needs a provider.
+ */
+export const isUnsupportedCaptureRail = (paymentMethod: string | null | undefined): boolean =>
+  String(paymentMethod ?? "").toLowerCase() === "paymob";
+
 export const captureStateAtProvider = async (order: {
   id?: string;
   paymentMethod: string | null;
@@ -48,7 +59,7 @@ export const captureStateAtProvider = async (order: {
   // lookup has no implementation for. Deliberate and temporary: when Paymob is configured,
   // completions on it stop until this check exists for it, and the case note is where that
   // is meant to be found - not in a seller who was not paid.
-  if (method === "paymob") return "not-supported";
+  if (isUnsupportedCaptureRail(method)) return "not-supported";
   if (!order.paymentIntentId) return "not-captured";
 
   let intent;

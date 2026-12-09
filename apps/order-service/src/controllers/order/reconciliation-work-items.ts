@@ -85,9 +85,15 @@ export const getReconciliationWorkItems = async (req: any, res: Response, next: 
       prisma.reconciliation_work_items.count({ where }),
     ]);
 
-    // How the decided rows left, grouped by what the person found. `still_unknown` is a
-    // legitimate decision, and it must not become the default: if most rows leave as it, the
-    // mechanism has failed quietly, and this is the figure that says so.
+    // How the decided rows left, grouped by what the person found.
+    //
+    // `still_unknown` is a legitimate decision and it must not become the default: if most rows
+    // leave as it, the mechanism has failed quietly. It cannot appear in this figure, though. A
+    // hold writes no decision and leaves `decidedAt` unset, so a row a person could not settle is
+    // not in this grouping at all, and reading a zero here as "nobody holds rows" is reading the
+    // wrong number. The figure that says so is `held.total` below: the rows that stayed open with a
+    // hold on them. How many times each has been held is in the audit log, which records the arm of
+    // every decision.
     //
     // All-time unless ?since= names a start, and the response says which window it answered
     // for. All-time is enough to notice the failure - a queue that has stopped producing
