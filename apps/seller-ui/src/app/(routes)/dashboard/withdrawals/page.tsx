@@ -211,6 +211,49 @@ const availableClauseOf = (
   }
 };
 
+/**
+ * What the toast says after a seller cancels a request.
+ *
+ * Cancelling only removes the subtraction the request was making from `availableMinor`: it
+ * gives the request's amount back and nothing else. If a refund or a chargeback took the
+ * balance down since, available does not come back whole, and "the money is back" would be a
+ * claim the figure does not bear out. So the claim is made only when available, read before
+ * the cancel and again after it, rose by exactly the request's amount. "Positive" is not that
+ * test: a seller who is short, or whose balance moved for another reason at the same moment,
+ * can have a positive figure that is not this request's money. When the figure did not rise by
+ * the amount the toast says the request is cancelled and no more, except for a shortfall,
+ * where the page already has the sentence that says why (shortfallSentenceOf).
+ */
+export const cancelToastOf = (input: {
+  amountMinor: number;
+  availableBeforeMinor: number | null;
+  availableAfterMinor: number | null;
+  owedMinor: number;
+  heldMinor: number;
+}): string => {
+  const { availableBeforeMinor: before, availableAfterMinor: after } = input;
+  if (
+    input.amountMinor > 0 &&
+    before !== null &&
+    after !== null &&
+    after - before === input.amountMinor
+  ) {
+    return "Request cancelled. The money is back in your available balance.";
+  }
+  if (input.owedMinor > 0) {
+    return `Request cancelled. ${shortfallSentenceOf({ owedMinor: input.owedMinor, heldMinor: input.heldMinor })}`;
+  }
+  return "Request cancelled.";
+};
+
+const fetchSellerWallet = async () => {
+  const res = await axiosInstance.get("/order/api/seller/wallet");
+  const body = res.data ?? {};
+  // `statement` sits beside `wallet` in the body, not inside it, so unwrapping `.wallet`
+  // alone threw the rows away - which is why the list under the figures stayed empty.
+  return { ...(body.wallet ?? body), statement: body.statement ?? body.wallet?.statement ?? [] };
+};
+
 const when = (value?: string) =>
   value
     ? new Date(value).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" })
@@ -223,13 +266,7 @@ const WithdrawalsPage = () => {
 
   const wallet = useQuery({
     queryKey: ["seller-wallet"],
-    queryFn: async () => {
-      const res = await axiosInstance.get("/order/api/seller/wallet");
-      const body = res.data ?? {};
-      // `statement` sits beside `wallet` in the body, not inside it, so unwrapping `.wallet`
-      // alone threw the rows away - which is why the list under the figures stayed empty.
-      return { ...(body.wallet ?? body), statement: body.statement ?? body.wallet?.statement ?? [] };
-    },
+    queryFn: fetchSellerWallet,
   });
 
   // Read-only: nothing on this screen saves a destination. Whoever builds the create form has
@@ -362,14 +399,54 @@ const WithdrawalsPage = () => {
   });
 
   const cancel = useMutation({
-    mutationFn: async (id: string) => {
+    mutationFn: async ({ id, amountMinor }: { id: string; amountMinor: number }) => {
+      // The figure the cancel is measured against is read now, not taken from what the page
+      // loaded a while ago: a refund that landed in between would make a stale figure look
+      // like the cancel had not given the money back. A failed read leaves it null, and the
+      // toast then makes no claim about the money.
+      let availableBeforeMinor: number | null = null;
+      try {
+        const before: any = await queryClient.fetchQuery({
+          queryKey: ["seller-wallet"],
+          queryFn: fetchSellerWallet,
+          staleTime: 0,
+        });
+        availableBeforeMinor = Number.isFinite(Number(before?.availableMinor))
+          ? Number(before.availableMinor)
+          : null;
+      } catch {
+        availableBeforeMinor = null;
+      }
       const res = await axiosInstance.post(`/order/api/seller/withdrawals/${id}/cancel`);
-      return res.data;
+      const served = Number(res.data?.withdrawal?.amountMinor);
+      return {
+        data: res.data,
+        availableBeforeMinor,
+        amountMinor: Number.isFinite(served) && served > 0 ? served : amountMinor,
+      };
     },
-    onSuccess: () => {
-      toast.success("Request cancelled. The money is back in your available balance.");
+    onSuccess: async (result) => {
       queryClient.invalidateQueries({ queryKey: ["seller-withdrawals"] });
-      queryClient.invalidateQueries({ queryKey: ["seller-wallet"] });
+      // Waits for the wallet to be read again: the toast compares the figure after the cancel
+      // with the one before it, and an unread figure would be compared with itself.
+      try {
+        await queryClient.invalidateQueries({ queryKey: ["seller-wallet"] });
+      } catch {
+        // The cancel happened; a failed refresh only means the toast claims less.
+      }
+      const after: any = queryClient.getQueryData(["seller-wallet"]);
+      const availableAfterMinor = Number.isFinite(Number(after?.availableMinor))
+        ? Number(after.availableMinor)
+        : null;
+      toast.success(
+        cancelToastOf({
+          amountMinor: result.amountMinor,
+          availableBeforeMinor: result.availableBeforeMinor,
+          availableAfterMinor,
+          owedMinor: Number(after?.owedMinor ?? 0),
+          heldMinor: Number(after?.heldMinor ?? 0),
+        }),
+      );
     },
     onError: (error: any) => {
       toast.error(error?.response?.data?.message ?? "The request was not cancelled.");
@@ -767,7 +844,7 @@ const WithdrawalsPage = () => {
                         <button
                           type="button"
                           className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium text-gray-600 ring-1 ring-gray-200 transition hover:bg-gray-50 disabled:opacity-40"
-                          onClick={() => cancel.mutate(row.id)}
+                          onClick={() => cancel.mutate({ id: row.id, amountMinor: Number(row.amountMinor ?? 0) })}
                           disabled={cancel.isPending}
                         >
                           <X className="h-3.5 w-3.5" />
