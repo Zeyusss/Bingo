@@ -16,7 +16,7 @@ before it is pushed, and the tree is shown unchanged across the amend: `git am` 
 `git commit --amend --author="Zeyad  Ali <dght839@gmail.com>" --no-edit`, or the equivalent
 `git commit-tree` replay when a series needs all of its commits rewritten at once. Check the author
 on every branch you touch, not only the one in hand - a branch's commits stay on its PR page after
-a squash merge.
+it merges, and since nothing is squash-merged the commit that lands is the branch head itself.
 
 ## One change at a time
 
