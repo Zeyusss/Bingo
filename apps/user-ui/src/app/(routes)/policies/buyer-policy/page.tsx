@@ -290,7 +290,7 @@ Wherever a qualifying case is escalated for Bingo’s review, we will evaluate t
 </li>
   </ul>
   <br /><strong className="text-gray-700  ml-4">Requesting a Cancellation:</strong><br />
-<p className="text-gray-500  ml-6">-A buyer can cancel a paid order, or a cash on delivery order that is still pending, from the order page until the seller packs it (while its status is Ordered). A cancelled paid order is refunded. After that, buyers may ask a seller to cancel an order via Messages. Note that all cancellations must comply with our Anti- <br />&nbsp;&nbsp;Discrimination Policy.</p>
+<p className="text-gray-500  ml-6">-A buyer can cancel a paid order, or a cash on delivery order that is still pending, from the order page until the seller packs it (while its status is Ordered). A cancelled paid order is refunded. Once the seller has packed the order, it can no longer be cancelled. If the item does not arrive, arrives damaged, or is not as described, message the seller and open a case, which can end in a full refund, a partial refund, no refund, or a replacement. Note that all cancellations must comply with our Anti- <br />&nbsp;&nbsp;Discrimination Policy.</p>
 <br /><strong className="text-gray-700  ml-4">Returning an Item:</strong><br />
 <p className="text-gray-500  ml-6">-Each seller has his or her own return policies, which should be outlined in their Shop Policies. Not all sellers accept returns.For returns on digital items, please <br />&nbsp;&nbsp;see seller listing.</p>
 

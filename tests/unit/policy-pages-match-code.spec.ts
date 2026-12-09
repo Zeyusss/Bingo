@@ -37,6 +37,16 @@ describe("policy pages match what the code does", () => {
     expect(buyer).not.toMatch(/until the seller starts shipping/);
   });
 
+  it("does not send a buyer to the seller for a cancellation nobody can perform after packing", () => {
+    // Past Packed the buyer's route refuses and so does the admin's, because both run the
+    // same body and the same guard (isCancellableDeliveryStatus, orders.ts:5474), and the
+    // seller service has no cancel route at all. "Ask a seller to cancel" named an action
+    // no one on the other end could take.
+    expect(buyer).not.toMatch(/ask a seller to cancel/i);
+    expect(buyer).toMatch(/Once the seller has packed the order, it can no longer be cancelled/);
+    expect(buyer).toMatch(/open a case/);
+  });
+
   it("does not say a buyer will receive a full refund, since a decision has four outcomes", () => {
     expect([...DECISION_OUTCOMES].sort()).toEqual(
       ["full_refund", "no_refund", "partial_refund", "replacement"],
