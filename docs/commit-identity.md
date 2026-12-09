@@ -1,6 +1,6 @@
 # Commit identity
 
-Every commit on `master` carries **Zeyad Ali \<dght839@gmail.com\>** as both author and
+Every commit on `master` carries **Zeyad  Ali \<dght839@gmail.com\>** as both author and
 committer, and a subject that ends in `(#<pr number>)` so GitHub links it to its pull
 request.
 
@@ -37,12 +37,19 @@ and pushed, which is why the check reads both fields rather than only the author
 
 ## The merge protocol
 
-1. Verify the head: sha, tree, patch-id, and the merge diff against the master being merged
-   into compared to the branch's own three-dot diff.
+The commit that lands is the branch head, unchanged. No merge commit is cut, so a change never
+appears twice on `master`.
+
+1. Verify the head: sha, tree, patch-id, and the diff against the master being merged into
+   compared to the branch's own three-dot diff.
 2. Wait for the checks on the PR head to be green, all started after the commit.
-3. Merge locally with `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME` and
-   `GIT_COMMITTER_EMAIL` all set to the identity above, subject `<pr title> (#<pr number>)`.
-4. Run the read-back on `origin/master..HEAD` and require exit 0.
-5. Push the merge commit to `merge/pr-<number>`, wait for CI green on that branch, then
-   fast-forward `master` to that exact sha and delete the branch. `master` only ever moves
-   to a commit that was green as itself.
+3. Run the read-back on `origin/master..HEAD` and require exit 0.
+4. Push that same sha to `merge/pr-<number>` and wait for the push run on that branch to be green.
+   A push event runs on the exact sha, which a pull-request run does not: that run tests the merge
+   ref, not the head.
+5. Fast-forward `master` to that sha and delete the branch. `master` only ever moves to a commit
+   that was green as itself.
+
+Until 2026-12-09 the protocol cut a merge commit and pushed that instead, because a push run was
+the only way to get the landing commit tested as itself. It put every change on `master` twice.
+Pushing the branch head to `merge/pr-<number>` gets it the same run without rebuilding it.
