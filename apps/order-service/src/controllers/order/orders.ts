@@ -2744,6 +2744,13 @@ const ORDER_COUPON_VIEW = {
   discountValue: true,
 } as const;
 
+// Row 1355: the admin's order screen also needs to know WHEN the code row was made.
+// The order stores the code string and the amount and nothing else, and the string is
+// unique, so a seller who deletes a code and creates it again leaves every old order
+// resolving to the new row. createdAt after the order's own is how the screen tells.
+// Admin only: the buyer's and the seller's payloads stay the three fields above.
+const ORDER_ADMIN_COUPON_VIEW = { ...ORDER_COUPON_VIEW, createdAt: true } as const;
+
 const ORDER_ITEM_VIEW = {
   productId: true,
   quantity: true,
@@ -2979,7 +2986,7 @@ export const getOrderDetails = async (
             // used to go out with the order, so a buyer's own order page
             // carried the code's usedCount and maxUses (how many times it has
             // been used and how many are allowed) and the seller's id.
-            select: ORDER_COUPON_VIEW,
+            select: audience === "admin" ? ORDER_ADMIN_COUPON_VIEW : ORDER_COUPON_VIEW,
           })
         : Promise.resolve(null),
       audience === "admin" && order.userId
@@ -3041,7 +3048,12 @@ export const getOrderDetails = async (
         ...orderResponse(order, orderDetailLineView(audience)),
         items,
         shippingAddress: finalShippingAddress,
-        couponCode: coupon ? pickFields(coupon, ORDER_COUPON_VIEW) : null,
+        couponCode: coupon
+          ? pickFields(coupon, audience === "admin" ? ORDER_ADMIN_COUPON_VIEW : ORDER_COUPON_VIEW)
+          : null,
+        // Row 1355, admin only: the code string the order itself holds, so the screen can
+        // name a code whose row no longer exists instead of printing nothing for it.
+        ...(audience === "admin" ? { couponCodeUsed: order.couponCode ?? null } : {}),
         // Beside the three refund states rather than a fourth: `refundStatusOf`
         // maps an unknown status to null, so a new value there would render
         // nothing - the bug this row is about. The method says how the money went
