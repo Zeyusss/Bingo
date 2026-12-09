@@ -199,8 +199,24 @@ jobs:
       # can be read off the run rather than inferred later.
       - name: Install redis-server for the unit suites that start their own Redis
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends redis-server
+          # This step failed at 20:34 on 2026-12-09 (run 48399030974, job "main")
+          # with "Package 'redis-server' has no installation candidate" after the
+          # refresh below, and the unit suites never started. The same step passed
+          # on the same image at 19:51, and the E2E flow's copy of it failed the
+          # same way at 20:03 (run 48393132810), so what varies between a green and
+          # a red attempt is the refresh, not the package: apt-get update can exit 0
+          # having left apt with no usable candidate.
+          # So the refresh is best-effort here, the install is retried, and the
+          # version check below is still the gate: an install that never works
+          # still fails the step, so the retry cannot turn a broken image green.
+          for attempt in 1 2 3; do
+            sudo apt-get update -q || echo "::warning::the apt index refresh failed on attempt ${attempt} of 3"
+            if sudo apt-get install -y -qq --no-install-recommends redis-server; then
+              break
+            fi
+            echo "::warning::redis-server install failed on attempt ${attempt} of 3; retrying in 10s"
+            sleep 10
+          done
           redis-server --version
 
       - run: npm run test:unit

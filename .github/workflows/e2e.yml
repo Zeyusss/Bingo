@@ -156,8 +156,26 @@ jobs:
       # naming it when no binary can be found, instead of skipping itself.
       - name: Install Redis for the live-badge spec
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends redis-server
+          # This step failed at 20:03 on 2026-12-09 (run 48393132810) and the four
+          # steps after it were skipped, so the suite did not run and the run
+          # reported a red step rather than a red test. The same step passed on the
+          # same image at 19:51 and 20:04.
+          # The unit job's install of this same package failed the same way half an hour
+          # later (run 48399030974, 20:34) with "Package 'redis-server' has no
+          # installation candidate" after its own refresh, so what varies between a
+          # green and a red attempt is the refresh, not the package: apt-get update
+          # can exit 0 having left apt with no usable candidate.
+          # So the refresh is best-effort here, the install is retried, and the
+          # version check below is still the gate: an install that never works
+          # still fails the step, so the retry cannot turn a broken image green.
+          for attempt in 1 2 3; do
+            sudo apt-get update -q || echo "::warning::the apt index refresh failed on attempt ${attempt} of 3"
+            if sudo apt-get install -y -qq --no-install-recommends redis-server; then
+              break
+            fi
+            echo "::warning::redis-server install failed on attempt ${attempt} of 3; retrying in 10s"
+            sleep 10
+          done
           redis-server --version
           echo "REDIS_TEST_BIN=$(command -v redis-server)" >> "$GITHUB_ENV"
 
