@@ -1498,13 +1498,22 @@ describe("the queue's remaining layout and empty-state rules", () => {
     );
   });
 
-  it("gives the reason column a floor so one sentence does not stack", () => {
+  it("stacks the row when there is no room for two columns, and gives the reason column a floor above that", () => {
     const html = renderToStaticMarkup(React.createElement(RefundsTable, { rows: [row] }));
-    // The block layout replaced the column's `min-w-[16rem]` with a grid whose
-    // first track is `minmax(0, 1fr)` and whose second is the amount, sized to
-    // its content. The floor this case protects is now the 1fr floor: the reason
-    // text gets the remaining width and never pushes the amount off the row.
-    expect(html).toContain("grid-cols-[minmax(0,1fr)_auto]");
+    // One column until Tailwind's `lg` - 1024px, the default scale, because this
+    // app's tailwind config sets no `screens` - and two above it: the first track
+    // `minmax(0, 1fr)` for the text, the second the amount sized to its content.
+    // Below that the two blocks stack, because the amount's track is auto and
+    // never gives way: inside a 366px row it kept 282 and left the text side 28px,
+    // one word per line, with the order link overflowing onto the figure.
+    //
+    // Both halves are asserted because either one alone passes on the broken row:
+    // the two-column template survives a row that is always two columns, and
+    // `grid-cols-1` survives a row that is always stacked. The floor this protects
+    // is now true at 1024 and above, not at every width.
+    expect(html).toContain("grid-cols-1");
+    expect(html).toContain("lg:grid-cols-[minmax(0,1fr)_auto]");
+    expect(html).not.toContain(" grid-cols-[minmax(0,1fr)_auto]");
     expect(html).not.toContain("min-w-[16rem]");
   });
 
