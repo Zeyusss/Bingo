@@ -54,8 +54,9 @@ const RefundsTable = ({
   // like a container query on this list, and that is also the one fact that would
   // have to change for this to be wrong. A hard-coded threshold copied from the
   // aside's width would silently go stale if the aside or the content padding moved;
-  // the token degrades instead. The price is the 994 to 1023 band, where a row stacks
-  // although two columns would just have fitted.
+  // the token degrades instead. The price is a narrow band just below `lg`, where a
+  // row stacks although two columns would just have fitted. Named as the rule rather
+  // than as pixels, so it cannot go stale when the threshold moves.
   //
   // Do not reach for a collapsing sidebar to explain this: the aside never collapses
   // in the dashboard layout, whatever the toast provider's comment says about it.
@@ -100,7 +101,7 @@ const RefundsTable = ({
                 <p className="mt-1 text-xs text-gray-500 break-words">{row.refundNote}</p>
               )}
             </div>
-            <div className="flex shrink-0 flex-col items-end gap-1 text-right justify-self-end">
+            <div className="flex shrink-0 flex-col items-end gap-1 text-right">
               {row.handPayoutBlocked ? (
                 // The figure is the invitation. On a row the bank has already
                 // refunded there is nothing to send, so the cell says what happened

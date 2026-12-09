@@ -1514,6 +1514,9 @@ describe("the queue's remaining layout and empty-state rules", () => {
     expect(html).toContain("grid-cols-1");
     expect(html).toContain("lg:grid-cols-[minmax(0,1fr)_auto]");
     expect(html).not.toContain(" grid-cols-[minmax(0,1fr)_auto]");
+    // Unrelated to the stacking: this guards the floor the grid replaced. b23af0c3
+    // took the reason column's `min-w-[16rem]` away and put this grid in its place, so
+    // the assertion stops the old min-width floor from coming back.
     expect(html).not.toContain("min-w-[16rem]");
   });
 
