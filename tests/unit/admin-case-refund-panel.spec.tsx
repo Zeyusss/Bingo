@@ -306,6 +306,63 @@ describe("the amount this screen tells a person to hand over", () => {
     expect(screen.getByText("cannot be priced")).toBeTruthy();
   });
 
+  const unprovableBody = (extra: any = {}) =>
+    panelBody(handCase({ decisionAmountMinor: 30000, decidedAt: "2026-12-09T06:00:00.000Z" }), {
+      refundSettledMinor: 25000,
+      refundSettledBaseMinor: null,
+      refundSettledAt: "2026-12-09T07:00:00.000Z",
+      ...extra,
+    });
+
+  it("unprovable and marker-absent read as different amounts and different states", async () => {
+    getMock.mockResolvedValue(unprovableBody());
+    render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
+    await waitFor(() => expect(screen.getByText("Refund by hand")).toBeTruthy());
+    expect(screen.getByText("Unprovable")).toBeTruthy();
+    expect(screen.queryByText("Unread")).toBeNull();
+    expect(screen.getByText("cannot be priced")).toBeTruthy();
+    cleanup();
+
+    getMock.mockResolvedValue({ data: { case: handCase() } });
+    render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
+    await waitFor(() => expect(screen.getByText("Refund by hand")).toBeTruthy());
+    expect(screen.getByText("Unread")).toBeTruthy();
+    expect(screen.queryByText("Unprovable")).toBeNull();
+    expect(screen.getByText("cannot be read")).toBeTruthy();
+  });
+
+  it("unprovable on an order that reads refunded offers a close without a figure, and posts it", async () => {
+    getMock.mockResolvedValue(unprovableBody({ orderRefundStatus: "refunded" }));
+    postMock.mockResolvedValue({ data: { settled: true, closedWithoutPayout: "provider_refund" } });
+    render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
+    await waitFor(() => expect(screen.getByText("Refund by hand")).toBeTruthy());
+
+    expect(screen.queryByText("300.00 EGP")).toBeNull();
+    expect(screen.queryByText("50.00 EGP")).toBeNull();
+    expect(screen.queryByText("I paid this by hand")).toBeNull();
+    expect(screen.getByText(/the order now reads as refunded/)).toBeTruthy();
+    fireEvent.click(screen.getByText("Close without a hand payout"));
+    expect(screen.getByText(/closes the case as settled without a hand payout/)).toBeTruthy();
+    expect(screen.queryByText(/you paid/)).toBeNull();
+    fireEvent.click(screen.getByText("Yes, close the case"));
+    await waitFor(() => expect(postMock).toHaveBeenCalledTimes(1));
+    expect(postMock.mock.calls[0][0]).toBe("/order/api/cases/case-1/settle-refund");
+    await waitFor(() => expect(screen.getByText(/already paid this refund/)).toBeTruthy());
+  });
+
+  it("unprovable on an order that is not refunded offers no click and names the reopen", async () => {
+    for (const status of [null, "manual_pending", "partially_refunded"]) {
+      getMock.mockResolvedValue(unprovableBody({ orderRefundStatus: status }));
+      render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
+      await waitFor(() => expect(screen.getByText("Refund by hand")).toBeTruthy());
+      expect(screen.queryByText("Close without a hand payout")).toBeNull();
+      expect(screen.queryByText("I paid this by hand")).toBeNull();
+      expect(screen.getByText(/reopen the case/)).toBeTruthy();
+      expect(screen.queryByText(/settle the rest at the provider/)).toBeNull();
+      cleanup();
+    }
+  });
+
   it("names no amount, and no state that says waiting, once the provider has covered the decision", async () => {
     // The route refuses this size rather than paying nothing and closing, so the
     // panel must not offer the click, must not say "waiting to be paid by hand"
@@ -333,12 +390,14 @@ describe("the amount this screen tells a person to hand over", () => {
     await waitFor(() => expect(screen.getByText("Refund by hand")).toBeTruthy());
 
     expect(screen.queryByText("1,250.00 EGP")).toBeNull();
-    expect(screen.getByText("Not shown")).toBeTruthy();
+    expect(screen.getByText("Unread")).toBeTruthy();
+    expect(screen.queryByText("Unprovable")).toBeNull();
     expect(screen.getByText(/could not read what the payment provider has already returned/)).toBeTruthy();
     expect(screen.queryByText(/already returned the whole of this decision/)).toBeNull();
-    // The case really is waiting to be paid by hand; it is the figure that is
-    // missing, so this one keeps saying so.
-    expect(screen.getByText("waiting to be paid by hand")).toBeTruthy();
+    // A case state that says "waiting to be paid by hand" beside a refusal to name an amount
+    // invites the transfer the sentence beside it forbids.
+    expect(screen.getByText("cannot be read")).toBeTruthy();
+    expect(screen.queryByText("waiting to be paid by hand")).toBeNull();
     expect(screen.queryByText("I paid this by hand")).toBeNull();
   });
 

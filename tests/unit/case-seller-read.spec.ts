@@ -169,6 +169,8 @@ describe("the hand payout the panel must not offer", () => {
       refundSettledMinor: true,
       refundSettledBaseMinor: true,
       refundSettledAt: true,
+      // The panel closes a row it cannot price only when the order reads refunded.
+      refundStatus: true,
     });
   });
 });
@@ -185,6 +187,15 @@ describe("what the hand payout panel is told", () => {
 
     expect(body.refundSettledMinor).toBe(50000);
     expect(body.refundSettledBaseMinor).toBe(20000);
+  });
+
+  it("answers an admin with the order's own refund status, and nobody else", async () => {
+    db.orders.findUnique.mockResolvedValue({ ...NO_DISPUTE, refundStatus: "refunded" });
+    const admin = await read({ user: { id: "admin-1", role: "admin" } });
+    expect(admin.body.orderRefundStatus).toBe("refunded");
+    db.orders.findUnique.mockClear();
+    const buyer = await read({ user: { id: "buyer-1", role: "buyer" } });
+    expect(buyer.body.orderRefundStatus).toBeNull();
   });
 
   it("answers nothing owed back as null, not as a missing field", async () => {

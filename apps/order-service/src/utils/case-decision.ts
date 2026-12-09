@@ -721,7 +721,7 @@ export const settleManualRefund = async (input: {
       // Refusing leaves the row where a person can still settle it at the provider.
       refusal = {
         reason: "settled_after_decision_unpriced",
-        message: `This case was decided before this build recorded what the order had already returned, and the payment provider has settled money on the order since the decision, so this row cannot say how much of the ${(amountMinor / 100).toFixed(2)} EGP it decided is still owed by hand. Nothing was written. Check the refund at the provider: if the money is back with the buyer, this case needs closing without a hand payout; if only part of it is back, settle the rest at the provider.`,
+        message: `This case was decided before this build recorded what the order had already returned, and the payment provider has settled money on the order since the decision, so this row cannot say how much of the ${(amountMinor / 100).toFixed(2)} EGP it decided is still owed by hand. Nothing was written. The money is not back in full as far as this order can say, so the way out is to reopen the case, which is allowed while the money back does not exceed what the case itself is holding, and decide it again.`,
       };
       return;
     }

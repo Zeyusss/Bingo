@@ -760,6 +760,10 @@ export const getCase = async (req: Request, res: Response, next: NextFunction) =
     // without it the screen cannot tell a legacy row that is fully owed from one whose
     // money moved after the decision (row 1300).
     let refundSettledAt: Date | null = null;
+    // The order's own refund status. The panel needs it for one decision: a row it cannot
+    // price is closable without a figure only when the order reads "refunded", which is the
+    // branch the settle route closes before it prices anything.
+    let orderRefundStatus: string | null = null;
     if (isAdmin) {
       const order = await prisma.orders.findUnique({
         where: { id: String(req.params.orderId) },
@@ -773,6 +777,7 @@ export const getCase = async (req: Request, res: Response, next: NextFunction) =
           refundSettledMinor: true,
           refundSettledBaseMinor: true,
           refundSettledAt: true,
+          refundStatus: true,
         },
       });
       const block = handPayoutBlockedByDispute(order ?? {});
@@ -792,6 +797,7 @@ export const getCase = async (req: Request, res: Response, next: NextFunction) =
       refundSettledMinor = order?.refundSettledMinor ?? null;
       refundSettledBaseMinor = order?.refundSettledBaseMinor ?? null;
       refundSettledAt = order?.refundSettledAt ?? null;
+      orderRefundStatus = order?.refundStatus ?? null;
     }
     // Row 1302: whether the admin's reopen control may be offered, and if not, why - from
     // the reopen route's own refusal function, so the sentence on the screen is the
@@ -819,6 +825,7 @@ export const getCase = async (req: Request, res: Response, next: NextFunction) =
       refundSettledMinor,
       refundSettledBaseMinor,
       refundSettledAt,
+      orderRefundStatus,
       orderStamp,
       reopen,
       role: isAdmin ? "admin" : isBuyer ? "buyer" : "seller",
