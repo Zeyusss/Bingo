@@ -13,7 +13,11 @@ import { clampPage } from "@packages/utils/list-page";
 import { AlertTriangle, ChevronLeft, ChevronRight, RefreshCw } from "lucide-react";
 import axiosInstance from "apps/admin-ui/src/utils/axiosInstance";
 import RefundsTable from "./RefundsTable";
-import { settleConfirmText, type RefundQueueRow } from "../../../utils/refund-queue";
+import {
+  settleConfirmText,
+  settleNoticeText,
+  type RefundQueueRow,
+} from "../../../utils/refund-queue";
 
 const PAGE_SIZE = 20;
 
@@ -90,12 +94,12 @@ const RefundsNeedingAttentionPage = () => {
       );
       await load(page);
       // The route asks the provider first on a pending row, so it can answer that
-      // the refund was already sent and only the status write was missing.
-      setNotice(
-        res?.data?.providerRefund
-          ? "The payment provider had already refunded this order. It is marked refunded and has left the queue."
-          : "Marked refunded. The order has left the queue."
-      );
+      // the refund was already sent and only the status write was missing. It also
+      // answers with the figure it recorded, and that figure is the only evidence on
+      // this screen of whether money moved: a row with nothing left to send answers
+      // zero, and this notice used to read the same as one after a real payout (row
+      // 1274). The words live beside the confirm sentence so they can be tested.
+      setNotice(settleNoticeText(res?.data));
     } catch (err: any) {
       setSettleError(
         err?.response?.data?.message ||

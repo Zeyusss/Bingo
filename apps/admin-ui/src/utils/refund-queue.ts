@@ -6,6 +6,7 @@
 // what a person needs to act, but it is not the explanation. There is no
 // refundError on an order; that field belongs to a case.
 
+import { formatEgp } from "@packages/utils/currency";
 import { refundStillOwedMinor } from "@packages/utils/order-status";
 
 export interface RefundQueueRow {
@@ -96,6 +97,50 @@ export const settleActionLabel = (kind?: RefundQueueRow["settleKind"]): string =
     : kind === "confirm_provider_first"
       ? "Confirm, then record it"
       : "Mark settled";
+
+/**
+ * The figure a settle answered with, or null when it did not send a readable one.
+ *
+ * Not defaulted to zero: an answer with no figure is a different thing from an
+ * answer whose figure is zero, and the sentence below says which one happened.
+ */
+const recordedMinorFrom = (value: unknown): number | null => {
+  if (value === null || value === undefined || value === "") return null;
+  const minor = Number(value);
+  return Number.isFinite(minor) ? Math.round(minor) : null;
+};
+
+/**
+ * What the screen says after a settle lands.
+ *
+ * The route answers with the figure it recorded, and the screen used to drop it: a
+ * row with nothing left to send answers 200 with a zero amount, leaves the queue, and
+ * the notice read exactly like the one after a real payout. The only evidence that no
+ * money moved was a ledger row that was never written (row 1274).
+ *
+ * Each sentence says only what the answer carries. The zero sentence says a payout
+ * was not recorded and does not say why, because the route reaches zero by more than
+ * one path: the whole refund already went back, or the row could not be priced at
+ * all. The provider sentence names the order's total as the total, because that arm
+ * answers with the total and not with what the provider sent back.
+ */
+export const settleNoticeText = (
+  answer?: { providerRefund?: boolean | null; amountMinor?: number | string | null } | null,
+): string => {
+  const recordedMinor = recordedMinorFrom(answer?.amountMinor);
+  if (answer?.providerRefund) {
+    return recordedMinor === null
+      ? "The payment provider had already refunded this order. It is marked refunded and has left the queue."
+      : `The payment provider had already refunded this order, whose total is ${formatEgp(recordedMinor / 100)}. It is marked refunded and has left the queue.`;
+  }
+  if (recordedMinor === null) {
+    return "Marked refunded. The order has left the queue, and the amount recorded was not reported.";
+  }
+  if (recordedMinor === 0) {
+    return "Marked refunded, with no payout recorded: no money was sent from here. The order has left the queue.";
+  }
+  return `Marked refunded, ${formatEgp(recordedMinor / 100)} recorded as paid back by hand. The order has left the queue.`;
+};
 
 /** Why a refund needs a person, in words that say what has to happen. */
 export function refundReason(order: RefundQueueRow): string {

@@ -1,0 +1,117 @@
+/**
+ * @jest-environment jsdom
+ */
+// Row 1274. A settle the route records with no money behind it read exactly like a real one.
+//
+// On a row with nothing left to send the route writes the status, skips the ledger row
+// because the amount owed is zero, and answers 200 with that zero. The screen threw the
+// answer away and said "Marked refunded. The order has left the queue." - the same sentence a
+// person sees after a payout that did move money - so the only evidence that nothing was sent
+// was a ledger row that was never written.
+//
+// These cases render the screen and assert the sentence a person actually reads after the
+// click, for each shape the route can answer with: a real payout, a zero, the provider arm
+// (which answers with the order's total, not with what the provider sent), and an answer that
+// carried no figure at all.
+jest.mock("apps/admin-ui/src/utils/axiosInstance", () => ({
+  __esModule: true,
+  default: { get: jest.fn(), post: jest.fn(), patch: jest.fn(), delete: jest.fn() },
+}));
+
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import axiosInstance from "apps/admin-ui/src/utils/axiosInstance";
+import RefundsNeedingAttentionPage from "../../apps/admin-ui/src/app/dashboard/refunds/page";
+
+const http = axiosInstance as any;
+
+// A row a person can settle by hand, and the only row in the queue: the screen settles one
+// row per click, so a second row would only add noise to the assertions.
+const queueRow = {
+  id: "order_1",
+  status: "delivered",
+  paymentMethod: "Cash on delivery",
+  total: 300,
+  refundStatus: "manual",
+  refundOwedMinor: 20000,
+  refundSettledMinor: 0,
+  refundedMinor: 0,
+  canSettle: true,
+  settleKind: "pay_by_hand",
+  refundAttempts: 1,
+  refundLastAttemptAt: "2026-12-08T09:00:00.000Z",
+  createdAt: "2026-12-08T09:00:00.000Z",
+  user: { id: "buyer_1", name: "Buyer One" },
+};
+
+// The notice box is the page's own green strip, not the table: the table already prints
+// "200.00 EGP" as the amount still owed, so a document-wide text match would pass on the row
+// and never look at the sentence this row is about.
+const noticeText = (container: HTMLElement): string =>
+  container.querySelector(".border-green-200")?.textContent ?? "";
+
+const settleAndReadNotice = async (answer: unknown): Promise<string> => {
+  http.get.mockResolvedValue({ data: { orders: [queueRow], total: 1, totalPages: 1 } });
+  http.post.mockResolvedValue({ data: answer });
+  const { container } = render(<RefundsNeedingAttentionPage />);
+  const button = await screen.findByRole("button", { name: "Record a hand payout" });
+  fireEvent.click(button);
+  await waitFor(() => expect(noticeText(container)).not.toBe(""));
+  return noticeText(container);
+};
+
+beforeEach(() => {
+  jest.spyOn(window, "confirm").mockReturnValue(true);
+  http.get.mockReset();
+  http.post.mockReset();
+});
+
+afterEach(() => {
+  cleanup();
+  jest.restoreAllMocks();
+});
+
+describe("what the refunds queue says after a settle", () => {
+  it("says a payout was recorded, and names the figure, when the route recorded one", async () => {
+    const notice = await settleAndReadNotice({ settled: true, amountMinor: 20000 });
+    expect(notice).toBe(
+      "Marked refunded, 200.00 EGP recorded as paid back by hand. The order has left the queue.",
+    );
+  });
+
+  it("says no payout was recorded, and no money was sent, when the route answered zero", async () => {
+    const notice = await settleAndReadNotice({ settled: true, amountMinor: 0 });
+    expect(notice).toBe(
+      "Marked refunded, with no payout recorded: no money was sent from here. The order has left the queue.",
+    );
+    // The sentence a real payout gets must not be reachable from a zero answer: this is the
+    // whole row, and a notice that reads "Marked refunded." and nothing else is that bug.
+    expect(notice).not.toContain("0.00 EGP");
+    expect(notice).not.toBe("Marked refunded. The order has left the queue.");
+  });
+
+  it("names the order total on the provider arm, because that is the figure that arm sends", async () => {
+    const notice = await settleAndReadNotice({
+      settled: true,
+      providerRefund: true,
+      amountMinor: 30000,
+    });
+    expect(notice).toBe(
+      "The payment provider had already refunded this order, whose total is 300.00 EGP. It is marked refunded and has left the queue.",
+    );
+  });
+
+  it("says the amount was not reported rather than filling in a zero the route never sent", async () => {
+    const notice = await settleAndReadNotice({ settled: true });
+    expect(notice).toBe(
+      "Marked refunded. The order has left the queue, and the amount recorded was not reported.",
+    );
+    expect(notice).not.toContain("0.00 EGP");
+  });
+
+  it("does not turn an unreadable figure into a payout of nothing", async () => {
+    const notice = await settleAndReadNotice({ settled: true, amountMinor: "not a number" });
+    expect(notice).toBe(
+      "Marked refunded. The order has left the queue, and the amount recorded was not reported.",
+    );
+  });
+});
