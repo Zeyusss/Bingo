@@ -264,10 +264,12 @@ it("prints no at-risk figure when the bank has nothing left to take", async () =
 });
 
 it("says the bank has taken the payment when the chargeback was lost", async () => {
-  // Row 1272: a lost chargeback keeps refundStatus "disputed", because the close records
-  // the loss on the order and leaves the status alone. The status alone therefore cannot
-  // tell an open dispute from a lost one, and the card told the seller the payment could
-  // still be taken back after the bank had already taken it.
+  // Row 1272: a lost chargeback carries the loss record, and the close takes the refund status
+  // off the row on the two paths that act on one (reconciliation.ts:845-854, :817-827). The
+  // fixture here is the legacy row that kept "disputed" - closed before row 1102 added the
+  // clear on 8 December - and the card must name the loss on it too. The status alone
+  // therefore cannot tell an open dispute from a lost one, and the card told the seller the
+  // payment could still be taken back after the bank had already taken it.
   await renderWith(order({ refundStatus: "disputed", chargebackLostAt: "2026-12-08T10:00:00Z" }));
 
   expect(screen.getByText("Paid, chargeback lost")).toBeTruthy();
@@ -284,10 +286,10 @@ it("says the bank has taken the payment when the chargeback was lost", async () 
 });
 
 it("says the bank has taken the payment when the close left no refund status", async () => {
-  // The lost-chargeback close records the loss and, when it cancels the queued refund in the
-  // same transaction, clears refundStatus to null (reconciliation.ts:817-826). The card read
-  // the loss inside the "disputed" arm, so that row - the one that actually lost the money -
-  // fell through to a plain "Paid" with no mention of the bank at all.
+  // The lost-chargeback close records the loss and clears refundStatus to null in the same
+  // transaction (reconciliation.ts:836-853), so this is the shape an ordinary loss leaves.
+  // The card read the loss inside the "disputed" arm, so that row - the one that actually
+  // lost the money - fell through to a plain "Paid" with no mention of the bank at all.
   await renderWith(order({ refundStatus: null, chargebackLostAt: "2026-12-08T10:00:00Z" }));
 
   expect(screen.getByText("Paid, chargeback lost")).toBeTruthy();

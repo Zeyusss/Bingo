@@ -31,20 +31,23 @@ const isRefundState = (value: string): value is RefundState =>
  * to describe one refund two ways.
  *
  * A lost chargeback is the bank's loss record (`chargebackLostAt`, which the admin detail
- * view carries), not a refund status: the close leaves "disputed" behind on a plain dispute
- * and clears the status entirely when it cancels a queued refund, so the status alone says
- * nothing about whether the money is gone.
+ * view carries), not a refund status: the close clears the status on the two paths that act
+ * on one, so the row that lost the money usually arrives with no refund status at all, and a
+ * row that reached the close with any other status keeps it beside the loss. A "disputed"
+ * status beside a loss is legacy data from rows closed before the clear existed. The status
+ * alone says nothing about whether the money is gone.
  */
 export const adminRefundStateWord = (
   refundStatus: string | null | undefined,
   chargebackLostAt?: string | Date | null,
 ): string | null => {
   // The loss first, whatever the status says, because the status is not the record of it.
-  // The lost-chargeback close writes `chargebackLostAt` and, when it cancels a queued
-  // refund in the same transaction, clears `refundStatus` to null - so the order that
-  // really lost a chargeback can arrive here with no refund status at all, and reading the
-  // status first printed nothing for exactly that row. A dispute still in flight has no
-  // loss recorded, so the two cannot be confused in the other direction.
+  // The lost-chargeback close writes `chargebackLostAt` and clears `refundStatus` on the two
+  // paths that act on one (reconciliation.ts:845-854, :817-827) - so an ordinary lost
+  // chargeback arrives here with no refund status at all, and reading the status first printed
+  // nothing for exactly that row. A row that reached the close with any other status keeps it
+  // beside the loss. A dispute still in flight has no loss recorded, so the two cannot be
+  // confused in the other direction.
   //
   // "Chargeback lost" is the seller's own word for this row (their card's status text says
   // "chargeback lost"), not a second one: the two screens describe one bank decision.

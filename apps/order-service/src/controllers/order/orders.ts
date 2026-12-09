@@ -2862,20 +2862,27 @@ const ORDER_SELLER_REFUND_VIEW = {
   refundOwedMinor: true,
   refundUnattributedAt: true,
   // Row 1272: when the bank decided a chargeback, not what it decided or how much it
-  // took. The seller's page cannot tell an open dispute from a lost one without it -
-  // the close records the loss and leaves refundStatus "disputed" - so the card kept
-  // telling the seller the payment could still be taken back after it already had been.
+  // took. The seller's page cannot tell an open dispute from a lost one without it: the
+  // close records the loss and, on the two paths that act on a refund state, clears it
+  // (reconciliation.ts:845-854, :817-827), so an ordinary lost chargeback arrives with no
+  // status at all while a row that reached the close with any other status keeps it - a
+  // "failed" or "manual_pending" row can carry the loss beside its status - and the card
+  // kept telling the seller the payment could still be taken back after it already had been.
   // The timestamp only: the reason, the amount and the bank's case stay off this view.
   chargebackLostAt: true,
 } as const;
 
 // The bank's loss record, for the admin's order detail.
 //
-// A lost chargeback keeps `refundStatus: "disputed"` for good - the close records the loss
-// on the order and leaves the status alone - so the status cannot tell an admin reading
-// the order whether the money is still in dispute or already gone. The seller's card has
-// read this timestamp since row 1272 for exactly that reason; the admin's detail view was
-// the one still missing it.
+// A lost chargeback carries this timestamp, and the close takes the refund status off the row
+// on the two paths that act on one: the "disputed" stamp (:845-854) and the queued refund it
+// cancels when the provider shows nothing live (:707-751, :817-827). A row that reaches the
+// close with any other status keeps it, so "failed" or "manual_pending" can sit beside a loss,
+// and a "disputed" status beside one is legacy data - rows closed before row 1102 on
+// 8 December, when the clear did not exist. So the status cannot tell an admin reading the
+// order whether the money is still in dispute or already gone. The seller's card has read this
+// timestamp since row 1272 for exactly that reason; the admin's detail view was the one still
+// missing it.
 //
 // The timestamp only, and admin only: the reason the bank gave and the amount it took stay
 // on the reconciliation queue, and the buyer's page has its own refund words.

@@ -169,11 +169,14 @@ export const orderPaymentSummary = (
   const overRefundSentence = `${formatEgp(toEgp(refunded - total))} more has been refunded than this order was paid.`;
 
   // A lost chargeback is a fact about the money, not about the refund status, so it is read
-  // first and on its own. The close records the loss and, when it cancels the queued refund in
-  // the same transaction, clears `refundStatus` to null (reconciliation.ts:817-826) - so the
-  // order the bank has taken can arrive here with no refund status at all. Read from the status
+  // first and on its own. The close records the loss and clears `refundStatus` to null on both
+  // paths that leave a refund state behind: the "disputed" stamp it takes off the row itself
+  // (reconciliation.ts:845-854) and the queued refund it cancels when the provider shows nothing
+  // live (:707-751, :817-827). An ordinary lost chargeback therefore arrives here with no refund
+  // status at all - and a row that reaches the close with any other status keeps it, so a
+  // "failed" or "manual_pending" row can carry the loss beside its status. Read from the status
   // first, that row fell through every arm below and printed a plain "Paid" over money that was
-  // gone: row 1272's lost branch could not fire for the shape the close actually leaves.
+  // gone: row 1272's lost branch could not fire for the shape the close leaves.
   //
   // It sits after the unattributed arm above, which has to stay first because it refuses to
   // price the row at all, and whose own words already carry the loss.
