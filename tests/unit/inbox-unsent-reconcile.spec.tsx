@@ -6,7 +6,6 @@
 // bubble - rendered naively, the thread shows the message and, directly under
 // it, the same message wearing "Not sent". This drives that whole sequence with
 // the page's own queryFn, not a copy of its merge.
-import React from "react";
 import { render, screen, fireEvent, cleanup, act, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
