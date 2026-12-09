@@ -73,10 +73,25 @@ export const reportAuditFailure = (label: string, action: string, error: unknown
 };
 
 /**
- * Write one audit row. Best effort: the action it describes already happened,
- * so a database hiccup here is logged and swallowed, never turned into a 500.
+ * Write one audit row.
+ *
+ * Best effort by default: the action it describes already happened, so a database hiccup
+ * here is logged and swallowed, never turned into a 500. That swallow is the DEFAULT, and
+ * it stays the default for every caller that does not ask otherwise.
+ *
+ * `throwOnFailure` asks for the opposite, and it is only valid when `db` is a transaction
+ * client. The audit row then commits with the write it describes, and a failure has to
+ * abort that write rather than leave it done and unrecorded - the reconciliation closes,
+ * where a swallowed failure is a closed order with no independent record of who closed it
+ * (row 1247). Passing it with the untransacted client is a hazard, not a stricter mode: the
+ * write it describes has already committed, so the throw turns a completed action into a
+ * 500, which is the exact failure the default exists to prevent.
  */
-export const writeAuditLog = async (entry: AuditEntry, db: any = prisma): Promise<void> => {
+export const writeAuditLog = async (
+  entry: AuditEntry,
+  db: any = prisma,
+  options: { throwOnFailure?: boolean } = {},
+): Promise<void> => {
   try {
     await db.audit_logs.create({
       data: {
@@ -93,6 +108,7 @@ export const writeAuditLog = async (entry: AuditEntry, db: any = prisma): Promis
     });
   } catch (error) {
     reportAuditFailure("Failed to write audit log", entry.action, error);
+    if (options.throwOnFailure) throw error;
   }
 };
 

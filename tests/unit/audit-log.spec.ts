@@ -32,6 +32,38 @@ describe("writeAuditLog", () => {
     await expect(writeAuditLog({ actorType: "seller", action: "x", targetType: "y" }, db)).resolves.toBeUndefined();
   });
 
+  it("still swallows when the options object is passed and the flag is not set", async () => {
+    // The swallow is the default, not a side effect of the options object being absent: a
+    // caller that passes `{}` gets the same behaviour as one that passes nothing.
+    const db = makeDb();
+    db.audit_logs.create.mockRejectedValue(new Error("db down"));
+    jest.spyOn(console, "error").mockImplementation(() => {});
+    await expect(
+      writeAuditLog(
+        { actorType: "admin", action: "order.reconciliation_closed_refunded", targetType: "order" },
+        db,
+        {},
+      ),
+    ).resolves.toBeUndefined();
+  });
+
+  it("rethrows when the caller asks it to, so the write it describes can abort", async () => {
+    // Row 1247: inside a transaction the audit row is part of the write, so a failure has to
+    // reach the transaction and roll it back. This is the only mode where the caller wants
+    // the throw, and it is opt-in.
+    const db = makeDb();
+    const failure = new Error("db down");
+    db.audit_logs.create.mockRejectedValue(failure);
+    jest.spyOn(console, "error").mockImplementation(() => {});
+    await expect(
+      writeAuditLog(
+        { actorType: "admin", action: "order.reconciliation_chargeback_lost", targetType: "order" },
+        db,
+        { throwOnFailure: true },
+      ),
+    ).rejects.toThrow(failure);
+  });
+
   it("does not let a dead sink turn a failed write into a rejection", async () => {
     // The sink was a bare console.error, so a stderr that refused the write - an
     // EPIPE on a pipe whose reader had gone - threw out of the catch. The seller
