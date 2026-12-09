@@ -9,6 +9,7 @@
  * here, because the seller reads the answer before the money is asked for rather than
  * after the rail refuses it.
  */
+import { DESTINATION_TYPES } from "../../packages/utils/seller-payout-destinations";
 import {
   BANK_ISSUERS,
   COUNTED_TOWARD_CAPS,
@@ -215,5 +216,43 @@ describe("what an approval may promise", () => {
     expect(settlementChoicesFor(null)).toEqual([SETTLEMENT_NOT_SCHEDULED]);
     expect(settlementChoicesFor(undefined)).toEqual([SETTLEMENT_NOT_SCHEDULED]);
     expect(settlementWindowForType("  wise  ")).toBeNull();
+  });
+});
+
+describe("the settlement window table follows the destination type table", () => {
+  // Row 1206. The choices an approval offers are read from SETTLEMENT_WINDOW_BY_TYPE, which
+  // is keyed by destination type rather than by the payout-issuer list, so a global rail that
+  // goes live offers its own window instead of only "not scheduled yet". That only holds while
+  // every destination type has an entry: a type added to the marketplace and missed here would
+  // fall through to the unscheduled answer silently, and the admin could not record what is
+  // true. The type annotation makes a missing entry a compile error; these cases make the same
+  // fact visible in the suite and catch a key that names nothing.
+  it("carries an entry for every destination type, including the ones with no window", () => {
+    for (const type of DESTINATION_TYPES) {
+      expect(Object.prototype.hasOwnProperty.call(SETTLEMENT_WINDOW_BY_TYPE, type)).toBe(true);
+    }
+  });
+
+  it("carries no entry for a type the marketplace does not know", () => {
+    const known = new Set<string>(DESTINATION_TYPES as readonly string[]);
+    for (const key of Object.keys(SETTLEMENT_WINDOW_BY_TYPE)) {
+      expect(known.has(key)).toBe(true);
+    }
+  });
+
+  it("offers the unscheduled answer alone on every type that publishes no window", () => {
+    const issuers = PAYOUT_ISSUERS as readonly string[];
+    for (const type of DESTINATION_TYPES.filter((t) => !issuers.includes(t))) {
+      expect(SETTLEMENT_WINDOW_BY_TYPE[type]).toBeNull();
+      expect(settlementChoicesFor(type)).toEqual([SETTLEMENT_NOT_SCHEDULED]);
+    }
+  });
+
+  it("offers the channel's own window where the destination publishes one", () => {
+    for (const issuer of PAYOUT_ISSUERS) {
+      const window = SETTLEMENT_WINDOW_BY_TYPE[issuer];
+      expect(window).not.toBeNull();
+      expect(settlementChoicesFor(issuer)).toEqual([SETTLEMENT_NOT_SCHEDULED, window!.label]);
+    }
   });
 });
