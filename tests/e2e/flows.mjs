@@ -1288,6 +1288,14 @@ await check("a live refund nobody can attribute stops another one being issued",
   // front of a person instead of the sweep that only looks for pending refunds.
   expect(settled.refundStatus === "manual", `refund status is ${settled.refundStatus}, expected manual`);
   expect(r.json?.refund?.manual === true, `the response says ${JSON.stringify(r.json?.refund)}`);
+  // The status alone is not enough: the queue a person works from lists rows by what they are
+  // owed, so a "manual" row with nothing recorded is invisible to the person who has to send the
+  // money. The field is written on the failure path at cancel time, which is this path.
+  const owedMinor = Math.round(total * 100);
+  expect(
+    settled.refundOwedMinor === owedMinor,
+    `the owed amount is ${settled.refundOwedMinor}, expected ${owedMinor}`,
+  );
   const back = await prisma.products.findUnique({ where: { id: product.id } });
   expect(back.stock === sold.stock + quantity, `stock is ${back.stock}, expected ${sold.stock + quantity}`);
 });
