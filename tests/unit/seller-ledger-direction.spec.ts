@@ -157,46 +157,75 @@ describe("ledgerDirectionOf", () => {
   });
 });
 
-describe("every write site spells the direction from the constant", () => {
+describe("every direct create spells the direction from the constant", () => {
   const ROOT = path.resolve(__dirname, "../..");
+  // The funnel writes the shorthand `direction,` from a value it computed, so it is not a
+  // direct create and has its own case below. Everything else that creates a ledger row is
+  // discovered by scanning the tree, not listed here: a site added in a new file is exactly
+  // the case a hardcoded list would miss, and this test exists for the site nobody remembers.
+  const FUNNEL = "apps/order-service/src/utils/seller-ledger-write.ts";
+  const SCAN_ROOTS = ["apps", "packages"];
+  // The value inside one create's data, captured per create rather than per file: a file
+  // with three creates was covered once by a per-file match, so changing one of the three
+  // was silent. It also catches a value that is neither constant, which a negative match on
+  // the two correct spellings never did - `"Debit"` is not the shape it forbade.
+  const CREATE = /ledger_entries\.create\(\{[\s\S]{0,400}?direction:\s*([^,\n]+)/g;
 
-  // The four creates below the funnel are raw Prisma writes, so the type reaches none
-  // of them: a literal there compiles whatever it says. The planner's own builders are
-  // left out on purpose - they return PlannedEntry, whose direction is the two-value
-  // type, so a typo in that file is already a compile error.
-  const WRITE_SITES = [
-    "apps/order-service/src/utils/seller-ledger-write.ts",
-    "apps/order-service/src/utils/withdrawal-decide.ts",
-    "apps/order-service/src/utils/case-decision.ts",
-    "apps/order-service/src/controllers/order/orders.ts",
-  ];
+  const tsFiles = (dir: string, out: string[] = []): string[] => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (entry.name === "node_modules" || entry.name.startsWith(".")) continue;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) tsFiles(full, out);
+      else if (entry.name.endsWith(".ts") && !entry.name.endsWith(".spec.ts")) out.push(full);
+    }
+    return out;
+  };
 
-  const stripComments = (source: string) =>
-    source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+  const createsOutsideFunnel = () => {
+    const found: { file: string; value: string }[] = [];
+    for (const root of SCAN_ROOTS) {
+      for (const file of tsFiles(path.join(ROOT, root))) {
+        const relative = path.relative(ROOT, file);
+        if (relative === FUNNEL) continue;
+        const source = fs.readFileSync(file, "utf8");
+        const createCount = (source.match(/ledger_entries\.create\(/g) || []).length;
+        if (!createCount) continue;
+        const matches = [...source.matchAll(CREATE)];
+        // A create whose data does not carry a direction would drop out of the loop and be
+        // checked by nothing, so the capture has to account for every create in the file.
+        expect({ file: relative, captured: matches.length }).toEqual({
+          file: relative,
+          captured: createCount,
+        });
+        for (const match of matches) found.push({ file: relative, value: match[1].trim() });
+      }
+    }
+    return found;
+  };
 
-  it.each(WRITE_SITES)("%s", (file) => {
-    const source = stripComments(fs.readFileSync(path.join(ROOT, file), "utf8"));
-    expect(source).not.toMatch(/direction:\s*["'`](credit|debit)["'`]/);
-  });
-
-  it("goes through the constant at the four direct creates", () => {
-    const creates = [
-      "apps/order-service/src/utils/withdrawal-decide.ts",
-      "apps/order-service/src/utils/case-decision.ts",
+  it("checks every direct create in the tree, including one in a file added later", () => {
+    const sites = createsOutsideFunnel();
+    // Five today: three in case-decision.ts, one in withdrawal-decide.ts, one in orders.ts.
+    // The count and the file list are asserted so a sixth site is a deliberate change to
+    // this case rather than a site that quietly passes.
+    expect(sites.length).toBe(5);
+    expect([...new Set(sites.map((site) => site.file))].sort()).toEqual([
       "apps/order-service/src/controllers/order/orders.ts",
-    ];
-    for (const file of creates) {
-      const source = stripComments(fs.readFileSync(path.join(ROOT, file), "utf8"));
-      expect(source).toMatch(/direction:\s*LEDGER_DIRECTION\.debit/);
-      expect(source).toMatch(/import \{[^}]*LEDGER_DIRECTION[^}]*\} from "@packages\/utils\/seller-ledger"/);
+      "apps/order-service/src/utils/case-decision.ts",
+      "apps/order-service/src/utils/withdrawal-decide.ts",
+    ]);
+    for (const site of sites) {
+      // The file and the value in one assertion, so a failure says which create moved.
+      expect(`${site.file}: ${site.value}`).toMatch(/^[^:]+: LEDGER_DIRECTION\.(credit|debit)$/);
     }
   });
 
-  it("checks the plan's direction in the funnel", () => {
-    const source = stripComments(
-      fs.readFileSync(path.join(ROOT, "apps/order-service/src/utils/seller-ledger-write.ts"), "utf8"),
-    );
-    expect(source).toMatch(/ledgerDirectionOf\(plan\.direction\)/);
+  it("goes through the constant at the funnel, which passes the checked value", () => {
+    const source = fs
+      .readFileSync(path.join(ROOT, FUNNEL), "utf8")
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .replace(/^\s*\/\/.*$/gm, "");
+    expect(source).toMatch(/const direction = ledgerDirectionOf\(plan\.direction\);/);
     expect(source).toMatch(/^\s*direction,$/m);
   });
 });

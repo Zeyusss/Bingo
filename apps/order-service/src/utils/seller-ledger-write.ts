@@ -97,6 +97,10 @@ const writePlanned = async (
   // corrected: the balance reads anything that is not "debit" as a credit and the order
   // totals read an exact "debit", so a third value would be money the seller can
   // withdraw to one reader and money never reversed to the other.
+  //
+  // It sits outside the try on purpose. The catch below turns a duplicate key into
+  // "already written", and a refusal raised inside it would have to be told apart from
+  // that: a caller reading "already" would believe a row exists when nothing was written.
   const direction = ledgerDirectionOf(plan.direction);
   try {
     await client.ledger_entries.create({
