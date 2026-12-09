@@ -169,7 +169,14 @@ export type LedgerRefusal = {
     | "earning-unknown"
     | "reversal-unwritable"
     | "chargeback-unknown"
-    | "chargeback-exceeds-earning";
+    | "chargeback-exceeds-earning"
+    /**
+     * A debit written under the per-order key before the identity existed, on an order that now
+     * carries more than one dispute. It is money the wallet already paid, recorded so it stays
+     * visible, and it must not share `chargeback-exceeds-earning`: that reason says the platform
+     * carries the loss, and a person summing it by amount would write off money the seller paid.
+     */
+    | "chargeback-per-order-loss";
   detail: string;
 };
 
@@ -224,8 +231,10 @@ export type SyncResult = {
  *
  * The counter is derived state; the ledger is the record of truth. `takenMinor` is the sum of
  * an order's chargeback debits less its chargeback credits - what `recordedRowsOf` computes -
- * so it can be rebuilt from the ledger at any time, and a drift between them is repaired by
- * recomputing it rather than by trusting it over the rows.
+ * so it can be rebuilt from the ledger, and every claim rebuilds it: before the increment, a
+ * counter that reads higher than the ledger is corrected down to the ledger, guarded on the
+ * value it was read at. That is what makes a leaked claim self-healing rather than permanent,
+ * with no repair job to write.
  */
 const claimChargebackMinor = async (
   client: any,
@@ -253,6 +262,22 @@ const claimChargebackMinor = async (
   } catch (error) {
     if (!isDuplicateKey(error)) throw error;
   }
+  // Reconcile before claiming. The ledger is the truth and this is the pass that just read
+  // it: a counter above the ledger is a claim that was made and never became a row, and
+  // trusting it would refuse a dispute the wallet can still cover - for good, because the
+  // refusal's unique key swallows every later attempt to record the same thing.
+  const observed = await client.chargeback_caps.findUnique({
+    where: { orderId },
+    select: { takenMinor: true },
+  });
+  const observedMinor = Math.max(0, Math.round(Number(observed?.takenMinor ?? 0)));
+  const ledgerMinor = Math.max(0, Math.min(earningMinor, input.alreadyTakenMinor));
+  if (observedMinor > ledgerMinor) {
+    await client.chargeback_caps.updateMany({
+      where: { orderId, takenMinor: observedMinor },
+      data: { takenMinor: ledgerMinor },
+    });
+  }
   const claimed = await client.chargeback_caps.updateMany({
     where: { orderId, takenMinor: { lte: earningMinor - wantMinor } },
     data: { takenMinor: { increment: wantMinor } },
@@ -279,7 +304,9 @@ const claimChargebackMinor = async (
  *
  * The counter may only ever carry money the ledger holds: a claim whose write returned
  * "already" (a redelivery) or threw leaves a figure on the counter with no row behind it, and
- * that figure would refuse a later dispute the wallet could still cover.
+ * that figure would refuse a later dispute the wallet could still cover. The caller releases
+ * from a finally, so both of those paths give the claim back in the same pass; a claim that
+ * leaks anyway is corrected by the next claim's reconcile, which reads the ledger.
  */
 const releaseChargebackMinor = async (
   client: any,
@@ -558,20 +585,25 @@ export const syncSellerLedgerForOrder = async (
             : 0;
         let wroteMinor = 0;
         if (plan.entry && granted > 0) {
-          const outcome = await writePlanned(
-            shopId,
-            order.id,
-            { ...plan.entry, amountMinor: granted },
-            client,
-          );
-          if (outcome === "written") {
-            wroteMinor = granted;
-            written.push(plan.entry.idempotencyKey);
-          } else {
-            // The row was already there, or the write failed: give the claim back. The
-            // counter may only ever carry money the ledger holds, so a claim that did not
-            // become a debit is released.
-            await releaseChargebackMinor(client, order.id, granted);
+          let becameDebit = false;
+          try {
+            const outcome = await writePlanned(
+              shopId,
+              order.id,
+              { ...plan.entry, amountMinor: granted },
+              client,
+            );
+            if (outcome === "written") {
+              wroteMinor = granted;
+              becameDebit = true;
+              written.push(plan.entry.idempotencyKey);
+            }
+          } finally {
+            // The row was already there, or the write threw: give the claim back now. In a
+            // finally rather than an else, because writePlanned rethrows anything that is not
+            // a duplicate key, and a claim that outlived a thrown write would refuse this
+            // dispute for good - the counter may only ever carry money the ledger holds.
+            if (!becameDebit) await releaseChargebackMinor(client, order.id, granted);
           }
         }
         // A debit written under the per-order key on an order that now carries more than one
@@ -596,7 +628,7 @@ export const syncSellerLedgerForOrder = async (
               movementKey: legacyChargebackKeyOf(order.id),
               entryType: SELLER_ENTRY.chargeback,
               amountMinor: perOrderLossMinor,
-              reason: "chargeback-exceeds-earning",
+              reason: "chargeback-per-order-loss",
               detail:
                 `this order's wallet had already given up ${perOrderLossMinor} of its ${earningMinor} minor-unit earning under the per-order key, before it carried more than one dispute, so no dispute on it can be named for that loss`,
             }, client),

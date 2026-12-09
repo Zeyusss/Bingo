@@ -19,6 +19,7 @@ jest.mock("@packages/libs/prisma", () => {
     caps: new Map<string, { earningMinor: number; takenMinor: number }>(),
     disputeQueue: [] as any[],
     order: null,
+    failCreateFor: null as string | null,
   };
   const api = {
     orders: { findUnique: async () => state.order, findMany: async () => [] },
@@ -50,6 +51,7 @@ jest.mock("@packages/libs/prisma", () => {
         const gte = where?.takenMinor?.gte;
         if (gte !== undefined && !(row.takenMinor >= gte)) return { count: 0 };
         if (typeof where?.takenMinor === "number" && row.takenMinor !== where.takenMinor) return { count: 0 };
+        if (typeof data?.takenMinor === "number") row.takenMinor = data.takenMinor;
         if (data?.takenMinor?.increment !== undefined) row.takenMinor += data.takenMinor.increment;
         if (data?.takenMinor?.decrement !== undefined) row.takenMinor -= data.takenMinor.decrement;
         return { count: 1 };
@@ -59,6 +61,12 @@ jest.mock("@packages/libs/prisma", () => {
       findFirst: async () => null,
       findMany: async () => state.rows.map((r: any) => ({ ...r })),
       create: async ({ data }: any) => {
+        if (state.failCreateFor && data.idempotencyKey === state.failCreateFor) {
+          state.failCreateFor = null;
+          const error: any = new Error("mongo write failed");
+          error.code = "P2010";
+          throw error;
+        }
         if (state.rows.some((row: any) => row.idempotencyKey === data.idempotencyKey)) {
           const error: any = new Error("duplicate key");
           error.code = "P2002";
@@ -138,6 +146,7 @@ const reset = (disputes: Array<{ disputeId: string; state: string }>, rows: any[
   s.refusals = [];
   s.caps = new Map();
   s.disputeQueue = disputes.map((dispute) => [dispute]);
+  s.failCreateFor = null;
 };
 
 const chargebackDebits = () =>
@@ -238,16 +247,19 @@ describe("a per-order debit on an order that now carries two disputes", () => {
     // second dispute finds the earning gone and is refused rather than debited.
     expect(debitedTotal()).toBe(45_000);
     expect(state().caps.get("o1").takenMinor).toBe(45_000);
-    const refusals = state().refusals.filter(
-      (row: any) => row.reason === "chargeback-exceeds-earning",
+    // Two rows and two different things, under two different reasons: the per-order loss,
+    // which belongs to no dispute and is money the wallet already paid, and the dispute the
+    // wallet could not pay, whose loss nobody can price because the event carried no amount.
+    expect(state().refusals).toHaveLength(2);
+    const perOrder = state().refusals.find(
+      (row: any) => row.movementKey === "order:o1:chargeback",
     );
-    // Two rows and two different things: the per-order loss, which belongs to no dispute, and
-    // the dispute the wallet could not pay, whose loss nobody can price because the event
-    // carried no amount for it.
-    expect(refusals).toHaveLength(2);
-    const perOrder = refusals.find((row: any) => row.movementKey === "order:o1:chargeback");
     expect(perOrder?.amountMinor).toBe(20_000);
-    const dispute = refusals.find((row: any) => row.movementKey === "order:o1:chargeback:dp_B");
+    expect(perOrder?.reason).toBe("chargeback-per-order-loss");
+    const dispute = state().refusals.find(
+      (row: any) => row.movementKey === "order:o1:chargeback:dp_B",
+    );
+    expect(dispute?.reason).toBe("chargeback-exceeds-earning");
     expect(dispute?.amountUnknown).toBe(true);
   });
 
@@ -351,6 +363,41 @@ describe("the shortfall is what the bank took, not what this service assumed", (
     expect(refusals[0].amountMinor).toBe(30_000);
     expect(refusals[0].amountUnknown).toBeUndefined();
     expect(refusals[0].movementKey).toBe("order:o1:chargeback:dp_B");
+  });
+});
+
+describe("a counter that reads higher than the ledger", () => {
+  it("is corrected down, so a dispute the wallet can still cover is debited", async () => {
+    // A claim that never became a row - a thrown write, a crash between the two - leaves the
+    // counter above the ledger. Trusting it would refuse this dispute, and the refusal's
+    // unique key would swallow every later attempt to record the same thing, so the seller
+    // would never be debited and the platform-loss queue would carry a loss it never had.
+    reset([{ disputeId: "dp_A", state: "lost", providerAmountMinor: 45_000 }], []);
+    state().caps.set("o1", { earningMinor: 45_000, takenMinor: 45_000 });
+
+    await syncSellerLedgerForOrder("o1");
+
+    expect(debitedTotal()).toBe(45_000);
+    expect(chargebackDebits()[0].idempotencyKey).toBe("order:o1:chargeback:dp_A");
+    expect(state().refusals).toEqual([]);
+    expect(state().caps.get("o1").takenMinor).toBe(45_000);
+  });
+});
+
+describe("a debit whose write throws", () => {
+  it("gives the claim back in the same pass", async () => {
+    // writePlanned rethrows anything that is not a duplicate key. Without a release on that
+    // path the counter keeps a figure with no row behind it, and every later pass reads it as
+    // capacity already spent.
+    reset([{ disputeId: "dp_A", state: "lost", providerAmountMinor: 45_000 }], []);
+    // Only the debit's own write fails: the writer re-attempts the earning row first and a
+    // failure there would stop the pass before the arm under test.
+    state().failCreateFor = "order:o1:chargeback:dp_A";
+
+    await expect(syncSellerLedgerForOrder("o1")).rejects.toThrow();
+
+    expect(chargebackDebits()).toHaveLength(0);
+    expect(state().caps.get("o1").takenMinor).toBe(0);
   });
 });
 

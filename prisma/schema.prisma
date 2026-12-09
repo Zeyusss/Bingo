@@ -1631,6 +1631,9 @@ model ledger_refusals {
   // chargeback-exceeds-earning: the bank took this order's money on a dispute and the
   // wallet had already given up all of the order's earning on an earlier one, so the
   // platform carries that part and no debit could be written for it.
+  // chargeback-per-order-loss is a different thing and must not be summed with it: money the
+  // wallet already paid under the per-order key, on an order that now carries more than one
+  // dispute, recorded because no dispute can be named for it - not a loss the platform carries.
   reason      String
   // Why, in words a person can act on.
   detail      String
