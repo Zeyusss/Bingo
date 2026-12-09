@@ -29,6 +29,20 @@ const NOISE = [
   // open question: the admin log-stream socket is refused even with a logged-in
   // admin in CI; masked here until it is checked against a real deployment
   /console: \[LogViewer\] WebSocket error/,
+  // Row 1335: the SAME refused socket, second form. The console.error above is also
+  // what opens the Next development error overlay, and ui.mjs reads an open overlay
+  // into the issues list as `Next error overlay open: "<text>"`. Masking only the
+  // console line left the job red with every flow and page check passing.
+  //
+  // Kept narrow on purpose, and the limit is this: the overlay text has to open with
+  // the header "Console Error" (optionally preceded by the Next version), glued to or
+  // followed by the LogViewer socket line with its url and readyState. Whatever follows
+  // that line is not looked at, so the source frame and call stack after it ride along.
+  // A different header, or a different message under this header, is not excused, so a
+  // change in Next's header wording turns this red rather than being absorbed quietly.
+  // A real page error stays blocking because it raises its own console line and its own
+  // page error line, which this pattern never touches; it only excuses the overlay string.
+  /^Next error overlay open: "(?:Next\.js [\w.-]+(?: \([^)]*\))? ?)?Console Error ?\[LogViewer\] WebSocket error: url=wss?:\/\/\S+ readyState=\d/,
 ];
 // Classify against the prefix only. These patterns are unanchored, and the
 // captured text is now up to 4000 characters, so matching the whole string let a

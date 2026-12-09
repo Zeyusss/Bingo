@@ -6,10 +6,13 @@
 // mask looked finished while the job kept failing. The list is now a module with
 // no imports, and this spec is what a widened mask has to face.
 //
-// The overlay case is deliberately not here yet: the mask for it depends on where
-// the message sits in a captured overlay string, and nobody has one. It comes
-// back as a fixture from a real run, not as a guess about what the text looks
-// like.
+// Row 1335 added the overlay form. REAL_OVERLAY below is the verbatim line the browser
+// check printed for it in CI run 48256773968 (PR #1159): one physical line, 635
+// characters, no newline, with the log's timestamp stripped. It is a capture, not a
+// reconstruction. Its shape is what the mask has to carry: "Console Error" glued onto
+// "[LogViewer]" with no space or colon, the resolved socket text once in the overlay's
+// own message, and the same line running on into the source frame, where the
+// component's code is printed with its interpolation unresolved.
 import { NOISE, NOISE_HAYSTACK, isNoise } from "../../tests/ui/noise";
 
 const CONSOLE_FORM =
@@ -27,20 +30,57 @@ it("masks nothing else about the log viewer", () => {
   expect(isNoise("console: [LogViewer] WebSocket closed: url=ws://x code=1006")).toBe(false);
 });
 
-it("does not mask an overlay that has no mask of its own", () => {
+const SOCKET = "[LogViewer] WebSocket error: url=ws://localhost:4000 readyState=3";
+
+const REAL_OVERLAY =
+  "Next error overlay open: \"Console Error[LogViewer] WebSocket error: url=ws://localhost:6008/ readyState=3src/app/dashboard/loggers/page.tsx (264:19) @ LogViewer.useEffect.connectWebSocketOpen in Editor 262 | // before close, so there is no close code yet; what is worth printing is 263 | // which socket to which address failed, and the close handler prints why.> 264 | console.error( | ^ 265 | `[LogViewer] WebSocket error: url=${socket.url} readyState=${socket.readyState}`, 266 | ); 267 | setIsConnected(false);Call Stack 4Show 3 ignore-listed frame(s)LogViewer.useEffect.connectWebSocketsrc/app/dashboard/loggers/page.tsx (264:19)\"";
+
+
+it("masks the real overlay captured from CI run 48256773968 (row 1335)", () => {
+  expect(REAL_OVERLAY.length).toBe(635);
+  expect(isNoise(REAL_OVERLAY)).toBe(true);
+});
+
+it("masks the Console Error header, optionally preceded by the Next version, and only that header", () => {
+  expect(isNoise(`Next error overlay open: "Console Error${SOCKET}"`)).toBe(true);
+  expect(isNoise(`Next error overlay open: "Console Error ${SOCKET}"`)).toBe(true);
+  expect(isNoise(`Next error overlay open: "Next.js 15.5.4 Console Error${SOCKET}"`)).toBe(true);
+  expect(isNoise(`Next error overlay open: "Next.js 15.5.4 (stale) Console Error ${SOCKET}"`)).toBe(true);
+  expect(isNoise(`Next error overlay open: "Console Error${SOCKET.replace("ws://", "wss://")}"`)).toBe(true);
+});
+
+it("does not mask the socket line under any other header, so a changed header turns the job red", () => {
+  expect(isNoise(`Next error overlay open: "${SOCKET}"`)).toBe(false);
+  expect(isNoise(`Next error overlay open: "Runtime Error${SOCKET}"`)).toBe(false);
+  expect(isNoise(`Next error overlay open: "Unhandled Runtime Error ${SOCKET}"`)).toBe(false);
+  expect(isNoise(`Next error overlay open: "Console Warning${SOCKET}"`)).toBe(false);
+  expect(isNoise(`Next error overlay open: "Next.js 15.5.4 Something Else ${SOCKET}"`)).toBe(false);
+  expect(isNoise(`Next error overlay open: "Console Error and more text ${SOCKET}"`)).toBe(false);
+});
+
+it("does not mask any other overlay, including other LogViewer ones", () => {
   // The overlay check is the only thing catching a real console error on any
-  // page. If this ever goes true, the UI job has stopped meaning anything.
+  // page. If these go true, the UI job has stopped meaning anything.
   expect(
-    isNoise(
-      'Next error overlay open: "Uncaught TypeError: cannot read properties of undefined"',
-    ),
+    isNoise('Next error overlay open: "Uncaught TypeError: cannot read properties of undefined"'),
   ).toBe(false);
-  expect(
-    isNoise('Next error overlay open: "[LogViewer] WebSocket error: url=ws://x"'),
-  ).toBe(false);
-  expect(isNoise("page error: Uncaught TypeError: cannot read properties of undefined")).toBe(
-    false,
-  );
+  expect(isNoise('Next error overlay open: "[LogViewer] Invalid log format: SyntaxError"')).toBe(false);
+  expect(isNoise('Next error overlay open: "[LogViewer] Failed to connect: boom"')).toBe(false);
+  expect(isNoise('Next error overlay open: "[LogViewer] WebSocket closed: url=ws://x code=1006"')).toBe(false);
+  // The socket line is not enough on its own: it has to be the overlay's message.
+  expect(isNoise(`Next error overlay open: "Uncaught TypeError: boom ${SOCKET}"`)).toBe(false);
+  expect(isNoise(`Next error overlay open: "Runtime Error: boom | ${SOCKET}"`)).toBe(false);
+  expect(isNoise(`Something else: Next error overlay open: "${SOCKET}"`)).toBe(false);
+  // The captured line with its message swapped for a real error is not excused, even
+  // though everything after the message (the source frame naming the socket line) is
+  // still the component's own text.
+  expect(isNoise(REAL_OVERLAY.replace("[LogViewer] WebSocket error: url=ws://localhost:6008/ readyState=3", "TypeError: Cannot read properties of undefined"))).toBe(false);
+  expect(isNoise(REAL_OVERLAY.replace("Console Error[LogViewer]", "Console Error[LogViewer] Failed to connect: boom [LogViewer]"))).toBe(false);
+  // The unresolved form (what the source frame prints) is not the message the mask excuses.
+  expect(isNoise('Next error overlay open: "Console Error[LogViewer] WebSocket error: url=${socket.url} readyState=${socket.readyState}"')).toBe(false);
+  // And without a url and readyState it is not the socket line this row excuses.
+  expect(isNoise('Next error overlay open: "[LogViewer] WebSocket error"')).toBe(false);
+  expect(isNoise("page error: Uncaught TypeError: cannot read properties of undefined")).toBe(false);
   expect(isNoise('error banner on page: "something went wrong"')).toBe(false);
 });
 
