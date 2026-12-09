@@ -1897,45 +1897,48 @@ await check("a provider silent on the reads cannot hold a refund request open ei
   );
   expect(made.length === 0, `${made.length} refunds were created without ever reading the intent`);
   const after = await prisma.orders.findUnique({ where: { id: order.id } });
-  expect(after.refundStatus !== "refunded", `refund status is ${after.refundStatus} after a refund nobody could read`);
-  // The shape is tied to the answer, not just to a set of accepted states.
+  // No standalone "not refunded" assertion here: on the 502 arm a row another writer
+  // refunded is legitimate, and the two branch messages below say what is wrong with the
+  // row they see.
+  // A 200 on this arm is one shape, and it is the guard: the pre-send check could not
+  // read the provider, so nothing was sent and no machine will send it, and the row goes
+  // in front of a person - Cancelled with refundStatus "manual". "pending" is not
+  // accepted there. `made.length === 0` above says no create was attempted, so nothing
+  // was sent, and pending would claim the provider holds a refund it never received -
+  // the state this row exists to remove. A flow that accepts it lets the defect back in
+  // green.
   //
-  // "manual" is the honest answer on this arm: the provider cannot be read at all,
-  // nothing is sent and no machine will send it, so the row goes in front of a
-  // person. "pending" is NOT accepted here, and the reason is the one that matters
-  // for a guard: `made.length === 0` above says no create was ever attempted on this
-  // arm, so nothing was sent - and `pending` is the state this row exists to remove,
-  // a claim that the provider holds a refund it never received. A predicate that
-  // accepts it lets the defect back in green, which is the one thing a flow written
-  // for this row must not do.
-  //
-  // The two arms assert different things because the route answers them differently.
-  //
-  // A 200 on this arm is one shape. The pre-send check could not read the provider, so
-  // nothing was sent and no machine will send it, and the row goes in front of a person:
-  // Cancelled with refundStatus "manual". "pending" is not accepted there, and that is
-  // the point of the arm - `made.length === 0` above says no create was attempted, so
-  // nothing was sent, and pending would claim the provider holds a refund it never
-  // received. That is the state this row exists to remove; a flow that accepts it lets
-  // the defect back in green.
-  //
-  // A 502 is three exits and one predicate cannot describe them:
-  //   `reverted`         (orders.ts:5833) puts the order back and clears the refund
-  //                      status (orders.ts:5681), so Paid with none;
-  //   `changed-elsewhere`(:5840) matched nothing, so the row is whatever another writer
-  //                      left it as and no shape can be asserted;
-  //   `blocked`          (:5846) rolled the undo back, so the cancel's own
-  //                      `refundStatus: "pending"` (order-cancel.ts:158) stands - the
-  //                      reconciliation job retries it and only hands it to a person
-  //                      after 24 hours.
-  // So the 502 arm asserts the one thing true of all three: the record does not claim
-  // money moved. Allowing `pending` there costs nothing, because no create is attempted
-  // on this arm and the defect state cannot enter through the 502 door.
+  // A 502 asserts no shape at all, and the reason is that the route's 502 is three exits
+  // which leave three different states by design:
+  //   `reverted`          orders.ts:5833 - the undo transaction committed, so the order is
+  //                       back as it was with refundStatus null (orders.ts:5681);
+  //   `blocked`           orders.ts:5846 - the undo rolled back, so the cancel's own
+  //                       refundStatus "pending" (order-cancel.ts:158) stands and the
+  //                       reconciliation job retries it, handing it to a person after 24h;
+  //   `changed-elsewhere` orders.ts:5840 - the undo's updateMany matched nothing, so the
+  //                       row is whatever another writer left it as, refunded included.
+  // One predicate cannot describe those three. So a 502 here is not an incoherent shape to
+  // report; it means the pre-send refusal did not fire, which is a behaviour change on the
+  // arm itself - and the message says which documented exit the row matches so the reader
+  // knows whether they are looking at a fault.
   expect(r.status === 200 || r.status === 502, `the cancel answered ${r.status} with the reads silent`);
-  const coherent =
-    r.status === 200
-      ? after.status === "Cancelled" && after.refundStatus === "manual"
-      : after.refundStatus !== "refunded";
+  if (r.status === 200) {
+    expect(
+      after.status === "Cancelled" && after.refundStatus === "manual",
+      `a 200 left ${after.status} with refund status ${after.refundStatus}, expected Cancelled with manual`,
+    );
+  } else {
+    const exit =
+      after.status === "Paid" && after.refundStatus == null
+        ? "reverted - the order was put back"
+        : after.status === "Cancelled" && after.refundStatus === "pending"
+          ? "blocked - the undo rolled back and the refund is still pending for the reconciliation job"
+          : "changed-elsewhere - another writer moved the row, which is not itself a fault";
+    expect(
+      false,
+      `the cancel answered 502 (${exit}). The pre-send refusal did not fire on this arm, so the arm attempted a create - that is a behaviour change, not an incoherent shape. Row: ${after.status} with refund status ${after.refundStatus}.`,
+    );
+  }
   expect(
     coherent,
     `the cancel answered ${r.status} and left ${after.status} with refund status ${after.refundStatus}`,
