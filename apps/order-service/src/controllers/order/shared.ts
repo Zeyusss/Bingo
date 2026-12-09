@@ -537,10 +537,15 @@ export const tellBuyerAboutTheRefund = async (details: {
       data: {
         // One title for every arm. Both of the two it used to choose between claimed
         // more than the notice can show: "refund being confirmed" is false for a
-        // refund a person has to send and for a call that threw, and "cancelled and
-        // refunded" is false until the money is back. What is true of every arm is
-        // that the order was cancelled; the message says what happened to the money,
-        // and each arm's sentence is true of that arm.
+        // refund a person has to send, and "cancelled and refunded" is false until the
+        // money is back. The throw was the third case this comment used to name, and
+        // that reading is gone: a throw does not establish that nothing was sent, the
+        // sweep does keep confirming that row, and the email subject for it says
+        // "refund being confirmed" for exactly that reason. A refund a person has to
+        // send is the arm the phrase is really false on, because nothing sends it and
+        // nothing will. What is true of every arm is that the order was cancelled; the
+        // message says what happened to the money, and each arm's sentence is true of
+        // that arm.
         title: "Your order was cancelled",
         message: details.refunded
           ? `${what}, so we cancelled the order and refunded ${details.amount.toFixed(2)} EGP. Card refunds usually arrive within ${REFUND_WAITING_TIME}.`
@@ -577,21 +582,28 @@ export const tellBuyerAboutTheRefund = async (details: {
     const outcome = await withDeadline(
       sendEmail(
         buyer.email,
-        // One subject per arm, and the subject is where the state lives: a mail list
-        // shows the subject alone, while a notification is read as a title with its
-        // message under it. The pair this replaced was false somewhere on both sides -
-        // "cancelled and refunded" before the money is back, "refund being confirmed"
-        // on a refund a person has to send and on a call that threw - so each arm now
-        // names its own state. The settled arm keeps "refunded", which was never the
-        // false sentence; the throw arm is the one that must not promise anything.
+        // One subject per state a buyer can tell apart, and the subject is where the
+        // state lives: a mail list shows the subject alone, while a notification is read
+        // as a title with its message under it.
+        //
+        // This branch is "nothing is known", and it is reached by the throw and by any
+        // answer that sets none of the three flags. processRefund's cash early return
+        // leaves all three false, and no caller here passes a cash order today: the three
+        // call sites are shared.ts:441, orders.ts:926 and orders.ts:1026, and each is
+        // reached from a paid card or wallet session. It is worth knowing, because that
+        // shape would be indistinguishable from a throw if it ever did reach the branch.
+        // A throw does not establish that nothing was sent: a Stripe call that times out
+        // after creating the refund throws too. So "not sent yet" was false on one of the
+        // two shapes it named, and weaker than the truth on both, and "being confirmed" -
+        // which this arm sent before the per-arm subjects - is what an unconfirmed row is.
+        // Only the settled and manual arms say something different, because only those
+        // two know what happened.
         details.subject ??
           (details.refunded
             ? "Your Bingo order was cancelled and refunded"
             : details.refundManual
               ? "Your Bingo order was cancelled, refund to be paid by hand"
-              : details.refundPending
-                ? "Your Bingo order was cancelled, refund being confirmed"
-                : "Your Bingo order was cancelled, refund not sent yet"),
+              : "Your Bingo order was cancelled, refund being confirmed"),
         details.template ?? "order-out-of-stock-refund",
         {
           name: buyer.name || "there",

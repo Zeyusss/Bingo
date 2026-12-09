@@ -486,10 +486,35 @@ describe("handlePaidOrderCannotComplete", () => {
     expect(mail.mock.calls[0][3]).toEqual(
       expect.objectContaining({ refunded: false, refundPending: false, refundManual: false }),
     );
-    // A throw promises nothing: its subject says the refund was not sent, and the
-    // notice title says only that the order was cancelled.
-    expect(mail.mock.calls[0][1]).toBe("Your Bingo order was cancelled, refund not sent yet");
+    // A throw does not establish that nothing was sent: a Stripe call that times out
+    // after creating the refund throws too. So the subject says the refund is being
+    // confirmed, which is true whether or not the provider took it, and the notice
+    // title says only that the order was cancelled. The negative assertion is the
+    // guard: no subject on this arm may claim the refund did not happen.
+    expect(mail.mock.calls[0][1]).toBe("Your Bingo order was cancelled, refund being confirmed");
+    expect(mail.mock.calls[0][1]).not.toMatch(/not sent|was not|did not|has not|no refund/i);
     expect(db.notifications.create.mock.calls[0][0].data.title).toBe("Your order was cancelled");
+
+    // The other surfaces of this arm, compared here instead of grepped: the email the
+    // send produced, rendered from the template and data the call carried. A throw is
+    // unknown, so no surface may say the refund did not happen.
+    //
+    // The box sentence is pinned as the text this arm carries today, not as a true
+    // statement: it says the refund "is being retried automatically", which over-promises
+    // on one of the throw's two shapes. Where nothing was sent the row stays pending, the
+    // sweep re-selects it and processRefund is retried on the backoff, so that shape is
+    // retried. Where the call threw after creating the refund, the next sweep's
+    // refundAlreadyIssued answers "issued" and settle-pending-refund.ts:391-393 returns
+    // without calling processRefund again, so nothing retries it. That gap is filed as its
+    // own row; until it is fixed the toContain below is a change detector, so an edit to
+    // the box shows up here rather than passing unnoticed.
+    const ejs = require("ejs");
+    const fs = require("fs");
+    const [, subject, template, data] = mail.mock.calls[0];
+    expect(subject).toBe("Your Bingo order was cancelled, refund being confirmed");
+    const html = ejs.render(fs.readFileSync(`packages/mail/templates/${template}.ejs`, "utf8"), data);
+    expect(html).not.toMatch(/not sent|nothing was refunded|has not gone back to you/i);
+    expect(html).toContain("It is being retried automatically");
   });
 
   it("does not mark a settled refund as pending", async () => {
