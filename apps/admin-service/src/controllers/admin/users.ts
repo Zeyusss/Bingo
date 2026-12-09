@@ -152,11 +152,17 @@ export const deleteUser = async (
         .json({ status: "error", message: "You cannot delete your own account." });
     }
 
-    await prisma.users.update({
+    const deleted = await prisma.users.update({
       where: { id: userId },
       data: { isDeleted: true, deletedAt: new Date() },
     });
-    await auditAdminAction(req, "user.delete", { type: "user", id: userId });
+    // The log stream names the account it touched, the way user.update does;
+    // the durable row keeps ids only.
+    await auditAdminAction(req, "user.delete", {
+      type: "user",
+      id: userId,
+      label: deleted.email,
+    });
 
 
     // The user goes; their orders do not. Soft-deleting every order took Paid
@@ -277,8 +283,9 @@ export const restoreUser = async (
         .json({ status: "error", message: "Invalid userId format" });
     }
 
+    let restored: { email: string } | undefined;
     try {
-      await prisma.users.update({
+      restored = await prisma.users.update({
         where: { id: userId },
         data: { isDeleted: false, deletedAt: null },
       });
@@ -294,7 +301,11 @@ export const restoreUser = async (
     // a user no longer touches their orders (see deleteUser), so an unfiltered
     // restore here would resurrect the abandoned orders the lifecycle cron
     // deliberately retired, and would hand back history nobody deleted.
-    await auditAdminAction(req, "user.restore", { type: "user", id: userId });
+    await auditAdminAction(req, "user.restore", {
+      type: "user",
+      id: userId,
+      label: restored?.email,
+    });
 
     res
       .status(200)

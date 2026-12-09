@@ -616,6 +616,7 @@ const UsersPage = () => {
         <div className="flex items-center gap-2">
           <Filter size={20} className="text-gray-400" />
           <select
+            aria-label="Filter by role"
             value={roleFilter}
             onChange={(e) => setRoleFilter(e.target.value as any)}
             className="px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
@@ -668,7 +669,7 @@ const UsersPage = () => {
               <TableHead>Role</TableHead>
               <TableHead>Status</TableHead>
               <TableHead>Created</TableHead>
-              <TableHead className="text-right">Actions</TableHead>
+              <TableHead className="text-right max-[1240px]:pr-1">Actions</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -738,9 +739,9 @@ const UsersPage = () => {
                         {new Date(entity.createdAt).toLocaleDateString()}
                       </span>
                     </TableCell>
-                    <TableCell className="text-right">
-                      {/* The four controls are about 224px wide on one line. Below roughly 1240px the card cannot give them that and still leave the user column room for an address, so the cluster wraps instead of pushing the buttons past the right edge. Above that width the cluster stays on one line; a long address can still break onto a second line, so those rows can sit taller than they did before this change. */}
-                      <div className="flex items-center justify-end gap-2 max-[1240px]:grid max-[1240px]:grid-cols-2 max-[1240px]:justify-items-end">
+                    <TableCell className="text-right max-[1240px]:pl-1 max-[1240px]:pr-1">
+                      {/* The four controls are about 224px wide on one line. Below roughly 1240px the card cannot give them that and still leave the user column room for an address, so the cluster wraps instead of pushing the buttons past the right edge. The wrapped grid is sized to its own buttons - max-content columns packed right, a 4px gap and 4px instead of 16px of cell padding below this width - because equal columns gave the widest label ("Unblock") less room than its text, and it spilled out of the box and over the end of the Created date. Sizing it that way without the padding trim takes the space from the User column instead: 28px, which pushed two of five email addresses onto an extra line. Above 1240px the cluster stays on one line; a long address can still break onto a second line, so those rows can sit taller than they did before this change. */}
+                      <div className="flex items-center justify-end gap-2 max-[1240px]:grid max-[1240px]:grid-cols-[max-content_max-content] max-[1240px]:justify-end max-[1240px]:justify-items-end max-[1240px]:gap-1">
                         <Button
                           variant="ghost"
                           size="sm"
@@ -850,10 +851,14 @@ const UsersPage = () => {
       >
         <div className="space-y-4">
           <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">
+            <label
+              htmlFor="edit-user-name"
+              className="block text-sm font-medium text-gray-700 mb-1"
+            >
               Name
             </label>
             <Input
+              id="edit-user-name"
               value={editFormData.name}
               onChange={(e) =>
                 setEditFormData((prev: any) => ({
@@ -865,10 +870,14 @@ const UsersPage = () => {
             />
           </div>
           <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">
+            <label
+              htmlFor="edit-user-email"
+              className="block text-sm font-medium text-gray-700 mb-1"
+            >
               Email
             </label>
             <Input
+              id="edit-user-email"
               type="email"
               value={editFormData.email}
               onChange={(e) =>
