@@ -156,7 +156,7 @@ export default function Home() {
    
    <strong className="text-gray-700 ml-4 text-bold text-[18px]">More Details:</strong>
       
- <ul className="list-decimal list-inside space-y-2 mt-2 text-gray-700  whitespace-pre-line ml-6">
+ <ul className="list-decimal list-inside space-y-2 mt-2 text-gray-700 ml-6">
               <li>Alcohol.</li>
               <li>Tobacco products, smokeable products, e-cigarettes, and e-liquid.</li>
               <li>
@@ -175,7 +175,7 @@ export default function Home() {
    <p className="text-gray-500 text-[18px] ml-4">Certain animal products are highly regulated and prohibited on Bingo due to the risk of harm to live, companion, or endangered animals.</p><br/><br/>
   <strong className="text-gray-700 ml-4 text-bold text-[18px]">More Details:</strong>
    {/* <ul className="list-decimal list-inside space-y-2 mt-2 text-gray-700  whitespace-pre-line"> */}
-     <ul className="list-decimal list-inside space-y-2 mt-2 text-gray-700  whitespace-pre-line ml-6">
+     <ul className="list-decimal list-inside space-y-2 mt-2 text-gray-700 ml-6">
               <li>Live animals.</li>
               <li>
                 Items created using any endangered or threatened animal species. We define these as animal species
@@ -207,7 +207,7 @@ export default function Home() {
       <p className="text-gray-500 ml-6 ">Due to the potential harm caused by hazardous materials, as well as complex legal and shipping regulations surrounding such materials, hazardous materials are prohibited on Bingo. We also prohibit kits, instructions, patterns, and designs enabling the creation of these items.</p>
        
        <p className="text-gray-500 ml-6 ">While not exhaustive, the following materials are examples of prohibited hazardous materials:</p>
-       <ul className="list-decimal list-inside space-y-2 mt-2 text-gray-500  whitespace-pre-line ml-12">
+       <ul className="list-decimal list-inside space-y-2 mt-2 text-gray-500 ml-12">
         <li>Explosives (fireworks or sparklers)</li>
         <li>Explosive precursors</li>
         <li>Flammable items</li>
@@ -226,7 +226,7 @@ export default function Home() {
         The following items are generally not allowed on Bingo:
       </p>
 
-      <ul className="list-decimal list-inside space-y-2 mt-2 text-gray-500  whitespace-pre-line ml-12">
+      <ul className="list-decimal list-inside space-y-2 mt-2 text-gray-500 ml-12">
         <li>Guns, knives, or other blatant weapons, even if they are vintage.</li>
         <li>Imitation firearms and weapons that look real or are prohibited by Egyptian law.</li>
         <li>Patterns, designs, plans, or instructions, for the creation of prohibited weapons.</li>
