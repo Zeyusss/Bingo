@@ -32,3 +32,23 @@ export const orderMarkClearWhere = (orderId: string, caseId: string) => ({
   id: orderId,
   OR: [{ openCaseId: caseId }, unset("openCaseId")],
 });
+
+// The claim that makes a hand refund's notification fire once, and only once.
+//
+// A decision that leaves money for a person to pay commits, and only then tells the
+// admin and the buyer. If that telling could run twice, both of them would read about
+// one refund twice; if it could not run at all, nobody would know the money is owed.
+// So the notice is claimed with one conditional write: the row is stamped only while
+// it is still unstamped, and the run whose write comes back count 1 is the only one
+// that sends anything. Every later attempt matches nothing and says nothing.
+//
+// refundNotifiedAt is optional on the order, and a filter on an optional column has to
+// accept the absent form as well as null - a plain `refundNotifiedAt: null` matches
+// neither row on Mongo and would leave the notice unsent forever. Hence unset(), and
+// hence this where is a pure function with its shape asserted in
+// optional-column-filters.spec.ts rather than an inline literal.
+export const manualRefundNoticeClaimWhere = (orderId: string) => ({
+  id: orderId,
+  refundStatus: "manual_pending",
+  AND: [unset("refundNotifiedAt")],
+});

@@ -35,7 +35,7 @@ jest.mock("@packages/libs/prisma", () => {
   };
   const prisma: any = {
     order_cases: { findUnique: jest.fn(), findMany: jest.fn(), update: jest.fn() },
-    orders: { findUnique: jest.fn() },
+    orders: { findUnique: jest.fn(), updateMany: jest.fn() },
     // Row 804: a refunding decision names the order lines it gives back, so the
     // path reads the order's lines and the allocations earlier decisions made.
     order_items: { findMany: jest.fn() },
@@ -52,6 +52,14 @@ jest.mock("@packages/libs/prisma", () => {
   prisma.__tx = tx;
   return { __esModule: true, default: prisma };
 });
+
+// Who the admin is has its own spec (admin-recipient.spec.ts). What matters here is
+// that a notice was addressed to one at all, so the rule is pinned to a stable id.
+jest.mock("@packages/libs/notify/admins", () => ({
+  __esModule: true,
+  adminRecipient: jest.fn(async () => ({ id: "admin-1" })),
+  adminRecipientId: jest.fn(async () => "admin-1"),
+}));
 
 jest.mock("@packages/libs/redis", () => ({
   __esModule: true,
@@ -104,6 +112,7 @@ const {
   setFundsFrozen,
   settleManualRefund,
 } = require("../../apps/order-service/src/utils/case-decision");
+const { manualRefundNoticeClaimWhere } = require("../../apps/order-service/src/utils/case-order-filters");
 const { orderMarkClearWhere } = require("../../apps/order-service/src/utils/case-order-filters");
 
 // The claim is given back through the compare-and-delete, not an unconditional
@@ -158,6 +167,10 @@ beforeEach(() => {
   // the guarded increment reads the order inside the transaction
   prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: null });
   prisma.__tx.orders.updateMany.mockResolvedValue({ count: 1 });
+  // The post-commit hand-refund notices are claimed with one conditional write on the
+  // plain client. No case in this file may start sending them by accident: the claim
+  // is answered "already notified" unless a case says otherwise.
+  prisma.orders.updateMany.mockResolvedValue({ count: 0 });
   // The case write is guarded: it lands only if the row is still the one read.
   prisma.__tx.order_cases.updateMany.mockResolvedValue({ count: 1 });
   prisma.ledger_entries.findFirst.mockResolvedValue(null);
@@ -2321,5 +2334,83 @@ describe("the lost-chargeback close reads the count of every write it guards", (
     expect(syncSellerLedgerInTransaction).toHaveBeenCalledWith("order-1", prisma.__tx, {
       refundEventId: "chargeback-lost",
     });
+  });
+});
+
+// A hand refund is the one refund no queue works: the sweep scans "pending" and this
+// row is "manual_pending". The buyer and the seller are told by the decision itself; the
+// admins are not, and the buyer's sentence says the team has been told ("You will still
+// be refunded; our team has been told and will review it."), which is a promise the
+// decision keeps here or breaks.
+describe("a hand refund tells both sides at the decision", () => {
+  beforeEach(() => {
+    prisma.orders.updateMany.mockResolvedValue({ count: 1 });
+  });
+
+  it("tells the admin and the buyer after the commit, and leaves the row owing", async () => {
+    provider(async () => ({ provider: "cod", refunded: false, pending: false, manual: true, message: "by hand" }));
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+    expect(result).toMatchObject({ ok: true, refundStatus: "manual_pending" });
+
+    const notices = prisma.notifications.create.mock.calls.map((call: any[]) => call[0].data);
+    const admin = notices.find((notice: any) => notice.receiverId === "admin-1");
+    expect(admin).toBeTruthy();
+    expect(admin.title).toBe("Cancelled order refund needs manual settling");
+    expect(admin.message).toContain("order-1");
+    // Nothing in it claims the money moved: the decision recorded what is owed and sent
+    // nothing to the provider, so the admin is asked to pay it, not told it was paid.
+    expect(`${admin.title} ${admin.message}`).not.toMatch(/was refunded|has been refunded|issued to your payment method/i);
+    // The buyer is told by the decision itself (its own manual sentence), not twice:
+    // one "We still owe you this refund", from tellBuyerAboutTheDecision.
+    expect(notices.filter((notice: any) => notice.receiverId === "buyer-1").map((n: any) => n.title)).toEqual([
+      "We still owe you this refund",
+    ]);
+    // The obligation is untouched: the claim writes the stamp, never the status.
+    const claim = prisma.orders.updateMany.mock.calls.map((call: any[]) => call[0]).at(-1)!;
+    expect(claim.where).toEqual(manualRefundNoticeClaimWhere("order-1"));
+    expect(claim.data).toHaveProperty("refundNotifiedAt");
+    expect(claim.data).not.toHaveProperty("refundStatus");
+  });
+
+  it("cannot notify twice: the claim is one conditional write, and a second run finds it taken", async () => {
+    provider(async () => ({ provider: "cod", refunded: false, pending: false, manual: true, message: "by hand" }));
+    await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+    const afterFirst = prisma.notifications.create.mock.calls.length;
+
+    // The row is committed as manual_pending and stamped. Anything that reaches the
+    // same order again - a replay, a retry after the process died, the sweep - is
+    // answered "already stamped" by the same conditional write, so nothing is sent.
+    prisma.orders.updateMany.mockResolvedValue({ count: 0 });
+    prisma.order_cases.findUnique.mockResolvedValue({
+      ...openCase,
+      status: "decided",
+      decidedAt: new Date(),
+      decisionAmountMinor: 80_00,
+      refundStatus: "manual_pending",
+    });
+    const second = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+    expect(second).toMatchObject({ ok: true, alreadyDecided: true });
+    expect(prisma.notifications.create.mock.calls.length).toBe(afterFirst);
+  });
+
+  it("sends no manual notice for a refund the provider sent", async () => {
+    provider(async () => ({ provider: "stripe", refunded: true, pending: false, message: "refunded" }));
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+    expect(result).toMatchObject({ ok: true, refundStatus: "refunded" });
+    expect(prisma.orders.updateMany).not.toHaveBeenCalled();
+    expect(prisma.notifications.create.mock.calls.map((call: any[]) => call[0].data.title)).not.toContain(
+      "Cancelled order refund needs manual settling",
+    );
+  });
+
+  it("leaves the row for the settle route: the notice does not settle anything", async () => {
+    provider(async () => ({ provider: "cod", refunded: false, pending: false, manual: true, message: "by hand" }));
+    await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+    // The settle route finds a hand refund by its status and throws unless exactly one
+    // row matches. A stamp that moved the status would make the row unsettleable, and a
+    // notice that recorded a payout would settle money nobody sent.
+    const writes = prisma.orders.updateMany.mock.calls.map((call: any[]) => call[0]);
+    expect(writes.some((args: any) => args.data && args.data.refundStatus === "refunded")).toBe(false);
+    expect(prisma.__tx.ledger_entries.create).not.toHaveBeenCalled();
   });
 });
