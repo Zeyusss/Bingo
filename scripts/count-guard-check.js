@@ -478,8 +478,8 @@ const ALLOW = [
     stmt:
       "tx.orders.updateMany({ where: { id: orderId, OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }], }, data: { refundedMinor: owedMinor }, })",
     reason:
-      "Idempotent by construction: the write sets refundedMinor only where the row has none, so zero means somebody else already set it and this settlement is the duplicate. Nothing is left owed and nothing is overwritten.",
-    fnHash: "44551cb703653cc4",
+      "Idempotent by construction: the write sets refundedMinor only where the row has none, so zero means somebody else already set it and this settlement is the duplicate. Nothing is left owed and nothing is overwritten. The hash moved in row 1266 and no behaviour moved with it: the literal `direction: \"debit\"` written inside this function became `LEDGER_DIRECTION.debit`, so the function's text changed and its hash followed, while the ledger row it writes carries the same direction string it carried before. Read this reason again whenever the hash moves a third time.",
+    fnHash: "db0fa6030d6e75dc",
   },
   {
     rule: "A",
