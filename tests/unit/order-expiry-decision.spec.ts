@@ -738,6 +738,8 @@ describe("a hold writes no order field and leaves the row open", () => {
       heldAt: INPUT.now,
       heldBy: "admin-9",
       heldReason: INPUT.note.slice(0, 500),
+      // A day from the decision's own clock, not from the row's old due time (row 1295).
+      dueAt: new Date(INPUT.now.getTime() + 24 * 60 * 60 * 1000),
     });
     // decidedAt is not in the write, and the where requires it to be unset: a hold is not a decision.
     expect(rowWrites[0].args.data).not.toHaveProperty("decidedAt");
@@ -919,5 +921,74 @@ describe("payment_taken asks the provider before it records a sale", () => {
     expect(result.arm).toBe("applied");
     expect(result.landing).toBe("clear_stamp");
     expect(readCaptureState).not.toHaveBeenCalled();
+  });
+});
+
+describe("a hold re-dues the row a day out, from the decision's clock", () => {
+  const DAY = 24 * 60 * 60 * 1000;
+
+  it("re-dues from the second look rather than from the row's old due time", async () => {
+    // The row was due a week ago, which is exactly the row that would otherwise go overdue for
+    // ever. Two looks a week apart must each push the due time a day out from their own clock.
+    const { client, calls } = fakeClient({
+      order: PENDING_STAMPED,
+      row: { id: "row-1", ownerId: null, decidedAt: null, dueAt: new Date("2026-12-01T08:00:00Z") },
+    });
+
+    const first = new Date("2026-12-09T08:00:00Z");
+    const second = new Date("2026-12-16T08:00:00Z");
+    await applyExpiryDecision(deps(client), { ...INPUT, decision: "still_unknown", now: first });
+    await applyExpiryDecision(deps(client), { ...INPUT, decision: "still_unknown", now: second });
+
+    const rowWrites = writes(calls, "reconciliation_work_items");
+    expect(rowWrites).toHaveLength(2);
+    expect(rowWrites[0].args.data.dueAt).toEqual(new Date(first.getTime() + DAY));
+    expect(rowWrites[1].args.data.dueAt).toEqual(new Date(second.getTime() + DAY));
+    // The second hold overwrites the look, and still records no decision.
+    expect(rowWrites[1].args.data.heldAt).toEqual(second);
+    expect(rowWrites[1].args.data).not.toHaveProperty("decidedAt");
+    expect(rowWrites[1].args.data).not.toHaveProperty("decision");
+  });
+});
+
+describe("the rail with no capture implementation is refused before anyone asks", () => {
+  const PAYMOB: ExpiryOrderFacts = { ...PENDING_STAMPED, paymentMethod: "Paymob", paymentIntentId: "pm_1" };
+
+  it("marks payment_taken unavailable on the plan, with the refusal's own sentence", () => {
+    const plan = planExpiryDecision(PAYMOB, "payment_taken");
+    expect(plan.arm).toBe("refused");
+    if (plan.arm !== "refused") throw new Error("unreachable");
+    expect(plan.reason).toBe("capture_unsupported");
+    expect(plan.sentence).toBe(CAPTURE_UNSUPPORTED_SENTENCE);
+
+    const option = expiryDecisionOptions(PAYMOB).find((entry) => entry.decision === "payment_taken");
+    expect(option?.enabled).toBe(false);
+    expect(option?.disabledReason).toBe(CAPTURE_UNSUPPORTED_SENTENCE);
+  });
+
+  it("agrees with the provider function about which rail is unsupported", () => {
+    // The helper and the read answer from the same rule, so the plan cannot disable an option the
+    // read would allow, or allow one it would refuse.
+    expect(isUnsupportedCaptureRail("Paymob")).toBe(true);
+    expect(isUnsupportedCaptureRail("paymob")).toBe(true);
+    expect(isUnsupportedCaptureRail("Credit Card")).toBe(false);
+    expect(isUnsupportedCaptureRail(null)).toBe(false);
+    expect(captureStateAtProvider({ paymentMethod: "Paymob", paymentIntentId: "pm_1" })).resolves.toBe("not-supported");
+  });
+
+  it("refuses the decision on that rail without asking the provider at all", async () => {
+    const { client, calls } = fakeClient({ order: PAYMOB });
+    const readCaptureState = jest.fn(async () => "captured");
+    const completeOrder = jest.fn(async () => ({ completed: true }));
+    const result = await applyExpiryDecision(deps(client, completeOrder, readCaptureState), {
+      ...INPUT,
+      decision: "payment_taken",
+    });
+
+    expect(result.arm).toBe("refused");
+    expect(result.reason).toBe("capture_unsupported");
+    expect(readCaptureState).not.toHaveBeenCalled();
+    expect(completeOrder).not.toHaveBeenCalled();
+    expect(writes(calls, "reconciliation_work_items")).toHaveLength(0);
   });
 });

@@ -803,10 +803,34 @@ const recordCompletion = async (
  *
  * A second hold overwrites the first; the sequence lives in the audit log rather than on the row.
  */
+/** How far a hold pushes the row's due time out: another day from the look that held it. */
+const HOLD_REDUE_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Holds the row open for another look, and pushes its due time a day out.
+ *
+ * The re-due is what stops a held row going overdue for ever. The overdue count is the queue's own
+ * alarm, and a row nobody can settle yet would otherwise sit in it permanently and stop meaning
+ * anything - the queue would read as failing when it is waiting. A hold therefore re-dues instead:
+ * the row leaves the overdue count, stays visible in the held view with who looked and why, and the
+ * number of times it has been held lives in the audit log, which records the arm of every decision.
+ *
+ * The time is computed from the decision's clock, never from the row's old dueAt, so a row held
+ * twice a week apart re-dues a day from the second look rather than a day from the first: the wait
+ * a person is choosing is "another day from now". It is written in the same updateMany as the hold,
+ * under the same guard, so a row someone else decided in the window is not re-dated. `decidedAt`
+ * and the decision stay unset - a hold is a look, not an answer - and `createdAt` keeps the row's
+ * age.
+ */
 const holdRow = async (tx: any, input: ApplyExpiryDecisionInput): Promise<ExpiryDecisionResult> => {
   const held = await tx.reconciliation_work_items.updateMany({
     where: { queue: ORDER_EXPIRY_QUEUE, subjectId: input.orderId, AND: [unset("decidedAt")] },
-    data: { heldAt: input.now, heldBy: input.actorId, heldReason: input.note.slice(0, 500) },
+    data: {
+      heldAt: input.now,
+      heldBy: input.actorId,
+      heldReason: input.note.slice(0, 500),
+      dueAt: new Date(input.now.getTime() + HOLD_REDUE_MS),
+    },
   });
   if (held.count === 0) {
     const row = await tx.reconciliation_work_items.findUnique({
