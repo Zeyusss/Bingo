@@ -86,6 +86,12 @@ export type OrderPaymentRow = {
   refundSettledMinor?: number | null;
   refundOwedMinor?: number | null;
   refundUnattributedAt?: Date | string | null;
+  /**
+   * When the bank decided a chargeback against this order, if it has. The status stays
+   * "disputed" after the loss, so this is the only field on the row that separates an
+   * open dispute from a lost one.
+   */
+  chargebackLostAt?: Date | string | null;
 };
 
 /** EGP to the piastre, so a subtraction cannot leave 349.99999999 on the page. */
@@ -121,14 +127,25 @@ export const orderPaymentSummary = (
     // that stamp when a chargeback arrives, and the dispute writer's where clause
     // never looks at it - so the words carry both facts instead.
     const disputed = refundStatus === "disputed";
+    // Row 1272, second arm: this branch returns before the disputed arm below, and it
+    // carried the same false claim. Nothing clears `refundUnattributedAt` when a
+    // chargeback arrives, and the lost-chargeback close does not clear it either, so a
+    // row with an unallocatable refund that later loses a chargeback printed "the
+    // buyer's bank is holding the payment" indefinitely, after the bank had taken it.
+    // The amount is still not recorded here, which is this arm's own fact and stays.
+    const lost = Boolean(order.chargebackLostAt);
     return {
       statusText: disputed
-        ? `${status}, refund recorded, payment disputed`
+        ? lost
+          ? `${status}, refund recorded, chargeback lost`
+          : `${status}, refund recorded, payment disputed`
         : `${status}, refund recorded`,
       tone: "attention",
       totalLabel: "Total Paid:",
       note: disputed
-        ? "A refund was recorded on this order without an amount, so how much came back is not recorded here, and the buyer's bank is holding the payment as well."
+        ? lost
+          ? "A refund was recorded on this order without an amount, so how much came back is not recorded here, and the bank has since taken this payment on a chargeback."
+          : "A refund was recorded on this order without an amount, so how much came back is not recorded here, and the buyer's bank is holding the payment as well."
         : "A refund was recorded on this order without an amount, so how much came back is not recorded here.",
     };
   }
@@ -170,14 +187,21 @@ export const orderPaymentSummary = (
   // refuses all three - but a writer that sets an amount without a status would
   // reopen it quietly, so it is written down here.
   if (refundStatus === "disputed") {
+    // Row 1272: a lost chargeback keeps refundStatus "disputed" - the close records the
+    // loss on the order and leaves the status alone - so the status alone cannot tell an
+    // open dispute from a lost one, and the card told the seller the payment could still
+    // be taken back after the bank had already taken it. The loss is the one fact that
+    // makes the exposure zero, so it is read before the figure is offered.
+    const lost = Boolean(order.chargebackLostAt);
     const atRisk = toEgp(net);
     // "Refunded in full" is a claim about money that went back, so it needs an
     // order that took money. A zero-total order - a fully discounted one - has
     // net 0 with nothing refunded, and net <= 0 alone would describe it as
     // refunded in full.
     return {
-      statusText:
-        total > 0 && net <= 0
+      statusText: lost
+        ? `${status}, chargeback lost`
+        : total > 0 && net <= 0
           ? `${status}, refunded in full, payment disputed`
           : refunded > 0
             ? `${status}, partly refunded, payment disputed`
@@ -189,11 +213,13 @@ export const orderPaymentSummary = (
       // colour, on the one card that exists to show exposure, reads as an exposure
       // of zero rather than an absence of one; and a negative is not an amount a
       // bank can take at all. The sentence is true at both.
-      ...(atRisk > 0 ? { atRisk } : {}),
+      ...(!lost && atRisk > 0 ? { atRisk } : {}),
       note: [
-        atRisk > 0
-          ? "The buyer's bank is holding this payment, so what this order kept can still be taken back."
-          : "The buyer's bank is holding this payment, and there is nothing left of this order for it to take back.",
+        lost
+          ? "The bank has taken this payment back: the chargeback was lost, so there is nothing left for it to take."
+          : atRisk > 0
+            ? "The buyer's bank is holding this payment, so what this order kept can still be taken back."
+            : "The buyer's bank is holding this payment, and there is nothing left of this order for it to take back.",
         ...(net < 0 ? [overRefundSentence] : []),
       ].join(" "),
     };

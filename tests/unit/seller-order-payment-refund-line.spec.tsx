@@ -263,6 +263,48 @@ it("prints no at-risk figure when the bank has nothing left to take", async () =
   expect(screen.queryByText(/more has been refunded than this order was paid/i)).toBeNull();
 });
 
+it("says the bank has taken the payment when the chargeback was lost", async () => {
+  // Row 1272: a lost chargeback keeps refundStatus "disputed", because the close records
+  // the loss on the order and leaves the status alone. The status alone therefore cannot
+  // tell an open dispute from a lost one, and the card told the seller the payment could
+  // still be taken back after the bank had already taken it.
+  await renderWith(order({ refundStatus: "disputed", chargebackLostAt: "2026-12-08T10:00:00Z" }));
+
+  expect(screen.getByText("Paid, chargeback lost")).toBeTruthy();
+  // The sentence that was false on this row, gone, and the true one in its place.
+  expect(screen.queryByText(/can still be taken back/)).toBeNull();
+  expect(
+    screen.getByText(
+      /The bank has taken this payment back: the chargeback was lost, so there is nothing left for it to take\./,
+    ),
+  ).toBeTruthy();
+  // No exposure figure: there is nothing left for the bank to take, and a number in the
+  // attention colour would read as an exposure rather than its absence.
+  expect(screen.queryByText("At risk:")).toBeNull();
+});
+
+it("stops saying the bank is holding the payment in the unattributed arm too", async () => {
+  // Row 1272, second arm. This branch returns before the disputed one, so it carried
+  // the same sentence: nothing clears `refundUnattributedAt` when a chargeback arrives,
+  // and the lost close does not clear it either, so the row kept printing that the bank
+  // was holding a payment it had already taken.
+  await renderWith(
+    order({
+      refundStatus: "disputed",
+      refundUnattributedAt: "2026-12-01T10:00:00Z",
+      chargebackLostAt: "2026-12-08T10:00:00Z",
+    }),
+  );
+
+  expect(screen.getByText("Paid, refund recorded, chargeback lost")).toBeTruthy();
+  expect(screen.queryByText(/is holding the payment/)).toBeNull();
+  expect(
+    screen.getByText(
+      /A refund was recorded on this order without an amount, so how much came back is not recorded here, and the bank has since taken this payment on a chargeback\./,
+    ),
+  ).toBeTruthy();
+});
+
 it("does not call a zero-total order refunded in full when it is disputed", async () => {
   // A fully discounted order took no money, so net is 0 with nothing refunded.
   // net <= 0 alone would read "refunded in full" about money nobody took.
