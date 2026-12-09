@@ -18,6 +18,7 @@ import {
   ReconciliationWorkQueue,
   dueState,
   reasonSentence,
+  recordDraft,
   type WorkItemRow,
 } from "../../apps/admin-ui/src/app/dashboard/reconciliation-work/page";
 import { WORK_ITEM_DECISIONS, decisionLabel } from "@packages/utils/reconciliation-work-decisions";
@@ -110,8 +111,12 @@ describe("the expiry queue screen", () => {
     fireEvent.click(screen.getByRole("button", { name: "Record what the payment did" }));
 
     const select = screen.getByLabelText("What the payment did") as HTMLSelectElement;
-    expect(select.options).toHaveLength(WORK_ITEM_DECISIONS.length);
-    expect(Array.from(select.options).map((option) => option.textContent)).toEqual(
+    // Four decisions and one placeholder. The placeholder is what makes "no decision chosen"
+    // representable at all, and it is not a decision: it carries an empty value and the screen
+    // refuses to record it, which the case below pins.
+    expect(select.options).toHaveLength(WORK_ITEM_DECISIONS.length + 1);
+    expect(select.options[0].value).toBe("");
+    expect(Array.from(select.options).slice(1).map((option) => option.textContent)).toEqual(
       WORK_ITEM_DECISIONS.map((decision) => decisionLabel(decision)),
     );
 
@@ -124,11 +129,71 @@ describe("the expiry queue screen", () => {
 
     fireEvent.change(note, { target: { value: "  Captured at Stripe on 8 Dec, order left pending.  " } });
     expect((note as HTMLTextAreaElement).value.trim().length).toBeGreaterThanOrEqual(MIN_NOTE_LENGTH);
-    expect(record.disabled).toBe(false);
+    // A note alone is not a finding: the decision is what says what the payment did, and until
+    // one is chosen the button stays shut even with a full note in the box.
+    expect(record.disabled).toBe(true);
 
     fireEvent.change(select, { target: { value: "payment_taken" } });
+    expect(record.disabled).toBe(false);
     fireEvent.click(record);
     expect(onDecide).toHaveBeenCalledWith("wi_1", "payment_taken", "Captured at Stripe on 8 Dec, order left pending.");
+  });
+
+  it("will not record a decision nobody picked", () => {
+    // The default was payment_taken: the most consequential of the four values, the one that
+    // asserts a sale, selected before the person has asserted anything. The decisions module
+    // argues this shape out for still_unknown - "a decision, with a name and a time on it, and
+    // never a default" - and the argument is stronger for the value that records money taken.
+    renderQueue([row()]);
+    fireEvent.click(screen.getByRole("button", { name: "Record what the payment did" }));
+
+    const select = screen.getByLabelText("What the payment did") as HTMLSelectElement;
+    expect(select.value).toBe("");
+    // A note alone is not a finding: the button stays shut until both are there.
+    fireEvent.change(screen.getByLabelText("What you found"), {
+      target: { value: "I checked the provider dashboard and the intent is still open." },
+    });
+    const record = screen.getByRole("button", { name: "Record decision" }) as HTMLButtonElement;
+    expect(record.disabled).toBe(true);
+  });
+
+  it("records only its own row's decision, and only when one was chosen", () => {
+    // The rule itself, exercised without a browser: the button's disabled attribute cannot be
+    // clicked in jsdom, so the thing that actually refuses has to be callable on its own. Four
+    // refusals and one record, so the case proves both directions.
+    const onDecide = jest.fn();
+
+    expect(recordDraft(null, "wi_1", onDecide)).toBe(false);
+    expect(
+      recordDraft({ id: "wi_2", decision: "payment_taken", note: "About another row." }, "wi_1", onDecide),
+    ).toBe(false);
+    expect(recordDraft({ id: "wi_1", decision: "", note: "A note with no decision." }, "wi_1", onDecide)).toBe(
+      false,
+    );
+    expect(onDecide).not.toHaveBeenCalled();
+
+    // Its own row, a decision chosen: the row's decision, the note with its outer whitespace
+    // gone, and a true so a caller can tell it recorded something.
+    expect(
+      recordDraft({ id: "wi_1", decision: "still_unknown", note: "  Checked the dashboard.  " }, "wi_1", onDecide),
+    ).toBe(true);
+    expect(onDecide).toHaveBeenCalledTimes(1);
+    expect(onDecide).toHaveBeenCalledWith("wi_1", "still_unknown", "Checked the dashboard.");
+  });
+
+  it("does not carry one row's note into another row's box", () => {
+    // The note is the record of why a row left the queue, and the audit log copies it. A note
+    // written about order one and recorded against order two is worse than no note at all.
+    renderQueue([row({ id: "wi_1", subjectId: "order_1" }), row({ id: "wi_2", subjectId: "order_2" })]);
+
+    fireEvent.click(screen.getAllByRole("button", { name: "Record what the payment did" })[0]);
+    fireEvent.change(screen.getByLabelText("What you found"), {
+      target: { value: "Note about order one only." },
+    });
+    // The one button left is row two's, because row one is showing its form.
+    fireEvent.click(screen.getAllByRole("button", { name: "Record what the payment did" })[0]);
+
+    expect((screen.getByLabelText("What you found") as HTMLTextAreaElement).value).toBe("");
   });
 
   it("says on the screen that nothing here moves an order, and offers no control that would", () => {

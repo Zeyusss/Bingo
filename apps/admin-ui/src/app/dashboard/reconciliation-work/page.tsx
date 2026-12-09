@@ -50,6 +50,32 @@ export type WorkItemRow = {
   } | null;
 };
 
+/** What a person has typed about one row: the decision and the note that records why. Held
+ * together and keyed by the row it is about, so a note cannot exist without its row. */
+export type WorkDraft = {
+  id: string;
+  decision: WorkItemDecision | "";
+  note: string;
+};
+
+/** The one place a decision reaches the wire, and the only thing that decides whether it may.
+ *
+ * It refuses when there is nothing to record: no draft at all, a draft that belongs to another
+ * row, or a draft with no decision chosen. It returns whether it recorded anything, so a caller
+ * can tell the two apart, and it is exported so the rule can be exercised without a browser.
+ *
+ * The disabled attribute on the button is a hint to the browser, not a rule: this is the rule.
+ */
+export const recordDraft = (
+  draft: WorkDraft | null,
+  itemId: string,
+  onDecide: (id: string, decision: WorkItemDecision, note: string) => void,
+): boolean => {
+  if (!draft || draft.id !== itemId || !draft.decision) return false;
+  onDecide(itemId, draft.decision, draft.note.trim());
+  return true;
+};
+
 // What the queue row's code means, in a sentence. Two codes, because they are two people's
 // problems: a payment the provider still reports as open is a money question, an unreadable
 // provider is a vendor question.
@@ -87,10 +113,19 @@ export const ReconciliationWorkQueue: React.FC<WorkQueueProps> = ({
   onTake,
   onDecide,
 }) => {
-  const [open, setOpen] = useState<string | null>(null);
-  const [decision, setDecision] = useState<WorkItemDecision>("payment_taken");
-  const [note, setNote] = useState("");
-  const noteTooShort = note.trim().length < MIN_NOTE_LENGTH;
+  // The draft belongs to a row, not to the screen. It used to be three independent pieces of
+  // state - the open row's id, a decision and a note - so the note existed whether or not a row
+  // was open, and the only thing keeping one row's note off another row was a reset sitting
+  // inside the click handler that opened a row. Keyed here, a note cannot exist without the row
+  // it is about, and a draft for a row that has left the queue is never read by anything.
+  const [draft, setDraft] = useState<WorkDraft | null>(null);
+  const noteTooShort = (draft?.note ?? "").trim().length < MIN_NOTE_LENGTH;
+  // No initial selection, on purpose. payment_taken used to be the default, and it is the one
+  // value of the four that asserts money was taken: a person could open a row, type a note and
+  // record a sale without ever choosing it. The decisions module already argues this shape out
+  // for still_unknown - "a decision, with a name and a time on it, and never a default" - and
+  // the argument is stronger for the value that records a sale.
+  const noDecision = !draft?.decision;
 
   if (items.length === 0) {
     return (
@@ -122,7 +157,7 @@ export const ReconciliationWorkQueue: React.FC<WorkQueueProps> = ({
           <tbody className="divide-y divide-gray-100">
             {items.map((item) => {
               const due = dueState(item.dueAt, now);
-              const isOpen = open === item.id;
+              const isOpen = draft?.id === item.id;
               return (
                 <tr key={item.id} data-testid={`work-item-${item.id}`}>
                   <td className="px-4 py-3 align-top">
@@ -168,9 +203,16 @@ export const ReconciliationWorkQueue: React.FC<WorkQueueProps> = ({
                         <select
                           aria-label="What the payment did"
                           className="w-full rounded border border-gray-300 px-2 py-1 text-sm"
-                          value={decision}
-                          onChange={(event) => setDecision(event.target.value as WorkItemDecision)}
+                          value={draft?.decision ?? ""}
+                          onChange={(event) =>
+                            setDraft((current) =>
+                              current && current.id === item.id
+                                ? { ...current, decision: event.target.value as WorkItemDecision | "" }
+                                : current,
+                            )
+                          }
                         >
+                          <option value="">Choose one</option>
                           {WORK_ITEM_DECISIONS.map((option) => (
                             <option key={option} value={option}>
                               {decisionLabel(option)}
@@ -182,30 +224,37 @@ export const ReconciliationWorkQueue: React.FC<WorkQueueProps> = ({
                           className="w-full rounded border border-gray-300 px-2 py-1 text-sm"
                           rows={2}
                           placeholder="What you checked and what you found."
-                          value={note}
-                          onChange={(event) => setNote(event.target.value)}
+                          value={draft?.note ?? ""}
+                          onChange={(event) =>
+                            setDraft((current) =>
+                              current && current.id === item.id
+                                ? { ...current, note: event.target.value }
+                                : current,
+                            )
+                          }
                         />
                         <div className="flex items-center gap-2">
                           <button
                             type="button"
                             className="rounded bg-gray-900 px-3 py-1 text-xs font-medium text-white disabled:opacity-50"
-                            disabled={noteTooShort || busyId === item.id}
-                            onClick={() => onDecide(item.id, decision, note.trim())}
+                            disabled={noDecision || noteTooShort || busyId === item.id}
+                            onClick={() => recordDraft(draft, item.id, onDecide)}
                           >
                             Record decision
                           </button>
                           <button
                             type="button"
                             className="text-xs text-gray-600 underline"
-                            onClick={() => {
-                              setOpen(null);
-                              setNote("");
-                            }}
+                            onClick={() => setDraft(null)}
                           >
                             Cancel
                           </button>
                         </div>
-                        {noteTooShort ? (
+                        {noDecision ? (
+                          <p className="text-xs text-gray-500">
+                            Nothing is chosen for you. Pick one before recording this row.
+                          </p>
+                        ) : noteTooShort ? (
                           <p className="text-xs text-gray-500">
                             The note is the record of why this row left the queue.
                           </p>
@@ -215,11 +264,7 @@ export const ReconciliationWorkQueue: React.FC<WorkQueueProps> = ({
                       <button
                         type="button"
                         className="rounded border border-gray-300 px-2 py-1 text-xs font-medium hover:bg-gray-50"
-                        onClick={() => {
-                          setOpen(item.id);
-                          setDecision("payment_taken");
-                          setNote("");
-                        }}
+                        onClick={() => setDraft({ id: item.id, decision: "", note: "" })}
                       >
                         Record what the payment did
                       </button>
