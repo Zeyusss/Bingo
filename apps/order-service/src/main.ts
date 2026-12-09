@@ -37,6 +37,7 @@ import {
   assertWithdrawalIndexes,
 } from "./utils/withdrawal-index";
 import { assertShopRefundIndex } from "./utils/shop-refund-index";
+import { assertWithdrawalReferenceIndex } from "./utils/withdrawal-reference-index";
 import { createOrderLimiter } from './utils/create-order-limiter';
 import { parseTrustProxy } from '@packages/utils/trust-proxy';
 
@@ -137,6 +138,13 @@ const start = async () => {
   // month the shop sells, which is the kind of gap a deploy never hears about.
   const shopRefundIndex = await assertShopRefundIndex(prisma);
   console.log(`orders (shopId, refundStatus) index in place: ${shopRefundIndex}`);
+  // The rail's reference is a key, and it is the one index here that `prisma db push` cannot
+  // create: Prisma cannot declare a partial index, so a script creates it (DEPLOY.md). A
+  // database that never ran that script serves with the guard absent, and the guard is what
+  // stops one transfer being recorded on two requests of a shop - both rows paid, two debits,
+  // one payment, and nothing that tells them apart.
+  const referenceIndex = await assertWithdrawalReferenceIndex(prisma);
+  console.log(`withdrawal_requests (shopId, payoutReference) partial unique index in place: ${referenceIndex}`);
   const server = app.listen(port, () => {
     console.log(`Order ServiceListening at http://localhost:${port}/api`);
   });

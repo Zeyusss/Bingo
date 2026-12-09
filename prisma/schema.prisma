@@ -1467,9 +1467,14 @@ model withdrawal_requests {
   // Why it was declined, in the words the seller needs. A request refused with no reason
   // is a support message waiting to happen.
   decisionNote  String?
-  // The rail's own transaction_id from the disburse response - written by the send path
-  // and not typed by a person. An approval that records no reference is a claim that money
-  // moved with nothing behind it.
+  // The rail's own transaction_id from the disburse response, typed into the pay dialog from
+  // the rail's confirmation and posted with the decision (admin-ui, the withdrawals page). It
+  // is the only thing tying a paid row to a transfer, so it is a key and not a note: one
+  // transfer can be recorded on one request per shop, and the partial unique index over the
+  // rows that carry a reference is what refuses the second (scripts/create-withdrawal-reference-index.mjs,
+  // because Prisma cannot declare a partial index and `db push` therefore never creates it).
+  // A plain `@@unique([shopId, payoutReference])` is not that guard: MongoDB indexes a missing
+  // field as null, so every unpaid request of a shop would collide with the next one.
   payoutReference String?
   payoutAt        DateTime?
   cancelledAt     DateTime?

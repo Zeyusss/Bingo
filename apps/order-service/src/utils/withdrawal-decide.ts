@@ -56,6 +56,29 @@ export type DecideWithdrawalRequest = {
 export const withdrawalLedgerKey = (id: string): string => `withdrawal:${id}`;
 
 /**
+ * The refusal for a rail reference that another request of the same shop already carries.
+ *
+ * One transfer is one payment: recording it on a second request makes both rows read paid
+ * while the seller received it once, and the two debits in the ledger are then a payout the
+ * shop never got. The sentence names the other request, because the admin's next step depends
+ * on which request the rail actually paid, and that is the only place the answer is written.
+ */
+const referenceTakenMessage = (reference: string, rival: Record<string, any> | null): string => {
+  const paidAt = rival?.payoutAt ? new Date(rival.payoutAt) : null;
+  const when =
+    paidAt && !Number.isNaN(paidAt.getTime()) ? `, paid ${paidAt.toISOString().slice(0, 10)}` : "";
+  return (
+    `The rail's reference ${reference} is already recorded on request ${String(rival?.id ?? "")}${when}. ` +
+    "Nothing was recorded here and no debit was taken. One transfer pays one request: if the rail " +
+    "sent a single transfer meant to cover both, this request was never paid, and it needs its own " +
+    "transfer under its own reference."
+  );
+};
+
+const referenceTaken = (reference: string, rival: Record<string, any> | null) =>
+  Object.assign(new Error(referenceTakenMessage(reference, rival)), { code: "REFERENCE_TAKEN" });
+
+/**
  * A seam for the one case that has to prove the serialization point, and for nothing else:
  * the live race case holds the payout between its balance read and its write so the reversal
  * can commit in that gap. Production passes no hooks, so the callback is never installed
@@ -110,6 +133,8 @@ export const decideWithdrawalById = async (
   // The pay transition: the debit is what the rail paid, keyed per request, and it is
   // written under the same conditional claim as the status, so the two cannot disagree.
   const settled = Number(decision.update.settledMinor);
+  // The reference the pay decision wrote, and the key the duplicate guard is built on.
+  const reference = String(decision.update.payoutReference ?? "");
   try {
     let attemptNumber = 0;
     const payOnce = () =>
@@ -147,6 +172,16 @@ export const decideWithdrawalById = async (
       // conflict, this transaction abort, and the retry re-read the balance - which now
       // includes the reversal and refuses the payout.
       await bumpWalletLock(tx, shopId);
+      // One transfer is one request. The reference is typed by the admin from the rail's own
+      // confirmation, so nothing stops two requests of one shop from being given the same id;
+      // the partial unique index refuses the write, and this read refuses it first with a
+      // sentence that names the row the reference is already on. Read through the
+      // transaction's client so the answer comes from the snapshot the write below uses.
+      const rival = await tx.withdrawal_requests.findFirst({
+        where: { shopId, payoutReference: reference, id: { not: request.id } },
+        select: { id: true, payoutAt: true },
+      });
+      if (rival) throw referenceTaken(reference, rival);
       if (settled > available) {
         const refusal: any = new Error("insufficient balance");
         refusal.code = "INSUFFICIENT_BALANCE";
@@ -210,8 +245,10 @@ export const decideWithdrawalById = async (
             reason: "refused",
             status: 409,
             message:
-              "The wallet kept changing while this payout was being recorded, so nothing was written. " +
-              "The request is still approved; reload and pay it again.",
+              "The wallet kept changing while this payout was being recorded, so nothing was " +
+              "written and the request is still approved. Check the rail for a transfer under this " +
+              "reference before paying again: if one went out, record it here once the wallet " +
+              "covers it; if none did, pay it.",
           };
         }
         await sleep(walletLockBackoffMsFor(attempt));
@@ -272,9 +309,27 @@ export const decideWithdrawalById = async (
           "approved and can be paid once the wallet covers it.",
       };
     }
+    if (error?.code === "REFERENCE_TAKEN") {
+      return { ok: false, reason: "refused", status: 409, message: String(error.message) };
+    }
     if (error?.code === "P2002" || error?.code === 11000) {
       const after = await client.withdrawal_requests.findUnique({ where: { id: request.id } });
       if (after && String(after.status) === "paid") return { ok: true, withdrawal: after };
+      // The other shape a duplicate key takes here: the index refused the reference because
+      // another request of this shop took it between the read above and this write. The same
+      // refusal as the read path, so one situation reads as one sentence to the admin.
+      const rival = await client.withdrawal_requests.findFirst({
+        where: { shopId: String(row.shopId), payoutReference: reference, id: { not: request.id } },
+        select: { id: true, payoutAt: true },
+      });
+      if (rival) {
+        return {
+          ok: false,
+          reason: "refused",
+          status: 409,
+          message: referenceTakenMessage(reference, rival),
+        };
+      }
       return { ok: false, reason: "lost-claim" };
     }
     throw error;
