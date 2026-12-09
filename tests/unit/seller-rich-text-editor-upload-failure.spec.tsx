@@ -9,7 +9,6 @@
 // This drives the real component's file input with a real File, makes the upload
 // reject, and asks the page for an alert. On the code before the fix there is no
 // alert: the only trace is the console line, which this spec also mocks away.
-import React from "react";
 import { render, screen, fireEvent, waitFor, cleanup } from "@testing-library/react";
 
 jest.mock("packages/utils/convertToWebP", () => ({

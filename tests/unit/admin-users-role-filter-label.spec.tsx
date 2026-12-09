@@ -9,7 +9,6 @@
 // This renders the real page and asks for the filter by its label. On the code
 // before the fix nothing answers to it: the select has no label, no aria-label
 // and no id, and the Filter icon beside it is decoration.
-import React from "react";
 import { render, screen, cleanup } from "@testing-library/react";
 
 jest.mock(

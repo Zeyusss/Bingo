@@ -10,7 +10,6 @@
 // This renders the real page, opens the modal on a row and asks for each field
 // by its label. On the code before the fix neither query resolves, because no
 // element has a label or an accessible name of that text.
-import React from "react";
 import { render, screen, within, fireEvent, cleanup } from "@testing-library/react";
 
 jest.mock(
