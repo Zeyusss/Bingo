@@ -100,7 +100,7 @@ Bingo's  <br />   &nbsp;&nbsp;Purchase Protection program for sellers applies to
         <section id="section2" className="pt-[100px] pb-[50px]">
           <h2 className="text-2xl font-bold mb-4 text-gray-700"> Order Eligibility Requirements</h2>
      <p className="text-gray-500 text-[16px] ml-4">
--Sellers are automatically covered under Bingo's Purchase Protection program if they take the steps detailed below. Here's what you need to do to make <br />   &nbsp; sure your orders are covered:
+-Sellers may qualify for Bingo's Purchase Protection program if they take the steps detailed below. Meeting them does not guarantee coverage: Bingo decides each case on its own facts. <br />   &nbsp; Here's what you need to do to make sure your orders can qualify:
 </p>
 
 <ol className="list-decimal pl-5 space-y-1 text-gray-500 mt-2 ml-10">
