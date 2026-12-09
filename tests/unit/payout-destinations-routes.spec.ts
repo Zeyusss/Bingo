@@ -451,8 +451,11 @@ describe("reading destinations", () => {
     expect(body).not.toContain("hash");
     expect(body).not.toContain("identifierCiphertext");
     expect(body).not.toContain("identifierHash");
-    // Every rail is listed with its state, so the screen can explain what is missing.
-    expect(res.body.rails).toHaveLength(15);
+    // Every rail the marketplace offers is listed with its state, so the screen can explain what
+    // is missing. Fifteen types exist and fourteen are offered: stripe_connect is retired, so it
+    // is out of the offer list, and a stored row of that type still answers through the capability
+    // (row 1212).
+    expect(res.body.rails).toHaveLength(14);
     expect(res.body.rails.find((r: any) => r.type === "paypal").state).toBe("needs_account");
   });
 });

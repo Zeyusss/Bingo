@@ -26,6 +26,7 @@
 // No provider client lives here or anywhere in this slice. The table says what each rail
 // needs and whether we can pay it; sending is a later slice, and the send path refuses by
 // type rather than falling through a chain of ifs.
+import { RETIRED_DESTINATION_SENTENCE, isRetiredDestination } from "./seller-payout-retired";
 import {
   PAYOUT_ISSUERS,
   isPayoutIssuer,
@@ -53,6 +54,15 @@ export const DESTINATION_TYPES = [
 ] as const;
 
 export type DestinationType = (typeof DESTINATION_TYPES)[number];
+
+// The retired set and its sentence live in their own module: the window table needs them too, and
+// these two modules may not import each other. Re-exported here so callers keep one import.
+export {
+  RETIRED_DESTINATION_TYPES,
+  RETIRED_DESTINATION_SENTENCE,
+  isRetiredDestination,
+  type RetiredDestinationType,
+} from "./seller-payout-retired";
 
 export const isDestinationType = (value: unknown): value is DestinationType =>
   typeof value === "string" && (DESTINATION_TYPES as readonly string[]).includes(value);
@@ -301,6 +311,23 @@ export const destinationCapability = (
   const state: DestinationCapabilityState = config.liveTypes.includes(type)
     ? "live"
     : info.defaultState;
+  // A retired type keeps its row and its identifier, and answers with the retirement sentence
+  // rather than the rail's "no account yet" reason: the difference a seller needs to read is "we do
+  // not offer this" rather than "we have not set it up yet". No new field: payable and reason
+  // already say it.
+  if (isRetiredDestination(type)) {
+    return {
+      type,
+      name: info.name,
+      family: info.family,
+      identifier: info.identifier,
+      display: info.display,
+      state: info.defaultState,
+      payable: false,
+      reason: RETIRED_DESTINATION_SENTENCE,
+      automation: info.automation,
+    };
+  }
   return {
     type,
     name: info.name,
@@ -318,9 +345,12 @@ export const destinationCapability = (
 export const destinationCapabilities = (
   config: PayoutRailConfig = payoutRailConfig(),
 ): DestinationCapability[] =>
-  DESTINATION_TYPES.map((type) => destinationCapability(type, config)).filter(
-    (entry): entry is DestinationCapability => entry !== null,
-  );
+  DESTINATION_TYPES
+    // A retired type is not offered. Its saved rows still answer through destinationCapability,
+    // which is where the sentence lives, so the row is shown rather than dropped.
+    .filter((type) => !isRetiredDestination(type))
+    .map((type) => destinationCapability(type, config))
+    .filter((entry): entry is DestinationCapability => entry !== null);
 
 /** Why this type cannot be paid right now, or null when it can. */
 export const payoutCapabilityRefusal = (

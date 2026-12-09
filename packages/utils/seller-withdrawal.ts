@@ -41,6 +41,7 @@ export const isWalletIssuer = (value: unknown): boolean =>
 export const isBankIssuer = (value: unknown): boolean =>
   typeof value === "string" && (BANK_ISSUERS as readonly string[]).includes(value);
 
+import { RETIRED_DESTINATION_SENTENCE } from "./seller-payout-retired";
 import { formatEgp } from "./currency";
 import type { DestinationType } from "./seller-payout-destinations";
 
@@ -105,15 +106,82 @@ export const SETTLEMENT_WINDOW_BY_TYPE: Readonly<
   bank_card: settlementForIssuer("bank_card"),
   instant_bank: settlementForIssuer("instant_bank"),
   post: settlementForIssuer("post"),
-  paypal: null,
-  payoneer: null,
-  wise: null,
+  // The rails below publish a window, so the table carries the rail's own number and the source
+  // sits beside it in SETTLEMENT_WINDOW_SOURCE_BY_TYPE. A window without its source is a guess
+  // wearing a number.
+  paypal: { kind: "instant", label: "Arrives in your PayPal balance the day we approve it" },
+  payoneer: { kind: "working_days", days: 3, label: "Arrives within 3 business days" },
+  wise: {
+    kind: "working_days",
+    days: 1,
+    label: "Arrives within 1 business day; a currency conversion can add up to 2 working days",
+  },
+  western_union: { kind: "working_days", days: 5, label: "Arrives within 1 to 5 business days" },
+  moneygram: { kind: "hours", label: "Usually within a few hours, and up to 3 business days" },
+  swift_wire: { kind: "working_days", days: 5, label: "Arrives within 1 to 5 business days" },
+  // The two that publish no window carry a stated reason in SETTLEMENT_WINDOW_REASON_BY_TYPE: a
+  // person moves a manual transfer when they move it, and Stripe is not offered here at all.
   stripe_connect: null,
-  western_union: null,
-  moneygram: null,
-  swift_wire: null,
   manual_bank_transfer: null,
 });
+
+/**
+ * Why a type publishes no window, for every type that publishes none.
+ *
+ * A `null` in the window table used to be an absence, and three different situations read the same
+ * through it: a channel we have no account on, a channel we do not offer, and a channel a person
+ * moves by hand. A seller could not tell "not set up yet" from "never". The reason is stated here so
+ * the sentence a seller reads says which one it is.
+ */
+export const SETTLEMENT_WINDOW_REASON_BY_TYPE: Readonly<Record<DestinationType, string | null>> =
+  Object.freeze({
+    vodafone: null,
+    etisalat: null,
+    orange: null,
+    bank_wallet: null,
+    bank_card: null,
+    instant_bank: null,
+    post: null,
+    paypal: null,
+    payoneer: null,
+    wise: null,
+    western_union: null,
+    moneygram: null,
+    swift_wire: null,
+    stripe_connect: RETIRED_DESTINATION_SENTENCE,
+    manual_bank_transfer:
+      "A person sends this transfer by hand and records the reference, so no window is promised for it.",
+  });
+
+/**
+ * Where each published window comes from, one entry per rail that publishes one.
+ *
+ * The number is the rail's own published window and the source sits beside the value, so a reader
+ * can check it rather than trust it. A type that publishes no window has no entry here, and says why
+ * in SETTLEMENT_WINDOW_REASON_BY_TYPE instead.
+ */
+export const SETTLEMENT_WINDOW_SOURCE_BY_TYPE: Readonly<Partial<Record<DestinationType, string>>> =
+  Object.freeze({
+    paypal:
+      "PayPal Payouts: recipients that already have a PayPal or Venmo account get their payment instantly - developer.paypal.com/payouts/payment-processing",
+    payoneer:
+      "Payoneer: local bank transfers and wire transfers can take up to 3 business days - payoneer.custhelp.com/app/answers/detail/a_id/33930",
+    wise:
+      "Wise: usually the same working day, and a conversion can take up to 2 working days - wise.com/help/articles/2932148/guide-to-gbp-transfers",
+    western_union:
+      "Western Union: SEPA within one banking day, non-SEPA up to a week, in person up to five business days - westernunion.com/blog/en/how-long-does-an-international-money-transfer-take",
+    moneygram:
+      "MoneyGram: many transfers to bank accounts and mobile wallets complete within a few hours - moneygram.com/us/en/help-center/faq/send-receive/track-transaction/when-will-my-receivers-money-be-available-in-their-bank-account-or-mobile",
+    swift_wire:
+      "Stripe: international wire transfers typically take one to five business days - stripe.com/resources/more/how-long-do-international-payments-take-what-to-know-about-international-wire-transfers",
+  });
+
+/** The reason this type publishes no window, or null when it publishes one. */
+export const settlementWindowReasonForType = (type: string | null | undefined): string | null => {
+  const key = String(type ?? "").trim();
+  if (!Object.prototype.hasOwnProperty.call(SETTLEMENT_WINDOW_REASON_BY_TYPE, key)) return null;
+  return SETTLEMENT_WINDOW_REASON_BY_TYPE[key as DestinationType] ?? null;
+};
 
 /** The window this destination type publishes, or null when it publishes none. */
 export const settlementWindowForType = (

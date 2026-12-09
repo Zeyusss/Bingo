@@ -17,6 +17,7 @@ import {
   PAYOUT_ISSUERS,
   SETTLEMENT_NOT_SCHEDULED,
   SETTLEMENT_WINDOW_BY_TYPE,
+  SETTLEMENT_WINDOW_REASON_BY_TYPE,
   WALLET_CAP_MINOR,
   WALLET_ISSUERS,
   isBankIssuer,
@@ -184,9 +185,11 @@ describe("what an approval may promise", () => {
         expect({ type, choices }).toEqual({ type, choices: [SETTLEMENT_NOT_SCHEDULED] });
       }
     }
-    // Counted, so a table that quietly lost its windows cannot pass by looping over fewer.
-    expect(withWindow).toBe(PAYOUT_ISSUERS.length);
-    expect(withoutWindow).toBe(Object.keys(SETTLEMENT_WINDOW_BY_TYPE).length - PAYOUT_ISSUERS.length);
+    // Counted, so a table that quietly lost its windows cannot pass by looping over fewer. The
+    // seven Paymob channels plus the six rails whose windows row 1212 publishes; the two that
+    // publish none are the manual transfer and the retired Stripe destination.
+    expect(withWindow).toBe(PAYOUT_ISSUERS.length + 6);
+    expect(withoutWindow).toBe(2);
   });
 
   it("follows the window table, not the payout-issuer list", () => {
@@ -215,7 +218,8 @@ describe("what an approval may promise", () => {
     expect(settlementChoicesFor("instapay")).toEqual([SETTLEMENT_NOT_SCHEDULED]);
     expect(settlementChoicesFor(null)).toEqual([SETTLEMENT_NOT_SCHEDULED]);
     expect(settlementChoicesFor(undefined)).toEqual([SETTLEMENT_NOT_SCHEDULED]);
-    expect(settlementWindowForType("  wise  ")).toBeNull();
+    // Whitespace is trimmed before the lookup, and a type with no window still answers none.
+    expect(settlementWindowForType("  manual_bank_transfer  ")).toBeNull();
   });
 });
 
@@ -241,11 +245,16 @@ describe("the settlement window table follows the destination type table", () =>
   });
 
   it("offers the unscheduled answer alone on every type that publishes no window", () => {
-    const issuers = PAYOUT_ISSUERS as readonly string[];
-    for (const type of DESTINATION_TYPES.filter((t) => !issuers.includes(t))) {
+    // The two that publish none, each with a stated reason rather than an empty cell: a person
+    // moves a manual transfer, and the Stripe destination is retired from the offer (row 1212).
+    for (const type of ["manual_bank_transfer", "stripe_connect"] as const) {
       expect(SETTLEMENT_WINDOW_BY_TYPE[type]).toBeNull();
       expect(settlementChoicesFor(type)).toEqual([SETTLEMENT_NOT_SCHEDULED]);
+      expect(SETTLEMENT_WINDOW_REASON_BY_TYPE[type]).toEqual(expect.any(String));
     }
+    // And the rails that publish one are exactly the seven Paymob channels plus six named rails.
+    const publishers = DESTINATION_TYPES.filter((type) => SETTLEMENT_WINDOW_BY_TYPE[type] !== null);
+    expect(publishers).toHaveLength(PAYOUT_ISSUERS.length + 6);
   });
 
   it("offers the channel's own window where the destination publishes one", () => {

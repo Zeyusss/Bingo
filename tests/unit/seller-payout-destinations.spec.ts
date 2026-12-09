@@ -35,8 +35,11 @@ import {
 } from "../../packages/utils/seller-payout-destinations";
 import {
   SETTLEMENT_WINDOW_BY_TYPE,
+  SETTLEMENT_WINDOW_REASON_BY_TYPE,
+  SETTLEMENT_WINDOW_SOURCE_BY_TYPE,
   settlementWindowForType,
 } from "../../packages/utils/seller-withdrawal";
+import { RETIRED_DESTINATION_SENTENCE, isRetiredDestination } from "../../packages/utils/seller-payout-retired";
 
 const today = payoutRailConfig({
   PAYOUT_LIVE_TYPES: "vodafone,etisalat,orange,bank_wallet,bank_card,instant_bank,post,manual_bank_transfer",
@@ -156,7 +159,9 @@ describe("the destination types", () => {
   });
 
   it("say which account each unlive rail is missing, not that it is impossible", () => {
-    for (const type of ["paypal", "payoneer", "wise", "stripe_connect", "western_union", "moneygram", "swift_wire"] as const) {
+    // stripe_connect is not in this list: it is retired, not waiting for an account, and the
+    // case below is where its own sentence is pinned.
+    for (const type of ["paypal", "payoneer", "wise", "western_union", "moneygram", "swift_wire"] as const) {
       const found = destinationCapability(type, today);
       expect({ type, state: found?.state }).toEqual({ type, state: "needs_account" });
       expect(found?.payable).toBe(false);
@@ -229,6 +234,18 @@ describe("whether a payout can leave unattended", () => {
   });
 });
 
+// The seven Paymob channels: their windows come from settlementForIssuer and are sourced on that
+// table, so they have no entry in SETTLEMENT_WINDOW_SOURCE_BY_TYPE.
+const PAYMOB_WINDOW_TYPES: readonly string[] = [
+  "vodafone",
+  "etisalat",
+  "orange",
+  "bank_wallet",
+  "bank_card",
+  "instant_bank",
+  "post",
+];
+
 describe("the settlement promise", () => {
   it("comes from the Paymob channel table for the seven, unchanged", () => {
     expect(settlementForDestination("vodafone")).toEqual({
@@ -246,8 +263,10 @@ describe("the settlement promise", () => {
     expect(settlementForDestination("bank_card")).toMatchObject({ known: true, promise: { days: 3 } });
   });
 
-  it("is not invented for a rail we have no account on", () => {
-    for (const type of ["paypal", "payoneer", "wise", "stripe_connect", "western_union", "moneygram", "swift_wire", "manual_bank_transfer"] as const) {
+  it("is not invented for a rail that publishes none, and says why it publishes none", () => {
+    // The two that publish no window, each with a stated reason rather than an empty cell: a
+    // manual transfer because a person moves it, and the retired rail because it is not offered.
+    for (const type of ["manual_bank_transfer", "stripe_connect"] as const) {
       expect({ type, settlement: settlementForDestination(type) }).toEqual({
         type,
         settlement: {
@@ -256,6 +275,8 @@ describe("the settlement promise", () => {
             "No settlement time is agreed yet for this destination, so nothing here can promise when the money lands.",
         },
       });
+      expect(SETTLEMENT_WINDOW_REASON_BY_TYPE[type]).toBeTruthy();
+      expect(SETTLEMENT_WINDOW_SOURCE_BY_TYPE[type]).toBeUndefined();
     }
     expect(settlementForDestination("instapay")).toBeNull();
   });
@@ -276,7 +297,32 @@ describe("the settlement promise", () => {
       "bank_card",
       "instant_bank",
       "post",
+      "paypal",
+      "payoneer",
+      "wise",
+      "western_union",
+      "moneygram",
+      "swift_wire",
     ]);
+    // The reason map covers the same types the window table does, so a type cannot exist on one
+    // side only; and every window has a source beside it.
+    expect(Object.keys(SETTLEMENT_WINDOW_REASON_BY_TYPE).sort()).toEqual([...DESTINATION_TYPES].sort());
+    for (const type of DESTINATION_TYPES) {
+      if (settlementWindowForType(type) === null) {
+        expect({ type, reason: SETTLEMENT_WINDOW_REASON_BY_TYPE[type] }).toEqual({
+          type,
+          reason: expect.any(String),
+        });
+      } else if (!PAYMOB_WINDOW_TYPES.includes(type)) {
+        // Every window this row added carries its source beside the value. The seven Paymob
+        // channels are the exception on purpose: their windows come from settlementForIssuer, and
+        // their sources are documented on that table rather than repeated here.
+        expect({ type, source: SETTLEMENT_WINDOW_SOURCE_BY_TYPE[type] }).toEqual({
+          type,
+          source: expect.any(String),
+        });
+      }
+    }
   });
 
   it("reads the window table for the destination answer too, so the two cannot disagree", () => {
@@ -296,11 +342,11 @@ describe("the settlement promise", () => {
     expect(settlementForDestination("vodafone", table)).toMatchObject({ known: false });
     // The real table still answers the seven, so the lines above are about the table.
     expect(settlementForDestination("vodafone")).toMatchObject({ known: true });
-    // The reachability half of the row: a rail can be live and still publish no window, so a
-    // live non-Paymob rail reaches the approval list as the unscheduled answer alone.
-    const wiseLive = payoutRailConfig({ PAYOUT_LIVE_TYPES: "wise" });
-    expect(destinationCapability("wise", wiseLive)?.payable).toBe(true);
-    expect(settlementForDestination("wise")).toMatchObject({ known: false });
+    // The reachability half of the row: a rail can be live and still publish no window. The
+    // manual transfer is live today and publishes none, so it reaches the approval list as the
+    // unscheduled answer alone.
+    expect(destinationCapability("manual_bank_transfer", today)?.payable).toBe(true);
+    expect(settlementForDestination("manual_bank_transfer")).toMatchObject({ known: false });
   });
 
   it("says the window is missing, not the account, on a rail that is live and publishes none", () => {
@@ -310,9 +356,8 @@ describe("the settlement promise", () => {
     // sentence answers both states, so it has to be true in both: it names the missing window
     // and stops there. This case is the reachability half of the row; the injected table above
     // is what shows the answer follows the table rather than agreeing with it today.
-    const wiseLive = payoutRailConfig({ PAYOUT_LIVE_TYPES: "wise" });
-    expect(destinationCapability("wise", wiseLive)?.payable).toBe(true);
-    const live = settlementForDestination("wise");
+    expect(destinationCapability("manual_bank_transfer", today)?.payable).toBe(true);
+    const live = settlementForDestination("manual_bank_transfer");
     expect(live?.known).toBe(false);
     const label = (live as { label: string }).label;
     expect(label).toBe(
@@ -320,9 +365,9 @@ describe("the settlement promise", () => {
     );
     // The claim that was untrue: an account we do not have.
     expect(label).not.toMatch(/account/i);
-    // The same sentence is what a seller sees on a rail we have no account on, so it has to be
-    // true there as well rather than only on the live one.
-    expect(settlementForDestination("paypal")).toMatchObject({ known: false, label });
+    // The same sentence is what a seller sees on the other rail that publishes none, so it has to
+    // be true there as well rather than only on the live one.
+    expect(settlementForDestination("stripe_connect")).toMatchObject({ known: false, label });
   });
 });
 
@@ -565,5 +610,30 @@ describe("whether withdrawals are open", () => {
     expect(WITHDRAWALS_CLOSED_REASON).toMatch(/refunds and chargebacks/);
     // The same call opens them the day the debits are written.
     expect(withdrawalAvailabilityRefusal(true)).toBeNull();
+  });
+});
+
+describe("a retired destination", () => {
+  it("leaves the offer, and a stored row answers disabled with the sentence", () => {
+    // The type stays: a stored row has to type-check and no reader may answer undefined for it.
+    expect(isDestinationType("stripe_connect")).toBe(true);
+    expect(DESTINATION_CURRENCIES.stripe_connect).toBeNull();
+    // It is not offered.
+    expect(isRetiredDestination("stripe_connect")).toBe(true);
+    expect(destinationCapabilities(today).map((entry) => entry.type)).not.toContain("stripe_connect");
+    // A row a seller already saved answers disabled, with the sentence and no payout.
+    const stored = destinationCapability("stripe_connect", today);
+    expect(stored).toMatchObject({ type: "stripe_connect", payable: false });
+    expect(stored?.reason).toBe(RETIRED_DESTINATION_SENTENCE);
+    expect(payoutCapabilityRefusal("stripe_connect", today)).toBe(RETIRED_DESTINATION_SENTENCE);
+    // Verbatim, because a seller reads it.
+    expect(RETIRED_DESTINATION_SENTENCE).toBe(
+      "Stripe isn't available for seller payouts here, so this account can't receive your money. Choose another destination to get paid.",
+    );
+  });
+
+  it("offers no settlement window, and says why rather than leaving the cell empty", () => {
+    expect(settlementWindowForType("stripe_connect")).toBeNull();
+    expect(SETTLEMENT_WINDOW_REASON_BY_TYPE.stripe_connect).toBe(RETIRED_DESTINATION_SENTENCE);
   });
 });
