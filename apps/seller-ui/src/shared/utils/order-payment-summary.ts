@@ -1,0 +1,230 @@
+// What the money block on the seller's order page is allowed to say (row 1222).
+//
+// The page used to print the database status as its payment verdict, so a
+// refunded order read "Payment Status: Paid" - the row keeps `Paid` because
+// there is no refunded status (order-status.ts says so at SALE_ORDER_STATUS) -
+// and it printed `total`, the gross, under a label that claimed the seller had
+// been paid it. A partial refund therefore showed "Paid" and "Total Paid:
+// 500.00 EGP" with nothing anywhere saying 150.00 came back. The colour was the
+// only thing that told the two apart, which a screen reader never hears and a
+// reader who cannot tell green from amber never sees.
+//
+// So the words and the numbers are decided here, once, and the page renders
+// them. Two rules hold this together:
+//
+//   The amount is not recomputed. "What did this order keep" is `netRevenueOf`,
+//   the definition the seller's dashboard, the revenue chart and the payments
+//   page already use (row 407: two definitions of one money question is how the
+//   Payments page came to disagree with the Total Revenue card). The refunded
+//   figure is the gross minus that, so the three numbers on the screen cannot
+//   be read as one: they are one subtraction.
+//
+//   A state that has no number is said in words instead. A refund that was
+//   requested and not sent is not money returned, a chargeback has taken
+//   nothing yet, and a refund recorded with no amount cannot be priced at all -
+//   printing a number for any of those would be the same defect in a new place.
+//
+// The words are the payments page's words ("Refunded", "Net after refund",
+// "Owed, not sent", "At risk"), because a seller who reads 150.00 EGP owed on
+// the payments page should not meet a different name for it on the order.
+import { netRevenueOf, orderStatusLabel } from "@packages/utils/order-status";
+
+export type OrderPaymentTone = "paid" | "closed" | "attention";
+
+export type OrderPaymentSummary = {
+  /** The words in the Payment Status position. Never just the database status. */
+  statusText: string;
+  /**
+   * What the colour is allowed to say, chosen rather than fallen out of a
+   * predicate:
+   *   paid      money arrived and none of it has gone back - green, and the only
+   *             green in the block.
+   *   closed    a refund completed, in full or in part. The state is over and the
+   *             numbers say what happened, so it is neutral: amber here would put
+   *             a finished refund in the same alarm colour as a refund that has
+   *             not been sent.
+   *   attention something is waiting on a person - a refund requested and not
+   *             sent, a chargeback, a refund whose amount is not recorded - or
+   *             the money never arrived.
+   */
+  tone: OrderPaymentTone;
+  /**
+   * What the total line is called. It answers "was this order ever paid?", not
+   * "is it still paid?": a fully refunded order was paid, and calling its total
+   * "Order total" there would tell an operator it never was. Only an order that
+   * never took money reads "Order total:".
+   */
+  totalLabel: "Total Paid:" | "Order total:";
+  /** How much came back, in EGP. Present only when the row records an amount. */
+  refunded?: number;
+  /** What the order kept after the refund, in EGP. */
+  net?: number;
+  /** A refund requested and not sent yet, in EGP. Not money returned. */
+  owed?: number;
+  /**
+   * What an open chargeback can still take, in EGP: what this order kept, not
+   * its gross, so a part already refunded is not counted twice. Not money
+   * returned either.
+   */
+  atRisk?: number;
+  /** A sentence for the states where a number alone would mislead. */
+  note?: string;
+};
+
+export type OrderPaymentRow = {
+  status?: string | null;
+  total?: number | null;
+  refundStatus?: string | null;
+  refundedMinor?: number | null;
+  refundSettledMinor?: number | null;
+  refundOwedMinor?: number | null;
+  refundUnattributedAt?: Date | string | null;
+};
+
+/** EGP to the piastre, so a subtraction cannot leave 349.99999999 on the page. */
+const toEgp = (value: number): number => Math.round(value * 100) / 100;
+
+/**
+ * @param paid the page's own predicate (status "Paid" and no refund status).
+ *   Passed in rather than recomputed, so the word "paid" keeps the one
+ *   definition it has on this page; this function decides what else to say.
+ */
+export const orderPaymentSummary = (
+  order: OrderPaymentRow,
+  paid: boolean,
+): OrderPaymentSummary => {
+  const status = orderStatusLabel(order.status ?? undefined);
+  const total = Number(order.total ?? 0);
+  const refundStatus = String(order.refundStatus ?? "");
+  const recordedRefund = order.refundedMinor ?? null;
+
+  // The money moved and this row cannot say how much: `netRevenueOf` refuses to
+  // price it (it is not counted as revenue at all), so this page refuses too.
+  // A number here would be a guess about someone's money.
+  //
+  // A row the provider reports as fully refunded is not this case even with no
+  // amount on it: the status rule says the whole order went back, so that figure
+  // is backed and the branch below prices it.
+  if (order.refundUnattributedAt && recordedRefund === null && refundStatus !== "refunded") {
+    // This arm has to stay first, because it is the one that refuses to price:
+    // `netRevenueOf` answers 0 for a row like this, so a dispute decided ahead of
+    // it would print "Refunded: 500.00" against money nobody attributed. It is
+    // also reachable with a dispute on top - orders.ts:1987 stamps an order
+    // unattributed when the provider's refund cannot be allocated, nothing clears
+    // that stamp when a chargeback arrives, and the dispute writer's where clause
+    // never looks at it - so the words carry both facts instead.
+    const disputed = refundStatus === "disputed";
+    return {
+      statusText: disputed
+        ? `${status}, refund recorded, payment disputed`
+        : `${status}, refund recorded`,
+      tone: "attention",
+      totalLabel: "Total Paid:",
+      note: disputed
+        ? "A refund was recorded on this order without an amount, so how much came back is not recorded here, and the buyer's bank is holding the payment as well."
+        : "A refund was recorded on this order without an amount, so how much came back is not recorded here.",
+    };
+  }
+
+  const net = toEgp(netRevenueOf(order));
+  const refunded = toEgp(total - net);
+
+  // A chargeback is decided before the refund, because a row can carry both and
+  // the settled-refund branch below would call it finished: a partial refund
+  // settles and moves the marker without touching refundStatus
+  // (order-refund-record.ts:145-175), and the dispute writer accepts a null
+  // refundStatus because its guard only excludes the decided states
+  // (orders.ts:1391-1405). So "part refunded, then charged back on the rest"
+  // reaches this page, and it must not read as a completed refund.
+  //
+  // What the bank can still take is what the order kept - the net - not the
+  // gross: the part already refunded is gone, and reporting the whole order here
+  // would count it a second time.
+  // This arm also swallows a positive refundOwedMinor: a row carrying both would
+  // read "payment disputed" with the owed amount gone. That is not reachable
+  // today - every writer that sets a positive refundOwedMinor sets refundStatus to
+  // pending, manual or manual_pending in the same write (orders.ts:1714,
+  // settle-pending-refund.ts:315, case-decision.ts:1613), and the dispute writer
+  // refuses all three - but a writer that sets an amount without a status would
+  // reopen it quietly, so it is written down here.
+  if (refundStatus === "disputed") {
+    const atRisk = toEgp(net);
+    return {
+      statusText:
+        net <= 0
+          ? `${status}, refunded in full, payment disputed`
+          : refunded > 0
+            ? `${status}, partly refunded, payment disputed`
+            : `${status}, payment disputed`,
+      tone: "attention",
+      totalLabel: "Total Paid:",
+      ...(refunded > 0 ? { refunded } : {}),
+      // A figure only when there is something left to take. Zero in the attention
+      // colour, on the one card that exists to show exposure, reads as an exposure
+      // of zero rather than an absence of one; and a negative is not an amount a
+      // bank can take at all. The sentence is true at both.
+      ...(atRisk > 0 ? { atRisk } : {}),
+      note:
+        atRisk > 0
+          ? "The buyer's bank is holding this payment, so what this order kept can still be taken back."
+          : "The buyer's bank is holding this payment, and there is nothing left of this order for it to take back.",
+    };
+  }
+
+  if (refunded > 0) {
+    return {
+      statusText: net <= 0 ? "Refunded in full" : `${status}, partly refunded`,
+      tone: "closed",
+      totalLabel: "Total Paid:",
+      refunded,
+      net,
+      // No clamp, because `netRevenueOf` has none on purpose: a settled refund
+      // larger than the order is the one figure that must stay visible.
+      ...(net < 0
+        ? {
+            note:
+              "More went back than this order took, so it reads below zero. That is the anomaly to look at, not a rounding error.",
+          }
+        : {}),
+    };
+  }
+
+  // Committed and not sent. `netRevenueOf` keeps the whole order, which is right
+  // - the money has not gone back - so the page says which wait this is.
+  const owed = toEgp(Math.max(0, Number(order.refundOwedMinor ?? 0) / 100));
+  if (owed > 0) {
+    return {
+      statusText: `${status}, refund requested`,
+      tone: "attention",
+      totalLabel: "Total Paid:",
+      owed,
+      note: "This refund has not been sent yet, so it is not counted as money returned.",
+    };
+  }
+
+  // A refund decided and not sent, with no amount recorded on the row. The
+  // cancellation path writes status Cancelled with refundStatus pending and no
+  // refundOwedMinor (refund-obligations.ts:253), so without this the page read
+  // "Cancelled" as though nothing had happened at all.
+  if (
+    refundStatus === "pending" ||
+    refundStatus === "manual" ||
+    refundStatus === "manual_pending"
+  ) {
+    const queued = refundStatus === "pending";
+    return {
+      statusText: queued ? `${status}, refund pending` : `${status}, refund needs a person`,
+      tone: "attention",
+      totalLabel: "Total Paid:",
+      note: queued
+        ? "A refund on this order is queued and has not been sent yet."
+        : "This refund could not be sent automatically, so it is waiting for someone to send it.",
+    };
+  }
+
+  return {
+    statusText: status,
+    tone: paid ? "paid" : "attention",
+    totalLabel: order.status === "Paid" ? "Total Paid:" : "Order total:",
+  };
+};
