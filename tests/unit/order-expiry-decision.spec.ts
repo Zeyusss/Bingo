@@ -994,3 +994,67 @@ describe("the rail with no capture implementation is refused before anyone asks"
     expect(writes(calls, "reconciliation_work_items")).toHaveLength(0);
   });
 });
+
+// ---------------------------------------------------------------------------------------------
+// Row 1463. The "order moved" sentence said "while this decision was being recorded: it is now
+// Paid and still stamped" about an order that was Paid and stamped when it was read and had not
+// changed. It told an admin to reload a queue whose row was exactly what the queue showed. A
+// sentence that claims a move is only true when there was one, so each case here has its twin: the
+// same state read with no move, and the same state after one. Neither passes on a sentence that
+// says the same thing for both.
+// ---------------------------------------------------------------------------------------------
+describe("the order-moved refusal says a move only when there was one", () => {
+  // A status this decision has no landing for, read once and not changed.
+  const RETURNED_STAMPED = { ...PENDING_STAMPED, status: "Returned" };
+  const CLAIMS_A_MOVE = /moved|changed|while this decision was being recorded/i;
+
+  it("an order read in a state the decision has nothing to do with is told as found, with no move claimed", async () => {
+    const { client, calls } = fakeClient({ order: RETURNED_STAMPED });
+    const result = await applyExpiryDecision(deps(client), { ...INPUT, decision: "payment_taken" });
+
+    expect(result.arm).toBe("refused");
+    expect(result.reason).toBe("order_moved");
+    expect(result.sentence).toContain("Returned");
+    expect(result.sentence).toContain("still stamped");
+    expect(result.sentence).not.toMatch(CLAIMS_A_MOVE);
+    expect(writes(calls, "orders")).toHaveLength(0);
+    expect(writes(calls, "reconciliation_work_items")).toHaveLength(0);
+  });
+
+  it("the plan the queue renders says the same, with no move claimed", () => {
+    const plan = planExpiryDecision(RETURNED_STAMPED, "payment_taken");
+    expect(plan.arm).toBe("refused");
+    if (plan.arm !== "refused") throw new Error("unreachable");
+    expect(plan.sentence).toContain("Returned");
+    expect(plan.sentence).not.toMatch(CLAIMS_A_MOVE);
+  });
+
+  it("an order that changed between the first read and the one inside the transaction is told as a move, with its state now", async () => {
+    const { client, calls } = fakeClient({ order: PENDING_STAMPED });
+    // The first read lets the decision through; the one inside the transaction finds another state.
+    const reads = [PENDING_STAMPED, RETURNED_STAMPED];
+    client.orders.findUnique = async (args: any) => {
+      calls.push({ model: "orders", op: "findUnique", args, inTransaction: false });
+      return reads.shift() ?? RETURNED_STAMPED;
+    };
+    const result = await applyExpiryDecision(deps(client), { ...INPUT, decision: "payment_taken" });
+
+    expect(result.arm).toBe("refused");
+    expect(result.reason).toBe("order_moved");
+    expect(result.sentence).toMatch(/moved while this decision was being recorded/);
+    expect(result.sentence).toContain("it is now Returned and still stamped");
+    expect(writes(calls, "orders")).toHaveLength(0);
+  });
+
+  it("a lost compare-and-swap is a move, and names the state it read as the state it read, not as the state now", async () => {
+    const { client } = fakeClient({ order: PAID_STAMPED, orderWriteCount: 0 });
+    const result = await applyExpiryDecision(deps(client), { ...INPUT, decision: "payment_taken" });
+
+    expect(result.arm).toBe("refused");
+    expect(result.reason).toBe("order_moved");
+    expect(result.sentence).toMatch(/changed while this decision was being recorded/);
+    expect(result.sentence).toContain("It was Paid and still stamped when it was read");
+    // The old sentence's exact claim, about an order that was in that state when read.
+    expect(result.sentence).not.toMatch(/it is now Paid/i);
+  });
+});
