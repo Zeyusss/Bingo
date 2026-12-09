@@ -87,7 +87,7 @@ export default function Home() {
         <section id="section1" className="pt-[150px]">
           <h2 className="text-2xl font-bold mb-4 text-gray-700">Using the Bingo Community</h2>
           <p className=" text-gray-500">
-            -Bingo community spaces include both publicly accessible and signed-in only access areas where sellers can interact with one another. Sellers who use any of the<br />&nbsp; community spaces must be over 18 years old. To make sure that the Bingo community continues to be a place that’s safe, welcoming and respectful, you agree to<br />&nbsp; comply with the following policies in all community spaces:
+            Bingo community spaces include both publicly accessible and signed-in only access areas where sellers can interact with one another. Sellers who use any of the<br />&nbsp; community spaces must be over 18 years old. To make sure that the Bingo community continues to be a place that’s safe, welcoming and respectful, you agree to<br />&nbsp; comply with the following policies in all community spaces:
           </p>
           <ol className="list-decimal pl-5 space-y-1 text-gray-500 mt-2 ml-10 ">
         <li>Respect other members’ privacy, and protect your own. Don't share private or personally identifying information in public areas of the site. This includes, but is not limited to, transaction details, personal contact details and the verbatim contents of private correspondence.</li>
@@ -108,7 +108,7 @@ export default function Home() {
 
         <section id="section2" className="pt-[150px]">
           <h2 className="text-2xl font-bold mb-4 text-gray-700">Forums</h2>
-         <p className=" text-gray-500 ml-2">-Forums include both publicly accessible and signed-in only access spaces where sellers can gather with other sellers to discuss their Bingo businesses.<br/>
+         <p className=" text-gray-500 ml-2">Forums include both publicly accessible and signed-in only access spaces where sellers can gather with other sellers to discuss their Bingo businesses.<br/>
     </p> <strong className=" font-bold mb-4 text-gray-700 ml-2"> By using Bingo's Forums, you acknowledge and agree that:</strong>
        <ol className="list-decimal pl-5 space-y-1 text-gray-500 mt-2 ml-10 ">
     <li>Your role is to help us create a safe space for sellers to learn from one another and grow their businesses.</li>
@@ -126,7 +126,7 @@ export default function Home() {
 
         <section id="section3" className="pt-[150px]">
           <h2 className="text-2xl font-bold mb-4 text-gray-700">Bingo Community Ranks and Badges</h2>
-        <p className=" text-gray-500 ml-2">-Registered Bingo community members have the opportunity to earn ranks and badges for participation in our community spaces and programming. Community <br />   &nbsp;&nbsp;ranks and badges are determined by a number of factors, including but not limited to:
+        <p className=" text-gray-500 ml-2">Registered Bingo community members have the opportunity to earn ranks and badges for participation in our community spaces and programming. Community <br />   &nbsp;&nbsp;ranks and badges are determined by a number of factors, including but not limited to:
       </p>  
       <ol className="list-decimal pl-5 space-y-1 text-gray-500 mt-2 ml-10 ">
     <li>How much you’ve read in the Community Space</li>
@@ -150,14 +150,14 @@ export default function Home() {
     <li>Community Maker: You reliably answered a lot of the community's questions. People like you help make the Bingo Community what it is.</li>
     <li>Inspiration Maker: You're an inspiration to others! You've been helping to build the community with your contributions and have been a member of our Community for at least two years.</li>
   </ol><br/>
-  <p className=" text-gray-500 ml-2">-Badges are awarded for achieving certain ranks or participating in specific Bingo programs. Badges that you’ve been awarded will appear on your community <br />   &nbsp;&nbsp;profile and on your My Badges page. Go here to learn more about ranks and badges. Bingo reserves the right to deem any activity that violates its Community <br />   &nbsp;&nbsp;Policy ineligible towards advancing your Community Rank. Bingo reserves the right to add, modify or remove ranks to accommodate product updates or changes <br />   &nbsp;&nbsp;in the community.
+  <p className=" text-gray-500 ml-2">Badges are awarded for achieving certain ranks or participating in specific Bingo programs. Badges that you’ve been awarded will appear on your community <br />   &nbsp;&nbsp;profile and on your My Badges page. Go here to learn more about ranks and badges. Bingo reserves the right to deem any activity that violates its Community <br />   &nbsp;&nbsp;Policy ineligible towards advancing your Community Rank. Bingo reserves the right to add, modify or remove ranks to accommodate product updates or changes <br />   &nbsp;&nbsp;in the community.
 
  </p>
         </section>
 
         <section id="section4" className="pt-[150px]">
           <h2 className="text-2xl font-bold mb-4 text-gray-700">Direct Messages</h2>
-        <p className=" text-gray-500 ml-2">-Members may send each other direct messages using the Community's built-in messaging system. These messages are separate from Bingo Messages and can be<br />   &nbsp; accessed and read when you are in community spaces.<br/>
+        <p className=" text-gray-500 ml-2">Members may send each other direct messages using the Community's built-in messaging system. These messages are separate from Bingo Messages and can be<br />   &nbsp; accessed and read when you are in community spaces.<br/>
       </p> <br />
       <p className=" text-gray-700 ml-2 font-bold">By using direct messages in the Bingo Community, you agree to all of the above policies. In addition, you may not send messages that are considered:
       </p>  
@@ -166,12 +166,12 @@ export default function Home() {
     <li>Obscene or vulgar.</li>
     <li>Unsolicited advertising or promotions.</li>
   </ol><br/>
-<p className=" text-gray-500 ml-2">-If you receive an inappropriate message, report the content to Bingo. To do so, go to your Direct Messages inbox, open up the message contents and use the<br />   &nbsp; “Report as inappropriate” function to bring it to Bingo’s attention for review.
+<p className=" text-gray-500 ml-2">If you receive an inappropriate message, report the content to Bingo. To do so, go to your Direct Messages inbox, open up the message contents and use the<br />   &nbsp; “Report as inappropriate” function to bring it to Bingo’s attention for review.
     </p>    
         </section>
          <section id="section5" className="pt-[150px]">
           <h2 className="text-2xl font-bold mb-4 text-gray-700">Squads</h2>
-     <p className=" text-gray-500 ml-2"> -Bingo Squads is a community feature where you can connect with Bingo sellers to help you grow your business. Bingo Squads are self-organized by members and <br />   &nbsp; not run by, part of, or affiliated with Bingo.<br/>
+     <p className=" text-gray-500 ml-2">Bingo Squads is a community feature where you can connect with Bingo sellers to help you grow your business. Bingo Squads are self-organized by members and <br />   &nbsp; not run by, part of, or affiliated with Bingo.<br/>
        </p>  <strong className=" font-bold mb-4 text-gray-700 ml-2">By using Bingo’s Squads feature, you acknowledge and agree that:</strong>
           <ol className="list-decimal pl-5 space-y-1 text-gray-500 mt-2 ml-10 ">
     <li>Except as set forth below, Bingo is not responsible for or involved in a Squad’s membership policies, dues, finances, or any other actions.</li>
@@ -194,7 +194,7 @@ export default function Home() {
         </section>
          <section id="section6" className="pt-[150px] ">
           <h2 className="text-2xl font-bold mb-4 text-gray-700">Branding Guidelines for Squads and Captains of Squads</h2>
-     <p className=" text-gray-500 ml-2">-Squads must adhere to these branding guidelines when identifying as an Bingo Seller Squad.
+     <p className=" text-gray-500 ml-2">Squads must adhere to these branding guidelines when identifying as an Bingo Seller Squad.
         You can use the word Bingo in the name of your Squad. (e.g. Bingo <br />   &nbsp; Greek Squad, Brighton Bingo Squad). However, you cannot use the term ‘Bingo’ alone, or the Bingo logo by itself in your Squad name, or in any promotional <br />   &nbsp;&nbsp;materials that reference your Squad in any manner.
       </p>
        <br/>
@@ -206,17 +206,17 @@ export default function Home() {
     <li>If you are promoting your Squad or any Squad related activities, you must include the terms “Organized by a Squad of Bingo sellers” visibly and prominently. It is also your responsibility to make it clear that you are not an agent or employee of Bingo.</li>
     <li>You are solely responsible for any costs relating to your use of all promotional materials, venues or other items used to promote your Squad.</li>
   </ol><br/>
-<p className=" text-gray-500 ml-2">- Bingo does not pre-approve Squad branding and we reserve the right to take action on any usage brought to our attention that causes confusion, potential harm <br />   &nbsp;&nbsp; to the Bingo brand, or is in direct violation of our Trademark Policy. In particular:<br/>
+<p className=" text-gray-500 ml-2">Bingo does not pre-approve Squad branding and we reserve the right to take action on any usage brought to our attention that causes confusion, potential harm <br />   &nbsp;&nbsp; to the Bingo brand, or is in direct violation of our Trademark Policy. In particular:<br/>
   &nbsp;&nbsp;&nbsp;Squads’ use of the Bingo name and Bingo Trademarks is subject to periodic Bingo’s review at any time, and Bingo may require changes in your use of the Bingo<br />   &nbsp;&nbsp; Trademarks to comply with Bingo policies,including our Trademark Policy, Bingo’s marketing needs, or to ensure Bingo’s Trademarks are not used in a way that  <br />   &nbsp;&nbsp;suggests your Squad is affiliated with, or part of Bingo, Inc. In addition, you may not use the Bingo Trademarks or similar marks in a way that tarnishes or causes <br />   &nbsp;&nbsp;harm to Bingo’s brand or reputation, or in relation to non-Bingo services. At Bingo’s sole discretion, including if you violate this policy, or any of Bingo’s Terms of <br />   &nbsp;&nbsp; Use, Bingo reserves the right to revoke your right to use the Bingo Trademarks.
          </p>
         </section>
          <section id="section7" className="pt-[150px]">
           <h2 className="text-2xl font-bold mb-4 text-gray-700">Seller Events</h2>
-      <p className=" text-gray-500 ml-2">-Bingo may promote seller-focused virtual or in-person events and activities including educational workshops, markets and summits. Sellers participate in events at <br />   &nbsp;&nbsp;their own discretion.
+      <p className=" text-gray-500 ml-2">Bingo may promote seller-focused virtual or in-person events and activities including educational workshops, markets and summits. Sellers participate in events at <br />   &nbsp;&nbsp;their own discretion.
        Bingo does not sponsor seller-led events unless otherwise specified. While Bingo sellers may describe their events as "organized by Bingo <br />&nbsp;&nbsp;sellers", sellers may not prominently use the Bingo name or logo in a manner that suggests the event is organized or run by Bingo. Bingo may periodically review <br />   &nbsp; the use of the Bingo name and Bingo Trademark, and may revoke the right to use the Bingo name or Bingo Trademarks at any time, for any reason.
       
       </p > <br/>
- <p className=" text-gray-500 ml-2">-Bingo may take action, including termination or suspension, on any account that violates these policies. For example, we may temporarily or permanently suspend <br />   &nbsp;&nbsp;your community posting privileges, remove your community access or close your Bingo account, which will immediately suspend all Bingo shop activity. If we do  <br />   &nbsp;&nbsp;so, it’s important to understand that you don’t have a contractual or legal right to continue to use our Services, including Community spaces or the Bingo <br />   &nbsp;&nbsp;Trademarks. Generally, Bingo will notify you that your account has been terminated or suspended, unless you’ve repeatedly violated this policy or our Terms or we <br />   &nbsp; have legal or regulatory reasons preventing us from notifying you.
+ <p className=" text-gray-500 ml-2">Bingo may take action, including termination or suspension, on any account that violates these policies. For example, we may temporarily or permanently suspend <br />   &nbsp;&nbsp;your community posting privileges, remove your community access or close your Bingo account, which will immediately suspend all Bingo shop activity. If we do  <br />   &nbsp;&nbsp;so, it’s important to understand that you don’t have a contractual or legal right to continue to use our Services, including Community spaces or the Bingo <br />   &nbsp;&nbsp;Trademarks. Generally, Bingo will notify you that your account has been terminated or suspended, unless you’ve repeatedly violated this policy or our Terms or we <br />   &nbsp; have legal or regulatory reasons preventing us from notifying you.
         </p>
         </section>
       </main>

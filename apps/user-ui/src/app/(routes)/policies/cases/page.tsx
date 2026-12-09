@@ -133,12 +133,12 @@ Here are a couple of things to keep in mind:
 <strong><h1 className="text-gray-700 text-[18px]  text-bold">A. Items Delivered on Time</h1></strong>
 
 <h4  className="text-gray-500 ml-2">Processing and Delivery Requirements</h4>
-<p className="text-gray-500 ml-2">-Items must be shipped within the seller’s stated processing times and delivered to the address provided by the buyer at the time of purchase on Bingo. Updates to processing times or shipping address through informal channels will not qualify.</p>
+<p className="text-gray-500 ml-2">Items must be shipped within the seller’s stated processing times and delivered to the address provided by the buyer at the time of purchase on Bingo. Updates to processing times or shipping address through informal channels will not qualify.</p>
 
-<strong> <h4  className="text-gray-700 ml-2 text-[18px]">--Shipping Carrier Claims</h4></strong> 
+<strong> <h4  className="text-gray-700 ml-2 text-[18px]">Shipping Carrier Claims</h4></strong> 
 <p  className="text-gray-500 ml-4 ">If an item was shipped and has a tracking number, you may be able to open a shipping carrier claim by directly contacting the carrier.</p>
 
-<strong> <h4  className="text-gray-700 ml-2 text-[18px]">--Exceptions</h4></strong> 
+<strong> <h4  className="text-gray-700 ml-2 text-[18px]">Exceptions</h4></strong> 
 <p  className="text-gray-500 ml-4">Items delayed due to events outside the seller’s control, such as carrier strikes, natural disasters, war, or similar force majeure events, as determined by Bingo, do not qualify for the Purchase Protection Program.</p>
 <strong><h1 className="text-gray-700 text-[18px]  text-bold">B. Items arrive undamaged, and are packaged to withstand handling in transit.</h1></strong> 
  <strong><h1 className="text-gray-700 text-[18px]  text-bold">C. Items match the listing description. Items received should not be significantly 
@@ -194,12 +194,12 @@ Here are a couple of things to keep in mind:
    {/* section4 */}
     <section id="section4" className="pt-[100px]">
           <h2 className="text-2xl font-bold mb-4 text-gray-700">Case Resolution </h2>
-          <p className="text-gray-500 ml-4">--Once a case is opened, Bingo will usually resolve and close the case automatically on behalf of the buyer and seller. Bingo reserves the right to resolve the case on a seller’s behalf, including, but not limited to, by issuing a refund to the buyer and recouping funds from the seller’s account if payment was made via Bingo Payments.</p>
+          <p className="text-gray-500 ml-4">Once a case is opened, Bingo will usually resolve and close the case automatically on behalf of the buyer and seller. Bingo reserves the right to resolve the case on a seller’s behalf, including, but not limited to, by issuing a refund to the buyer and recouping funds from the seller’s account if payment was made via Bingo Payments.</p>
      <br />
-  <p className="text-gray-500 ml-4">--In some cases, Bingo may need to investigate further in order to resolve the case. Each case must remain open until a resolution has been reached. Bingo may reach out to you to provide more information on the case, and you should promptly respond. Sellers must respond within 2 calendar days.</p>
-       <br /> <p className="text-gray-500 ml-4">--Bingo reserves the right to resolve an order issue before the 48-hour window for circumstances including, but not limited to, seller inactivity, harassment, refusal of service, manipulation, and undermining the integrity of the case system. </p>
-        <br /><p className="text-gray-500 ml-4">--Bingo may close or resolve a case due to lack of participation from either party, or reopen a previously closed case to further investigate tracking issues or other aspects of the dispute. To maintain the integrity of the case system, a seller cannot encourage or require a buyer to close a case as a condition of resolving the dispute.</p>
-        <br /><p className="text-gray-500 ml-4">--In the unlikely event that a case remains unresolved for more than 365 days, it is considered to be a late delivery, and the only acceptable resolution is a full refund.</p>
+  <p className="text-gray-500 ml-4">In some cases, Bingo may need to investigate further in order to resolve the case. Each case must remain open until a resolution has been reached. Bingo may reach out to you to provide more information on the case, and you should promptly respond. Sellers must respond within 2 calendar days.</p>
+       <br /> <p className="text-gray-500 ml-4">Bingo reserves the right to resolve an order issue before the 48-hour window for circumstances including, but not limited to, seller inactivity, harassment, refusal of service, manipulation, and undermining the integrity of the case system. </p>
+        <br /><p className="text-gray-500 ml-4">Bingo may close or resolve a case due to lack of participation from either party, or reopen a previously closed case to further investigate tracking issues or other aspects of the dispute. To maintain the integrity of the case system, a seller cannot encourage or require a buyer to close a case as a condition of resolving the dispute.</p>
+        <br /><p className="text-gray-500 ml-4">In the unlikely event that a case remains unresolved for more than 365 days, it is considered to be a late delivery, and the only acceptable resolution is a full refund.</p>
         </section>
      
       

@@ -73,14 +73,14 @@ export default function Home() {
 <section>
   <h1 className="text-2xl font-bold mb-4 text-gray-700">Content Moderation</h1>
     <p className="text-gray-500 text-[16px] ml-4">
-        -The creativity of our sellers and the items they create are what makes
+        The creativity of our sellers and the items they create are what makes
         Our Bingo special, and offer everything from the specific to the
         unexpected. <br />&nbsp;&nbsp;With this in mind, we develop and enforce content policies
         that help us Keep Commerce Human, so that we can empower our sellers and
         provide<br />&nbsp;&nbsp; buyers with the best experience possible.
       </p><br />
       <p className="text-gray-500 text-[16px] ml-4">
-        -Bingo takes user safety and well-being seriously, and utilizes people,
+        Bingo takes user safety and well-being seriously, and utilizes people,
         policies, and technology to enforce our content moderation policies. As
         a baseline, <br />&nbsp;&nbsp;we work to remove harmful and fraudulent content from the
         platform. Beyond this, we also expect that content aligns with the
@@ -88,7 +88,7 @@ export default function Home() {
         in mind.
       </p><br />
       <p className="text-gray-500 text-[16px] ml-4">
-        -We strive to consistently enforce our policies and hold all members
+        We strive to consistently enforce our policies and hold all members
         accountable to the same standards, in order to strengthen trust in our
         community<br />&nbsp;&nbsp; and maintain the integrity of our platform. This goal is
         achieved through human review, automated tooling and processes, quick
@@ -99,7 +99,7 @@ export default function Home() {
 </section>
         <section id="section1" className="pt-[100px] pb-[100px]">
           <h2 className="text-2xl font-bold mb-4 text-gray-700">Policies that apply to you and your content</h2>
-     <p className="text-gray-500 text-[16px] ml-4">  -Bingo policies allow us to moderate Your Content, which includes listings, messages, reviews, images, videos, and all other content posted  using<br />&nbsp;&nbsp; Bingo Services (as these terms are defined by the Terms of Use). We retain the right to employ enforcement mechanisms on an account when <br />&nbsp;&nbsp;&nbsp;these policies are not followed.
+     <p className="text-gray-500 text-[16px] ml-4">Bingo policies allow us to moderate Your Content, which includes listings, messages, reviews, images, videos, and all other content posted  using<br />&nbsp;&nbsp; Bingo Services (as these terms are defined by the Terms of Use). We retain the right to employ enforcement mechanisms on an account when <br />&nbsp;&nbsp;&nbsp;these policies are not followed.
       The following are key policies that apply, in whole or in part, to the content created by our members, including <br />&nbsp;&nbsp;&nbsp;but not limited to:
       </p>
       <ul className="list-decimal pl-5 space-y-1 text-gray-500 mt-2 ml-8">
@@ -114,13 +114,13 @@ export default function Home() {
         <li>Intellectual Property Policy</li>
       </ul><br />
       
-   <p className="text-gray-500 text-[16px] ml-4">  -If Bingo has reason to believe you, Your Content, or your use of the Services violate our Terms, we may deactivate Your Content to some or<br />&nbsp; all users, or suspend or terminate your account (and any accounts Bingo determines is related to your account) and your access to the Services.<br />&nbsp; Generally, Bingo will notify you that Your Content or account has been suspended or terminated, unless you’ve repeatedly violated our Terms or<br />&nbsp; we have legal or regulatory reasons preventing us from notifying you.,
+   <p className="text-gray-500 text-[16px] ml-4">If Bingo has reason to believe you, Your Content, or your use of the Services violate our Terms, we may deactivate Your Content to some or<br />&nbsp; all users, or suspend or terminate your account (and any accounts Bingo determines is related to your account) and your access to the Services.<br />&nbsp; Generally, Bingo will notify you that Your Content or account has been suspended or terminated, unless you’ve repeatedly violated our Terms or<br />&nbsp; we have legal or regulatory reasons preventing us from notifying you.,
    </p> 
         </section>
 
         <section id="section2" className="">
           <h2 className="text-2xl font-bold mb-4 text-gray-700">How we detect violating content</h2>
-     <p className="text-gray-500 ml-4 text-[16px]">-Our team uses a combination of automated systems and human review by enforcement specialists to detect and remove policy violating listings<br />&nbsp; and shops. Violations may be brought to our attention in any of the following ways:
+     <p className="text-gray-500 ml-4 text-[16px]">Our team uses a combination of automated systems and human review by enforcement specialists to detect and remove policy violating listings<br />&nbsp; and shops. Violations may be brought to our attention in any of the following ways:
       </p>
        <ul className="list-decimal pl-5 space-y-1 text-gray-500 mt-2 ml-8">
       <li>Users: Listings can be reported directly to Bingo, such as through the ‘Report this Item to Bingo’ button on the bottom of each listing page.</li>
@@ -133,24 +133,24 @@ export default function Home() {
         <section id="section3" className="pt-[100px] pb-[100px]">
           <h2 className="text-2xl font-bold mb-4 text-gray-700">How we enforce on violating content</h2>
          
-      <p className="text-gray-500 ml-4 text-[16px]">-In order to keep Bingo safe and improve our services, we may take actions that restrict or suspend a shop, account, or listings content. We may also<br />&nbsp; take actions on a user’s payment account by holding seller funds. If we determine that a flagged item violates Bingo’s policies, the enforcement action<br />&nbsp; we take may vary based on the nature and severity of the violation. For example, we may suspend a seller’s payment deposit, deactivate a listing, restrict<br />&nbsp; a listing from some or all members, or suspend an account. We may use a combination of manual enforcement and an automated system to send <br />&nbsp;&nbsp;warning notifications and ultimately suspend the account of sellers who have repeatedly had listings deactivated due to policy violations,</p>
+      <p className="text-gray-500 ml-4 text-[16px]">In order to keep Bingo safe and improve our services, we may take actions that restrict or suspend a shop, account, or listings content. We may also<br />&nbsp; take actions on a user’s payment account by holding seller funds. If we determine that a flagged item violates Bingo’s policies, the enforcement action<br />&nbsp; we take may vary based on the nature and severity of the violation. For example, we may suspend a seller’s payment deposit, deactivate a listing, restrict<br />&nbsp; a listing from some or all members, or suspend an account. We may use a combination of manual enforcement and an automated system to send <br />&nbsp;&nbsp;warning notifications and ultimately suspend the account of sellers who have repeatedly had listings deactivated due to policy violations,</p>
    
  
         </section>
          <section id="section4" className="">
           <h2 className="text-2xl font-bold mb-4 text-gray-700">Appeals</h2>
-          <p className="text-gray-500 ml-4 text-[16px]">-Bingo’s marketplace presents unique challenges for content moderation detection and enforcement. These challenges include the breadth of Bingo’s <br />&nbsp;independent sellers’ offerings, the non-standardized nature of those items and the listing content used to describe them. Bingo iteratively updates its <br />&nbsp;tools, controls, and enforcement to increase their effectiveness and reach, but occasionally, inaccurate enforcement actions are taken, policies are updated <br />&nbsp;such that the enforcement outcomes change, or members have experienced extenuating circumstances. We provide routes to appeal for users whose <br />&nbsp;listings or accounts have been impacted by Bingo enforcement actions.</p>
+          <p className="text-gray-500 ml-4 text-[16px]">Bingo’s marketplace presents unique challenges for content moderation detection and enforcement. These challenges include the breadth of Bingo’s <br />&nbsp;independent sellers’ offerings, the non-standardized nature of those items and the listing content used to describe them. Bingo iteratively updates its <br />&nbsp;tools, controls, and enforcement to increase their effectiveness and reach, but occasionally, inaccurate enforcement actions are taken, policies are updated <br />&nbsp;such that the enforcement outcomes change, or members have experienced extenuating circumstances. We provide routes to appeal for users whose <br />&nbsp;listings or accounts have been impacted by Bingo enforcement actions.</p>
        <br/> 
        {/* <strong>Listing</strong> */}
        < strong className="text-gray-700 ml-6 text-bold text-[18px]">Listing:</strong>
        <br/>
-      <p className="text-gray-500 ml-6 text-[16px]">-Appeals for listing suspensions may be available in some cases.</p>
+      <p className="text-gray-500 ml-6 text-[16px]">Appeals for listing suspensions may be available in some cases.</p>
        <br/>
        < strong className="text-gray-700 ml-6 text-bold text-[18px]">Account:</strong>
        {/* <strong>Account</strong> */}
        <br/>
-      <p className="text-gray-500 ml-4 text-[16px]">-Accounts may be permanently or temporarily suspended.</p><br/>
-      <p className="text-gray-500 ml-4 text-[16px]">-If your account has been temporarily suspended, you’ll generally receive an email from Bingo explaining what happened and how to resolve the <br />&nbsp;&nbsp;suspension. The suspension will remain until these issues are resolved. If you’re a seller, you may see a banner in your Shop Manager Dashboard.<br />&nbsp; If your account is permanently suspended, the email from Bingo will specify this. You may be able to appeal a permanent suspension once you <br />&nbsp;&nbsp;resolve the issues that led to the suspension. The suspension will remain unless your appeal is accepted. Please note that you have 6 months<br />&nbsp; from the day your account was suspended to file an appeal, and if you miss this window, your account will remain permanently suspended</p>
+      <p className="text-gray-500 ml-4 text-[16px]">Accounts may be permanently or temporarily suspended.</p><br/>
+      <p className="text-gray-500 ml-4 text-[16px]">If your account has been temporarily suspended, you’ll generally receive an email from Bingo explaining what happened and how to resolve the <br />&nbsp;&nbsp;suspension. The suspension will remain until these issues are resolved. If you’re a seller, you may see a banner in your Shop Manager Dashboard.<br />&nbsp; If your account is permanently suspended, the email from Bingo will specify this. You may be able to appeal a permanent suspension once you <br />&nbsp;&nbsp;resolve the issues that led to the suspension. The suspension will remain unless your appeal is accepted. Please note that you have 6 months<br />&nbsp; from the day your account was suspended to file an appeal, and if you miss this window, your account will remain permanently suspended</p>
        
  
         </section>

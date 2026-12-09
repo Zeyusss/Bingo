@@ -136,9 +136,9 @@ export default function Home() {
     <li>All listings are available for purchase at a set price.</li>
     <li>If you are using photographs of previous work with options for customization (like color choices) included in the listing, it is clear in your description that the photos shown are just examples.</li>
   </ol><br />
-  <p className=" mb-4 text-gray-500 ml-4">-Vintage items must be at least 10-15 years old.</p>
-<p className=" mb-4 text-gray-500 ml-4">  -Craft Supplies are tools, ingredients, or materials whose primary purpose is for use in the creation of an item or special occasion. Craft supplies may be handmade, commercial, or vintage. Party supplies may also be sold as craft supplies.</p>
-<p className=" mb-4 text-gray-500 ml-4">  -We encourage you to be transparent about how your craft supplies were made and where your materials come from. You can disclose whether your items have social or environmental attributes, such as organic or recycled. You can also select the location of manufacture.</p>
+  <p className=" mb-4 text-gray-500 ml-4">Vintage items must be at least 10-15 years old.</p>
+<p className=" mb-4 text-gray-500 ml-4">Craft Supplies are tools, ingredients, or materials whose primary purpose is for use in the creation of an item or special occasion. Craft supplies may be handmade, commercial, or vintage. Party supplies may also be sold as craft supplies.</p>
+<p className=" mb-4 text-gray-500 ml-4">We encourage you to be transparent about how your craft supplies were made and where your materials come from. You can disclose whether your items have social or environmental attributes, such as organic or recycled. You can also select the location of manufacture.</p>
   
   <strong><h1 className="text-gray-700 text-[18px]">b-What Can't be Sold on Bingo</h1></strong>
   <p className=" mb-4 text-gray-500 ml-4">Even if they otherwise meet our marketplace criteria, prohibited items, services, and items that violate our intellectual property policies are not allowed to be sold on Bingo. All listings must offer an item for sale (which includes digitally delivered items, and can also include reserved listings). You may not create an Bingo listing for the purpose of sharing a referral code, posting a want ad, or similar activity that does not offer a physical or digital item for sale.<br/>
@@ -162,10 +162,10 @@ export default function Home() {
 <strong><h1 className="text-gray-700 text-[18px]">d-Seller Standards By: </h1></strong>
 <p  className=" mb-4 text-gray-500 ml-4">listing a product for sale on Bingo you understand and agree that you are responsible for complying with all applicable laws and regulations for the products you list for sale, including any required labels and warnings. Bingo assumes no responsibility for the accuracy, labeling, or content of your listings.<br/>
 </p>
-<strong  className="text-gray-700 ">-Meeting Service Level Standards</strong>
+<strong  className="text-gray-700 ">Meeting Service Level Standards</strong>
 <p  className=" mb-4 text-gray-500 ml-4">As a seller, you must provide great customer service and maintain trust with your buyers. These requirements are called our Seller Service Level Standards. Bingo may reach out to you if your shop fails to meet Bingo's Seller Service Level Standards. Read more here.<br/>
 </p>
-<strong  className="text-gray-700 ">-By selling on Bingo, you agree to:</strong>
+<strong  className="text-gray-700 ">By selling on Bingo, you agree to:</strong>
  <ol className="list-decimal pl-5 space-y-1 text-gray-500 mt-2 ml-8">
   <li>Honor your shipping and processing times. Sellers are obligated to ship an item or otherwise complete a transaction with a buyer in a prompt manner, unless there is an exceptional circumstance. Please be aware that legal requirements for shipping times vary by country.</li>
   <li>Respond to Messages in a timely manner.</li>
@@ -186,7 +186,7 @@ export default function Home() {
        
           <li><strong className="text-[18px] text-gray-700 font-semibold">a-Creating and Uploading Content</strong><br/>
           <br/>
-          <p className="text-gray-500 text-[16px] ml-4">-As a member of Bingo, you have the opportunity to create and upload a variety of content, like listings, Messages, text, photos, and videos. In order to keep our community safe and respectful, you agree that you will not upload content that:</p>
+          <p className="text-gray-500 text-[16px] ml-4">As a member of Bingo, you have the opportunity to create and upload a variety of content, like listings, Messages, text, photos, and videos. In order to keep our community safe and respectful, you agree that you will not upload content that:</p>
         <br/> 
         <ol className="list-decimal pl-5 space-y-1 text-gray-500 mt-2 ml-8">
   <li>Contains hateful or derogatory language or imagery, or any content that is subject to our Anti-Discrimination and Hate Speech Policy.</li>
@@ -200,15 +200,15 @@ export default function Home() {
   <li>Sexualizes minors under the age of 18.</li>
   <li>Violates any of the rules described in our Prohibited Items Policy.</li>
 </ol><br/>
-<p className="text-gray-500 text-[16px] ml-4">-Members may not use Bingo services such as Messages, Favorites, or Collections to make inappropriate use of otherwise compliant content, whether overtly or through contextualization. This includes, for example, the aggregation of content with the intent of sexualizing minors.</p><br/>
-<p className="text-gray-500 text-[16px] ml-4">-Some content on Bingo is subject to additional requirements. </p>
+<p className="text-gray-500 text-[16px] ml-4">Members may not use Bingo services such as Messages, Favorites, or Collections to make inappropriate use of otherwise compliant content, whether overtly or through contextualization. This includes, for example, the aggregation of content with the intent of sexualizing minors.</p><br/>
+<p className="text-gray-500 text-[16px] ml-4">Some content on Bingo is subject to additional requirements. </p>
         </li>
         {/* <li>
 Privacy and Protecting Personal Information */}
 <li><strong className="text-[18px] text-gray-700 font-semibold">b-Privacy and Protecting Personal Information</strong><br/>
 <br/>
-<p className="text-gray-500 text-[16px] ml-4">-You are responsible for protecting members’ personal information you receive or process, and you must comply with all relevant legal requirements. This includes applicable data protection and privacy laws that govern the ways in which you can use Bingo user information. These laws may require that you post and comply with your own privacy policy, which must be accessible to Bingo users with whom you interact. Your privacy policy must be compatible with this policy and Bingo’s Terms of Use, and Bingo's Privacy Policy.</p><br/>
-<p className="text-gray-500 text-[16px] ml-4">-In particular, when you sell using our Services (subject to this Policy) , you may receive and determine what to do with certain personal information, such as when communicating with users and entering into transactions with buyers. This means you process personal information (for example, buyer name, email address, and shipping address) and, to the extent you do so, under Egyptian law, you are an independent controller of data relating to other users that you may have obtained through the Services. As a data controller (that is someone who decides what personal data is collected and the purpose you’ll use the data for) to the extent that you process user personal information outside of the Services, you may be required under applicable data protection and privacy laws to honor requests received from such users for data access, portability, correction, deletion, and objections to processing. Also, if you disclose personal information without the buyer’s proper consent, you are responsible for that unauthorized disclosure. This includes, for example, disclosures you make or unintentional data breaches. For example, you may receive a buyer’s email address or other information as a result of entering into a transaction with that buyer. This information may only be used for Bingo-related communications or for Bingo-facilitated transactions. You may not use this information for unsolicited commercial messages or unauthorized transactions. Without the buyer’s consent, and subject to other applicable Bingo policies and laws, you may not add any Bingo member to your email or physical mailing list, use that buyer’s identity for marketing, or obtain or retain any payment information. Please bear in mind that you're responsible for knowing the standard of consent required in any given instance. If Bingo and you are found to be joint data controllers of personal information, and if Bingo is sued, fined, or otherwise incurs expenses because of something that you did in your capacity as a joint data controller of buyer personal information, you agree to indemnify, defend and hold Bingo (and its employees, agents, consultants, subsidiaries, partners, affiliates, and licensors) harmless against any claims, costs, losses, damages, liabilities, judgements and expenses (including reasonable attorney fees) in connection with your processing of buyer personal information.</p><br/>
+<p className="text-gray-500 text-[16px] ml-4">You are responsible for protecting members’ personal information you receive or process, and you must comply with all relevant legal requirements. This includes applicable data protection and privacy laws that govern the ways in which you can use Bingo user information. These laws may require that you post and comply with your own privacy policy, which must be accessible to Bingo users with whom you interact. Your privacy policy must be compatible with this policy and Bingo’s Terms of Use, and Bingo's Privacy Policy.</p><br/>
+<p className="text-gray-500 text-[16px] ml-4">In particular, when you sell using our Services (subject to this Policy) , you may receive and determine what to do with certain personal information, such as when communicating with users and entering into transactions with buyers. This means you process personal information (for example, buyer name, email address, and shipping address) and, to the extent you do so, under Egyptian law, you are an independent controller of data relating to other users that you may have obtained through the Services. As a data controller (that is someone who decides what personal data is collected and the purpose you’ll use the data for) to the extent that you process user personal information outside of the Services, you may be required under applicable data protection and privacy laws to honor requests received from such users for data access, portability, correction, deletion, and objections to processing. Also, if you disclose personal information without the buyer’s proper consent, you are responsible for that unauthorized disclosure. This includes, for example, disclosures you make or unintentional data breaches. For example, you may receive a buyer’s email address or other information as a result of entering into a transaction with that buyer. This information may only be used for Bingo-related communications or for Bingo-facilitated transactions. You may not use this information for unsolicited commercial messages or unauthorized transactions. Without the buyer’s consent, and subject to other applicable Bingo policies and laws, you may not add any Bingo member to your email or physical mailing list, use that buyer’s identity for marketing, or obtain or retain any payment information. Please bear in mind that you're responsible for knowing the standard of consent required in any given instance. If Bingo and you are found to be joint data controllers of personal information, and if Bingo is sued, fined, or otherwise incurs expenses because of something that you did in your capacity as a joint data controller of buyer personal information, you agree to indemnify, defend and hold Bingo (and its employees, agents, consultants, subsidiaries, partners, affiliates, and licensors) harmless against any claims, costs, losses, damages, liabilities, judgements and expenses (including reasonable attorney fees) in connection with your processing of buyer personal information.</p><br/>
 </li>
 {/* <li>Communication Standards */}
 <li><strong className="text-[18px] text-gray-700 font-semibold">c-Communication Standards</strong><br/>
@@ -224,7 +224,7 @@ With Bingo's "Messages", you have the ability to communicate directly with your 
   <li>Interfering with a transaction or the business of another member.</li>
   <li>Exchanging personal contact, financial or other information for the purposes of making an off-platform transaction, including phone number, address, email, social media handles, external URLs, instructions for money transfer, QR codes, etc.</li>
 </ol>
-<strong>--Interference</strong><br/>
+<strong>Interference</strong><br/>
 Interference occurs when a member intentionally interferes with another member’s shop in order to drive away their business. Interference is strictly prohibited on Bingo. Examples of interference include:<br/>
 <ol className="list-decimal pl-5 space-y-1 text-gray-500 mt-2 ml-4">
   <li>Contacting another member via Messages to warn them away from a particular member, shop, or item.</li>
@@ -232,7 +232,7 @@ Interference occurs when a member intentionally interferes with another member�
   <li>Purchasing from a seller for the sole purpose of leaving a negative review.</li>
   <li>Creating or using an independent buyer account to maliciously upvote another shop’s negative reviews in order to position those reviews more prominently.</li>
 </ol>
-<strong>--Harassment and Discrimination</strong><br/>
+<strong>Harassment and Discrimination</strong><br/>
 Any use of Messages to harass other members is strictly prohibited. Similarly, Messages may not be used to support or glorify hatred or otherwise violate our Anti-Discrimination Policy. If you receive a Message that violates this policy, please let us know right away.<br/>
 </li>
 <li><strong className="text-[18px] text-gray-700 font-semibold">2-Forums and Teams</strong><br/>

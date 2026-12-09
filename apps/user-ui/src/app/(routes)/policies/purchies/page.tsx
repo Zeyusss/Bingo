@@ -72,10 +72,10 @@ export default function Home() {
 <section className="pb-[70px]">
   <h1 className="text-gray-700 font-bold text-2xl ml-2">Purchase Protection For Sellers </h1>
     <p className="text-gray-500 text-[16px] ml-4">
-       -Bingo's Purchase Protection program was built to ensure that buyers and sellers have a positive experience on Bingo. For eligible sellers, our program can <br />   &nbsp; offer a little extra peace of mind when cases arise. Bingo may cover buyer refunds for orders on any case arising from a qualified order. This page explains  <br />   &nbsp;&nbsp;how the Purchase Protection program works, and the types of items and transactions subject to the program.
+       Bingo's Purchase Protection program was built to ensure that buyers and sellers have a positive experience on Bingo. For eligible sellers, our program can <br />   &nbsp; offer a little extra peace of mind when cases arise. Bingo may cover buyer refunds for orders on any case arising from a qualified order. This page explains  <br />   &nbsp;&nbsp;how the Purchase Protection program works, and the types of items and transactions subject to the program.
       </p><br/>
       <p className="text-gray-500 text-[16px] ml-4">
-       -These terms are part of our Terms of Use. To qualify for the Bingo Purchase Protection program for sellers, you agree to these terms and our Terms of Use.  <br />   &nbsp;&nbsp;The Bingo Purchase Protection program for sellers is not an insurance policy, a warranty, nor a guarantee. Bingo will decide, in its sole discretion, if a  <br />   &nbsp;&nbsp;transaction is granted protection under the Bingo Purchase Protection program or not. Bingo reserves the right to change, suspend, or discontinue the <br />   &nbsp; program at any time, for any reason, and we will not be liable to you for the effect that any changes to the program may have on you. You have no legal <br />   &nbsp; claim under the program. In the event that Bingo does not refund the buyer, this will not affect the buyer's right to make claims against your shop. Your <br />   &nbsp; legal rights remain intact.
+       These terms are part of our Terms of Use. To qualify for the Bingo Purchase Protection program for sellers, you agree to these terms and our Terms of Use.  <br />   &nbsp;&nbsp;The Bingo Purchase Protection program for sellers is not an insurance policy, a warranty, nor a guarantee. Bingo will decide, in its sole discretion, if a  <br />   &nbsp;&nbsp;transaction is granted protection under the Bingo Purchase Protection program or not. Bingo reserves the right to change, suspend, or discontinue the <br />   &nbsp; program at any time, for any reason, and we will not be liable to you for the effect that any changes to the program may have on you. You have no legal <br />   &nbsp; claim under the program. In the event that Bingo does not refund the buyer, this will not affect the buyer's right to make claims against your shop. Your <br />   &nbsp; legal rights remain intact.
       </p>
       <ol className="list-decimal pl-5 space-y-1 text-gray-500 mt-2 ml-10">
   <li>About Bingo's Purchase Protection program for sellers</li>
@@ -85,13 +85,13 @@ export default function Home() {
 {/* section1 */}
         <section id="section1" className="pt-[100px]">
           <h2 className="text-2xl font-bold mb-4 text-gray-700">About Bingo's Purchase Protection program for sellers</h2>
-      <p className="text-gray-500 text-[16px] ml-4">-We understand that things can still go wrong even if a seller has taken all of the necessary steps to ensure a good buyer experience. Under Bingo's <br />   &nbsp; Purchase Protection program for sellers, Bingo helps qualified sellers resolve eligible cases. In these cases, where an order meets all of our requirements, <br />   &nbsp; Bingo may refund buyers for orders and sellers will not be held responsible. For more information about cases, please refer to our Cases Policy.
+      <p className="text-gray-500 text-[16px] ml-4">We understand that things can still go wrong even if a seller has taken all of the necessary steps to ensure a good buyer experience. Under Bingo's <br />   &nbsp; Purchase Protection program for sellers, Bingo helps qualified sellers resolve eligible cases. In these cases, where an order meets all of our requirements, <br />   &nbsp; Bingo may refund buyers for orders and sellers will not be held responsible. For more information about cases, please refer to our Cases Policy.
 Bingo's  <br />   &nbsp;&nbsp;Purchase Protection program for sellers applies to cases where the item does not arrive, or where there are disputes about listing accuracy. In general, it <br />   &nbsp; will not apply to cases concerning damaged items, however Bingo may cover a seller’s first case related to a damaged item in each calendar year.</p>
 <br/><br/>
-<p className="text-gray-500 text-[16px] ml-4">-For cases where the item does not arrive, Bingo Purchase Protection protects sellers for orders that are shipped within the stated processing time, but <br /> &nbsp;ultimately not received at their final destination or not received by the later date of the Estimated Delivery Date. Sellers who meet the eligibility criteria <br /> &nbsp;outlined here may not be held financially responsible for such cases that result in a buyer refund.</p><br/><br/>
-<p className="text-gray-500 text-[16px] ml-4">-For disputes about listing accuracy, Bingo Purchase Protection protects sellers for orders that match the listing description and photos, where a buyer <br /> &nbsp;claims it does not. Bingo does not cover orders that differ from the listing description, so, we strongly recommend using accurate photos and descriptions <br /> &nbsp;when listing an item.</p><br/><br/>
-<p className="text-gray-500 text-[16px] ml-4">-For cases where the item arrives damaged, Bingo Purchase Protection supports sellers with their first eligible case starting August 1, 2022 and once for<br /> &nbsp; each calendar year (January to December) thereafter. Otherwise, sellers are responsible for resolving cases where the buyer has reported that an item has <br /> &nbsp;&nbsp;arrived damaged. For this reason, we recommend packaging all items securely, and purchasing shipping insurance</p><br/><br/>
-<p className="text-gray-500 text-[16px] ml-4">-Sellers are also responsible for their independent warranty or return requirements under local applicable law.</p><br/><br/>,
+<p className="text-gray-500 text-[16px] ml-4">For cases where the item does not arrive, Bingo Purchase Protection protects sellers for orders that are shipped within the stated processing time, but <br /> &nbsp;ultimately not received at their final destination or not received by the later date of the Estimated Delivery Date. Sellers who meet the eligibility criteria <br /> &nbsp;outlined here may not be held financially responsible for such cases that result in a buyer refund.</p><br/><br/>
+<p className="text-gray-500 text-[16px] ml-4">For disputes about listing accuracy, Bingo Purchase Protection protects sellers for orders that match the listing description and photos, where a buyer <br /> &nbsp;claims it does not. Bingo does not cover orders that differ from the listing description, so, we strongly recommend using accurate photos and descriptions <br /> &nbsp;when listing an item.</p><br/><br/>
+<p className="text-gray-500 text-[16px] ml-4">For cases where the item arrives damaged, Bingo Purchase Protection supports sellers with their first eligible case starting August 1, 2022 and once for<br /> &nbsp; each calendar year (January to December) thereafter. Otherwise, sellers are responsible for resolving cases where the buyer has reported that an item has <br /> &nbsp;&nbsp;arrived damaged. For this reason, we recommend packaging all items securely, and purchasing shipping insurance</p><br/><br/>
+<p className="text-gray-500 text-[16px] ml-4">Sellers are also responsible for their independent warranty or return requirements under local applicable law.</p><br/><br/>,
    
       
 
@@ -100,7 +100,7 @@ Bingo's  <br />   &nbsp;&nbsp;Purchase Protection program for sellers applies to
         <section id="section2" className="pt-[100px] pb-[50px]">
           <h2 className="text-2xl font-bold mb-4 text-gray-700"> Order Eligibility Requirements</h2>
      <p className="text-gray-500 text-[16px] ml-4">
--Sellers may qualify for Bingo's Purchase Protection program if they take the steps detailed below. Meeting them does not guarantee coverage: Bingo decides each case on its own facts. <br />   &nbsp; Here's what you need to do to make sure your orders can qualify:
+Sellers may qualify for Bingo's Purchase Protection program if they take the steps detailed below. Meeting them does not guarantee coverage: Bingo decides each case on its own facts. <br />   &nbsp; Here's what you need to do to make sure your orders can qualify:
 </p>
 
 <ol className="list-decimal pl-5 space-y-1 text-gray-500 mt-2 ml-10">
@@ -115,11 +115,11 @@ Bingo's  <br />   &nbsp;&nbsp;Purchase Protection program for sellers applies to
 <br />
 
 <p className="text-gray-500 text-[16px] ml-4">
- -Sellers are responsible for refunding costs for orders that fall outside of these requirements, or are damaged in transit following the first case covered by <br />   &nbsp; Bingo. Bingo strongly recommends purchasing insurance when fulfilling your order for these reasons.
+ Sellers are responsible for refunding costs for orders that fall outside of these requirements, or are damaged in transit following the first case covered by <br />   &nbsp; Bingo. Bingo strongly recommends purchasing insurance when fulfilling your order for these reasons.
 </p>
 
 <p className="text-gray-500 text-[16px] ml-4">
- -If a seller has obtained third party insurance, or has carrier, and/or payment processor coverage, we ask that they first submit a claim to their primary  <br />   &nbsp;coverage. Bingo reserves the right to process a refund only where other coverages do not apply.
+ If a seller has obtained third party insurance, or has carrier, and/or payment processor coverage, we ask that they first submit a claim to their primary  <br />   &nbsp;coverage. Bingo reserves the right to process a refund only where other coverages do not apply.
 </p>
  
         </section>
