@@ -13,6 +13,7 @@ import Footer from "apps/user-ui/src/shared/components/homepage/Footer";
 import FilterSidebar from "apps/user-ui/src/shared/components/filters/FilterSidebar";
 import FilterButton from "apps/user-ui/src/shared/components/filters/FilterButton";
 import ProductListAnimator from "apps/user-ui/src/shared/components/animations/ProductListAnimator";
+import { sameFilters } from "apps/user-ui/src/utils/same-filters";
 
 const PageContent = () => {
   const router = useRouter();
@@ -77,6 +78,20 @@ const PageContent = () => {
 
   const sizes = ["XS", "S", "M", "L", "XL", "XXL"];
 
+  // What the filter state means, as one string. Two renders that would write the
+  // same URL produce the same key, so the effect below does not re-arm on a
+  // fresh array identity.
+  const filterKey = [
+    priceRange.join(","),
+    selectedCategories.join(","),
+    selectedColors.join(","),
+    selectedSizes.join(","),
+    selectedStatus.join(","),
+    page,
+    sortOption,
+    itemsToShow,
+  ].join("|");
+
   const updateURL = () => {
     const params = new URLSearchParams();
     params.set("priceRange", priceRange.join(","));
@@ -108,15 +123,19 @@ const PageContent = () => {
     }
 
     params.set("page", page.toString());
-    // Row 287: a write that would produce the query string already on screen is
-    // a no-op. Without this, every new array identity in the effect below buys
-    // another replace, and a replace that re-renders the page re-arms that
-    // effect. That loop was seen on a bare /offers visit; this route has the
-    // same shape and has not been seen to loop, and the guard is here because a
-    // write that reproduces the query string already on screen is never wanted.
-    const next = params.toString();
-    if (next === searchParams.toString()) return;
-    router.replace(`/products?${next}`);
+    // Row 287, hardened after /products threw "Maximum update depth exceeded"
+    // in CI: the write is a no-op when the URL already says what it would say.
+    //
+    // The comparison is by value and ignores order, because a string comparison
+    // of two freshly built URLs is only a fixed-point test if Next lands on a
+    // byte-identical query - and it does not have to. `page=1&priceRange=0,10000`
+    // and `priceRange=0,10000&page=1` are the same filters and two different
+    // strings, so the old guard replaced the URL, the replace re-rendered the
+    // page, the effect re-armed on the next array identity, and the guard kept
+    // saying yes. Comparing what each side means rather than how it is spelled
+    // is what makes this a fixed point.
+    if (sameFilters(params, searchParams)) return;
+    router.replace(`/products?${params.toString()}`);
   };
 
   const fetchFilteredProducts = async () => {
@@ -296,16 +315,12 @@ const PageContent = () => {
 
     updateURL();
     fetchFilteredProducts();
-  }, [
-    priceRange,
-    selectedCategories,
-    selectedColors,
-    selectedSizes,
-    page,
-    selectedStatus,
-    sortOption,
-    itemsToShow,
-  ]);
+    // Keyed by value, not by identity: these are arrays, and a re-render that
+    // hands back an equal-but-new one re-armed this effect for nothing. The
+    // effect reads the current arrays through the closure, so a key that only
+    // moves when the contents move is the whole fix - the same shape /offers
+    // took when row 287 fixed it there.
+  }, [filterKey]);
 
   useEffect(() => {
     const handler = setTimeout(

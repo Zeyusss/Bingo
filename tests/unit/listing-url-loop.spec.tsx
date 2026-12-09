@@ -91,9 +91,16 @@ jest.mock("apps/user-ui/src/shared/components/homepage/Footer", () => ({
   __esModule: true,
   default: () => null,
 }));
+// The sidebar is where a buyer's filter change enters the page, and it is also
+// the only handle a test has on the page's own setters. Capturing its props lets
+// a case hand the page an equal-but-new array, which is the identity the URL
+// writer used to be armed by.
 jest.mock("apps/user-ui/src/shared/components/filters/FilterSidebar", () => ({
   __esModule: true,
-  default: () => null,
+  default: (props: any) => {
+    (globalThis as any).__filterSidebar = props;
+    return null;
+  },
 }));
 jest.mock("apps/user-ui/src/shared/components/filters/FilterButton", () => ({
   __esModule: true,
@@ -101,6 +108,7 @@ jest.mock("apps/user-ui/src/shared/components/filters/FilterButton", () => ({
 }));
 
 import { rangeForCeiling, PRICE_SLIDER_MAX } from "apps/user-ui/src/configs/price-range";
+import { sameFilters } from "apps/user-ui/src/utils/same-filters";
 import OffersPage from "../../apps/user-ui/src/app/(routes)/offers/page";
 import ProductsPage from "../../apps/user-ui/src/app/(routes)/products/page";
 import TodaysDealsPage from "../../apps/user-ui/src/app/(routes)/todays-deals/page";
@@ -253,4 +261,84 @@ describe("row 287: a ceiling that really moves still writes once", () => {
       expect(replace).toHaveBeenCalledWith(`${route}?priceRange=0%2C1200&page=1`);
     });
   }
+});
+
+describe("/products: the URL guard is a fixed point, not a string comparison", () => {
+  // CI threw "Maximum update depth exceeded" on /products, from updateURL inside
+  // the filter effect. The writer compares what it would write against the query
+  // string already on screen, and a string comparison is only a fixed point if
+  // Next spells the query the way this page spells it. It does not have to:
+  // `categories=Books&page=1&priceRange=0,10000` and the order this page builds
+  // are the same filters and two different strings, so the write went out, the
+  // replace re-rendered the page, and the next array identity bought another.
+  //
+  // The case drives it the way the loop actually started: the page is on a
+  // shared link whose params are in another order, and something hands it an
+  // equal-but-new array. At master the effect runs on that identity, the string
+  // comparison sees a different order, and the page rewrites the URL it is
+  // already on. Here the filter state is keyed by value, so the effect does not
+  // run at all.
+  it("does not rewrite filters it already shows when they are spelled in another order", async () => {
+    currentQuery = "categories=Books&page=1&priceRange=0,10000";
+    render(<ProductsPage />);
+    await settle();
+
+    const sidebar = (globalThis as any).__filterSidebar;
+    expect(sidebar).toBeTruthy();
+    const before = dataFetches().length;
+
+    await act(async () => {
+      sidebar.setPriceRange([...sidebar.priceRange]);
+    });
+    await settle();
+
+    expect(replace).not.toHaveBeenCalled();
+    expect(dataFetches()).toHaveLength(before);
+  });
+
+  it("still writes when a filter really changes", async () => {
+    currentQuery = "priceRange=0,10000&page=1";
+    render(<ProductsPage />);
+    await settle();
+
+    const sidebar = (globalThis as any).__filterSidebar;
+    await act(async () => {
+      sidebar.setPage(2);
+    });
+    await settle();
+
+    expect(replace).toHaveBeenCalledTimes(1);
+    expect(replace.mock.calls[0][0]).toContain("page=2");
+  });
+});
+
+describe("a string comparison is not the fixed point the guard needs", () => {
+  const built = (q: string) => new URLSearchParams(q);
+
+  it("two spellings of one filter set are different strings", () => {
+    const current = "categories=Books&page=1&priceRange=0,10000";
+    const next = "priceRange=0,10000&categories=Books&page=1";
+    expect(next).not.toBe(current);
+    expect(sameFilters(built(next), built(current))).toBe(true);
+  });
+});
+
+describe("sameFilters compares what the two query strings mean", () => {
+  const p = (q: string) => new URLSearchParams(q);
+
+  it("treats a different order as the same filters", () => {
+    expect(sameFilters(p("page=1&priceRange=0,10000"), p("priceRange=0,10000&page=1"))).toBe(true);
+  });
+
+  it("treats an absent parameter and an empty one as the same filter", () => {
+    expect(sameFilters(p("page=1"), p("page=1&categories="))).toBe(true);
+  });
+
+  it("sees a changed value", () => {
+    expect(sameFilters(p("page=1"), p("page=2"))).toBe(false);
+  });
+
+  it("sees a parameter that only one side carries a value for", () => {
+    expect(sameFilters(p("page=1"), p("page=1&sizes=M"))).toBe(false);
+  });
 });
