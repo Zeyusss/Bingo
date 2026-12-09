@@ -184,14 +184,20 @@ jobs:
       # run its postinstall here.
       - run: npx prisma generate
 
-      # This is the only reason the unit job needs a real server:
-      # tests/unit/chat-bus-presence.spec.ts starts its own Redis on a free port,
-      # because a mocked bus cannot show a frame crossing between two socket
-      # servers and that crossing is the assertion. ubuntu-latest ships no Redis,
-      # and the spec fails with a message naming REDIS_TEST_BIN if it finds none.
+      # The unit job needs a real redis-server, and four suites need it, not one:
+      #   tests/unit/chat-bus-presence.spec.ts
+      #   tests/unit/limiter-redis-integration.spec.ts
+      #   tests/unit/gateway-api-limiter-route-class.spec.ts
+      #   tests/unit/gateway-dashboard-limiter-route-class.spec.ts
+      # Each starts its own Redis on a free port, because a mock cannot show what they
+      # assert: a frame crossing between two socket servers, whether the limiters' Lua
+      # scripts run, and which key a limiter actually writes. ubuntu-latest ships no Redis. Without the binary these suites
+      # FAIL HARD, with a message naming REDIS_TEST_BIN, instead of skipping, because a
+      # quiet skip is how the guarantee stops being tested. So removing this install
+      # turns 19 tests in those four suites red; it does not leave them green.
       # The version is echoed so a failure that turns on a Lua or TIME semantic
       # can be read off the run rather than inferred later.
-      - name: Install Redis for the live-bus spec
+      - name: Install redis-server for the unit suites that start their own Redis
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends redis-server
