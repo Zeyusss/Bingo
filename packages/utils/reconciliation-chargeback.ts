@@ -150,6 +150,57 @@ export const chargebackLossRecorded = (order: {
   return Boolean(order.chargebackLostAt) || lostMinor > 0;
 };
 
+/**
+ * The same question as a filter: the rows on which no loss is recorded.
+ *
+ * Written here, beside the function, because the two are one fact. A filter that asked the
+ * marker alone was the second answer to it, and it failed in the direction that costs money:
+ * a row carrying the amount with the marker never written stayed in the refund queue asking
+ * a person to send a refund that the hand-payout guard refuses to pay, because
+ * `chargebackLossRecorded` answers true on the amount by itself.
+ *
+ * Both columns are asked, with both arms, because on Mongo an optional field that was never
+ * written is absent rather than null (`packages/libs/mongo/unset.ts`), and an amount of zero
+ * is not a loss either. Put it in an AND array: it is itself an AND of two OR clauses.
+ */
+export const chargebackLossAbsentWhere = () => ({
+  AND: [
+    unset("chargebackLostAt"),
+    {
+      OR: [
+        { chargebackLostMinor: null },
+        { chargebackLostMinor: { isSet: false } },
+        { chargebackLostMinor: { lte: 0 } },
+      ],
+    },
+  ],
+});
+
+/**
+ * The same question as a filter, answered the other way: the rows the bank has already
+ * taken the money back on.
+ *
+ * `chargebackLossRecorded` is the function; this is the clause that asks it of a write's
+ * where. A write that decides "no refund is owed" from the loss it read has to make that
+ * decision part of the write too, or a loss landing in between queues a refund on a payment
+ * the bank already returned.
+ */
+export const chargebackLossRecordedWhere = () => ({
+  OR: [
+    { chargebackLostAt: { isSet: true, not: null } },
+    { chargebackLostMinor: { gt: 0 } },
+  ],
+});
+
+/**
+ * The one sentence a cancellation writes when the bank already returned the money.
+ *
+ * Exported so the cancel route's answer and the claim's note cannot drift: the buyer
+ * reads one of them and the row keeps the other.
+ */
+export const CHARGEBACK_LOSS_NO_REFUND_NOTE =
+  "No refund is owed: the buyer's bank already returned this payment when the chargeback was lost.";
+
 export const handPayoutBlockedByDispute = (order: {
   needsReconciliationAt?: Date | string | null;
   reconciliationReason?: string | null;

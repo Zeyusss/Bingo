@@ -103,6 +103,77 @@ beforeEach(() => {
 });
 
 describe("getRefundsNeedingAttention", () => {
+  // Row 1292. The queue's chargeback exclusion asked the marker alone, while the
+  // hand-payout guard asks `chargebackLossRecorded`, which answers true on the amount by
+  // itself. So a row carrying the amount with no marker stayed in the queue asking a
+  // person to send money the bank had already taken, and the payout of that same money
+  // was refused when they tried. Matching the clause here the way the store would is what
+  // keeps the case about the filter rather than about the shape of the object literal.
+  const clauseMatches = (clause: Record<string, any>, row: Record<string, any>): boolean =>
+    Object.entries(clause).every(([key, value]) => {
+      if (key === "AND") return (value as any[]).every((part) => clauseMatches(part, row));
+      if (key === "OR") return (value as any[]).some((part) => clauseMatches(part, row));
+      const cell = row[key];
+      if (value && typeof value === "object") {
+        if ("isSet" in value) return value.isSet === (cell !== undefined && cell !== null);
+        if ("lte" in value) return typeof cell === "number" && cell <= value.lte;
+        if ("in" in value) return (value.in as unknown[]).includes(cell);
+        if ("notIn" in value) return !(value.notIn as unknown[]).includes(cell);
+      }
+      return (cell ?? null) === value;
+    });
+
+  it("leaves out an order whose loss is recorded as an amount with no marker", async () => {
+    await call();
+
+    const where = db.orders.findMany.mock.calls[0][0].where;
+    const queued = (row: Record<string, any>) =>
+      where.isDeleted === (row.isDeleted ?? false) &&
+      where.OR.some((arm: any) => clauseMatches(arm, row));
+
+    // The shape that used to slip through: the amount, with the marker never written.
+    expect(queued({ refundStatus: "manual", chargebackLostMinor: 25000 })).toBe(false);
+    // The marker alone is still excluded.
+    expect(queued({ refundStatus: "manual", chargebackLostAt: new Date() })).toBe(false);
+    // Both together, which is what the close writes.
+    expect(
+      queued({ refundStatus: "manual", chargebackLostAt: new Date(), chargebackLostMinor: 25000 }),
+    ).toBe(false);
+    // An amount of zero is not a loss, and an ordinary owed refund is still the queue's work.
+    expect(queued({ refundStatus: "manual", chargebackLostMinor: 0 })).toBe(true);
+    expect(queued({ refundStatus: "manual" })).toBe(true);
+  });
+
+  it("tells a person why a stuck row carrying a loss is listed, instead of offering work", async () => {
+    // The row is listed on purpose: row 1298 tracks the missing exit. What it must not do is
+    // read like work, because the hand-payout guard refuses it - a person pressing it gets a
+    // 409 and files a support ticket for a row that says nothing is owed.
+    db.orders.findMany.mockResolvedValue([
+      {
+        id: "order-1",
+        status: "Cancelled",
+        paymentMethod: "Credit Card",
+        total: 300,
+        refundStatus: "pending",
+        refundAttempts: REFUND_QUEUE_STUCK_ATTEMPTS,
+        refundOwedMinor: 30000,
+        refundSettledMinor: 0,
+        chargebackLostAt: new Date(),
+        chargebackLostMinor: 30000,
+      },
+    ]);
+
+    const res = await call();
+
+    const row = body(res).orders[0];
+    expect(row.handPayoutBlocked).toBe(
+      "The bank already took this payment back, so nothing is owed. This row is listed so it can be reported.",
+    );
+    expect(row.handPayoutBlockedLost).toBe(true);
+    expect(row.canSettle).toBe(false);
+    expect(row.settleKind).toBeNull();
+  });
+
   it("holds the refunds a person has to act on, and the ones retrying cannot fix", async () => {
     await call();
 
@@ -117,14 +188,29 @@ describe("getRefundsNeedingAttention", () => {
     const isSetFields = [...JSON.stringify(where).matchAll(/"([A-Za-z]+)":\{"isSet"/g)].map(
       (match) => match[1],
     );
-    expect(isSetFields).toEqual(["chargebackLostAt"]);
+    expect(isSetFields).toEqual(["chargebackLostAt", "chargebackLostMinor"]);
     // The owed-refund statuses, minus the orders the bank already took the money
     // back on: a lost chargeback is recorded on the order and carried in the ledger,
-    // so a row here would ask a person to send money that is not owed.
+    // so a row here would ask a person to send money that is not owed. Both loss
+    // columns are asked, because `chargebackLossRecorded` answers true on the amount
+    // alone - a filter on the marker by itself is a second answer to one fact, and it
+    // fails in the direction that costs money: the queue asks a person to send a
+    // refund the hand-payout guard refuses to pay.
     expect(where.OR).toContainEqual({
       AND: [
         { refundStatus: { in: [...REFUND_QUEUE_STATUSES] } },
-        { OR: [{ chargebackLostAt: null }, { chargebackLostAt: { isSet: false } }] },
+        {
+          AND: [
+            { OR: [{ chargebackLostAt: null }, { chargebackLostAt: { isSet: false } }] },
+            {
+              OR: [
+                { chargebackLostMinor: null },
+                { chargebackLostMinor: { isSet: false } },
+                { chargebackLostMinor: { lte: 0 } },
+              ],
+            },
+          ],
+        },
       ],
     });
     // A "pending" refund that the job has retried this many times is not still
@@ -187,7 +273,21 @@ describe("getRefundsNeedingAttention", () => {
     expect(where.OR[0]).toEqual({
       AND: [
         { refundStatus: { in: [...REFUND_QUEUE_STATUSES] } },
-        { OR: [{ chargebackLostAt: null }, { chargebackLostAt: { isSet: false } }] },
+        // The chargeback exclusion is the shared clause now, and that clause is an AND of
+        // its own, so it sits here as a nested entry rather than inline: both columns that
+        // answer "did the bank take this money" are asked.
+        {
+          AND: [
+            { OR: [{ chargebackLostAt: null }, { chargebackLostAt: { isSet: false } }] },
+            {
+              OR: [
+                { chargebackLostMinor: null },
+                { chargebackLostMinor: { isSet: false } },
+                { chargebackLostMinor: { lte: 0 } },
+              ],
+            },
+          ],
+        },
       ],
     });
     expect(where.OR[1]).toEqual({

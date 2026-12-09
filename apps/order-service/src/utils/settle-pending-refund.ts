@@ -2,6 +2,7 @@
 // order-lifecycle.job.ts unchanged, so it can be loaded without the cron, lock and
 // provider-client imports that module carries: the job re-exports it.
 import { unset } from "@packages/libs/mongo/unset";
+import { chargebackLossAbsentWhere } from '@packages/utils/reconciliation-chargeback';
 import { orderTotalMinor } from './order-refund-record';
 import { refundStillOwedMinor } from '@packages/utils/order-status';
 import { buyerRefundCopy, refundMethodFor, type BuyerRefundState, type SettleState } from './buyer-refund-copy';
@@ -70,6 +71,12 @@ export const PENDING_REFUND_SELECT = {
   refundNote: true,
   refundOwedMinor: true,
   refundSettledMinor: true,
+  // The loss columns the sweep's where now asks about. The projection is shared with the
+  // CLI and with every reader of a row this sweep hands on, and a projection that cannot
+  // see the loss cannot show that the exclusion is doing anything: the row would read as
+  // an ordinary owed refund with no way to tell it from one the bank already returned.
+  chargebackLostAt: true,
+  chargebackLostMinor: true,
 } as const;
 
 export type PendingRefundOrder = {
@@ -89,6 +96,11 @@ export type PendingRefundOrder = {
   // The money that has actually gone back. The amount a person still owes is
   // measured against it, because the recorded cap never moves once written.
   refundSettledMinor?: number | null;
+  // The loss the close records. Declared because the mover guards itself: a row the bank
+  // already took back must not be claimed, whether it arrived from the sweep, from the
+  // manual CLI, or from a caller not yet written.
+  chargebackLostAt?: Date | string | null;
+  chargebackLostMinor?: number | null;
 };
 
 export type SettleRefundDeps = {
@@ -234,9 +246,18 @@ export const settlePendingRefund = async (
       where: {
         id: order.id,
         refundStatus: 'pending',
-        ...(attempts === 0
-          ? { AND: [unset('refundAttempts'), unset('refundLastAttemptAt')] }
-          : { refundAttempts: attempts }),
+        // The mover asks the loss itself rather than trusting each caller to have asked.
+        // The sweep's own where excludes a lost row and the CLI reads the same projection,
+        // but a guard at the thing that reads the row is what stops the next caller being
+        // written without one. `chargebackLossAbsentWhere` is an AND of two OR clauses, so
+        // it goes inside the same AND array as the attempt clause: a second top-level AND
+        // would replace the first.
+        AND: [
+          ...(attempts === 0
+            ? [unset('refundAttempts'), unset('refundLastAttemptAt')]
+            : [{ refundAttempts: attempts }]),
+          chargebackLossAbsentWhere(),
+        ],
       },
       data: { refundAttempts: attempts + 1, refundLastAttemptAt: new Date(now) },
     });

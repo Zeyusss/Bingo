@@ -28,6 +28,9 @@ import { recordReconciliation, refundIsUnsettled } from "../../utils/reconciliat
 import { unset } from "@packages/libs/mongo/unset";
 import { closeSupersededExpiryWorkItem } from "../../utils/order-expiry-escalation";
 import {
+  CHARGEBACK_LOSS_NO_REFUND_NOTE,
+  chargebackLossAbsentWhere,
+  chargebackLossRecorded,
   chargebackLossStampWhere,
   chargebackWinClearData,
   handPayoutBlockedByDispute,
@@ -1392,6 +1395,15 @@ export const createOrder = async (
                 needsReconciliationAt: now,
                 reconciliationReason: DISPUTE_RECONCILIATION_REASON,
                 reconciliationKind: "dispute",
+                // The stamp can land on a row that already carries a loss from an earlier
+                // dispute on the same payment: the second arm of the where matches exactly
+                // that row, a loss recorded and not this dispute's. Stamping alone would
+                // leave the earlier figure in place while the marker named this dispute, and
+                // the figure is what the hand-payout guard reads. Clear both columns with
+                // the marker, the way a win does, so the row says what is true: no loss is
+                // recorded on this payment, and this dispute is the one being stamped.
+                chargebackLostAt: null,
+                chargebackLostMinor: null,
                 // The loss record's identity, so the stamp can tell this dispute from
                 // the next one on the same payment, and from its own re-delivery.
                 chargebackDisputeId: dispute.id,
@@ -4190,6 +4202,16 @@ export const getReconciliationQueue = async (
 // retried past the point where retrying can help, which look exactly like a
 // refund still in flight unless they are listed separately.
 export const REFUND_QUEUE_STATUSES = ["manual", "manual_pending"] as const;
+
+/**
+ * What a row says when it is listed with nothing left to do: a refund that stopped retrying
+ * on a payment the bank already took back. The row stays visible so a person can see and
+ * report it (the missing exit is tracked as row 1298). It is not work, and the hand-payout
+ * guard refuses it, so the sentence must not read like an instruction: a row that reads like
+ * work whose first move is a 409 is a support ticket.
+ */
+export const REFUND_QUEUE_LISTED_AFTER_LOSS_NOTE =
+  "The bank already took this payment back, so nothing is owed. This row is listed so it can be reported.";
 // The reconciliation job retries a pending refund on a fixed backoff:
 // REFUND_RETRY_BACKOFF_MS in order-lifecycle.job.ts has four steps, so the
 // attempt count that never gets a backoff - the first one the job will not
@@ -4254,10 +4276,11 @@ export const getRefundsNeedingAttention = async (
             // Not an order the bank already took the money back on. A display rule,
             // not money: the loss is recorded on the order and the seller's side of it
             // is the ledger's, so a row here would ask a person to send a refund that
-            // is not owed. The absent-or-null pair rather than `chargebackLostAt:
-            // null`, because the column is optional and a field never written is
-            // absent on Mongo, which a plain null does not match.
-            unset("chargebackLostAt"),
+            // is not owed. Asked through the shared clause rather than through this
+            // column, because the guard answers on the amount by itself: a row carrying
+            // the amount with the marker never written would stay in this queue and the
+            // payout of it would then be refused when the person tried.
+            chargebackLossAbsentWhere(),
           ],
         },
         {
@@ -4267,10 +4290,21 @@ export const getRefundsNeedingAttention = async (
           // refund the provider may still be sending that a case then refused is not
           // work for a person either, and this arm reads the order's status alone just
           // as that one does (row 905's review, one arm over).
+          // No loss clause here, and the asymmetry is deliberate. This arm exists for a row
+          // that has run out of retries and has nobody else to settle it: a row that is
+          // pending with a loss and four attempts is a row with no exit, and hiding it would
+          // turn something a person can see and report into something nothing shows. The
+          // missing exit is tracked as row 1298. The hand-payout guard already refuses the
+          // payout on the loss, so what shows here is a display, not a way to send money.
           ...(refusedOrderIds.length ? { id: { notIn: refusedOrderIds } } : {}),
         },
         // The order a case decided and nobody has settled yet, whatever the
         // provider's own event wrote on the row afterwards.
+        //
+        // This arm keeps no loss clause for the same reason as the arm above: a case that
+        // decided a refund on a payment the bank then took back still has to be visible so a
+        // person can close it, and the hand-payout guard refuses the payout on the loss. A
+        // display is not a payout.
         ...(caseOrderIds.length ? [{ id: { in: caseOrderIds } }] : []),
       ],
     };
@@ -4329,9 +4363,22 @@ export const getRefundsNeedingAttention = async (
         // action the route will not take - and cannot tell a person to send money
         // the bank already took back.
         const disputeBlock = handPayoutBlockedByDispute(order);
+        // A row pending with a loss and no retries left has no exit, and it is listed on
+        // purpose so it can be seen and reported (row 1298). Its message says that instead
+        // of the refusal, because a person should not have to press a row to learn that
+        // nothing is owed.
+        const listedAfterLoss =
+          disputeBlock.blocked &&
+          disputeBlock.lost &&
+          order.refundStatus === "pending" &&
+          Number(order.refundAttempts ?? 0) >= REFUND_QUEUE_STUCK_ATTEMPTS;
         return {
         ...order,
-        handPayoutBlocked: disputeBlock.blocked ? disputeBlock.message : null,
+        handPayoutBlocked: disputeBlock.blocked
+          ? listedAfterLoss
+            ? REFUND_QUEUE_LISTED_AFTER_LOSS_NOTE
+            : disputeBlock.message
+          : null,
         // Lost or merely open: the row says which, because only one of the two
         // means the money has actually gone back.
         handPayoutBlockedLost: disputeBlock.blocked ? disputeBlock.lost : null,
@@ -5158,11 +5205,19 @@ export const cancelOrder = async (
     // order - is cancelled and restocked with nothing to refund, and the
     // provider is never asked for a refund that was never paid.
     const nothingWasPaid = order.status !== "Paid";
+    // Whether the bank already took this payment back. A lost chargeback means the buyer
+    // has the money, so this cancellation owes nothing and must not queue a refund: the
+    // unattended sweep would try to send it, and a person would be asked to send it too.
+    // The claim asks the same question of the write, so a loss landing in between makes
+    // this claim match nothing instead of queueing a refund.
+    const lossRecorded = chargebackLossRecorded(order);
     let refundResult;
     try {
       refundResult = nothingWasPaid
         ? { refunded: false, pending: false, message: "Nothing was paid on this order." }
-        : await processRefund({
+        : lossRecorded
+          ? { refunded: false, pending: false, message: CHARGEBACK_LOSS_NO_REFUND_NOTE }
+          : await processRefund({
             id: order.id,
             paymentMethod: order.paymentMethod,
             paymentIntentId: order.paymentIntentId,
@@ -5491,11 +5546,13 @@ export const cancelOrder = async (
       ? nothingWasPaid
         ? null
         : "manual"
-      : refundResult?.refunded
-        ? "refunded"
-        : refundResult?.pending
-          ? "pending"
-          : "manual";
+      : lossRecorded
+        ? null
+        : refundResult?.refunded
+          ? "refunded"
+          : refundResult?.pending
+            ? "pending"
+            : "manual";
     // The row is what the buyer's page, the refund queue and a case all read, so
     // a write that did not land is not a log line: the money moved and the order
     // says nothing about it, and a case on this order can still decide a refund
@@ -5627,7 +5684,9 @@ export const cancelOrder = async (
       !refundRecorded && outcome === "refunded" ? "pending" : outcome;
     return res.status(200).json({
       success: true,
-      message: cancelledMessage(outcome, order.id, by, refundMethodFor(order), !refundRecorded),
+      message: lossRecorded
+        ? CHARGEBACK_LOSS_NO_REFUND_NOTE
+        : cancelledMessage(outcome, order.id, by, refundMethodFor(order), !refundRecorded),
       refund:
         buyerOutcome !== outcome && refundResult
           ? { ...refundResult, buyerOutcome }
