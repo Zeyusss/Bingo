@@ -15,6 +15,10 @@
 // under the same key.
 import { handPayoutBlockedByDispute } from "@packages/utils/reconciliation-chargeback";
 import { COMPLETION_REFUSED_RECONCILIATION_REASON } from "@packages/utils/reconciliation-reason";
+import {
+  RELEASE_REFUSED_EARNING_UNKNOWN,
+  RELEASE_REFUSED_FEE_ABOVE_KEPT,
+} from "@packages/utils/release-refusal";
 import { captureStateAtProvider } from "./payment-capture";
 import prisma from "@packages/libs/prisma";
 import { buyerRefundCopy, refundMethodFor } from "./buyer-refund-copy";
@@ -1678,9 +1682,17 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
             logger.info(
               `Case ${input.caseId} was the last open case on order ${existing.orderId}: released ${releaseOutcome.amountMinor} minor units once.`,
             );
-          } else if (releaseOutcome.reason === "earning_unknown") {
+          } else if (releaseOutcome.reason === RELEASE_REFUSED_EARNING_UNKNOWN) {
             logger.warning(
               `Order ${existing.orderId} has no recorded fee, so its earning is unknown and nothing was released. The case is closed; a person has to settle the money.`,
+            );
+          } else if (releaseOutcome.reason === RELEASE_REFUSED_FEE_ABOVE_KEPT) {
+            // A different cause and a different sentence: the fee is on the order and
+            // is bigger than what it kept, so there is nothing to pay out until someone
+            // looks at it. Logged as "no recorded fee" it would send the next reader
+            // after a field that is there.
+            logger.warning(
+              `Order ${existing.orderId} has a platform fee larger than the amount it kept, so its earning is negative and nothing was released. The case is closed; a person has to settle the money.`,
             );
           }
           return { capRefusal: null };

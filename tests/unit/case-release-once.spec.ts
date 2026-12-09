@@ -4,6 +4,7 @@
 // the same order, and a release of an amount nobody knows - plus the reopen cycle,
 // which is the one a per-cycle reading would get wrong.
 const { releaseOrderMoneyIfLastCaseClosed } = require("../../apps/order-service/src/utils/case-release");
+const { releaseRefusalSentence } = require("../../packages/utils/release-refusal");
 
 const NOW = new Date("2026-12-08T09:00:00Z");
 
@@ -176,6 +177,38 @@ describe("releasing an order's money when its last case closes", () => {
       where: { id: "order-1" },
       data: { releaseRefusedAt: NOW, releaseRefusedReason: "earning_unknown", releaseRefusedCaseId: "case-1" },
     });
+    expect(tx.case_events.create).not.toHaveBeenCalled();
+  });
+
+  it("names the fee that is bigger than the amount kept, and the operator is told so", async () => {
+    // The order is the one tests/unit/seller-negative-fee-share.spec.ts:66-72 pins as
+    // real (row 1053 / issue #1063): charged 10.00 after a 990.00 coupon, carrying 50.00
+    // of the session fee, so the seller's earning is -40.00. Every reader used to drop
+    // that negative. The release stamped it earning_unknown, so the admin queue told an
+    // operator "no platform fee is recorded on this order" about an order whose fee is
+    // recorded and pinned by that spec. Two causes, two reasons.
+    const tx = txFor({
+      openCases: 0,
+      order: order({ total: 10, discountAmount: 990, platformFeeMinor: 5000 }),
+    });
+
+    const outcome = await release(tx);
+
+    expect(outcome).toEqual({ released: false, amountMinor: 0, reason: "fee_above_kept_amount" });
+    expect(tx.orders.updateMany).toHaveBeenCalledWith({
+      where: { id: "order-1" },
+      data: {
+        releaseRefusedAt: NOW,
+        releaseRefusedReason: "fee_above_kept_amount",
+        releaseRefusedCaseId: "case-1",
+      },
+    });
+    // What the queue prints for it, from the same token: the fee is bigger than the
+    // amount the order kept, not missing.
+    expect(releaseRefusalSentence(outcome.reason)).toContain(
+      "larger than the amount the order kept",
+    );
+    expect(releaseRefusalSentence(outcome.reason)).not.toContain("no platform fee");
     expect(tx.case_events.create).not.toHaveBeenCalled();
   });
 

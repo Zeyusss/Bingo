@@ -2647,6 +2647,26 @@ const ORDER_LINE_VIEW = {
 // find the order the buyer just placed.
 const ORDER_SESSION_VIEW = { sessionId: true } as const;
 
+// The refusal a person has to settle, and where an admin reads it.
+//
+// A release refused on an order a person owes carries why, which case's close
+// asked and when, and the schema's own comment on those columns said "Nothing
+// reads it yet": the mark was written and no screen carried it, so an admin
+// looking at a held order saw the order and no reason on it. The admin orders
+// queue is where that order is listed, so the three fields travel with its rows.
+//
+// Admin only, and deliberately not in ORDER_LINE_VIEW: a refusal names a case
+// decision and an internal queue, which is operator vocabulary. The buyer's page
+// and the seller's list spread the same line view, and neither has any business
+// carrying it. Exported so the projection spec can assert the select and the
+// response against this one list: a case that names the fields by hand covers the
+// ones it names, and this list is what a later edit grows.
+export const ORDER_ADMIN_RELEASE_REFUSAL_VIEW = {
+  releaseRefusedReason: true,
+  releaseRefusedCaseId: true,
+  releaseRefusedAt: true,
+} as const;
+
 // The six fields the three order pages render. The address row also carries its
 // owner's user id, a label and a default flag; none of that belongs in an order.
 const ORDER_ADDRESS_VIEW = {
@@ -3966,6 +3986,9 @@ export const getAdminOrders = async (
         // role and flags and the shop's address, seller id and social links.
         select: {
           ...orderLineView("admin"),
+          // The refusal mark, so the queue can say why a held order is held. Read
+          // only: no handler here writes it, and the release itself is untouched.
+          ...ORDER_ADMIN_RELEASE_REFUSAL_VIEW,
           // The two money columns this list feeds (the Payments page's "Seller
           // Earning" and "Admin Fee") are answered here rather than in the
           // browser, from the same module the seller's Payments page uses. The
@@ -3993,7 +4016,10 @@ export const getAdminOrders = async (
         // nobody paid.
         const money = countsAsSale(order) ? orderMoneyOf(order) : null;
         return {
-          ...orderResponse(order, orderLineView("admin")),
+          ...orderResponse(order, {
+            ...orderLineView("admin"),
+            ...ORDER_ADMIN_RELEASE_REFUSAL_VIEW,
+          }),
           user: order.user ? pickFields(order.user, ORDER_ADMIN_BUYER_VIEW) : null,
           shop: order.shop ? pickFields(order.shop, ORDER_ADMIN_SHOP_VIEW) : null,
           platformFee: money ? money.platformFee : null,
