@@ -21,33 +21,17 @@ import { ORDER_EXPIRY_QUEUE } from "../../utils/order-expiry-escalation";
 
 const logger = createLogger("order-service");
 
-// What the payment did, in the words the person is recording. A closed set, because the
-// point of the column is that the next reader can tell one finding from another; a free-text
-// field would put "no payment" and "payment not taken" in the same column as two different
-// strings. The note is where anything else goes.
-export const WORK_ITEM_DECISIONS = [
-  // The provider shows the payment went through. The order still has to be completed or
-  // refunded through its own route; this records the finding, not the action.
-  "payment_taken",
-  // The provider shows nothing was ever taken, so there is nothing to refund.
-  "no_payment_taken",
-  // The money went back to the buyer, by this platform or by hand at the provider.
-  "payment_refunded",
-  // The payment still cannot be established. Recorded rather than hidden: a row decided as
-  // unknown is a fact about the row, and it leaves the queue with that fact on it.
-  "still_unknown",
-] as const;
+import {
+  WORK_ITEM_DECISIONS,
+  decisionSentence,
+  isWorkItemDecision,
+  type WorkItemDecision,
+} from "@packages/utils/reconciliation-work-decisions";
 
-export type WorkItemDecision = (typeof WORK_ITEM_DECISIONS)[number];
-
-const DECISION_SENTENCE: Record<WorkItemDecision, string> = {
-  payment_taken: "the payment went through",
-  no_payment_taken: "nothing was ever taken",
-  payment_refunded: "the money went back to the buyer",
-  still_unknown: "the payment still cannot be established",
-};
-
-export const decisionSentence = (decision: WorkItemDecision): string => DECISION_SENTENCE[decision];
+// Re-exported so the route layer and the screen's spec read the one definition rather than a
+// second copy of the list.
+export { WORK_ITEM_DECISIONS, decisionSentence };
+export type { WorkItemDecision };
 
 // A note that says nothing is not a note. Ten characters is short enough for "no payment at
 // Stripe" and long enough that an empty string or a single letter cannot stand in for a
@@ -85,6 +69,37 @@ export const getReconciliationWorkItems = async (req: any, res: Response, next: 
       }),
       prisma.reconciliation_work_items.count({ where }),
     ]);
+
+    // How the decided rows left, grouped by what the person found. `still_unknown` is a
+    // legitimate decision, and it must not become the default: if most rows leave as it, the
+    // mechanism has failed quietly, and this is the figure that says so.
+    //
+    // All-time unless ?since= names a start, and the response says which window it answered
+    // for. All-time is enough to notice the failure - a queue that has stopped producing
+    // decisions at all still shows nothing, and one that only ever records still_unknown
+    // shows it in a single number - but a window is what makes the figure comparable week to
+    // week, so the parameter is here rather than a second endpoint later.
+    const sinceRaw = req.query?.since ? new Date(String(req.query.since)) : null;
+    const since = sinceRaw && !Number.isNaN(sinceRaw.getTime()) ? sinceRaw : null;
+    const decided = await prisma.reconciliation_work_items.groupBy({
+      by: ["decision"],
+      where: {
+        queue: ORDER_EXPIRY_QUEUE,
+        decidedAt: since ? { gte: since } : { isSet: true },
+      },
+      _count: { _all: true },
+    });
+    const decisions: Record<string, number> = {};
+    for (const entry of decided ?? []) {
+      const key = String(entry.decision ?? "unknown");
+      decisions[key] = Number((entry as any)._count?._all ?? 0);
+    }
+
+    // Past due and still undecided. The due time is what tells an aging row from a fresh one,
+    // and a count is the figure a person can read without opening the queue.
+    const overdue = await prisma.reconciliation_work_items.count({
+      where: { queue: ORDER_EXPIRY_QUEUE, dueAt: { lt: new Date() }, AND: [unset("decidedAt")] },
+    });
 
     const orderIds = items.map((item: any) => String(item.subjectId));
     const orders = orderIds.length
@@ -124,6 +139,12 @@ export const getReconciliationWorkItems = async (req: any, res: Response, next: 
       currentPage: page,
       totalPages: Math.ceil(total / limit),
       total,
+      overdue,
+      // Decided rows by what was found, so the shape of the record is visible without a
+      // second query: a queue where still_unknown dominates has stopped doing its job.
+      // `decisionsSince` is the window those counts cover, or null for all-time.
+      decisions,
+      decisionsSince: since ? since.toISOString() : null,
     });
   } catch (error) {
     return next(error);
@@ -190,7 +211,7 @@ export const decideReconciliationWorkItem = async (req: any, res: Response, next
     const decision = String(req.body?.decision ?? "").trim() as WorkItemDecision;
     const note = String(req.body?.note ?? "").trim();
 
-    if (!(WORK_ITEM_DECISIONS as readonly string[]).includes(decision)) {
+    if (!isWorkItemDecision(decision)) {
       throw new ValidationError(
         `Which decision? Record one of: ${WORK_ITEM_DECISIONS.join(", ")}.`,
       );

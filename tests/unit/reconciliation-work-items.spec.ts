@@ -20,6 +20,7 @@ jest.mock("@packages/libs/prisma", () => ({
       count: jest.fn(),
       findUnique: jest.fn(),
       updateMany: jest.fn(),
+      groupBy: jest.fn(),
     },
     orders: { findMany: jest.fn(), findUnique: jest.fn(), updateMany: jest.fn(), update: jest.fn() },
   },
@@ -100,6 +101,7 @@ beforeEach(() => {
   items.count.mockResolvedValue(0);
   items.findUnique.mockResolvedValue(null);
   items.updateMany.mockResolvedValue({ count: 1 });
+  items.groupBy.mockResolvedValue([]);
   orders.findMany.mockResolvedValue([]);
   orders.findUnique.mockResolvedValue({ id: "order_1", shopId: "shop_1" });
 });
@@ -134,6 +136,48 @@ describe("listing the expiry queue", () => {
 
     expect(res.body.items).toHaveLength(1);
     expect(res.body.items[0]).toMatchObject({ subjectId: "order_gone", order: null });
+  });
+
+  it("counts the decided rows by what was found, so still_unknown cannot quietly become the default", async () => {
+    items.groupBy.mockResolvedValue([
+      { decision: "payment_taken", _count: { _all: 7 } },
+      { decision: "still_unknown", _count: { _all: 2 } },
+    ]);
+
+    const res = response();
+    await getReconciliationWorkItems(req(), res, jest.fn());
+
+    expect(items.groupBy).toHaveBeenCalledWith(
+      expect.objectContaining({ by: ["decision"], where: expect.objectContaining({ queue: "order_expiry" }) }),
+    );
+    expect(res.body.decisions).toEqual({ payment_taken: 7, still_unknown: 2 });
+  });
+
+  it("says how many rows are past due, which is the figure that says a row is aging", async () => {
+    items.count.mockResolvedValue(3);
+
+    const res = response();
+    await getReconciliationWorkItems(req(), res, jest.fn());
+
+    expect(items.count).toHaveBeenCalledWith({
+      where: expect.objectContaining({ queue: "order_expiry", dueAt: { lt: expect.any(Date) } }),
+    });
+    expect(res.body.overdue).toBe(3);
+  });
+
+  it("reads the decisions figure over a window when one is asked for, and says which window", async () => {
+    items.groupBy.mockResolvedValue([{ decision: "still_unknown", _count: { _all: 4 } }]);
+
+    const res = response();
+    await getReconciliationWorkItems(req({ query: { since: "2026-12-01" } }), res, jest.fn());
+
+    expect(items.groupBy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ decidedAt: { gte: new Date("2026-12-01") } }),
+      }),
+    );
+    expect(res.body.decisionsSince).toBe(new Date("2026-12-01").toISOString());
+    expect(res.body.decisions).toEqual({ still_unknown: 4 });
   });
 });
 
