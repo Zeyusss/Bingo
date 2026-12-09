@@ -148,6 +148,13 @@ const decidedWriteWhere = (over: Record<string, any> = {}) => ({
 
 const provider = (impl: any) => resolveProvider.mockReturnValue({ ok: true, provider: { name: "cod", refund: impl } });
 
+// The notice stamp is cleared by its own compare-and-set before the status write, so a
+// test that wants the status write to miss has to answer that first write with a match.
+const orderWriteCount = (statusCount: number) => async (args: any) =>
+  args?.data && Object.keys(args.data).length === 1 && "refundNotifiedAt" in args.data
+    ? { count: 1 }
+    : { count: statusCount };
+
 beforeEach(() => {
   jest.clearAllMocks();
   // The default transaction runs its callback against the shared double. The
@@ -1099,7 +1106,7 @@ describe("a refunding decision refuses money that already moved outside the case
 
 describe("the freeze has one writer", () => {
   it("writes the order and the case together", async () => {
-    prisma.__tx.orders.updateMany.mockResolvedValue({ count: 1 });
+    prisma.__tx.orders.updateMany.mockImplementation(orderWriteCount(1));
     await setFundsFrozen({ orderId: "order-1", caseId: "case-1", frozen: true });
     expect(prisma.__tx.order_cases.update).toHaveBeenCalledWith({
       where: { id: "case-1" },
@@ -1116,7 +1123,7 @@ describe("the freeze has one writer", () => {
     // The unguarded write this replaces overwrote openCaseId, leaving two open
     // cases on one order (row B, found reviewing 573). The throw is what rolls the
     // case write back inside the caller's transaction; this mock does not model that.
-    prisma.__tx.orders.updateMany.mockResolvedValue({ count: 0 });
+    prisma.__tx.orders.updateMany.mockImplementation(orderWriteCount(0));
     await expect(setFundsFrozen({ orderId: "order-1", caseId: "case-1", frozen: true })).rejects.toMatchObject({
       code: "CASE_ORDER_HELD",
     });
@@ -1127,7 +1134,7 @@ describe("the freeze has one writer", () => {
     // mark still being this case's. The unguarded pair this replaces cleared an
     // order's mark after a reopen had landed (row A, found reviewing 573).
     prisma.__tx.order_cases.updateMany.mockResolvedValue({ count: 1 });
-    prisma.__tx.orders.updateMany.mockResolvedValue({ count: 1 });
+    prisma.__tx.orders.updateMany.mockImplementation(orderWriteCount(1));
     await expect(setFundsFrozen({ orderId: "order-1", caseId: "case-1", frozen: false })).resolves.toBe(true);
     expect(prisma.__tx.order_cases.updateMany).toHaveBeenCalledWith({
       where: {
@@ -1374,7 +1381,7 @@ describe("a transaction whose order write matches nothing", () => {
     });
     prisma.orders.findUnique.mockResolvedValue({ ...order, total: 800, refundedMinor: 80_00 });
     prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: 80_00 });
-    prisma.__tx.orders.updateMany.mockResolvedValue({ count: 0 });
+    prisma.__tx.orders.updateMany.mockImplementation(orderWriteCount(0));
     const committed = rolledBackTransaction();
 
     await expect(
@@ -1421,7 +1428,7 @@ describe("a transaction whose order write matches nothing", () => {
     });
     prisma.orders.findUnique.mockResolvedValue({ ...order, total: 800, refundedMinor: 80_00 });
     prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: 80_00 });
-    prisma.__tx.orders.updateMany.mockResolvedValue({ count: 1 });
+    prisma.__tx.orders.updateMany.mockImplementation(orderWriteCount(1));
     const committed = rolledBackTransaction();
 
     const result = await settleManualRefund({ caseId: "case-1", adminId: "admin-1" });
@@ -1430,6 +1437,9 @@ describe("a transaction whose order write matches nothing", () => {
     expect(committed).toEqual([
       "ledger_entries.create",
       "order_cases.update",
+      // The stamp clear, then the status write it gates: the clear is its own
+      // compare-and-set so a settle cannot re-arm the notice for the next entry.
+      "orders.updateMany",
       "orders.updateMany",
       "case_events.create",
     ]);
@@ -1487,7 +1497,7 @@ describe("a case whose refund the provider paid first", () => {
     prisma.order_cases.findUnique.mockResolvedValue({ ...settledCase });
     prisma.orders.findUnique.mockResolvedValue({ ...order, total: 800, refundedMinor: 80_00 });
     prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: 80_00, refundStatus: "pending" });
-    prisma.__tx.orders.updateMany.mockResolvedValue({ count: 0 });
+    prisma.__tx.orders.updateMany.mockImplementation(orderWriteCount(0));
 
     await expect(
       settleManualRefund({ caseId: "case-1", adminId: "admin-1" }),
@@ -1623,7 +1633,7 @@ describe("a case whose dispute the bank decided against the shop", () => {
       refundStatus: "manual_pending",
       chargebackLostAt: lostAt,
     });
-    prisma.__tx.orders.updateMany.mockResolvedValue({ count: 1 });
+    prisma.__tx.orders.updateMany.mockImplementation(orderWriteCount(1));
 
     const result = await settleManualRefund({ caseId: "case-1", adminId: "admin-1" });
 
@@ -1698,7 +1708,7 @@ describe("a case whose dispute the bank decided against the shop", () => {
       refundStatus: "manual_pending",
       chargebackLostAt: lostAt,
     });
-    prisma.__tx.orders.updateMany.mockResolvedValue({ count: 0 });
+    prisma.__tx.orders.updateMany.mockImplementation(orderWriteCount(0));
 
     await expect(settleManualRefund({ caseId: "case-1", adminId: "admin-1" })).rejects.toThrow(
       /no longer in the state the case recorded/i,
@@ -1909,7 +1919,7 @@ describe("a chargeback outranks a hand payout", () => {
     // This file's later cases install their own transaction double; this describe
     // wants the plain one so "reached the ledger" is readable.
     prisma.$transaction.mockImplementation(async (fn: any) => fn(prisma.__tx));
-    prisma.__tx.orders.updateMany.mockResolvedValue({ count: 1 });
+    prisma.__tx.orders.updateMany.mockImplementation(orderWriteCount(1));
     prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: 30_00, refundStatus: "manual_pending" });
     prisma.__tx.order_cases.update.mockResolvedValue({});
     prisma.__tx.case_events.create.mockResolvedValue({});
@@ -1958,7 +1968,7 @@ describe("a chargeback outranks a hand payout", () => {
       refundStatus: "manual_pending",
       chargebackLostAt: lostAt,
     });
-    prisma.__tx.orders.updateMany.mockResolvedValue({ count: 1 });
+    prisma.__tx.orders.updateMany.mockImplementation(orderWriteCount(1));
 
     const result = await settleManualRefund({ caseId: "case-1", adminId: "admin-1" });
 
@@ -2085,7 +2095,7 @@ describe("the seller's loss on a lost chargeback", () => {
     // inside the transaction.
     installLedger(prisma);
     prisma.$transaction.mockImplementation(async (fn: any) => fn(prisma.__tx));
-    prisma.__tx.orders.updateMany.mockResolvedValue({ count: 1 });
+    prisma.__tx.orders.updateMany.mockImplementation(orderWriteCount(1));
     prisma.__tx.order_cases.update.mockResolvedValue({});
     prisma.__tx.case_events.create.mockResolvedValue({});
     prisma.order_cases.findUnique.mockResolvedValue({
@@ -2291,7 +2301,11 @@ describe("the lost-chargeback close reads the count of every write it guards", (
       refundStatus: "manual_pending",
     });
     prisma.__tx.orders.updateMany.mockImplementation(async (args: any) =>
-      args?.where && "refundStatus" in args.where ? { count: 0 } : { count: 1 },
+      args?.data && Object.keys(args.data).length === 1 && "refundNotifiedAt" in args.data
+        ? { count: 1 }
+        : args?.where && "refundStatus" in args.where
+          ? { count: 0 }
+          : { count: 1 },
     );
 
     const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });

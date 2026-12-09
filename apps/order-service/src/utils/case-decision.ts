@@ -765,9 +765,29 @@ export const settleManualRefund = async (input: {
     });
     // The order leaves the queue in the same transaction that records the
     // settlement: a row that cannot be cleared is a list nobody can finish.
+    // The notice stamp is per entry into "manual_pending", not per order: the admins
+    // are told about the hand refund this order is waiting on, and there is no longer
+    // one waiting once this settle lands. Cleared by its own compare-and-set ahead of
+    // the status write, because that write changes the value this one matches on, and
+    // its count is what decides whether the status write may run at all: a clear that
+    // matched nothing means the row was not the one this transaction read.
+    const rearmed = await tx.orders.updateMany({
+      where: { id: orderCase.orderId, refundStatus: "manual_pending" },
+      data: { refundNotifiedAt: null },
+    });
+    if (rearmed.count !== 1) {
+      throw new Error(
+        `order ${orderCase.orderId} was not waiting on a hand refund when this settle ran, so nothing was written`,
+      );
+    }
     const cleared = await tx.orders.updateMany({
       where: { id: orderCase.orderId, refundStatus: "manual_pending" },
-      data: { refundStatus: "refunded", refundOwedMinor: null, refundSettledBaseMinor: null, refundNote: null },
+      data: {
+        refundStatus: "refunded",
+        refundOwedMinor: null,
+        refundSettledBaseMinor: null,
+        refundNote: null,
+      },
     });
     if (cleared.count !== 1) {
       // The case and its order were read above and a missing one answers 404, so a
@@ -1510,6 +1530,19 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
             // back rather than half-committing.
             const refundStatusRead = freshOrder?.refundStatus ?? null;
             if (String(refundStatusRead ?? "").trim() === "manual_pending") {
+              // The notice stamp goes first, in its own compare-and-set: this arm is
+              // one of the places a hand refund's money question ends without a refund
+              // status to carry the clear, and the status write below changes the value
+              // the clear matches on. Its count decides whether the rest may run.
+              const rearmed = await tx.orders.updateMany({
+                where: { id: existing.orderId, refundStatus: refundStatusRead },
+                data: { refundNotifiedAt: null },
+              });
+              if (rearmed.count !== 1) {
+                throw new Error(
+                  `the notice stamp on order ${existing.orderId} could not be cleared: the row was not the one this transaction read`,
+                );
+              }
               const cleared = await tx.orders.updateMany({
                 where: { id: existing.orderId, refundStatus: refundStatusRead },
                 data: { refundStatus: null },

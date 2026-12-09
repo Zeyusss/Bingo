@@ -1165,6 +1165,34 @@ export const reopenCase = async (req: Request, res: Response, next: NextFunction
       // decision on the reopened case could pay that total again on top of it. So
       // a miss with a refund still on the order rolls the whole reopen back and
       // says which refund the order holds instead.
+      // The notice stamp goes first and in its own compare-and-set: it belongs to the
+      // hand refund this reopen ends, and a case reopened on new facts can decide
+      // another one, which the admins have to hear about. The status write below
+      // changes the value this clear matches on, and its count decides whether that
+      // write may run: a clear that matched nothing means the order was not the one
+      // this reopen read.
+      const rearmed = await tx.orders.updateMany({
+        where: { id: orderCase.orderId, refundStatus: "manual_pending" },
+        data: { refundNotifiedAt: null },
+      });
+      if (rearmed?.count !== 1) {
+        // The count is read, and it decides the same way the status write's own miss
+        // decides: a clear that matched nothing is benign only when the order carries
+        // no refund status at all - a decision that refunded nothing never put one
+        // there, and a reopen of that case must still work. Any other value means the
+        // order moved since this reopen read it, and the status write below would then
+        // drop a refund this case does not own.
+        const current = await tx.orders.findUnique({
+          where: { id: orderCase.orderId },
+          select: { refundStatus: true },
+        });
+        if ((current?.refundStatus ?? null) !== null) {
+          throw Object.assign(
+            new Error(`order ${orderCase.orderId} was not holding the manual_pending this case's notice was stamped for`),
+            { code: "CASE_ORDER_MOVED" },
+          );
+        }
+      }
       const cleared = await tx.orders.updateMany({
         where: { id: orderCase.orderId, refundStatus: "manual_pending" },
         data: { refundStatus: null, refundOwedMinor: null, refundSettledBaseMinor: null, refundNote: null },
