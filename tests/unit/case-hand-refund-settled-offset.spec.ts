@@ -322,6 +322,14 @@ describe("a hand payout after money already went back", () => {
     expect(result.code).toBe(409);
     expect(result.reason).toBe("settled_after_decision_unpriced");
     expect(result.message).toContain("300.00 EGP");
+    // The sentence that replaced the false promise that reopening is the way out of
+    // this. It is asserted here because this is the only case that reaches the
+    // unpriced message, and without it a later edit can put "the way out is to reopen
+    // the case" back with every other case still green - which is how the promise
+    // survived the first time.
+    expect(result.message).toContain(
+      "Reopening will not clear this: a reopen is refused while anything has settled on the order",
+    );
     expect(settlementDebits()).toHaveLength(0);
     expect(db.__tx.order_cases.update).not.toHaveBeenCalled();
     expect(db.__tx.orders.updateMany).not.toHaveBeenCalled();
