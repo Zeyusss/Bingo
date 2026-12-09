@@ -358,8 +358,10 @@ export const automaticPayoutRefusal = (
  *
  * The seven Paymob channels answer from seller-withdrawal.ts, which is where their cut-off,
  * working-day and instant promises are stated and tested; nothing is restated here. Every
- * other rail answers "not agreed yet", because we have no account on it and inventing a
- * delivery time would promise a seller something the system cannot keep.
+ * other rail answers "not agreed yet", because no window is agreed on it and inventing a
+ * delivery time would promise a seller something the system cannot keep. That is true whether
+ * or not we have an account on the rail: a rail can be live and still publish no window, and
+ * the sentence a seller reads has to be true in both states.
  */
 export type DestinationSettlement =
   | { known: true; promise: SettlementPromise }
@@ -378,7 +380,8 @@ export const settlementForDestination = (
   if (window) return { known: true, promise: window };
   return {
     known: false,
-    label: "No settlement time is agreed yet: we do not have an account to send this payout from.",
+    label:
+      "No settlement time is agreed yet for this destination, so nothing here can promise when the money lands.",
   };
 };
 

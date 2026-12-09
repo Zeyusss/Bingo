@@ -252,7 +252,8 @@ describe("the settlement promise", () => {
         type,
         settlement: {
           known: false,
-          label: "No settlement time is agreed yet: we do not have an account to send this payout from.",
+          label:
+            "No settlement time is agreed yet for this destination, so nothing here can promise when the money lands.",
         },
       });
     }
@@ -300,6 +301,28 @@ describe("the settlement promise", () => {
     const wiseLive = payoutRailConfig({ PAYOUT_LIVE_TYPES: "wise" });
     expect(destinationCapability("wise", wiseLive)?.payable).toBe(true);
     expect(settlementForDestination("wise")).toMatchObject({ known: false });
+  });
+
+  it("says the window is missing, not the account, on a rail that is live and publishes none", () => {
+    // The reviewer's defect: the unscheduled answer said "we do not have an account to send this
+    // payout from", which is false on a rail that is live. Wise is live in this state, and the
+    // reason it has no window is that none is agreed, not that we cannot send the money. One
+    // sentence answers both states, so it has to be true in both: it names the missing window
+    // and stops there. This case is the reachability half of the row; the injected table above
+    // is what shows the answer follows the table rather than agreeing with it today.
+    const wiseLive = payoutRailConfig({ PAYOUT_LIVE_TYPES: "wise" });
+    expect(destinationCapability("wise", wiseLive)?.payable).toBe(true);
+    const live = settlementForDestination("wise");
+    expect(live?.known).toBe(false);
+    const label = (live as { label: string }).label;
+    expect(label).toBe(
+      "No settlement time is agreed yet for this destination, so nothing here can promise when the money lands.",
+    );
+    // The claim that was untrue: an account we do not have.
+    expect(label).not.toMatch(/account/i);
+    // The same sentence is what a seller sees on a rail we have no account on, so it has to be
+    // true there as well rather than only on the live one.
+    expect(settlementForDestination("paypal")).toMatchObject({ known: false, label });
   });
 });
 
