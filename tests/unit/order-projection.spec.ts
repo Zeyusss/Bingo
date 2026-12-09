@@ -229,9 +229,13 @@ const SELLER_REFUND_KEYS = [
   "refundedMinor",
 ];
 
-// The figures on that list, which stay the seller's: the admin's detail reads the refund
-// queue instead of pricing the seller's money (row 1222).
-const SELLER_REFUND_FIGURE_KEYS = SELLER_REFUND_KEYS.filter((key) => key !== "chargebackLostAt");
+// The figures on that list that stay the seller's alone (row 1222). `refundedMinor` left
+// this list with row 1354: the admin's detail carries it now, because the reconciliation
+// queue is a work list of stamped orders and an order leaves it when a person clears it,
+// so the queue could not answer "how much came back" on a refunded order after the fact.
+const SELLER_REFUND_FIGURE_KEYS = SELLER_REFUND_KEYS.filter(
+  (key) => key !== "chargebackLostAt" && key !== "refundedMinor",
+);
 
 // What the admin's detail carries off the seller's list: the bank's loss record.
 //
@@ -239,7 +243,10 @@ const SELLER_REFUND_FIGURE_KEYS = SELLER_REFUND_KEYS.filter((key) => key !== "ch
 // tell an admin reading the order whether the money was still in dispute or already gone -
 // the seller's card has read this since row 1272 for the same reason, and the admin's detail
 // was the one behind. A timestamp, not a figure.
-const ADMIN_REFUND_KEYS = ["chargebackLostAt"];
+// What the admin's detail carries off that list: the bank's loss record and, since row
+// 1354, what a refund committed. A refunded order, a half-refunded one and a paid one
+// printed the same gross total otherwise.
+const ADMIN_REFUND_KEYS = ["chargebackLostAt", "refundedMinor"];
 
 const ADDRESS_KEYS = ["city", "country", "name", "phone", "street", "zip"];
 beforeEach(() => {
@@ -443,14 +450,16 @@ describe("the order a seller gets", () => {
     expect(order.refundOwedMinor).toBe(25000);
   });
 
-  it("does not hand the refund figures to the buyer or the admin", async () => {
+  it("does not hand the refund figures to the buyer, and hands the admin only the committed one", async () => {
     const buyer = await runDetail("user");
     for (const key of SELLER_REFUND_KEYS) expect(buyer).not.toHaveProperty(key);
 
     const admin = await runDetail("admin");
-    // The figures, not the loss timestamp: the admin's detail carries the bank's loss record
-    // and none of the amounts.
+    // The loss timestamp and the committed figure are the admin's (row 1354); the settled,
+    // owed and unattributed figures stay the seller's, because the seller's card nets them
+    // and nothing on the admin's page adds them up.
     for (const key of SELLER_REFUND_FIGURE_KEYS) expect(admin).not.toHaveProperty(key);
+    expect(admin.refundedMinor).toBe(0);
   });
 
   it("carries the personalisation the seller has to make", async () => {
@@ -678,9 +687,9 @@ describe("the projection itself", () => {
     ]);
     expect(Object.keys(seller).sort()).toEqual(
       // Row 1222 is the one place the two staff shapes differ: the seller's detail
-      // reads the refund figures its own page prints, and the admin reads the
-      // refund queue instead. The buyer's page has its own refund copy. The loss
-      // timestamp is the one field both staff details carry, so it is not a difference.
+      // reads the refund figures its own page prints. The buyer's page has its own
+      // refund copy. The loss timestamp and, since row 1354, the committed figure are
+      // the fields both staff details carry, so neither is a difference.
       [...Object.keys(admin), ...SELLER_REFUND_FIGURE_KEYS].sort(),
     );
   });
