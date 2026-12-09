@@ -6,11 +6,14 @@
 // The 183 inside paragraphs are gone, and so are the three inside list items where
 // prose ran on both sides of the break - "the Egyptian <br /> Endangered Species
 // Act", and the two that cut a numbered item in half at a sentence boundary. What
-// is left is 132 breaks that separate blocks rather than words: 90 directly in a
+// is left is 132 breaks that separate blocks rather than words: 88 directly in a
 // <section> between elements, 39 inside an <li> (a <strong> or heading label from
-// the body under it, or one block from the next), 2 in a div and 1 in an ol. They
-// are named here per page and per container, so a new hard break anywhere fails,
-// and the rule below keeps every one of them out of the middle of a sentence.
+// the body under it, or one block from the next), 2 in a <ul>, 2 in a div and 1 in
+// an ol. They are named here per page and per container, so a new hard break
+// anywhere fails, and the rule below keeps every one of them out of the middle of a
+// sentence. The per-page map in the second case is the assertion; these totals are
+// its sum, and a reader checking one against the other should get the same five
+// containers.
 //
 // The 6 &nbsp; entities that did not belong to a break are named too, so the
 // hand-spacing that is still in the pages stays visible: all six in one paragraph in
