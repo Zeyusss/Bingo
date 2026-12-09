@@ -123,3 +123,21 @@ it("carries a pending answer to the coupon email as pending, not as a failure", 
   );
   expect(db.orders.updateMany.mock.calls[0][0].data.refundStatus).toBe("pending");
 });
+
+it("carries a hand refund to the coupon email as manual", async () => {
+  processRefund.mockResolvedValue({
+    refunded: false,
+    pending: false,
+    manual: true,
+    message: "Paymob refund not yet implemented — process manually.",
+  });
+
+  await handlePaidOrderCannotComplete(details);
+
+  expect(mail).toHaveBeenCalledWith(
+    "z@example.com",
+    expect.any(String),
+    "order-coupon-unavailable-refund",
+    expect.objectContaining({ refunded: false, refundManual: true }),
+  );
+});

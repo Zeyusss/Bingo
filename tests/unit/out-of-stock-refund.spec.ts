@@ -412,13 +412,30 @@ describe("handlePaidOrderCannotComplete", () => {
     expect(db.notifications.create.mock.calls[0][0].data.message).toContain("is being processed");
   });
 
+  it("emails a hand refund as one we could not send automatically", async () => {
+    // The Paymob arm and the row with no paymentIntentId answer manual: nothing
+    // retries them, and the retry sentence would be a promise no machine keeps.
+    processRefund.mockResolvedValue({
+      refunded: false,
+      pending: false,
+      manual: true,
+      message: "No paymentIntentId on record — process refund manually in Stripe dashboard.",
+    });
+
+    await handlePaidOrderCannotComplete({ ...details, statuses: ["abandoned"] });
+
+    expect(mail.mock.calls[0][3]).toEqual(
+      expect.objectContaining({ refunded: false, refundPending: false, refundManual: true }),
+    );
+  });
+
   it("keeps a thrown refund on the failure copy", async () => {
     processRefund.mockRejectedValue(new Error("stripe down"));
 
     await handlePaidOrderCannotComplete({ ...details, statuses: ["abandoned"] });
 
     expect(mail.mock.calls[0][3]).toEqual(
-      expect.objectContaining({ refunded: false, refundPending: false }),
+      expect.objectContaining({ refunded: false, refundPending: false, refundManual: false }),
     );
   });
 

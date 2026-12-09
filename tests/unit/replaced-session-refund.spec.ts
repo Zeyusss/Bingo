@@ -251,6 +251,27 @@ describe("payment succeeded on a replaced session", () => {
     );
   });
 
+  it("does not email a hand refund as one that is being retried", async () => {
+    (processRefund as jest.Mock).mockResolvedValue({
+      refunded: false,
+      pending: false,
+      manual: true,
+      message: "No paymentIntentId on record — process refund manually in Stripe dashboard.",
+    });
+    db.orders.findMany.mockResolvedValue([pending, abandoned]);
+    activeSession("session-2");
+    db.orders.findFirst.mockResolvedValue({ id: "order-new" });
+
+    await run();
+
+    const call = (sendEmail as jest.Mock).mock.calls.find(
+      (c: any[]) => c[2] === "order-out-of-stock-refund",
+    );
+    expect(call[3]).toEqual(
+      expect.objectContaining({ refunded: false, refundManual: true, refundLine: "Being processed" }),
+    );
+  });
+
   it("does not treat the payment as replaced when the newer session has no live order", async () => {
     db.orders.findMany.mockResolvedValue([abandoned]);
     activeSession("session-2");

@@ -531,7 +531,7 @@ const ALLOW = [
       "prisma.orders.updateMany({ where: won ? disputeStampWhere(intentId) : chargebackLossStampWhere(intentId, dispute.id), data: { ...(won ? chargebackWinClearData() : { needsReconciliationAt: now, reconciliationReason: DISPUTE_RECONCILIATION_REASON, reconciliationKind: \"dispute\", chargebackLostAt: null, chargebackLostMinor: null, chargebackDisputeId: dispute.id, }), updatedAt: now, }, })",
     reason:
       "Both arms say what a dispute does to the orders of one payment, and repeating the same event changes nothing: the lost arm (chargebackLossStampWhere) stamps an order that carries no stamp and either no recorded loss or a loss belonging to another dispute (the loss record carries the dispute id the arm matches on, a soft-deleted order is left alone because the queue read filters it out so a stamp on one is never seen, and a row stamped before the id existed is treated as already recorded), and the won arm (chargebackWinClearData) clears only the stamps this handler itself wrote, matched by the dispute kind it now writes (row 1189) with its own sentence as the fallback on rows stamped before the kind existed, together with the loss that close recorded and the id it carried. Zero on the lost arm therefore means every order of the payment is already stamped, already closed as a loss, or is not one the queue can show; zero on the won arm means none is left to clear. The count is not the handler's signal either way - the notice it sends is counted from the orders it read and from the write below, which reads its own count for the orders it blocked.",
-    fnHash: "397629775c589635",
+    fnHash: "ec7e8b2ca8165927",
   },
   {
     rule: "A",

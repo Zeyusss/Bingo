@@ -346,6 +346,10 @@ export const handlePaidOrderCannotComplete = async (details: {
   // and the two manual arms (Paymob, and a row with no paymentIntentId) all leave it
   // false and all keep the email's "could not confirm" sentence.
   let refundPending = false;
+  // A refund no machine will send: the Paymob arm and a row with no paymentIntentId
+  // answer with manual, and a person has to move the money. The email must not say it
+  // is being retried, and a throw is the only answer that is.
+  let refundManual = false;
   try {
     const result = await processRefund({
       id: `${refundKey}-${details.sessionId}`,
@@ -357,6 +361,7 @@ export const handlePaidOrderCannotComplete = async (details: {
     });
     refunded = result?.refunded === true;
     refundPending = result?.pending === true;
+    refundManual = result?.manual === true;
     logger.info(
       `Payment captured but the order cannot complete (${refundKey}), refund issued: ${what}, session ${details.sessionId}, payment ${details.paymentReference}, user ${details.userId}. ${result.message}`,
     );
@@ -441,6 +446,7 @@ export const handlePaidOrderCannotComplete = async (details: {
     amount,
     refunded,
     refundPending,
+    refundManual,
     ...(couponUnavailable
       ? { reason: "coupon-unavailable" as const, template: "order-coupon-unavailable-refund" }
       : {}),
@@ -492,9 +498,13 @@ export const tellBuyerAboutTheRefund = async (details: {
   refunded: boolean;
   // The provider took the refund and has not settled it yet. refunded stays false,
   // and the email says the refund is being processed without the "we could not
-  // confirm it" sentence. Every other refunded:false answer - a throw and the two
-  // manual arms - leaves this unset and keeps that sentence.
+  // confirm it" sentence.
   refundPending?: boolean;
+  // A refund no machine will send: the Paymob arm and a row with no paymentIntentId
+  // answer with manual, so a person has to move the money. The email says it has to
+  // be finished by hand rather than promising a retry. A throw leaves it unset and
+  // keeps the retry sentence, which is true of a throw.
+  refundManual?: boolean;
   // A seller who cannot fulfil gets an apology, not a sold-out notice.
   template?: string;
   subject?: string;
@@ -570,6 +580,7 @@ export const tellBuyerAboutTheRefund = async (details: {
           amount: details.amount.toFixed(2),
           refunded: details.refunded,
           refundPending: details.refundPending === true,
+          refundManual: details.refundManual === true,
           refundLine: details.refunded
             ? "Refunded to your card"
             : "Being processed",
