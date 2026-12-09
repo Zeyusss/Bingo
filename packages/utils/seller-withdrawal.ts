@@ -150,7 +150,7 @@ export const SETTLEMENT_WINDOW_REASON_BY_TYPE: Readonly<Record<DestinationType, 
     payoneer: null,
     wise: null,
     western_union:
-      "Western Union pays out as cash at an agent counter, and the receiving country comes from the corridor at send time. The page we cite gives minutes for a counter pickup, but the sending leg's time for our corridors is not published, so no window is promised for it.",
+      "Western Union pays out as cash at an agent counter, and the receiving country comes from the corridor at send time. A counter pickup is timed in minutes on the rail's own page, but the sending leg's time for our corridors is not published, so no window is promised for it.",
     moneygram: null,
     swift_wire: null,
     stripe_connect: RETIRED_DESTINATION_SENTENCE,
