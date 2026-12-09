@@ -15,7 +15,7 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 
-const { scan, writeFnHashes, blankStringsKeepingExpressions, holdsAHigherBar } = require("../../scripts/count-guard-check");
+const { scan, report, writeFnHashes, blankStringsKeepingExpressions, holdsAHigherBar } = require("../../scripts/count-guard-check");
 
 const FIXTURES = path.join(__dirname, "fixtures/count-guard");
 
@@ -522,5 +522,63 @@ describe("the hash writer", () => {
       process.chdir(cwd);
     }
     expect(fs.readFileSync(file, "utf8")).toBe(before);
+  });
+  // Row 1449. An allow-listed write whose where this reader cannot read stayed
+  // silent in the text run, which is the form CI runs: "cannot read:" printed only
+  // for unlisted findings, so the entry's reason was the only record of the guard
+  // and nothing said so. The run now says it, and still exits 0.
+  describe("an allow-listed statement the reader cannot read", () => {
+    const capture = (allow: any[], strict: boolean) => {
+      const root = materialise("caught-spread-unresolvable");
+      const result = scan({ rootDir: root, roots: ["."], allow });
+      const lines: string[] = [];
+      const spy = jest.spyOn(console, "log").mockImplementation((...args: any[]) => {
+        lines.push(args.join(" "));
+      });
+      let code: number;
+      try {
+        code = report(result, { strict });
+      } finally {
+        spy.mockRestore();
+      }
+      return { out: lines.join("\n"), code };
+    };
+    const entryFor = () => {
+      const finding = scan({ rootDir: materialise("caught-spread-unresolvable"), roots: ["."], allow: [] }).findings[0];
+      return {
+        rule: finding.rule,
+        file: finding.file,
+        fn: finding.fn,
+        stmt: finding.statement,
+        reason: "deliberate here, and only here",
+        fnHash: finding.fnHash,
+      };
+    };
+
+    it("is named on the entry and counted in the summary, with the exit code unchanged", () => {
+      const { out, code } = capture([entryFor()], true);
+      expect(out).toContain("cannot read: the where clause is not an object literal, a variable, or a helper this reader can follow");
+      expect(out).toContain("allowed but unreadable: 1");
+      expect(out).toContain("reason: deliberate here, and only here");
+      expect(code).toBe(0);
+    });
+
+    it("says nothing about unreadable when every allowed statement was read", () => {
+      const root = materialise("caught-plural-guard");
+      const finding = scan({ rootDir: root, roots: ["."], allow: [] }).findings[0];
+      const entry = { rule: finding.rule, file: finding.file, fn: finding.fn, stmt: finding.statement, reason: "ok", fnHash: finding.fnHash };
+      const lines: string[] = [];
+      const spy = jest.spyOn(console, "log").mockImplementation((...args: any[]) => {
+        lines.push(args.join(" "));
+      });
+      try {
+        report(scan({ rootDir: root, roots: ["."], allow: [entry] }), { strict: true });
+      } finally {
+        spy.mockRestore();
+      }
+      const out = lines.join("\n");
+      expect(out).toContain("allowed but unreadable: 0");
+      expect(out).not.toContain("cannot read:");
+    });
   });
 });

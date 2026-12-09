@@ -2242,8 +2242,26 @@ function report(result, { strict = false, json = false } = {}) {
       // write it covers, and the whole statement is printed for the same reason.
       console.log(`  allowed  ${finding.file}:${finding.line}  ${finding.model}.${finding.method}  (${finding.fn})`);
       console.log(`      ${finding.statement.slice(0, 180)}`);
+      // An entry that matches a statement this reader could not read is the only
+      // record of what its guard is: the gate stays green while the reason is
+      // the one thing standing in for a read. Say so beside the entry (row 1449).
+      if (finding.unreadable) console.log(`      [${finding.line}] cannot read: ${finding.unreadable}`);
       console.log(`      reason: ${finding.allow.reason}`);
     }
+  }
+
+  // The same fact as a count, so a green run cannot hide it. It changes no exit
+  // code: an allow-listed entry is still allowed.
+  const allowedUnreadable = result.findings.filter((finding) => finding.allow && finding.unreadable);
+  console.log(
+    `\nallowed but unreadable: ${allowedUnreadable.length}${
+      allowedUnreadable.length > 0
+        ? " - for each, the allow-list reason is the only record of what guards the write:"
+        : ""
+    }`
+  );
+  for (const finding of allowedUnreadable) {
+    console.log(`  ${finding.file}:${finding.line}  ${finding.model}.${finding.method}  (${finding.fn})`);
   }
 
   const higherBar = result.findings.filter((finding) => finding.allow && holdsAHigherBar(finding.allow.reason));
