@@ -95,7 +95,10 @@ it("mounts the panel on an order whose refund has to be paid by hand", async () 
   // page's own total line instead of the panel's amount.
   wire(order({ refundStatus: "manual_pending", total: 2000 }), handCase());
   render(React.createElement(OrderPage));
-  await waitFor(() => expect(screen.getByText("Refund by hand")).toBeTruthy());
+  // Wait on the panel's own label, not on "Refund by hand": the order's summary now prints
+  // that same state word from the shared refund copy, so waiting for it would pass before
+  // the panel's case read had answered and the amount was on screen at all.
+  await waitFor(() => expect(screen.getByText("Amount to pay the buyer")).toBeTruthy());
   // The amount a person has to hand over is the decision's, in EGP, before any click.
   expect(screen.getByText("1,250.00 EGP")).toBeTruthy();
   expect(screen.getByText("Amount to pay the buyer")).toBeTruthy();

@@ -1,0 +1,123 @@
+/**
+ * @jest-environment jsdom
+ */
+// Row 1360: the admin order detail never printed the refund state.
+//
+// The payload has carried `refundStatus` all along (ORDER_LINE_VIEW, every audience),
+// and the page used it only to decide whether "Paid" is green and whether the total is
+// called "Total Paid". So an order the provider refunded, one with a refund in flight
+// and one with the buyer's bank pulling the money back all rendered the same yellow
+// "Paid" and the same total: an admin could not tell them apart without leaving the page.
+//
+// The words are not written here. `refundLabelFor` in packages/utils/refund-copy.ts is
+// the label the buyer's own order list prints, so the admin screen says the same thing
+// about the same money.
+import React from "react";
+import { render, screen, cleanup } from "@testing-library/react";
+
+jest.mock(
+  "@/utils/format-currency",
+  () => jest.requireActual("../../apps/admin-ui/src/utils/format-currency"),
+  { virtual: true }
+);
+const getMock = jest.fn();
+jest.mock("apps/admin-ui/src/utils/axiosInstance", () => ({
+  __esModule: true,
+  default: { get: (...args: any[]) => getMock(...args), put: jest.fn() },
+}));
+jest.mock("next/navigation", () => ({
+  useParams: () => ({ id: "o1" }),
+  useRouter: () => ({ push: jest.fn(), back: jest.fn() }),
+}));
+
+import OrderPage from "../../apps/admin-ui/src/app/order/[id]/page";
+import { refundLabelFor } from "../../packages/utils/refund-copy";
+
+afterEach(cleanup);
+
+const order = (extra: any = {}) => ({
+  id: "o1",
+  status: "Paid",
+  deliveryStatus: "Ordered",
+  total: 500,
+  discountAmount: 0,
+  createdAt: "2026-12-01T10:00:00Z",
+  items: [],
+  ...extra,
+});
+
+const mountWith = async (extra: any = {}) => {
+  getMock.mockResolvedValue({ data: { order: order(extra) } });
+  render(React.createElement(OrderPage));
+  await screen.findByText("Payment Status:");
+};
+
+// The refund row: the label, and the word printed beside it.
+const refundRow = () => {
+  const label = screen.queryByText("Refund:");
+  if (!label) return null;
+  const row = label.parentElement as HTMLElement;
+  return { label, row, word: row.children[1] as HTMLElement };
+};
+
+describe("the admin order detail prints the refund state", () => {
+  it("says a refunded order was refunded, instead of only a yellow Paid", async () => {
+    await mountWith({ refundStatus: "refunded" });
+    const row = refundRow();
+    expect(row).not.toBeNull();
+    expect(row!.word.textContent).toBe("Refund issued");
+    // The order still reads Paid in the database; the state word is what tells the
+    // admin it was refunded, so the row is not a replacement for the status line.
+    expect(screen.getByText("Paid")).toBeTruthy();
+  });
+
+  it("says a refund is in flight", async () => {
+    await mountWith({ refundStatus: "pending" });
+    expect(refundRow()!.word.textContent).toBe("Refund pending");
+  });
+
+  it("says the bank is taking the money back", async () => {
+    await mountWith({ refundStatus: "disputed" });
+    expect(refundRow()!.word.textContent).toBe("Payment disputed");
+  });
+
+  it("says a hand refund is owed, and that one was paid", async () => {
+    await mountWith({ refundStatus: "manual" });
+    expect(refundRow()!.word.textContent).toBe(refundLabelFor("manual"));
+    cleanup();
+    await mountWith({ refundStatus: "manual_pending" });
+    expect(refundRow()!.word.textContent).toBe("Refund by hand");
+    cleanup();
+    await mountWith({ refundStatus: "manual_settled" });
+    expect(refundRow()!.word.textContent).toBe("Refund paid by hand");
+    cleanup();
+    await mountWith({ refundStatus: "failed" });
+    expect(refundRow()!.word.textContent).toBe("Refund failed");
+  });
+
+  it("prints a state the copy module does not know rather than printing nothing", async () => {
+    // The defect this row is about is silence. A value nobody wrote a label for is
+    // still a state an admin has to be able to see, and the raw token is the only
+    // true word for it - guessing one would be the guess this screen must not make.
+    await mountWith({ refundStatus: "skipped" });
+    expect(refundRow()!.word.textContent).toBe("skipped");
+  });
+
+  it("prints no refund row on an order that was never refunded", async () => {
+    await mountWith();
+    expect(screen.getByText("Payment Status:")).toBeTruthy();
+    expect(refundRow()).toBeNull();
+    expect(screen.getByText("Total Paid:")).toBeTruthy();
+  });
+
+  it("uses the shared label module rather than a second set of words", async () => {
+    // Every state the buyer's list can print, printed here in the same words: a
+    // second vocabulary for the same money is the drift this row exists to avoid.
+    const states = ["refunded", "pending", "manual", "manual_pending", "manual_settled", "failed", "disputed"];
+    for (const state of states) {
+      await mountWith({ refundStatus: state });
+      expect(refundRow()!.word.textContent).toBe(refundLabelFor(state as any));
+      cleanup();
+    }
+  });
+});
