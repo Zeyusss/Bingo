@@ -469,13 +469,13 @@ export default function CaseRefundPanel({ orderId, orderRef, orderStatus }: { or
         {(closeOnly || (waiting && payableMinor !== null)) && (
           <>
             <label htmlFor="settle-reference" className="block text-sm font-semibold text-gray-300 mb-1">
-              Transfer or receipt reference (optional)
+              {closeOnly ? "Note for the case (optional)" : "Transfer or receipt reference (optional)"}
             </label>
             <input
               id="settle-reference"
               value={reference}
               onChange={(e) => setReference(e.target.value)}
-              placeholder="Anything you will want in the ledger row"
+              placeholder={closeOnly ? "Where you saw the refund, if you want it kept on the case" : "Anything you will want in the ledger row"}
               className="block w-full sm:w-96 border border-gray-700 bg-gray-900 text-gray-200 px-3 py-2 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 mb-4"
             />
             {confirming ? (

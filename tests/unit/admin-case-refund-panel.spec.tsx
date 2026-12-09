@@ -341,12 +341,18 @@ describe("the amount this screen tells a person to hand over", () => {
     expect(screen.queryByText("50.00 EGP")).toBeNull();
     expect(screen.queryByText("I paid this by hand")).toBeNull();
     expect(screen.getByText(/the order now reads as refunded/)).toBeTruthy();
+    // Nothing was transferred, so the field must not ask for a transfer reference. The
+    // route keeps whatever is typed as a note on the case (case-decision.ts, refunded branch).
+    expect(screen.queryByText(/Transfer or receipt reference/)).toBeNull();
+    expect(screen.getByText("Note for the case (optional)")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Note for the case (optional)"), { target: { value: "seen in Stripe" } });
     fireEvent.click(screen.getByText("Close without a hand payout"));
     expect(screen.getByText(/closes the case as settled without a hand payout/)).toBeTruthy();
     expect(screen.queryByText(/you paid/)).toBeNull();
     fireEvent.click(screen.getByText("Yes, close the case"));
     await waitFor(() => expect(postMock).toHaveBeenCalledTimes(1));
     expect(postMock.mock.calls[0][0]).toBe("/order/api/cases/case-1/settle-refund");
+    expect(postMock.mock.calls[0][1]).toEqual({ reference: "seen in Stripe" });
     await waitFor(() => expect(screen.getByText(/already paid this refund/)).toBeTruthy());
   });
 
