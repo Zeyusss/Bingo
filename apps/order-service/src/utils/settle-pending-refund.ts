@@ -128,6 +128,10 @@ export type SettleRefundDeps = {
     paymentMethod: string | null;
     paymentIntentId: string | null;
     total: number;
+    // The sweep asked refundAlreadyIssued itself before it got here, so the send
+    // must not list the same intent again in one pass. Declared here because the
+    // send is injected: a caller that leaves it out gets the check.
+    providerChecked?: boolean;
   }) => Promise<{ refunded: boolean; pending?: boolean; message: string }>;
   // warning is optional: a caller that passes a two-method logger keeps working,
   // and the line it would carry (an alert with no admin to send it to) is the
@@ -437,6 +441,9 @@ export const settlePendingRefund = async (
       paymentMethod: order.paymentMethod,
       paymentIntentId: order.paymentIntentId,
       total: order.total,
+      // This function asked refundAlreadyIssued above and answered "not-issued"
+      // to get here, so the send must not list the same intent a second time.
+      providerChecked: true,
     });
     // The provider took the refund but has not settled it. That is not a
     // failure and not a person's job: the status stays "pending" so the next

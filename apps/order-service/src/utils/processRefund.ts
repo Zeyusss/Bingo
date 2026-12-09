@@ -112,7 +112,13 @@ export const processRefund = async (
   // The caller may name the amount (a partial refund from a case decision) and
   // the key it must be issued under. Both default to today's behaviour, so the
   // existing callers are unchanged: the whole order, under its own key.
-  options: { amountMinor?: number; idempotencyKey?: string } = {},
+  //
+  // `providerChecked` says the caller has just asked refundAlreadyIssued about
+  // this same order itself, so the check below would be a second read of the same
+  // intent in one pass. It is not a way to send without asking: a caller that
+  // leaves it out gets the check, which is the safe default for the next caller
+  // written against this function.
+  options: { amountMinor?: number; idempotencyKey?: string; providerChecked?: boolean } = {},
   // Three answers, not two. `pending` is a refund the provider accepted and has not
   // settled; `manual` is one no machine will ever send, because a person has to move
   // the money - the Paymob arm below and a row with no paymentIntentId. Everything
@@ -158,6 +164,88 @@ export const processRefund = async (
     typeof options.amountMinor === "number" && Number.isFinite(options.amountMinor)
       ? Math.round(options.amountMinor)
       : toMinorUnits(order.total);
+
+  // Before the first send, ask the question every other reader of this refund
+  // already asks: is a refund for this order already at the provider? The two
+  // callers that send on their own authority - a cancellation and a case
+  // decision - reached create() without it, so a refund a person made by hand in
+  // the provider's dashboard was invisible here: the dashboard stamps no order id
+  // on it, so nothing on the order record says it happened, and the send below
+  // went out under order-refund-<id>, a key the hand refund never used. The buyer
+  // was paid twice for one order.
+  //
+  // Every send asks, whatever its amount and whatever the reason for it. A
+  // deliberately smaller second send is not a reason to skip the question: it is
+  // a reason the answer will usually be "not-issued", and then the send goes
+  // ahead. The question is asked about the amount this send would move, not about
+  // the order's share, so a partial send is matched against a refund of that same
+  // partial amount. The sweep asks for itself and says so with providerChecked,
+  // so one pass does not list the same intent twice.
+  if (!options.providerChecked) {
+    // Every order with no card provider returned above this point, and that is
+    // what makes the answer below readable as permission to send. "not-issued"
+    // means "the provider holds no refund for this order", not "no refund exists
+    // anywhere" - a cash order takes "not-issued" from refundAlreadyIssued's own
+    // cash short-circuit, and a paymob order takes "no-provider", neither of which
+    // asks the provider anything. So if either return above were removed while
+    // this check stayed here, that answer would fall through to the send. The
+    // specs for both shapes pin that ordering.
+    let already: RefundIssuedAnswer = "provider-unreadable";
+    try {
+      already = await refundAlreadyIssued(
+        {
+          id: order.id,
+          paymentMethod: order.paymentMethod,
+          paymentIntentId,
+          total: order.total,
+          // The amount this send would move, not the order's share.
+          amountMinor: amount,
+        },
+        { repair: false },
+      );
+    } catch {
+      // A check that throws is a check that did not answer, and no refund is sent
+      // on an answer nobody got.
+      already = "provider-unreadable";
+    }
+    if (already === "issued") {
+      // Not "refunded": a live refund may still be settling, and only
+      // refundStateAtProvider says whether the buyer has the money. Pending keeps
+      // the row in front of the sweep, which asks that second question.
+      return {
+        refunded: false,
+        pending: true,
+        message:
+          "A refund for this order is already at the payment provider, so nothing was sent; the reconciliation job confirms whether it has paid out.",
+      };
+    }
+    if (already === "provider-unreadable") {
+      return {
+        refunded: false,
+        pending: true,
+        message:
+          "The payment provider could not be read, so no refund was sent; the next check asks again.",
+      };
+    }
+    if (already === "provider-refused" || already === "partial" || already === "unattributable") {
+      // A person settles these: sending anything here is how a buyer was paid
+      // twice for one order.
+      return {
+        refunded: false,
+        pending: false,
+        manual: true,
+        message:
+          already === "provider-refused"
+            ? "The payment provider refused the refund request (a permanent failure, not an outage), so a person has to send it."
+            : already === "partial"
+              ? "The provider already holds part of this order's money as a refund, so a person has to settle the rest."
+              : "The provider holds a live refund on this payment that cannot be attributed to this order, so a person has to settle it.",
+      };
+    }
+    // "not-issued" is the only answer that permits a send. "no-provider" is
+    // unreachable here: the cash, paymob and no-payment-intent cases returned
+    // above, before this point.
+  }
 
   // The idempotency key makes a repeated call for the same order return the
   // same refund instead of issuing a second one.
@@ -261,6 +349,11 @@ export const refundAlreadyIssued = async (
     paymentMethod: string | null;
     paymentIntentId: string | null;
     total?: number;
+    // The amount to match on, when the caller is not sending the order's whole
+    // share. A partial send has to ask whether that exact amount is already out;
+    // measured against the share, a hand refund of the partial amount reads as
+    // "something else is on this intent" instead of "this is already sent".
+    amountMinor?: number;
   },
   // A caller that only wants to know the provider's state passes repair: false.
   // The reconciliation job wants the repair - it is how a refund whose every
@@ -296,7 +389,10 @@ export const refundAlreadyIssued = async (
     return failure === "permanent" ? "provider-refused" : "provider-unreadable";
   }
 
-  const expected = toMinorUnits(order.total);
+  const expected =
+    typeof order.amountMinor === "number" && Number.isFinite(order.amountMinor)
+      ? Math.round(order.amountMinor)
+      : toMinorUnits(order.total);
   const refundsForOrder = refunds.data.filter(
     (refund) => order.id && refund.metadata?.orderId === order.id,
   );

@@ -193,6 +193,10 @@ describe("settlePendingRefund", () => {
       paymentMethod: "Credit Card",
       paymentIntentId: "pi_1",
       total: 100,
+      // This sweep asked refundAlreadyIssued itself and answered "not-issued" to
+      // get here, so the send must not ask the provider the same question again
+      // in the same pass (row 1472).
+      providerChecked: true,
     });
     // The reservation and the note the cancellation claim wrote go with the
     // refund: a settled row that keeps "still with the provider" is a sentence

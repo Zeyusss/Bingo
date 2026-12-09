@@ -13,7 +13,7 @@ import * as fs from "fs";
 import * as path from "path";
 import ejs from "ejs";
 
-const mockRefunds = { create: jest.fn() };
+const mockRefunds = { create: jest.fn(), list: jest.fn() };
 const mockIntents = { retrieve: jest.fn() };
 
 jest.mock(
@@ -44,6 +44,10 @@ const order = (over: Record<string, any> = {}) => ({
 
 beforeEach(() => {
   mockRefunds.create.mockReset();
+  // processRefund asks the provider whether this order's money is already back
+  // before it sends anything (row 1472); these arms are about what it sends.
+  mockRefunds.list.mockReset();
+  mockRefunds.list.mockResolvedValue({ data: [] });
   mockIntents.retrieve.mockReset();
   mockIntents.retrieve.mockResolvedValue({ amount: 10000, amount_refunded: 0 });
 });

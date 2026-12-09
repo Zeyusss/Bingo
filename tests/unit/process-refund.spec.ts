@@ -20,6 +20,9 @@ beforeEach(() => {
   mockLogLines.length = 0;
   create.mockClear();
   list.mockReset();
+  // Nothing is at the provider unless a test says so: processRefund asks before
+  // it sends (row 1472), and an unanswered question is not "no refund".
+  list.mockResolvedValue({ data: [] });
   retrieve.mockReset();
   // a destination charge with a platform fee unless a test says otherwise
   retrieve.mockResolvedValue({ transfer_data: { destination: "acct_1" }, application_fee_amount: 100 });

@@ -96,6 +96,10 @@ export const stripeProvider: PaymentProvider = {
       provider: "stripe",
       refunded: result.refunded,
       pending: result.pending,
+      // Dropped here, a refund no machine will send reached the case decision as
+      // a failure: it records "failed" and offers a retry that answers the same
+      // way. A person pays these.
+      ...(result.manual ? { manual: true } : {}),
       message: result.message,
     };
   },
