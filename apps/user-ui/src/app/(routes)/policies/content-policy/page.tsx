@@ -126,7 +126,7 @@ export default function Home() {
       <li>Users: Listings can be reported directly to Bingo, such as through the ‘Report this Item to Bingo’ button on the bottom of each listing page.</li>
       <li>Regulatory reports: Inbound reports from government agencies help Bingo identify non-compliant sellers and content.</li>
       <li>Automated systems: Our automated systems attempt to identify violative content within seller content. Upon detection, the content is then reviewed and/or removed.</li>
-      <li>Internal agents: Bingo internal agents may sca Bingo to identify violating content.</li>
+      <li>Internal agents: Bingo internal agents may scan Bingo to identify violating content.</li>
     </ul>
         </section>
 
