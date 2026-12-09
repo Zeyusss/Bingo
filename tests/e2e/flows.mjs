@@ -1898,18 +1898,29 @@ await check("a provider silent on the reads cannot hold a refund request open ei
   expect(made.length === 0, `${made.length} refunds were created without ever reading the intent`);
   const after = await prisma.orders.findUnique({ where: { id: order.id } });
   expect(after.refundStatus !== "refunded", `refund status is ${after.refundStatus} after a refund nobody could read`);
-  // Three coherent answers, not two. "manual" joined them with the pre-send check:
-  // when the provider cannot be read at all, nothing is sent and no machine will
-  // send it, so the row goes in front of a person. "pending" would claim the
-  // provider holds a refund it never received, and it is in
-  // REFUND_STATUSES_THAT_MOVED_MONEY, so the decision would read it as money that
-  // moved. Cancelled-with-manual is cancelled-with-refund-owed, owed to a person.
-  const coherent =
-    (after.status === "Cancelled" &&
-      (after.refundStatus === "pending" || after.refundStatus === "manual")) ||
-    (after.status === "Paid" && after.refundStatus == null);
-  expect(coherent, `order is ${after.status} with refund status ${after.refundStatus}`);
+  // The shape is tied to the answer, not just to a set of accepted states.
+  //
+  // "manual" is the honest answer on this arm: the provider cannot be read at all,
+  // nothing is sent and no machine will send it, so the row goes in front of a
+  // person. "pending" is NOT accepted here, and the reason is the one that matters
+  // for a guard: `made.length === 0` above says no create was ever attempted on this
+  // arm, so nothing was sent - and `pending` is the state this row exists to remove,
+  // a claim that the provider holds a refund it never received. A predicate that
+  // accepts it lets the defect back in green, which is the one thing a flow written
+  // for this row must not do.
+  //
+  // Tying it to the status buys a second guard: a 200 must have left the order
+  // Cancelled with a manual row, and a 502 must have left it untouched. A 502 that
+  // half-applied the cancel fails here, which nothing asserted before.
   expect(r.status === 200 || r.status === 502, `the cancel answered ${r.status} with the reads silent`);
+  const coherent =
+    r.status === 200
+      ? after.status === "Cancelled" && after.refundStatus === "manual"
+      : after.status === "Paid" && after.refundStatus == null;
+  expect(
+    coherent,
+    `the cancel answered ${r.status} and left ${after.status} with refund status ${after.refundStatus}`,
+  );
 });
 
 // A refund whose answer was lost, or that the provider declined, is recovered
