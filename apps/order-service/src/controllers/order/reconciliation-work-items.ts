@@ -6,11 +6,12 @@
 // nobody can see is still nobody's work. This is the read and the two writes behind the admin
 // screen: list what is waiting, take a row, and record what the payment did.
 //
-// The decision records what a person found. It never moves the order: nothing here completes,
-// cancels, expires or refunds one. That is deliberate - Zeyad's ruling is that a row the
-// automatic action refused goes to a person for a decision, and a queue that also acted would
-// be a second path that spends money without the checks the order's own routes make. A screen
-// that offered one would be promising an action this route does not perform.
+// The decision lands. Row 1139: the queue used to record what a person found and leave the order
+// exactly where the sweep found it, so a row was somebody's work and nobody's exit. What a decision
+// does to the order now lives in one place (utils/order-expiry-decision), which is also what builds
+// the sentences the screen shows - so a label cannot promise a landing this route refuses. The
+// writes go through the order's own checks: a completion is completeOrders, the same call the clear
+// makes, and the refund arm records only what the order's own record already answers in full.
 import { Response, NextFunction } from "express";
 import prisma from "@packages/libs/prisma";
 import { pathParam } from "@packages/middleware/params";
@@ -18,7 +19,20 @@ import { NotFoundError, ValidationError } from "@packages/error-handler";
 import { writeAuditLog } from "@packages/libs/audit/audit-log";
 import { createLogger } from "@packages/libs/logs/structured-logger";
 import { unset } from "@packages/libs/mongo/unset";
-import { ORDER_EXPIRY_QUEUE, SYSTEM_DECIDED_BY_PREFIX } from "../../utils/order-expiry-escalation";
+import {
+  ORDER_EXPIRY_QUEUE,
+  ORDER_EXPIRY_REASON_CODES,
+  SYSTEM_DECIDED_BY_PREFIX,
+  orderExpiryReasonSentence,
+  type OrderExpiryReasonCode,
+} from "../../utils/order-expiry-escalation";
+import {
+  applyExpiryDecision,
+  expiryDecisionOptions,
+  type ExpiryCompletion,
+  type ExpiryOrderFacts,
+} from "../../utils/order-expiry-decision";
+import { stampedOrderStatuses } from "../../utils/reconciliation-statuses";
 
 const logger = createLogger("order-service");
 
@@ -121,6 +135,45 @@ export const getReconciliationWorkItems = async (req: any, res: Response, next: 
       where: { queue: ORDER_EXPIRY_QUEUE, dueAt: { lt: new Date() }, AND: [unset("decidedAt")] },
     });
 
+    // The held rows: a person looked and the money could not be read, so the row stays open with the
+    // reason on it. Both halves of this require `heldAt` set AND `decidedAt` unset, because a hold
+    // that was later decided leaves a row carrying both - and a count that reported it as held would
+    // make the one figure that exists to show the queue failing quietly count the wrong thing.
+    //
+    // Sorted by the hold, oldest first: every row in this view has `heldAt` by construction, so this
+    // is an ordering over a field that is always present, which is the only kind this box can be
+    // sure of without a database.
+    const heldWhere = {
+      queue: ORDER_EXPIRY_QUEUE,
+      heldAt: { isSet: true },
+      AND: [unset("decidedAt")],
+    };
+    const [heldRows, heldTotal] = await Promise.all([
+      prisma.reconciliation_work_items.findMany({
+        where: heldWhere,
+        take: limit,
+        orderBy: [{ heldAt: "asc" }, { id: "asc" }],
+      }),
+      prisma.reconciliation_work_items.count({ where: heldWhere }),
+    ]);
+    const heldOrderIds = heldRows.map((row: any) => String(row.subjectId));
+    const heldOrders = heldOrderIds.length
+      ? await prisma.orders.findMany({
+          where: { id: { in: heldOrderIds } },
+          select: {
+            id: true,
+            status: true,
+            total: true,
+            refundStatus: true,
+            refundedMinor: true,
+            refundOwedMinor: true,
+            user: { select: { id: true, name: true } },
+            shop: { select: { id: true, name: true } },
+          },
+        })
+      : [];
+    const heldOrderById = new Map(heldOrders.map((order: any) => [String(order.id), order]));
+
     const orderIds = items.map((item: any) => String(item.subjectId));
     const orders = orderIds.length
       ? await prisma.orders.findMany({
@@ -133,8 +186,20 @@ export const getReconciliationWorkItems = async (req: any, res: Response, next: 
             status: true,
             total: true,
             paymentMethod: true,
+            paymentIntentId: true,
+            userId: true,
+            isDeleted: true,
             refundStatus: true,
             refundedMinor: true,
+            // The three fields the decision plan reads on top of the money columns. Without them the
+            // screen would build its options from a hole: `needsReconciliationAt` is what says the
+            // stamp is present, and it is half of every CAS in the applier.
+            refundOwedMinor: true,
+            deliveryStatus: true,
+            needsReconciliationAt: true,
+            // The list preview and the decide path both need it: it is what says the stamp is the
+            // expiry queue's to clear, so the options shown match the ones that would run.
+            reconciliationKind: true,
             checkoutExpiresAt: true,
             createdAt: true,
             user: { select: { id: true, name: true } },
@@ -146,16 +211,35 @@ export const getReconciliationWorkItems = async (req: any, res: Response, next: 
 
     res.status(200).json({
       success: true,
-      items: items.map((item: any) => ({
-        id: String(item.id),
-        subjectId: String(item.subjectId),
-        queue: item.queue,
-        reasonCode: item.reasonCode,
-        ownerId: item.ownerId ? String(item.ownerId) : null,
-        dueAt: item.dueAt,
-        createdAt: item.createdAt,
-        order: orderById.get(String(item.subjectId)) ?? null,
-      })),
+      items: items.map((item: any) => {
+        const order = orderById.get(String(item.subjectId)) ?? null;
+        return {
+          id: String(item.id),
+          subjectId: String(item.subjectId),
+          queue: item.queue,
+          reasonCode: item.reasonCode,
+          ownerId: item.ownerId ? String(item.ownerId) : null,
+          dueAt: item.dueAt,
+          createdAt: item.createdAt,
+          // Why this row exists, in the order's own words: the sentence the sweep stamped with, which
+          // is the same string the order carries (order-expiry-escalation.ts:40-47). A row whose code
+          // this build does not know says so instead of guessing.
+          whyItIsHere: whyItIsHere(item.reasonCode),
+          // A held row is still in this list, so it says so where a person reads it rather than only
+          // in the held count.
+          held: item.heldAt
+            ? {
+                at: item.heldAt,
+                by: item.heldBy ? String(item.heldBy) : null,
+                reason: item.heldReason ?? null,
+              }
+            : null,
+          order,
+          // What each decision would do to this order, built by the same function the handler runs,
+          // so the label and the landing cannot drift apart.
+          options: expiryDecisionOptions(order as ExpiryOrderFacts | null),
+        };
+      }),
       currentPage: page,
       totalPages: Math.ceil(total / limit),
       total,
@@ -168,6 +252,23 @@ export const getReconciliationWorkItems = async (req: any, res: Response, next: 
       decisions,
       systemCloses,
       decisionsSince: since ? since.toISOString() : null,
+      // The second figure the health reading needs. `decisions` counts rows that left with a finding;
+      // `held` counts rows that stayed because the money could not be read. A queue whose rows mostly
+      // end in a handoff is a statement about the operator powers, not about the people working it,
+      // and it is only visible if both numbers are in the same response.
+      held: {
+        total: heldTotal,
+        items: heldRows.map((row: any) => ({
+          id: String(row.id),
+          subjectId: String(row.subjectId),
+          reasonCode: row.reasonCode,
+          whyItIsHere: whyItIsHere(row.reasonCode),
+          heldAt: row.heldAt,
+          heldBy: row.heldBy ? String(row.heldBy) : null,
+          heldReason: row.heldReason ?? null,
+          order: heldOrderById.get(String(row.subjectId)) ?? null,
+        })),
+      },
     });
   } catch (error) {
     return next(error);
@@ -217,16 +318,18 @@ export const takeReconciliationWorkItem = async (req: any, res: Response, next: 
 };
 
 /**
- * Records the decision, and with it the row leaves the queue.
+ * Records the decision, and lands it on the order.
  *
  * Both halves of Zeyad's ruling are enforced here rather than by the screen: a decision needs
  * a named person (the caller, written to `decidedBy`) and a note that says something. An
  * empty note is refused, and so is a second decision on the same row - the first one is the
  * record.
  *
- * The order is not written. Nothing in this route completes, cancels, refunds or expires it;
- * whatever the decision says has to happen happens through the order's own route, which is
- * the one that re-checks stock, money and the case rules.
+ * What the decision does to the order is the applier's, not this handler's: it validates, calls
+ * the applier, writes the audit row and answers. The applier owns the transaction, the CAS and the
+ * one call that cannot share a transaction with it (a completion opens its own), and it returns
+ * which arm ran - applied, recorded, refused or held - so the audit row says what happened rather
+ * than what was asked for.
  */
 export const decideReconciliationWorkItem = async (req: any, res: Response, next: NextFunction) => {
   try {
@@ -251,48 +354,147 @@ export const decideReconciliationWorkItem = async (req: any, res: Response, next
       throw new ValidationError("This row already has a decision recorded. A second one would overwrite the record.");
     }
 
-    const decided = await prisma.reconciliation_work_items.updateMany({
-      where: { id, AND: [unset("decidedAt")] },
-      data: {
-        decidedAt: new Date(),
-        decidedBy: req.user.id,
-        // "admin" is the person type of the decidedByType convention stated on the constant in
-        // order-expiry-escalation.ts, so a reader of a decided row never has to guess whether an
-        // unset type means a person or a row written before the column existed.
-        decidedByType: "admin",
-        decisionNote: note,
-        // The person who decided is the owner even if nobody took the row first: a decision
-        // with no owner is the row Zeyad objected to.
-        ownerId: existing.ownerId ?? req.user.id,
-        // The decision is in the note and in decidedBy; the code stays as written, because it
-        // says why the sweep could not settle the order, not what a person then found.
-        decision: decision,
+    const actorId = String(req.user.id);
+    const orderId = String(existing.subjectId);
+    const now = new Date();
+
+    const applied = await applyExpiryDecision(
+      {
+        prisma,
+        // The completion is the one landing that cannot share the applier's transaction: it opens
+        // its own and takes stock. This is the clear's own call, so the outcome a person sees here
+        // is the one the clear already documents.
+        completeOrder: (order, context) => completeStampedOrder(order, context),
+        logger,
       },
-    });
-    if (decided.count === 0) {
-      throw new ValidationError("Someone else recorded a decision on this row while you were writing yours. Reload the queue.");
-    }
+      { orderId, decision, actorId, note, now },
+    );
 
     const order = await prisma.orders.findUnique({
-      where: { id: String(existing.subjectId) },
+      where: { id: orderId },
       select: { id: true, shopId: true },
     });
+    // Outside the transaction, and it stays there: the row itself carries decidedBy, decidedByType,
+    // decidedAt and the note, so this is a second copy for the audit trail, and an audit failure
+    // must not roll back a write that moved money (row 1247).
+    //
+    // `arm` is the point of this metadata: applied, recorded, refused or held says what the
+    // decision actually did, and a refused decision leaves the same record as one that landed
+    // except for this field. `refundKind` is the reading that decided the refund arm, from the
+    // order's own record - this route asks the provider nothing.
     await writeAuditLog({
       actorType: "admin",
-      actorId: req.user.id,
+      actorId,
       shopId: order?.shopId ?? null,
       action: "order.reconciliation_work_item_decided",
       targetType: "order",
-      targetId: String(existing.subjectId),
-      metadata: { decision, note: note.slice(0, 500), reasonCode: existing.reasonCode },
+      targetId: orderId,
+      metadata: {
+        decision,
+        note: note.slice(0, 500),
+        reasonCode: existing.reasonCode,
+        arm: applied.arm,
+        landing: applied.landing,
+        refusalReason: applied.reason,
+        orderStatus: applied.orderStatus,
+        refundKind: applied.refundKind,
+        refundReading: "order_record",
+      },
       requestId: req.requestId ?? null,
     });
 
+    if (applied.arm === "refused") {
+      if (applied.reason === "row_missing") throw new NotFoundError(applied.sentence);
+      if (applied.reason === "row_already_decided") throw new ValidationError(applied.sentence);
+      // The applier's sentence, not a bare "Order not found.": it is the one that says nothing was
+      // recorded, which is what the person needs to know about their decision.
+      if (applied.reason === "order_missing") throw new NotFoundError(applied.sentence);
+      logger.warning(
+        `Admin ${actorId} could not record ${decision} on reconciliation work item ${id} (order ${orderId}): ${applied.reason}. ${applied.sentence}`,
+      );
+      return res.status(409).json({ success: false, message: applied.sentence });
+    }
+
     logger.info(
-      `Admin ${req.user.id} decided reconciliation work item ${id} (order ${existing.subjectId}) as ${decision}: ${decisionSentence(decision)}.`,
+      `Admin ${actorId} decided reconciliation work item ${id} (order ${orderId}) as ${decision} (${applied.arm}${
+        applied.landing ? `: ${applied.landing}` : ""
+      }): ${decisionSentence(decision)}.`,
     );
-    res.status(200).json({ success: true, item: { id, decision, decided: true } });
+    res.status(200).json({
+      success: true,
+      item: {
+        id,
+        decision,
+        decided: applied.arm !== "held",
+        held: applied.arm === "held",
+        arm: applied.arm,
+        landing: applied.landing,
+        sentence: applied.sentence,
+      },
+    });
   } catch (error) {
     return next(error);
+  }
+};
+
+// The sentence for a row's code, from the one map the order's own stamp is written from. A code this
+// build does not know says so rather than borrowing the nearest sentence: a screen that explained an
+// unknown row with the wrong reason would send the person to the wrong place.
+const whyItIsHere = (code: string): string =>
+  (ORDER_EXPIRY_REASON_CODES as readonly string[]).includes(code)
+    ? orderExpiryReasonSentence(code as OrderExpiryReasonCode)
+    : `Queued for a reason this screen does not know (${code}).`;
+
+/**
+ * Completes a stamped order, through the call the reconciliation clear already makes.
+ *
+ * Split from the applier because it cannot join the applier's transaction: `completeOrders` opens its
+ * own and takes stock inside it. The applier owns the ordering (complete first, record second) and
+ * this owns the call, so neither has to know the other's rules.
+ *
+ * The two refusals the clear documents are returned as codes rather than sentences: the applier owns
+ * the words, so the sentence a person reads on the screen and the sentence they get here are one.
+ */
+const completeStampedOrder = async (
+  order: any,
+  context: { now: Date; actorId: string; note: string },
+): Promise<ExpiryCompletion> => {
+  // Completion needs the buyer's id: it is what the cart cleanup and the coupon redemption are filed
+  // against, and a row without one would throw out of findUnique as a 500.
+  if (!order?.userId) return { completed: false, refusal: "no_buyer" };
+  const buyer = await prisma.users.findUnique({
+    where: { id: String(order.userId) },
+    select: { id: true, name: true, email: true },
+  });
+  if (!buyer) return { completed: false, refusal: "no_buyer" };
+
+  // Required inside the call rather than imported at the top: shared.ts loads the Stripe client at
+  // module load, and a deployment with no card key must still be able to load this controller. Same
+  // pattern as reconciliation.ts's processRefund require, for the same reason.
+  const { completeOrders, CouponCapReachedError, OutOfStockError } = require("./shared");
+
+  try {
+    const completed = await completeOrders(
+      [order],
+      buyer,
+      {
+        status: "Paid",
+        ...(order.paymentIntentId ? { paymentIntentId: order.paymentIntentId } : {}),
+        paymentMethod: order.paymentMethod ?? "Credit Card",
+        // Cleared in the same update that claims the order, exactly as the clear does it.
+        needsReconciliationAt: null,
+        reconciliationClearedAt: context.now,
+        reconciliationClearedBy: context.actorId,
+        reconciliationClearedReason: context.note.slice(0, 500),
+      },
+      order.paymentMethod ?? "Credit Card",
+      stampedOrderStatuses(),
+      { claimStampedOrder: true, stockOnly: true },
+    );
+    return { completed: Array.isArray(completed) && completed.length > 0 };
+  } catch (error) {
+    if (error instanceof OutOfStockError) return { completed: false, refusal: "stock_short" };
+    if (error instanceof CouponCapReachedError) return { completed: false, refusal: "coupon_refused" };
+    throw error;
   }
 };

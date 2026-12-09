@@ -9,12 +9,13 @@
 // words, the due time and whether it has passed, who holds the row, and the four decisions
 // with the note that records why.
 //
-// They also pin the limit: nothing on this screen completes, cancels, expires or refunds an
-// order. The decision is a record, and the copy says so, because a screen that offered an
-// action its route does not perform is the defect row 1168 was.
+// Since row 1139 the decision lands, and the screen says what each option will do to the order:
+// the sentences arrive from the route with the row, so the label and the write behind it are one
+// sentence, and an option the handler refuses is shown disabled with its reason rather than hidden.
+// A person who cannot see why an option is gone picks the nearest one that works, and on this screen
+// the nearest one moves somebody's money.
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import {
-  MIN_NOTE_LENGTH,
   ReconciliationWorkQueue,
   dueState,
   reasonSentence,
@@ -104,21 +105,19 @@ describe("the expiry queue screen", () => {
     expect(screen.queryByRole("button", { name: "Take it" })).toBeNull();
   });
 
-  it("offers exactly the four decisions, and will not record one without a note", () => {
+  it("offers exactly the four decisions, each with the landing it produces, and will not record one without a note", () => {
     const onDecide = jest.fn();
     renderQueue([row()], jest.fn(), onDecide);
 
     fireEvent.click(screen.getByRole("button", { name: "Record what the payment did" }));
 
-    const select = screen.getByLabelText("What the payment did") as HTMLSelectElement;
-    // Four decisions and one placeholder. The placeholder is what makes "no decision chosen"
-    // representable at all, and it is not a decision: it carries an empty value and the screen
-    // refuses to record it, which the case below pins.
-    expect(select.options).toHaveLength(WORK_ITEM_DECISIONS.length + 1);
-    expect(select.options[0].value).toBe("");
-    expect(Array.from(select.options).slice(1).map((option) => option.textContent)).toEqual(
+    const choices = within(screen.getByRole("radiogroup", { name: "What the payment did" })).getAllByRole("radio");
+    expect(choices).toHaveLength(WORK_ITEM_DECISIONS.length);
+    expect(choices.map((choice) => choice.closest("label")?.textContent?.trim().split("\n")[0])).toEqual(
       WORK_ITEM_DECISIONS.map((decision) => decisionLabel(decision)),
     );
+    // Nothing is chosen for anyone: the most consequential value is the one that asserts a sale.
+    expect(choices.every((choice) => (choice as HTMLInputElement).checked)).toBe(false);
 
     const record = screen.getByRole("button", { name: "Record decision" }) as HTMLButtonElement;
     expect(record.disabled).toBe(true);
@@ -128,12 +127,10 @@ describe("the expiry queue screen", () => {
     expect(record.disabled).toBe(true);
 
     fireEvent.change(note, { target: { value: "  Captured at Stripe on 8 Dec, order left pending.  " } });
-    expect((note as HTMLTextAreaElement).value.trim().length).toBeGreaterThanOrEqual(MIN_NOTE_LENGTH);
-    // A note alone is not a finding: the decision is what says what the payment did, and until
-    // one is chosen the button stays shut even with a full note in the box.
+    // A note alone is not a finding: the decision is what says what the payment did.
     expect(record.disabled).toBe(true);
 
-    fireEvent.change(select, { target: { value: "payment_taken" } });
+    fireEvent.click(choices[0]);
     expect(record.disabled).toBe(false);
     fireEvent.click(record);
     expect(onDecide).toHaveBeenCalledWith("wi_1", "payment_taken", "Captured at Stripe on 8 Dec, order left pending.");
@@ -141,20 +138,54 @@ describe("the expiry queue screen", () => {
 
   it("will not record a decision nobody picked", () => {
     // The default was payment_taken: the most consequential of the four values, the one that
-    // asserts a sale, selected before the person has asserted anything. The decisions module
-    // argues this shape out for still_unknown - "a decision, with a name and a time on it, and
-    // never a default" - and the argument is stronger for the value that records money taken.
+    // asserts a sale, selected before the person has asserted anything.
     renderQueue([row()]);
     fireEvent.click(screen.getByRole("button", { name: "Record what the payment did" }));
 
-    const select = screen.getByLabelText("What the payment did") as HTMLSelectElement;
-    expect(select.value).toBe("");
-    // A note alone is not a finding: the button stays shut until both are there.
+    const choices = within(screen.getByRole("radiogroup", { name: "What the payment did" })).getAllByRole("radio");
+    expect(choices.every((choice) => (choice as HTMLInputElement).checked)).toBe(false);
     fireEvent.change(screen.getByLabelText("What you found"), {
       target: { value: "I checked the provider dashboard and the intent is still open." },
     });
     const record = screen.getByRole("button", { name: "Record decision" }) as HTMLButtonElement;
     expect(record.disabled).toBe(true);
+  });
+
+  it("shows what each option does to the order, and disables the ones this order cannot take with the reason", () => {
+    // The route plans the options against the order; this is the payload for a Paid order, where
+    // "nothing was taken" is refused. The sentences are the route's, not the screen's.
+    const options = [
+      {
+        decision: "payment_taken" as const,
+        label: decisionLabel("payment_taken"),
+        sentence: "Clears the reconciliation stamp on the order and leaves its status and money fields as they are.",
+        enabled: true,
+        disabledReason: null,
+        refundAmountMinor: null,
+      },
+      {
+        decision: "no_payment_taken" as const,
+        label: decisionLabel("no_payment_taken"),
+        sentence: "This order is Paid, so nothing taken cannot be recorded.",
+        enabled: false,
+        disabledReason: "This order is Paid, so nothing taken cannot be recorded.",
+        refundAmountMinor: null,
+      },
+    ];
+    renderQueue([row({ options })]);
+
+    expect(screen.getByText(/Recording what the payment did lands on the order/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Record what the payment did" }));
+
+    const choices = within(screen.getByRole("radiogroup", { name: "What the payment did" })).getAllByRole("radio");
+    expect((choices[0] as HTMLInputElement).disabled).toBe(false);
+    expect((choices[1] as HTMLInputElement).disabled).toBe(true);
+    expect(screen.getByText("This order is Paid, so nothing taken cannot be recorded.")).toBeTruthy();
+
+    fireEvent.click(choices[0]);
+    expect(
+      screen.getByText("Clears the reconciliation stamp on the order and leaves its status and money fields as they are."),
+    ).toBeTruthy();
   });
 
   it("records only its own row's decision, and only when one was chosen", () => {
@@ -194,19 +225,6 @@ describe("the expiry queue screen", () => {
     fireEvent.click(screen.getAllByRole("button", { name: "Record what the payment did" })[0]);
 
     expect((screen.getByLabelText("What you found") as HTMLTextAreaElement).value).toBe("");
-  });
-
-  it("says on the screen that nothing here moves an order, and offers no control that would", () => {
-    renderQueue([row()]);
-    expect(
-      screen.getByText(/Nothing here completes, cancels or refunds an order/),
-    ).toBeTruthy();
-    const labels = screen
-      .getAllByRole("button")
-      .map((button) => (button.textContent ?? "").toLowerCase());
-    for (const forbidden of ["complete", "cancel order", "refund", "expire", "close order"]) {
-      expect(labels.some((label) => label.includes(forbidden))).toBe(false);
-    }
   });
 
   it("keeps a row whose order is gone, and says the queue row is the record", () => {

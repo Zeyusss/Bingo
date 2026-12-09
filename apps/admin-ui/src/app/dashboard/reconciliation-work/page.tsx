@@ -11,10 +11,13 @@
 // The due time is shown and marked past when it is, because an aging row and a fresh one look
 // identical otherwise and nothing else in the system will say which is which.
 //
-// Nothing on this screen completes, cancels, expires or refunds an order. The decision is a
-// record: whatever it says has to happen happens through the order's own route, which
-// re-checks the money, the stock and the case rules. That is why the only two controls here
-// are Take it and Record decision.
+// A decision lands on the order now (row 1139): payment_taken completes it, no_payment_taken cancels
+// it, payment_refunded cancels it with the refund its record already answers in full, and
+// still_unknown holds the row open. What each option will do is computed by the route
+// (utils/order-expiry-decision) and arrives with the row, so the sentence beside an option and the
+// write behind it are the same sentence - a label promising a landing the handler refuses would be a
+// lie to the person deciding about someone else's money. Options the handler refuses are shown
+// disabled with the reason, not hidden.
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { formatEgp } from "@packages/utils/currency";
@@ -31,6 +34,17 @@ const PAGE_SIZE = 20;
 // request rather than after it.
 export const MIN_NOTE_LENGTH = 10;
 
+/** One decision, as the route plans it for this row's order. */
+export type WorkItemOption = {
+  decision: WorkItemDecision;
+  label: string;
+  sentence: string;
+  enabled: boolean;
+  disabledReason: string | null;
+  /** The amount the refund option records, in minor units. Null for every other decision. */
+  refundAmountMinor: number | null;
+};
+
 export type WorkItemRow = {
   id: string;
   subjectId: string;
@@ -39,6 +53,12 @@ export type WorkItemRow = {
   ownerId: string | null;
   dueAt: string;
   createdAt: string;
+  /** Why this row exists, in the order's own words. */
+  whyItIsHere?: string;
+  /** Set when a person held this row open because the money could not be read. */
+  held?: { at: string; by: string | null; reason: string | null } | null;
+  /** What each decision would do to this order. Built server-side from the same plan the handler runs. */
+  options?: WorkItemOption[];
   order: {
     id: string;
     status: string;
@@ -86,6 +106,17 @@ const REASON_SENTENCE: Record<string, string> = {
     "The provider could not be asked what this order's payment did when the checkout window ended.",
 };
 
+/** The options for a row the route sent without them, so an older payload cannot break the screen. */
+export const fallbackOptions = (): WorkItemOption[] =>
+  WORK_ITEM_DECISIONS.map((decision) => ({
+    decision,
+    label: decisionLabel(decision),
+    sentence: "",
+    enabled: true,
+    disabledReason: null,
+    refundAmountMinor: null,
+  }));
+
 export const reasonSentence = (code: string): string =>
   REASON_SENTENCE[code] ?? `Queued for a reason this screen does not know (${code}).`;
 
@@ -126,6 +157,11 @@ export const ReconciliationWorkQueue: React.FC<WorkQueueProps> = ({
   // for still_unknown - "a decision, with a name and a time on it, and never a default" - and
   // the argument is stronger for the value that records a sale.
   const noDecision = !draft?.decision;
+  // The sentence for the option the person has chosen: what this decision will do to the order.
+  const chosenSentence = draft?.decision
+    ? (items.find((row) => row.id === draft.id)?.options ?? []).find((option) => option.decision === draft.decision)
+        ?.sentence ?? null
+    : null;
 
   if (items.length === 0) {
     return (
@@ -140,8 +176,9 @@ export const ReconciliationWorkQueue: React.FC<WorkQueueProps> = ({
     <div className="space-y-3">
       <p className="text-sm text-gray-600">
         Each row is an order whose payment was still open, or could not be read, when its
-        checkout window ended. Nothing here completes, cancels or refunds an order: record
-        what the payment did, and act on the order through its own page.
+        checkout window ended. Recording what the payment did lands on the order: a sale completes
+        it, no payment cancels it, and a refund cancels it with the money its record already shows.
+        An option this order cannot take is shown with the reason rather than hidden.
       </p>
       <div className="overflow-x-auto rounded-lg border border-gray-200 bg-white">
         <table className="min-w-full text-sm">
@@ -169,7 +206,13 @@ export const ReconciliationWorkQueue: React.FC<WorkQueueProps> = ({
                     </div>
                   </td>
                   <td className="px-4 py-3 align-top text-gray-700">
-                    {reasonSentence(item.reasonCode)}
+                    <div>{item.whyItIsHere ?? reasonSentence(item.reasonCode)}</div>
+                    {item.held ? (
+                      <div className="mt-1 rounded bg-amber-50 px-2 py-1 text-xs text-amber-800">
+                        Held open {item.held.by ? `by ${item.held.by} ` : ""}because the money could not be
+                        read. {item.held.reason ?? ""}
+                      </div>
+                    ) : null}
                   </td>
                   <td className="px-4 py-3 align-top">
                     <span
@@ -200,25 +243,48 @@ export const ReconciliationWorkQueue: React.FC<WorkQueueProps> = ({
                   <td className="px-4 py-3 align-top">
                     {isOpen ? (
                       <div className="space-y-2">
-                        <select
-                          aria-label="What the payment did"
-                          className="w-full rounded border border-gray-300 px-2 py-1 text-sm"
-                          value={draft?.decision ?? ""}
-                          onChange={(event) =>
-                            setDraft((current) =>
-                              current && current.id === item.id
-                                ? { ...current, decision: event.target.value as WorkItemDecision | "" }
-                                : current,
-                            )
-                          }
-                        >
-                          <option value="">Choose one</option>
-                          {WORK_ITEM_DECISIONS.map((option) => (
-                            <option key={option} value={option}>
-                              {decisionLabel(option)}
-                            </option>
-                          ))}
-                        </select>
+                        {/* The options arrive from the route with the order state each produces, so a
+                            person choosing between them sees what will happen rather than a label. */}
+                        <div className="space-y-1" role="radiogroup" aria-label="What the payment did">
+                          {(item.options ?? fallbackOptions()).map((option) => {
+                            const chosen = draft?.decision === option.decision;
+                            return (
+                              <label
+                                key={option.decision}
+                                className={
+                                  option.enabled
+                                    ? "flex cursor-pointer items-start gap-2 text-xs text-gray-800"
+                                    : "flex cursor-not-allowed items-start gap-2 text-xs text-gray-400"
+                                }
+                              >
+                                <input
+                                  type="radio"
+                                  className="mt-0.5"
+                                  name={`decision-${item.id}`}
+                                  checked={chosen}
+                                  disabled={!option.enabled || busyId === item.id}
+                                  onChange={() =>
+                                    setDraft((current) =>
+                                      current && current.id === item.id
+                                        ? { ...current, decision: option.decision }
+                                        : current,
+                                    )
+                                  }
+                                />
+                                <span>
+                                  {option.label}
+                                  {option.refundAmountMinor != null
+                                    ? ` (${formatEgp(option.refundAmountMinor / 100)})`
+                                    : ""}
+                                  {option.enabled ? null : (
+                                    <span className="block text-gray-500">{option.disabledReason}</span>
+                                  )}
+                                </span>
+                              </label>
+                            );
+                          })}
+                        </div>
+                        {chosenSentence ? <p className="text-xs text-gray-600">{chosenSentence}</p> : null}
                         <textarea
                           aria-label="What you found"
                           className="w-full rounded border border-gray-300 px-2 py-1 text-sm"
@@ -285,6 +351,7 @@ const ReconciliationWorkPage: React.FC = () => {
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
   const [total, setTotal] = useState(0);
+  const [heldTotal, setHeldTotal] = useState(0);
   const [loading, setLoading] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -301,6 +368,7 @@ const ReconciliationWorkPage: React.FC = () => {
       setItems(res.data.items ?? []);
       setTotalPages(Math.max(1, res.data.totalPages ?? 1));
       setTotal(res.data.total ?? 0);
+      setHeldTotal(res.data.held?.total ?? 0);
     } catch (loadError: any) {
       setError(loadError?.response?.data?.message ?? "The queue could not be read.");
     } finally {
@@ -349,6 +417,7 @@ const ReconciliationWorkPage: React.FC = () => {
           <h1 className="text-xl font-semibold text-gray-900">Expiry decisions</h1>
           <p className="text-sm text-gray-600">
             {total} row{total === 1 ? "" : "s"} waiting for a person.
+            {heldTotal > 0 ? ` ${heldTotal} of them held open because the money could not be read.` : ""}
           </p>
         </div>
         <button

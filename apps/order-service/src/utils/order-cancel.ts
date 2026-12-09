@@ -1,0 +1,199 @@
+// The cancellation itself, in one place, because two routes now cancel an order.
+//
+// The cancel route has done these things in one transaction since it was written: claim the order on
+// its status (and on the delivery step and the absence of a refund), set status Cancelled and
+// deliveryStatus "Cancelled", put the stock and totalSales back, and give the coupon use back - and,
+// for a paid order, leave the refund columns its own refund call will settle.
+//
+// The expiry decision cancels orders too (row 1139), and a decision that wrote only `status:
+// "Cancelled"` would be a smaller cancellation than the one this platform performs: the units never
+// returned, the delivery list still showed the order, and the buyer's one-time code stayed spent.
+// None of it would have shown in a money report. So the body lives here and both callers run it.
+//
+// The two differences are stated rather than forked. `guard` is what the claim depends on beyond the
+// id and the status: the route matches the delivery step and the absence of a refund, the decision
+// matches the stamp. `extraData` is spread into the same write last, which is how the decision puts
+// the already-recorded refund on the order instead of the route's pending one.
+import { unset } from "@packages/libs/mongo/unset";
+import { createLogger } from "@packages/libs/logs/structured-logger";
+import { isCashOnDelivery as isCashOnDeliveryOrder } from "./payment-method";
+import { orderTotalMinor } from "./order-refund-record";
+import { giveBackCouponUse } from "./coupon-claim";
+
+const logger = createLogger("order-service");
+
+export type CancelableOrder = {
+  id: string;
+  status: string;
+  deliveryStatus?: string | null;
+  couponCode?: string | null;
+  userId?: string | null;
+  total?: number | null;
+  refundedMinor?: number | null;
+  paymentMethod?: string | null;
+};
+
+export type CancelClaimResult = {
+  salesRestored: Set<string>;
+  releasedRedemptions: { couponId: string; createdAt: Date }[];
+};
+
+export type CancelClaimOptions = {
+  /** The arms the claim depends on beyond the id and the status. */
+  guard?: Record<string, any>[];
+  /** Spread into the same write, after the route's own columns, so a caller can override them. */
+  extraData?: Record<string, any>;
+  asAdmin?: boolean;
+  operatorReason?: string;
+  /**
+   * Whether the caller has already returned this order's units, outside this helper.
+   *
+   * The helper cannot answer this for itself and must not try. The two shapes it can cancel are not
+   * the same shape: a Paid order (and a cash on delivery one completed at checkout) had its stock
+   * reservation committed by completion, which moved the units out of the session's hold into the sale
+   * (shared.ts, commitReservation) and turned the session's coupon claim into a redemption - so
+   * cancelling it has to put the units back and release that redemption. A pending_payment or
+   * abandoned order never completed: its units are still in a `stock_reservations` row and its coupon
+   * use is still a `coupon_claims` row, both keyed on the checkout session, and its caller releases
+   * the reservation itself.
+   *
+   * Required, and not derived from the status, because a derived "not returned" would skip the
+   * restock and do nothing about the hold - this helper has only the caller's transaction, and
+   * releaseReservation runs on prisma in its own. The units would then sit in reservedStock: worse
+   * than the inflated stock it replaces, and harder to see. The caller states the shape it knows.
+   */
+  unitsAlreadyReturned: boolean;
+};
+
+export const cancelOrderClaim = async (
+  tx: any,
+  order: CancelableOrder,
+  items: { productId: string; quantity: number }[],
+  options: CancelClaimOptions,
+): Promise<CancelClaimResult | false> => {
+  // The two optional fields the cancellation reads, resolved once so the writes below do not carry
+  // `string | null | undefined` into a where clause.
+  const couponCode = order.couponCode ? String(order.couponCode) : null;
+  const userId = order.userId ? String(order.userId) : null;
+  const defaultGuard = [
+    order.deliveryStatus ? { deliveryStatus: order.deliveryStatus } : unset("deliveryStatus"),
+    unset("refundStatus"),
+  ];
+  const { unitsAlreadyReturned } = options;
+  const result = await tx.orders.updateMany({
+    where: { id: order.id, status: order.status, AND: options.guard ?? defaultGuard },
+    data: {
+      status: "Cancelled",
+      deliveryStatus: "Cancelled",
+      // Only an order that was paid owes anything. A cash on delivery
+      // order that is still Pending had nothing collected, so it gets no
+      // refund fields at all: written here, they left refundOwedMinor at
+      // the full total on a row that was never paid, and for the length of
+      // this request a "pending" refund the lifecycle job would act on.
+      ...(order.status === "Paid"
+        ? {
+            refundStatus: "pending",
+            // Why it is pending, so a refund that gets stuck reaches the
+            // queue with a reason instead of a blank line.
+            refundNote: isCashOnDeliveryOrder(order.paymentMethod)
+              ? "The buyer paid in cash, so a person has to hand the cash back and record it."
+              : options.asAdmin
+                ? `An operator cancelled this order: ${options.operatorReason ?? ""}. The refund is with the payment provider and has not settled yet.`
+                : "The buyer cancelled: the refund is with the payment provider and has not settled yet.",
+            // What a person would owe if the retries stop helping.
+            refundOwedMinor: Math.max(
+              0,
+              orderTotalMinor(order.total) - Math.round(Number(order.refundedMinor ?? 0))
+            ),
+          }
+        : {}),
+      ...(options.extraData ?? {}),
+      updatedAt: new Date(),
+    },
+  });
+  if (result.count !== 1) return false;
+  const salesRestored = new Set<string>();
+  for (const item of unitsAlreadyReturned ? [] : items) {
+  // updateMany, not update: a hard-deleted product makes update throw
+  // P2025, which used to 500 the whole cancellation. Restocking a
+  // product that no longer exists is a no-op; the cancel must proceed.
+  // totalSales only comes down while it has something to come down
+  // from: an order placed before the counter existed would otherwise
+  // drive it negative. Stock is restored either way.
+  const restored = await tx.products.updateMany({
+    where: { id: item.productId, totalSales: { gte: item.quantity } },
+    data: { stock: { increment: item.quantity }, totalSales: { decrement: item.quantity } },
+  });
+  if (restored.count === 0) {
+    await tx.products.updateMany({
+      where: { id: item.productId },
+      data: { stock: { increment: item.quantity } },
+    });
+  } else {
+    // Remember it, so undoing this cancellation only gives totalSales
+    // back on the products it actually took it from.
+    salesRestored.add(item.productId);
+  }
+  }
+  // Give the coupon use back too: a cancelled order must not burn the
+  // buyer's one-time code forever. The rows are read before they are
+  // deleted, because an undo has to be able to put them back: restoring the
+  // order and the stock but not the code left the buyer holding a one-time
+  // code they had already spent.
+  const releasedRedemptions: { couponId: string; createdAt: Date }[] = [];
+  if (!unitsAlreadyReturned && couponCode) {
+  const rows = await tx.coupon_redemptions.findMany({
+    // The route has always matched on the order and the code, not the buyer: a row written for this
+    // order is this order's to give back whatever the order row says about who placed it. The buyer is
+    // passed to the allowance below, which is per buyer and does nothing without one.
+    where: { orderId: order.id, ...(userId ? { userId } : {}) },
+    select: { id: true, couponId: true, createdAt: true },
+  });
+  // One row at a time, so the set given back and released for the undo
+  // is the set removed. deleteMany over the whole read set answers with
+  // a count, and a count cannot say which of the rows went: a row another
+  // writer removed between the read and the delete would still be given
+  // back and released below. A delete by one id removes at most one row,
+  // so a call that reports a row is one row this order gave back.
+  const removedRows: { id: string; couponId: string; createdAt: Date }[] = [];
+  for (const row of rows) {
+    const gone = await tx.coupon_redemptions.deleteMany({ where: { id: row.id } });
+    if (Number(gone?.count ?? 0) > 0) removedRows.push(row);
+  }
+  const removedCount = removedRows.length;
+  if (removedCount > 0) {
+    // Same floor as claimAndRestock, for the same reason: the rows an
+    // order holds and the counter it decrements disagree when a legacy
+    // duplicate redemption row exists, and a counter below zero stops
+    // limiting the code. A floor, not a fix - the duplicate row is.
+    const givenBack = await tx.discount_codes.updateMany({
+      where: { discountCode: couponCode, usedCount: { gte: removedCount } },
+      data: { usedCount: { decrement: removedCount } },
+    });
+    if (givenBack.count === 0) {
+      const floored = await tx.discount_codes.updateMany({
+        where: { discountCode: couponCode, usedCount: { lt: removedCount } },
+        data: { usedCount: 0 },
+      });
+      if (floored.count === 0) {
+        logger.warning(
+          `Cancelling order ${order.id}: ${removedCount} redemption row(s) for coupon ${couponCode} were given back, but the counter matched nothing to floor, so it was already zero or the code row is gone.`,
+        );
+      }
+    }
+    // The allowance gives the use back with the row, or the buyer keeps
+    // a code their next checkout is refused on.
+    for (const row of removedRows) {
+      await giveBackCouponUse({
+        prisma: tx,
+        couponId: row.couponId,
+        userId: userId as string,
+        // No claim here either: the row is the use, the order names it.
+        claimRef: order.id,
+      });
+    }
+    releasedRedemptions.push(...removedRows);
+  }
+  }
+  return { salesRestored, releasedRedemptions };
+};

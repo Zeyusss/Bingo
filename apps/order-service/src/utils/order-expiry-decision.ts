@@ -1,0 +1,871 @@
+// What a person's decision on an expiry row does to the order. Row 1139.
+//
+// Until this module existed the queue row was a record and nothing else: the decide route wrote
+// four columns on the row and never touched the order, so an order the sweep could not settle kept
+// its stamp and stayed in the state the sweep found it in no matter what a person concluded. The
+// row was somebody's work and nobody's exit.
+//
+// The axis is what happened to the money, because that is the axis the closed set of decisions is
+// defined on (reconciliation-work-decisions). So a decision lands as whatever that fact makes true:
+//
+//   payment_taken       the money was taken, so the order is a sale: complete it (or, when it is
+//                       already Paid, clear the stamp and leave the status alone).
+//   no_payment_taken    no money was taken, so the order is not a sale: cancel it.
+//   payment_refunded    the money went back, so the order is cancelled with the refund on the
+//                       record. Only allowed when the order's own record already answers in full.
+//   still_unknown       no landing at all: the row is held open with who looked and why.
+//
+// One function decides and one function writes, and the screen is built from the first, so the
+// sentence a person reads and the write that follows cannot say different things. That is the
+// property this module is arranged around: `planExpiryDecision` is pure and is what the queue
+// renders, `applyExpiryDecision` re-plans against a fresh read and is what commits.
+//
+// Two rules that are not negotiable here, both of them money:
+//
+//   - The refund arm writes no amount. `refundedMinor` is subtracted by net revenue, the seller's
+//     net and the wallet, so a figure a person asserted is indistinguishable to all of them from
+//     one the provider confirmed. The guard is the refund reading's own kind, and the amount on the
+//     record is read from the order, never from the request - the request carries no amount field.
+//   - A refund that is only part of the total is refused, and so is one nobody can ask about. Those
+//     orders go to the refund queue, which is where a partial is worked, or stay stamped, which is
+//     the record that the money question is still open.
+import { unset } from "@packages/libs/mongo/unset";
+import { formatEgp } from "@packages/utils/currency";
+import {
+  WORK_ITEM_DECISIONS,
+  decisionLabel,
+  type WorkItemDecision,
+} from "@packages/utils/reconciliation-work-decisions";
+import { isCancellableDeliveryStatus } from "@packages/utils/delivery-status";
+import { REFUND_DECIDED_STATES, refundOutcome, type RefundOutcome } from "./reconciliation-money";
+import { providerRefundWrite } from "./reconciliation-refund-write";
+import { stampedOrderStatuses } from "./reconciliation-statuses";
+import { ORDER_EXPIRY_QUEUE, ORDER_EXPIRY_REASON_CODES } from "./order-expiry-escalation";
+import { reconciliationKindOf } from "@packages/utils/reconciliation-reason";
+import { cancelOrderClaim } from "./order-cancel";
+import { releaseReservation } from "./stock-reservation";
+
+// The order facts the decision reads. A subset of the order row, stated so the queue's own select
+// and the applier's read cannot drift: a field this type names and a reader forgets is a plan
+// computed from a hole.
+export type ExpiryOrderFacts = {
+  id: string;
+  status?: string | null;
+  total?: number | null;
+  isDeleted?: boolean | null;
+  needsReconciliationAt?: Date | string | null;
+  reconciliationKind?: string | null;
+  refundStatus?: string | null;
+  refundedMinor?: number | null;
+  refundOwedMinor?: number | null;
+  paymentMethod?: string | null;
+  paymentIntentId?: string | null;
+  userId?: string | null;
+  /** Where the parcel is. Absent means "Ordered", and it is the line a cancellation stops at. */
+  deliveryStatus?: string | null;
+  /** The checkout session whose stock reservation a pending order still holds. */
+  sessionId?: string | null;
+  couponCode?: string | null;
+  items?: { productId: string; quantity: number }[];
+};
+
+/** What the order does when the decision lands. The screen prints the sentence beside each one. */
+export type ExpiryLanding =
+  // payment_taken from a status the sweep stamps: completed through the clear's own call.
+  | "complete"
+  // payment_taken on an order already Paid: the stamp clears, nothing else on the order moves.
+  | "clear_stamp"
+  // no_payment_taken from a stamped pending order: Cancelled, stamp cleared in the same write.
+  | "cancel"
+  // payment_refunded from a stamped pending order: Cancelled with the refund on the record.
+  | "cancel_refunded"
+  // payment_refunded on an order already Cancelled: the refund fields are confirmed, stamp cleared.
+  | "refund_recorded"
+  // The order is already in the state this decision produces. No order write at all.
+  | "already_completed"
+  | "already_cancelled"
+  | "already_refunded";
+
+/** Why a decision did not land. Every one of these records nothing on the order. */
+export type ExpiryRefusalReason =
+  | "order_missing"
+  | "order_cancelled"
+  | "order_paid"
+  | "order_delivered"
+  | "stamp_not_expiry"
+  | "reservation_stuck"
+  | "refund_not_full"
+  | "refund_in_flight"
+  | "refund_on_record"
+  | "order_moved"
+  | "no_buyer"
+  | "stock_short"
+  | "coupon_refused"
+  | "row_missing"
+  | "row_already_decided";
+
+export type ExpiryDecisionPlan =
+  | { arm: "applied"; landing: Exclude<ExpiryLanding, "already_completed" | "already_cancelled" | "already_refunded">; sentence: string }
+  | { arm: "recorded"; landing: Extract<ExpiryLanding, "already_completed" | "already_cancelled" | "already_refunded">; sentence: string }
+  | { arm: "refused"; reason: ExpiryRefusalReason; sentence: string }
+  | { arm: "held"; sentence: string };
+
+/** The four fields a person reads, one per decision, with the order state each produces. */
+export type ExpiryDecisionOption = {
+  decision: WorkItemDecision;
+  label: string;
+  /** What this decision does to the order, in the same words the handler will honour. */
+  sentence: string;
+  /** False when the handler will refuse this option for this order. */
+  enabled: boolean;
+  /** Why it will be refused, or null when it will not. */
+  disabledReason: string | null;
+  /** The amount the refund option records, in minor units. Null for every other decision. */
+  refundAmountMinor: number | null;
+};
+
+// The same conversion orderTotalMinor makes. Local because reconciliation-money keeps its own
+// copy unexported, and importing the prisma-loading module for a rounding rule would be worse.
+const totalMinorOf = (total?: number | null) => Math.round(Number(total ?? 0) * 100);
+const money = (minor: number) => formatEgp(minor / 100);
+
+export const ORDER_MISSING_SENTENCE =
+  "The order this row is about is gone, so there is nothing to decide about. Nothing was recorded.";
+
+export const ROW_DECIDED_SENTENCE =
+  "Someone else recorded a decision on this row while you were writing yours. Reload the queue.";
+
+export const ROW_MISSING_SENTENCE =
+  "This queue row no longer exists. Nothing was recorded.";
+
+export const HOLD_SENTENCE =
+  "Leaves the order exactly as it is, writes nothing on it, and keeps this row open with your reason so the next person sees what could not be settled.";
+
+export const COMPLETE_SENTENCE =
+  "Completes the order as Paid, takes its units, and clears the stamp in the same write.";
+
+// The stamp is the record that the money question is open, so a decision that answers it clears the
+// stamp in the write that answers it. Both sentences say so, because a person who is told only that
+// the status changed will not know the order left the reconciliation queue.
+export const CLEAR_STAMP_SENTENCE =
+  "Clears the reconciliation stamp on the order and leaves its status and money fields as they are.";
+
+export const CANCEL_SENTENCE =
+  "Cancels the order, records no refund, and clears the stamp in the same write.";
+
+const REFUND_SENTENCE = (minor: number) =>
+  `Cancels the order, records the refund of ${money(minor)} that is already on its record, and clears the stamp in the same write.`;
+
+// The figure is the larger of what the record holds and the order's total, because providerRefundWrite
+// keeps that one: quoting the total beside a row showing more would understate what is on the record.
+const REFUND_RECORDED_SENTENCE = (order: ExpiryOrderFacts) =>
+  `Leaves the order cancelled, confirms the refund of ${money(Math.max(Number(order.refundedMinor ?? 0), totalMinorOf(order.total)))} already on its record, and clears the stamp in the same write.`;
+
+export const ALREADY_COMPLETED_SENTENCE =
+  "The order is already Paid with no stamp: records the decision on the row and writes nothing on the order.";
+
+export const ALREADY_CANCELLED_SENTENCE =
+  "The order is already cancelled with no stamp: records the decision on the row and writes nothing on the order.";
+
+export const ALREADY_REFUNDED_SENTENCE =
+  "The order already shows the refund in full and carries no stamp: records the decision on the row and writes nothing on the order.";
+
+// Refusals. Each names the exit that does fit, because a person who is told only "no" picks the
+// nearest option that works, and the nearest option here moves somebody's money.
+const ORDER_CANCELLED_SENTENCE =
+  "This order is cancelled. A sale cannot stand on a cancelled order and this decision cannot re-open one. If the money came back, record payment refunded instead.";
+
+const ORDER_PAID_FOR_NOTHING_TAKEN =
+  "This order is Paid. Recording that nothing was taken on a paid order is the record that later justifies taking the money back from someone who paid, so it is refused here.";
+
+// The line the cancel route draws, in the words it uses (orders.ts:5054-5062): a refund past packing
+// is a return, and returns are not built. A decision that cancelled a packed or delivered order would
+// be a return recorded as a cancellation, which is a different fact about the buyer's money.
+const RETURN_SENTENCE = (order: ExpiryOrderFacts) => {
+  const where = String(order.deliveryStatus ?? "").toLowerCase();
+  return `This order is ${where}, so a refund from here is a return and returns are not built yet. Cancelling it from this screen would record a return as a cancellation; the case and refund queues own that order, and this row stays open.`;
+};
+
+// The order's own record says its money is already in the refund path. This route starts no refund,
+// so the cancel route's "already being refunded" guard is not this one's - but the write below sets
+// refundStatus "refunded" unconditionally, and on an order whose record says pending or
+// manual_pending that would overwrite an in-flight refund with a settled one. The status is a second
+// evidence source about money that moved, and it is read before the amount is.
+const REFUND_IN_FLIGHT_STATUSES = ["pending", "manual", "manual_pending", "disputed"];
+
+const REFUND_IN_FLIGHT_SENTENCE = (status: string) =>
+  status === "disputed"
+    ? "This order's payment is under a bank dispute, so the money is not the platform's to refund and a decision here would record a refund over a clawback. The case and refund queues own that order."
+    : `This order's own record says its money is already in the refund path (${status}). Recording a refund here would overwrite an in-flight refund with a settled one, so the refund queue owns that order and this row stays open.`;
+
+const PAYMENT_TAKEN_REFUND_SENTENCE =
+  "A refund is recorded on this order - an amount refunded or an amount still owed back - so the money came back and this is not a sale to complete. Record payment refunded instead.";
+
+// The stamp this row was raised about is one writer's; a different writer's stamp on the same order
+// is a different question, and clearing it here would erase the only record of it. The kinds are the
+// two expiry codes, stranded_payment, lost_claim, dispute and completion_refused; anything that is
+// not an expiry kind is refused rather than cleared, because the queue losing a dispute stamp is
+// silent and the person clearing it cannot see what they took away.
+const FOREIGN_STAMP_SENTENCE = (order: ExpiryOrderFacts) => {
+  const kind = String(reconciliationKindOf(order as any) ?? order.reconciliationKind ?? "unknown");
+  return `The stamp on this order was written by ${kind}, not by the expiry sweep, so clearing it here would erase another question's only record. Nothing was recorded; that order is worked from its own queue.`;
+};
+
+const RESERVATION_STUCK_SENTENCE =
+  "The units this order still holds could not be given back, so it was not cancelled: it keeps its stamp and this row stays open, and the next attempt retries the release. Nothing was recorded.";
+
+const REFUND_ON_RECORD_SENTENCE =
+  "A refund is recorded on this order - an amount refunded or an amount still owed back - so nothing was taken cannot be true. Record payment refunded instead.";
+
+const ORDER_MOVED_SENTENCE = (order: ExpiryOrderFacts) => {
+  const status = String(order.status ?? "an unknown status");
+  const stamp = order.needsReconciliationAt != null ? "still stamped" : "no longer stamped";
+  return `The order moved while this decision was being recorded: it is now ${status} and ${stamp}. Nothing was recorded on the order or the row; reload the queue.`;
+};
+
+// The completion landed but the row could not be recorded in the same step. The order is in the
+// decision's target state and the retry takes the recorded arm, which is why this is not a refusal
+// of the decision - it is the sentence that tells the person to record it again.
+const COMPLETION_NOT_RECORDED_SENTENCE =
+  "The order was completed, but the row could not be recorded in the same step. Reload the queue and record the same decision again: it will write nothing on the order a second time.";
+
+const NO_BUYER_SENTENCE =
+  "This order has no buyer recorded, so it cannot be completed here. Nothing was recorded, and the stamp is still on it.";
+
+const STOCK_SHORT_SENTENCE =
+  "The order could not be completed: its units ran out between the check and the completion. Nothing was recorded and the stamp is still on it. If the money came back, record payment refunded instead.";
+
+const COUPON_REFUSED_SENTENCE =
+  "The order could not be completed: its coupon can no longer be applied. Nothing was recorded and the stamp is still on it.";
+
+/**
+ * Whether the order's record shows a refund at all, in any of the three shapes a refund takes.
+ *
+ * `refundOwedMinor` is here because an amount owed back is an order money was taken on and given
+ * back, whatever the status column has caught up to yet. A predicate that read only `refundedMinor`
+ * and `refundStatus` would let a person record "nothing was taken" on an order that still says an
+ * amount is owed, which is the sentence the refund queue's own display reads.
+ */
+/** Whether the stamp on this order is one the expiry sweep wrote. */
+export const isExpiryStamp = (order: ExpiryOrderFacts): boolean => {
+  const kind = reconciliationKindOf(order as any);
+  return (ORDER_EXPIRY_REASON_CODES as readonly string[]).includes(String(kind ?? ""));
+};
+
+export const hasRefundOnRecord = (order: ExpiryOrderFacts): boolean => {
+  const status = String(order.refundStatus ?? "");
+  return (
+    (status !== "" && REFUND_DECIDED_STATES.includes(status)) ||
+    // "manual_settled" is not in REFUND_DECIDED_STATES but it is a status case-decision uses for a
+    // refund the buyer's bank already paid back, so it is a refund on the record like the rest.
+    status === "manual_settled" ||
+    Number(order.refundedMinor ?? 0) > 0 ||
+    Number(order.refundOwedMinor ?? 0) > 0
+  );
+};
+
+/**
+ * The refund reading, from the order's own record only.
+ *
+ * The `none` arm of refundOutcome is the provider answered "no refund here", and the function then
+ * returns whatever the record says (reconciliation-money.ts:301). This route asks the provider
+ * nothing on purpose - the decision is the answer, and re-asking would re-open the question the
+ * person just settled - so the reading is stated as the record's and nothing else.
+ */
+export const refundKindOf = (order: ExpiryOrderFacts): RefundOutcome["kind"] =>
+  refundOutcome(order, { state: "none" }).kind;
+
+const refundRefusalSentence = (order: ExpiryOrderFacts): string => {
+  const outcome = refundOutcome(order, { state: "none" });
+  const total = totalMinorOf(order.total);
+  if (outcome.kind === "refunded_in_full") return REFUND_SENTENCE(totalMinorOf(order.total));
+  if (outcome.kind === "none") {
+    return "This order's record shows no refund at all, so a refund cannot be recorded from this screen: nothing went back. Record payment taken or no payment taken instead.";
+  }
+  switch (outcome.reason) {
+    case "partial":
+      return `The money came back in part: ${money(Number(order.refundedMinor ?? 0))} of the ${money(total)} taken. A part cannot be recorded as the money having gone back; the refund queue owns that order.`;
+    case "partial_at_provider":
+    case "in_flight":
+      return "A refund on this order's payment is still moving. Wait for it to settle; the refund queue owns that order.";
+    case "unknown_amount":
+      return "The order records a refund but no total, so whether the whole order came back cannot be checked, and a refund cannot be recorded here.";
+    case "refunded_without_amount":
+      return "The order's refund status says refunded but no amount is recorded, so what came back cannot be checked, and a refund cannot be recorded here.";
+    case "unrecognised_refund_status":
+      return "The order's refund status is one this check cannot read, so whether the money came back cannot be told, and a refund cannot be recorded here.";
+    case "unaskable":
+      return "Whether the payment provider has returned any of this money could not be established, and a refund cannot be asserted from this screen. The order keeps its stamp, which is the record that the money question is still open.";
+    case "unattributable":
+      return "A refund at the provider cannot be tied to this order, so what came back cannot be told, and a refund cannot be recorded here.";
+    default:
+      return "This order's record does not answer whether the money came back in full, so a refund cannot be recorded here.";
+  }
+};
+
+/**
+ * What one decision would do to this order, and the words for it. Pure: the queue renders it and the
+ * applier executes it, so a label cannot promise a landing the handler refuses.
+ */
+export const planExpiryDecision = (
+  order: ExpiryOrderFacts | null | undefined,
+  decision: WorkItemDecision,
+): ExpiryDecisionPlan => {
+  if (!order || order.isDeleted) {
+    return { arm: "refused", reason: "order_missing", sentence: ORDER_MISSING_SENTENCE };
+  }
+
+  const status = String(order.status ?? "");
+  const stamped = order.needsReconciliationAt != null;
+  const stampedStatuses = stampedOrderStatuses();
+
+  if (decision === "still_unknown") {
+    return { arm: "held", sentence: HOLD_SENTENCE };
+  }
+
+  if (decision === "payment_taken") {
+    // A refund on the record means money came back. Completing the order would deliver goods for
+    // money the buyer has had returned, and clearing the stamp as "payment taken" would write a sale
+    // over a refund. no_payment_taken refused this shape from the start; this is the same fact.
+    if (hasRefundOnRecord(order)) {
+      return { arm: "refused", reason: "refund_on_record", sentence: PAYMENT_TAKEN_REFUND_SENTENCE };
+    }
+    // A cancelled order is not this decision's to revive: the cancel is somebody's answer already,
+    // and a sale standing on a cancelled order is a delivery for money that was given back.
+    if (status === "Cancelled") {
+      return { arm: "refused", reason: "order_cancelled", sentence: ORDER_CANCELLED_SENTENCE };
+    }
+    if (stampedStatuses.includes(status)) {
+      if (!stamped) {
+        return { arm: "refused", reason: "order_moved", sentence: ORDER_MOVED_SENTENCE(order) };
+      }
+      // The same predicate the Paid and Cancelled arms already use: a stamp another writer put here
+      // (a lost claim, a stranded payment) is not this queue's to clear, and completing the order
+      // would clear it as a side effect of taking the money.
+      if (!isExpiryStamp(order)) {
+        return { arm: "refused", reason: "stamp_not_expiry", sentence: FOREIGN_STAMP_SENTENCE(order) };
+      }
+      return { arm: "applied", landing: "complete", sentence: COMPLETE_SENTENCE };
+    }
+    if (status === "Paid") {
+      if (stamped && !isExpiryStamp(order)) {
+        return { arm: "refused", reason: "stamp_not_expiry", sentence: FOREIGN_STAMP_SENTENCE(order) };
+      }
+      // Paid and stamped is real: the chargeback loss stamps without a status filter
+      // (reconciliation-chargeback.ts:179-190), and the webhook's lost claim re-stamps an order it
+      // then leaves pending. Clearing the stamp is the whole of this decision here - the status is
+      // already what the decision says happened.
+      return stamped
+        ? { arm: "applied", landing: "clear_stamp", sentence: CLEAR_STAMP_SENTENCE }
+        : { arm: "recorded", landing: "already_completed", sentence: ALREADY_COMPLETED_SENTENCE };
+    }
+    return { arm: "refused", reason: "order_moved", sentence: ORDER_MOVED_SENTENCE(order) };
+  }
+
+  if (decision === "no_payment_taken") {
+    // The guard that matters. "Nothing was taken" on a paid order is the record that later justifies
+    // taking the money back from someone who paid, so it is refused before anything else is looked at.
+    if (status === "Paid") {
+      return { arm: "refused", reason: "order_paid", sentence: ORDER_PAID_FOR_NOTHING_TAKEN };
+    }
+    if (hasRefundOnRecord(order)) {
+      return { arm: "refused", reason: "refund_on_record", sentence: REFUND_ON_RECORD_SENTENCE };
+    }
+    if (stampedStatuses.includes(status)) {
+      if (!stamped) {
+        return { arm: "refused", reason: "order_moved", sentence: ORDER_MOVED_SENTENCE(order) };
+      }
+      return { arm: "applied", landing: "cancel", sentence: CANCEL_SENTENCE };
+    }
+    if (status === "Cancelled") {
+      if (stamped && !isExpiryStamp(order)) {
+        return { arm: "refused", reason: "stamp_not_expiry", sentence: FOREIGN_STAMP_SENTENCE(order) };
+      }
+      return stamped
+        ? { arm: "applied", landing: "clear_stamp", sentence: CLEAR_STAMP_SENTENCE }
+        : { arm: "recorded", landing: "already_cancelled", sentence: ALREADY_CANCELLED_SENTENCE };
+    }
+    return { arm: "refused", reason: "order_moved", sentence: ORDER_MOVED_SENTENCE(order) };
+  }
+
+  // payment_refunded. The in-flight status is read first: it is a statement that money is moving, and
+  // a fully recorded amount beside it does not make the money settled.
+  const refundStatus = String(order.refundStatus ?? "");
+  if (REFUND_IN_FLIGHT_STATUSES.includes(refundStatus)) {
+    return { arm: "refused", reason: "refund_in_flight", sentence: REFUND_IN_FLIGHT_SENTENCE(refundStatus) };
+  }
+  // One predicate, the outcome's own kind: it already folds "the provider says succeeded" and "the
+  // record says the total came back" into one answer, and a second check on the raw reading state is
+  // how a row ends up invisible to one of the two.
+  if (refundKindOf(order) !== "refunded_in_full") {
+    return { arm: "refused", reason: "refund_not_full", sentence: refundRefusalSentence(order) };
+  }
+  const total = totalMinorOf(order.total);
+  if (status === "Paid") {
+    // A Paid order whose money went back in full and is left at Paid keeps deliveryStatus "Ordered"
+    // and stays in the undelivered queue, so the goods still ship: every money reader stays correct
+    // (they filter on Paid and subtract the refund) and the parcel is the loss nothing reads. The
+    // clear's own full-refund arm already cancels a Paid stamped order, so this route cancels it too,
+    // up to the same line the cancel route draws.
+    if (!stamped) {
+      return { arm: "refused", reason: "order_moved", sentence: ORDER_MOVED_SENTENCE(order) };
+    }
+    if (!isCancellableDeliveryStatus(order.deliveryStatus)) {
+      return { arm: "refused", reason: "order_delivered", sentence: RETURN_SENTENCE(order) };
+    }
+    return { arm: "applied", landing: "cancel_refunded", sentence: REFUND_SENTENCE(total) };
+  }
+  if (status === "Cancelled") {
+    return stamped
+      ? { arm: "applied", landing: "refund_recorded", sentence: REFUND_RECORDED_SENTENCE(order) }
+      : { arm: "recorded", landing: "already_refunded", sentence: ALREADY_REFUNDED_SENTENCE };
+  }
+  if (stampedStatuses.includes(status)) {
+    if (!stamped) {
+      return { arm: "refused", reason: "order_moved", sentence: ORDER_MOVED_SENTENCE(order) };
+    }
+    return { arm: "applied", landing: "cancel_refunded", sentence: REFUND_SENTENCE(total) };
+  }
+  return { arm: "refused", reason: "order_moved", sentence: ORDER_MOVED_SENTENCE(order) };
+};
+
+/**
+ * The four options for one row, in the order the screen shows them.
+ *
+ * Refused options stay in the list with their reason attached rather than disappearing: a person who
+ * cannot see why an option is gone picks the nearest one that works, and on this screen the nearest
+ * one moves somebody's money.
+ */
+export const expiryDecisionOptions = (order: ExpiryOrderFacts | null | undefined): ExpiryDecisionOption[] =>
+  WORK_ITEM_DECISIONS.map((decision) => {
+    const plan = planExpiryDecision(order, decision);
+    const refundAmountMinor =
+      decision === "payment_refunded" && plan.arm !== "refused" && order ? totalMinorOf(order.total) : null;
+    return {
+      decision,
+      label: decisionLabel(decision),
+      sentence: plan.sentence,
+      enabled: plan.arm !== "refused",
+      disabledReason: plan.arm === "refused" ? plan.sentence : null,
+      refundAmountMinor,
+    };
+  });
+
+/** What a completion attempt came back as. The callback owns the try/catch, this module owns the words. */
+export type ExpiryCompletionRefusal = "no_buyer" | "stock_short" | "coupon_refused";
+export type ExpiryCompletion = { completed: boolean; refusal?: ExpiryCompletionRefusal };
+
+export type ExpiryDecisionDeps = {
+  prisma: any;
+  /**
+   * Completes a stamped order through the clear's own call, which opens its own transaction and
+   * takes stock. It cannot be nested inside the applier's transaction, which is why it arrives as a
+   * callback: the ordering (complete first, record second) is this module's, the call is the
+   * controller's, and neither owns both.
+   */
+  completeOrder: (
+    order: ExpiryOrderFacts,
+    context: { now: Date; actorId: string; note: string },
+  ) => Promise<ExpiryCompletion>;
+  logger?: { warning: (message: string) => void };
+};
+
+export type ApplyExpiryDecisionInput = {
+  orderId: string;
+  decision: WorkItemDecision;
+  actorId: string;
+  note: string;
+  now: Date;
+};
+
+/**
+ * The result, flat rather than a union, because every caller wants the same five facts and one of
+ * them - the arm that ran - goes straight into the audit row.
+ */
+export type ExpiryDecisionResult = {
+  arm: "applied" | "recorded" | "refused" | "held";
+  decision: WorkItemDecision;
+  landing: ExpiryLanding | null;
+  reason: ExpiryRefusalReason | null;
+  sentence: string;
+  /** The order's status as it was read when the arm was chosen, or null when the order is gone. */
+  orderStatus: string | null;
+  /** The refund reading that decided the refund arm, from the order's record. */
+  refundKind: string | null;
+};
+
+const readOrder = (client: any, orderId: string) =>
+  client.orders.findUnique({ where: { id: orderId }, include: { items: true } });
+
+const result = (
+  partial: Pick<ExpiryDecisionResult, "arm" | "decision" | "sentence"> &
+    Partial<Pick<ExpiryDecisionResult, "landing" | "reason">>,
+  order: ExpiryOrderFacts | null | undefined,
+): ExpiryDecisionResult => ({
+  landing: partial.landing ?? null,
+  reason: partial.reason ?? null,
+  orderStatus: order ? String(order.status ?? "") : null,
+  refundKind: order ? refundKindOf(order) : null,
+  ...partial,
+});
+
+const fromPlan = (
+  plan: ExpiryDecisionPlan,
+  decision: WorkItemDecision,
+  order: ExpiryOrderFacts,
+): ExpiryDecisionResult => {
+  if (plan.arm === "refused") {
+    return result({ arm: "refused", decision, reason: plan.reason, sentence: plan.sentence }, order);
+  }
+  if (plan.arm === "held") {
+    return result({ arm: "held", decision, sentence: plan.sentence }, order);
+  }
+  return result({ arm: plan.arm, decision, landing: plan.landing, sentence: plan.sentence }, order);
+};
+
+const refused = (
+  reason: ExpiryRefusalReason,
+  sentence: string,
+  decision: WorkItemDecision,
+  order: ExpiryOrderFacts | null | undefined,
+): ExpiryDecisionResult => result({ arm: "refused", decision, reason, sentence }, order);
+
+/**
+ * Writes the decision on the row, and nothing else.
+ *
+ * The CAS is on `unset(decidedAt)`, which is the only thing that makes one of two people's decisions
+ * the record: the second one matches nothing and is told the row moved, rather than overwriting the
+ * first. The row is read first for the owner it may already carry - a decision names the person who
+ * decided even when nobody took the row, and it must not overwrite the person who did.
+ *
+ * Returns null when the row was recorded, or the refusal to hand back.
+ */
+const recordRow = async (
+  tx: any,
+  input: ApplyExpiryDecisionInput,
+): Promise<ExpiryDecisionResult | null> => {
+  const row = await tx.reconciliation_work_items.findUnique({
+    where: { queue_subjectId: { queue: ORDER_EXPIRY_QUEUE, subjectId: input.orderId } },
+    select: { id: true, ownerId: true, decidedAt: true },
+  });
+  if (!row) return refused("row_missing", ROW_MISSING_SENTENCE, input.decision, null);
+  if (row.decidedAt) return refused("row_already_decided", ROW_DECIDED_SENTENCE, input.decision, null);
+
+  const decided = await tx.reconciliation_work_items.updateMany({
+    where: { queue: ORDER_EXPIRY_QUEUE, subjectId: input.orderId, AND: [unset("decidedAt")] },
+    data: {
+      decidedAt: input.now,
+      decidedBy: input.actorId,
+      // The person type of the decidedByType convention (order-expiry-escalation.ts:175-184), so a
+      // reader never has to guess whether an unset type means a person.
+      decidedByType: "admin",
+      decision: input.decision,
+      decisionNote: input.note,
+      ownerId: row.ownerId ?? input.actorId,
+    },
+  });
+  if (decided.count === 0) {
+    return refused("row_already_decided", ROW_DECIDED_SENTENCE, input.decision, null);
+  }
+  return null;
+};
+
+/**
+ * The order write for a document landing, and its guard.
+ *
+ * `status` in the where is what stops a decision overwriting a status that moved under it, and the
+ * stamp is what makes this the lock the webhook also respects: the webhook's completion claim
+ * excludes stamped orders, and the sweep's escalation requires an unstamped one, so a write that
+ * requires the stamp present cannot race either of them into a second landing.
+ */
+type OrderWrite =
+  | { kind: "update"; where: Record<string, any>; data: Record<string, any> }
+  | { kind: "cancel"; unitsAlreadyReturned: boolean; data: Record<string, any> }
+  | null;
+
+const orderWriteFor = (
+  order: ExpiryOrderFacts,
+  input: ApplyExpiryDecisionInput,
+  landing: ExpiryLanding,
+): OrderWrite => {
+  const cleared = {
+    needsReconciliationAt: null,
+    reconciliationClearedAt: input.now,
+    reconciliationClearedBy: input.actorId,
+    reconciliationClearedReason: input.note.slice(0, 500),
+  };
+  const base: Record<string, any> = {
+    id: String(order.id),
+    status: String(order.status ?? ""),
+    needsReconciliationAt: { not: null },
+  };
+  // Which shape of cancellation this is does not follow from the landing: both cancel landings reach
+  // orders in either shape, because a stamped order can carry a refund on its record too. What decides
+  // it is whether completion ever ran for this order. It has not for the statuses the stamp lives in
+  // (reconciliation-statuses.ts) - those units are still held in the checkout's reservation and the
+  // coupon use is still a claim - and it has for a Paid order, whose units completion committed and
+  // whose coupon use it wrote as a redemption.
+  const unitsStillHeld = stampedOrderStatuses().includes(String(order.status ?? ""));
+  switch (landing) {
+    // The two landings that touch no refund field do not ask for a refund write at all: composing its
+    // clause here would put "the record holds nothing refunded" into the guard of a write that is not
+    // about a refund, and a no-payment-taken cancel would then fail on an order that did refund.
+    case "clear_stamp":
+      return { kind: "update", where: base, data: { ...cleared } };
+    // A cancellation is not a status write: it returns the units, gives the coupon use back and stops
+    // the delivery. cancelOrderClaim is the route's own body, so the decision performs the same
+    // cancellation rather than a smaller one beside it.
+    case "cancel":
+      return { kind: "cancel", unitsAlreadyReturned: unitsStillHeld, data: { ...cleared } };
+    case "cancel_refunded":
+    case "refund_recorded": {
+      // The refund fields are the ones providerRefundWrite owns, so the rule "never write less than
+      // the record already holds" is stated in one place. The refunded figure is the order's total,
+      // read here - the request has no amount field at all.
+      const refund = providerRefundWrite({
+        recordedMinor: Number(order.refundedMinor ?? 0),
+        refundedMinor: totalMinorOf(order.total),
+      });
+      const where = refund.where ? { AND: [base, refund.where] } : base;
+      const data = { ...cleared, ...refund.data };
+      if (landing === "cancel_refunded") {
+        // The note the cancel write would leave says the refund is with the provider and has not
+        // settled. That is the route's sentence for a refund it is about to send; here the money is
+        // already back, so the decision's own note is the record.
+        return { kind: "cancel", unitsAlreadyReturned: unitsStillHeld, data: { ...data, refundNote: input.note.slice(0, 500) } };
+      }
+      return { kind: "update", where, data };
+    }
+    default:
+      // The completion and the recorded arms never take this path. Returning null rather than
+      // throwing keeps a state race a refusal on a money route instead of a 500.
+      return null;
+  }
+};
+
+// Thrown when the order CAS matches nothing inside the transaction that already wrote the row: the
+// throw is what rolls the row write back, so a decision never leaves the row decided and the order
+// untouched. Caught in applyExpiryDecision and turned into a refusal.
+class OrderMovedDuringDecision extends Error {}
+
+/**
+ * Gives a pending order's stock reservation back BEFORE the order leaves pending_payment.
+ *
+ * The order matters and the lifecycle job says why in its own words: marking the order gone first
+ * took it out of the sweep's set before the units were back, a release that failed was logged and
+ * never tried again, and the order was gone from the only query that looks for it. The units would be
+ * unsellable permanently and no money figure anywhere shows it.
+ *
+ * A release that cannot finish refuses the decision: the order stays stamped, the row stays open, and
+ * the next attempt retries the release.
+ */
+const releaseReservationBeforeCancel = async (
+  order: ExpiryOrderFacts,
+): Promise<{ ok: true } | { ok: false; sentence: string }> => {
+  const items = Array.isArray(order.items)
+    ? order.items.map((item: any) => ({ productId: String(item.productId), quantity: Number(item.quantity ?? 0) }))
+    : [];
+  if (items.length === 0) return { ok: true };
+  const released = await releaseReservation({
+    sessionId: order.sessionId ?? null,
+    items,
+    reason: `order ${order.id} cancelled by an expiry decision`,
+  });
+  const stuck = Number((released as { stuck?: number } | undefined)?.stuck ?? 0);
+  if (stuck > 0) return { ok: false, sentence: RESERVATION_STUCK_SENTENCE };
+  return { ok: true };
+};
+
+/**
+ * The transaction body for every landing that is not a completion: one fresh read, the arm re-chosen
+ * against it, the order CAS and the row CAS in the same transaction.
+ *
+ * The read is inside the transaction because the recorded arm writes no order field, and the only
+ * thing keeping that decision honest is that the state it was checked against is the state at the
+ * moment the row is decided.
+ */
+const decideInTransaction = async (
+  tx: any,
+  input: ApplyExpiryDecisionInput,
+): Promise<ExpiryDecisionResult> => {
+  const fresh = await readOrder(tx, input.orderId);
+  if (!fresh || fresh.isDeleted) {
+    return refused("order_missing", ORDER_MISSING_SENTENCE, input.decision, fresh);
+  }
+  const plan = planExpiryDecision(fresh, input.decision);
+  if (plan.arm === "refused" || plan.arm === "held") {
+    return fromPlan(plan, input.decision, fresh);
+  }
+
+  // The row first, and the order second. If the row cannot be recorded nothing on the order has been
+  // written yet, so the person is told the row was taken and their decision landed nowhere - which is
+  // the truth. Writing the order first and then finding the row taken would leave the order moved and
+  // the decision unrecorded, which is the half-landed shape this ordering exists to avoid.
+  const conflict = await recordRow(tx, input);
+  if (conflict) return conflict;
+  if (plan.arm === "recorded") return fromPlan(plan, input.decision, fresh);
+
+  const write = orderWriteFor(fresh, input, plan.landing);
+  if (!write) {
+    // A landing the plan chose and the writer does not know: refuse rather than write something the
+    // plan never promised.
+    return refused("order_moved", ORDER_MOVED_SENTENCE(fresh), input.decision, fresh);
+  }
+
+  if (write.kind === "cancel") {
+    // No items: an order that never completed has its units held in a reservation, which the caller
+    // releases before this runs. Handing the items here would restock units that release just put
+    // back - the sellable count would end above what it started at.
+    const claimed = await cancelOrderClaim(tx, fresh, [], {
+      guard: [{ needsReconciliationAt: { not: null } }],
+      extraData: write.data,
+      unitsAlreadyReturned: write.unitsAlreadyReturned,
+      asAdmin: true,
+      operatorReason: input.note.slice(0, 500),
+    });
+    if (!claimed) throw new OrderMovedDuringDecision();
+    return fromPlan(plan, input.decision, fresh);
+  }
+
+  const moved = await tx.orders.updateMany({ where: write.where, data: write.data });
+  if (moved.count !== 1) throw new OrderMovedDuringDecision();
+  return fromPlan(plan, input.decision, fresh);
+};
+
+/**
+ * The completion landing's second half: the order has already been completed, so the row records
+ * against the state completion left behind, and nothing on the order is written again.
+ *
+ * The target check is `recorded` for payment_taken - Paid with no stamp - re-planned from a read
+ * inside this transaction. A retry in the window between the completion and this write lands here
+ * too, which is what makes the retry idempotent instead of answering "the order moved".
+ */
+const recordCompletion = async (
+  tx: any,
+  input: ApplyExpiryDecisionInput,
+): Promise<ExpiryDecisionResult> => {
+  const fresh = await readOrder(tx, input.orderId);
+  if (!fresh || fresh.isDeleted) {
+    return refused("order_missing", ORDER_MISSING_SENTENCE, input.decision, fresh);
+  }
+  const plan = planExpiryDecision(fresh, input.decision);
+  if (plan.arm !== "recorded") {
+    // Something else moved the order between the completion and this write. The decision is not
+    // recorded, because the state it was made about is gone.
+    return plan.arm === "refused"
+      ? fromPlan(plan, input.decision, fresh)
+      : refused("order_moved", COMPLETION_NOT_RECORDED_SENTENCE, input.decision, fresh);
+  }
+  const conflict = await recordRow(tx, input);
+  if (conflict) return conflict;
+  return result({ arm: "applied", decision: input.decision, landing: "complete", sentence: COMPLETE_SENTENCE }, fresh);
+};
+
+/**
+ * Holds the row open. No order write at all, and `decidedAt` stays unset so the queue keeps showing
+ * it: `still_unknown` is not a landing, it is the handoff, and a row that leaves the queue without a
+ * decision would say a person answered a question nobody answered.
+ *
+ * A second hold overwrites the first; the sequence lives in the audit log rather than on the row.
+ */
+const holdRow = async (tx: any, input: ApplyExpiryDecisionInput): Promise<ExpiryDecisionResult> => {
+  const held = await tx.reconciliation_work_items.updateMany({
+    where: { queue: ORDER_EXPIRY_QUEUE, subjectId: input.orderId, AND: [unset("decidedAt")] },
+    data: { heldAt: input.now, heldBy: input.actorId, heldReason: input.note.slice(0, 500) },
+  });
+  if (held.count === 0) {
+    const row = await tx.reconciliation_work_items.findUnique({
+      where: { queue_subjectId: { queue: ORDER_EXPIRY_QUEUE, subjectId: input.orderId } },
+      select: { id: true },
+    });
+    return row
+      ? refused("row_already_decided", ROW_DECIDED_SENTENCE, input.decision, null)
+      : refused("row_missing", ROW_MISSING_SENTENCE, input.decision, null);
+  }
+  return result({ arm: "held", decision: input.decision, sentence: HOLD_SENTENCE }, null);
+};
+
+/**
+ * Applies a decision to the order it is about, and records it on the row.
+ *
+ * The order is read once to choose the path, and every write re-checks what it read: the document
+ * landings through the status-and-stamp CAS, the recorded arm through a fresh read inside the
+ * transaction that also decides the row. A completion is the one landing that cannot share a
+ * transaction with the row write, so it runs first and the row records against its result.
+ */
+export const applyExpiryDecision = async (
+  deps: ExpiryDecisionDeps,
+  input: ApplyExpiryDecisionInput,
+): Promise<ExpiryDecisionResult> => {
+  const order = await readOrder(deps.prisma, input.orderId);
+  if (!order || order.isDeleted) {
+    return refused("order_missing", ORDER_MISSING_SENTENCE, input.decision, order);
+  }
+
+  if (input.decision === "still_unknown") {
+    return deps.prisma.$transaction((tx: any) => holdRow(tx, input));
+  }
+
+  const plan = planExpiryDecision(order, input.decision);
+  if (plan.arm === "refused") {
+    return fromPlan(plan, input.decision, order);
+  }
+  if (plan.arm === "applied" && plan.landing === "complete") {
+    // The completion's two documented refusals come back as codes on the result and are turned into
+    // sentences below. Anything else it throws is a defect and travels uncaught on purpose: a decision
+    // that swallowed an unexpected completion failure would record itself against an order nobody can
+    // explain, so there is no catch here to give it a default.
+    const completion: ExpiryCompletion = await deps.completeOrder(order, {
+      now: input.now,
+      actorId: input.actorId,
+      note: input.note,
+    });
+    if (!completion.completed) {
+      const reason = completion.refusal ?? "order_moved";
+      const sentence =
+        reason === "no_buyer"
+          ? NO_BUYER_SENTENCE
+          : reason === "stock_short"
+            ? STOCK_SHORT_SENTENCE
+            : reason === "coupon_refused"
+              ? COUPON_REFUSED_SENTENCE
+              : ORDER_MOVED_SENTENCE(order);
+      return refused(reason, sentence, input.decision, order);
+    }
+    return deps.prisma.$transaction((tx: any) => recordCompletion(tx, input));
+  }
+
+  // A cancellation of an order that never completed returns its stock reservation, and it has to
+  // happen before the order leaves pending_payment (see releaseReservationBeforeCancel). An order
+  // completion already ran for has no reservation left - it was consumed into the sale - so asking
+  // would count a hold that does not exist. Which of the two this is follows from the status the
+  // order is in, not from the landing: both cancel landings reach orders of either shape.
+  const unitsStillHeld = stampedOrderStatuses().includes(String(order.status ?? ""));
+  if (plan.arm === "applied" && unitsStillHeld && (plan.landing === "cancel" || plan.landing === "cancel_refunded")) {
+    // The row is read before the units move: a row someone else already decided must not release a
+    // reservation for an order that is staying open. The authoritative check is still the CAS inside
+    // the transaction; this one keeps the release off a row that is already gone.
+    const row = await deps.prisma.reconciliation_work_items.findUnique({
+      where: { queue_subjectId: { queue: ORDER_EXPIRY_QUEUE, subjectId: input.orderId } },
+      select: { decidedAt: true },
+    });
+    if (row?.decidedAt) {
+      return refused("row_already_decided", ROW_DECIDED_SENTENCE, input.decision, order);
+    }
+    const released = await releaseReservationBeforeCancel(order);
+    if (!released.ok) {
+      return refused("reservation_stuck", released.sentence, input.decision, order);
+    }
+  }
+
+  try {
+    return await deps.prisma.$transaction((tx: any) => decideInTransaction(tx, input));
+  } catch (error) {
+    // The order CAS missed after the row was written: the throw rolled the row back, so nothing is
+    // recorded and the person is told the order moved rather than that their decision landed.
+    if (error instanceof OrderMovedDuringDecision) {
+      return refused("order_moved", ORDER_MOVED_SENTENCE(order), input.decision, order);
+    }
+    throw error;
+  }
+};

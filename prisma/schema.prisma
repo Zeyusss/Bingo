@@ -1660,6 +1660,16 @@ model reconciliation_work_items {
   // from another. decisionNote is where the reasoning goes.
   decision      String?
   decisionNote  String?
+  // Row 1139. A row a person looked at and could not settle - the money could not be read, and no
+  // decision on the closed set is true - is held rather than decided. These three fields are a
+  // second field set, not a fifth decision value: `decision` stays unset so every reader of it keeps
+  // meaning "what the person found", and `decidedAt` stays unset so the queue keeps showing the row.
+  // The latest hold wins on the row; the sequence of holds is in the audit log.
+  heldAt        DateTime?
+  heldBy        String?   @db.ObjectId
+  // Why it could not be settled, in the person's words. Sliced at the same 500 characters the
+  // cleared-reason column uses, because both are a person's sentence on an order.
+  heldReason    String?
   createdAt     DateTime  @default(now())
   updatedAt     DateTime  @updatedAt
 

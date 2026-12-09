@@ -36,10 +36,13 @@ export const sellerDeliveryWhere = (
 
 // The reconciliation queue's filter.
 //
-// needsReconciliationAt is written by four paths, named rather than counted, because a count
+// needsReconciliationAt is written by five paths, named rather than counted, because a count
 // here has been wrong before: flagPaidOrdersWithoutStock (a payment landing on released stock or
-// on an order that lost its claim), the chargeback-loss stamp, the case-decision stamp, and
-// escalateUnsettledOrder when the expiry sweep cannot settle an order. It used to be read in
+// on an order that lost its claim), the chargeback-loss stamp, the case-decision stamp,
+// escalateUnsettledOrder when the expiry sweep cannot settle an order, and - row 1139 - the expiry
+// decision, which clears it when a person's decision lands (utils/order-expiry-decision). That last
+// one is a clear rather than a stamp and it is listed for the same reason as the other four: a
+// reader counting the writers from this comment has to see the one that moves a row out of the queue. It used to be read in
 // exactly one place, the single-order clear, so a stamped order was findable only through the
 // one notification that announced it, and missing that notice left an order with the money taken
 // and the stock back where nobody looked.
