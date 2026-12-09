@@ -206,6 +206,229 @@ export const getJobHistory = async (jobId: string): Promise<JobRun[]> => {
   }
 };
 
+// A run in flight is activity, and the page has no other way to know: the run is
+// only recorded when it finishes, so a job measured from its last completed run
+// reads late while it is working. The mark is refreshed while the run is alive
+// rather than given one fixed lifetime, because a fixed lifetime is wrong in both
+// directions: too long and a process that dies mid-run keeps the row reading
+// Running while the job is in fact gone; too short and a run that legitimately
+// takes longer than the mark loses it and reads Overdue while it is still
+// working. A heartbeat is right in both: the mark is refreshed every
+// RUNNING_HEARTBEAT_CAP_MS or half the job's own interval, whichever is shorter,
+// and it expires three refresh periods after its last one, so a dead run stops
+// being believed within three minutes for every cadence in the tree - the
+// two-minute job and the monthly one alike - while a long healthy run keeps
+// refreshing for as long as it runs.
+const runningKey = (jobId: string) => `cron:running:${jobId}`;
+const RUNNING_HEARTBEAT_CAP_MS = 60_000;
+const RUNNING_MARK_REFRESHES = 3;
+
+/**
+ * How often a run refreshes its mark, and how long a mark outlives its last
+ * refresh. Half the job's own interval keeps a short cadence's mark tight; the
+ * minute cap keeps a daily or monthly job's mark from being refreshed once a day
+ * and hiding a dead run for a day.
+ */
+export const runningHeartbeatOf = (expression: string): { heartbeatMs: number; ttlSeconds: number } => {
+  const cadence = jobCadenceOf(expression);
+  const heartbeatMs = Math.max(
+    1_000,
+    Math.min(RUNNING_HEARTBEAT_CAP_MS, cadence ? Math.round(cadence.intervalMs / 2) : RUNNING_HEARTBEAT_CAP_MS),
+  );
+  return { heartbeatMs, ttlSeconds: Math.max(1, Math.ceil((heartbeatMs * RUNNING_MARK_REFRESHES) / 1000)) };
+};
+
+/** Marks a run as in flight. Never throws: a job must not fail on a dashboard mark. */
+export const recordJobStart = async (
+  jobId: string,
+  startedAt: string,
+  expression = "",
+): Promise<void> => {
+  try {
+    const { ttlSeconds } = runningHeartbeatOf(expression);
+    await redis.set(runningKey(jobId), startedAt, "EX", ttlSeconds);
+  } catch {
+    // The dashboard falls back to the last completed run, which is what it had.
+  }
+};
+
+/** Refreshes the mark while the run is alive, so a slow run is not read as stopped. */
+export const refreshJobStart = async (
+  jobId: string,
+  startedAt: string,
+  expression = "",
+): Promise<void> => {
+  try {
+    const current = await redis.get(runningKey(jobId));
+    // Only its own mark: a newer tick's run is not this one's to keep alive.
+    if (current !== startedAt) return;
+    const { ttlSeconds } = runningHeartbeatOf(expression);
+    await redis.set(runningKey(jobId), startedAt, "EX", ttlSeconds);
+  } catch {
+    // A failed refresh is not repaired here on purpose. Re-setting the key when
+    // the read failed, or when it came back empty, would also write the mark back
+    // for a run that has already finished and been cleared by clearJobStart - the
+    // exact thing the equality check above exists to prevent. The cost of that
+    // choice is one known case: if every write fails for longer than the mark's
+    // life while the run is healthy (Redis refusing writes and serving reads, or
+    // an event loop blocked past the TTL), the mark lapses and the row reads
+    // Overdue until the run finishes and records itself. That is the failure this
+    // heartbeat narrows, and it is better than a finished run held as Running.
+  }
+};
+
+/**
+ * Clears the mark this run wrote, and only that one: a newer tick's mark is left
+ * alone, because deleting it would hide the run that is actually going.
+ */
+export const clearJobStart = async (jobId: string, startedAt: string): Promise<void> => {
+  try {
+    const current = await redis.get(runningKey(jobId));
+    if (current === startedAt) {
+      await redis.del(runningKey(jobId));
+    }
+  } catch {
+    // It expires on its own.
+  }
+};
+
+/** When the run in flight started, or null when nothing is running. */
+export const getJobStartedAt = async (jobId: string): Promise<Date | null> => {
+  try {
+    const raw = await redis.get(runningKey(jobId));
+    if (!raw) return null;
+    const started = new Date(raw);
+    return Number.isNaN(started.getTime()) ? null : started;
+  } catch {
+    return null;
+  }
+};
+
+const MINUTE_MS = 60_000;
+const HOUR_MS = 60 * MINUTE_MS;
+const DAY_MS = 24 * HOUR_MS;
+
+// A job's own cadence, as a gap rather than a clock time. The gap is the same
+// number in every timezone, which is why it is derived this way: a computed
+// next-run instant is read on the dashboard's clock, the expression is read on
+// the job's, and the two disagree by hours for a fixed-hour job in a named zone.
+export type JobCadence = {
+  // The gap between two runs of the expression.
+  intervalMs: number;
+  // How late a run may be before it means something went wrong.
+  slackMs: number;
+  // intervalMs + slackMs: the longest gap between recorded runs that is healthy.
+  allowedGapMs: number;
+};
+
+// A run that overruns its cadence makes node-cron's noOverlap skip the tick that
+// arrives during it, and a skipped tick leaves no record at all - so the record
+// shows a gap longer than the cadence for a job that is perfectly healthy. Ten
+// minutes covers that for every cadence in the tree (the shortest is two
+// minutes) plus a process restart at the wrong moment, and it is the floor
+// because below it a slow run and a stopped job look the same.
+const SLACK_FLOOR_MS = 10 * MINUTE_MS;
+// And no cadence gets more than an hour of slack: a daily job that stopped has
+// to be visible within the hour after it should have run, not half a day later.
+const SLACK_CAP_MS = HOUR_MS;
+
+const stepOf = (field: string): number | null => {
+  const match = /^\*\/(\d+)$/.exec(field);
+  if (!match) return null;
+  const step = Number(match[1]);
+  return Number.isInteger(step) && step > 0 ? step : null;
+};
+const isEvery = (field: string) => field === "*";
+const isFixed = (field: string) => /^\d+$/.test(field);
+const isFixedWeekday = (field: string) => /^(\d|SUN|MON|TUE|WED|THU|FRI|SAT)$/i.test(field);
+
+/**
+ * The gap between two runs of a cron expression, or null when this does not
+ * recognise it.
+ *
+ * Null is the answer that keeps the check honest: a guessed interval would
+ * either alarm on a healthy job or hide a stopped one, so an expression shape
+ * nobody has derived a cadence for gets no staleness claim at all. A case in
+ * `tests/unit/job-run-staleness.spec.ts` reads every `scheduleJob` registration
+ * in the tree, so a new shape fails there instead of going quiet here.
+ *
+ * Calendar gaps use the longest they can be, not the shortest: a fixed day of
+ * the month is 31 days because 1 January to 1 February is, and a 28-day reading
+ * would call every monthly job overdue each February.
+ */
+export const jobCadenceOf = (expression: string): JobCadence | null => {
+  const fields = String(expression ?? "").trim().split(/\s+/);
+  if (fields.length !== 5 || fields.some((field) => field === "")) return null;
+  const [minute, hour, dom, month, dow] = fields;
+
+  const intervalOf = (): number | null => {
+    const minuteStep = stepOf(minute);
+    if (minuteStep !== null && isEvery(hour) && isEvery(dom) && isEvery(month) && isEvery(dow)) {
+      return minuteStep * MINUTE_MS;
+    }
+    if (isEvery(minute) && isEvery(hour) && isEvery(dom) && isEvery(month) && isEvery(dow)) {
+      return MINUTE_MS;
+    }
+    if (!isFixed(minute)) return null;
+
+    const hourStep = stepOf(hour);
+    if (hourStep !== null && isEvery(dom) && isEvery(month) && isEvery(dow)) {
+      return hourStep * HOUR_MS;
+    }
+    if (isEvery(hour) && isEvery(dom) && isEvery(month) && isEvery(dow)) return HOUR_MS;
+    if (!isFixed(hour)) return null;
+
+    // A fixed hour with both day fields wild is once a day, whatever the hour.
+    if (isEvery(dom) && isEvery(month) && isEvery(dow)) return DAY_MS;
+    if (isFixedWeekday(dow) && isEvery(dom) && isEvery(month)) return 7 * DAY_MS;
+    const domStep = stepOf(dom);
+    if (domStep !== null && isEvery(month) && isEvery(dow)) return domStep * DAY_MS;
+    if (isFixed(dom) && isEvery(month) && isEvery(dow)) return 31 * DAY_MS;
+    if (isFixed(dom) && isFixed(month) && isEvery(dow)) return 365 * DAY_MS;
+    return null;
+  };
+
+  const intervalMs = intervalOf();
+  if (intervalMs === null) return null;
+  const slackMs = Math.min(SLACK_CAP_MS, Math.max(SLACK_FLOOR_MS, Math.round(intervalMs / 2)));
+  return { intervalMs, slackMs, allowedGapMs: intervalMs + slackMs };
+};
+
+export type JobRunStaleness = {
+  overdue: boolean;
+  intervalMs: number | null;
+  slackMs: number | null;
+  // How far past the longest healthy gap the last run is, or null when it is not.
+  overdueByMs: number | null;
+};
+
+/**
+ * Whether a job's last recorded run is older than its own interval plus slack
+ * (row 1387).
+ *
+ * A job that has never recorded a run is not overdue: that is the state the
+ * dashboard already has a word for, and folding the two back together in the
+ * other direction is the defect this exists to fix.
+ */
+export const jobRunOverdue = (input: {
+  expression: string;
+  lastStartedAt: Date | string | null | undefined;
+  now?: Date;
+}): JobRunStaleness => {
+  const cadence = jobCadenceOf(input.expression);
+  const none = { overdue: false, intervalMs: cadence?.intervalMs ?? null, slackMs: cadence?.slackMs ?? null, overdueByMs: null };
+  if (!cadence || !input.lastStartedAt) return none;
+
+  const started = input.lastStartedAt instanceof Date ? input.lastStartedAt : new Date(input.lastStartedAt);
+  if (Number.isNaN(started.getTime())) return none;
+
+  const now = input.now ?? new Date();
+  const overdueByMs = now.getTime() - started.getTime() - cadence.allowedGapMs;
+  return overdueByMs > 0
+    ? { overdue: true, intervalMs: cadence.intervalMs, slackMs: cadence.slackMs, overdueByMs }
+    : none;
+};
+
 export type JobSpec = { name: string; expression: string };
 
 export type RegisteredJobEntry = {

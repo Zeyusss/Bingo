@@ -16,6 +16,24 @@ jest.mock("@packages/libs/job-runs", () => ({
   getLastJobRun: jest.fn(),
   getJobHistory: jest.fn().mockResolvedValue([]),
   getJobRecordFailures: jest.fn().mockResolvedValue([]),
+  // The real one, not a stub: the row's status word now depends on it (row 1387),
+  // and a stub here would let these cases pass while the page said nothing true
+  // about a job that stopped.
+  jobRunOverdue: (input: any) =>
+    jest.requireActual("@packages/libs/job-runs").jobRunOverdue(input),
+  // Nothing is in flight in these cases; they are about joining two spellings of
+  // one job's id.
+  getJobStartedAt: jest.fn(async () => null),
+  // scheduleJob marks a run as in flight for the cron dashboard (row 1387),
+  // so a mock of this module has to carry these two or every registered job
+  // throws.
+  recordJobStart: jest.fn(),
+  clearJobStart: jest.fn(),
+  // The mark is a heartbeat, not a fixed lifetime: scheduleJob asks how
+  // often to refresh it and refreshes it while the run is alive, so the
+  // mock carries both rather than leaving a registered job to throw.
+  refreshJobStart: jest.fn(),
+  runningHeartbeatOf: jest.requireActual("@packages/libs/job-runs").runningHeartbeatOf,
 }));
 jest.mock("@packages/middleware/params", () => ({
   __esModule: true,
@@ -63,7 +81,10 @@ beforeEach(() => {
     id === "order_mark_abandoned"
       ? {
           status: "Success",
-          startedAt: "2026-12-08T04:00:00.000Z",
+          // Recent, because this fixture is about joining the two spellings of one
+          // job's id, not about staleness: an old run here would make the row read
+          // Overdue and the subject of the case would be a different row.
+          startedAt: new Date(Date.now() - 60_000).toISOString(),
           durationMs: 1200,
         }
       : null

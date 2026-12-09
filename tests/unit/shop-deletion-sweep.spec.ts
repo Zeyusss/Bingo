@@ -8,7 +8,18 @@ jest.mock("node-cron", () => ({
 
 jest.mock("@packages/libs/prisma", () => ({ __esModule: true, default: {} }));
 jest.mock("@packages/libs/cron-lock", () => ({ acquireCronLock: jest.fn() }));
-jest.mock("@packages/libs/job-runs", () => ({ recordJobRun: jest.fn() }));
+jest.mock("@packages/libs/job-runs", () => ({
+  recordJobRun: jest.fn(),
+  // scheduleJob marks a run as in flight for the cron dashboard (row 1387), so a
+  // mock of this module has to carry those two or every registered job throws.
+  recordJobStart: jest.fn(),
+  clearJobStart: jest.fn(),
+  // The mark is a heartbeat, not a fixed lifetime: scheduleJob asks how
+  // often to refresh it and refreshes it while the run is alive, so the
+  // mock carries both rather than leaving a registered job to throw.
+  refreshJobStart: jest.fn(),
+  runningHeartbeatOf: jest.requireActual("@packages/libs/job-runs").runningHeartbeatOf,
+}));
 
 import { runShopDeletion } from "../../apps/seller-service/src/jobs/shop-deletion.job";
 

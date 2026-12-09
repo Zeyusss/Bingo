@@ -3,8 +3,10 @@ import {
   getJobHistory,
   getJobRecordFailures,
   getJobRegistry,
+  getJobStartedAt,
   getLastJobRun,
   getRecordedJobIds,
+  jobRunOverdue,
 } from "@packages/libs/job-runs";
 import { pathParam } from "@packages/middleware/params";
 
@@ -172,9 +174,25 @@ type CronJobRow = {
   category: string;
   isActive: boolean;
   registered: boolean;
-  status: "Success" | "Failed" | "Pending" | "Running";
+  // The word that answers "is this job healthy": Overdue when its last recorded
+  // run is older than its own interval plus slack (row 1387), Pending when it has
+  // never recorded one, otherwise what that run did. Overdue replaces the run's
+  // own word here and `lastStatus` keeps it, so a job that failed and then
+  // stopped is still counted as failed.
+  status: "Success" | "Failed" | "Pending" | "Running" | "Overdue";
+  lastStatus: "Success" | "Failed" | "Pending" | "Running";
   lastRun: Date | null;
   lastDuration: number | null;
+  // How far past its own allowed gap the last run is, and what that gap is, so
+  // the page can say "late by 40 minutes on a 15-minute job" rather than only
+  // that something is wrong.
+  overdue: boolean;
+  overdueByMs: number | null;
+  intervalMs: number | null;
+  // When the run in flight started, for the row that reads Running. A run is
+  // recorded only when it finishes, so without this a slow run measured from the
+  // last completed one reads Overdue while it is working (row 1387).
+  runningSince: string | null;
   errorMessage?: string;
 };
 
@@ -264,6 +282,28 @@ const buildCronJobs = async (): Promise<CronJobRow[]> => {
         const entry = group.registryId ? registered.get(group.registryId) : undefined;
         const display = JOB_DISPLAY[id] ?? JOB_DISPLAY[key];
         const statusInfo = await latestStatus(group.ids);
+        // Only a job that is still registered has an expression to be late
+        // against. An unregistered id keeps its last run and its "not currently
+        // registered" service, which is already a different word from a job that
+        // is running and one that never ran.
+        // A run in flight counts as activity, and the row says Running while it
+        // goes: a fifteen-minute job measured from its last completed run would
+        // read Overdue ten minutes into a healthy run, because the slack for that
+        // cadence is ten minutes. The mark only counts when it is newer than the
+        // last completed run, so a mark left by a dead process cannot hide a job
+        // that has genuinely stopped.
+        const startedAt = await getJobStartedAt(id);
+        const inFlight =
+          startedAt && (!statusInfo.lastRun || startedAt.getTime() > statusInfo.lastRun.getTime())
+            ? startedAt
+            : null;
+        const staleness = entry
+          ? jobRunOverdue({
+              expression: entry.expression,
+              lastStartedAt: inFlight ?? statusInfo.lastRun,
+            })
+          : null;
+        const overdue = Boolean(staleness?.overdue);
         return {
           id,
           name: display?.name ?? id,
@@ -276,6 +316,12 @@ const buildCronJobs = async (): Promise<CronJobRow[]> => {
           isActive: Boolean(entry),
           registered: Boolean(entry),
           ...statusInfo,
+          status: inFlight ? "Running" : overdue ? "Overdue" : statusInfo.status,
+          lastStatus: statusInfo.status,
+          overdue,
+          overdueByMs: staleness?.overdueByMs ?? null,
+          intervalMs: staleness?.intervalMs ?? null,
+          runningSince: inFlight ? inFlight.toISOString() : null,
         };
       }),
   );
@@ -332,9 +378,11 @@ export const getAllCronJobs = async (req: Request, res: Response) => {
 
     // Apply status filter
     if (status && status !== "all") {
-      filteredJobs = filteredJobs.filter(
-        (job) => job.status.toLowerCase() === (status as string).toLowerCase(),
-      );
+      // The word the row shows, and only that word: counts, filters and badges all
+      // describe what the operator sees, so a row reading Overdue is found under
+      // Overdue and never under the outcome of its last run.
+      const wanted = (status as string).toLowerCase();
+      filteredJobs = filteredJobs.filter((job) => job.status.toLowerCase() === wanted);
     }
 
     // Apply sorting
@@ -366,10 +414,15 @@ export const getAllCronJobs = async (req: Request, res: Response) => {
       total: filteredJobs.length,
       active: filteredJobs.filter((job) => job.registered).length,
       unregistered: filteredJobs.filter((job) => !job.registered).length,
+      // Counted by the word the row shows, so the cards add up to the rows on the
+      // page. A job that failed and then stopped reads Overdue, so it is counted
+      // there and its failure is written under its badge rather than being counted
+      // as a Failed row the operator cannot find.
       successful: filteredJobs.filter((job) => job.status === "Success").length,
       failed: filteredJobs.filter((job) => job.status === "Failed").length,
       running: filteredJobs.filter((job) => job.status === "Running").length,
       pending: filteredJobs.filter((job) => job.status === "Pending").length,
+      overdue: filteredJobs.filter((job) => job.status === "Overdue").length,
     };
 
     return res.status(200).json({
@@ -497,6 +550,7 @@ export const getCronJobsStats = async (req: Request, res: Response) => {
       failed: jobs.filter((job) => job.status === "Failed").length,
       running: jobs.filter((job) => job.status === "Running").length,
       pending: jobs.filter((job) => job.status === "Pending").length,
+      overdue: jobs.filter((job) => job.status === "Overdue").length,
       categories,
     };
 

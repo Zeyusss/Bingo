@@ -1,7 +1,7 @@
 [
   {
     "file": "apps/admin-ui/src/app/dashboard/cron-jobs/page.tsx",
-    "line": 185,
+    "line": 198,
     "call": "url",
     "reason": "the health read: url comes from RECORD_HEALTH_SERVICES, one /health address per service, fetched with no method and no body, and /health is mounted before the internal token check"
   },

@@ -1,6 +1,7 @@
 import type { Server } from "http";
 import cron, { type ScheduledTask } from "node-cron";
 import { flushLogs } from "@packages/libs/logs/send-logs";
+import { clearJobStart, recordJobStart, refreshJobStart, runningHeartbeatOf } from "@packages/libs/job-runs";
 
 // How long a deploy gives in-flight work to finish before the process exits.
 //
@@ -128,10 +129,27 @@ export const scheduleJob = (
 
   const tracked = async (context?: unknown) => {
     job.running += 1;
+    // Published so the cron dashboard can tell a run that is working from a job
+    // that stopped: the run itself is only recorded when it finishes, and a slow
+    // run measured from the last completed one reads late while it is fine
+    // (row 1387). Not awaited: a Redis hiccup must not delay the job. The mark is
+    // refreshed for as long as the run is alive, so it survives a run longer than
+    // its own interval and stops being believed within about three minutes of a
+    // process dying, whichever cadence the job runs on.
+    const startedAt = new Date().toISOString();
+    const { heartbeatMs } = runningHeartbeatOf(expression);
+    void recordJobStart(name, startedAt, expression);
+    const heartbeat = setInterval(() => {
+      void refreshJobStart(name, startedAt, expression);
+    }, heartbeatMs);
+    // The heartbeat must never be the reason a shutting-down process stays up.
+    heartbeat.unref?.();
     try {
       return await handler(context);
     } finally {
+      clearInterval(heartbeat);
       job.running = Math.max(0, job.running - 1);
+      void clearJobStart(name, startedAt);
     }
   };
 
