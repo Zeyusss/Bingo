@@ -32,6 +32,9 @@ jest.mock("next/navigation", () => ({
 
 import OrderPage from "../../apps/admin-ui/src/app/order/[id]/page";
 import { refundLabelFor } from "../../packages/utils/refund-copy";
+// The money's format comes from the module the card itself uses, so these specs assert
+// the committed figure is printed, not a string copied out of the page.
+import { formatEgp } from "../../apps/admin-ui/src/utils/format-currency";
 
 afterEach(cleanup);
 
@@ -119,6 +122,56 @@ describe("the admin order detail prints the refund state", () => {
       expect(refundRow()!.word.textContent).toBe(refundLabelFor(state as any));
       cleanup();
     }
+  });
+});
+
+// The amount row: the label, and the figure printed beside it.
+const amountRow = () => {
+  const label = screen.queryByText("Refunded:");
+  if (!label) return null;
+  const row = label.parentElement as HTMLElement;
+  return { label, row, amount: row.children[1] as HTMLElement };
+};
+
+describe("the admin order detail prints what a refund committed", () => {
+  it("prints the committed figure, in the card's own money format", async () => {
+    await mountWith({ refundStatus: "refunded", refundedMinor: 25000 });
+    expect(amountRow()!.amount.textContent).toBe(formatEgp(250));
+  });
+
+  it("tells a half refund from a full one on the same gross total", async () => {
+    // Both of these orders are 500.00 EGP, both read Paid, both say a refund was issued.
+    // The figure is the only thing on the page that separates half the order coming back
+    // from all of it, which is the whole reason the field is here.
+    await mountWith({ refundStatus: "refunded", refundedMinor: 25000 });
+    const half = amountRow()!.amount.textContent;
+    cleanup();
+    await mountWith({ refundStatus: "refunded", refundedMinor: 50000 });
+    const full = amountRow()!.amount.textContent;
+    expect(half).not.toBe(full);
+    expect(full).toBe(formatEgp(500));
+  });
+
+  it("prints the committed figure and not the order total when the two differ", async () => {
+    await mountWith({ refundStatus: "refunded", total: 900, refundedMinor: 25000 });
+    expect(amountRow()!.amount.textContent).toBe(formatEgp(250));
+  });
+
+  it("prints no amount when nothing has come back yet", async () => {
+    await mountWith({ refundStatus: "pending" });
+    expect(amountRow()).toBeNull();
+    cleanup();
+    await mountWith({ refundStatus: "refunded", refundedMinor: 0 });
+    expect(amountRow()).toBeNull();
+  });
+
+  it("prints the loss word and no amount on a lost chargeback", async () => {
+    // The money the bank took is not a refund: `closeLostChargeback` writes no refunded
+    // amount on purpose, so the figure that stays is the reconciliation queue's record.
+    // A page that filled this row from the order total would be inventing it.
+    await mountWith({ refundStatus: null, chargebackLostAt: "2026-12-04T09:00:00Z" });
+    expect(refundRow()!.word.textContent).toBe("Chargeback lost");
+    expect(amountRow()).toBeNull();
   });
 });
 
