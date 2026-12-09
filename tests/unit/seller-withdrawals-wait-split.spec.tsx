@@ -140,7 +140,15 @@ it("shows an approved request as waiting to be paid even with nothing pending", 
   expect(pay.textContent).toContain("500.00");
 });
 
-it("does not stretch the row, so the primary figure is not stranded in a taller box", async () => {
+// This case replaces one the money reviewer signed: "does not stretch the row, so the primary
+// figure is not stranded in a taller box". That assertion checked items-start on the outer .grid
+// of a two-card row, and the row no longer exists, so this names what carries the same intent
+// instead of tidying it away: the figure and both waits in one card, no .mt-6.grid left in the
+// page, the rule that separates them, and the waits one column by default with two from 360px.
+// Four mutations each red this case once - the two-card row put back, the 360px breakpoint
+// dropped, one column everywhere, and the rule removed - which is what makes the replacement
+// worth more than the assertion it replaces.
+it("keeps the figure and the waits in one card, with the two waits in two columns", async () => {
   serve({
     availableMinor: 600_00,
     pendingRequestMinor: 150_000,
@@ -151,11 +159,30 @@ it("does not stretch the row, so the primary figure is not stranded in a taller 
   const { container } = renderPage();
 
   await waitFor(() => expect(screen.getByText("To decide")).toBeTruthy());
-  // The wait card is taller than the available card now that it carries two labelled figures.
-  // A stretched row left the primary figure at the top of a box with 165px of nothing under it
-  // at 1280 and 181px at 1024 (row 1220); items-start is what keeps each card its own height.
-  const row = container.querySelector(".grid") as HTMLElement;
-  expect(row.className).toContain("items-start");
+  // Both waits are above zero in this fixture - 1,000.00 to decide and 500.00 to pay - so the card
+  // renders its populated shape and this case cannot pass while the empty-state sentence is on the
+  // screen instead: the waitFor above would time out on "To decide". The assertion is here so a
+  // fixture that drifted to zeros fails on the thing it was hiding, not only on the timeout.
+  expect(screen.queryByText(/Nothing of yours is waiting on us/)).toBeNull();
+  // One card carries both: the available figure at the top, the two waits inline beneath it.
+  // A figure in a box of its own is what left 165px of nothing under it at 1280 and 181px at
+  // 1024, and what made the strip a 459x106 card beside a 221x256 one at 1024 (row 1220).
+  const card = screen.getByText("Available to withdraw").closest(".rounded-2xl");
+  expect(card).not.toBeNull();
+  expect(screen.getByText("To decide").closest(".rounded-2xl")).toBe(card);
+  expect(screen.getByText("To pay").closest(".rounded-2xl")).toBe(card);
+  // The two-card strip is gone, not merely un-stretched.
+  expect(container.querySelector(".mt-6.grid")).toBeNull();
+  // Two columns from 360 up, one below it: at 320 two columns leave 107px each and the figure
+  // breaks as "400.00" then "EGP" on its own line, which reads as unfinished on a money page.
+  // This asserts the class contract only; that the 360px query is really generated is checked in
+  // the compiled CSS, and that the two widths lay out this way is checked in a real build.
+  const waits = screen.getByText("To decide").closest("dl") as HTMLElement;
+  expect(waits.className).toContain("grid-cols-1");
+  expect(waits.className).toContain("min-[360px]:grid-cols-2");
+  // The rule is the shape, not decoration: it separates what is yours from what is ours inside
+  // one card.
+  expect((waits.parentElement as HTMLElement).className).toContain("border-t");
 });
 
 it("says nothing is waiting rather than printing two zeroes over two captions", async () => {
