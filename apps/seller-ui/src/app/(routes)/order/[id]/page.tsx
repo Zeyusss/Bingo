@@ -210,7 +210,14 @@ const Page = () => {
   // The delivery answer rather than an index. A status outside the five steps
   // used to answer -1 here and the stepper drew five grey circles with nothing
   // marked, which is what a cancelled delivery looked like (row 892).
-  const deliveryProgress = deliveryProgressOf(order.deliveryStatus);
+  // The route refuses an order whose status OR delivery status says Cancelled
+  // ("This order was cancelled."), so the page reads both, the way the admin
+  // page does. Reading only the delivery status left a live select on an order
+  // the route would refuse every time (row 1439).
+  const deliveryProgress: ReturnType<typeof deliveryProgressOf> =
+    order.status === "Cancelled"
+      ? { kind: "cancelled" }
+      : deliveryProgressOf(order.deliveryStatus);
   // The select still steps one at a time, and -1 keeps it as it was: nothing
   // ahead of a delivery that is not walking the steps.
   const currentStatusIdx =
