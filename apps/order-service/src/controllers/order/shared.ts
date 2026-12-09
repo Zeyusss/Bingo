@@ -240,6 +240,16 @@ export const handlePaidOrderCannotComplete = async (details: {
         now: new Date(),
       }),
     );
+    if (drainedNow.outcome === "unrecognised_status") {
+      // Row 1133. The obligation records a status the drain does not know, so it refused
+      // rather than answering "nothing_owed". Acking here would retire the last thing that
+      // looks at this session while nothing was closed or queued, so the event is left for
+      // redelivery and the row is named for a person.
+      logger.error(
+        `Payment captured but the order cannot complete (${refundKey}), and the refund obligation records a status this drain does not know: ${what}, session ${details.sessionId}, payment ${details.paymentReference}, obligation ${ownsTheMoney.id}. Nothing was drained and nothing was refunded; the row needs a person before this session can be acked.`,
+      );
+      return "unread";
+    }
     if (drainedNow.outcome === "held") {
       logger.info(
         `Payment captured but the order cannot complete (${refundKey}), and a refund obligation is still held for another case: ${what}, session ${details.sessionId}, payment ${details.paymentReference}, obligation ${ownsTheMoney.id}. Nothing was refunded again; that case's decision will drain it.`,

@@ -100,6 +100,7 @@ const { resolveProvider } = require("../../apps/order-service/src/utils/payment-
 const { completeOrders } = require("../../apps/order-service/src/controllers/order/shared");
 const {
   decideCase,
+  moneyMovedByRefundStatus,
   setFundsFrozen,
   settleManualRefund,
 } = require("../../apps/order-service/src/utils/case-decision");
@@ -508,6 +509,35 @@ describe("cash writes no ledger row until an admin settles it", () => {
     prisma.order_cases.findUnique.mockResolvedValue({ ...openCase, decidedAt: new Date(), refundStatus: "refunded" });
     const result = await settleManualRefund({ caseId: "case-1", adminId: "admin-1" });
     expect(result).toMatchObject({ ok: false, code: 409, reason: "not_manual_pending" });
+  });
+
+  // Row 1133. The gate refuses everything it does not name, which was already the safe
+  // direction; what changes is that a value nobody has classified says so instead of
+  // reading as "this case has nothing waiting", which is a sentence about a settled case.
+  it("refuses a refund status it does not know, and says the status is the reason", async () => {
+    prisma.order_cases.findUnique.mockResolvedValue({ ...openCase, decidedAt: new Date(), refundStatus: "part_settled" });
+    const result = await settleManualRefund({ caseId: "case-1", adminId: "admin-1" });
+    expect(result).toMatchObject({ ok: false, code: 409, reason: "unrecognised_case_refund_status" });
+    expect((result as any).message).toMatch(/part_settled/);
+    expect((result as any).message).not.toMatch(/no cash refund waiting/);
+  });
+});
+
+// Row 1133. Three sites in the decision ask "did this money move" and read the answer from
+// here. The values that mean it are named, so a value added to the vocabulary later is not
+// recorded as a payout on the strength of not being "manual_pending".
+describe("which refund statuses mean money moved", () => {
+  it("names the ones that moved and reads every other value as not moved", () => {
+    expect(moneyMovedByRefundStatus("manual_settled")).toBe(true);
+    expect(moneyMovedByRefundStatus("refunded")).toBe(true);
+    // Inherited from the existing design: a provider refund that has not settled is read
+    // as paid back, and this row did not decide that.
+    expect(moneyMovedByRefundStatus("pending")).toBe(true);
+    expect(moneyMovedByRefundStatus("manual_pending")).toBe(false);
+    expect(moneyMovedByRefundStatus("failed")).toBe(false);
+    expect(moneyMovedByRefundStatus("part_settled")).toBe(false);
+    expect(moneyMovedByRefundStatus(null)).toBe(false);
+    expect(moneyMovedByRefundStatus(undefined)).toBe(false);
   });
 });
 

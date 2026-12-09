@@ -32,7 +32,11 @@
 import { noCaseHoldsTheMoney } from "./case-rules";
 import { REFUND_DECIDED_STATES } from "./reconciliation-money";
 
-export type DrainOutcome = "drained" | "nothing_owed" | "held";
+// Row 1133. "unrecognised_status" is not a drain and not a hold: the obligation records a
+// status nobody has classified, so nothing may be read from it. It is separate from "held"
+// because a held row is money another case will drain, while this one has to reach a person
+// before anything can be said about the session's money.
+export type DrainOutcome = "drained" | "nothing_owed" | "held" | "unrecognised_status";
 
 export interface DrainResult {
   outcome: DrainOutcome;
@@ -132,7 +136,14 @@ export const drainRefundObligationBySession = async (
   const obligation = await db.refund_obligations.findUnique({
     where: { sessionId: input.sessionId },
   });
-  if (!obligation || obligation.status !== "held") return { outcome: "nothing_owed" };
+  if (!obligation) return { outcome: "nothing_owed" };
+  // Row 1133. This table has two states, `held` (the session's money is still owed) and
+  // `drained`. The read used to answer "nothing_owed" for every value that was not `held`,
+  // which reads a state nobody has classified as "no money owed here" - and every caller
+  // takes that answer as success, acks the session, and nothing drains it. So the states
+  // that do mean nothing owed are named and anything else answers for itself.
+  if (obligation.status === "drained") return { outcome: "nothing_owed" };
+  if (obligation.status !== "held") return { outcome: "unrecognised_status" };
 
   const now = input.now ?? new Date();
 

@@ -65,7 +65,8 @@ export type RefundOutcome =
         | "in_flight"
         | "refunded_without_amount"
         | "unknown_amount"
-        | "unaskable";
+        | "unaskable"
+        | "unrecognised_refund_status";
       completionRefusal: string;
     };
 
@@ -160,6 +161,9 @@ export const refundOutcome = (
     };
   }
 
+  // The values the writers put on this column, named rather than assumed to be all of
+  // them: the order records a refund decision, so the clear cannot close it on that
+  // record alone.
   if (status && REFUND_DECIDED_STATES.includes(status)) {
     return {
       kind: "refused",
@@ -168,6 +172,21 @@ export const refundOutcome = (
         status === "disputed"
           ? "This order's payment is under a bank dispute: the money is not ours to refund, and completing it would deliver an order the bank is taking the money back for."
           : `This order's money is already in the refund path (${status}), so completing it would deliver an order that is being paid back.`,
+    };
+  }
+
+  // Row 1133. The values a writer can put on this column are the ones named above -
+  // pending, manual, manual_pending, refunded and disputed - and the empty status a row
+  // written before the column existed carries. A value that is none of those is a state
+  // nobody has decided the meaning of, and this arm used to pass it through to the
+  // provider questions below, where an order with no recorded refund and a provider
+  // holding none completes. Reading an unclassified value as "no refund" is the failure
+  // this file exists to stop, so it refuses and names what has to change.
+  if (status !== "") {
+    return {
+      kind: "refused",
+      reason: "unrecognised_refund_status",
+      completionRefusal: `This order records the refund status "${status}", which this check does not know, so whether the money came back cannot be told from it. Completing the order could deliver it for money the buyer has already had returned. The status has to be one this check knows before the order can be cleared.`,
     };
   }
 

@@ -109,6 +109,19 @@ describe("draining a refund obligation", () => {
     expect(tx.orders.updateMany.mock.calls[0][0].where.id).toEqual({ in: ["o3"] });
   });
 
+  // Row 1133. A status this drain does not know used to answer "nothing_owed", and every
+  // caller takes that answer as success: the session is acked and nothing ever drains it.
+  it("answers an unrecognised obligation status for itself instead of nothing_owed", async () => {
+    const tx = makeTx();
+    tx.refund_obligations.findUnique.mockResolvedValue({ id: "ob-1", status: "settling" });
+
+    const r = await drainRefundObligationBySession(tx, { sessionId: "sess-1" });
+
+    expect(r.outcome).toBe("unrecognised_status");
+    expect(tx.orders.updateMany).not.toHaveBeenCalled();
+    expect(tx.refund_obligations.updateMany).not.toHaveBeenCalled();
+  });
+
   it("records nothing_owed, not a drain, when the session had nothing left to close", async () => {
     const tx = makeTx({ candidates: [] });
     const r = await drainRefundObligation(tx, { ...base });

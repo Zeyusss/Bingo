@@ -389,6 +389,19 @@ describe("editing a destination", () => {
         ],
       }),
     ).toBeNull();
+    // Row 1133. The four finished states are named, so a state the table does not have
+    // yet still freezes the destination: a "settling" is money committed, and the row it
+    // is going to must not be swappable while it is.
+    expect(destinationEditRefusal({ openWithdrawals: [{ id: "wd_9", status: "settling" }] })).toBe(
+      'This destination has a withdrawal on it (wd_9) in the state "settling", which this screen does not recognise. It cannot be changed until that withdrawal is finished.',
+    );
+    // Absent, not an empty pair of quotes: the row carries no state and the refusal says so,
+    // because a frozen control with no reason is one the seller cannot act on.
+    expect(destinationEditRefusal({ openWithdrawals: [{ id: "wd_10", status: "" }] })).toBe(
+      'This destination has a withdrawal on it (wd_10) in the state "absent", which this screen does not recognise. It cannot be changed until that withdrawal is finished.',
+    );
+    expect(destinationEditRefusal({ openWithdrawals: [{ id: "wd_9", status: "paid" }] })).toBeNull();
+    expect(destinationEditRefusal({ openWithdrawals: [{ id: "wd_9", status: "failed" }] })).toBeNull();
     expect(destinationEditRefusal({ openWithdrawals: [] })).toBeNull();
     expect(destinationEditRefusal({})).toBeNull();
   });

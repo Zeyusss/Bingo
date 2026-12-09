@@ -612,23 +612,62 @@ export const coolingRefusal = (input: { payableAfter?: Date | string | null; now
 };
 
 /**
+ * The withdrawal states that mean the money is finished with this destination. The table's
+ * six states are `pending`, `approved`, `declined`, `cancelled`, `paid` and `failed`, and
+ * only these four are over.
+ */
+export const FINISHED_WITHDRAWAL_STATES = ["declined", "cancelled", "paid", "failed"] as const;
+
+/**
+ * The read that feeds destinationEditRefusal: every withdrawal on a destination that is not
+ * finished, so the predicate is given the rows it refuses.
+ *
+ * Row 1133. The caller fetched only `pending` and `approved` - the two states that mean "open"
+ * to a reader - so a withdrawal in a state nobody has classified never reached the predicate,
+ * and widening the predicate alone did nothing for exactly the rows it was widened to protect.
+ * The query and the predicate are one change, and this function is here so they cannot drift:
+ * the caller imports it, and the test asserts its clause.
+ *
+ * `withdrawal_requests.status` is required with a default, so there is no absent arm to add;
+ * `notIn` is the whole filter. A value that is not one of the six still matches it, which is
+ * the point.
+ */
+export const unfinishedWithdrawalsWhere = (methodId: string) => ({
+  methodId,
+  status: { notIn: [...FINISHED_WITHDRAWAL_STATES] },
+});
+
+/**
  * Why a destination may not be edited right now, or null when it may.
  *
- * A destination with a withdrawal in `pending` or `approved` (money committed, not yet
- * settled) is frozen: the row is the record of where that money is going, and editing it
- * would either send the payout somewhere else or leave the request describing a
- * destination that no longer exists. The refusal names the withdrawal.
+ * A destination with a withdrawal that is not finished is frozen: the row is the record of
+ * where that money is going, and editing it would either send the payout somewhere else or
+ * leave the request describing a destination that no longer exists. The refusal names the
+ * withdrawal.
  */
 export const destinationEditRefusal = (input: {
   openWithdrawals?: Array<{ id: string; status: string }>;
 }): string | null => {
+  // Row 1133. This used to keep only `pending` and `approved`, so a state added to the
+  // table later - a "processing", a "settling", money committed and not yet paid - would
+  // leave the destination editable while a payout was pointing at it. The states that mean
+  // the withdrawal is over are named instead, and every other value freezes the
+  // destination, including one nobody has classified.
   const open = (input.openWithdrawals ?? []).filter(
-    (row) => row.status === "pending" || row.status === "approved",
+    (row) => !(FINISHED_WITHDRAWAL_STATES as readonly string[]).includes(row.status),
   );
   if (open.length === 0) return null;
   const first = open[0];
   const more = open.length > 1 ? ` and ${open.length - 1} more` : "";
-  return `This destination has a withdrawal on it (${first.id}${more}). It cannot be changed until that withdrawal is finished.`;
+  // The two states this screen knows say what they are by existing: money is committed and
+  // not yet paid. Any other state is one nobody has classified, and a frozen control that
+  // does not say why is a control the seller cannot act on, so the refusal names the state
+  // it found - "absent" when the row carries none, rather than an empty pair of quotes.
+  const found = String(first.status ?? "").trim();
+  if (found === "pending" || found === "approved") {
+    return `This destination has a withdrawal on it (${first.id}${more}). It cannot be changed until that withdrawal is finished.`;
+  }
+  return `This destination has a withdrawal on it (${first.id}${more}) in the state "${found || "absent"}", which this screen does not recognise. It cannot be changed until that withdrawal is finished.`;
 };
 
 /**

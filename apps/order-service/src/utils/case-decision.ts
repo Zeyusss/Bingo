@@ -256,6 +256,29 @@ export class CaseOrderHeld extends Error {
   }
 }
 
+// Row 1133. Which of the decision's own refund statuses mean money moved.
+//
+// The predicate used to be `refundStatus !== "manual_pending"`, which names one value as "not
+// moved" and reads every other value as moved. A value added to this vocabulary later would
+// then be recorded as money moved without anyone deciding that it means that, so the values
+// that do mean it are named here and everything else is not moved.
+//
+// "pending" is in the set because that is the existing design, not a choice this row made: the
+// provider holds the refund and the order is read as paid back from that moment. It is named
+// here so the set can be read, and a later reader should not take its presence as this row
+// deciding that a pending refund has moved.
+//
+// Deliberately not a refusal. This decides whether a ledger row and a refunded amount are
+// written inside a decision that has already called the provider, so for a value nobody has
+// classified the safe direction is to leave the money unrecorded rather than assert that it
+// moved: an unrecorded payout is a row a person can add, while a refusal here aborts a decision
+// mid-transaction, and a recorded payout that did not happen is the failure the old predicate
+// wrote.
+const REFUND_STATUSES_THAT_MOVED_MONEY = ["manual_settled", "refunded", "pending"] as const;
+
+export const moneyMovedByRefundStatus = (refundStatus?: string | null): boolean =>
+  (REFUND_STATUSES_THAT_MOVED_MONEY as readonly string[]).includes(String(refundStatus ?? "").trim());
+
 /**
  * The one writer of the frozen state. orders.fundsFrozenAt is what the refund,
  * cancel and reconciliation paths read, and the case row keeps its own record, so
@@ -359,6 +382,23 @@ export const settleManualRefund = async (input: {
   const orderCase = await prisma.order_cases.findUnique({ where: { id: input.caseId } });
   if (!orderCase) return { ok: false, code: 404, reason: "not_found", message: "That case does not exist." };
   if (orderCase.refundStatus !== "manual_pending") {
+    // Row 1133, and this one is consistency rather than a fix: the gate refuses everything
+    // it does not name, so an unknown value here refuses a payout rather than recording one.
+    // It is spelled out because the three sites further down this file read the same column
+    // the other way round, and one predicate reading one way in four places is what the row
+    // is about. The four values this column has are `manual_pending`, `manual_settled`,
+    // `refunded` and `failed`; a fifth is refused for its own reason rather than as "nothing
+    // waiting", so the person reading it knows the row needs a look rather than that the
+    // case is already settled.
+    const current = String(orderCase.refundStatus ?? "");
+    if (!["manual_settled", "refunded", "failed"].includes(current)) {
+      return {
+        ok: false,
+        code: 409,
+        reason: "unrecognised_case_refund_status",
+        message: `This case's refund status (${current || "empty"}) is not one this screen knows, so there is no cash refund it can settle. Nothing was written.`,
+      };
+    }
     return {
       ok: false,
       code: 409,
@@ -1416,7 +1456,7 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
               // follows does not record an amount - it verifies this reservation and
               // refuses with `not_reserved` when it is gone (settleManualRefund) -
               // so a write there would count the same payout twice.
-              moneyMoved: refundStatus !== "manual_pending",
+              moneyMoved: moneyMovedByRefundStatus(refundStatus),
             });
             if (!recorded.ok) {
               // A lost race is the only thing the retry can fix. A cap refusal is
@@ -1519,7 +1559,7 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
       // The ledger records money that moved. A provider refund moved it now; a
       // cash payout has not happened yet, so its row is written when an admin
       // settles it, not here - and a lost chargeback moved nothing at all.
-      if (check.refunds && !lostChargeback && refundStatus !== "manual_pending") {
+      if (check.refunds && !lostChargeback && moneyMovedByRefundStatus(refundStatus)) {
         await tx.ledger_entries.create({
           data: {
             orderId: existing.orderId,
@@ -1698,7 +1738,7 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
       // this decision moved was not recorded yet, or it conflicts because the
       // winner recorded the same key, which means exactly one payment happened.
       let recordedElsewhere: "recorded" | "already_recorded" | "nothing_moved" = "nothing_moved";
-      if (check.refunds && refundStatus !== "manual_pending") {
+      if (check.refunds && moneyMovedByRefundStatus(refundStatus)) {
         try {
           await prisma.$transaction(async (tx: any) => {
             await tx.ledger_entries.create({
