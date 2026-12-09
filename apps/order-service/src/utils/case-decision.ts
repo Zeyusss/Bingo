@@ -15,6 +15,7 @@
 // under the same key.
 import { LEDGER_DIRECTION } from "@packages/utils/seller-ledger";
 import { handPayoutBlockedByDispute } from "@packages/utils/reconciliation-chargeback";
+import { caseHandRefundPrice } from "@packages/utils/order-status";
 import { COMPLETION_REFUSED_RECONCILIATION_REASON } from "@packages/utils/reconciliation-reason";
 import {
   RELEASE_REFUSED_EARNING_UNKNOWN,
@@ -486,6 +487,10 @@ export const settleManualRefund = async (input: {
         // amount with every test green.
         refundSettledMinor: true,
         refundSettledBaseMinor: true,
+        // When the money last moved, which is what prices a row written before the
+        // base existed: a settle stamped after the case was decided means some of it
+        // landed after the decision, and that row cannot be priced at all.
+        refundSettledAt: true,
         // Read inside the transaction as well as before it. The guard above is a
         // read outside, and a chargeback landing between the two would settle a
         // payment the bank had just taken back - on the one row where the money is
@@ -694,36 +699,52 @@ export const settleManualRefund = async (input: {
       refusal = { reason: "not_reserved", alreadyRefunded: reserved, remaining: reserved };
       return;
     }
-    // What the provider has settled since this decision was made, and the decision less
-    // it. The marker alone is the order's whole history: a decision is capped at what the
-    // order had left (case-rules.ts:352-364), so a 300.00 decision on an order that had
-    // already returned 200.00 owes 300.00, and the same row with the 200.00 arriving
-    // afterwards owes 100.00. Nothing on the row tells the two apart, which is what the
-    // base the decision recorded is for.
-    const settledMinor = Math.max(0, Math.round(Number(fresh?.refundSettledMinor ?? 0)));
-    const baseRecorded = fresh?.refundSettledBaseMinor !== null && fresh?.refundSettledBaseMinor !== undefined;
-    // A row written before the base existed reads as "the marker now", which subtracts
-    // nothing and pays the decision in full: that is what this route did before the base
-    // existed, and a row that cannot say which shape it is must not be moved by a guess.
-    // Every decision made on this build writes the base, so no new row lands here.
-    const baselineMinor = baseRecorded
-      ? Math.max(0, Math.round(Number(fresh?.refundSettledBaseMinor)))
-      : settledMinor;
-    const settledSinceDecisionMinor = Math.max(0, settledMinor - baselineMinor);
-    if (settledSinceDecisionMinor >= amountMinor) {
+    // What the provider has settled since this decision was made, priced by the one
+    // function the panel reads too, so the figure a person is shown and the figure this
+    // route records cannot drift apart (row 1300). The marker alone is the order's whole
+    // history: a decision is capped at what the order had left (case-rules.ts:352-364),
+    // so a 300.00 decision on an order that had already returned 200.00 owes 300.00, and
+    // the same row with the 200.00 arriving afterwards owes 100.00. Which of the two it
+    // is comes from the base the decision recorded, and on a row written before the base
+    // existed from the order's last settle stamp against the case's decidedAt.
+    const price = caseHandRefundPrice({
+      decisionMinor: amountMinor,
+      settledMinor: fresh?.refundSettledMinor,
+      settledBaseMinor: fresh?.refundSettledBaseMinor,
+      settledAt: fresh?.refundSettledAt,
+      decidedAt: orderCase.decidedAt,
+    });
+    if (price.kind === "unprovable") {
+      // Money moved on this order after the case was decided and the row does not say
+      // how much of it did. Paying the decision would send that money a second time, and
+      // paying the marker-subtracted figure could send the wrong amount the other way.
+      // Refusing leaves the row where a person can still settle it at the provider.
+      refusal = {
+        reason: "settled_after_decision_unpriced",
+        message: `This case was decided before this build recorded what the order had already returned, and the payment provider has settled money on the order since the decision, so this row cannot say how much of the ${(amountMinor / 100).toFixed(2)} EGP it decided is still owed by hand. Nothing was written. Check the refund at the provider: if the money is back with the buyer, this case needs closing without a hand payout; if only part of it is back, settle the rest at the provider.`,
+      };
+      return;
+    }
+    if (price.kind === "no_decision") {
+      refusal = {
+        reason: "no_decision",
+        message: "This case has no decided amount to pay by hand, so nothing was written.",
+      };
+      return;
+    }
+    if (price.kind === "covered") {
       // The whole decision is already back with the buyer. Paying nothing and closing
       // would record a hand payout that did not happen and take the row out of the queue
       // on the way, so this refuses instead and leaves the case for a person.
       refusal = {
         reason: "settled_at_or_above_decision",
-        message: `The payment provider has already returned ${(settledSinceDecisionMinor / 100).toFixed(2)} EGP to the buyer since this case was decided, which covers the whole ${(amountMinor / 100).toFixed(2)} EGP it decided. There is no hand payout to record: paying it would send the money twice. Nothing was written. Check the refund at the provider - if the money is back with the buyer, this case needs closing without a hand payout.`,
+        message: `The payment provider has already returned ${(price.settledSinceDecisionMinor / 100).toFixed(2)} EGP to the buyer since this case was decided, which covers the whole ${(amountMinor / 100).toFixed(2)} EGP it decided. There is no hand payout to record: paying it would send the money twice. Nothing was written. Check the refund at the provider - if the money is back with the buyer, this case needs closing without a hand payout.`,
       };
       return;
     }
-    // A floor, not a comparison: the guard above has already refused the sizes at which
-    // the difference is negative, and it stays written this way because every payout in
-    // this file is priced as the amount less the money that moved.
-    const payoutMinor = Math.max(0, amountMinor - settledSinceDecisionMinor);
+    // The helper has already refused the sizes at which this would be negative.
+    const payoutMinor = price.kind === "owed" ? price.owedMinor : 0;
+    const settledSinceDecisionMinor = Math.max(0, amountMinor - payoutMinor);
     await tx.ledger_entries.create({
       data: {
         orderId: orderCase.orderId,
@@ -1655,27 +1676,18 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
           // unfrozen and case-free, and the decision that clears the mark belongs to
           // a case that is already terminal; it is pinned anyway, because an
           // unreachable path stops being unreachable the moment another one is added.
-          // The settled marker as it stands in this transaction, recorded on the order
+          // The marker on the row this decision was computed from, recorded on the order
           // as the base for the obligation written below (row 1300). The marker is the
           // order's whole history and the cap is incremental - what THIS decision still
           // owes - so the money that settles against it is the marker less this figure.
-          // Read here, inside the transaction, and not from the row read before the
-          // provider call: a settlement landing in between would otherwise be charged to
-          // this decision as money it had already paid. Only the hand arm below carries
-          // it, because only that arm writes a cap.
-          const settledAtDecision = Math.max(
-            0,
-            Math.round(
-              Number(
-                (
-                  await tx.orders.findUnique({
-                    where: { id: existing.orderId },
-                    select: { refundSettledMinor: true },
-                  })
-                )?.refundSettledMinor ?? 0,
-              ),
-            ),
-          );
+          //
+          // From this row and not from a second read inside the transaction: a settle
+          // landing inside this decision's own provider call is most likely this
+          // decision's own refund, and counting it as money that moved BEFORE the
+          // decision would make the hand payout pay the decision again on top of it.
+          // The row read at the top cannot double-pay that way, and it is the same
+          // figure everywhere else.
+          const settledAtDecision = Math.max(0, Math.round(Number(order.refundSettledMinor ?? 0)));
           const released = await tx.orders.updateMany({
             // Pinned on the order's own mark - orders.openCaseId, which
             // setFundsFrozen writes as this case's id - or on an order that carries

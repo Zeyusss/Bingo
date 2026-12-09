@@ -328,12 +328,14 @@ describe("cash writes no ledger row until an admin settles it", () => {
   it("records the settled marker as the base the hand refund is priced from", async () => {
     // Row 1300. The marker is the order's whole history and the obligation this
     // decision writes is incremental, so what settles against it is the marker less
-    // the figure recorded here. Read inside the transaction: a settlement landing
-    // between the read before the provider call and this write would otherwise be
-    // charged to this decision as though it had already been paid by hand.
+    // the figure recorded here. Taken from the row the decision was computed from, not
+    // from a second read inside the transaction: a settle landing inside the decision's
+    // own provider call is most likely its own refund, and counting it as money that
+    // moved before the decision would pay it twice.
     // 25.00 already back on the order, and the marker says the same, so the decision
     // has 55.00 of room and asks for 50.00 of it.
-    prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: 25_00, refundSettledMinor: 25_00 });
+    prisma.orders.findUnique.mockResolvedValue({ ...order, refundedMinor: 25_00, refundSettledMinor: 25_00 });
+    prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: 25_00, refundSettledMinor: 90_00 });
     provider(async () => ({ provider: "cod", refunded: false, pending: false, manual: true, message: "by hand" }));
 
     const result = await decideCase({
@@ -350,8 +352,9 @@ describe("cash writes no ledger row until an admin settles it", () => {
       .find((arg: any) => arg?.data?.refundStatus === "manual_pending");
     expect(orderWrite).toBeTruthy();
     expect(orderWrite.data.refundOwedMinor).toBe(50_00);
-    // The base is the marker as it stood, not the amount this decision owes: the two
-    // differ here by exactly the money that was already back with the buyer.
+    // The base is the marker as the decision's own row had it (25.00), not the amount
+    // this decision owes, and not the in-transaction figure (90.00, a settle that landed
+    // inside the provider call).
     expect(orderWrite.data.refundSettledBaseMinor).toBe(25_00);
   });
 

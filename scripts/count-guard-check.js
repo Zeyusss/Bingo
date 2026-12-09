@@ -481,7 +481,7 @@ const ALLOW = [
       "tx.orders.updateMany({ where: { id: orderId, OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }], }, data: { refundedMinor: goneBackMinor }, })",
     reason:
       "Idempotent by construction: the write sets refundedMinor only where the row has none, so zero means somebody else already set it and this settlement is the duplicate. Nothing is left owed and nothing is overwritten. The value written is a committed total and not the payout - what has gone back once this payout lands - so a row that reads refunded carries the amount that moved rather than 0, which netRevenueOf would otherwise price at the whole order. The hash has moved twice on 2026-12-09: row 1266 turned a direction literal into LEDGER_DIRECTION.debit with no behaviour change, and this patch changed the value written, as above. Read this again if it moves a third time.",
-    fnHash: "df845e01d7c6a2ca",
+    fnHash: "781b2ac9107e2c33",
   },
   {
     rule: "A",
@@ -511,7 +511,7 @@ const ALLOW = [
       "tx.products.updateMany({ where: { id: item.productId }, data: { stock: { increment: item.quantity } }, })",
     reason:
       "The fallback restock after the guarded one missed, on the cancel path. The where is the id alone, so zero means the product row is gone, and a product that does not exist has no stock to put back - the code's own comment says restocking it is a no-op. It cannot miss on a row that exists.",
-    fnHash: "1b232b9f0327a9f5",
+    fnHash: "46815d8cb40d0dac",
   },
   {
     rule: "A",
@@ -521,7 +521,7 @@ const ALLOW = [
       "tx.products.updateMany({ where: { id: item.productId }, data: { stock: { increment: item.quantity } }, })",
     reason:
       "The fallback restock after the guarded one missed. The where is the id alone, so zero means the product row is gone, and a product that does not exist has no stock to put back - the code's own comment says restocking it is a no-op. It cannot miss on a row that exists.",
-    fnHash: "c23a343145ff9186",
+    fnHash: "0bfb8359d4c711a6",
   },
   {
     rule: "A",
@@ -531,7 +531,7 @@ const ALLOW = [
       "prisma.orders.updateMany({ where: won ? disputeStampWhere(intentId) : chargebackLossStampWhere(intentId, dispute.id), data: { ...(won ? chargebackWinClearData() : { needsReconciliationAt: now, reconciliationReason: DISPUTE_RECONCILIATION_REASON, reconciliationKind: \"dispute\", chargebackLostAt: null, chargebackLostMinor: null, chargebackDisputeId: dispute.id, }), updatedAt: now, }, })",
     reason:
       "Both arms say what a dispute does to the orders of one payment, and repeating the same event changes nothing: the lost arm (chargebackLossStampWhere) stamps an order that carries no stamp and either no recorded loss or a loss belonging to another dispute (the loss record carries the dispute id the arm matches on, a soft-deleted order is left alone because the queue read filters it out so a stamp on one is never seen, and a row stamped before the id existed is treated as already recorded), and the won arm (chargebackWinClearData) clears only the stamps this handler itself wrote, matched by the dispute kind it now writes (row 1189) with its own sentence as the fallback on rows stamped before the kind existed, together with the loss that close recorded and the id it carried. Zero on the lost arm therefore means every order of the payment is already stamped, already closed as a loss, or is not one the queue can show; zero on the won arm means none is left to clear. The count is not the handler's signal either way - the notice it sends is counted from the orders it read and from the write below, which reads its own count for the orders it blocked.",
-    fnHash: "0d7dea3ee6555178",
+    fnHash: "fc5d24a0fa8e808d",
   },
   {
     rule: "A",

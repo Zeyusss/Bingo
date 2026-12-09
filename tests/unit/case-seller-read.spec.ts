@@ -168,6 +168,7 @@ describe("the hand payout the panel must not offer", () => {
       // it needs both the marker and the figure it stood at.
       refundSettledMinor: true,
       refundSettledBaseMinor: true,
+      refundSettledAt: true,
     });
   });
 });

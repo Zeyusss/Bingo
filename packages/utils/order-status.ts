@@ -366,6 +366,59 @@ export const refundStillOwedMinor = (order: {
 };
 
 /**
+ * What a case's hand refund still owes, and the one place that answer is written.
+ *
+ * The route that records a hand payout and the screen that names the figure both ask
+ * this, because on one row shape they disagreed: the route paid a row with no base in
+ * full while the panel subtracted the order's whole marker (row 1300).
+ *
+ * The marker is the order's whole history and a decision's cap is incremental, so what
+ * settled SINCE the decision is the marker less the figure it stood at when the decision
+ * wrote its cap - `settledBaseMinor`. A row written before the base existed cannot say
+ * when its money moved, and the order can: `refundSettledAt` is stamped on every settle,
+ * so a settle stamped no later than `decidedAt` cannot have landed after the decision,
+ * which makes the base the marker itself and the whole decision provably owed. Where the
+ * last settle is stamped after the decision, some of the money moved afterwards by an
+ * amount the row does not record, and neither the whole decision nor the
+ * marker-subtracted figure is honest: that row is `unprovable`, and both callers refuse
+ * rather than price it.
+ */
+export type CaseHandRefundPrice =
+  | { kind: "owed"; owedMinor: number }
+  | { kind: "covered"; settledSinceDecisionMinor: number }
+  | { kind: "no_decision" }
+  | { kind: "unprovable" };
+
+export const caseHandRefundPrice = (row: {
+  decisionMinor?: number | null;
+  settledMinor?: number | null;
+  settledBaseMinor?: number | null;
+  settledAt?: Date | string | null;
+  decidedAt?: Date | string | null;
+}): CaseHandRefundPrice => {
+  const decisionMinor = Math.max(0, Math.round(Number(row.decisionMinor ?? 0)));
+  if (decisionMinor <= 0) return { kind: "no_decision" };
+  const settledMinor = Math.max(0, Math.round(Number(row.settledMinor ?? 0)));
+  const baseRecorded = row.settledBaseMinor !== null && row.settledBaseMinor !== undefined;
+  let baselineMinor: number;
+  if (baseRecorded) {
+    baselineMinor = Math.max(0, Math.round(Number(row.settledBaseMinor)));
+  } else {
+    const decidedAt = row.decidedAt ? new Date(row.decidedAt) : null;
+    const settledAt = row.settledAt ? new Date(row.settledAt) : null;
+    const provable =
+      decidedAt !== null &&
+      !Number.isNaN(decidedAt.getTime()) &&
+      (settledAt === null || Number.isNaN(settledAt.getTime()) || settledAt.getTime() <= decidedAt.getTime());
+    if (!provable) return { kind: "unprovable" };
+    baselineMinor = settledMinor;
+  }
+  const settledSinceDecisionMinor = Math.max(0, settledMinor - baselineMinor);
+  if (settledSinceDecisionMinor >= decisionMinor) return { kind: "covered", settledSinceDecisionMinor };
+  return { kind: "owed", owedMinor: decisionMinor - settledSinceDecisionMinor };
+};
+
+/**
  * What a person still owes on this order, in EGP: the cap the queue recorded,
  * less the money that has already gone back (see refundStillOwedMinor).
  *

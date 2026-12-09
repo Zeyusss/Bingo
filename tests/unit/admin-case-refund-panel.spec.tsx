@@ -58,6 +58,10 @@ const handCase = (extra: any = {}) => ({
   refundStatus: "manual_pending",
   decisionAmountMinor: 125000,
   refundOwedMinor: 125000,
+  // A decided case always carries this, and the panel needs it to price a row written
+  // before the base existed: with the order's last settle stamp it is what says whether
+  // any money moved after the decision (row 1300).
+  decidedAt: "2026-12-09T06:00:00.000Z",
   ...extra,
 });
 
@@ -258,6 +262,48 @@ describe("the amount this screen tells a person to hand over", () => {
     expect(screen.getByText("300.00 EGP")).toBeTruthy();
     expect(screen.queryByText("No hand payout")).toBeNull();
     expect(screen.getByText("I paid this by hand")).toBeTruthy();
+  });
+
+  it("names the whole decision on a legacy row, the way the route pays it", async () => {
+    // No base: this row was decided before the build recorded one, which is every row
+    // already in the queue on deploy day. Its last settle is stamped before the
+    // decision, so nothing settled after it and the whole 300.00 is owed. The panel
+    // used to read the missing base as 0 and name 50.00 here while the route paid 300.00.
+    const legacy = handCase({ decisionAmountMinor: 30000, decidedAt: "2026-12-09T06:00:00.000Z" });
+    getMock.mockResolvedValue(
+      panelBody(legacy, {
+        refundSettledMinor: 25000,
+        refundSettledBaseMinor: null,
+        refundSettledAt: "2026-12-09T05:00:00.000Z",
+      })
+    );
+    render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
+    await waitFor(() => expect(screen.getByText("Refund by hand")).toBeTruthy());
+
+    expect(screen.getByText("300.00 EGP")).toBeTruthy();
+    fireEvent.click(screen.getByText("I paid this by hand"));
+    expect(screen.getByText(/This records that you paid 300.00 EGP/)).toBeTruthy();
+  });
+
+  it("names no amount and offers no click on a legacy row whose money moved after the decision", async () => {
+    // The shape neither figure can be honest about: no base, and a settle stamped after
+    // the decision. The route refuses it, so the panel must not invite the transfer.
+    const legacy = handCase({ decisionAmountMinor: 30000, decidedAt: "2026-12-09T06:00:00.000Z" });
+    getMock.mockResolvedValue(
+      panelBody(legacy, {
+        refundSettledMinor: 25000,
+        refundSettledBaseMinor: null,
+        refundSettledAt: "2026-12-09T07:00:00.000Z",
+      })
+    );
+    render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
+    await waitFor(() => expect(screen.getByText("Refund by hand")).toBeTruthy());
+
+    expect(screen.queryByText("300.00 EGP")).toBeNull();
+    expect(screen.queryByText("50.00 EGP")).toBeNull();
+    expect(screen.queryByText("I paid this by hand")).toBeNull();
+    expect(screen.getByText(/cannot say how much of the decision is still owed by hand/)).toBeTruthy();
+    expect(screen.getByText("cannot be priced")).toBeTruthy();
   });
 
   it("names no amount, and no state that says waiting, once the provider has covered the decision", async () => {

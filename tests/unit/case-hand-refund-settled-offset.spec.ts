@@ -292,6 +292,48 @@ describe("a hand payout after money already went back", () => {
     expect(settlementDebits()[0].amountMinor).toBe(300_00);
   });
 
+  it("refuses a row written before the base existed whose money moved after the decision", async () => {
+    // No base, and the order's last settle is stamped after the case was decided: some
+    // of the money moved afterwards and the row does not say how much. Paying the
+    // decision would send that money twice; paying the marker-subtracted figure could
+    // send the wrong amount the other way. The route refuses instead of guessing, and
+    // the row stays where a person can still settle it at the provider.
+    readAs({
+      ...orderRow,
+      refundSettledMinor: 200_00,
+      refundSettledBaseMinor: null,
+      refundSettledAt: new Date("2026-12-09T07:00:00.000Z"),
+    });
+
+    const result = await settle();
+
+    expect(result.ok).toBe(false);
+    if (result.ok) throw new Error("the route priced a row it cannot price");
+    expect(result.code).toBe(409);
+    expect(result.reason).toBe("settled_after_decision_unpriced");
+    expect(result.message).toContain("300.00 EGP");
+    expect(settlementDebits()).toHaveLength(0);
+    expect(db.__tx.order_cases.update).not.toHaveBeenCalled();
+    expect(db.__tx.orders.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("pays the whole decision on that same row when its last settle is stamped before the decision", async () => {
+    // The same missing base, and the provable shape: every settle on the order is
+    // stamped earlier than the decision, so nothing can have landed after it and the
+    // whole decision is owed.
+    readAs({
+      ...orderRow,
+      refundSettledMinor: 200_00,
+      refundSettledBaseMinor: null,
+      refundSettledAt: new Date("2026-12-09T05:00:00.000Z"),
+    });
+
+    const result = await settle();
+
+    expect(result).toEqual({ ok: true });
+    expect(settlementDebits()[0].amountMinor).toBe(300_00);
+  });
+
   it("prices the payout from reads that carry both the marker and the base", async () => {
     await settle();
     const reads = pricedReads();
