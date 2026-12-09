@@ -267,8 +267,9 @@ describe("payment succeeded on a replaced session", () => {
     const call = (sendEmail as jest.Mock).mock.calls.find(
       (c: any[]) => c[2] === "order-out-of-stock-refund",
     );
+    expect(call[1]).toBe("Your Bingo order was cancelled, refund to be paid by hand");
     expect(call[3]).toEqual(
-      expect.objectContaining({ refunded: false, refundManual: true, refundLine: "Being processed" }),
+      expect.objectContaining({ refunded: false, refundManual: true, refundLine: "Still owed" }),
     );
   });
 

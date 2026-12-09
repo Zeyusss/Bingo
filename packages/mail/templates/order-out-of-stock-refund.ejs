@@ -73,6 +73,8 @@
       <p>
         <% if (refunded) { %>
           We are sorry. The item you paid for sold out before your order could be packed, so we cancelled the order and refunded your payment.
+        <% } else if (typeof refundManual !== "undefined" && refundManual) { %>
+          We are sorry. The item you paid for sold out before your order could be packed, so we cancelled the order. Your refund has not gone back to you yet.
         <% } else { %>
           We are sorry. The item you paid for sold out before your order could be packed, so we cancelled the order. Your refund is being processed.
         <% } %>

@@ -1032,9 +1032,8 @@ export const createOrder = async (
             refundPending,
             refundManual,
             template: "order-cancelled-seller-unavailable",
-            subject: refunded
-              ? "Your Bingo order was cancelled and refunded"
-              : "Your Bingo order was cancelled, refund being confirmed",
+            // No subject here: tellBuyerAboutTheRefund names the arm, and one copy of
+            // that mapping is the point - a second one drifts.
             reason: "seller-unavailable",
           });
         } catch (notifyError) {

@@ -73,6 +73,8 @@
       <p>
         <% if (refunded) { %>
           We are sorry. The discount code on your order could no longer be applied, so we cancelled the order and refunded your payment in full. We did not charge you the full price instead.
+        <% } else if (typeof refundManual !== "undefined" && refundManual) { %>
+          We are sorry. The discount code on your order could no longer be applied, so we cancelled the order. We did not charge you the full price instead. Your refund has not gone back to you yet.
         <% } else { %>
           We are sorry. The discount code on your order could no longer be applied, so we cancelled the order. We did not charge you the full price instead. Your refund is being processed.
         <% } %>

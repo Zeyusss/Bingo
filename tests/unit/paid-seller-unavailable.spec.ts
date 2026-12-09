@@ -157,7 +157,14 @@ describe("a seller who is blocked or deleted by the time the payment lands", () 
     await run();
 
     expect(tellBuyerAboutTheRefund).toHaveBeenCalledWith(
-      expect.objectContaining({ refunded: false, refundManual: true, reason: "seller-unavailable" }),
+      expect.objectContaining({
+        refunded: false,
+        refundManual: true,
+        reason: "seller-unavailable",
+        // No subject here: the call site stopped overriding it, so the arm's subject
+        // is named inside tellBuyerAboutTheRefund. That mapping is pinned where the
+        // real sender runs, in out-of-stock-refund.spec.ts.
+      }),
     );
   });
 

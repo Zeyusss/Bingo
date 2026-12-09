@@ -89,10 +89,20 @@ describe("processRefund's manual arms", () => {
   });
 });
 
-const templates: Array<{ name: string; extra: Record<string, any> }> = [
-  { name: "order-out-of-stock-refund", extra: { product: "Blue kettle" } },
-  { name: "order-coupon-unavailable-refund", extra: { coupon: "SAVE10" } },
-  { name: "order-cancelled-seller-unavailable", extra: {} },
+// `firstParagraph` says whether this template's opening sentence has the manual
+// arm yet. The seller-unavailable template is held: its opening is one sentence
+// split across an if/else ("so we cancelled your order" then "and refunded your
+// payment in full."), so it cannot take the manual sentence until the settled
+// arm's own sentence lands and both arms stand alone. Asserting the fixed words
+// there before that would be a test that agrees with a tree that is not true.
+const templates: Array<{
+  name: string;
+  extra: Record<string, any>;
+  firstParagraph: boolean;
+}> = [
+  { name: "order-out-of-stock-refund", extra: { product: "Blue kettle" }, firstParagraph: true },
+  { name: "order-coupon-unavailable-refund", extra: { coupon: "SAVE10" }, firstParagraph: true },
+  { name: "order-cancelled-seller-unavailable", extra: {}, firstParagraph: true },
 ];
 
 const render = (
@@ -119,14 +129,39 @@ const MANUAL = "We could not send this refund back automatically. It has to be f
 const FAILURE = "We could not confirm the refund with our payment provider on the first try";
 
 describe.each(templates)("$name", (t) => {
-  it("tells the buyer a hand refund is finished by hand, not that it is being retried", () => {
-    const html = render(t, { refundManual: true });
+  it("tells the buyer a hand refund is finished by hand, and never that it is being processed", () => {
+    // The pairing the caller sends for this arm: the box reads "Still owed".
+    const html = render(t, { refundManual: true, refundLine: "Still owed" });
 
+    // Both halves. The phrases that must be there, so an edit that drops one of
+    // them fails a positive assertion and not only a negative one...
     expect(html).toContain(MANUAL);
+    expect(html).toContain("Still owed");
+    if (t.firstParagraph) {
+      expect(html).toContain("has not gone back to you yet");
+    }
+    // ...and the ones that must not: the retry sentence, the "being processed"
+    // words in the box and in the first paragraph, and any claim the money is back.
     expect(html).not.toContain(FAILURE);
     expect(html).not.toContain("being retried automatically");
-    // The order was still cancelled and the refund is still on its way.
+    expect(html).not.toContain("Being processed");
+    expect(html).not.toContain("refunded");
+  });
+
+  it("keeps the pending render's being-processed words", () => {
+    const html = render(t, { refundPending: true, refundLine: "Being processed" });
+
     expect(html).toContain("Being processed");
+    expect(html).not.toContain("Still owed");
+    expect(html).not.toContain("has not gone back to you yet");
+  });
+
+  it("keeps the settled render's refunded words", () => {
+    const html = render(t, { refunded: true, refundLine: "Refunded to your card" });
+
+    expect(html).toContain("Refunded to your card");
+    expect(html).not.toContain("Still owed");
+    expect(html).not.toContain("has not gone back to you yet");
   });
 
   it("keeps the retry sentence for a throw", () => {

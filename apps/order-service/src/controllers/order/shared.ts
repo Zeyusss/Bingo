@@ -535,15 +535,22 @@ export const tellBuyerAboutTheRefund = async (details: {
   try {
     await prisma.notifications.create({
       data: {
-        // The title says what the body says. "Refund on the way" was the phrase
-        // retired everywhere else: the refund has not been confirmed, so the
-        // notice promises nothing about it arriving.
-        title: details.refunded
-          ? "Your order was cancelled and refunded"
-          : "Your order was cancelled, refund being confirmed",
+        // One title for every arm. Both of the two it used to choose between claimed
+        // more than the notice can show: "refund being confirmed" is false for a
+        // refund a person has to send and for a call that threw, and "cancelled and
+        // refunded" is false until the money is back. What is true of every arm is
+        // that the order was cancelled; the message says what happened to the money,
+        // and each arm's sentence is true of that arm.
+        title: "Your order was cancelled",
         message: details.refunded
-          ? `${what}, so we cancelled the order and refunded ${details.amount} EGP. Card refunds usually arrive within ${REFUND_WAITING_TIME}.`
-          : `${what}, so we cancelled the order. The ${details.amount} EGP refund is being processed and we will confirm when it settles.`,
+          ? `${what}, so we cancelled the order and refunded ${details.amount.toFixed(2)} EGP. Card refunds usually arrive within ${REFUND_WAITING_TIME}.`
+          : details.refundManual
+            ? // A refund no machine will send: the sentence says the money is owed and
+              // that a person pays it, and promises no confirmation because nothing
+              // sends one. The amount is formatted - a raw number reaches a buyer as
+              // 40.489999999999995 EGP.
+              `${what}, so we cancelled the order. The ${details.amount.toFixed(2)} EGP refund is still owed, and our team pays these back by hand.`
+            : `${what}, so we cancelled the order. The ${details.amount.toFixed(2)} EGP refund is being processed and we will confirm when it settles.`,
         creatorId: details.userId,
         receiverId: details.userId,
         redirect_link: details.orderIds[0]
@@ -567,10 +574,21 @@ export const tellBuyerAboutTheRefund = async (details: {
     const outcome = await withDeadline(
       sendEmail(
         buyer.email,
+        // One subject per arm, and the subject is where the state lives: a mail list
+        // shows the subject alone, while a notification is read as a title with its
+        // message under it. The pair this replaced was false somewhere on both sides -
+        // "cancelled and refunded" before the money is back, "refund being confirmed"
+        // on a refund a person has to send and on a call that threw - so each arm now
+        // names its own state. The settled arm keeps "refunded", which was never the
+        // false sentence; the throw arm is the one that must not promise anything.
         details.subject ??
           (details.refunded
             ? "Your Bingo order was cancelled and refunded"
-            : "Your Bingo order was cancelled, refund being confirmed"),
+            : details.refundManual
+              ? "Your Bingo order was cancelled, refund to be paid by hand"
+              : details.refundPending
+                ? "Your Bingo order was cancelled, refund being confirmed"
+                : "Your Bingo order was cancelled, refund not sent yet"),
         details.template ?? "order-out-of-stock-refund",
         {
           name: buyer.name || "there",
@@ -583,7 +601,11 @@ export const tellBuyerAboutTheRefund = async (details: {
           refundManual: details.refundManual === true,
           refundLine: details.refunded
             ? "Refunded to your card"
-            : "Being processed",
+            : details.refundManual
+              ? // The box must not say "Being processed" for a refund no machine has
+                // touched: it reads "Refund: Still owed".
+                "Still owed"
+              : "Being processed",
         },
       ),
       NOTICE_SEND_DEADLINE_MS,

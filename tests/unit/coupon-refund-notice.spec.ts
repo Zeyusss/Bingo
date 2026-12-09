@@ -78,7 +78,7 @@ it("refunds under the coupon's own key, tells the buyer why, and gives the use b
   // The coupon copy, not the sold-out copy.
   expect(mail).toHaveBeenCalledWith(
     "z@example.com",
-    expect.any(String),
+    "Your Bingo order was cancelled and refunded",
     "order-coupon-unavailable-refund",
     expect.objectContaining({
       coupon: "SAVE10",

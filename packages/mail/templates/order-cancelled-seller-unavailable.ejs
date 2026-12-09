@@ -72,8 +72,8 @@
 
       <p>
         We are sorry. The shop you ordered from is no longer able to sell on Bingo,
-        so we cancelled your order
-        <% if (refunded) { %>and refunded your payment in full.<% } else { %>and started your refund.<% } %>
+        so we cancelled your order.
+        <% if (refunded) { %>Your payment was refunded in full.<% } else if (typeof refundManual !== "undefined" && refundManual) { %>Your refund has not gone back to you yet.<% } else { %>Your refund is being processed.<% } %>
       </p>
 
       <div class="refund-box">
