@@ -166,8 +166,13 @@ const ACTIONS: Record<
     needs: "payment",
   },
   fail: {
+    // The reason, and nothing about the balance. A failed request only stops holding back the
+    // balance - nothing is credited - so whether available came back whole depends on what moved
+    // first or since. An admin who reads that it did will tell the seller so, which is how the
+    // claim outlives the sentence on the page. The note is required by the form below and by
+    // decideWithdrawal, so the hint does not have to carry that rule as well.
     title: "Record that the payout did not arrive",
-    hint: "The seller was told this was approved, so the rail's reason goes on the request and the money returns to their available balance.",
+    hint: "The seller was told this was approved, so the rail's reason goes on the request.",
     needs: "note",
   },
 };
