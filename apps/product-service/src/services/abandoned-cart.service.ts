@@ -498,10 +498,12 @@ export const removeAbandonedCartRecord = async (userId: string) => {
 // The claim a reminder sweep takes on one cart before it sends.
 //
 // The cron lock cannot carry this: acquireCronLock fails open (a Redis command
-// timeout makes it return true), no job sets node-cron's noOverlap, and several
-// lock TTLs are shorter than the gap between their own ticks, so two copies of
-// the same sweep are normal rather than exceptional. A write that only one copy
-// can win is what keeps the buyer from being told twice.
+// timeout makes it return true), the sweep does not rely on node-cron's overlap
+// setting either (scheduleJob turns noOverlap on by default, but that only skips
+// a tick inside one process, and a second replica runs its own copy), and
+// several lock TTLs are shorter than the gap between their own ticks, so two
+// copies of the same sweep are normal rather than exceptional. A write that only
+// one copy can win is what keeps the buyer from being told twice.
 export const claimAbandonedCartEmail = async (userId: string, now = new Date()): Promise<Date | null> => {
   // The claim is a write on the cart record, so the record has to exist first.
   // This creates it without a stamp; it is the same upsert trackAbandonedCart
