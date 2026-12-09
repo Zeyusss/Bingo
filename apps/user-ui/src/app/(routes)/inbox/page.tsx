@@ -180,7 +180,14 @@ const Page = () => {
       }));
       const pageOne = res.data.messages.reverse();
       pageOneRows.current[conversationId] = pageOne;
-      return pageOne;
+      // A bubble whose send was never answered is not on the server, so this
+      // refetch would drop the only copy of those words. It stays at the bottom
+      // of the thread, wearing its failure, until the buyer retries or deletes
+      // it - the words are the bubble's now, not the composer's.
+      const unsent = (queryClient.getQueryData<any[]>(["messages", conversationId]) ?? []).filter(
+        (msg: any) => msg?.failed
+      );
+      return [...pageOne, ...unsent];
     },
     enabled: !!conversationId,
     staleTime: 2 * 60 * 1000,
@@ -278,23 +285,25 @@ const Page = () => {
   // nothing. What the page can hold the service to is its answer: every stored
   // message is echoed back to its sender carrying the clientMessageId of the
   // bubble that asked (apps/chatting-service/src/websocket.ts, the sender's
-  // NEW_MESSAGE), and a refused one is answered with the ERROR frame. No answer
-  // within this window is the only evidence a discarded frame leaves behind.
+  // NEW_MESSAGE), and a refused one is answered with the ERROR frame.
+  //
   // Ten seconds, not six. The buyers on this marketplace are mostly on mobile
   // data, where a round trip that takes six seconds happens on a bad evening
   // rather than on a broken network. The two mistakes do not cost the same: a
   // false "not sent" invites a duplicate message, which is visible and can be
   // deleted, while waiting four more seconds costs nothing anyone notices. So
-  // the window sits on the safe side of that asymmetry, and a message that
-  // arrives after it takes its own failure line back - which is what makes the
-  // longer wait safe.
+  // the window sits on the safe side of that asymmetry, and it is safe because a
+  // late answer settles the same bubble instead of contradicting a line already
+  // on screen.
+  //
+  // What the window does when it closes is mark that bubble failed, not remove
+  // it. Removing it was the first cut, and it left the words nowhere but the
+  // composer: a buyer typing something else while the window ran lost them, and
+  // a late echo put the text back beside a draft that invited a second send. A
+  // bubble that stays, wearing its failure, holds the words itself, so there is
+  // one object and its state is what changes.
   const SEND_ACK_TIMEOUT_MS = 10000;
   const pendingAcks = useRef(new Map<string, ReturnType<typeof setTimeout>>());
-  // An answer that lands after the window closed still has to take the failure
-  // line back: the message did arrive, and leaving "not sent" over a thread that
-  // shows it is the same lie pointing the other way. The text is kept per bubble
-  // so only the line this timer wrote is withdrawn.
-  const lateAcks = useRef(new Map<string, string>());
 
   const settleAck = useCallback((clientMessageId?: string) => {
     if (!clientMessageId) return;
@@ -303,56 +312,64 @@ const Page = () => {
       clearTimeout(timer);
       pendingAcks.current.delete(clientMessageId);
     }
-    const lateText = lateAcks.current.get(clientMessageId);
-    if (lateText) {
-      lateAcks.current.delete(clientMessageId);
-      setSendError((current) => (current === lateText ? null : current));
-    }
   }, []);
 
   const armAck = useCallback(
-    (clientMessageId: string, target: string, kind: "text" | "image") => {
+    (clientMessageId: string, target: string) => {
       const existing = pendingAcks.current.get(clientMessageId);
       if (existing) clearTimeout(existing);
-      const text =
-        kind === "text"
-          ? "Chat is reconnecting. Your message was not sent. Try again when connected."
-          : "Chat is reconnecting. Your image was not sent. Try again when connected.";
       pendingAcks.current.set(
         clientMessageId,
         setTimeout(() => {
           pendingAcks.current.delete(clientMessageId);
           const cached = queryClient.getQueryData<any[]>(["messages", target]) ?? [];
-          const { kept, failed } = splitOptimistic(cached, clientMessageId);
           // Only a bubble still on screen and still unconfirmed is this timer's
           // to settle. An echo, a rejection, or the refetch a reconnect runs may
           // already have answered for it, and then there is nothing to say.
-          if (!failed.length) return;
-          lateAcks.current.set(clientMessageId, text);
-          queryClient.setQueryData(["messages", target], kept);
-          setSendError(text);
-          if (kind === "text") {
-            // The composer was emptied when the send went out; the words come
-            // back the way the rejection frame hands them back.
-            const lost = failed.find(
-              (msg: any) => typeof msg?.content === "string" && msg.content
-            )?.content;
-            if (lost) setMessage((current) => (current ? current : lost));
-          }
-          // The conversation list was drawn from the same bubble, so it goes
-          // back to the newest line the server has confirmed - the same repair
-          // the rejection frame makes.
-          const previousLine = lastSettledContent(cached);
-          setChats((prevChats) =>
-            prevChats.map((chat) =>
-              chat.conversationId === target ? { ...chat, lastMessage: previousLine } : chat
+          const stillPending = cached.some(
+            (msg: any) => msg?.id === clientMessageId && msg?.isOptimistic && !msg?.failed
+          );
+          if (!stillPending) return;
+          queryClient.setQueryData(["messages", target], (old: any = []) =>
+            old.map((msg: any) =>
+              msg?.id === clientMessageId ? { ...msg, failed: true } : msg
             )
           );
-          queryClient.invalidateQueries({ queryKey: ["conversations"] });
         }, SEND_ACK_TIMEOUT_MS)
       );
     },
     [queryClient]
+  );
+
+  // The bubble holds the words, so a retry sends them again with the id they
+  // already have. Storage is keyed on [conversationId, clientMessageId]
+  // (apps/chatting-service/src/websocket.ts), so a retry of a message that did
+  // land answers with the stored row instead of storing it twice: the same
+  // frame, the same id, one message either way.
+  const handleRetryMessage = useCallback(
+    (msg: any) => {
+      if (!selectedChat || !user || !msg?.id) return;
+      if (!ws || ws.readyState !== WebSocket.OPEN) {
+        setSendError("Chat is reconnecting. Your message was not sent. Try again when connected.");
+        return;
+      }
+      const target = selectedChat.conversationId;
+      queryClient.setQueryData(["messages", target], (old: any = []) =>
+        old.map((row: any) => (row?.id === msg.id ? { ...row, failed: false } : row))
+      );
+      armAck(msg.id, target);
+      ws.send(
+        JSON.stringify({
+          fromUserId: user.id,
+          toUserId: selectedChat.seller?.id,
+          conversationId: target,
+          messageBody: msg.content,
+          senderType: "user",
+          clientMessageId: msg.id,
+        })
+      );
+    },
+    [selectedChat, user, ws, queryClient, armAck]
   );
 
   // A timer that outlives the page has nothing left to settle.
@@ -779,7 +796,7 @@ const Page = () => {
 
     // Armed before the frame goes, so a send that is discarded on the way out is
     // already being waited on.
-    armAck(tempMessageId, selectedChat.conversationId, "text");
+    armAck(tempMessageId, selectedChat.conversationId);
     ws?.send(JSON.stringify(payload));
 
     // Sending is reading: whatever the thread is showing has been seen. The
@@ -841,7 +858,7 @@ const Page = () => {
       (old: any = []) => [...old, optimisticMessage]
     );
 
-    armAck(tempMessageId, selectedChat.conversationId, "image");
+    armAck(tempMessageId, selectedChat.conversationId);
     ws.send(JSON.stringify(payload));
 
     // Sending is reading, image or text - of the page the composer sits on.
@@ -1119,7 +1136,9 @@ const Page = () => {
                           msg.senderType === "user"
                             ? "bg-blue-600 text-white shadow-md"
                             : "bg-white text-slate-900 border border-slate-200 shadow-sm"
-                        } ${isImageMessage(msg.content) ? "p-2" : "px-4 py-3"} rounded-2xl max-w-full break-words`}
+                        } ${isImageMessage(msg.content) ? "p-2" : "px-4 py-3"} rounded-2xl max-w-full break-words ${
+                          msg.failed ? "ring-2 ring-red-300 ring-offset-1" : ""
+                        }`}
                       >
                         {isImageMessage(msg.content) ? (
                           <div className="relative">
@@ -1160,14 +1179,26 @@ const Page = () => {
                             hour: "2-digit",
                             minute: "2-digit",
                           })}
-                        {msg.senderType === "user" && msg.id && (
+                        {msg.failed ? (
+                          // Nothing was stored, so there is nothing to delete;
+                          // what the bubble needs is a way to send it again.
                           <button
                             type="button"
-                            onClick={() => handleDeleteMessage(msg.id)}
-                            className="ml-2 text-slate-400 hover:text-red-500"
+                            onClick={() => handleRetryMessage(msg)}
+                            className="ml-2 font-medium text-red-600 underline hover:text-red-700"
                           >
-                            Delete
+                            Not sent. Tap to retry.
                           </button>
+                        ) : (
+                          msg.senderType === "user" && msg.id && (
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteMessage(msg.id)}
+                              className="ml-2 text-slate-400 hover:text-red-500"
+                            >
+                              Delete
+                            </button>
+                          )
                         )}
                       </div>
                     </div>
