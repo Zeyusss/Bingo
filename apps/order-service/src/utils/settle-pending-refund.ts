@@ -6,8 +6,8 @@ import { chargebackLossAbsentWhere } from '@packages/utils/reconciliation-charge
 import { orderTotalMinor } from './order-refund-record';
 import { refundStillOwedMinor } from '@packages/utils/order-status';
 import { buyerRefundCopy, refundMethodFor, type BuyerRefundState, type SettleState } from './buyer-refund-copy';
+import { notifyAdminRefundNeedsManual as notifyAdminRefundNeedsManualNotification } from './refund-notifications';
 import type { RefundIssuedAnswer, RefundProviderState } from './processRefund';
-import { adminRecipient } from '@packages/libs/notify/admins';
 
 const REFUND_MANUAL_AFTER_MS = 24 * 60 * 60 * 1000;
 // How long to wait after each attempt before the next one, counted from the
@@ -212,33 +212,14 @@ export const settlePendingRefund = async (
   // an order that lands in "manual" sits in the queue with nobody told. Both
   // branches that put an order there call this, because the buyer's message
   // says the team has been told and that has to be true of every branch.
-  const notifyAdminRefundNeedsManual = async (message: string) => {
-    try {
-      // Through the injected client: this job's prisma is a dependency, and the
-      // recipient has to be resolved against the same one it writes with.
-      const adminUser = await adminRecipient(deps.logger, db);
-      if (!adminUser) {
-        deps.logger.warning?.(
-          `[order-lifecycle] Order ${order.id}: its refund needs manual settling, but no admin account exists to tell. Nothing was written, and the buyer was told the team has been told.`,
-        );
-        return;
-      }
-      await db.notifications.create({
-        data: {
-          title: 'Cancelled order refund needs manual settling',
-          message,
-          creatorId: adminUser.id,
-          receiverId: adminUser.id,
-          redirect_link: `/dashboard/orders`,
-        },
-      });
-      deps.logger.info(`[order-lifecycle] Order ${order.id}: told admin ${adminUser.id} that its refund needs manual settling.`);
-    } catch (notifyError) {
-      deps.logger.error(
-        `[order-lifecycle] Failed to notify admin about unsettled refund for order ${order.id}: ${notifyError}`,
-      );
-    }
-  };
+  const notifyAdminRefundNeedsManual = async (message: string) =>
+    notifyAdminRefundNeedsManualNotification({
+      db,
+      logger: deps.logger,
+      orderId: order.id,
+      message,
+      tag: 'order-lifecycle',
+    });
 
   // Count the attempt before the provider is called: a crash mid-call then
   // moves the next attempt back instead of retrying on every run. The claim is

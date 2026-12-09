@@ -32,7 +32,10 @@ import {
   recoveryEmailDueWhere,
   recoveryEmailPage,
 } from "../../apps/order-service/src/utils/recovery-email-filters";
-import { orderMarkClearWhere } from '../../apps/order-service/src/utils/case-order-filters';
+import {
+  manualRefundNoticeClaimWhere,
+  orderMarkClearWhere,
+} from '../../apps/order-service/src/utils/case-order-filters';
 import {
   giveUpWhere,
   leaseFree,
@@ -533,5 +536,19 @@ describe("the platform-fee repair's split population", () => {
 
   it("goes through unset() for the optional marker, never a bare null", () => {
     expect(bareNullArms(sessionSplitRowsWhere("s1", "pi_1"))).toEqual([]);
+  });
+});
+
+describe("the claim a hand refund's notice is sent under", () => {
+  it("matches only an unstamped row of that order, and never rewrites the status", () => {
+    // The notice goes out after the decision commits, and a second run of anything
+    // that reaches this row must find it stamped and say nothing. A plain null filter
+    // would match neither an absent nor a null column on Mongo, so the claim would
+    // never win and nobody would be told the money is owed.
+    expect(manualRefundNoticeClaimWhere("order-1")).toEqual({
+      id: "order-1",
+      refundStatus: "manual_pending",
+      AND: [unset("refundNotifiedAt")],
+    });
   });
 });

@@ -24,6 +24,7 @@ import {
 import { captureStateAtProvider } from "./payment-capture";
 import prisma from "@packages/libs/prisma";
 import { buyerRefundCopy, refundMethodFor } from "./buyer-refund-copy";
+import { notifyAdminRefundNeedsManual } from "./refund-notifications";
 import redis from "@packages/libs/redis";
 import { createLogger } from "@packages/libs/logs/structured-logger";
 import { claimLease } from "@packages/libs/cron-lock";
@@ -39,7 +40,7 @@ import {
   validateDecision,
   type DecisionLineAllocation,
 } from "./case-rules";
-import { orderMarkClearWhere } from "./case-order-filters";
+import { manualRefundNoticeClaimWhere, orderMarkClearWhere } from "./case-order-filters";
 import { syncSellerLedgerInTransaction, syncSellerLedgerQuietly } from "./seller-ledger-write";
 import { orderRef } from "./help-request-answer";
 import {
@@ -1437,6 +1438,10 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
     // The provider call above already moved any money and its refundKey keeps a
     // replay from refunding twice, so re-running these writes cannot refund twice
     // and cannot leave a ledger row behind from an attempt that lost.
+    // Set when this run's committed transaction is the one that put the order into
+    // "manual_pending". Only that run may tell anybody: the notification happens
+    // after the commit, and a second run of the same decision must not repeat it.
+    let leftManualPendingRefund = false;
     for (let attempt = 1; attempt <= 3; attempt++) {
       let outcome: any = null;
       try {
@@ -1727,6 +1732,11 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
                 : {}),
             },
           });
+          if (check.refunds && refundStatus === "manual_pending" && released?.count === 1) {
+            // The transition is committed with the case decided; what it owes a
+            // person is said after the commit, once.
+            leftManualPendingRefund = true;
+          }
           // The obligation this session may have left behind when completion was
           // refused while this case held the money. Drained in the same
           // transaction that clears the mark, so a decided case never leaves a
@@ -1836,6 +1846,39 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
     // transaction already took the release, and a failure cannot fail the decision,
     // which has already committed and been recorded.
     await releaseOrderMoneyAfterCommit({ orderId: existing.orderId, caseId: input.caseId, now });
+
+    // A hand refund is money nobody's job has started yet: the sweep scans
+    // "pending" and this row is not that, so without this notice the refund waits
+    // on a queue no admin knows to open. The buyer and the seller are told above,
+    // by the decision itself; the buyer's sentence says the team has been told,
+    // which is only true if the team is told here.
+    //
+    // Safe to run twice: the claim below is one atomic update that only matches
+    // while refundNotifiedAt is null, so exactly one run of exactly one decision
+    // can notify. A retry, a replay of the same decision, or anything else that
+    // reaches this row finds the stamp set and says nothing. A failure here is
+    // logged and never fails the decision, which has already committed.
+    if (leftManualPendingRefund) {
+      try {
+        const claimed = await prisma.orders.updateMany({
+          where: manualRefundNoticeClaimWhere(existing.orderId),
+          data: { refundNotifiedAt: now },
+        });
+        if (claimed.count === 1) {
+          await notifyAdminRefundNeedsManual({
+            db: prisma,
+            logger,
+            orderId: existing.orderId,
+            message: `Order ${existing.orderId} was decided with a refund a person has to pay by hand: the decision recorded the amount as owed and no refund was sent to the payment provider. Pay it, then record it against the order with the rail's reference.`,
+            tag: "case-decision",
+          });
+        }
+      } catch (notifyError: any) {
+        logger.error(
+          `Case ${input.caseId}: the decision committed a hand refund on order ${existing.orderId}, but its notifications could not be sent: ${notifyError}`,
+        );
+      }
+    }
   } catch (error: any) {
     if (error?.code === "CASE_MOVED") {
       // This decision lost the case row to a decision or a reopen that landed

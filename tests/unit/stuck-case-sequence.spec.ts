@@ -306,7 +306,24 @@ describe("a case the provider paid while a person was working it", () => {
       "Your payment was refunded",
     ]);
     expect(buyerNotices[1].message).toMatch(/We refunded 500\.00 EGP for order order-1/);
-    // The admins hear about it once, from the event that recorded it.
-    expect(store.notifications.filter((row: any) => row.receiverId === "admin-1")).toHaveLength(1);
+    // The admins hear twice, about two different facts: the decision left this refund
+    // for a person to pay, which is the notice that makes the queue visible at all, and
+    // the provider's own event then recorded the payment. Neither repeats the other.
+    // Two is correct here, not a duplicate to collapse: one notice asks for a payout
+    // that has not happened, the other says the provider made it, and a person reading
+    // only the first would pay a refund the provider already sent. Each is asserted by
+    // its title below, so a merge of the two changes this expectation rather than
+    // passing quietly.
+    const adminNotices = store.notifications.filter((row: any) => row.receiverId === "admin-1");
+    // Both titles are real, not placeholders. The second is the headline the charge.refunded
+    // handler builds for a payment that settled in full (orders.ts:2218-2222, which picks
+    // between "Refund recorded", "Refund not settled yet" and "Partial refund on a payment"
+    // by how much of the payment moved); this fixture refunds all 500.00 EGP of one order,
+    // so it is the full-settlement headline. A placeholder here would let a retitle, or the
+    // same title twice, pass quietly, and this case exists to catch exactly that.
+    expect(adminNotices.map((row: any) => row.title)).toEqual([
+      "Cancelled order refund needs manual settling",
+      "Refund recorded",
+    ]);
   });
 });
