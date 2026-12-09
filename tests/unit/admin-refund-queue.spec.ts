@@ -1512,7 +1512,11 @@ describe("the refund queue page", () => {
     // the provider had already refunded the order.
     expect(page).toMatch(/settleConfirmText\(refundStatus, settleKind\)/);
     expect(page).toMatch(/onSettle=\{\(id, status, kind\) =>/);
-    expect(page).toMatch(/providerRefund/);
+    // The sentence after the write now sits beside the dialog's, in the same module, because
+    // it has to report the figure the route recorded and whether the provider had already
+    // sent the refund (row 1274). The page hands the answer over rather than choosing words
+    // of its own, and tests/unit/refund-settle-notice.spec.tsx reads what each answer says.
+    expect(page).toMatch(/settleNoticeText\(res\?\.data\)/);
   });
 
   it("offers the settle action, and asks first", () => {
