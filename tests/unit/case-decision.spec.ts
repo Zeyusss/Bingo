@@ -25,6 +25,15 @@ jest.mock("@packages/libs/prisma", () => {
       findFirst: jest.fn(),
     },
     ledger_refusals: { create: jest.fn() },
+    // The dispute record the ledger writer reads to plan a chargeback per dispute
+    // (rows 1434, 1437). Empty is the honest answer for every case in this file: the
+    // hand-settle cases are cash payouts with no chargeback on the order at all, and the
+    // lost-chargeback cases pin the arm for rows written before this record existed -
+    // their debit carries the per-order key order:<id>:chargeback, which is the key the
+    // record-less arm still writes and the key those cases assert. A case that wants the
+    // per-dispute arm supplies its own rows here; that arm is pinned in
+    // chargeback-per-dispute.spec.ts.
+    chargeback_disputes: { findMany: jest.fn(async () => []) },
     // The shop's money barrier: every transactional ledger write takes it, so a reversal
     // and a payout cannot commit from one snapshot.
     wallet_locks: { upsert: jest.fn(async () => ({ serial: 1 })) },
@@ -47,6 +56,10 @@ jest.mock("@packages/libs/prisma", () => {
     // completion needs the buyer.
     users: { findUnique: jest.fn() },
     ledger_entries: { findFirst: jest.fn() },
+    // Same read, on the plain client: the belt that runs after the commit writes through
+    // this one, so it has to answer the chargeback planning read too. See the note on the
+    // transactional fake above for why it is empty here.
+    chargeback_disputes: { findMany: jest.fn(async () => []) },
     $transaction: jest.fn(async (fn: any) => fn(tx)),
   };
   prisma.__tx = tx;
@@ -2108,6 +2121,11 @@ describe("a chargeback outranks a hand payout", () => {
 // refund queue for good. The writer now derives the debit from the loss the close
 // records on the order, and its key is one per order, so a dispute handler that got
 // there first still leaves exactly one row.
+// These three pin the arm for an order with no dispute record: the debit is written
+// under the per-order key the rows carried before the record existed, which is why the
+// fixture's chargeback_disputes read answers empty. The per-dispute arm - two disputes on
+// one payment, and a win that gives back only its own - is pinned in
+// chargeback-per-dispute.spec.ts.
 describe("the seller's loss on a lost chargeback", () => {
   const ORDER = {
     ...order,
@@ -2230,6 +2248,10 @@ describe("the seller's loss on a lost chargeback", () => {
 
     expect(result).toEqual({ ok: true, closedWithoutPayout: "chargeback" });
     expect(chargebacks()).toHaveLength(1);
+    // The row it found is the one the handler wrote, under the same key this arm would
+    // write: that is what makes it "once", and it is the legacy key, because the debit
+    // was written before the dispute record existed.
+    expect(chargebacks()[0].idempotencyKey).toBe("order:order-1:chargeback");
     expect(balance()).toBe(0);
   });
 
@@ -2238,6 +2260,7 @@ describe("the seller's loss on a lost chargeback", () => {
     await close();
 
     expect(chargebacks()).toHaveLength(1);
+    expect(chargebacks()[0].idempotencyKey).toBe("order:order-1:chargeback");
     expect(balance()).toBe(0);
   });
 });

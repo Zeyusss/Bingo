@@ -23,6 +23,11 @@ jest.mock("@packages/libs/prisma", () => {
         args?.where?.id ? (state.earningOrders ?? []) : (state.paidOrders ?? []),
     },
     shops: { findUnique: async () => ({ sellers: { releaseDelayDays: null } }) },
+    // The ledger writer plans a chargeback per dispute and reads this record before it
+    // picks an arm (rows 1434, 1437). No order in this file carries a dispute - these are
+    // card refunds racing and a coupon claim - so empty is the answer, and the chargeback
+    // arms are pinned in chargeback-per-dispute.spec.ts and seller-ledger-direction.spec.ts.
+    chargeback_disputes: { findMany: async () => [] },
     ledger_entries: {
       // The unattributed read asks for the shop's oldest row first.
       findFirst: async () => (state.rows.length > 0 ? { createdAt: new Date("2026-11-01T00:00:00Z") } : null),
