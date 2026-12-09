@@ -1,4 +1,5 @@
 import { Request } from "express";
+import { hasRefundOnRecord } from "../../utils/refund-on-record";
 import Stripe from "stripe";
 import { stripeClientOptions } from "@packages/libs/stripe/client";
 import prisma from "@packages/libs/prisma";
@@ -122,6 +123,11 @@ export const handlePaidOrderCannotComplete = async (details: {
         // refund it, so the freeze is read before anything is handed back.
         fundsFrozenAt: true,
         openCaseId: true,
+        // The refund a case decision or the queue already wrote (row 583): read so a
+        // refund of the whole payment is not sent over money that is dealt with.
+        refundStatus: true,
+        refundedMinor: true,
+        refundOwedMinor: true,
         items: { select: { productId: true, quantity: true } },
       },
     })
@@ -134,6 +140,9 @@ export const handlePaidOrderCannotComplete = async (details: {
           paymentMethod?: string | null;
           fundsFrozenAt?: Date | null;
           openCaseId?: string | null;
+          refundStatus?: string | null;
+          refundedMinor?: number | null;
+          refundOwedMinor?: number | null;
           items?: Array<{ productId: string; quantity: number }>;
         }>,
     );
@@ -299,6 +308,38 @@ export const handlePaidOrderCannotComplete = async (details: {
       `Payment captured but the order cannot complete (${refundKey}), already settled on the order: ${what}, session ${details.sessionId}, payment ${details.paymentReference}. Every order on this session records its money as back, so nothing was refunded again.`,
     );
     return "refunded";
+  }
+
+  // An order of this session whose own record already shows a refund (row 583): a refunding
+  // case decision writes refundStatus and the amounts and leaves the order in the status this
+  // path selects, so the status filter does not keep it out. The refund below is of the whole
+  // payment, so one such order stops it. Nothing is refunded and nothing is closed; the caller
+  // gets "held" and does not ack, and an admin is told, because the money is a person's to settle.
+  const onRecord = cancelled.filter((order) => hasRefundOnRecord(order));
+  if (onRecord.length > 0) {
+    const onRecordIds = onRecord.map((order) => order.id);
+    logger.error(
+      `Payment captured but the order cannot complete (${refundKey}), and order(s) ${onRecordIds.join(", ")} already carry a refund on their record: ${what}, session ${details.sessionId}, payment ${details.paymentReference}. Nothing was refunded and nothing was closed.`,
+    );
+    try {
+      const admin = await adminRecipient(logger);
+      if (admin) {
+        await prisma.notifications.create({
+          data: {
+            title: "A payment would refund money already dealt with",
+            message: `Payment ${details.paymentReference} on session ${details.sessionId} could not complete (${what}) and would be refunded in full, but order(s) ${onRecordIds.join(", ")} already record a refund. Nothing was refunded or cancelled here. Decide what is still owed to the buyer.`,
+            creatorId: admin.id,
+            receiverId: admin.id,
+            redirect_link: "/dashboard/orders",
+          },
+        });
+      }
+    } catch (error: any) {
+      logger.error(
+        `Could not tell an admin about the refund on record for session ${details.sessionId}: ${error?.message || error}`,
+      );
+    }
+    return "held";
   }
 
   // A redelivery more than a day later finds these orders already closed, so the

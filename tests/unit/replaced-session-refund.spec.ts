@@ -174,6 +174,41 @@ describe("payment succeeded on a replaced session", () => {
     ]);
   });
 
+  // Row 583. A refunding case decision leaves an order in pending_payment or abandoned with
+  // the refund written on it, so the status filter does not keep it out of this path. The
+  // refund below is of the whole intent: it must not be asked for. The assertion is that the
+  // provider is never called, not that some response came back, because a refusal after the
+  // provider call is worse than none.
+  it.each([
+    ["a hand payout waiting", { refundStatus: "manual_pending", refundOwedMinor: 20000 }],
+    ["a hand payout not started", { refundStatus: "manual", refundOwedMinor: 20000 }],
+    ["a refund the provider is retrying", { refundStatus: "pending", refundedMinor: 20000 }],
+    ["a refund already settled", { refundStatus: "refunded", refundedMinor: 20000 }],
+    ["a bank dispute", { refundStatus: "disputed" }],
+    ["an amount refunded with no status", { refundedMinor: 5000 }],
+  ])("refunds nothing and closes nothing over %s", async (_name, record) => {
+    db.orders.findMany.mockResolvedValue([{ ...pending, ...record }, abandoned]);
+    activeSession("session-2");
+    db.orders.findFirst.mockResolvedValue({ id: "order-new" });
+    db.users.findFirst.mockResolvedValue({ id: "admin-1" });
+
+    const { res } = await run();
+
+    expect(processRefund).not.toHaveBeenCalled();
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+    expect(releaseReservation).not.toHaveBeenCalled();
+    expect(sendEmail).not.toHaveBeenCalled();
+    expect(db.notifications.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        title: "A payment would refund money already dealt with",
+        message: expect.stringContaining("order-p"),
+        receiverId: "admin-1",
+      }),
+    });
+    expect(cache.set).toHaveBeenCalledWith("stripe-event:evt_1", "needs-reconciliation", "EX", 86400);
+    expect(res.status).toHaveBeenCalledWith(200);
+  });
+
   it("tells the buyer what the intent actually refunded", async () => {
     constructEvent.mockReturnValue({
       id: "evt_1",

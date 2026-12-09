@@ -37,7 +37,8 @@ import {
   type WorkItemDecision,
 } from "@packages/utils/reconciliation-work-decisions";
 import { isCancellableDeliveryStatus } from "@packages/utils/delivery-status";
-import { REFUND_DECIDED_STATES, refundOutcome, type RefundOutcome } from "./reconciliation-money";
+import { refundOutcome, type RefundOutcome } from "./reconciliation-money";
+import { hasRefundOnRecord } from "./refund-on-record";
 import { providerRefundWrite } from "./reconciliation-refund-write";
 import { stampedOrderStatuses } from "./reconciliation-statuses";
 import { ORDER_EXPIRY_QUEUE, ORDER_EXPIRY_REASON_CODES } from "./order-expiry-escalation";
@@ -256,31 +257,15 @@ const STOCK_SHORT_SENTENCE =
 const COUPON_REFUSED_SENTENCE =
   "The order could not be completed: its coupon can no longer be applied. Nothing was recorded and the stamp is still on it.";
 
-/**
- * Whether the order's record shows a refund at all, in any of the three shapes a refund takes.
- *
- * `refundOwedMinor` is here because an amount owed back is an order money was taken on and given
- * back, whatever the status column has caught up to yet. A predicate that read only `refundedMinor`
- * and `refundStatus` would let a person record "nothing was taken" on an order that still says an
- * amount is owed, which is the sentence the refund queue's own display reads.
- */
 /** Whether the stamp on this order is one the expiry sweep wrote. */
 export const isExpiryStamp = (order: ExpiryOrderFacts): boolean => {
   const kind = reconciliationKindOf(order as any);
   return (ORDER_EXPIRY_REASON_CODES as readonly string[]).includes(String(kind ?? ""));
 };
 
-export const hasRefundOnRecord = (order: ExpiryOrderFacts): boolean => {
-  const status = String(order.refundStatus ?? "");
-  return (
-    (status !== "" && REFUND_DECIDED_STATES.includes(status)) ||
-    // "manual_settled" is not in REFUND_DECIDED_STATES but it is a status case-decision uses for a
-    // refund the buyer's bank already paid back, so it is a refund on the record like the rest.
-    status === "manual_settled" ||
-    Number(order.refundedMinor ?? 0) > 0 ||
-    Number(order.refundOwedMinor ?? 0) > 0
-  );
-};
+// The one answer to "is there a refund on the record" lives in refund-on-record.ts, read by the
+// three payment-event refund paths as well; re-exported so existing importers are unchanged.
+export { hasRefundOnRecord };
 
 /**
  * The refund reading, from the order's own record only.

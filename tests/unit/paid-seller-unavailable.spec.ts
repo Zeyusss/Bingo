@@ -103,6 +103,30 @@ describe("a seller who is blocked or deleted by the time the payment lands", () 
     expect(res.status).toHaveBeenCalledWith(200);
   });
 
+  // Row 583: see replaced-session-refund.spec.ts. The refund here is of the whole payment
+  // too, so one order with a refund already on record stops it before the provider is asked.
+  it.each([
+    ["a hand payout waiting", { refundStatus: "manual_pending", refundOwedMinor: 30000 }],
+    ["a refund the provider is retrying", { refundStatus: "pending", refundedMinor: 30000 }],
+    ["a refund already settled", { refundStatus: "refunded", refundedMinor: 30000 }],
+    ["an amount refunded with no status", { refundedMinor: 5000 }],
+  ])("refunds nothing and closes nothing over %s", async (_name, record) => {
+    db.orders.findMany.mockResolvedValue([
+      { ...orderWith({ isBlocked: true, isDeleted: false }), ...record },
+    ]);
+
+    const { res } = await run();
+
+    expect(processRefund).not.toHaveBeenCalled();
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+    expect(completeOrders).not.toHaveBeenCalled();
+    expect(tellBuyerAboutTheRefund).not.toHaveBeenCalled();
+    const titles = db.notifications.create.mock.calls.map((c: any) => c[0].data.title);
+    expect(titles).toContain("A payment would refund money already dealt with");
+    expect(cache.set).toHaveBeenCalledWith("stripe-event:evt_s1", "needs-reconciliation", "EX", 86400);
+    expect(res.status).toHaveBeenCalledWith(200);
+  });
+
   it("apologises to the buyer with the seller-unavailable email", async () => {
     db.orders.findMany.mockResolvedValue([orderWith({ isBlocked: false, isDeleted: true })]);
 
