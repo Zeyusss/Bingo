@@ -1,7 +1,10 @@
 name: UI browser checks
 
 # Starts the real services against throwaway MongoDB, Redis and a mail catcher,
-# then runs tests/e2e/flows.mjs. Test data only, no payment provider is called.
+# then runs the browser checks in tests/ui against the three UIs. Test data only,
+# no payment provider is called: the checkout page is deliberately keyed at
+# nothing, so it never asks for an intent, and e2e.yml is where a provider call
+# is proven.
 on:
   pull_request:
     # anything the local stack serves can break these checks, so all apps and
@@ -32,20 +35,37 @@ on:
     branches: [master]
   workflow_dispatch:
 
-# A superseded run on the same ref has nothing to add, and this suite takes 7 to
-# 11 minutes, so cancel it - on pull requests. This workflow also runs on push to
+# A superseded run on the same ref has nothing to add, and this suite takes 10 to
+# 12 minutes, so cancel it - on pull requests. This workflow also runs on push to
 # master and on workflow_dispatch, and a run on master tests a specific merged
-# sha: cancelling it because a second merge arrived would leave that sha untested
-# by this suite. So the expression, not `true`: those runs join the group and
-# wait, they never cancel anything.
+# sha: cancelling it because a second merge arrived would leave that sha with no
+# finished browser run.
+#
+# The expression alone did not hold, and e2e.yml learned that on 2026-12-07 and
+# keyed its push group by the sha. This file kept the ref-only group, and on
+# 2026-12-09 four of the twelve most recent master commits had a cancelled run
+# and no completed one: a8f4757c, 3fdab10a and 64b788d0 were pushed at 05:04 and
+# only the last of the three finished, and 23f5f8af's run was created at
+# 06:04:30Z while 7550b65c's was created at 06:04:38Z and finished. So a push run
+# now gets a group of its own, keyed by its sha: no push run can supersede
+# another push run, whatever cancelled them before. Pull requests keep one group
+# per ref, so a superseded PR run still cancels - keying those by sha too would
+# stop that cancellation from working at all.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'push' && github.sha || 'shared' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
 jobs:
+  # `flows`, kept as it is. E2E flows names its only job `flows` too, so both
+  # check runs at one head are called `flows` and evidence that cites "the flows
+  # check" is ambiguous. Renaming this one to `ui-flows` would fix the name, and
+  # if `flows` is a required status check in this repository's settings it would
+  # also drop this suite out of the required set, which is a worse hole than a
+  # confusing name. The rename waits for someone who can read those settings.
+  # The alert does not care either way: it keys on workflow names, not job ids.
   flows:
     runs-on: ubuntu-latest
     timeout-minutes: 40

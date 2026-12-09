@@ -1,36 +1,46 @@
 name: Master flows alert
 
-# E2E flows is the only suite that places a real paid order, cancels it through
-# the real endpoint and checks the refund, stock and totals. A run that does not
-# finish tests none of that, and a cancelled run says nothing to anyone: on
-# 2026-12-06, 10 of the 25 E2E flows runs on master were cancelled while every
-# run that finished was green, so "no failure" and "no confirmation" looked the
-# same from outside.
+# Two suites gate master, and neither can report its own cancellation:
+# cancelling a run cancels its jobs, including a dependent job guarded with
+# `if: always()`. On 2026-12-06, 10 of the 25 E2E flows runs on master were
+# cancelled while every run that finished was green, so "no failure" and "no
+# confirmation" looked the same from outside. This is the separate watcher: it
+# fires when either suite completes and reports every conclusion on master other
+# than success. It opens one issue per run and comments on that issue if the same
+# run is reported twice.
 #
-# A run cannot report its own cancellation - cancelling a run cancels its jobs,
-# including a dependent job guarded with `if: always()` - so this is a separate
-# workflow, triggered when an E2E flows run completes, and it reports every
-# conclusion on master other than success. It opens one issue per run and
-# comments on that issue if the same run is reported twice.
+# Both suites, not just E2E flows. On 2026-12-09 four of the twelve most recent
+# master commits (a8f4757c, 3fdab10a, 64b788d0, 23f5f8af) had a cancelled UI
+# browser checks run and no completed one, and nothing reported any of them
+# because this watcher named one suite out of two.
 #
-# `workflow_dispatch` exists so the issue-opening path can be proven without
-# waiting for a real failure and without breaking master to manufacture one. It
-# takes a run id and the conclusion the caller believes that run had, reads the
-# run's real conclusion from the API, and refuses unless they agree and the real
-# conclusion is not `success` - so the test entry point cannot invent an alert
-# for a run that passed. The issue it opens says it came from a manual dispatch,
-# so a test alert stays distinguishable from a real one in the tracker.
+# The job condition below now decides only whether a run can be about master at
+# all; the conclusion is judged in scripts/master-flows-alert.js, which the job
+# requires and a unit test drives. The condition used to carry the
+# `conclusion != 'success'` test itself, and every one of this workflow's runs for
+# the two days before 2026-12-09 was `skipped`: correct, because every E2E flows
+# run on master in that window succeeded, but a skipped run is what a watcher
+# that never fires looks like too, and it was read that way. A run that always
+# executes and logs "no alert: E2E flows succeeded on <sha>" cannot be misread.
+#
+# `workflow_dispatch` exists so the issue-opening path can be proven against a
+# real unfinished run without breaking master to manufacture one. It takes a run
+# id and the conclusion the caller believes that run had, reads the run's real
+# conclusion from the API, and refuses unless they agree, the real conclusion is
+# not `success`, and the run is a watched suite on master from a push. The issue
+# it opens says it came from a manual dispatch, so a test alert stays
+# distinguishable from a real one in the tracker.
 #
 # No secret: it uses the workflow's own token with `issues: write`.
 
 on:
   workflow_run:
-    workflows: ["E2E flows"]
+    workflows: ["E2E flows", "UI browser checks"]
     types: [completed]
   workflow_dispatch:
     inputs:
       run_id:
-        description: "ID of an E2E flows run on master whose conclusion is not success"
+        description: "ID of a run of a watched suite on master whose conclusion is not success"
         required: true
         type: string
       conclusion:
@@ -44,16 +54,31 @@ permissions:
 
 jobs:
   alert:
+    # Branch and event only: the conclusion is judged in the module, so this
+    # condition cannot suppress a run that finished badly, and a green master
+    # push leaves a run that says so instead of a skipped one.
     if: >-
       github.event_name == 'workflow_dispatch' ||
       (github.event.workflow_run.head_branch == 'master' &&
-      github.event.workflow_run.event == 'push' &&
-      github.event.workflow_run.conclusion != 'success')
+      github.event.workflow_run.event == 'push')
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+        with:
+          # The decision lives in the repository so a unit test can drive it.
+          # Master by name: a workflow_run payload carries the triggering run, and
+          # the alert has to run master's code, never a branch's.
+          ref: master
       - uses: actions/github-script@v7
         with:
           script: |
+            const {
+              decisionFor,
+              titleFor,
+              bodyFor,
+              dispatchProblem,
+            } = require(`${process.env.GITHUB_WORKSPACE}/scripts/master-flows-alert.js`);
+
             const manual = context.eventName === 'workflow_dispatch';
             let run;
             if (manual) {
@@ -70,38 +95,27 @@ jobs:
               });
               run = response.data;
               // The dispatch must not be able to invent an alert for a run that
-              // passed, or for a run whose real outcome is not what was passed:
-              // the run's own conclusion is the only one that is reported.
-              if (run.conclusion === 'success' || run.status !== 'completed') {
-                core.setFailed(`run ${runId} finished ${run.status}/${run.conclusion}; this alert is only for a completed run that is not a success`);
-                return;
-              }
-              if (String(run.conclusion) !== String(input.conclusion)) {
-                core.setFailed(`run ${runId} concluded "${run.conclusion}", not "${input.conclusion}"`);
-                return;
-              }
-              if (run.name !== 'E2E flows' || run.head_branch !== 'master') {
-                core.setFailed(`run ${runId} is "${run.name}" on "${run.head_branch}", not E2E flows on master`);
+              // passed, for a run whose real outcome is not what was passed, or
+              // for a suite this watcher does not cover: the run's own
+              // conclusion is the only one that is reported.
+              const problem = dispatchProblem(run, input);
+              if (problem) {
+                core.setFailed(problem);
                 return;
               }
             } else {
               run = context.payload.workflow_run;
             }
 
-            const short = run.head_sha.slice(0, 8);
-            const title = `master E2E flows ${run.conclusion} on ${short}`;
-            const body = [
-              manual
-                ? `**This issue came from a manual dispatch of this workflow, not from a run finishing.** It was fired to prove the alert path can write an issue; the run below really did finish \`${run.conclusion}\`.`
-                : null,
-              `The \`E2E flows\` run on master for \`${run.head_sha}\` finished **${run.conclusion}**, so this commit has no passing smoke run: the paid order, its cancellation and the refund were not confirmed.`,
-              ``,
-              `- run: ${run.html_url}`,
-              `- event: \`${run.event}\`, branch \`${run.head_branch}\`, attempt ${run.run_attempt}`,
-              `- commit: ${run.head_sha}`,
-              ``,
-              `A cancelled run is not a failure and not a pass: it usually means a newer push to master superseded this one in the \`E2E flows\` concurrency group. Re-run it from the run page, or push a follow-up commit, so this sha gets a finished run.`,
-            ].filter((line) => line !== null).join('\n');
+            const decision = decisionFor(run);
+            if (!decision.alert) {
+              core.info(`no alert: ${decision.reason}`);
+              return;
+            }
+            core.info(`alerting: ${decision.reason}`);
+
+            const title = titleFor(run);
+            const body = bodyFor(run, { manual });
             const issues = await github.rest.issues.listForRepo({
               owner: context.repo.owner,
               repo: context.repo.repo,

@@ -80,7 +80,11 @@
       "covers": "The 14 projects the type-check job compiles: every backend service from its tsconfig.app.json and the two browser packages, each with the assertions that tsc saw the service's own source and a client generated from this schema.",
       "doesNotCover": "tests/unit. No tsconfig covers that tree, so the 14 tsc runs do not type-check the specs, and jest.unit.config.js runs ts-jest with diagnostics off and isolatedModules on - a green unit suite is not evidence that the code under it compiles."
     },
-    "check-open-cases-per-order.mjs": {
+    "master-flows-alert.js": {
+   "kind": "library",
+   "why": "The decision the master alert workflow makes: .github/workflows/master-flows-alert.yml requires it and tests/unit/master-flows-alert.spec.ts drives it, so the alert path is proven without breaking master to manufacture a failing run. It is not a ci.yml step because it needs a run payload and the issues API, and the unit spec is where it runs on every build."
+  },
+  "check-open-cases-per-order.mjs": {
       "kind": "manual",
       "documented": "DEPLOY.md",
       "why": "A pre-deploy gate, not a build check: it asks the database whether any order holds more than one open case, and the open-case index refuses to build until it passes. It needs a live database, so it cannot run in CI."
