@@ -6,6 +6,8 @@
 // what a person needs to act, but it is not the explanation. There is no
 // refundError on an order; that field belongs to a case.
 
+import { refundStillOwedMinor } from "@packages/utils/order-status";
+
 export interface RefundQueueRow {
   id: string;
   status?: string | null;
@@ -38,6 +40,12 @@ export interface RefundQueueRow {
   refundAttempts?: number | null;
   refundLastAttemptAt?: string | null;
   refundedMinor?: number | null;
+  /**
+   * The money that has actually gone back. The amount to send is the recorded cap
+   * less this, so a partial refund that settled after the row was queued is not
+   * offered to the operator a second time.
+   */
+  refundSettledMinor?: number | null;
   /**
    * Set by the server when a chargeback stands between this row and a hand payout,
    * with the sentence to show instead of the invitation. The screen cannot work
@@ -130,32 +138,38 @@ export function refundReason(order: RefundQueueRow): string {
 /**
  * What a person still has to send.
  *
- * refundOwedMinor is the answer: every path that commits a refund writes the
- * whole order total into refundedMinor as a reservation, so total minus
- * refundedMinor read zero on exactly the rows this queue holds. The subtraction
- * stays as the fallback for a row written before refundOwedMinor existed, and
- * it is only trusted when it is positive.
+ * `refundOwedMinor` is the cap the queue recorded when it parked the row, and
+ * nothing lowers it when money moves afterwards. `refundSettledMinor` is the money
+ * that actually went back. Neither is the answer alone, and the settle route pays
+ * `refundStillOwedMinor` - the cap less the money back - so this screen asks the
+ * same function and shows the same figure. A number here that disagrees with the
+ * amount the route writes is the defect this queue exists to avoid.
  */
 export function refundOutstanding(order: RefundQueueRow): number | null {
   const raw = order.refundOwedMinor;
   const total = Number(order.total ?? 0);
   const recorded = raw === null || raw === undefined ? null : Number(raw);
 
-  if (recorded !== null && Number.isFinite(recorded) && recorded > 0) return recorded / 100;
-
-  // A queued row with no usable amount: absent, or the 0 the old arithmetic
-  // wrote from a reservation. That is not "nothing owed" - it is "nobody
-  // recorded what to send" - and the screen has to say so rather than clear it.
-  // refundedMinor cannot fill the gap: it holds the whole total on these rows as
-  // a reservation, not money that went out.
-  // Every state the queue holds, not only the hand refunds: a pending refund is
-  // in the queue because it stopped retrying, so the money is not back either, and
-  // the subtraction reads zero there for the same reason.
-  if (
+  // Every state the queue holds, not only the hand refunds: a pending refund is in
+  // the queue because it stopped retrying, so the money is not back either.
+  const queued =
     order.refundStatus === "manual" ||
     order.refundStatus === "manual_pending" ||
-    order.refundStatus === "pending"
-  ) {
+    order.refundStatus === "pending";
+
+  // A recorded cap is the row's own answer, less the money that has gone back since
+  // it was written: the same figure the settle route pays. The raw column alone is a
+  // cap frozen at queue time, so a partial refund that settled afterwards left it
+  // offering the whole amount a second time.
+  if (recorded !== null && Number.isFinite(recorded) && recorded > 0) {
+    return refundStillOwedMinor(order) / 100;
+  }
+  if (queued) {
+    // No cap recorded: absent, or the 0 the old arithmetic wrote from a reservation.
+    // That is not "nothing owed" - the screen says so rather than clearing it - and
+    // the settle route prices it from the order less the money back when a person
+    // confirms at the provider. Naming a figure here is a change to what this screen
+    // promises, so it stays a separate decision.
     return null;
   }
 

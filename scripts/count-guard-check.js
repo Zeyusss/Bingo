@@ -478,10 +478,10 @@ const ALLOW = [
     file: "apps/order-service/src/controllers/order/orders.ts",
     fn: "settleManualOrderRefund",
     stmt:
-      "tx.orders.updateMany({ where: { id: orderId, OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }], }, data: { refundedMinor: owedMinor }, })",
+      "tx.orders.updateMany({ where: { id: orderId, OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }], }, data: { refundedMinor: goneBackMinor }, })",
     reason:
-      "Idempotent by construction: the write sets refundedMinor only where the row has none, so zero means somebody else already set it and this settlement is the duplicate. Nothing is left owed and nothing is overwritten. The hash moved in row 1266 and no behaviour moved with it: the literal `direction: \"debit\"` written inside this function became `LEDGER_DIRECTION.debit`, so the function's text changed and its hash followed, while the ledger row it writes carries the same direction string it carried before. Read this reason again whenever the hash moves a third time.",
-    fnHash: "db0fa6030d6e75dc",
+      "Idempotent by construction: the write sets refundedMinor only where the row has none, so zero means somebody else already set it and this settlement is the duplicate. Nothing is left owed and nothing is overwritten. The value written is a committed total and not the payout - what has gone back once this payout lands - so a row that reads refunded carries the amount that moved rather than 0, which netRevenueOf would otherwise price at the whole order. The hash has moved twice on 2026-12-09: row 1266 turned a direction literal into LEDGER_DIRECTION.debit with no behaviour change, and this patch changed the value written, as above. Read this again if it moves a third time.",
+    fnHash: "df845e01d7c6a2ca",
   },
   {
     rule: "A",

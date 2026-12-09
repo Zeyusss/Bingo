@@ -14,7 +14,7 @@ import {
   disputeStampWhere,
 } from "@packages/utils/reconciliation-reason";
 import { DELIVERY_STATUSES, isDeliveryStatus } from "@packages/utils/delivery-status";
-import { NET_MONEY_SELECT, ORDER_STATUSES, countsAsSale, isOrderStatus } from "@packages/utils/order-status";
+import { NET_MONEY_SELECT, ORDER_STATUSES, countsAsSale, isOrderStatus, refundStillOwedMinor } from "@packages/utils/order-status";
 import { orderMoneyOf } from "@packages/utils/order-money";
 import { orderIdSearchClause, sellerDeliveryWhere, stampedOrderWhere } from "../../utils/order-list-filters";
 import { stripe, logger, completeOrders, CouponCapReachedError, OutOfStockError, handlePaidOrderCannotComplete, tellBuyerAboutTheRefund, tellBuyerThePaymentIsBeingConfirmed } from "./shared";
@@ -4290,6 +4290,9 @@ export const getRefundsNeedingAttention = async (
           refundAttempts: true,
           refundLastAttemptAt: true,
           refundedMinor: true,
+          // What has actually gone back: the amount this row offers a person to
+          // send is the cap less this, the same figure the settle route writes.
+          refundSettledMinor: true,
           // Whether a chargeback stands between this row and a hand payout. The
           // screen cannot answer it: a queued refund keeps its status while the
           // payment is disputed, on purpose.
@@ -4415,6 +4418,9 @@ export const settleManualOrderRefund = async (
         refundOwedMinor: true,
         total: true,
         refundedMinor: true,
+        // The money that has actually gone back, which is what the amount a
+        // person still has to send is measured against.
+        refundSettledMinor: true,
         refundAttempts: true,
         // Who to tell once the money is back, and what rail it went back on.
         userId: true,
@@ -4627,14 +4633,17 @@ export const settleManualOrderRefund = async (
       probeAnswer = ", after the payment provider reported no refund on this order";
     }
 
-    // What the person sent. A queued row with no usable amount recorded owes the
-    // whole order: refundedMinor holds the whole total on these rows as a
-    // reservation, not money that went out, so reading it as the amount returned
-    // wrote a zero ledger row for a payout that really happened. An explicit 0 is
-    // treated the same way, because the paths that wrote 0 were computing it from
-    // that same reservation.
-    const recordedOwed = Math.round(Number(order.refundOwedMinor ?? 0));
-    const owedMinor = recordedOwed > 0 ? recordedOwed : orderTotalMinor(order.total);
+    // What the person sends: the cap the queue recorded, less the money that has
+    // already gone back (refundStillOwedMinor). The cap alone is not the answer,
+    // because nothing lowers it when a settlement lands afterwards - a row queued
+    // before a partial refund settled still carries the whole amount, and paying
+    // it writes a second debit over money the buyer already has. The settled
+    // figure alone is not the answer either, and that is why the cap exists: on a
+    // row whose refund never left it is zero while the buyer is still owed the
+    // order, and `total - refundedMinor` reads zero on exactly those rows because
+    // refundedMinor holds the whole total there as a reservation, not as money
+    // that went out.
+    const owedMinor = refundStillOwedMinor(order);
 
     let wrote = false;
     try {
@@ -4653,8 +4662,8 @@ export const settleManualOrderRefund = async (
             // would record one payout twice. Absent is not zero: the cancel path
             // queues a row with refundOwedMinor and no amount, because at pending
             // time nothing had gone back yet - so an absent amount is filled in
-            // below, from what the queue recorded, and a present one is left
-            // alone.
+            // below, from what has gone back once this payout lands, and a present
+            // one is left alone.
             refundOwedMinor: null,
             refundNote: null,
           },
@@ -4670,13 +4679,23 @@ export const settleManualOrderRefund = async (
         // between is never overwritten.
         const amountMissing =
           order.refundedMinor === null || order.refundedMinor === undefined;
+        // What has gone back once this payout lands: what a person sends now, or -
+        // on the arm where there is nothing to send because the money is already
+        // back - what the provider already settled. Filling this from the payout
+        // alone wrote 0 on that arm, and a row reading "refunded" with 0 committed
+        // is priced by netRevenueOf's first branch at the whole order: revenue on
+        // the one row where the money went back.
+        const goneBackMinor = Math.max(
+          owedMinor,
+          Math.max(0, Math.round(Number(order.refundSettledMinor ?? 0)))
+        );
         if (amountMissing) {
           await tx.orders.updateMany({
             where: {
               id: orderId,
               OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }],
             },
-            data: { refundedMinor: owedMinor },
+            data: { refundedMinor: goneBackMinor },
           });
         }
         if (owedMinor > 0) {
@@ -4732,6 +4751,17 @@ export const settleManualOrderRefund = async (
     if (owedMinor === 0) {
       // Nothing was owed, so there is no payout to record. Said out loud rather
       // than left as a silent zero-amount ledger row.
+      //
+      // Not produced by any one writer today: a row reaches this arm only when
+      // the whole refund has already moved while it still sits in the queue, and
+      // every full-refund write in the tree moves the settled marker together
+      // with the status "refunded", which the guard above refuses. The path that
+      // could still produce it is a race, not a writer: the sweep flips an
+      // unconfirmed pending row to "manual" (REFUND_MANUAL_AFTER_MS) without
+      // re-reading the marker, so a settlement landing in that window leaves a
+      // manual row whose marker is already the total. The arm is kept because the
+      // arithmetic is the honest one either way, and because it is what stops the
+      // buyer's notice below from claiming a hand payout of 0.00 the day it is.
       logger.warning(
         `Admin ${req.user?.id ?? "unknown"} settled order ${orderId} with nothing recorded as owed; no ledger row was written.`
       );
@@ -4743,7 +4773,10 @@ export const settleManualOrderRefund = async (
     // payout recorded rather than the order's total, so a partial settlement does
     // not read as a full one.
     try {
-      if (order.userId) {
+      // Nothing was sent, so there is nothing to tell the buyer: the refunded copy
+      // carries the amount, and "Order X was refunded ... 0.00" is a false sentence
+      // about money. The row still closes; the ledger row is the record.
+      if (order.userId && owedMinor > 0) {
         const copy = buyerRefundCopy.refunded({
           lead: `Order ${orderId} was refunded`,
           scope: "order",

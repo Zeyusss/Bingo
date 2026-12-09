@@ -419,14 +419,25 @@ describe("refundOutstanding", () => {
     ).toBeNull();
   });
 
-  it("reads a stuck pending row with no recorded amount as unpriced, not as zero", () => {
+  it("takes the money that already went back off a recorded cap", () => {
+    // The cap is frozen when the row is queued and nothing lowers it when a
+    // settlement lands, so a row queued at 400 with 150 settled since owes 250 -
+    // which is what the settle route pays. The raw column would offer 400 again.
     expect(
-      refundOutstanding({ id: "o", total: 400, refundedMinor: 50000, refundStatus: "pending" })
-    ).toBeNull();
+      refundOutstanding({ id: "o", total: 400, refundOwedMinor: 40000, refundSettledMinor: 15000, refundStatus: "pending" })
+    ).toBe(250);
+    // Everything back: nothing left to send.
+    expect(
+      refundOutstanding({ id: "o", total: 400, refundOwedMinor: 40000, refundSettledMinor: 40000, refundStatus: "manual" })
+    ).toBe(0);
     // A recorded amount on a pending row is what a person has to send.
     expect(
       refundOutstanding({ id: "o", total: 400, refundOwedMinor: 40000, refundStatus: "pending" })
     ).toBe(400);
+    // A stuck pending row with no cap recorded stays unpriced: see the test above.
+    expect(
+      refundOutstanding({ id: "o", total: 400, refundedMinor: 50000, refundStatus: "pending" })
+    ).toBeNull();
   });
 
   it("still subtracts for a row outside the queue's states", () => {

@@ -3,6 +3,7 @@
 // provider-client imports that module carries: the job re-exports it.
 import { unset } from "@packages/libs/mongo/unset";
 import { orderTotalMinor } from './order-refund-record';
+import { refundStillOwedMinor } from '@packages/utils/order-status';
 import { buyerRefundCopy, refundMethodFor, type BuyerRefundState, type SettleState } from './buyer-refund-copy';
 import type { RefundIssuedAnswer, RefundProviderState } from './processRefund';
 import { adminRecipient } from '@packages/libs/notify/admins';
@@ -48,6 +49,29 @@ const recordSettledRefund = async (
   });
 };
 
+/**
+ * The fields this sweep reads, in one place, because the cron job and the CLI both
+ * feed settlePendingRefund and a field left out of one of them is not a type error:
+ * the row simply arrives without it, reads as undefined, and the amount a person
+ * still owes is priced from a zero. `refundSettledMinor` is the one that decides
+ * that figure, so a projection that drops it pays the buyer again for money the
+ * provider already sent - silently, because every test hands over a whole object.
+ */
+export const PENDING_REFUND_SELECT = {
+  id: true,
+  userId: true,
+  paymentMethod: true,
+  paymentIntentId: true,
+  total: true,
+  updatedAt: true,
+  refundAttempts: true,
+  refundLastAttemptAt: true,
+  refundedMinor: true,
+  refundNote: true,
+  refundOwedMinor: true,
+  refundSettledMinor: true,
+} as const;
+
 export type PendingRefundOrder = {
   id: string;
   userId?: string | null;
@@ -62,6 +86,9 @@ export type PendingRefundOrder = {
   refundedMinor?: number | null;
   refundNote?: string | null;
   refundOwedMinor?: number | null;
+  // The money that has actually gone back. The amount a person still owes is
+  // measured against it, because the recorded cap never moves once written.
+  refundSettledMinor?: number | null;
 };
 
 export type SettleRefundDeps = {
@@ -122,22 +149,20 @@ export const settlePendingRefund = async (
   const now = deps.now ?? Date.now();
   const db = deps.prisma;
   const attempts = order.refundAttempts ?? 0;
-  // What a person would still have to send: the order total less whatever has
-  // already gone back. refundedMinor alone cannot say it, because every commit
-  // writes the whole total there as a reservation.
-  // A recorded owed amount is the answer. Without one the owed amount is the
-  // whole order: every path that commits a refund writes the whole total into
-  // refundedMinor as a reservation, not as money that went out, so subtracting it
-  // read zero on exactly the rows that owe everything - and the job then flipped
-  // them to manual with owed 0.
+  // What a person would still have to send: the cap this row was queued with,
+  // less the money that has already gone back (refundStillOwedMinor).
+  // refundedMinor cannot say it, because every commit writes the whole total
+  // there as a reservation; the cap alone cannot say it either, because nothing
+  // lowers it when a settlement lands after the row was queued - subtracting
+  // refundedMinor read zero on exactly the rows that owe everything, and reading
+  // the cap alone pays again for money the provider already sent.
   // A cash refund is handed over by a person and a card refund appears on a
   // statement. The copy module has a sentence for each; a cash order that is
   // given the card sentence is told to watch a statement for money that will
   // never arrive there. One rule for "is this order cash", the copy module's own,
   // so this file cannot disagree with the sentence the buyer is sent.
   const cash = refundMethodFor(order) === "cash";
-  const recordedOwed = Math.round(Number(order.refundOwedMinor ?? 0));
-  const owedMinor = recordedOwed > 0 ? recordedOwed : orderTotalMinor(order.total);
+  const owedMinor = refundStillOwedMinor(order);
 
   // The buyer is told about a refund state, never about finished strings: a
   // branch cannot reach them with wording of its own, so a third copy cannot

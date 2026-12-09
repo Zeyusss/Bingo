@@ -256,24 +256,64 @@ export const atRiskOf = (order: { total?: number | null; refundedMinor?: number 
   Math.max(0, Number(order.total ?? 0));
 
 /**
- * What a person still owes on this order, in EGP: the amount a hand refund or a
- * queued one recorded as a reservation, until the refund settles.
+ * What a person still has to send for this order, in minor units.
+ *
+ * Two columns answer half the question each, and neither is enough alone.
+ *
+ * `refundOwedMinor` is the CAP the queue recorded when the row was parked, and
+ * nothing lowers it when money moves afterwards: a row queued before a partial
+ * settlement landed still says the whole amount, a week later. Reading it alone
+ * pays the buyer again for money the provider already sent them.
+ *
+ * `refundSettledMinor` is the money that actually went back, and it rises with
+ * every settlement. Reading it alone is the opposite mistake: on a row whose
+ * refund never left - a cancellation whose provider call failed, a cash refund
+ * nobody has handed over - it is zero while the buyer is still owed the order.
+ * That is why the queue records a cap at all, and why `total - refundedMinor`
+ * is not the answer either: refundedMinor carries the whole order as a
+ * reservation on exactly those rows.
+ *
+ * So: the order, less the money that moved, never more than the cap the queue
+ * recorded. A row with no cap (queued by a writer that records none, or one
+ * from before the column existed) caps at the order itself, which is what the
+ * two settle paths used to fall back to - and now minus the money already back.
+ *
+ * A row with no total recorded keeps its cap: there is nothing to subtract the
+ * settled figure from, and inventing a total would price the payout at zero.
+ * A refunded or disputed order owes nothing: the refund is done, or the bank is
+ * holding that money and a seller cannot send a refund into a chargeback. The
+ * reservation can stay on the row - the case may yet close as a refund - but it
+ * is not a debt to put in front of the seller as one to send.
+ */
+export const refundStillOwedMinor = (order: {
+  total?: number | null;
+  refundStatus?: string | null;
+  refundOwedMinor?: number | null;
+  refundSettledMinor?: number | null;
+}): number => {
+  if (order.refundStatus === "refunded" || order.refundStatus === "disputed") return 0;
+  const recordedMinor = Math.max(0, Math.round(Number(order.refundOwedMinor ?? 0)));
+  const totalMinor = Math.round(Number(order.total ?? 0) * 100);
+  if (totalMinor <= 0) return recordedMinor;
+  const settledMinor = Math.max(0, Math.round(Number(order.refundSettledMinor ?? 0)));
+  const capMinor = recordedMinor > 0 ? recordedMinor : totalMinor;
+  return Math.min(capMinor, Math.max(0, totalMinor - settledMinor));
+};
+
+/**
+ * What a person still owes on this order, in EGP: the cap the queue recorded,
+ * less the money that has already gone back (see refundStillOwedMinor).
  *
  * It is never subtracted from revenue - the money has not gone back - but it is
  * the figure that tells a seller what is waiting to be sent, which is the
  * question the revenue card was answering wrongly by subtracting it.
  */
 export const refundOwedOf = (order: {
+  total?: number | null;
   refundStatus?: string | null;
   refundOwedMinor?: number | null;
-}): number => {
-  // A settled refund owes nothing, and neither does a disputed order: the bank is
-  // holding that money, and a seller cannot send a refund into a chargeback. The
-  // reservation can stay on the row - the case may yet close as a refund - but it
-  // is not a debt to put in front of the seller as one to send.
-  if (order.refundStatus === "refunded" || order.refundStatus === "disputed") return 0;
-  return Math.max(0, Number(order.refundOwedMinor ?? 0) / 100);
-};
+  refundSettledMinor?: number | null;
+}): number => refundStillOwedMinor(order) / 100;
 
 // Every state that means a refund decision already exists on this order, so no
 // other path may refund it, queue a refund on it, or close it as though a refund
