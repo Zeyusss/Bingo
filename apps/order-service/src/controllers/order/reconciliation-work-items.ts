@@ -1,5 +1,6 @@
 // The queue a person works: the orders the expiry sweep could not settle, listed with the
-// one thing that clears them - a named person, a decision and a note.
+// one thing that clears them - a decision and a note, and behind them a person's name or a
+// named writer (the payment path closes its own row as "system:late-payment").
 //
 // Row 1193. The sweep now writes a work item instead of skipping the order forever, but a row
 // nobody can see is still nobody's work. This is the read and the two writes behind the admin
@@ -233,6 +234,10 @@ export const decideReconciliationWorkItem = async (req: any, res: Response, next
       data: {
         decidedAt: new Date(),
         decidedBy: req.user.id,
+        // "admin" is the person type of the decidedByType convention stated on the constant in
+        // order-expiry-escalation.ts, so a reader of a decided row never has to guess whether an
+        // unset type means a person or a row written before the column existed.
+        decidedByType: "admin",
         decisionNote: note,
         // The person who decided is the owner even if nobody took the row first: a decision
         // with no owner is the row Zeyad objected to.

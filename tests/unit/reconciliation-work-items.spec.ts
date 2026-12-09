@@ -239,6 +239,8 @@ describe("recording a decision", () => {
       where: { id: "wi_1", AND: [expect.objectContaining({ OR: expect.any(Array) })] },
       data: expect.objectContaining({
         decidedBy: "admin_1",
+        // The person half of the decidedByType convention: a decided row says a person did it.
+        decidedByType: "admin",
         ownerId: "admin_1",
         decision: "payment_taken",
         decisionNote: "Payment captured at Stripe on 8 Dec.",
