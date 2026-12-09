@@ -52,6 +52,16 @@ const stateWords = (status?: string | null): string => {
   return (status ?? "no refund").replace(/_/g, " ");
 };
 
+// Row 1326. The states that name no figure each end with the same second fact: what the
+// close does when it is there, or what is missing when it is not. It used to end with
+// "this case needs closing without a hand payout" in both cases, which on an order that
+// does not read as refunded pointed at a control that was not on the screen - the route
+// refuses that row, and the person reading it had no way to tell why.
+const closeExit = (closeOnly: boolean): string =>
+  closeOnly
+    ? "The order reads as refunded, so this case can be closed from here without a hand payout."
+    : "The order does not read as refunded, so this case cannot be closed from here yet: nothing on it says the money came back.";
+
 // A number, null for "the read says there is none", or undefined for a response that
 // did not carry the field at all - an older server. The difference is the whole point:
 // null prices the decision in full, undefined names no amount at all.
@@ -163,10 +173,18 @@ export default function CaseRefundPanel({ orderId, orderRef, orderStatus }: { or
   const waiting = row.refundStatus === "manual_pending" && !recorded && !taken && !blocked;
   // A row this screen cannot price still has one exit on this screen: when the order reads
   // "refunded" the settle route closes the case without a figure (case-decision.ts, the
-  // refunded branch, which runs before it prices anything). Without that status the route
-  // refuses, so no click is offered and the sentence says what the server says about
-  // reopening the case (the control, its refusal, or that the answer could not be read).
-  const closeOnly = waiting && noFigure === "unprovable" && orderRefundStatus === "refunded";
+  // refunded branch, which runs before it prices anything and answers
+  // closedWithoutPayout = "provider_refund" when the platform wrote no cod_settlement
+  // debit for this order). Without that status the route refuses, so no click is offered
+  // and the sentence says what is missing.
+  //
+  // Row 1326: the exit is the same one in all four states that name no figure. It used to
+  // be offered in `unprovable` only, so a case the provider had covered, one with no
+  // refund agreed, and one this screen could not read all sat with nothing to press and a
+  // sentence saying the case still needed closing - a promise with no control behind it.
+  // A refund that already moved leaves the case with nothing left to decide, so the close
+  // is offered wherever the order says the money is back, and only there.
+  const closeOnly = waiting && noFigure !== null && orderRefundStatus === "refunded";
 
   const settle = async () => {
     setPosting(true);
@@ -299,11 +317,14 @@ export default function CaseRefundPanel({ orderId, orderRef, orderStatus }: { or
         ) : waiting ? (
           <p className="text-sm text-gray-400 mb-4">
             {noFigure === "unreadable"
-              ? "This screen could not read what the payment provider has already returned on this order, so it will not name an amount to pay. Check the refund at the provider before paying anything."
+              ? "This screen could not read what the payment provider has already returned on this order, so it will not name an amount to pay. Check the refund at the provider before paying anything. " +
+                closeExit(closeOnly)
               : noFigure === "covered"
-                ? "The payment provider has already returned the whole of this decision to the buyer since it was made, so there is nothing to pay by hand. Check the refund at the provider: this case still needs closing without a hand payout."
+                ? "The payment provider has already returned the whole of this decision to the buyer since it was made, so there is nothing to pay by hand. Check the refund at the provider. " +
+                  closeExit(closeOnly)
                 : noFigure === "no_decision"
-                  ? "No refund amount was agreed on this case, so there is nothing to pay by hand. This case needs closing without a hand payout."
+                  ? "No refund amount was agreed on this case, so there is nothing to pay by hand. " +
+                    closeExit(closeOnly)
                   : noFigure === "unprovable"
                     ? closeOnly
                       ? "This case was decided before this build recorded what the order had already returned, and the order now reads as refunded, so the money is already back with the buyer. Nothing is paid by hand: recording this closes the case as settled without a figure."
