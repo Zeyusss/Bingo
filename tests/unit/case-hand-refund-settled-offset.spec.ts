@@ -204,10 +204,20 @@ describe("a hand payout after money already went back", () => {
     expect(event.amountMinor).toBe(100_00);
     expect(event.note).toContain("200.00 EGP");
     expect(event.note).toContain("100.00 EGP");
-    // The order still leaves the queue in the same transaction.
+    // The order still leaves the queue in the same transaction, and it leaves carrying
+    // the money that moved: 100.00 on top of the 200.00 the provider had already settled
+    // (row 1287). The marker is raised, not assigned, because the row's history is not
+    // this payout.
     expect(db.__tx.orders.updateMany).toHaveBeenCalledWith({
       where: { id: ORDER_ID, refundStatus: "manual_pending" },
-      data: { refundStatus: "refunded", refundOwedMinor: null, refundSettledBaseMinor: null, refundNote: null },
+      data: {
+        refundStatus: "refunded",
+        refundSettledMinor: { increment: 100_00 },
+        refundSettledAt: expect.any(Date),
+        refundOwedMinor: null,
+        refundSettledBaseMinor: null,
+        refundNote: null,
+      },
     });
   });
 

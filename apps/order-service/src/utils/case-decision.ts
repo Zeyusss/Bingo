@@ -49,6 +49,7 @@ import {
   orderTotalMinor as orderTotalMinorOf,
   recordRefundedMinor,
   refundedMinorRefusal,
+  settledMarkerFor,
 } from "./order-refund-record";
 import { drainRefundObligation } from "./refund-obligations";
 import {
@@ -784,6 +785,29 @@ export const settleManualRefund = async (input: {
       where: { id: orderCase.orderId, refundStatus: "manual_pending" },
       data: {
         refundStatus: "refunded",
+        // The payout the ledger row above records is money that moved, and
+        // `refundSettledMinor` is the only column that says so: the settle used to leave
+        // it at zero and leave `refundSettledAt` empty, so an order the platform had paid
+        // cash out on claimed nothing had come back and carried no stamp of when it did
+        // (row 1287). Nothing read it wrongly today - every money reader asks the status
+        // first, and a refunded row answers from `refundedMinor` - but four writers price
+        // a base from this marker (case-decision.ts:1715, order-cancel.ts:142,
+        // settle-pending-refund.ts:367, orders.ts:1872) and are safe only because each of
+        // them refuses a refunded order first. This is a record gap the revenue rule masks,
+        // not a live revenue error, and it is closed here rather than left to the order of
+        // two checks in somebody else's code.
+        //
+        // The marker is raised by what moved, never assigned to the decision's figure: a
+        // provider refund that paid part of this decision already raised it, and the
+        // payout here is the remainder. Same write, same transaction, and the one helper
+        // that writes these two columns (order-refund-record.ts:64).
+        ...settledMarkerFor({
+          currentMarker: fresh?.refundSettledMinor,
+          statusBefore: "manual_pending",
+          amountMovedMinor: payoutMinor,
+          committedTotalAfterMinor: reserved,
+          now,
+        }),
         refundOwedMinor: null,
         refundSettledBaseMinor: null,
         refundNote: null,
