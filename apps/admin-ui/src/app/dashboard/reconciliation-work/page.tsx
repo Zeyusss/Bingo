@@ -34,6 +34,32 @@ const PAGE_SIZE = 20;
 // request rather than after it.
 export const MIN_NOTE_LENGTH = 10;
 
+// How tall the note box may grow: six lines of note, and no more. The box is border-box, so the
+// height it needs is the 120px that six 20px lines occupy, plus a 1px border at each edge, plus one
+// padding edge - a scrolled box shows its padding at one end and text at the other, so the visible
+// text loses one padding edge, not two. 120 + 2 + 8 = 130. How much of a long note to show is a
+// judgement, not a derived maximum: the route sets a minimum length and the column stores whatever
+// it is given, so there is no length to compute a height from. The arithmetic is exact, and it is
+// what keeps a box scrolled to its end showing six whole lines instead of slicing a seventh.
+export const NOTE_BOX_MAX_HEIGHT_PX = 130;
+
+const growNoteBox = (box: HTMLTextAreaElement) => {
+  // Where the box was scrolled to, read before the measurement. Setting the height to "auto" makes
+  // the box fit its text, which leaves no overflow, and scrollTop clamps to 0 - so without putting
+  // this back, every keystroke past the cap jumps the view to the top of the note.
+  const top = box.scrollTop;
+  // "auto" first, or the box can only ever grow: scrollHeight of a box already taller than its text
+  // reports the taller height, so a note that shrinks would keep the old one.
+  box.style.height = "auto";
+  // scrollHeight is the height of the text plus the padding, and this box is border-box, so the
+  // borders have to be added back: without them a two-row note is 2px short of its own text and the
+  // browser answers with a scrollbar on a note that fits.
+  const borders = box.offsetHeight - box.clientHeight;
+  box.style.height = `${Math.min(box.scrollHeight + borders, NOTE_BOX_MAX_HEIGHT_PX)}px`;
+  // Put back after the measurement, so the box keeps the reader's place instead of moving it.
+  box.scrollTop = top;
+};
+
 /** One decision, as the route plans it for this row's order. */
 export type WorkItemOption = {
   decision: WorkItemDecision;
@@ -244,7 +270,10 @@ export const ReconciliationWorkQueue: React.FC<WorkQueueProps> = ({
                     {isOpen ? (
                       <div className="space-y-2">
                         {/* The options arrive from the route with the order state each produces, so a
-                            person choosing between them sees what will happen rather than a label. */}
+                            person choosing between them sees what will happen rather than a label.
+                            There is no "Choose one" option on purpose: with no empty choice a picked
+                            radio cannot be un-picked, and moving between them is how the answer
+                            changes. */}
                         <div className="space-y-1" role="radiogroup" aria-label="What the payment did">
                           {(item.options ?? fallbackOptions()).map((option) => {
                             const chosen = draft?.decision === option.decision;
@@ -287,17 +316,23 @@ export const ReconciliationWorkQueue: React.FC<WorkQueueProps> = ({
                         {chosenSentence ? <p className="text-xs text-gray-600">{chosenSentence}</p> : null}
                         <textarea
                           aria-label="What you found"
-                          className="w-full rounded border border-gray-300 px-2 py-1 text-sm"
+                          // resize-none because the box grows by itself and a drag handle beside a
+                          // growing box is a second, conflicting way to size it. py-2 rather than
+                          // py-1 so a line straddling the cap hides in the padding instead of landing
+                          // on the border: the cap is 130 and a 20px line does not divide into it.
+                          className="w-full resize-none overflow-y-auto rounded border border-gray-300 px-2 py-2 text-sm"
                           rows={2}
-                          placeholder="What you checked and what you found."
+                          placeholder="What you found"
                           value={draft?.note ?? ""}
-                          onChange={(event) =>
+                          onChange={(event) => {
+                            const value = event.target.value;
+                            growNoteBox(event.currentTarget);
                             setDraft((current) =>
                               current && current.id === item.id
-                                ? { ...current, note: event.target.value }
+                                ? { ...current, note: value }
                                 : current,
-                            )
-                          }
+                            );
+                          }}
                         />
                         <div className="flex items-center gap-2">
                           <button

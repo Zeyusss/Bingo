@@ -20,6 +20,7 @@ import {
   dueState,
   reasonSentence,
   recordDraft,
+  NOTE_BOX_MAX_HEIGHT_PX,
   type WorkItemRow,
 } from "../../apps/admin-ui/src/app/dashboard/reconciliation-work/page";
 import { WORK_ITEM_DECISIONS, decisionLabel } from "@packages/utils/reconciliation-work-decisions";
@@ -225,6 +226,96 @@ describe("the expiry queue screen", () => {
     fireEvent.click(screen.getAllByRole("button", { name: "Record what the payment did" })[0]);
 
     expect((screen.getByLabelText("What you found") as HTMLTextAreaElement).value).toBe("");
+  });
+
+  // The note box grows with the note and stops at a cap. jsdom does no layout, so the height the
+  // text needs and the box's own borders are modelled here; what the case pins is that the box
+  // takes the height the text needs, stops at the cap, and puts back the scroll position it read
+  // before measuring - which is the difference between a note whose first line stays readable and
+  // one that jumps to the top on every keystroke past the cap.
+  it("grows the note box to a cap, and puts back the scroll position it read", () => {
+    const onDecide = jest.fn();
+    renderQueue([row()], jest.fn(), onDecide);
+    fireEvent.click(screen.getByRole("button", { name: "Record what the payment did" }));
+
+    const refunded = within(screen.getByRole("radiogroup", { name: "What the payment did" })).getAllByRole(
+      "radio",
+    )[2] as HTMLInputElement;
+    fireEvent.click(refunded);
+    expect(refunded.checked).toBe(true);
+    const box = screen.getByLabelText("What you found") as HTMLTextAreaElement;
+
+    // Two 20px lines and 8px of padding above and below: the height the box has at rest, so the
+    // first change leaves it where it is rather than shrinking it.
+    let textHeight = 56;
+    // The text's own height, or the box's own height where that is larger - which is what a browser
+    // reports for a box with more room than text, and the reason the box is reset to "auto" before
+    // each measurement.
+    Object.defineProperty(box, "scrollHeight", {
+      configurable: true,
+      get: () => Math.max(textHeight, parseFloat(box.style.height) || 0),
+    });
+    // The box is border-box, so its own height and its content height differ by the borders.
+    const BORDER = 2;
+    Object.defineProperty(box, "offsetHeight", {
+      configurable: true,
+      get: () => (parseFloat(box.style.height) || 58) + BORDER,
+    });
+    Object.defineProperty(box, "clientHeight", {
+      configurable: true,
+      get: () => parseFloat(box.style.height) || 58,
+    });
+    let scrollTop = 0;
+    // Every position the box writes, so the case can tell a restore from a no-op.
+    const scrollAssignments: number[] = [];
+    Object.defineProperty(box, "scrollTop", {
+      configurable: true,
+      // jsdom does no layout, so the browser's own rule is modelled here: a box reset to "auto"
+      // fits its text, which leaves nothing to scroll, and its scrollTop clamps to 0. That is what
+      // makes the order of the read and the reset observable - a read taken after the reset reads
+      // 0, and the box writes 0 back.
+      get: () => (box.style.height === "auto" ? 0 : scrollTop),
+      set: (value: number) => {
+        scrollTop = value;
+        scrollAssignments.push(value);
+      },
+    });
+
+    // Two rows' worth: the box takes the height the text needs, which is the height it had plus the
+    // borders it draws - 58, the height rows={2} already gives it, so nothing moves.
+    fireEvent.change(box, { target: { value: "Captured at Stripe on 8 Dec." } });
+    expect(box.style.height).toBe(`${56 + BORDER}px`);
+
+    // Past two rows it grows, and it grows only as far as the cap.
+    textHeight = 220;
+    // Where a browser leaves a box whose caret is at the end of a long note.
+    scrollTop = 96;
+    fireEvent.change(box, {
+      target: {
+        value:
+          "Checked the provider dashboard: the payment was captured at 09:12 and the order was " +
+          "left pending, so nothing needs doing here beyond recording what the provider shows.",
+      },
+    });
+    expect(box.style.height).toBe(`${NOTE_BOX_MAX_HEIGHT_PX}px`);
+    // The box reads the position, resets the height to measure it, and puts the position back. The
+    // reset is what makes the order matter: while the box is at "auto" it has no overflow and its
+    // scrollTop clamps to 0, so a read taken after the reset reads 0 and the box writes 0 back,
+    // jumping the view to the top of the note on every keystroke past the cap. jsdom does no layout,
+    // so the clamp above is modelled rather than measured; what this pins is the order of the read
+    // and the reset, and that the position read is the position written back.
+    expect(scrollTop).toBe(96);
+    expect(scrollAssignments.at(-1)).toBe(96);
+
+    // The cap does not cost the cell its choice: the radio picked above is still the one checked, and
+    // the record carries that decision with the note as typed.
+    expect(refunded.checked).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Record decision" }));
+    expect(onDecide).toHaveBeenCalledWith(
+      "wi_1",
+      "payment_refunded",
+      expect.stringContaining("Checked the provider dashboard"),
+    );
   });
 
   it("keeps a row whose order is gone, and says the queue row is the record", () => {
