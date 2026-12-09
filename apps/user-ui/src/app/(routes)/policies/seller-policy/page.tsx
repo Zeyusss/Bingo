@@ -122,8 +122,8 @@ export default function Home() {
       
      <strong><h1 className="text-gray-700 text-[18px]">a-What can be sold on Bingo</h1></strong>
     <p className=" mb-4 text-gray-500">
-        Bingo is a unique marketplace. Buyers come here to purchase items that they might not find anywhere else. Everything listed for sale on Bingo must be handmade, vintage, or a craft supply.<br/>
-      Handmade items are items that are made and/or designed by you, the seller. Read our full Handmade Policy.<br/>
+        Bingo is a unique marketplace. Buyers come here to purchase items that they might not find anywhere else. Everything listed for sale on Bingo must be handmade, vintage, or a craft supply.
+      Handmade items are items that are made and/or designed by you, the seller. Read our full Handmade Policy.
       If you sell handmade items, you agree that:</p>
        <ol className="list-decimal pl-5 space-y-1 text-gray-500 mt-2 ml-8">
     <li>All handmade items are made or designed by you. If you work with a production partner, you must disclose that production partner in your relevant listings.</li>
@@ -141,12 +141,12 @@ export default function Home() {
 <p className=" mb-4 text-gray-500 ml-4">We encourage you to be transparent about how your craft supplies were made and where your materials come from. You can disclose whether your items have social or environmental attributes, such as organic or recycled. You can also select the location of manufacture.</p>
   
   <strong><h1 className="text-gray-700 text-[18px]">b-What Can't be Sold on Bingo</h1></strong>
-  <p className=" mb-4 text-gray-500 ml-4">Even if they otherwise meet our marketplace criteria, prohibited items, services, and items that violate our intellectual property policies are not allowed to be sold on Bingo. All listings must offer an item for sale (which includes digitally delivered items, and can also include reserved listings). You may not create a Bingo listing for the purpose of sharing a referral code, posting a want ad, or similar activity that does not offer a physical or digital item for sale.<br/>
-  Reselling is not allowed in the handmade category on Bingo. Reselling refers to listing an item as handmade when you were not involved in designing or making that item.<br/>
-  Keep in mind that members or, in some cases third parties, may flag listings that appear to violate our policies for Bingo's review. Bingo may remove any listings that violate our policies. Note that listing fees are non-refundable. Bingo may also suspend or terminate your account for any violations and you'll still have to pay any outstanding fees on your Bingo statement. You can find more information in our Fees & Payments Policy.<br/>
+  <p className=" mb-4 text-gray-500 ml-4">Even if they otherwise meet our marketplace criteria, prohibited items, services, and items that violate our intellectual property policies are not allowed to be sold on Bingo. All listings must offer an item for sale (which includes digitally delivered items, and can also include reserved listings). You may not create a Bingo listing for the purpose of sharing a referral code, posting a want ad, or similar activity that does not offer a physical or digital item for sale.
+  Reselling is not allowed in the handmade category on Bingo. Reselling refers to listing an item as handmade when you were not involved in designing or making that item.
+  Keep in mind that members or, in some cases third parties, may flag listings that appear to violate our policies for Bingo's review. Bingo may remove any listings that violate our policies. Note that listing fees are non-refundable. Bingo may also suspend or terminate your account for any violations and you'll still have to pay any outstanding fees on your Bingo statement. You can find more information in our Fees & Payments Policy.
   If you are raising money on behalf of a charity, you must obtain that charity’s consent.</p>
   <strong><h1 className="text-gray-700 text-[18px]">c-Managing your Bingo Shop</h1></strong>
- <p className=" mb-4 text-gray-500 ml-4"> Your shop represents you and your business to the Bingo community. It’s important that you, your items and your shop are honestly and accurately represented.<br/>
+ <p className=" mb-4 text-gray-500 ml-4"> Your shop represents you and your business to the Bingo community. It’s important that you, your items and your shop are honestly and accurately represented.
   </p>
   <strong  className="text-gray-700 " >By selling on Bingo, you agree that you will:</strong>
 <ol className="list-decimal pl-5 space-y-1 text-gray-500 mt-2 ml-4">
@@ -160,10 +160,10 @@ export default function Home() {
   <li>Not coordinate pricing with other sellers.</li>
 </ol>
 <strong><h1 className="text-gray-700 text-[18px]">Seller Standards</h1></strong>
-<p  className=" mb-4 text-gray-500 ml-4">By listing a product for sale on Bingo you understand and agree that you are responsible for complying with all applicable laws and regulations for the products you list for sale, including any required labels and warnings. Bingo assumes no responsibility for the accuracy, labeling, or content of your listings.<br/>
+<p className=" mb-4 text-gray-500 ml-4">By listing a product for sale on Bingo you understand and agree that you are responsible for complying with all applicable laws and regulations for the products you list for sale, including any required labels and warnings. Bingo assumes no responsibility for the accuracy, labeling, or content of your listings.
 </p>
 <strong  className="text-gray-700 ">Meeting Service Level Standards</strong>
-<p  className=" mb-4 text-gray-500 ml-4">As a seller, you must provide great customer service and maintain trust with your buyers. These requirements are called our Seller Service Level Standards. Bingo may reach out to you if your shop fails to meet Bingo's Seller Service Level Standards. Read more here.<br/>
+<p className=" mb-4 text-gray-500 ml-4">As a seller, you must provide great customer service and maintain trust with your buyers. These requirements are called our Seller Service Level Standards. Bingo may reach out to you if your shop fails to meet Bingo's Seller Service Level Standards. Read more here.
 </p>
 <strong  className="text-gray-700 ">By selling on Bingo, you agree to:</strong>
  <ol className="list-decimal pl-5 space-y-1 text-gray-500 mt-2 ml-8">
