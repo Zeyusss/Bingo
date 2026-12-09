@@ -172,26 +172,12 @@ jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
 
 import prisma from "@packages/libs/prisma";
 import redis from "@packages/libs/redis";
-import { stripe } from "../../apps/order-service/src/controllers/order/shared";
 import { resolveProvider } from "../../apps/order-service/src/utils/payment-provider";
-import { decideCase, settleManualRefund } from "../../apps/order-service/src/utils/case-decision";
+import { decideCase } from "../../apps/order-service/src/utils/case-decision";
 import { reopenCase } from "../../apps/order-service/src/controllers/order/cases";
-import { createOrder } from "../../apps/order-service/src/controllers/order/orders";
 
 const store = (prisma as any).__store;
 const cache = redis as any;
-const webhooks = (stripe as any).webhooks;
-const charges = (stripe as any).charges;
-const refundsApi = (stripe as any).refunds;
-
-const makeRes = () => {
-  const res: any = {};
-  res.status = jest.fn().mockReturnValue(res);
-  res.json = jest.fn().mockReturnValue(res);
-  res.send = jest.fn().mockReturnValue(res);
-  return res;
-};
-
 beforeEach(() => {
   jest.clearAllMocks();
   for (const name of Object.keys(store)) store[name].length = 0;
