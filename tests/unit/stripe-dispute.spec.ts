@@ -9,6 +9,9 @@ jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
     orders: { findMany: jest.fn(), findFirst: jest.fn(), updateMany: jest.fn() },
+    // Rows 1434 and 1437: the dispute itself is recorded per order before the wallet is
+    // synced, and both of the ledger's chargeback arms are planned from that record.
+    chargeback_disputes: { upsert: jest.fn().mockResolvedValue({}) },
     users: { findUnique: jest.fn(), findFirst: jest.fn() },
     notifications: { create: jest.fn() },
   },
@@ -97,6 +100,14 @@ const stampWrite = () =>
   db.orders.updateMany.mock.calls
     .map((call: any) => call[0])
     .find((args: any) => args?.data && "needsReconciliationAt" in args.data);
+// The won arm's where is now an AND of the stamp clause and the dispute it is about
+// (row 1434), so the stamp clause is read out of the AND rather than off the top level.
+const stampClause = (where: any) =>
+  (where?.AND ?? []).find(
+    (clause: any) =>
+      Array.isArray(clause?.OR) &&
+      clause.OR.some((arm: any) => "reconciliationKind" in arm || "reconciliationReason" in arm),
+  ) ?? where;
 
 import { unset } from "@packages/libs/mongo/unset";
 import {
@@ -122,10 +133,13 @@ const armMatches = (arm: Record<string, any>, row: Record<string, any>) =>
     }
     return (row[key] ?? null) === value;
   });
-const whereMatches = (where: Record<string, any>, row: Record<string, any>) =>
-  Object.entries(where).every(([key, value]) =>
-    key === "OR" ? (value as any[]).some((arm) => armMatches(arm, row)) : (row[key] ?? null) === value,
-  );
+const whereMatches = (where: Record<string, any>, row: Record<string, any>): boolean =>
+  Object.entries(where).every(([key, value]) => {
+    // An AND array is every clause true; a clause may itself carry an OR.
+    if (key === "AND") return (value as any[]).every((clause) => whereMatches(clause, row));
+    if (key === "OR") return (value as any[]).some((arm) => armMatches(arm, row));
+    return (row[key] ?? null) === value;
+  });
 
 describe("charge.dispute.created", () => {
   it("blocks shipping by marking the orders disputed", async () => {
@@ -370,10 +384,18 @@ describe("charge.dispute.closed", () => {
       amount: 25000,
     });
 
-    expect(db.orders.updateMany).toHaveBeenCalledWith({
-      where: { paymentIntentId: "pi_1", refundStatus: "disputed" },
-      data: { refundStatus: null, updatedAt: expect.any(Date) },
-    });
+    // The state clear is scoped to the dispute that was won (row 1434), so the row it
+    // matches is asserted rather than the literal: a disputed order carrying this
+    // dispute matches, one carrying another dispute's does not (pinned below).
+    const clear = disputedWrite();
+    expect(clear.data).toEqual({ refundStatus: null, updatedAt: expect.any(Date) });
+    expect(
+      whereMatches(clear.where, {
+        paymentIntentId: "pi_1",
+        refundStatus: "disputed",
+        chargebackDisputeId: "dp_1",
+      }),
+    ).toBe(true);
   });
 
   it("clears the stamp when the dispute is won, so the refund it paused resumes", async () => {
@@ -384,10 +406,15 @@ describe("charge.dispute.closed", () => {
       amount: 25000,
     });
 
-    expect(stampWrite().where).toEqual({
-      paymentIntentId: "pi_1",
-      OR: disputeStampWhere().OR,
-    });
+    const where = stampWrite().where as any;
+    expect(stampClause(where)).toEqual({ paymentIntentId: "pi_1", OR: disputeStampWhere().OR });
+    expect(
+      whereMatches(where, {
+        paymentIntentId: "pi_1",
+        reconciliationReason: DISPUTE_RECONCILIATION_REASON,
+        chargebackDisputeId: "dp_1",
+      }),
+    ).toBe(true);
     expect(stampWrite().data.needsReconciliationAt).toBeNull();
     expect(stampWrite().data.reconciliationReason).toBeNull();
   });
@@ -430,8 +457,8 @@ describe("charge.dispute.closed", () => {
     expect(cleared.map((o) => o.id)).toEqual(["paid", "queued", "kind-only", "typo-kind"]);
     // By reason alone: no refund state narrows it, which is what took the paid
     // order out of the dead end.
-    expect(where).not.toHaveProperty("refundStatus");
-    expect(where).not.toHaveProperty("needsReconciliationAt");
+    expect(stampClause(where)).not.toHaveProperty("refundStatus");
+    expect(stampClause(where)).not.toHaveProperty("needsReconciliationAt");
   });
 
   it("leaves a stamp written for a stock reason through a won dispute", async () => {
@@ -455,8 +482,8 @@ describe("charge.dispute.closed", () => {
     // The stamp is the whole guard: a clear that matched the payment alone would take this
     // stamp with it.
     expect(whereMatches(where, stockStamped)).toBe(false);
-    expect(where.paymentIntentId).toBe("pi_1");
-    expect(JSON.stringify(where.OR)).toContain('"dispute"');
+    expect(stampClause(where).paymentIntentId).toBe("pi_1");
+    expect(JSON.stringify(stampClause(where).OR)).toContain('"dispute"');
   });
 
   it("leaves the stamp on a lost dispute, so the row stays in the reconciliation queue", async () => {
@@ -497,10 +524,18 @@ describe("charge.dispute.closed", () => {
       amount: 25000,
     });
 
-    expect(db.orders.updateMany).toHaveBeenCalledWith({
-      where: { paymentIntentId: "pi_1", refundStatus: "disputed" },
-      data: { refundStatus: null, updatedAt: expect.any(Date) },
-    });
+    // The state clear is scoped to the dispute that was won (row 1434), so the row it
+    // matches is asserted rather than the literal: a disputed order carrying this
+    // dispute matches, one carrying another dispute's does not (pinned below).
+    const clear = disputedWrite();
+    expect(clear.data).toEqual({ refundStatus: null, updatedAt: expect.any(Date) });
+    expect(
+      whereMatches(clear.where, {
+        paymentIntentId: "pi_1",
+        refundStatus: "disputed",
+        chargebackDisputeId: "dp_1",
+      }),
+    ).toBe(true);
     expect(db.notifications.create.mock.calls[0][0].data.title).toBe("Chargeback won");
   });
 
@@ -512,10 +547,18 @@ describe("charge.dispute.closed", () => {
       amount: 25000,
     });
 
-    expect(db.orders.updateMany).toHaveBeenCalledWith({
-      where: { paymentIntentId: "pi_1", refundStatus: "disputed" },
-      data: { refundStatus: null, updatedAt: expect.any(Date) },
-    });
+    // The state clear is scoped to the dispute that was won (row 1434), so the row it
+    // matches is asserted rather than the literal: a disputed order carrying this
+    // dispute matches, one carrying another dispute's does not (pinned below).
+    const clear = disputedWrite();
+    expect(clear.data).toEqual({ refundStatus: null, updatedAt: expect.any(Date) });
+    expect(
+      whereMatches(clear.where, {
+        paymentIntentId: "pi_1",
+        refundStatus: "disputed",
+        chargebackDisputeId: "dp_1",
+      }),
+    ).toBe(true);
     expect(db.notifications.create.mock.calls[0][0].data.title).toBe("Chargeback won");
   });
 
@@ -530,5 +573,88 @@ describe("charge.dispute.closed", () => {
     expect(disputedWrite().where).toEqual({ paymentIntentId: "pi_1", AND: [NOT_REFUNDED_OR_OWED] });
     expect(disputedWrite().data.refundStatus).toBe("disputed");
     expect(db.notifications.create.mock.calls[0][0].data.title).toBe("Chargeback closed");
+  });
+});
+
+// Row 1434. A payment can carry a second chargeback after the first, and a win on one
+// dispute must leave the loss a person recorded for the other exactly where it is: the
+// bank kept that money. The clear used to run over every dispute-stamped order of the
+// payment, because the stamp carried no dispute id to match on.
+describe("a win clears the dispute it is about, and no other", () => {
+  const stampedRow = (disputeId?: string) => ({
+    paymentIntentId: "pi_1",
+    reconciliationKind: "dispute",
+    reconciliationReason: DISPUTE_RECONCILIATION_REASON,
+    ...(disputeId === undefined ? {} : { chargebackDisputeId: disputeId }),
+  });
+
+  it("does not match an order whose recorded loss belongs to another dispute", async () => {
+    await run("charge.dispute.closed", {
+      id: "dp_B",
+      payment_intent: "pi_1",
+      status: "won",
+      amount: 25000,
+      currency: "egp",
+    });
+
+    const clear = stampWrite();
+    expect(whereMatches(clear.where, stampedRow("dp_A"))).toBe(false);
+    expect(whereMatches(clear.where, stampedRow("dp_B"))).toBe(true);
+    // A row stamped before the id existed carries none, and a win is the only event
+    // that can ever take its stamp off.
+    expect(whereMatches(clear.where, stampedRow())).toBe(true);
+  });
+
+  it("clears the disputed refund state only on the order whose dispute was won", async () => {
+    await run("charge.dispute.closed", {
+      id: "dp_B",
+      payment_intent: "pi_1",
+      status: "won",
+      amount: 25000,
+      currency: "egp",
+    });
+
+    const stateClear = disputedWrite();
+    const row = (disputeId: string) => ({
+      paymentIntentId: "pi_1",
+      refundStatus: "disputed",
+      chargebackDisputeId: disputeId,
+    });
+    expect(whereMatches(stateClear.where, row("dp_A"))).toBe(false);
+    expect(whereMatches(stateClear.where, row("dp_B"))).toBe(true);
+  });
+
+  it("records the dispute with the state the provider reported", async () => {
+    await run("charge.dispute.closed", {
+      id: "dp_B",
+      payment_intent: "pi_1",
+      status: "won",
+      amount: 25000,
+      currency: "egp",
+    });
+
+    expect(db.chargeback_disputes.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { orderId_disputeId: { orderId: "o1", disputeId: "dp_B" } },
+        create: expect.objectContaining({ state: "won", providerAmountMinor: 25000 }),
+        update: expect.objectContaining({ state: "won" }),
+      }),
+    );
+  });
+
+  it("does not put a decided dispute back to open when the created event is redelivered", async () => {
+    await run("charge.dispute.created", {
+      id: "dp_B",
+      payment_intent: "pi_1",
+      status: "needs_response",
+      amount: 25000,
+      currency: "egp",
+    });
+
+    const upsert = db.chargeback_disputes.upsert.mock.calls[0][0];
+    expect(upsert.create.state).toBe("open");
+    // The update must not carry a state at all: a redelivery would otherwise undo a win
+    // or a loss, and the ledger's credit for a won dispute would never be written.
+    expect(upsert.update.state).toBeUndefined();
   });
 });
