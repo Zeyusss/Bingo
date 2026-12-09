@@ -108,12 +108,37 @@ describe("refundOutcome", () => {
     expect(outcome.completionRefusal).toMatch(/in flight/);
   });
 
-  it("lets the completion through when nothing has gone back", () => {
+  it("lets the completion through when the provider says nothing has gone back", () => {
     expect(refundOutcome(order({ refundStatus: null }), "none").kind).toBe("none");
-    // A provider that cannot be asked is not a refusal: the order's own record is
-    // what the caller has to go on.
-    expect(refundOutcome(order(), "unknown").kind).toBe("none");
     // A status nobody recognises is not a refund either.
     expect(refundOutcome(order({ refundStatus: "unattributed" }), "none").kind).toBe("none");
+  });
+
+  // Row 1168. An "unknown" provider answer is not the provider answering "nothing". This
+  // arm used to return `none`, so a rail with no refund listing completed the order with
+  // the question never put - and a hand refund on that rail could never be seen.
+  it("refuses when the provider's answer is unknown and the order records nothing", () => {
+    const outcome = refundOutcome(order(), "unknown");
+
+    expect(outcome.kind).toBe("refused");
+    if (outcome.kind !== "refused") throw new Error("unreachable");
+    expect(outcome.reason).toBe("unaskable");
+    // What is known: the order's own record shows no refund. What is not: whether the
+    // provider returned any of the money. The sentence names no cause, because "unknown"
+    // covers six different situations and four of them are not an outage.
+    expect(outcome.completionRefusal).toMatch(/record shows no refund/);
+    expect(outcome.completionRefusal).toMatch(/could not be established/);
+    expect(outcome.completionRefusal).not.toMatch(/nothing came back/i);
+    expect(outcome.completionRefusal).not.toMatch(/cannot be asked|could not be read/);
+  });
+
+  // And an unaskable provider does not overrule the order's own record: when that record
+  // says something, it still decides the row.
+  it("still reads the order's own record when the provider's answer is unknown", () => {
+    expect(refundOutcome(order({ refundedMinor: 30000 }), "unknown").kind).toBe("refunded_in_full");
+    const inFlight = refundOutcome(order({ refundStatus: "pending" }), "unknown");
+    expect(inFlight.kind).toBe("refused");
+    if (inFlight.kind !== "refused") throw new Error("unreachable");
+    expect(inFlight.reason).toBe("in_flight");
   });
 });
