@@ -73,7 +73,9 @@ it("the role dropdown in the Edit modal has a label that names it", () => {
   render(<UsersPage />);
   openEditModal();
 
-  const select = screen.getByLabelText(/role/i);
+  // Exact text: the page's role filter now answers to "Filter by role" too, and
+  // a loose /role/i would find both once the modal is open.
+  const select = screen.getByLabelText("Role");
   expect(select.tagName).toBe("SELECT");
   // It is the modal's role control, not the page's role filter.
   expect(within(select as HTMLElement).getByText("Select the role")).toBeTruthy();
