@@ -1,0 +1,18 @@
+// A model named by a bracket that is not a string is a model this reader cannot
+// name. Both readers that find a write used to require a string bracket, so the
+// write failed to match and left the scan without a finding: not unreadable, not
+// unprovable, invisible (the same failure as a value that "looked" read, row
+// 1296). The declaration that pulls a method off a computed model loses the same
+// name one line earlier, and every call through it was invisible too.
+export const closeWhateverIsNamed = async (prisma: any, model: string, orderId: string) => {
+  await prisma[model].updateMany({
+    where: { id: orderId },
+    data: { refundStatus: "refunded", refundOwedMinor: null, refundNote: null },
+  });
+};
+
+const closeIt = prisma[model].updateMany;
+
+export const throughTheAlias = async (orderId: string) => {
+  await closeIt({ where: { id: orderId }, data: { refundStatus: "refunded" } });
+};
