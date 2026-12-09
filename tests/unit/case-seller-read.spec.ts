@@ -141,7 +141,7 @@ describe("the hand payout the panel must not offer", () => {
     expect(body.handPayoutBlocked).toBeNull();
   });
 
-  it("asks the order for the four dispute columns and nothing else", async () => {
+  it("asks the order for the columns the panel needs and nothing else", async () => {
     // The admin read is a new query on a route that already returned the case, and a
     // mocked client answers whatever it is asked: the shape of the select is the part
     // no assertion on the answer can see. Widening it would send fields off the order
@@ -163,6 +163,46 @@ describe("the hand payout the panel must not offer", () => {
       reconciliationReason: true,
       chargebackLostAt: true,
       chargebackLostMinor: true,
+      // Row 1300: the panel has to name what a person still has to hand over, which
+      // is the decision less the money that settled since the decision was made, so
+      // it needs both the marker and the figure it stood at.
+      refundSettledMinor: true,
+      refundSettledBaseMinor: true,
     });
+  });
+});
+
+// The panel prices the payout from three numbers: the decision on the case, what
+// the provider has already returned on the order, and the figure that stood when
+// the decision wrote its cap. The last two are the admin's only - the buyer and the
+// shop read the case, not the order's money.
+describe("what the hand payout panel is told", () => {
+  it("answers an admin with the marker and the base it is measured from", async () => {
+    db.orders.findUnique.mockResolvedValue({ ...NO_DISPUTE, refundSettledMinor: 50000, refundSettledBaseMinor: 20000 });
+
+    const { body } = await read({ user: { id: "admin-1", role: "admin" } });
+
+    expect(body.refundSettledMinor).toBe(50000);
+    expect(body.refundSettledBaseMinor).toBe(20000);
+  });
+
+  it("answers nothing owed back as null, not as a missing field", async () => {
+    // The panel tells a number from an absent field: null is "nothing has gone back"
+    // and it prices the whole decision, while an absent field is an older server and
+    // it names no amount at all. Both have to arrive distinguishable.
+    const { body } = await read({ user: { id: "admin-1", role: "admin" } });
+
+    expect(body).toHaveProperty("refundSettledMinor");
+    expect(body.refundSettledMinor).toBeNull();
+    expect(body).toHaveProperty("refundSettledBaseMinor");
+    expect(body.refundSettledBaseMinor).toBeNull();
+  });
+
+  it("does not answer a buyer with the order's money", async () => {
+    const { body } = await read({ user: { id: "buyer-1", role: "buyer" } });
+
+    expect(body.refundSettledMinor).toBeNull();
+    expect(body.refundSettledBaseMinor).toBeNull();
+    expect(db.orders.findUnique).not.toHaveBeenCalled();
   });
 });

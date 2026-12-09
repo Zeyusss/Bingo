@@ -20,6 +20,13 @@ import { noRefundConfirmation, REOPEN_SENTENCE, REPLACEMENT_SENTENCE } from "../
  * This panel records that a payout happened. It moves no money itself: the
  * click says "I paid the buyer", and the case route writes the ledger row, the
  * case's state and the buyer's notice.
+ *
+ * The figure it names is the route's own arithmetic, not the decision's amount.
+ * The route records the decision less what the payment provider has returned
+ * since the decision was made, so this screen prices the same way from the same
+ * two numbers (row 1300). A screen that names one figure while the ledger
+ * records another is worse than the overpayment it came from: the money leaves
+ * and the record disagrees.
  */
 
 type CaseRow = {
@@ -27,6 +34,9 @@ type CaseRow = {
   refundStatus?: string | null;
   /** Row 1302: a decided case is closed to further decisions; reopen is its control. */
   decidedAt?: string | null;
+  // The decision's own amount, which is what the settle route prices from. The queue's
+  // cap (refundOwedMinor) is deliberately not read here: it is frozen when the row is
+  // parked, and this screen has to name the figure the ledger will record.
   decisionAmountMinor?: number | null;
   refundOwedMinor?: number | null;
   status?: string | null;
@@ -41,8 +51,20 @@ const stateWords = (status?: string | null): string => {
   return (status ?? "no refund").replace(/_/g, " ");
 };
 
+// A number, null for "the read says there is none", or undefined for a response that
+// did not carry the field at all - an older server. The difference is the whole point:
+// null prices the decision in full, undefined names no amount at all.
+const readMinor = (value: unknown): number | null | undefined => {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  const number = Number(value);
+  return Number.isFinite(number) ? Math.max(0, Math.round(number)) : undefined;
+};
+
 export default function CaseRefundPanel({ orderId, orderRef, orderStatus }: { orderId: string; orderRef: string; orderStatus?: string | null }) {
   const [row, setRow] = useState<CaseRow | null>(null);
+  const [settledMinor, setSettledMinor] = useState<number | null | undefined>(undefined);
+  const [baseMinor, setBaseMinor] = useState<number | null | undefined>(undefined);
   const [loading, setLoading] = useState(true);
   const [reference, setReference] = useState('');
   const [confirming, setConfirming] = useState(false);
@@ -84,6 +106,8 @@ export default function CaseRefundPanel({ orderId, orderRef, orderStatus }: { or
           setRow(res?.data?.case ?? null);
           setBlocked(res?.data?.handPayoutBlocked ?? null);
           setReopen(res?.data?.reopen ?? null);
+          setSettledMinor(readMinor(res?.data?.refundSettledMinor));
+          setBaseMinor(readMinor(res?.data?.refundSettledBaseMinor));
         }
       } catch {
         // No case on this order, or it cannot be read: nothing to record here,
@@ -98,8 +122,36 @@ export default function CaseRefundPanel({ orderId, orderRef, orderStatus }: { or
 
   if (loading || !row) return null;
 
-  const owedMinor = Number(row.refundOwedMinor ?? row.decisionAmountMinor ?? 0);
-  const amount = formatEgp(owedMinor / 100);
+  const decisionMinor = Math.max(0, Math.round(Number(row.decisionAmountMinor ?? 0)));
+  // What the provider has returned SINCE this decision was made: the order's marker
+  // less the figure it stood at when the decision wrote its cap. The marker alone is
+  // the order's whole history, and a decision is capped at what the order had left
+  // (case-rules.ts:352-364), so subtracting the marker would hide a payout the route
+  // still owes - the shape where the money went back before the decision (row 1300).
+  const settledSinceDecisionMinor =
+    settledMinor === undefined || baseMinor === undefined
+      ? undefined
+      : Math.max(0, Math.round(Number(settledMinor ?? 0)) - Math.round(Number(baseMinor ?? 0)));
+  // What is left to hand over, priced the way the route prices it. Null when this
+  // screen cannot name an honest figure, and the render says which of the three
+  // reasons it is rather than falling back to the decision amount - which is the
+  // figure a person would hand over while the route records less.
+  const payableMinor =
+    settledSinceDecisionMinor === undefined || decisionMinor <= 0 || settledSinceDecisionMinor >= decisionMinor
+      ? null
+      : decisionMinor - settledSinceDecisionMinor;
+  // Three states name no figure and they mean different things: the provider already
+  // returned the decision, no refund was agreed at all, or this screen cannot tell.
+  // The first two are "nothing to pay"; the third is "check before you pay anything".
+  const noFigure: "covered" | "no_decision" | "unreadable" | null =
+    payableMinor !== null
+      ? null
+      : settledSinceDecisionMinor === undefined
+        ? "unreadable"
+        : decisionMinor <= 0
+          ? "no_decision"
+          : "covered";
+  const amount = payableMinor === null ? null : formatEgp(payableMinor / 100);
   const waiting = row.refundStatus === "manual_pending" && !recorded && !taken && !blocked;
 
   const settle = async () => {
@@ -206,6 +258,18 @@ export default function CaseRefundPanel({ orderId, orderRef, orderStatus }: { or
     }
   };
 
+  // The case state, which has to agree with the amount cell: a card that says
+  // "waiting to be paid by hand" beside a cell that says nothing is owed is a card
+  // arguing with itself.
+  const stateCell = (): string => {
+    if (blocked && !recorded && !taken) return "not payable by hand";
+    if (recorded || taken) return stateWords("refunded");
+    if (!waiting) return stateWords(row.refundStatus);
+    if (noFigure === "covered") return "returned by the payment provider";
+    if (noFigure === "no_decision") return "no refund agreed";
+    return stateWords(row.refundStatus);
+  };
+
   return (
     <section className="mb-10" aria-labelledby="case-refund-heading">
       <div className="bg-gray-800/80 rounded-xl shadow-lg p-6 border border-amber-700/40">
@@ -218,8 +282,13 @@ export default function CaseRefundPanel({ orderId, orderRef, orderStatus }: { or
           </p>
         ) : waiting ? (
           <p className="text-sm text-gray-400 mb-4">
-            This order's refund was decided by hand and has not been paid out yet. The money moves outside
-            this dashboard: pay the buyer, then record it here.
+            {noFigure === "unreadable"
+              ? "This screen could not read what the payment provider has already returned on this order, so it will not name an amount to pay. Check the refund at the provider before paying anything."
+              : noFigure === "covered"
+                ? "The payment provider has already returned the whole of this decision to the buyer since it was made, so there is nothing to pay by hand. Check the refund at the provider: this case still needs closing without a hand payout."
+                : noFigure === "no_decision"
+                  ? "No refund amount was agreed on this case, so there is nothing to pay by hand. This case needs closing without a hand payout."
+                  : "This order's refund was decided by hand and has not been paid out yet. The money moves outside this dashboard: pay the buyer, then record it here."}
           </p>
         ) : recorded ? null : (
           <p className="text-sm text-gray-400 mb-4">This case's refund is already recorded as paid.</p>
@@ -229,11 +298,19 @@ export default function CaseRefundPanel({ orderId, orderRef, orderStatus }: { or
           <div>
             {/* An instruction to pay, only while there is something to pay: a
                 paid case that still says "amount to pay the buyer" over a
-                figure is telling a person to pay money twice. */}
+                figure is telling a person to pay money twice, and so is one
+                where the provider already returned the money. */}
             <dt className="text-xs uppercase tracking-wide text-gray-400">
-              {waiting ? "Amount to pay the buyer" : "Refund amount"}
+              {waiting && payableMinor !== null ? "Amount to pay the buyer" : "Refund amount"}
             </dt>
-            <dd className="text-2xl font-bold text-amber-300">{amount}</dd>
+            <dd className="text-2xl font-bold text-amber-300">
+              {amount ??
+                (noFigure === "covered"
+                  ? "No hand payout"
+                  : noFigure === "no_decision"
+                    ? "None agreed"
+                    : "Not shown")}
+            </dd>
           </div>
           <div>
             <dt className="text-xs uppercase tracking-wide text-gray-400">Order</dt>
@@ -241,11 +318,7 @@ export default function CaseRefundPanel({ orderId, orderRef, orderStatus }: { or
           </div>
           <div>
             <dt className="text-xs uppercase tracking-wide text-gray-400">Case state</dt>
-            <dd className="font-semibold text-gray-200">
-              {blocked && !recorded && !taken
-                ? "not payable by hand"
-                : stateWords(recorded || taken ? "refunded" : row.refundStatus)}
-            </dd>
+            <dd className="font-semibold text-gray-200">{stateCell()}</dd>
           </div>
         </dl>
 
@@ -372,7 +445,7 @@ export default function CaseRefundPanel({ orderId, orderRef, orderStatus }: { or
           </div>
         )}
 
-        {waiting && (
+        {waiting && payableMinor !== null && (
           <>
             <label htmlFor="settle-reference" className="block text-sm font-semibold text-gray-300 mb-1">
               Transfer or receipt reference (optional)

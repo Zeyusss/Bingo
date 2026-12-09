@@ -745,6 +745,16 @@ export const getCase = async (req: Request, res: Response, next: NextFunction) =
       reconciliationKind: string | null;
       reconciliationReason: string | null;
     } | null = null;
+    // What the provider has already returned on this order, and the figure it stood at
+    // when this decision wrote its cap, for the panel that records a hand payout: the
+    // amount a person still has to hand over is the decision less what settled since
+    // the decision was made, and without these the screen can only repeat the decision
+    // (row 1300). Admin only, like the block above: the buyer and the shop read the
+    // case, not the order's money. Null rather than absent when there is nothing to
+    // report, because the panel prices the whole decision for null and names no amount
+    // for a field it never got.
+    let refundSettledMinor: number | null = null;
+    let refundSettledBaseMinor: number | null = null;
     if (isAdmin) {
       const order = await prisma.orders.findUnique({
         where: { id: String(req.params.orderId) },
@@ -755,6 +765,8 @@ export const getCase = async (req: Request, res: Response, next: NextFunction) =
           reconciliationKind: true,
           chargebackLostAt: true,
           chargebackLostMinor: true,
+          refundSettledMinor: true,
+          refundSettledBaseMinor: true,
         },
       });
       const block = handPayoutBlockedByDispute(order ?? {});
@@ -771,6 +783,8 @@ export const getCase = async (req: Request, res: Response, next: NextFunction) =
         reconciliationKind: order?.reconciliationKind ?? null,
         reconciliationReason: order?.reconciliationReason ?? null,
       };
+      refundSettledMinor = order?.refundSettledMinor ?? null;
+      refundSettledBaseMinor = order?.refundSettledBaseMinor ?? null;
     }
     // Row 1302: whether the admin's reopen control may be offered, and if not, why - from
     // the reopen route's own refusal function, so the sentence on the screen is the
@@ -791,9 +805,16 @@ export const getCase = async (req: Request, res: Response, next: NextFunction) =
         };
       }
     }
-    return res
-      .status(200)
-      .json({ case: shown, events, handPayoutBlocked, orderStamp, reopen, role: isAdmin ? "admin" : isBuyer ? "buyer" : "seller" });
+    return res.status(200).json({
+      case: shown,
+      events,
+      handPayoutBlocked,
+      refundSettledMinor,
+      refundSettledBaseMinor,
+      orderStamp,
+      reopen,
+      role: isAdmin ? "admin" : isBuyer ? "buyer" : "seller",
+    });
   } catch (error: any) {
     return next(error);
   }
