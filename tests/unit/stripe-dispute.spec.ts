@@ -575,6 +575,16 @@ describe("the bank returns the money from a dispute", () => {
     chargebackDisputeId: "dp_1",
   };
 
+  // The shape the stamp clause matches, so a where can be asserted by the rows it reaches
+  // rather than by its own literal.
+  const stampedRow = (disputeId?: string) => ({
+    paymentIntentId: "pi_1",
+    refundStatus: "disputed",
+    reconciliationKind: "dispute",
+    reconciliationReason: DISPUTE_RECONCILIATION_REASON,
+    ...(disputeId === undefined ? {} : { chargebackDisputeId: disputeId }),
+  });
+
   const reinstated = (over: Record<string, any> = {}) =>
     run("charge.dispute.funds_reinstated", {
       id: "dp_1",
@@ -594,7 +604,12 @@ describe("the bank returns the money from a dispute", () => {
     await reinstated();
 
     const stamp = stampWrite();
-    expect(stamp.where).toEqual(disputeStampWhere("pi_1"));
+    // A reinstatement carries the dispute it is about, so its clear is scoped to that dispute
+    // the same way a win is (row 1434): the row carrying it matches, and a row whose money the
+    // bank kept on another dispute does not.
+    expect(whereMatches(stamp.where, stampedRow("dp_1"))).toBe(true);
+    expect(whereMatches(stamp.where, stampedRow("dp_9"))).toBe(false);
+    expect(whereMatches(stamp.where, stampedRow())).toBe(true);
     expect(stamp.data).toEqual({ ...chargebackWinClearData(), updatedAt: expect.any(Date) });
   });
 
@@ -603,10 +618,16 @@ describe("the bank returns the money from a dispute", () => {
 
     await reinstated();
 
-    expect(db.orders.updateMany).toHaveBeenCalledWith({
-      where: { paymentIntentId: "pi_1", refundStatus: "disputed" },
-      data: { refundStatus: null, updatedAt: expect.any(Date) },
-    });
+    // Scoped to the dispute the reinstatement is about, for the reason the stamp is: clearing
+    // this on a row whose own dispute is still open would unblock shipping on money the bank
+    // kept. Asserted by the rows it matches rather than as an object literal, because what
+    // matters is the rows, not the shape.
+    const cleared = db.orders.updateMany.mock.calls
+      .map((call: any) => call[0])
+      .find((args: any) => args?.data && "refundStatus" in args.data);
+    expect(cleared.data).toEqual({ refundStatus: null, updatedAt: expect.any(Date) });
+    expect(whereMatches(cleared.where, stampedRow("dp_1"))).toBe(true);
+    expect(whereMatches(cleared.where, stampedRow("dp_9"))).toBe(false);
   });
 
   it("says the funds came back rather than claiming the dispute was won", async () => {
