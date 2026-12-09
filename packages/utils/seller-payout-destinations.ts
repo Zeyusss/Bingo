@@ -29,7 +29,7 @@
 import {
   PAYOUT_ISSUERS,
   isPayoutIssuer,
-  settlementForIssuer,
+  settlementWindowForType,
   type PayoutIssuer,
   type SettlementPromise,
 } from "./seller-withdrawal";
@@ -365,9 +365,17 @@ export type DestinationSettlement =
   | { known: true; promise: SettlementPromise }
   | { known: false; label: string };
 
-export const settlementForDestination = (type: unknown): DestinationSettlement | null => {
+export const settlementForDestination = (
+  type: unknown,
+  table: Readonly<Record<string, SettlementPromise | null>> | undefined = undefined,
+): DestinationSettlement | null => {
   if (!isDestinationType(type)) return null;
-  if (isPayoutIssuer(type)) return { known: true, promise: settlementForIssuer(type) };
+  // The same table the approval list reads, so the two answers cannot disagree about which
+  // channels publish a window. It is a parameter for the same reason the choices take one: a
+  // case can then show that the answer follows the table rather than happening to agree with
+  // it today.
+  const window = settlementWindowForType(type, table);
+  if (window) return { known: true, promise: window };
   return {
     known: false,
     label: "No settlement time is agreed yet: we do not have an account to send this payout from.",

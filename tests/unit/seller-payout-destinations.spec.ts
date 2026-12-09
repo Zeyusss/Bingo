@@ -33,6 +33,10 @@ import {
   reauthRefusal,
   settlementForDestination,
 } from "../../packages/utils/seller-payout-destinations";
+import {
+  SETTLEMENT_WINDOW_BY_TYPE,
+  settlementWindowForType,
+} from "../../packages/utils/seller-withdrawal";
 
 const today = payoutRailConfig({
   PAYOUT_LIVE_TYPES: "vodafone,etisalat,orange,bank_wallet,bank_card,instant_bank,post,manual_bank_transfer",
@@ -253,6 +257,49 @@ describe("the settlement promise", () => {
       });
     }
     expect(settlementForDestination("instapay")).toBeNull();
+  });
+
+  it("has an entry for every destination type, so a type cannot exist on one side only", () => {
+    // The window table is the source of truth for what a channel publishes and
+    // DESTINATION_TYPES is the source of truth for which types exist. A type added to one and
+    // not the other used to fall back silently; this fails instead. Null is an answer, "no
+    // window published", and absence is not.
+    expect(Object.keys(SETTLEMENT_WINDOW_BY_TYPE).sort()).toEqual([...DESTINATION_TYPES].sort());
+    // Which types publish a window, pinned. Adding one for a global rail changes what a seller
+    // is promised, so it is a decision that edits this list rather than a quiet table entry.
+    expect(DESTINATION_TYPES.filter((type) => settlementWindowForType(type) !== null)).toEqual([
+      "vodafone",
+      "etisalat",
+      "orange",
+      "bank_wallet",
+      "bank_card",
+      "instant_bank",
+      "post",
+    ]);
+  });
+
+  it("reads the window table for the destination answer too, so the two cannot disagree", () => {
+    // A table where the two sets differ: a non-Paymob rail that publishes a window, and a
+    // Paymob channel that publishes none. Both answers have to follow the table, which is what
+    // makes this about the source of truth rather than about today's coincidence that the
+    // window set and the issuer set are the same seven.
+    const table = {
+      ...SETTLEMENT_WINDOW_BY_TYPE,
+      wise: { kind: "hours" as const, label: "Arrives within a few hours" },
+      vodafone: null,
+    };
+    expect(settlementForDestination("wise", table)).toMatchObject({
+      known: true,
+      promise: { label: "Arrives within a few hours" },
+    });
+    expect(settlementForDestination("vodafone", table)).toMatchObject({ known: false });
+    // The real table still answers the seven, so the lines above are about the table.
+    expect(settlementForDestination("vodafone")).toMatchObject({ known: true });
+    // The reachability half of the row: a rail can be live and still publish no window, so a
+    // live non-Paymob rail reaches the approval list as the unscheduled answer alone.
+    const wiseLive = payoutRailConfig({ PAYOUT_LIVE_TYPES: "wise" });
+    expect(destinationCapability("wise", wiseLive)?.payable).toBe(true);
+    expect(settlementForDestination("wise")).toMatchObject({ known: false });
   });
 });
 

@@ -119,6 +119,26 @@ describe("approve", () => {
     ).toBe(true);
   });
 
+  it("reaches a live non-Paymob rail: the unscheduled answer is accepted, an invented window is refused", () => {
+    // Reachability rather than the predicate: this is the approval path itself, driven with a
+    // methodType that is not a Paymob issuer. The unscheduled answer has to be recordable (the
+    // row's whole complaint was that nothing else was), and a window the channel does not
+    // publish has to be a 400 refusal, not a 500 and not a stored promise.
+    const wise = decideWithdrawal(
+      base({ methodType: "wise", settlementExpectation: SETTLEMENT_NOT_SCHEDULED }),
+    );
+    expect(wise.ok).toBe(true);
+    const invented = decideWithdrawal(
+      base({ methodType: "wise", settlementExpectation: "Arrives within a few hours" }),
+    );
+    expect(invented.ok).toBe(false);
+    if (!invented.ok) {
+      expect(invented.status).toBe(400);
+      expect(invented.message).toMatch(/cannot promise that/);
+      expect(invented.message).toContain("wise");
+    }
+  });
+
   it("refuses without the promise it would have to store, and without who pays the fees", () => {
     const noPromise = decideWithdrawal(base({ settlementExpectation: "   " }));
     expect(noPromise.ok).toBe(false);

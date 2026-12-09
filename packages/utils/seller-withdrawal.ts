@@ -85,6 +85,44 @@ export const settlementForIssuer = (issuer: PayoutIssuer): SettlementPromise => 
 };
 
 /**
+ * The window each destination type publishes, keyed by the type a request stores.
+ *
+ * One table, and the only thing that answers "what does this channel promise". Every type the
+ * marketplace knows is a key: the seven Paymob channels carry the promises stated above, and
+ * the rest are `null` because we have no account on them and no published window to offer, so
+ * a window invented here would be a delivery promise to a seller that nothing in this system
+ * can keep. `null` rather than absent, so the table covers every type and a type added to one
+ * side and not the other is a failing test rather than a silent fallback.
+ */
+export const SETTLEMENT_WINDOW_BY_TYPE: Readonly<Record<string, SettlementPromise | null>> = Object.freeze({
+  vodafone: settlementForIssuer("vodafone"),
+  etisalat: settlementForIssuer("etisalat"),
+  orange: settlementForIssuer("orange"),
+  bank_wallet: settlementForIssuer("bank_wallet"),
+  bank_card: settlementForIssuer("bank_card"),
+  instant_bank: settlementForIssuer("instant_bank"),
+  post: settlementForIssuer("post"),
+  paypal: null,
+  payoneer: null,
+  wise: null,
+  stripe_connect: null,
+  western_union: null,
+  moneygram: null,
+  swift_wire: null,
+  manual_bank_transfer: null,
+});
+
+/** The window this destination type publishes, or null when it publishes none. */
+export const settlementWindowForType = (
+  type: string | null | undefined,
+  table: Readonly<Record<string, SettlementPromise | null>> = SETTLEMENT_WINDOW_BY_TYPE,
+): SettlementPromise | null => {
+  const key = String(type ?? "").trim();
+  if (!Object.prototype.hasOwnProperty.call(table, key)) return null;
+  return table[key] ?? null;
+};
+
+/**
  * The answer an approval carries when the transfer has not been scheduled.
  *
  * A hand transfer is not a scheduled payment: an admin moves the money when they move it, so
@@ -107,13 +145,23 @@ export const SETTLEMENT_NOT_SCHEDULED =
  * strongest claim in a list is otherwise the one an admin already has selected before they have
  * read it.
  *
- * An issuer this table does not know gets the unscheduled answer alone, rather than a guess at
- * which channel it might behave like.
+ * A destination type with no published window gets the unscheduled answer alone, rather than a
+ * guess at which channel it might behave like.
+ *
+ * The window table decides, not the payout-issuer list. Those answer two different questions:
+ * whether a request can be paid at all is `isPayoutIssuer`'s, and what window the channel
+ * publishes is this table's. Asking the first to answer the second meant that the day a global
+ * rail went live its first approved request could only be recorded as "not scheduled yet",
+ * because the rail is not a Paymob issuer - the admin could not record what was true and the
+ * seller read less than the truth. Keyed this way, a channel with a window offers it and a
+ * channel without one offers the honest fallback, whether or not it is live.
  */
-export const settlementChoicesFor = (issuer: string | null | undefined): readonly string[] => {
-  const type = String(issuer ?? "").trim();
-  if (!isPayoutIssuer(type)) return [SETTLEMENT_NOT_SCHEDULED];
-  return [SETTLEMENT_NOT_SCHEDULED, settlementForIssuer(type).label];
+export const settlementChoicesFor = (
+  type: string | null | undefined,
+  table: Readonly<Record<string, SettlementPromise | null>> = SETTLEMENT_WINDOW_BY_TYPE,
+): readonly string[] => {
+  const window = settlementWindowForType(type, table);
+  return window ? [SETTLEMENT_NOT_SCHEDULED, window.label] : [SETTLEMENT_NOT_SCHEDULED];
 };
 
 /**
