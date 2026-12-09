@@ -242,17 +242,51 @@ export const orderPaymentSummary = (
     };
   }
 
+  // Row 1271: this arm returns before the owed arm below, and it used to say only
+  // "partly refunded", in the neutral colour, with no figure - so a row that took a
+  // partial refund and then had another refund queued read as a finished refund
+  // while a second one was waiting to be sent. The partial settles without touching
+  // `refundStatus` (order-refund-record.ts:145-175) and the queue writes its cap
+  // beside it, so both facts sit on one row.
+  //
+  // The owed figure is therefore read here, before this arm, and when it is
+  // positive this arm reports it the way the owed arm below does: the same
+  // `refundStillOwedMinor` reading, the same `owed` field, and so the page's own
+  // "Owed, not sent:" line. Two arms of one card must not disagree about one
+  // number. The colour follows the tone table at the top of this file - a refund
+  // requested and not sent is "attention", and "closed" is for a refund that is
+  // over.
+  const recordedCap = Number(order.refundOwedMinor ?? 0);
+  const owed = recordedCap > 0 ? toEgp(refundStillOwedMinor(order) / 100) : 0;
+  const anotherRefundWaiting = owed > 0;
+
   if (refunded > 0) {
     return {
-      statusText: net <= 0 ? "Refunded in full" : `${status}, partly refunded`,
-      tone: "closed",
+      statusText:
+        net <= 0
+          ? anotherRefundWaiting
+            ? "Refunded in full, another refund requested"
+            : "Refunded in full"
+          : anotherRefundWaiting
+            ? `${status}, partly refunded, another refund requested`
+            : `${status}, partly refunded`,
+      tone: anotherRefundWaiting ? "attention" : "closed",
       totalLabel: "Total Paid:",
       refunded,
       net,
+      ...(anotherRefundWaiting ? { owed } : {}),
       // No clamp, because `netRevenueOf` has none on purpose: a settled refund
       // larger than the order is the one figure that must stay visible. Same
       // sentence as the disputed arm: one fact, one explanation.
-      ...(net < 0 ? { note: overRefundSentence } : {}),
+      note:
+        [
+          ...(net < 0 ? [overRefundSentence] : []),
+          ...(anotherRefundWaiting
+            ? [
+                "A second refund on this order has not been sent yet, so it is not counted as money returned.",
+              ]
+            : []),
+        ].join(" ") || undefined,
     };
   }
 
@@ -268,8 +302,6 @@ export const orderPaymentSummary = (
   // A row with no cap recorded keeps the words below rather than a figure: what to
   // send is priced when a person confirms at the provider, and this card has never
   // promised a number for a row that records none.
-  const recordedCap = Number(order.refundOwedMinor ?? 0);
-  const owed = recordedCap > 0 ? toEgp(refundStillOwedMinor(order) / 100) : 0;
   if (owed > 0) {
     return {
       statusText: `${status}, refund requested`,

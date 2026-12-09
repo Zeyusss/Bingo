@@ -37,6 +37,43 @@ const indexNames = async () => {
   }
 };
 
+/**
+ * The groups that would block the build, read the way the check script reads them.
+ *
+ * Kept in step with scripts/check-shared-payout-references.mjs: the same `$gt: ""`
+ * match and the same (shopId, payoutReference) grouping. A refusal that names the
+ * shop and the reference is the difference between a person fixing it at 2am and a
+ * person running a second script to find out what this one already knew.
+ */
+const blockingGroups = async () => {
+  const answer = await prisma.$runCommandRaw({
+    aggregate: "withdrawal_requests",
+    pipeline: [
+      { $match: { payoutReference: { $gt: "" } } },
+      {
+        $group: {
+          _id: { shopId: "$shopId", payoutReference: "$payoutReference" },
+          n: { $sum: 1 },
+        },
+      },
+      { $match: { n: { $gt: 1 } } },
+      { $limit: 20 },
+    ],
+    cursor: {},
+  });
+  return answer?.cursor?.firstBatch ?? [];
+};
+
+// An id from an aggregate reply as the hex string the rows use: a raw reply does
+// not always carry a live ObjectId, and String() on one renders "[object Object]".
+const asId = (value) => {
+  if (value === null || value === undefined) return "";
+  if (typeof value === "string") return value;
+  if (typeof value.toHexString === "function") return value.toHexString();
+  if (typeof value.$oid === "string") return value.$oid;
+  return String(value);
+};
+
 const main = async () => {
   if ((await indexNames()).includes(INDEX_NAME)) {
     console.log(`${INDEX_NAME} is already present; nothing to do.`);
@@ -64,9 +101,28 @@ const main = async () => {
     const message = String(error?.message ?? error);
     if (message.includes("E11000") || message.toLowerCase().includes("duplicate")) {
       console.error("Refused: one shop already has two requests carrying the same rail reference.");
-      console.error("Run node scripts/check-shared-payout-references.mjs. Each group it lists is one");
-      console.error("transfer recorded on two requests: a person decides which request the transfer");
-      console.error("paid, because deleting a row removes the record of money that moved.");
+      let groups = [];
+      try {
+        groups = await blockingGroups();
+      } catch (readError) {
+        // The refusal itself is the finding; a read that fails must not hide it.
+        console.error(`(the groups that blocked it could not be read: ${String(readError?.message ?? readError)})`);
+      }
+      for (const group of groups) {
+        const shop = asId(group?._id?.shopId);
+        const reference = asId(group?._id?.payoutReference);
+        console.error(`SHARED ${reference} on shop ${shop} (${group?.n} requests)`);
+      }
+      console.error("");
+      // Two different sentences for whoever reads the pipeline at 2am: nothing
+      // changed, and the guard they think is protecting them is not running. The
+      // deploy stops here, so the running code is the previous image, without it.
+      console.error("The release did not go out. withdrawal_requests has no partial unique index on");
+      console.error("(shopId, payoutReference), so the new image never started: the pods still serving");
+      console.error("are the old ones, and the guard is absent on the code that is running.");
+      console.error("A person decides which request the rail paid -");
+      console.error("node scripts/check-shared-payout-references.mjs prints the rows of each group -");
+      console.error("because deleting a row removes the record of money that moved.");
       return 1;
     }
     throw error;

@@ -115,8 +115,27 @@ jobs:
           docker run -d --name mailpit -p 1025:1025 -p 8025:8025 axllent/mailpit
           for i in $(seq 1 30); do docker exec mongo mongosh --quiet --eval 'db.runCommand({ping:1})' && break; sleep 2; done
           docker exec mongo mongosh --quiet --eval 'rs.initiate({_id:"rs0",members:[{_id:0,host:"localhost:27017"}]})'
-          sleep 5
-          docker exec mongo mongosh --quiet --eval 'rs.status().ok'
+          # rs.initiate returns when the set is configured, not when it has a
+          # primary, and rs.status().ok answers 1 either way - so a fixed sleep
+          # and one ok check report green while the set is still electing, and
+          # the first transaction in the flows below is what fails. Wait for the
+          # node to say it is the writable primary, and say what was waited for
+          # and for how long when it never gets there. This is the same wait
+          # e2e.yml does, so the two flows cannot disagree about what ready means.
+          waited=0
+          state="not asked"
+          for i in $(seq 1 30); do
+            state=$(docker exec mongo mongosh --quiet --eval 'db.hello().isWritablePrimary ? "primary" : "no-primary"' 2>/dev/null || echo "unreachable")
+            [ "$state" = "primary" ] && break
+            waited=$((waited + 2))
+            sleep 2
+          done
+          if [ "$state" != "primary" ]; then
+            echo "::error::the MongoDB replica set had no writable primary after ${waited}s (last answer: ${state}); every transaction in the flows below needs one"
+            docker exec mongo mongosh --quiet --eval 'rs.status()' || true
+            exit 1
+          fi
+          echo "replica set has a writable primary after ${waited}s"
 
       - run: npm ci --legacy-peer-deps
       - run: npx prisma generate

@@ -7,10 +7,12 @@
 // larger than the sale, which the derivation clamps to what the buyer actually
 // paid and the raw column does not.
 //
-// The second case is the reason the clamp is not visible on most rows: whenever
-// money has gone back, the card is in the "partly refunded" arm above and prints
-// the refunded figure with no owed line at all. That ordering is row 1271's; this
-// only records that the stale figure does not survive beside it.
+// The second case used to be the reason the clamp is not visible on most rows:
+// whenever money had gone back, the card took the "partly refunded" arm and printed
+// the refunded figure with no owed line at all, and this file called the remaining
+// cap "stale". It is not stale - `refundStillOwedMinor` subtracts the money that
+// went back, so 200 of a 300 cap is what is still to be sent - and that arm now
+// prints it (row 1271). The case below pins the figure.
 import { orderPaymentSummary } from "../../apps/seller-ui/src/shared/utils/order-payment-summary";
 
 describe("the seller's owed figure on an unsent refund", () => {
@@ -41,7 +43,7 @@ describe("the seller's owed figure on an unsent refund", () => {
     expect(summary.owed).toBe(200);
   });
 
-  it("does not print a stale owed figure beside money that already went back", () => {
+  it("prints what is left of the cap beside money that already went back", () => {
     const summary = orderPaymentSummary(
       {
         status: "Paid",
@@ -52,9 +54,10 @@ describe("the seller's owed figure on an unsent refund", () => {
       },
       false,
     );
-    expect(summary.owed).toBeUndefined();
+    expect(summary.owed).toBe(200);
     expect(summary.refunded).toBe(100);
-    expect(summary.statusText).toBe("Paid, partly refunded");
+    expect(summary.statusText).toBe("Paid, partly refunded, another refund requested");
+    expect(summary.tone).toBe("attention");
   });
 
   it("keeps the words, not a number, on a row that records no cap", () => {
