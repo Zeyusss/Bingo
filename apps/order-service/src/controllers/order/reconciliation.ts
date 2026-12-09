@@ -753,6 +753,65 @@ export const closeLostChargeback = async (
       return sendApiError(res, 409, closeable.reason);
     }
 
+    // Row 1281: a loss is a fact about a dispute the bank has decided, and nothing on
+    // the order says whether it has. The stamp means "a dispute touched this payment",
+    // so without this the close records what the bank took on a dispute that is still
+    // open, writes off money the bank may hand back, and the seller's card stops
+    // counting it as at risk.
+    //
+    // The record is asked first, because it is what the dispute handler wrote and it
+    // needs no network. When it does not say the dispute was lost, the provider is
+    // asked: a lost dispute whose closed event never arrived is the one case where the
+    // record is behind the truth, and refusing on the record alone would leave that
+    // row closable by nothing.
+    let disputeId: string | null = String(order.chargebackDisputeId ?? "").trim() || null;
+    if (disputeId) {
+      const recorded = await prisma.chargeback_disputes.findFirst({
+        where: { orderId: order.id, disputeId },
+        select: { state: true },
+      });
+      if (recorded?.state !== "lost") {
+        // eslint-disable-next-line @typescript-eslint/no-var-requires
+        const { disputeStateAtProvider } = require("../../utils/processRefund");
+        const atProvider = await disputeStateAtProvider(disputeId);
+        if (atProvider === "open") {
+          return sendApiError(
+            res,
+            409,
+            `The bank has not decided this dispute yet: ${disputeId} is still open at the payment provider, so there is no loss to record. Recording one now would write off money the bank may hand back. Nothing was changed. Record it once the dispute closes and the bank has kept the money.`,
+          );
+        }
+        if (atProvider === "won") {
+          return sendApiError(
+            res,
+            409,
+            `Dispute ${disputeId} was decided in the shop's favour at the payment provider, so the bank returned the money and there is no loss to record on this order. Nothing was changed.`,
+          );
+        }
+        if (atProvider !== "lost") {
+          return sendApiError(
+            res,
+            409,
+            `Whether dispute ${disputeId} was lost could not be established: the payment provider did not answer, or answered with a status that is neither a win nor a loss. Nothing was changed. Check the dispute in the provider and try again.`,
+          );
+        }
+        // The provider says the bank kept the money and the record has not caught up:
+        // write the decision down, so the money record and the order agree and a later
+        // win has a row to clear.
+        await prisma.chargeback_disputes.upsert({
+          where: { orderId_disputeId: { orderId: order.id, disputeId } },
+          create: {
+            orderId: order.id,
+            disputeId,
+            paymentIntentId: String(order.paymentIntentId ?? ""),
+            state: "lost",
+            decidedAt: new Date(),
+          },
+          update: { state: "lost", decidedAt: new Date() },
+        });
+      }
+    }
+
     // The amount cannot exceed what the order charged: a larger figure means
     // either the wrong order or a fee entered as the loss, and both would put a
     // number on this order that the payment does not support.
@@ -854,11 +913,28 @@ export const closeLostChargeback = async (
         }
       }
 
+      // What the person recorded as taken, on the dispute it belongs to. In the same
+      // transaction as the order's own figures because the two are one fact: an amount
+      // that survived a rolled-back order write, or a loss on the order with no dispute
+      // row naming it, would put the money and the dispute out of step for the next
+      // reader - and the record is what the ledger keys its chargeback rows on.
+      if (disputeId) {
+        const recordedLoss = await tx.chargeback_disputes.updateMany({
+          where: { orderId: order.id, disputeId },
+          data: { lostMinor: amountMinor, lostAt: now, recordedBy: req.user.id },
+        });
+        if (recordedLoss.count !== 1) {
+          throw new Error(
+            `the dispute record for ${disputeId} on order ${order.id} was not there to carry the loss, so nothing was written`,
+          );
+        }
+      }
+
       // The seller's side of the loss. The writer derives the debit from the fields
-      // just written, its key is one per order, and an order the dispute handler had
-      // already marked "disputed" has the row from that sync - so this writes nothing
-      // twice and is the only thing that writes it at all on a row whose refund was
-      // still pending.
+      // just written, its key carries the dispute's id, and an order the dispute handler
+      // had already marked "disputed" has the row from that sync - so this writes
+      // nothing twice and is the only thing that writes it at all on a row whose refund
+      // was still pending.
       await syncSellerLedgerInTransaction(order.id, tx);
 
       await writeAuditLog({

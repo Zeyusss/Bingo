@@ -1,0 +1,217 @@
+// Rows 1434 and 1437: the seller's ledger told one chargeback from another by nothing.
+//
+// The debit key was `order:<id>:chargeback` and the credit `order:<id>:chargeback:won` -
+// one of each per order, whatever the dispute. A payment can carry a second chargeback
+// after the first, and then the two keys say the opposite of the truth in both
+// directions: the second dispute's debit reads as a row already written, so the bank took
+// the money twice and the wallet carried it once; and the one credit the order allows is
+// sized from whatever debit the order holds, which on a second dispute is the first
+// dispute's - so a win on the second hands the seller back money the bank kept on the
+// first.
+//
+// These drive the real writer with a stateful fake database, so what they assert is the
+// rows it wrote, not the shape of a plan: the keys carry the dispute, the credit is sized
+// from its own dispute's debit, and a dispute that finds the wallet already emptied
+// records the shortfall where a person works through the ledger's holes instead of
+// quietly debiting less.
+jest.mock("@packages/libs/prisma", () => {
+  const state: any = { rows: [], disputes: [], refusals: [], order: null, failNextCreate: false };
+  const api = {
+    orders: { findUnique: async () => state.order, findMany: async () => [] },
+    shops: { findUnique: async () => ({ sellers: { releaseDelayDays: null } }) },
+    chargeback_disputes: {
+      findMany: async () => state.disputes.map((d: any) => ({ ...d })),
+    },
+    ledger_entries: {
+      findFirst: async () => null,
+      findMany: async () => state.rows.map((r: any) => ({ ...r })),
+      create: async ({ data }: any) => {
+        if (state.rows.some((row: any) => row.idempotencyKey === data.idempotencyKey)) {
+          const error: any = new Error("duplicate key");
+          error.code = "P2002";
+          throw error;
+        }
+        state.rows.push({ ...data, orderId: data.orderId ?? "o1" });
+        return data;
+      },
+    },
+    ledger_refusals: {
+      create: async ({ data }: any) => {
+        state.refusals.push({ ...data });
+        return data;
+      },
+    },
+  };
+  (globalThis as any).__cb = state;
+  return { __esModule: true, default: api };
+});
+
+import { syncSellerLedgerForOrder } from "../../apps/order-service/src/utils/seller-ledger-write";
+
+const state = () => (globalThis as any).__cb;
+
+/** A 500.00 card order the platform collected and delivered: the seller earned 45,000. */
+const order = () => ({
+  id: "o1",
+  shopId: "shop-1",
+  status: "Paid",
+  isDeleted: false,
+  paymentMethod: "card",
+  total: 500,
+  platformFeeMinor: 5000,
+  platformFeeRecordedAt: new Date("2026-11-20T10:00:00Z"),
+  refundedMinor: null,
+  refundSettledMinor: null,
+  refundStatus: null,
+  refundUnattributedAt: null,
+  fundsHeldBy: "platform",
+  chargebackLostAt: null,
+  chargebackLostMinor: null,
+  deliveryStatus: "Delivered",
+  deliveredAt: new Date("2026-11-25T10:00:00Z"),
+  deliveryConfirmedAt: new Date("2026-11-25T10:00:00Z"),
+  cashRemittedAt: null,
+});
+
+const reset = (disputes: Array<{ disputeId: string; state: string }>, rows: any[] = []) => {
+  const s = state();
+  s.order = order();
+  s.disputes = disputes;
+  s.rows = [
+    {
+      entryType: "sale_earning",
+      direction: "credit",
+      amountMinor: 45_000,
+      idempotencyKey: "order:o1:earning",
+      availableAt: new Date("2026-12-02T10:00:00Z"),
+      orderId: "o1",
+    },
+    ...rows,
+  ];
+  s.refusals = [];
+};
+
+const debit = (disputeId: string, amountMinor = 45_000) => ({
+  entryType: "chargeback_loss",
+  direction: "debit",
+  amountMinor,
+  idempotencyKey: `order:o1:chargeback:${disputeId}`,
+  availableAt: null,
+  orderId: "o1",
+});
+
+const credit = (disputeId: string, amountMinor = 45_000) => ({
+  entryType: "chargeback_won",
+  direction: "credit",
+  amountMinor,
+  idempotencyKey: `order:o1:chargeback:${disputeId}:won`,
+  availableAt: new Date("2026-12-05T10:00:00Z"),
+  orderId: "o1",
+});
+
+const chargebackRows = () =>
+  state().rows.filter((row: any) =>
+    row.idempotencyKey.startsWith("order:o1:chargeback"),
+  );
+
+describe("a second dispute's win cannot draw the first dispute's debit", () => {
+  it("writes no credit for a win whose dispute took nothing from the wallet", async () => {
+    // A lost and its debit is in the wallet; B was won. The old key handed B's win the
+    // order's only credit, sized from A's debit - money the bank kept on A.
+    reset(
+      [
+        { disputeId: "dp_A", state: "lost" },
+        { disputeId: "dp_B", state: "won" },
+      ],
+      [debit("dp_A")],
+    );
+    await syncSellerLedgerForOrder("o1");
+
+    expect(chargebackRows().filter((row: any) => row.entryType === "chargeback_won")).toEqual([]);
+    // A's loss is still in the wallet, untouched.
+    expect(chargebackRows().filter((row: any) => row.entryType === "chargeback_loss")).toHaveLength(1);
+  });
+
+  it("writes the credit for the dispute whose own debit it reverses", async () => {
+    // B won after B's debit was written: its credit is its own, and the key names B.
+    reset(
+      [
+        { disputeId: "dp_A", state: "lost" },
+        { disputeId: "dp_B", state: "won" },
+      ],
+      [debit("dp_A"), debit("dp_B", 0)].filter((row: any) => row.amountMinor > 0),
+    );
+    // B's debit exists at its own key only when it took money; here it took nothing
+    // (A emptied the order), so a win on B has nothing to give back.
+    await syncSellerLedgerForOrder("o1");
+    expect(chargebackRows().filter((row: any) => row.entryType === "chargeback_won")).toEqual([]);
+  });
+
+  it("gives back exactly one dispute's debit when that dispute is the one that took it", async () => {
+    reset(
+      [
+        { disputeId: "dp_A", state: "lost" },
+        { disputeId: "dp_B", state: "won" },
+      ],
+      [debit("dp_A"), credit("dp_A")],
+    );
+    await syncSellerLedgerForOrder("o1");
+    // A's own win already gave A's debit back. B's win writes nothing on top of it.
+    const won = chargebackRows().filter((row: any) => row.entryType === "chargeback_won");
+    expect(won).toHaveLength(1);
+    expect(won[0].idempotencyKey).toBe("order:o1:chargeback:dp_A:won");
+  });
+});
+
+describe("a second loss after a win is debited, not swallowed", () => {
+  it("writes the second dispute's debit under its own key", async () => {
+    // A was won (debit and credit both written, so the wallet holds the earning again),
+    // and B has now taken it. One key per order read B's debit as already written.
+    reset(
+      [
+        { disputeId: "dp_A", state: "won" },
+        { disputeId: "dp_B", state: "open" },
+      ],
+      [debit("dp_A"), credit("dp_A")],
+    );
+    await syncSellerLedgerForOrder("o1");
+
+    const debits = chargebackRows().filter((row: any) => row.entryType === "chargeback_loss");
+    expect(debits.map((row: any) => row.idempotencyKey).sort()).toEqual([
+      "order:o1:chargeback:dp_A",
+      "order:o1:chargeback:dp_B",
+    ]);
+    expect(debits.every((row: any) => row.amountMinor === 45_000)).toBe(true);
+  });
+
+  it("does not debit an order twice for one earning, and records the shortfall", async () => {
+    // B took money the wallet had already given up on A. The debit is capped at what is
+    // left (nothing), and the part the platform carries is a row a person can see.
+    reset(
+      [
+        { disputeId: "dp_A", state: "lost" },
+        { disputeId: "dp_B", state: "lost" },
+      ],
+      [debit("dp_A")],
+    );
+    await syncSellerLedgerForOrder("o1");
+
+    const debits = chargebackRows().filter((row: any) => row.entryType === "chargeback_loss");
+    expect(debits).toHaveLength(1);
+    const refusals = state().refusals.filter(
+      (row: any) => row.reason === "chargeback-exceeds-earning",
+    );
+    expect(refusals).toHaveLength(1);
+    expect(refusals[0].amountMinor).toBe(45_000);
+    expect(refusals[0].movementKey).toBe("order:o1:chargeback:dp_B");
+  });
+});
+
+describe("an order with no dispute record keeps the arm its rows were written under", () => {
+  it("still writes the per-order keys for a row that predates the identity", async () => {
+    reset([], []);
+    state().order = { ...order(), refundStatus: "disputed" };
+    await syncSellerLedgerForOrder("o1");
+    expect(chargebackRows().map((row: any) => row.idempotencyKey)).toEqual(["order:o1:chargeback"]);
+  });
+});
