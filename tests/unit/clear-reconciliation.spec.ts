@@ -18,6 +18,8 @@ jest.mock("@packages/libs/prisma", () => ({
     products: { findMany: jest.fn(), findUnique: jest.fn() },
     stock_reservations: { findMany: jest.fn(), updateMany: jest.fn() },
     audit_logs: { create: jest.fn().mockResolvedValue({}) },
+    // The full-refund close also closes the order's expiry queue row, in the same transaction.
+    reconciliation_work_items: { updateMany: jest.fn() },
     // Row 248's re-cut releases the surplus through one transaction and one raw
     // counter write; these are the two calls that release makes.
     $transaction: jest.fn(),
@@ -115,6 +117,9 @@ beforeEach(() => {
   db.products.findUnique.mockResolvedValue({ id: "p1" });
   db.$runCommandRaw.mockResolvedValue({ n: 1, ok: 1, cursor: { firstBatch: [] } });
   db.$transaction.mockImplementation(async (fn: any) => fn(db));
+  // No expiry queue row for these orders: the close matches nothing and the order's own close is
+  // what the cases are about.
+  db.reconciliation_work_items.updateMany.mockResolvedValue({ count: 0 });
   db.products.findMany.mockResolvedValue([{ id: "p1", stock: 3 }]);
   completeOrders.mockImplementation(async (orders: any[]) => orders);
 });

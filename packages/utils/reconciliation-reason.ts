@@ -97,8 +97,25 @@ export const COMPLETION_REFUSED_RECONCILIATION_REASON =
 export const isCompletionRefusedReconciliationReason = (reason?: string | null): boolean =>
   (reason ?? "").trim() === COMPLETION_REFUSED_RECONCILIATION_REASON;
 
+// Row 1193. The two sentences an order carries when the abandonment sweep reached its
+// checkout window and could not settle it.
+//
+// Two, not one, because they are two people's problems: a payment the provider says is live
+// is a money question - a webhook that has not arrived - and a provider read that failed is a
+// vendor question. One sentence for both sends the second to whoever owns the first.
+//
+// Neither says the money was captured: at the moment it is written the sweep has not
+// established that, and a sentence claiming a capture would send an operator looking for money
+// the platform may not hold. Both say the true thing: the order was not closed and a person
+// decides what its payment did.
+export const PAYMENT_UNCONFIRMED_AT_EXPIRY_REASON =
+  "The checkout window ended while the provider still reported this order's payment as open. The order was not closed and nothing automatic will touch it; a person confirms what the payment did.";
 
-// Row 1189. Which of the four facts a stamp is, as a value the row carries.
+export const PROVIDER_UNREACHABLE_AT_EXPIRY_REASON =
+  "The checkout window ended and the provider could not be asked what this order's payment did. The order was not closed; a person checks the payment and decides.";
+
+
+// Row 1189. Which of the facts a stamp is, as a value the row carries.
 //
 // Every reader that cares which sentence a row carries used to compare the sentence
 // itself, and each of them broke silently when a sentence was edited: the capture guard
@@ -111,13 +128,19 @@ export type ReconciliationKind =
   | "stranded_payment"
   | "lost_claim"
   | "dispute"
-  | "completion_refused";
+  | "completion_refused"
+  // Row 1193: the expiry sweep's two refusals. Kinds rather than sentences, because a reader
+  // that has to tell a money question from a vendor question must not compare prose.
+  | "payment_unconfirmed_at_expiry"
+  | "provider_unreachable_at_expiry";
 
 export const RECONCILIATION_KINDS: readonly ReconciliationKind[] = [
   "stranded_payment",
   "lost_claim",
   "dispute",
   "completion_refused",
+  "payment_unconfirmed_at_expiry",
+  "provider_unreachable_at_expiry",
 ];
 
 /** The sentence each kind was written with. Read as history, and as the fallback. */
@@ -126,6 +149,8 @@ export const RECONCILIATION_REASON_BY_KIND: Record<ReconciliationKind, string> =
   lost_claim: LOST_CLAIM_RECONCILIATION_REASON,
   dispute: DISPUTE_RECONCILIATION_REASON,
   completion_refused: COMPLETION_REFUSED_RECONCILIATION_REASON,
+  payment_unconfirmed_at_expiry: PAYMENT_UNCONFIRMED_AT_EXPIRY_REASON,
+  provider_unreachable_at_expiry: PROVIDER_UNREACHABLE_AT_EXPIRY_REASON,
 };
 
 const KIND_BY_SENTENCE = new Map<string, ReconciliationKind>(
@@ -207,3 +232,22 @@ export const disputeStampWhere = (paymentIntentId?: string): Record<string, any>
     },
   ],
 });
+
+/**
+ * Whether a stamp was written by the expiry sweep for a payment still open at the provider.
+ *
+ * Read through `reconciliationKindOf`, like the four predicates above, so a row stamped before
+ * row 1189 - kind absent, sentence present - still answers, and a row whose kind is a typo and
+ * whose sentence is right still answers too.
+ */
+export const isPaymentUnconfirmedAtExpiry = (stamp?: ReconciliationStamp | null): boolean =>
+  reconciliationKindOf(stamp) === "payment_unconfirmed_at_expiry";
+
+/**
+ * Whether a stamp was written by the expiry sweep because the provider could not be read.
+ *
+ * A different predicate from the one above on purpose: the two rows need different work, and a
+ * screen that cannot tell them apart asks one person to do both.
+ */
+export const isProviderUnreachableAtExpiry = (stamp?: ReconciliationStamp | null): boolean =>
+  reconciliationKindOf(stamp) === "provider_unreachable_at_expiry";

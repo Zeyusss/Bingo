@@ -31,13 +31,15 @@ describe("the kind a stamp carries", () => {
       "completion_refused",
       "dispute",
       "lost_claim",
+      "payment_unconfirmed_at_expiry",
+      "provider_unreachable_at_expiry",
       "stranded_payment",
     ]);
     expect(Object.keys(RECONCILIATION_REASON_BY_KIND).sort()).toEqual([...RECONCILIATION_KINDS].sort());
-    // The four sentences are distinct. Two kinds sharing one would make the sentence
-    // ambiguous on every row stamped before the kind existed, which is the state the
-    // fallback exists for.
-    expect(new Set(Object.values(RECONCILIATION_REASON_BY_KIND)).size).toBe(4);
+    // The sentences are distinct - six of them, since row 1193 added the expiry pair. Two
+    // kinds sharing one would make the sentence ambiguous on every row stamped before the
+    // kind existed, which is the state the fallback exists for.
+    expect(new Set(Object.values(RECONCILIATION_REASON_BY_KIND)).size).toBe(6);
   });
 
   it("classifies each of the four sentences as itself", () => {

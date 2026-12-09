@@ -8,7 +8,11 @@ jest.mock("node-cron", () => ({
 
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
-  default: { orders: { findMany: jest.fn(), updateMany: jest.fn(), count: jest.fn() } },
+  default: {
+    orders: { findMany: jest.fn(), updateMany: jest.fn(), count: jest.fn() },
+    reconciliation_work_items: { findUnique: jest.fn(), create: jest.fn() },
+    $transaction: jest.fn(),
+  },
 }));
 
 jest.mock("@packages/libs/cron-lock", () => ({
@@ -43,6 +47,10 @@ import { unset } from "@packages/libs/mongo/unset";
 import { refundDecidedAtAll } from "../../apps/order-service/src/utils/refund-obligations";
 import { noCaseHoldsTheMoney } from "../../apps/order-service/src/utils/case-rules";
 import { releaseReservation } from "../../apps/order-service/src/utils/stock-reservation";
+import {
+  PAYMENT_UNCONFIRMED_AT_EXPIRY_REASON,
+  PROVIDER_UNREACHABLE_AT_EXPIRY_REASON,
+} from "@packages/utils/reconciliation-reason";
 import prisma from "@packages/libs/prisma";
 import { stripe } from "../../apps/order-service/src/controllers/order/shared";
 
@@ -267,11 +275,16 @@ describe("sweepAbandonedOrders", () => {
   const candidateCalls = () =>
     (orders.findMany as jest.Mock).mock.calls.filter(([args]) => args.where?.status === "pending_payment");
 
+  const queue = (prisma as any).reconciliation_work_items;
+
   beforeEach(() => {
     jest.clearAllMocks();
     orders.findMany.mockResolvedValue([]);
     orders.updateMany.mockResolvedValue({ count: 1 });
     orders.count.mockResolvedValue(0);
+    queue.findUnique.mockResolvedValue(null);
+    queue.create.mockResolvedValue({ id: "q_1" });
+    (prisma as any).$transaction.mockImplementation(async (fn: any) => fn(prisma));
   });
 
   it("asks for the never-tried orders first, then the tried ones by last attempt", async () => {
@@ -322,6 +335,62 @@ describe("sweepAbandonedOrders", () => {
       where: { id: "order-1" },
       data: { sweepAttemptedAt: expect.any(Date) },
     });
+    expect(orders.updateMany).not.toHaveBeenCalledWith(
+      expect.objectContaining({ data: { status: "abandoned" } }),
+    );
+  });
+
+  // Row 1193. A live intent used to be skipped forever: the order stayed pending_payment,
+  // the only trace was a warning line, and nothing owned it. It is still not abandoned - it
+  // may already be paid - but the decision now has a row, a reason code and a due time.
+  it("hands an order whose intent is still live to the reconciliation queue, and does not close it", async () => {
+    orders.findMany.mockResolvedValueOnce([
+      { id: "order-1", paymentIntentId: "pi_1", sessionId: "session-1", items: [] },
+    ]);
+    (stripe as any).paymentIntents.retrieve.mockResolvedValue({ status: "processing" });
+
+    await sweepAbandonedOrders();
+
+    expect(queue.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        queue: "order_expiry",
+        subjectId: "order-1",
+        reasonCode: "payment_unconfirmed_at_expiry",
+      }),
+    });
+    expect(orders.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ id: "order-1", status: "pending_payment" }),
+        data: expect.objectContaining({
+          reconciliationKind: "payment_unconfirmed_at_expiry",
+          reconciliationReason: PAYMENT_UNCONFIRMED_AT_EXPIRY_REASON,
+        }),
+      }),
+    );
+    expect(orders.updateMany).not.toHaveBeenCalledWith(
+      expect.objectContaining({ data: { status: "abandoned" } }),
+    );
+  });
+
+  it("hands an order the provider could not be asked to the queue with the other code", async () => {
+    orders.findMany.mockResolvedValueOnce([
+      { id: "order-1", paymentIntentId: "pi_1", sessionId: "session-1", items: [] },
+    ]);
+    (stripe as any).paymentIntents.retrieve.mockRejectedValue(new Error("stripe down"));
+
+    await sweepAbandonedOrders();
+
+    expect(queue.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ subjectId: "order-1", reasonCode: "provider_unreachable_at_expiry" }),
+    });
+    expect(orders.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          reconciliationKind: "provider_unreachable_at_expiry",
+          reconciliationReason: PROVIDER_UNREACHABLE_AT_EXPIRY_REASON,
+        }),
+      }),
+    );
     expect(orders.updateMany).not.toHaveBeenCalledWith(
       expect.objectContaining({ data: { status: "abandoned" } }),
     );

@@ -244,7 +244,10 @@ export const refundOutcome = (
         // is not written here, it is only read.
         refundedMinor: recorded > 0 ? recorded : totalMinor,
         totalMinor,
-        note: `The payment provider shows this order's payment refunded in full (${money(totalMinor)}).`,
+        // The figure the order's own write keeps, which is the larger of the two: on an order
+        // recording more back than it charged, the note would otherwise quote the total beside a
+        // row showing a bigger number on the same screen.
+        note: `The payment provider shows this order's payment refunded in full (${money(Math.max(recorded, totalMinor))}).`,
         completionRefusal:
           "The payment provider shows a refund on this payment, so completing the order would deliver it for money the buyer has had back.",
       };

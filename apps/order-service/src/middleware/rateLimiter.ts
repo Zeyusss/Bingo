@@ -35,6 +35,39 @@ export const ADMIN_CASE_LIMIT = {
     `user-${(req as any).user?.id ?? ipKeyGenerator(String((req as any).ip ?? ''), 56)}`,
 };
 
+/**
+ * The network bucket the three admin reconciliation queue routes carry in front of their guards.
+ *
+ * Two buckets, two questions: this one bounds unauthenticated load on a route that is about to read
+ * the database for whoever asks, and ADMIN_CASE_LIMIT bounds what one signed-in admin can do. They
+ * cannot be one bucket, because this one is counted before there is an account to count.
+ *
+ * 120 a minute is sized for one request per page load and one per action - the queue screen loads
+ * once in a useEffect and posts on an action, and the admin query config that does poll runs at ten
+ * minutes. If one of those routes ever gains a poll the number has to be re-sized, because a
+ * five-second poll across ten open tabs would spend the bucket on idle browsers.
+ */
+export const ADMIN_CASE_ADDRESS_LIMIT = {
+  windowMs: 60 * 1000,
+  max: 120,
+};
+
+/**
+ * The client address, in the one shape that does not count a v6 client as several: ipKeyGenerator
+ * collapses an address to its /56, which is the same reason ADMIN_CASE_LIMIT.key uses it for the
+ * fallback. Prefixed so a key from this bucket can never be read as one from an account bucket.
+ */
+export const ADMIN_CASE_ADDRESS_KEY = (req: any) =>
+  `ip-${ipKeyGenerator(String((req as any).ip ?? ''), 56)}`;
+
+/**
+ * What a refused admin is told. It names the network rather than the account on purpose: the admin
+ * who hits this may have their account bucket untouched, so "too many requests" would send them
+ * looking at the wrong limit.
+ */
+export const ADMIN_CASE_ADDRESS_MESSAGE =
+  'Too many reconciliation queue requests from this network. Please wait a minute before trying again.';
+
 interface RateLimitOptions {
   windowMs: number;
   maxRequests: number;

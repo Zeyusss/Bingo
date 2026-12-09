@@ -23,11 +23,16 @@ jest.mock("apps/admin-ui/src/utils/axiosInstance", () => ({
 
 import axiosInstance from "apps/admin-ui/src/utils/axiosInstance";
 import {
+  COMPLETION_REFUSED_RECONCILIATION_REASON,
   DEFAULT_RECONCILIATION_REASON,
   DISPUTE_RECONCILIATION_REASON,
   LOST_CLAIM_RECONCILIATION_REASON,
+  PAYMENT_UNCONFIRMED_AT_EXPIRY_REASON,
+  PROVIDER_UNREACHABLE_AT_EXPIRY_REASON,
 } from "@packages/utils/reconciliation-reason";
-import ReconciliationQueuePage from "../../apps/admin-ui/src/app/dashboard/reconciliation/page";
+import ReconciliationQueuePage, {
+  decisionOwedSentence,
+} from "../../apps/admin-ui/src/app/dashboard/reconciliation/page";
 
 const http = axiosInstance as any;
 
@@ -404,4 +409,128 @@ it("keeps a total on one line instead of breaking the figure from its currency",
   expect(figure.className).toContain("whitespace-nowrap");
   const header = screen.getByRole("columnheader", { name: "Total" });
   expect(header.className).toContain("whitespace-nowrap");
+});
+
+describe("a row whose decision is owed on the expiry queue (row 1193)", () => {
+  // The clear route refuses these two kinds now, so a complete control here would be a button
+  // that always refuses. The row stays, says what it is waiting for, and points at the screen
+  // where the decision is recorded.
+  const expiryRows = () => [
+    row({
+      id: "ord_expiry_live",
+      reconciliationKind: "payment_unconfirmed_at_expiry",
+      reconciliationReason: PAYMENT_UNCONFIRMED_AT_EXPIRY_REASON,
+    }),
+    row({
+      id: "ord_expiry_unreadable",
+      reconciliationKind: "provider_unreachable_at_expiry",
+      reconciliationReason: PROVIDER_UNREACHABLE_AT_EXPIRY_REASON,
+    }),
+    row({
+      id: "ord_completion_refused",
+      reconciliationKind: "completion_refused",
+      reconciliationReason: COMPLETION_REFUSED_RECONCILIATION_REASON,
+    }),
+  ];
+
+  for (const width of [1280, 1024]) {
+    it(`offers no complete control for either kind at ${width}px, and still offers it for completion_refused`, async () => {
+      // jsdom has no layout, so the width is a container the tree renders inside rather than a
+      // measurement: what this pins is that the same three rows render the same way at both
+      // widths, and that the control's presence does not depend on the width. The real-browser
+      // render at these two widths is the UI reviewer's.
+      respondWith(expiryRows());
+      render(
+        <div style={{ width }}>
+          <ReconciliationQueuePage />
+        </div>,
+      );
+
+      await screen.findAllByText("Decision owed");
+
+      // Two rows say the decision is owed, one row still offers the action.
+      expect(screen.getAllByText("Decision owed")).toHaveLength(2);
+      expect(screen.getAllByText("Complete order")).toHaveLength(1);
+      // And the way to the queue is a link, once per row, so a person is not left with a true
+      // refusal and nowhere to go. It is a link rather than the path in prose because the path
+      // measured 170px in a 166px note and always broke mid-word.
+      const queueLinks = screen.getAllByRole("link", { name: "Open the expiry queue" });
+      expect(queueLinks).toHaveLength(2);
+      for (const link of queueLinks) {
+        expect(link.getAttribute("href")).toBe("/dashboard/reconciliation-work");
+      }
+      // The rows themselves are not hidden: both reasons are on the screen.
+      expect(screen.getByText(/still reported this payment as open/)).toBeTruthy();
+      expect(screen.getByText(/could not be asked what this payment did/)).toBeTruthy();
+    });
+  }
+});
+
+  it("says an expiry row's reason once, in the action cell, not again in the order column", async () => {
+    // The reviewer measured the row at 273px: the stored sentence ran thirteen lines in the 144px
+    // order column at 1280 (106px at 1024) beside a 166px action cell saying the same thing in
+    // other words. Both copies are the row's own sentence, so the column copy is the one that
+    // goes. A row whose sentence is not one of ours still prints it, because that sentence is the
+    // only thing it has to say, so this also pins that the suppression did not become "print no
+    // reasons at all".
+    respondWith([
+      row({
+        id: "ord_expiry_live",
+        reconciliationKind: "payment_unconfirmed_at_expiry",
+        reconciliationReason: PAYMENT_UNCONFIRMED_AT_EXPIRY_REASON,
+      }),
+      row({
+        id: "ord_expiry_unreadable",
+        reconciliationKind: "provider_unreachable_at_expiry",
+        reconciliationReason: PROVIDER_UNREACHABLE_AT_EXPIRY_REASON,
+      }),
+      row({ id: "ord_someone_elses", reconciliationReason: "Buyer asked us to hold the units." }),
+    ]);
+    render(<ReconciliationQueuePage />);
+
+    await screen.findAllByText("Decision owed");
+    expect(screen.queryByText(PAYMENT_UNCONFIRMED_AT_EXPIRY_REASON)).toBeNull();
+    expect(screen.queryByText(PROVIDER_UNREACHABLE_AT_EXPIRY_REASON)).toBeNull();
+    expect(screen.getByText("Buyer asked us to hold the units.")).toBeTruthy();
+    // The row still says what it is waiting for, once, where the person looks for the button.
+    const live = document.getElementById("expiry-decision-owed-ord_expiry_live");
+    expect(live?.textContent).toContain("still reported this payment as open");
+    expect(live?.textContent).toContain("Open the expiry queue");
+  });
+
+describe("the sentence that stands where the button was", () => {
+  // The money reviewer's finding: decideReconciliationWorkItem writes the work item and an audit
+  // row and nothing else. Nothing reads a decided row to clear an order, and the work queue lists
+  // undecided rows only, so the person who followed the old wording came back to this same row
+  // with the same stamp on it, told to do a thing they had just done. This pins the correction
+  // rather than the topic: a case that only checked the sentence exists, or that it names the
+  // queue, passes on the false version too.
+  const sentences = [
+    decisionOwedSentence({
+      reconciliationKind: "payment_unconfirmed_at_expiry",
+      reconciliationReason: PAYMENT_UNCONFIRMED_AT_EXPIRY_REASON,
+    }),
+    decisionOwedSentence({
+      reconciliationKind: "provider_unreachable_at_expiry",
+      reconciliationReason: PROVIDER_UNREACHABLE_AT_EXPIRY_REASON,
+    }),
+  ];
+
+  it("does not promise that recording a decision clears the stamp", () => {
+    expect(sentences).toHaveLength(2);
+    for (const sentence of sentences) {
+      // Where the decision is recorded, or the person has nowhere to go. The path itself is a
+      // link beside the sentence rather than prose inside it.
+      expect(sentence).toContain("expiry queue");
+      expect(sentence).not.toContain("/dashboard/");
+      // And that recording it is not the end of the job.
+      expect(sentence).toContain("does not move this order");
+      // And no exit is named, because none exists yet: the clear route refuses these rows and no
+      // page moves them. Naming one would be the same lie in a new place.
+      expect(sentence).not.toMatch(/moved on through its own page/);
+      expect(sentence).not.toMatch(/clear this stamp/);
+      // The promise the old wording made, which was not true.
+      expect(sentence).not.toMatch(/stamp leaves with it/);
+    }
+  });
 });

@@ -13,6 +13,7 @@ jest.mock("@packages/libs/prisma", () => ({
     products: { findMany: jest.fn(), findUnique: jest.fn() },
     stock_reservations: { findMany: jest.fn(), updateMany: jest.fn() },
     audit_logs: { create: jest.fn().mockResolvedValue({}) },
+    reconciliation_work_items: { updateMany: jest.fn() },
     $transaction: jest.fn(),
     $runCommandRaw: jest.fn(),
   },
@@ -30,16 +31,28 @@ jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
   CouponCapReachedError: class CouponCapReachedError extends Error {},
 }));
 
+// The controller builds its own logger from the structured logger, not from ./shared, so the
+// mock above never sees a line this route writes. Without this the warning below could only be
+// observed through console.log, which the structured logger reaches only when sending a log
+// throws - a case asserting on the shared mock would pass with the gate present and with it
+// deleted.
+jest.mock("@packages/libs/logs/structured-logger", () => {
+  const logger = { info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() };
+  (globalThis as any).__logger = logger;
+  return { createLogger: () => logger };
+});
+
 const refundStateAtProvider = jest.fn();
 // Rows 1190/1196: the route reads the full reading, which carries why a question could not
 // be answered and the provider's amount when the money came back in part. Each case below
 // names a state, so the reading is built from it unless the case names a reading of its own.
-const refundReadingAtProvider: jest.Mock = jest.fn(async (order: any) => {
+const refundReadingDefault = async (order: any) => {
   const state = await refundStateAtProvider(order);
   // A case that names the old flat "unknown" means the read failed: that is the cause the
   // classification separates out, and it keeps every case below saying one thing.
   return state === "unknown" ? { state: "unaskable", why: "provider_read_failed" } : { state };
-});
+};
+const refundReadingAtProvider: jest.Mock = jest.fn(refundReadingDefault);
 jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
   refundStateAtProvider: (...a: any[]) => refundStateAtProvider(...a),
   refundReadingAtProvider: (...a: any[]) => refundReadingAtProvider(...a),
@@ -55,11 +68,19 @@ import {
   COMPLETION_REFUSED_RECONCILIATION_REASON,
   DEFAULT_RECONCILIATION_REASON,
   LOST_CLAIM_RECONCILIATION_REASON,
+  PAYMENT_UNCONFIRMED_AT_EXPIRY_REASON,
+  PROVIDER_UNREACHABLE_AT_EXPIRY_REASON,
   isCompletionRefusedReconciliationReason,
 } from "@packages/utils/reconciliation-reason";
 import { clearReconciliation } from "../../apps/order-service/src/controllers/order/reconciliation";
 
 const db = prisma as any;
+// The transaction handle is its own object so a case can tell a write that went through the
+// transaction from one that reached prisma directly. The clear's refund arm must use the first.
+const txClient = {
+  orders: { updateMany: jest.fn() },
+  reconciliation_work_items: { updateMany: jest.fn() },
+};
 const STAMP = new Date("2026-12-06T08:00:00.000Z");
 
 const stampedOrder = (over: Record<string, any> = {}) => ({
@@ -106,6 +127,10 @@ const messageOf = (res: any) => String(res.json.mock.calls[0]?.[0]?.message ?? "
 
 beforeEach(() => {
   jest.clearAllMocks();
+  // clearAllMocks clears calls, not implementations, so a case that names its own reading
+  // would hand it to every case after it. Re-install the derived default, which reads
+  // refundStateAtProvider and so keeps each case saying one thing.
+  refundReadingAtProvider.mockImplementation(refundReadingDefault);
   refundStateAtProvider.mockResolvedValue("none");
   captureStateAtProvider.mockResolvedValue("captured");
   db.orders.findUnique.mockResolvedValue(stampedOrder());
@@ -115,8 +140,13 @@ beforeEach(() => {
   db.products.findUnique.mockResolvedValue({ id: "p1" });
   db.products.findMany.mockResolvedValue([{ id: "p1", stock: 3 }]);
   db.$runCommandRaw.mockResolvedValue({ n: 1, ok: 1, cursor: { firstBatch: [] } });
-  db.$transaction.mockImplementation(async (fn: any) => fn(db));
+  db.$transaction.mockImplementation(async (fn: any) => fn(txClient));
+  txClient.orders.updateMany.mockResolvedValue({ count: 1 });
+  // No expiry row for these fixtures unless a case says so: a case that expects a close sets the
+  // count itself, so the default cannot let one pass without a row to close.
+  txClient.reconciliation_work_items.updateMany.mockResolvedValue({ count: 0 });
   completeOrders.mockImplementation(async (orders: any[]) => orders);
+  db.reconciliation_work_items.updateMany.mockResolvedValue({ count: 0 });
 });
 
 describe("clearing a row whose completion was refused", () => {
@@ -205,7 +235,7 @@ describe("clearing a row whose completion was refused", () => {
       db.products.findUnique.mockResolvedValue({ id: "p1" });
       db.products.findMany.mockResolvedValue([{ id: "p1", stock: 3 }]);
       db.$runCommandRaw.mockResolvedValue({ n: 1, ok: 1, cursor: { firstBatch: [] } });
-      db.$transaction.mockImplementation(async (fn: any) => fn(db));
+      db.$transaction.mockImplementation(async (fn: any) => fn(txClient));
       completeOrders.mockImplementation(async (orders: any[]) => orders);
 
       const { res } = await call();
@@ -297,6 +327,8 @@ describe("clearing a row whose completion was refused", () => {
     expect(res.status).toHaveBeenCalledWith(409);
     expect(messageOf(res)).toContain("came back in part");
     expect(completeOrders).not.toHaveBeenCalled();
+    expect(txClient.reconciliation_work_items.updateMany).not.toHaveBeenCalled();
+    expect(db.reconciliation_work_items.updateMany).not.toHaveBeenCalled();
   });
 
   // Row 1196. The live-partial shape: the provider holds this order's money in an amount,
@@ -319,6 +351,8 @@ describe("clearing a row whose completion was refused", () => {
     expect(messageOf(res)).not.toContain("could not be established");
     expect(db.orders.updateMany).not.toHaveBeenCalled();
     expect(completeOrders).not.toHaveBeenCalled();
+    expect(txClient.reconciliation_work_items.updateMany).not.toHaveBeenCalled();
+    expect(db.reconciliation_work_items.updateMany).not.toHaveBeenCalled();
   });
 
   // Row 1195. The arm order is behaviour, not preference: a completion-refused row whose
@@ -330,7 +364,7 @@ describe("clearing a row whose completion was refused", () => {
   it("closes a completion-refused row the provider reports refunded in full, without asking capture", async () => {
     refundReadingAtProvider.mockResolvedValue({ state: "succeeded" });
     captureStateAtProvider.mockResolvedValue("unknown");
-    db.orders.updateMany.mockResolvedValue({ count: 1 });
+    txClient.orders.updateMany.mockResolvedValue({ count: 1 });
 
     const { res } = await call();
 
@@ -338,11 +372,258 @@ describe("clearing a row whose completion was refused", () => {
     expect(messageOf(res)).toContain("closed as Cancelled");
     expect(captureStateAtProvider).not.toHaveBeenCalled();
     expect(completeOrders).not.toHaveBeenCalled();
-    const write = db.orders.updateMany.mock.calls[0][0];
+    // The order and its queue row are one commit: the write must go through the transaction handle,
+    // not straight to prisma.
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+    const write = txClient.orders.updateMany.mock.calls[0][0];
     expect(write.data.status).toBe("Cancelled");
     expect(write.data.needsReconciliationAt).toBeNull();
     expect(write.data.refundedMinor).toBe(45000);
     expect(write.data.refundStatus).toBe("refunded");
+  });
+});
+
+describe("clearing a row the expiry sweep stamped (row 1193)", () => {
+  // The sweep stamps a `pending_payment` order, which is one of the statuses this clear
+  // accepts, and it stamps it without establishing that money was taken. These cases run the
+  // clear itself, on the status the sweep actually writes, with a Stripe order and no refunds
+  // so the refund question comes back "none" and the capture question is what decides.
+
+  it("refuses a row whose payment the provider still reported as live, before it asks anything", async () => {
+    captureStateAtProvider.mockResolvedValue("not-captured");
+    db.orders.findUnique.mockResolvedValue(
+      stampedOrder({
+        status: "pending_payment",
+        reconciliationKind: "payment_unconfirmed_at_expiry",
+        reconciliationReason: PAYMENT_UNCONFIRMED_AT_EXPIRY_REASON,
+      }),
+    );
+
+    const { res } = await call();
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(messageOf(res)).toContain("decided on the expiry queue");
+    expect(messageOf(res)).toContain("stamp is still on it");
+    // The rule, decided: this queue never completes an expiry row, so the provider is not asked
+    // at all. Asking first made the capture answer decide something it does not decide.
+    expect(captureStateAtProvider).not.toHaveBeenCalled();
+    expect(completeOrders).not.toHaveBeenCalled();
+  });
+
+  it("refuses a row whose provider could not be asked, for the same reason and the same way", async () => {
+    captureStateAtProvider.mockResolvedValue("unknown");
+    db.orders.findUnique.mockResolvedValue(
+      stampedOrder({
+        status: "pending_payment",
+        reconciliationKind: "provider_unreachable_at_expiry",
+        reconciliationReason: PROVIDER_UNREACHABLE_AT_EXPIRY_REASON,
+      }),
+    );
+
+    const { res } = await call();
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(messageOf(res)).toContain("decided on the expiry queue");
+    expect(captureStateAtProvider).not.toHaveBeenCalled();
+    expect(completeOrders).not.toHaveBeenCalled();
+  });
+
+  it("refuses an expiry row the provider reports as captured, because this queue does not own it", async () => {
+    // This replaces a case that asserted the opposite. The completion arm it pinned could not be
+    // reached from any screen - the queue withholds the control for both expiry kinds - and a row
+    // whose payment later succeeds is completed by the webhook, which leaves this stamp where it
+    // is. So the refusal is unconditional, the provider is not asked, and the screen and the
+    // route now agree about the same row.
+    captureStateAtProvider.mockResolvedValue("captured");
+    db.orders.findUnique.mockResolvedValue(
+      stampedOrder({
+        reconciliationKind: "payment_unconfirmed_at_expiry",
+        reconciliationReason: PAYMENT_UNCONFIRMED_AT_EXPIRY_REASON,
+      }),
+    );
+
+    const { res } = await call();
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(messageOf(res)).toContain("decided on the expiry queue");
+    expect(captureStateAtProvider).not.toHaveBeenCalled();
+    expect(completeOrders).not.toHaveBeenCalled();
+  });
+
+  // The arm order on this shape is behaviour, not preference: an expiry row whose refund answer is
+  // a refusal that answers the refund question gets the expiry sentence, because the refund
+  // question is not this row's question and the refund queue owns nothing about it. Resolve the
+  // rebase the other way and this case fails on both counts - the message loses the expiry sentence
+  // and comes back with the refund one.
+  it("gives an expiry row the expiry sentence, not the refund one, when the refund answer is a refusal", async () => {
+    refundReadingAtProvider.mockResolvedValue({
+      state: "partial",
+      settledMinor: 10000,
+      liveMinor: 10000,
+      expectedMinor: 45000,
+    });
+    db.orders.findUnique.mockResolvedValue(
+      stampedOrder({
+        reconciliationKind: "payment_unconfirmed_at_expiry",
+        reconciliationReason: PAYMENT_UNCONFIRMED_AT_EXPIRY_REASON,
+      }),
+    );
+
+    const { res } = await call();
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(messageOf(res)).toContain("decided on the expiry queue");
+    expect(messageOf(res)).not.toContain("came back in part");
+    expect(captureStateAtProvider).not.toHaveBeenCalled();
+    // A refusal closed nothing, so no queue row was closed either. Asserted rather than left to
+    // absence: a close that appeared on this path would still return 409 with the same sentence.
+    expect(txClient.reconciliation_work_items.updateMany).not.toHaveBeenCalled();
+    expect(db.reconciliation_work_items.updateMany).not.toHaveBeenCalled();
+  });
+
+  // Row 1193, the other direction from 1224: the full-refund close is the one real exit an expiry
+  // row has, and it settles the money, so the queue's row must not stay undecided behind a closed
+  // order. Delete the close and this case fails with the row never written.
+  it("closes the expiry row when the money came back in full, so the queue does not keep it open", async () => {
+    refundReadingAtProvider.mockResolvedValue({ state: "succeeded" });
+    txClient.orders.updateMany.mockResolvedValue({ count: 1 });
+    txClient.reconciliation_work_items.updateMany.mockResolvedValue({ count: 1 });
+    db.orders.findUnique.mockResolvedValue(
+      stampedOrder({
+        reconciliationKind: "payment_unconfirmed_at_expiry",
+        reconciliationReason: PAYMENT_UNCONFIRMED_AT_EXPIRY_REASON,
+      }),
+    );
+
+    const { res } = await call();
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    const close = txClient.reconciliation_work_items.updateMany.mock.calls.find(
+      (c: any[]) => c[0]?.where?.subjectId === "order-1",
+    );
+    // One commit, and the row is closed inside it rather than after it.
+    expect(db.reconciliation_work_items.updateMany).not.toHaveBeenCalled();
+    expect(close).toBeDefined();
+    expect(close?.[0]?.where).toEqual(
+      expect.objectContaining({ queue: "order_expiry", subjectId: "order-1" }),
+    );
+    expect(close?.[0]?.data?.decision).toBe("payment_refunded");
+    expect(close?.[0]?.data?.decidedByType).toBe("system:refunded-in-full");
+    expect(close?.[0]?.data?.decidedBy).toBeUndefined();
+    expect(close?.[0]?.data?.decidedAt).toBeInstanceOf(Date);
+    // The note is the one the arm produced, not a sentence the close composed: it names the
+    // provider's answer and the figure that arm carries, so passing the wrong arm's note fails here
+    // rather than passing on a shared figure.
+    expect(String(close?.[0]?.data?.decisionNote)).toContain(
+      "The payment provider shows this order's payment refunded in full (450.00 EGP).",
+    );
+  });
+
+  // The provider arm quotes the figure the order's own write keeps, which is the larger of the two:
+  // an order that already records more back than it charged must not read "450.00 EGP" on the queue
+  // row beside "500.00 EGP" on the order.
+  it("quotes the order's larger figure when the provider says the refund succeeded on an over-refunded order", async () => {
+    refundStateAtProvider.mockResolvedValue("succeeded");
+    txClient.orders.updateMany.mockResolvedValue({ count: 1 });
+    txClient.reconciliation_work_items.updateMany.mockResolvedValue({ count: 1 });
+    db.orders.findUnique.mockResolvedValue(
+      stampedOrder({
+        reconciliationKind: "payment_unconfirmed_at_expiry",
+        reconciliationReason: PAYMENT_UNCONFIRMED_AT_EXPIRY_REASON,
+        refundStatus: "refunded",
+        refundedMinor: 50000,
+      }),
+    );
+
+    const { res } = await call();
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    const close = txClient.reconciliation_work_items.updateMany.mock.calls.find(
+      (c: any[]) => c[0]?.where?.subjectId === "order-1",
+    );
+    expect(String(close?.[0]?.data?.decisionNote)).toContain(
+      "The payment provider shows this order's payment refunded in full (500.00 EGP).",
+    );
+  });
+
+  // The other arm, and the reason the note is passed through rather than composed: when the order's
+  // own record is what decided the row, the note says so and carries the record's figure. A sentence
+  // written inside the close could only be true of one of these two.
+  it("carries the record's own note, with the record's figure, when the record is what closed the row", async () => {
+    refundStateAtProvider.mockResolvedValue("none");
+    txClient.orders.updateMany.mockResolvedValue({ count: 1 });
+    txClient.reconciliation_work_items.updateMany.mockResolvedValue({ count: 1 });
+    db.orders.findUnique.mockResolvedValue(
+      stampedOrder({
+        reconciliationKind: "payment_unconfirmed_at_expiry",
+        reconciliationReason: PAYMENT_UNCONFIRMED_AT_EXPIRY_REASON,
+        refundStatus: "refunded",
+        refundedMinor: 50000,
+      }),
+    );
+
+    const { res } = await call();
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    const close = txClient.reconciliation_work_items.updateMany.mock.calls.find(
+      (c: any[]) => c[0]?.where?.subjectId === "order-1",
+    );
+    const note = String(close?.[0]?.data?.decisionNote);
+    expect(note).toContain("The order records 500.00 EGP refunded of the 450.00 EGP charged.");
+    expect(note).not.toContain("payment provider");
+  });
+
+  it("closes nothing when the order's own write matched nothing, because the row goes with the order", async () => {
+    refundReadingAtProvider.mockResolvedValue({ state: "succeeded" });
+    txClient.orders.updateMany.mockResolvedValue({ count: 0 });
+    db.orders.findUnique.mockResolvedValue(
+      stampedOrder({
+        reconciliationKind: "payment_unconfirmed_at_expiry",
+        reconciliationReason: PAYMENT_UNCONFIRMED_AT_EXPIRY_REASON,
+      }),
+    );
+
+    const { res } = await call();
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(txClient.reconciliation_work_items.updateMany).not.toHaveBeenCalled();
+    expect(db.reconciliation_work_items.updateMany).not.toHaveBeenCalled();
+  });
+
+  // The gate's own case. Measured before it existed: with `&& onTheExpiryQueue` deleted from the
+  // warning condition, five suites and 81 tests stayed green, so the predicate could be removed
+  // with nothing to answer to. Both sides run here, because a not-called on its own stays green
+  // if the block is deleted instead of gated.
+  it("warns about a missing queue row only on a clear the order was on the expiry queue for", async () => {
+    const warning = (globalThis as any).__logger.warning;
+    refundReadingAtProvider.mockResolvedValue({ state: "succeeded" });
+    txClient.orders.updateMany.mockResolvedValue({ count: 1 });
+    txClient.reconciliation_work_items.updateMany.mockResolvedValue({ count: 0 });
+
+    const notExpiry = await call();
+
+    // A completion-refused row refunded in full: the order closed, no row went with it, and this
+    // order was never on the expiry queue - the ordinary shape on every other kind, and not a
+    // line worth writing.
+    expect(notExpiry.res.status).toHaveBeenCalledWith(200);
+    expect(txClient.reconciliation_work_items.updateMany).toHaveBeenCalled();
+    expect(warning).not.toHaveBeenCalled();
+
+    // The same clear on an expiry row, which is the state the line exists for.
+    warning.mockClear();
+    db.orders.findUnique.mockResolvedValue(
+      stampedOrder({
+        reconciliationKind: "payment_unconfirmed_at_expiry",
+        reconciliationReason: PAYMENT_UNCONFIRMED_AT_EXPIRY_REASON,
+      }),
+    );
+
+    const expiry = await call();
+
+    expect(expiry.res.status).toHaveBeenCalledWith(200);
+    expect(warning).toHaveBeenCalledWith(
+      expect.stringContaining("no undecided expiry queue row was closed with it"),
+    );
   });
 });
 

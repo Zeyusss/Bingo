@@ -25,6 +25,8 @@ import {
   COMPLETION_REFUSED_RECONCILIATION_REASON,
   isCompletionRefusedReconciliation,
   isLostClaimReconciliation,
+  isPaymentUnconfirmedAtExpiry,
+  isProviderUnreachableAtExpiry,
   isStrandedPaymentReconciliation,
 } from "@packages/utils/reconciliation-reason";
 import {
@@ -36,6 +38,35 @@ import { AlertTriangle, ChevronLeft, ChevronRight, Copy, RefreshCw } from "lucid
 import axiosInstance from "apps/admin-ui/src/utils/axiosInstance";
 
 const PAGE_SIZE = 20;
+
+/**
+ * Row 1193. Two stamps mean the decision is owed somewhere else.
+ *
+ * The sweep writes these when it could not establish that money was taken - the provider still
+ * reported the payment open, or the provider could not be asked at all - and the clear on this
+ * screen completes the order as Paid. The route now refuses that for both kinds, so the control
+ * here would be a button that always refuses: a lie, and the failure the reviewer found in
+ * #1131, where a true refusal told the person nothing they could do.
+ *
+ * So the row stays, says what it is waiting for, and points at the screen where the decision is
+ * recorded. Nothing on this screen writes for these rows, and nothing on the work queue moves
+ * them either: the decision is a record on the work item, and recording it does not move the
+ * order. There is no exit from this screen or that one today, and the sentence says so rather
+ * than naming one that does not exist.
+ */
+export const decisionOwedOnExpiryQueue = (row: {
+  reconciliationKind?: string | null;
+  reconciliationReason?: string | null;
+}): boolean => isPaymentUnconfirmedAtExpiry(row) || isProviderUnreachableAtExpiry(row);
+
+/** What this row is waiting for, in the words a person working it needs. */
+export const decisionOwedSentence = (row: {
+  reconciliationKind?: string | null;
+  reconciliationReason?: string | null;
+}): string =>
+  isPaymentUnconfirmedAtExpiry(row)
+    ? "The provider still reported this payment as open when the checkout window ended, so nothing here is a sale yet. The decision is owed on the expiry queue: record what the payment did there. Recording it does not move this order."
+    : "The provider could not be asked what this payment did when the checkout window ended, so nothing here is a sale yet. The decision is owed on the expiry queue: record what the payment did there. Recording it does not move this order.";
 
 export type ReconciliationQueueRow = {
   id: string;
@@ -99,6 +130,13 @@ const ownReason = (row: ReconciliationQueueRow) => {
   // paragraph because someone changed a word. A row whose sentence is not one of
   // ours still prints it, because that sentence is the only thing it has to say.
   if (isStrandedPaymentReconciliation(row)) return "";
+  // Row 1193. The two expiry sentences are said once, in the action cell where the control
+  // would have been, and they run 155 to 160 characters - thirteen lines and 208px tall in the
+  // 144px column at 1280 and the 106px column at 1024, beside a cell saying the same thing in
+  // other words. Suppressing the copy here took the two tallest rows in the queue to the two
+  // shortest. The row still says what it is waiting for; it says it once, where the person
+  // looks for the button.
+  if (isPaymentUnconfirmedAtExpiry(row) || isProviderUnreachableAtExpiry(row)) return "";
   return trimmed;
 };
 
@@ -621,6 +659,28 @@ const ReconciliationQueuePage = () => {
                             </span>
                             <p className="max-w-[18rem] text-[11px] leading-snug text-gray-500">
                               {onRecordRefusal(row)}
+                            </p>
+                          </div>
+                        ) : decisionOwedOnExpiryQueue(row) ? (
+                          <div className="flex flex-col items-end gap-1">
+                            <span className="whitespace-nowrap text-xs font-semibold text-gray-900">
+                              Decision owed
+                            </span>
+                            <p
+                              id={`expiry-decision-owed-${row.id}`}
+                              className="max-w-[18rem] text-[11px] leading-snug text-gray-500"
+                            >
+                              {decisionOwedSentence(row)}{" "}
+                              {/* The path used to be prose in this note. At 166px wide the path
+                                  alone measured 170px, so it always broke mid-word as
+                                  "/dashboard/reconciliation-" then "work:" - unreadable,
+                                  uncopyable and unclickable. A link is all three. */}
+                              <Link
+                                href="/dashboard/reconciliation-work"
+                                className="font-medium text-gray-900 underline underline-offset-2 hover:text-black focus:text-black"
+                              >
+                                Open the expiry queue
+                              </Link>
                             </p>
                           </div>
                         ) : (

@@ -36,12 +36,13 @@ export const sellerDeliveryWhere = (
 
 // The reconciliation queue's filter.
 //
-// needsReconciliationAt is written in one place - flagPaidOrdersWithoutStock,
-// when a payment lands on an order whose units were already released - and it
-// used to be read in exactly one, the single-order clear. So a stamped order was
-// findable only through the one notification that announced it, and missing that
-// notice left an order with the money taken and the stock back where nobody
-// looked.
+// needsReconciliationAt is written by four paths, named rather than counted, because a count
+// here has been wrong before: flagPaidOrdersWithoutStock (a payment landing on released stock or
+// on an order that lost its claim), the chargeback-loss stamp, the case-decision stamp, and
+// escalateUnsettledOrder when the expiry sweep cannot settle an order. It used to be read in
+// exactly one place, the single-order clear, so a stamped order was findable only through the
+// one notification that announced it, and missing that notice left an order with the money taken
+// and the stock back where nobody looked.
 //
 // `{ not: null }` is deliberate, and the opposite of the unset() convention the
 // rest of this file uses: $ne: null excludes a document that never carried the

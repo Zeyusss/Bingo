@@ -1,0 +1,400 @@
+"use client";
+
+// The orders the expiry sweep could not settle, and the two things a person can do about
+// them: take the row, and record what the payment did.
+//
+// Row 1193. The sweep hands an order to the queue instead of skipping it forever when the
+// provider still reports its payment as open at the window's end, or when the provider could
+// not be asked at all. The queue row is the record that a decision is owed; this screen is
+// where a person gives it one.
+//
+// The due time is shown and marked past when it is, because an aging row and a fresh one look
+// identical otherwise and nothing else in the system will say which is which.
+//
+// Nothing on this screen completes, cancels, expires or refunds an order. The decision is a
+// record: whatever it says has to happen happens through the order's own route, which
+// re-checks the money, the stock and the case rules. That is why the only two controls here
+// are Take it and Record decision.
+
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { formatEgp } from "@packages/utils/currency";
+import {
+  WORK_ITEM_DECISIONS,
+  decisionLabel,
+  type WorkItemDecision,
+} from "@packages/utils/reconciliation-work-decisions";
+import { AlertTriangle, ChevronLeft, ChevronRight, RefreshCw } from "lucide-react";
+import axiosInstance from "apps/admin-ui/src/utils/axiosInstance";
+
+const PAGE_SIZE = 20;
+// The same floor the route enforces. Stated here as well so the button is disabled before the
+// request rather than after it.
+export const MIN_NOTE_LENGTH = 10;
+
+export type WorkItemRow = {
+  id: string;
+  subjectId: string;
+  queue: string;
+  reasonCode: string;
+  ownerId: string | null;
+  dueAt: string;
+  createdAt: string;
+  order: {
+    id: string;
+    status: string;
+    total: number | null;
+    paymentMethod?: string | null;
+    refundStatus?: string | null;
+    user?: { id: string; name: string } | null;
+    shop?: { id: string; name: string } | null;
+  } | null;
+};
+
+/** What a person has typed about one row: the decision and the note that records why. Held
+ * together and keyed by the row it is about, so a note cannot exist without its row. */
+export type WorkDraft = {
+  id: string;
+  decision: WorkItemDecision | "";
+  note: string;
+};
+
+/** The one place a decision reaches the wire, and the only thing that decides whether it may.
+ *
+ * It refuses when there is nothing to record: no draft at all, a draft that belongs to another
+ * row, or a draft with no decision chosen. It returns whether it recorded anything, so a caller
+ * can tell the two apart, and it is exported so the rule can be exercised without a browser.
+ *
+ * The disabled attribute on the button is a hint to the browser, not a rule: this is the rule.
+ */
+export const recordDraft = (
+  draft: WorkDraft | null,
+  itemId: string,
+  onDecide: (id: string, decision: WorkItemDecision, note: string) => void,
+): boolean => {
+  if (!draft || draft.id !== itemId || !draft.decision) return false;
+  onDecide(itemId, draft.decision, draft.note.trim());
+  return true;
+};
+
+// What the queue row's code means, in a sentence. Two codes, because they are two people's
+// problems: a payment the provider still reports as open is a money question, an unreadable
+// provider is a vendor question.
+const REASON_SENTENCE: Record<string, string> = {
+  payment_unconfirmed_at_expiry:
+    "The provider still reported this order's payment as open when the checkout window ended.",
+  provider_unreachable_at_expiry:
+    "The provider could not be asked what this order's payment did when the checkout window ended.",
+};
+
+export const reasonSentence = (code: string): string =>
+  REASON_SENTENCE[code] ?? `Queued for a reason this screen does not know (${code}).`;
+
+/** How the due time reads, and whether it has passed. */
+export const dueState = (dueAt: string, now: Date): { overdue: boolean; label: string } => {
+  const ms = new Date(dueAt).getTime() - now.getTime();
+  if (!Number.isFinite(ms)) return { overdue: false, label: "Due time not recorded" };
+  const hours = Math.round(Math.abs(ms) / (60 * 60 * 1000));
+  if (ms >= 0) return { overdue: false, label: hours < 1 ? "Due now" : `Due in ${hours}h` };
+  return { overdue: true, label: hours < 1 ? "Overdue" : `Overdue by ${hours}h` };
+};
+
+export type WorkQueueProps = {
+  items: WorkItemRow[];
+  now: Date;
+  busyId?: string | null;
+  onTake: (id: string) => void;
+  onDecide: (id: string, decision: WorkItemDecision, note: string) => void;
+};
+
+export const ReconciliationWorkQueue: React.FC<WorkQueueProps> = ({
+  items,
+  now,
+  busyId = null,
+  onTake,
+  onDecide,
+}) => {
+  // The draft belongs to a row, not to the screen. It used to be three independent pieces of
+  // state - the open row's id, a decision and a note - so the note existed whether or not a row
+  // was open, and the only thing keeping one row's note off another row was a reset sitting
+  // inside the click handler that opened a row. Keyed here, a note cannot exist without the row
+  // it is about, and a draft for a row that has left the queue is never read by anything.
+  const [draft, setDraft] = useState<WorkDraft | null>(null);
+  const noteTooShort = (draft?.note ?? "").trim().length < MIN_NOTE_LENGTH;
+  // No initial selection, on purpose. payment_taken used to be the default, and it is the one
+  // value of the four that asserts money was taken: a person could open a row, type a note and
+  // record a sale without ever choosing it. The decisions module already argues this shape out
+  // for still_unknown - "a decision, with a name and a time on it, and never a default" - and
+  // the argument is stronger for the value that records a sale.
+  const noDecision = !draft?.decision;
+
+  if (items.length === 0) {
+    return (
+      <div className="rounded-lg border border-gray-200 bg-white p-6 text-sm text-gray-600">
+        Nothing is waiting. Every order the expiry sweep could not settle has a decision
+        recorded against it.
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-3">
+      <p className="text-sm text-gray-600">
+        Each row is an order whose payment was still open, or could not be read, when its
+        checkout window ended. Nothing here completes, cancels or refunds an order: record
+        what the payment did, and act on the order through its own page.
+      </p>
+      <div className="overflow-x-auto rounded-lg border border-gray-200 bg-white">
+        <table className="min-w-full text-sm">
+          <thead className="bg-gray-50 text-left text-xs uppercase tracking-wide text-gray-500">
+            <tr>
+              <th className="px-4 py-3">Order</th>
+              <th className="px-4 py-3">Why it is here</th>
+              <th className="px-4 py-3">Due</th>
+              <th className="px-4 py-3">Owner</th>
+              <th className="px-4 py-3">Decision</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-gray-100">
+            {items.map((item) => {
+              const due = dueState(item.dueAt, now);
+              const isOpen = draft?.id === item.id;
+              return (
+                <tr key={item.id} data-testid={`work-item-${item.id}`}>
+                  <td className="px-4 py-3 align-top">
+                    <div className="font-medium text-gray-900">{item.subjectId}</div>
+                    <div className="text-xs text-gray-500">
+                      {item.order
+                        ? `${item.order.status} · ${item.order.total != null ? formatEgp(item.order.total) : "no total"} · ${item.order.user?.name ?? "unknown buyer"}`
+                        : "the order row is gone; the queue row is the only record"}
+                    </div>
+                  </td>
+                  <td className="px-4 py-3 align-top text-gray-700">
+                    {reasonSentence(item.reasonCode)}
+                  </td>
+                  <td className="px-4 py-3 align-top">
+                    <span
+                      className={
+                        due.overdue
+                          ? "inline-flex items-center gap-1 rounded bg-red-50 px-2 py-0.5 text-xs font-medium text-red-700"
+                          : "text-gray-700"
+                      }
+                    >
+                      {due.overdue ? <AlertTriangle size={12} /> : null}
+                      {due.label}
+                    </span>
+                  </td>
+                  <td className="px-4 py-3 align-top text-gray-700">
+                    {item.ownerId ? (
+                      <span title={item.ownerId}>Taken</span>
+                    ) : (
+                      <button
+                        type="button"
+                        className="rounded border border-gray-300 px-2 py-1 text-xs font-medium hover:bg-gray-50"
+                        disabled={busyId === item.id}
+                        onClick={() => onTake(item.id)}
+                      >
+                        Take it
+                      </button>
+                    )}
+                  </td>
+                  <td className="px-4 py-3 align-top">
+                    {isOpen ? (
+                      <div className="space-y-2">
+                        <select
+                          aria-label="What the payment did"
+                          className="w-full rounded border border-gray-300 px-2 py-1 text-sm"
+                          value={draft?.decision ?? ""}
+                          onChange={(event) =>
+                            setDraft((current) =>
+                              current && current.id === item.id
+                                ? { ...current, decision: event.target.value as WorkItemDecision | "" }
+                                : current,
+                            )
+                          }
+                        >
+                          <option value="">Choose one</option>
+                          {WORK_ITEM_DECISIONS.map((option) => (
+                            <option key={option} value={option}>
+                              {decisionLabel(option)}
+                            </option>
+                          ))}
+                        </select>
+                        <textarea
+                          aria-label="What you found"
+                          className="w-full rounded border border-gray-300 px-2 py-1 text-sm"
+                          rows={2}
+                          placeholder="What you checked and what you found."
+                          value={draft?.note ?? ""}
+                          onChange={(event) =>
+                            setDraft((current) =>
+                              current && current.id === item.id
+                                ? { ...current, note: event.target.value }
+                                : current,
+                            )
+                          }
+                        />
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            className="rounded bg-gray-900 px-3 py-1 text-xs font-medium text-white disabled:opacity-50"
+                            disabled={noDecision || noteTooShort || busyId === item.id}
+                            onClick={() => recordDraft(draft, item.id, onDecide)}
+                          >
+                            Record decision
+                          </button>
+                          <button
+                            type="button"
+                            className="text-xs text-gray-600 underline"
+                            onClick={() => setDraft(null)}
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                        {noDecision ? (
+                          <p className="text-xs text-gray-500">
+                            Nothing is chosen for you. Pick one before recording this row.
+                          </p>
+                        ) : noteTooShort ? (
+                          <p className="text-xs text-gray-500">
+                            The note is the record of why this row left the queue.
+                          </p>
+                        ) : null}
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        className="rounded border border-gray-300 px-2 py-1 text-xs font-medium hover:bg-gray-50"
+                        onClick={() => setDraft({ id: item.id, decision: "", note: "" })}
+                      >
+                        Record what the payment did
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+};
+
+const ReconciliationWorkPage: React.FC = () => {
+  const [items, setItems] = useState<WorkItemRow[]>([]);
+  const [page, setPage] = useState(1);
+  const [totalPages, setTotalPages] = useState(1);
+  const [total, setTotal] = useState(0);
+  const [loading, setLoading] = useState(false);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const now = useMemo(() => new Date(), [items]);
+
+  const load = useCallback(async (nextPage: number) => {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await axiosInstance.get("/order/api/admin-reconciliation-work-items", {
+        params: { page: nextPage, limit: PAGE_SIZE },
+        withCredentials: true,
+      });
+      setItems(res.data.items ?? []);
+      setTotalPages(Math.max(1, res.data.totalPages ?? 1));
+      setTotal(res.data.total ?? 0);
+    } catch (loadError: any) {
+      setError(loadError?.response?.data?.message ?? "The queue could not be read.");
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    load(page);
+  }, [load, page]);
+
+  const take = async (id: string) => {
+    setBusyId(id);
+    setError(null);
+    try {
+      await axiosInstance.post(`/order/api/admin-reconciliation-work-items/${id}/take`, {}, { withCredentials: true });
+      await load(page);
+    } catch (takeError: any) {
+      setError(takeError?.response?.data?.message ?? "That row could not be taken.");
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const decide = async (id: string, decision: WorkItemDecision, note: string) => {
+    setBusyId(id);
+    setError(null);
+    try {
+      await axiosInstance.post(
+        `/order/api/admin-reconciliation-work-items/${id}/decide`,
+        { decision, note },
+        { withCredentials: true },
+      );
+      await load(page);
+    } catch (decideError: any) {
+      setError(decideError?.response?.data?.message ?? "That decision could not be recorded.");
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  return (
+    <div className="p-6">
+      <div className="mb-4 flex items-center justify-between">
+        <div>
+          <h1 className="text-xl font-semibold text-gray-900">Expiry decisions</h1>
+          <p className="text-sm text-gray-600">
+            {total} row{total === 1 ? "" : "s"} waiting for a person.
+          </p>
+        </div>
+        <button
+          type="button"
+          className="inline-flex items-center gap-2 rounded border border-gray-300 px-3 py-1.5 text-sm"
+          onClick={() => load(page)}
+          disabled={loading}
+        >
+          <RefreshCw size={14} className={loading ? "animate-spin" : ""} />
+          Refresh
+        </button>
+      </div>
+
+      {error ? (
+        <div className="mb-4 rounded border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+          {error}
+        </div>
+      ) : null}
+
+      <ReconciliationWorkQueue items={items} now={now} busyId={busyId} onTake={take} onDecide={decide} />
+
+      {totalPages > 1 ? (
+        <div className="mt-4 flex items-center justify-center gap-3 text-sm">
+          <button
+            type="button"
+            className="inline-flex items-center gap-1 rounded border border-gray-300 px-2 py-1 disabled:opacity-50"
+            onClick={() => setPage((current) => Math.max(1, current - 1))}
+            disabled={page <= 1}
+          >
+            <ChevronLeft size={14} /> Previous
+          </button>
+          <span className="text-gray-600">
+            Page {page} of {totalPages}
+          </span>
+          <button
+            type="button"
+            className="inline-flex items-center gap-1 rounded border border-gray-300 px-2 py-1 disabled:opacity-50"
+            onClick={() => setPage((current) => Math.min(totalPages, current + 1))}
+            disabled={page >= totalPages}
+          >
+            Next <ChevronRight size={14} />
+          </button>
+        </div>
+      ) : null}
+    </div>
+  );
+};
+
+export default ReconciliationWorkPage;
