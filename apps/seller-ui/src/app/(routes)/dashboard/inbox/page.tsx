@@ -155,7 +155,32 @@ const ChatPageInner = () => {
         ...prev,
         [conversationId]: { page: 1, hasMore: !!res.data.hasMore },
       }));
-      return res.data.messages.reverse();
+      const pageOne = res.data.messages.reverse();
+      // A failed bubble is kept, because this refetch cannot know whether its
+      // words reached the server: the history endpoint does not return
+      // clientMessageId, so there is no id to join a bubble to a row. What it can
+      // compare is what the seller sees - the content, and the instant the bubble
+      // was drawn, which is the send instant and lands within a second of the
+      // stored row's createdAt. A bubble whose message is in this page was stored
+      // after all, with the echo lost between the write and the socket, so it
+      // goes and the server row is what the thread shows. What is left stays at
+      // the bottom, wearing its failure, until the seller retries it.
+      const cachedThread = queryClient.getQueryData<any[]>(["messages", conversationId]) ?? [];
+      const unsent = cachedThread.filter((msg: any) => {
+        if (!msg?.failed) return false;
+        const sentAt = Date.parse(msg?.createdAt);
+        return !pageOne.some((row: any) => {
+          if (row?.id === msg?.id) return true;
+          if (String(row?.content ?? "") !== String(msg?.content ?? "")) return false;
+          const storedAt = Date.parse(row?.createdAt);
+          return (
+            Number.isFinite(sentAt) &&
+            Number.isFinite(storedAt) &&
+            Math.abs(storedAt - sentAt) <= 1000
+          );
+        });
+      });
+      return [...pageOne, ...unsent];
     },
     enabled: !!conversationId,
     staleTime: 2 * 60 * 1000,
@@ -462,6 +487,107 @@ const ChatPageInner = () => {
     }
   };
 
+  // Row 1402. A send the socket took and never answered is the failure this page
+  // could not see. WebSocket.send() only throws while the socket is CONNECTING;
+  // on CLOSING or CLOSED it discards the data without a word, so the try/catch
+  // this page carried could not fire on the arm it described - and nothing awaits
+  // the handler anyway. The bubble this tab drew stayed in the thread as if the
+  // message had gone, the composer was already emptied and the seller believed
+  // they had replied.
+  //
+  // What the page can hold the service to is its answer: every stored message is
+  // echoed back to its sender carrying the clientMessageId of the bubble that
+  // asked (apps/chatting-service/src/websocket.ts, the sender's NEW_MESSAGE), and
+  // a refused one is answered with the ERROR frame handled below.
+  //
+  // Ten seconds, not six, the window the buyer's inbox uses and for the same
+  // reason: a false "not sent" invites a duplicate, which is visible and can be
+  // deleted, while waiting costs nothing anyone notices - and it is safe because
+  // a late answer settles the same bubble instead of contradicting a line already
+  // on screen.
+  //
+  // What the window does when it closes is mark that bubble failed, not remove
+  // it. The bubble holds the words, so there is one object and its state is what
+  // changes; removing it would leave the text nowhere but the composer, where a
+  // seller typing their next message would swallow it.
+  const SEND_ACK_TIMEOUT_MS = 10000;
+  const pendingAcks = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+
+  const settleAck = useCallback((clientMessageId?: string) => {
+    if (!clientMessageId) return;
+    const timer = pendingAcks.current.get(clientMessageId);
+    if (timer) {
+      clearTimeout(timer);
+      pendingAcks.current.delete(clientMessageId);
+    }
+  }, []);
+
+  const armAck = useCallback(
+    (clientMessageId: string, target: string) => {
+      const existing = pendingAcks.current.get(clientMessageId);
+      if (existing) clearTimeout(existing);
+      pendingAcks.current.set(
+        clientMessageId,
+        setTimeout(() => {
+          pendingAcks.current.delete(clientMessageId);
+          const cached = queryClient.getQueryData<any[]>(["messages", target]) ?? [];
+          // Only a bubble still on screen and still unconfirmed is this timer's
+          // to settle. An echo, a rejection, or the refetch a reconnect runs may
+          // already have answered for it, and then there is nothing to say.
+          const stillPending = cached.some(
+            (msg: any) => msg?.id === clientMessageId && msg?.isOptimistic && !msg?.failed
+          );
+          if (!stillPending) return;
+          queryClient.setQueryData(["messages", target], (old: any = []) =>
+            old.map((msg: any) =>
+              msg?.id === clientMessageId ? { ...msg, failed: true } : msg
+            )
+          );
+        }, SEND_ACK_TIMEOUT_MS)
+      );
+    },
+    [queryClient]
+  );
+
+  // The bubble holds the words, so a retry sends them again under the id they
+  // already have. Storage is keyed on [conversationId, clientMessageId]
+  // (apps/chatting-service/src/websocket.ts), so a retry of a message that did
+  // land answers with the stored row instead of storing it twice.
+  const handleRetryMessage = useCallback(
+    (msg: any) => {
+      if (!selectedChat || !seller || !msg?.id) return;
+      if (!ws || ws.readyState !== WebSocket.OPEN) {
+        setSendError("Chat is reconnecting. Your message was not sent. Try again when connected.");
+        return;
+      }
+      const target = selectedChat.conversationId;
+      queryClient.setQueryData(["messages", target], (old: any = []) =>
+        old.map((row: any) => (row?.id === msg.id ? { ...row, failed: false } : row))
+      );
+      armAck(msg.id, target);
+      ws.send(
+        JSON.stringify({
+          fromUserId: seller.id,
+          toUserId: selectedChat.user.id,
+          conversationId: target,
+          messageBody: msg.content,
+          senderType: "seller",
+          clientMessageId: msg.id,
+        })
+      );
+    },
+    [selectedChat, seller, ws, queryClient, armAck]
+  );
+
+  // A timer that outlives the page has nothing left to settle.
+  useEffect(
+    () => () => {
+      pendingAcks.current.forEach((timer) => clearTimeout(timer));
+      pendingAcks.current.clear();
+    },
+    []
+  );
+
   useEffect(() => {
     if (!ws) return;
 
@@ -473,6 +599,12 @@ const ChatPageInner = () => {
     // from the same helpers rather than being written a second time here.
     const handleSendFailure = (frame: any) => {
       const failure = readSendFailure(frame);
+      // No settleAck here, and that is deliberate rather than an omission: the
+      // frame takes the bubble out of the thread below (setQueryData(kept)), so
+      // when the window closes the timer finds no bubble under that id and says
+      // nothing. armAck also clears any timer already running for the id before
+      // it arms a new one, so a retry cannot be settled by the previous send's
+      // clock. Adding the call back would be a line no test can distinguish.
       const target = failure.conversationId || conversationId;
       const cached = target
         ? queryClient.getQueryData<any[]>(["messages", target])
@@ -520,6 +652,9 @@ const ChatPageInner = () => {
       }
       if (data.type === "NEW_MESSAGE") {
         const newMsg = data?.payload;
+        // Only the sender's own echo carries the id of the bubble that asked;
+        // that is the answer the ack timer is waiting for.
+        settleAck(typeof newMsg?.clientMessageId === "string" ? newMsg.clientMessageId : undefined);
         if (newMsg.conversationId === conversationId) {
           queryClient.setQueryData(
             ["messages", conversationId],
@@ -624,7 +759,7 @@ const ChatPageInner = () => {
     return () => {
       ws.onmessage = null;
     };
-  }, [ws, conversationId, queryClient, sendSeen]);
+  }, [ws, conversationId, queryClient, sendSeen, settleAck]);
 
   const handleChatSelect = (chat: any) => {
     setChats((prev) =>
@@ -658,10 +793,10 @@ const ChatPageInner = () => {
 
     // Row 466: the id of the bubble this tab draws, sent with the message. The
     // echo of a send names it, so one echo settles one bubble instead of taking
-    // every optimistic bubble in the thread off the screen. Nothing on this page
-    // resends a message: there is no retry, no queue and no send-failure handler,
-    // so the id is not a deduplication key for a retry - the server's own index
-    // still holds that.
+    // every optimistic bubble in the thread off the screen. Row 1402: the one
+    // thing that resends a message is a failed bubble's own retry, and it reuses
+    // this id on purpose - the server keys storage on it, so a retry of a message
+    // that did land answers with the stored row rather than storing it twice.
     const tempMessageId = `temp_${Date.now()}_${Math.random()}`;
     const payload = {
       fromUserId: seller.id,
@@ -685,22 +820,10 @@ const ChatPageInner = () => {
       (old: any = []) => [...old, optimisticMessage]
     );
 
-    try {
-      ws.send(JSON.stringify(payload));
-    } catch {
-      // The socket can leave OPEN between the check above and this call - it is
-      // closing, or the page is going away. Without this, the throw left the
-      // optimistic bubble on screen with no error and nothing behind it, and the
-      // composer had already been emptied.
-      queryClient.setQueryData(
-        ["messages", selectedChat.conversationId],
-        (old: any = []) => old.filter((msg: any) => msg.id !== tempMessageId)
-      );
-      setSendError(
-        "Chat is reconnecting. Your message was not sent. Try again when connected."
-      );
-      return;
-    }
+    // Armed before the frame goes, so a send that is discarded on the way out is
+    // already being waited on.
+    armAck(tempMessageId, selectedChat.conversationId);
+    ws.send(JSON.stringify(payload));
 
     // Sending is reading: whatever the thread is showing has been seen.
     markSeen(
@@ -752,22 +875,8 @@ const ChatPageInner = () => {
       (old: any = []) => [...old, optimisticMessage]
     );
 
-    try {
-      ws.send(JSON.stringify(payload));
-    } catch {
-      // The socket can leave OPEN between the check above and this call - it is
-      // closing, or the page is going away. Without this, the throw left the
-      // bubble on screen as if the image had gone, with no error and nothing
-      // behind it.
-      queryClient.setQueryData(
-        ["messages", selectedChat.conversationId],
-        (old: any = []) => old.filter((msg: any) => msg.id !== tempMessageId)
-      );
-      setSendError(
-        "Chat is reconnecting. Your image was not sent. Try again when connected."
-      );
-      return;
-    }
+    armAck(tempMessageId, selectedChat.conversationId);
+    ws.send(JSON.stringify(payload));
 
     setChats((prevChats) =>
       prevChats.map((chat) =>
@@ -1016,7 +1125,9 @@ const ChatPageInner = () => {
                           msg.senderType === "seller"
                             ? "bg-blue-600 text-white shadow-md"
                             : "bg-white text-slate-900 border border-slate-200 shadow-sm"
-                        } ${msg.messageType === "image" ? "p-2" : "px-4 py-3"} rounded-2xl max-w-full break-words`}
+                        } ${msg.messageType === "image" ? "p-2" : "px-4 py-3"} rounded-2xl max-w-full break-words ${
+                          msg.failed ? "ring-2 ring-red-300 ring-offset-1" : ""
+                        }`}
                       >
                         {msg.messageType === "image" || isImageMessage(msg.content) ? (
                           isImageMessage(messageText(msg.content)) || isImageMessage(messageText(msg.text)) ? (
@@ -1061,14 +1172,26 @@ const ChatPageInner = () => {
                             hour: "2-digit",
                             minute: "2-digit",
                           })}
-                        {msg.senderType === "seller" && msg.id && (
+                        {msg.failed ? (
+                          // Nothing was stored, so there is nothing to delete;
+                          // what the bubble needs is a way to send it again.
                           <button
                             type="button"
-                            onClick={() => handleDeleteMessage(msg.id)}
-                            className="ml-2 text-slate-400 hover:text-red-500"
+                            onClick={() => handleRetryMessage(msg)}
+                            className="ml-2 font-medium text-red-600 underline hover:text-red-700"
                           >
-                            Delete
+                            Not sent. Tap to retry.
                           </button>
+                        ) : (
+                          msg.senderType === "seller" && msg.id && (
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteMessage(msg.id)}
+                              className="ml-2 text-slate-400 hover:text-red-500"
+                            >
+                              Delete
+                            </button>
+                          )
                         )}
                       </div>
                     </div>

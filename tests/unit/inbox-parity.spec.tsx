@@ -784,20 +784,24 @@ describe("paging belongs to the thread, not to the page", () => {
   });
 });
 
-// The mark path already guards its ws.send, because the socket can leave OPEN
-// between the check and the call. The two sends that carry a message did not,
-// so a throw left the optimistic bubble on screen as if it had gone.
-describe("a send the socket refuses takes its bubble back", () => {
+// Row 1402: the mark path already guards its ws.send, and the two sends that
+// carry a message used to wrap theirs in a try/catch. That catch could not fire
+// on the arm it described - WebSocket.send only throws while the socket is
+// CONNECTING, and on CLOSING or CLOSED it discards the data without a word - so
+// a send the server never answered left the bubble looking sent, the composer
+// empty and nobody told. The window on the bubble is what settles that now: the
+// words stay on the bubble, marked, with the failure line attached to it.
+describe("a send the socket takes and never answers keeps its words on the bubble", () => {
   for (const [label, click, bubble] of [
     ["message", "send", "hello there"],
     ["image", "send-image", "http://img.example/x.png"],
   ] as const) {
-    it(`${label}: says it was not sent and removes the bubble`, async () => {
+    it(`${label}: marks the bubble instead of losing the send`, async () => {
       socket.readyState = WebSocket.OPEN;
       context.wsReady = true;
-      socket.send = jest.fn(() => {
-        throw new Error("socket closed");
-      });
+      // The socket takes the frame and answers nothing.
+      socket.send = jest.fn();
+      jest.useFakeTimers();
       render(<SellerInbox />);
       await settle();
 
@@ -810,16 +814,28 @@ describe("a send the socket refuses takes its bubble back", () => {
       fireEvent.click(screen.getByText(click));
       await settle();
 
-      const shown =
-        label === "message"
-          ? screen.queryByText(bubble)
-          : document.querySelector(`img[src="${bubble}"]`);
-      expect(shown).toBeNull();
-      expect(screen.getByRole("alert").textContent).toBe(
-        label === "message"
-          ? "Chat is reconnecting. Your message was not sent. Try again when connected."
-          : "Chat is reconnecting. Your image was not sent. Try again when connected.",
-      );
+      // While the window is open nothing is claimed either way.
+      expect(screen.queryByText("Not sent. Tap to retry.")).toBeNull();
+
+      await act(async () => {
+        jest.advanceTimersByTime(10000);
+      });
+      await settle();
+
+      // The bubble is still in the thread, wearing its failure, with the words
+      // still on it - and the composer was not refilled, so there is no second
+      // copy of the message for the seller to send by accident.
+      expect(screen.getByText("Not sent. Tap to retry.")).toBeTruthy();
+      if (label === "message") {
+        // The sidebar's last line carries the same words, so the row is what is
+        // checked, not the text anywhere on the page.
+        const rows = Array.from(document.querySelectorAll("[data-message-id]"));
+        expect(rows.some((row) => (row.textContent || "").includes("hello there"))).toBe(true);
+      } else {
+        expect(document.querySelector(`img[src="${bubble}"]`)).toBeTruthy();
+      }
+      expect((screen.getByLabelText("draft") as HTMLInputElement).value).toBe("");
+      jest.useRealTimers();
     });
   }
 });
