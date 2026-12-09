@@ -48,26 +48,29 @@ admin's token is not accepted on a buyer's or seller's request. The route admits
 authenticated role; the check does not. The other four are GETs and read only.
 
 recommendation-service has one route in its whole routes directory:
-GET /get-recommendation-products, running cookieParser, isAuthenticated,
-hasUserAccount, requireBrowserOrigin and its own limiter. There is no mutating
-route under that mount, which is why the alert lands on the parser.
+POST /get-recommendation-products, running cookieParser, isAuthenticated,
+hasUserAccount, requireBrowserOrigin, userCsrf and its own limiter. It writes the
+caller's cached picks, and the POST carries the same role-scoped CSRF check as the
+chatting-service writes. The route-level origin check also remains necessary because
+this service has no origin backstop. The recommendation alert was valid for the old
+GET/parser chain; the method and CSRF gap described by that alert are fixed at
+f5444f0f. If a scan still reports it, check whether the alert predates that commit
+rather than treating the old GET description as current evidence.
 
 Six routes are all this service serves under the mount. One root GET in main.ts
 sits outside it, returns a static string and writes nothing, so there is no route
 outside the mount with a session or a write on it - which is the question the
 enumeration above would otherwise leave open.
 
-So neither alert is closed as a gap and neither is dismissed as noise. They stay
-open with this enumeration as the record, and the recommendation one closes when
-that route becomes a POST: a GET that writes is the real defect underneath it -
-the handler rewrites the caller's cached picks - and CSRF cannot cover it, which
-is why requireBrowserOrigin is on the chain. The conversion is scheduled work
-because it moves the route method, its caller in the user-ui and the spec that
-pins it; until then the origin check is what the route has, and that choice is
-written here rather than left to be rediscovered.
+The chatting-service mount alert remains a separate item to assess against its
+route inventory. The recommendation alert described the old GET that wrote the
+caller's cached picks; f5444f0f changed that route to POST and added userCsrf after
+the guards. The route retains requireBrowserOrigin because recommendation-service
+has no origin backstop. Do not carry the old GET finding forward as an open gap; if
+the scanner still shows the alert, confirm whether it has refreshed against the
+fixed route before changing or dismissing it.
 
-What would make this wrong, and each of these is a reason to treat the alert as a
-real finding: a mutating route added under either mount without a role-scoped CSRF
-check; a route that reads a refresh cookie without isAuthenticated in front of it;
-or another GET that writes, anywhere, since no CSRF check can protect a method the
-browser sends on its own.
+What would make either alert a real finding: a mutating route added under either
+mount without a role-scoped CSRF check; a route that reads a refresh cookie without
+isAuthenticated in front of it; or another GET that writes, anywhere, since no CSRF
+check can protect a method the browser sends on its own.
