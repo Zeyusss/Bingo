@@ -134,6 +134,15 @@ beforeEach(() => {
   db.notifications.create.mockResolvedValue({});
 });
 
+// The any-order branch reads every order on the session (no status filter); the
+// pre-split read asks for the completable statuses. The fake tells them apart by the
+// where clause, so each case only has to say what the session holds.
+const sessionRowsRead = (rows: any[]) => {
+  db.orders.findMany.mockImplementation(async (args: any) =>
+    args?.where?.sessionId && !args.where.status ? rows : [],
+  );
+};
+
 describe("payment_intent.succeeded webhook", () => {
   it("marks the order paid and takes stock in one transaction", async () => {
     const { res } = await run();
@@ -291,12 +300,9 @@ describe("payment_intent.succeeded webhook", () => {
   });
 
   it("acknowledges a duplicate when the session's orders were already handled", async () => {
-    db.orders.findMany.mockResolvedValue([]);
-    // The sweep-cancelled lookup asks for status Cancelled; this session has no
-    // such order, so the handler must fall through to the duplicate ack.
-    db.orders.findFirst.mockImplementation(async (args: any) =>
-      args?.where?.status === "Cancelled" ? null : { id: "order-1", paymentIntentId: "pi_1" },
-    );
+    // The session-wide read answers the orders the branch decides on; the pre-split
+    // read filters by status and finds nothing to complete.
+    sessionRowsRead([{ id: "order-1", paymentIntentId: "pi_1", status: "Paid", refundStatus: null }]);
 
     const { res } = await run();
 
@@ -308,20 +314,13 @@ describe("payment_intent.succeeded webhook", () => {
   // queues its refund. A webhook that lands afterwards must not reopen it: a paid
   // order with a refund pending is worse than either outcome alone.
   it("does not reopen an order the sweep already cancelled and queued for a refund", async () => {
-    db.orders.findMany.mockResolvedValue([]);
-    const sweepCancelled = {
-      id: "order-1",
-      paymentIntentId: "pi_1",
-      status: "Cancelled",
-      refundStatus: "pending",
-    };
-    // The session holds a Paid sibling as well, so the unordered findFirst may
-    // hand back either one: the branch has to ask for the cancelled order itself.
-    db.orders.findFirst.mockImplementation(async (args: any) =>
-      args?.where?.status === "Cancelled"
-        ? sweepCancelled
-        : { id: "order-2", paymentIntentId: "pi_1", status: "Paid" },
-    );
+    // The session holds a Paid sibling as well, so the branch has to see both: the
+    // sweep-cancelled order is the one carrying a refund status, and the sibling is
+    // what makes a single arbitrary row the wrong read.
+    sessionRowsRead([
+      { id: "order-2", paymentIntentId: "pi_1", status: "Paid", refundStatus: null },
+      { id: "order-1", paymentIntentId: "pi_1", status: "Cancelled", refundStatus: "pending" },
+    ]);
 
     const { res } = await run();
 
@@ -334,8 +333,7 @@ describe("payment_intent.succeeded webhook", () => {
   });
 
   it("flags a second paid intent for reconciliation instead of marking it processed", async () => {
-    db.orders.findMany.mockResolvedValue([]);
-    db.orders.findFirst.mockResolvedValue({ id: "order-1", paymentIntentId: "pi_other" });
+    sessionRowsRead([{ id: "order-1", paymentIntentId: "pi_other", status: "Paid", refundStatus: null }]);
     db.users.findFirst = db.users.findFirst || jest.fn();
     db.users.findFirst.mockResolvedValue({ id: "admin-1" });
     db.notifications = db.notifications || { create: jest.fn() };

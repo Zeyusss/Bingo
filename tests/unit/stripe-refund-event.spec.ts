@@ -1342,13 +1342,13 @@ describe("payment_intent.payment_failed and payment_intent.canceled", () => {
 // re-check the money at Stripe.
 describe("payment_intent.succeeded, a second charge for a session", () => {
   it("queues the duplicate payment for the reconciliation sweep", async () => {
-    db.orders.findMany.mockResolvedValue([]);
-    db.orders.findFirst.mockResolvedValue({
-      id: "o1",
-      paymentIntentId: "pi_other",
-      status: "Paid",
-      refundStatus: null,
-    });
+    // The any-order branch reads the session's orders directly; the pre-split read
+    // finds nothing to complete.
+    db.orders.findMany.mockImplementation(async (args: any) =>
+      args?.where?.sessionId && !args.where.status
+        ? [{ id: "o1", paymentIntentId: "pi_other", status: "Paid", refundStatus: null }]
+        : [],
+    );
 
     const { res } = await run(
       { id: "pi_2", metadata: { sessionId: "sess-1", userId: "u1" }, amount: 25000 },

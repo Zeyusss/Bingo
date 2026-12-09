@@ -686,26 +686,37 @@ export const createOrder = async (
         // orders at all means the state is broken (or the webhook beat the
         // order creation): answering 200 would mark the event processed and
         // Stripe would never retry, leaving money with no order.
-        const anyOrder = await prisma.orders.findFirst({
+        // Every order on the session, read explicitly rather than one arbitrary row.
+        // findFirst has no order-by, so a session holding a Paid order beside a
+        // Cancelled one could answer with either and this branch would depend on row
+        // order. One read answers all three questions the branches below ask: an order
+        // holding a different intent, a cancelled order a refund path owns, and a
+        // cancelled order nothing owns.
+        const sessionOrders = await prisma.orders.findMany({
           where: { sessionId },
-          select: { id: true, paymentIntentId: true, status: true, refundStatus: true },
+          select: {
+            id: true,
+            paymentIntentId: true,
+            status: true,
+            refundStatus: true,
+            refundedMinor: true,
+            refundOwedMinor: true,
+            chargebackLostAt: true,
+            chargebackLostMinor: true,
+          },
         });
-        // Asked for explicitly rather than read off anyOrder: findFirst has no
-        // order-by, so a session holding a Paid order beside the sweep-cancelled
-        // one could return the Paid one, skip the branch below and mark this
-        // delivery an ordinary duplicate.
-        const sweepCancelled = await prisma.orders.findFirst({
-          where: { sessionId, status: "Cancelled", refundStatus: { isSet: true } },
-          select: { id: true, paymentIntentId: true, refundStatus: true },
-        });
+        const anyOrder = sessionOrders[0];
         if (anyOrder) {
           // Duplicate deliveries of the SAME intent are normal; a DIFFERENT
           // intent succeeding for a session that already has its orders means
           // a second charge with nothing attached to it. Acknowledge so
           // Stripe stops retrying, but route it to reconciliation instead of
           // marking it processed.
-          const handledIntent = anyOrder.paymentIntentId;
-          if (handledIntent && handledIntent !== paymentIntent.id) {
+          const handledOrder = sessionOrders.find(
+            (order) => order.paymentIntentId && order.paymentIntentId !== paymentIntent.id
+          );
+          if (handledOrder) {
+            const handledIntent = handledOrder.paymentIntentId;
             logger.error(
               `Second paid intent ${paymentIntent.id} for session ${sessionId}; the order holds ${handledIntent}. Money taken with no order - needs reconciliation.`
             );
@@ -745,13 +756,19 @@ export const createOrder = async (
             }
             return res.status(200).json({ received: true });
           }
-          // The paid-intent sweep cancels a charged order whose webhook never
-          // arrived and queues its refund. That refund belongs to the refund
-          // job, and nothing here may reopen the order: a reopened order with a
-          // refund pending is worse than either outcome alone. The status filter
-          // above is what makes this true; the branch exists so the next reader
-          // does not have to infer it from a missing row.
-          if (sweepCancelled && sweepCancelled.paymentIntentId === paymentIntent.id) {
+          // A cancelled order that carries a refund on its record is owned by the
+          // refund path: the paid-intent sweep cancels with refundStatus "pending" in
+          // the same write (order-lifecycle.job.ts:393-396), and the refund job reads
+          // that status back (settle-pending-refund.ts:358). Nothing here may reopen
+          // the order - a reopened order with a refund pending is worse than either
+          // outcome alone - so this delivery is answered without touching it.
+          const sweepCancelled = sessionOrders.find(
+            (order) =>
+              order.status === "Cancelled" &&
+              order.paymentIntentId === paymentIntent.id &&
+              (Boolean(order.refundStatus) || hasRefundOnRecord(order))
+          );
+          if (sweepCancelled) {
             logger.warning(
               `Late succeeded webhook for session ${sessionId} (paymentIntent ${paymentIntent.id}): order ${sweepCancelled.id} was already cancelled with refundStatus ${sweepCancelled.refundStatus} by the paid-intent sweep; completing nothing.`
             );
@@ -767,27 +784,50 @@ export const createOrder = async (
           // Falling through used to log "already handled", mark the event
           // processed and answer 200 - a charge no row, no queue and no person
           // knew about, and no redelivery could revisit.
+          //
+          // What separates this from a delivery that really was handled is whether
+          // the money was ever accounted for, not whether the row carries this
+          // intent. A cancelled order carrying its own intent is the ordinary shape
+          // here: checkout stamps the intent on every pending order of the session
+          // (payment.ts:822-826), an expiry decision can then cancel one of them
+          // without ever writing that field back, and the payment lands on a row
+          // that is not waiting for it. So the gate names completion and the two
+          // ways a cancelled row can still be accounted for:
+          //   - a sibling order on the same intent was completed, which is a
+          //     multi-shop cart where this one order was cancelled and the money
+          //     paid for the rest;
+          //   - the row records a lost chargeback, where the bank already returned
+          //     the money and the cancellation writes no refund status on purpose
+          //     (order-cancel.ts:109-118).
           const tookMoney =
             Number(
               (paymentIntent as any).amount_received ?? (paymentIntent as any).amount ?? 0,
             ) > 0;
-          if (
-            anyOrder.status === "Cancelled" &&
-            !anyOrder.refundStatus &&
-            anyOrder.paymentIntentId !== paymentIntent.id &&
-            tookMoney
-          ) {
+          const completedOnThisIntent = sessionOrders.some(
+            (order) => order.status === "Paid" && order.paymentIntentId === paymentIntent.id
+          );
+          const unaccounted = !completedOnThisIntent && tookMoney
+            ? sessionOrders.filter(
+                (order) =>
+                  order.status === "Cancelled" &&
+                  !order.refundStatus &&
+                  !hasRefundOnRecord(order) &&
+                  !chargebackLossRecorded(order)
+              )
+            : [];
+          if (unaccounted.length > 0) {
+            const orderIds = unaccounted.map((order) => order.id);
             logger.error(
-              `Payment ${paymentIntent.id} succeeded for session ${sessionId}, whose order ${anyOrder.id} is Cancelled and records neither this intent nor a refund. Nothing was completed and nothing was refunded: needs a person.`
+              `Payment ${paymentIntent.id} succeeded for session ${sessionId}, whose order(s) ${orderIds.join(", ")} are Cancelled and record neither this intent as paid nor a refund. Nothing was completed and nothing was refunded: needs a person.`
             );
             await notifyAdminsAboutPaidOrders({
-              orderIds: [anyOrder.id],
+              orderIds,
               total:
                 Number((paymentIntent as any).amount_received ?? (paymentIntent as any).amount ?? 0) / 100,
               sessionId,
               paymentIntentId: paymentIntent.id,
               title: "Paid order was cancelled before it completed",
-              message: `Payment ${paymentIntent.id} for checkout session ${sessionId} landed on order ${anyOrder.id}, which is cancelled and records neither this payment nor a refund. Nothing was completed and nothing was refunded. Decide whether to refund the buyer.`,
+              message: `Payment ${paymentIntent.id} for checkout session ${sessionId} landed on order(s) ${orderIds.join(", ")}, which are cancelled and record neither this payment nor a refund. Nothing was completed and nothing was refunded. Decide whether to refund the buyer.`,
             });
             try {
               await recordReconciliation({
@@ -799,7 +839,7 @@ export const createOrder = async (
                   Number(
                     (paymentIntent as any).amount_received ?? (paymentIntent as any).amount ?? 0,
                   ) || null,
-                orderIds: [anyOrder.id],
+                orderIds,
               });
             } catch (queueError) {
               logger.error(
