@@ -1,6 +1,12 @@
 {
   "$comment": "The register of scripts in scripts/: every one is either wired into a ci.yml step or declared with the reason it is not. scripts/check-guard-manifest.js enforces it and fails closed - a script with no entry is a finding, not a pass. Every guard also states what it covers and what it does not, because a gate's presence is not coverage: the unit suite is the clearest case, since ts-jest runs with diagnostics off and isolatedModules on and only the spec type-check step compiles tests/unit, so a green unit suite is not by itself evidence that the code under it compiles. tests/unit/guard-manifest.spec.ts proves the checker catches each way an entry can be wrong.",
   "scripts": {
+    "check-commit-identity.js": {
+      "kind": "tool",
+      "why": "A pre-push check, not a build check: it reads the commits a push would send, so it needs a range that exists only on the machine doing the push. ci.yml checks out one head with no reliable origin/master to compare against, so a step there would either read nothing and pass or read commits that are already on master and fail. It is run before every push and the merge protocol in docs/commit-identity.md requires its exit code and range in the merge report.",
+      "covers": "Every commit in the range it is given: author and committer must both be Zeyad Ali <dght839@gmail.com>, the subject must end in (#<pr number>), no co-authored-by trailer, and no agent named as an author in the subject or on a trailer-shaped line. It exits 0 clean, 1 on any refusal naming which of the conditions failed and on which commit, and 2 when it cannot read the range.",
+      "doesNotCover": "History it is not pointed at: it is a check at the push boundary, not a guarantee about what is already on master, and the three commits named in docs/commit-identity.md stay as they are until the user asks for them to be rewritten. It cannot see a commit made after it runs, and it does not check what GitHub displays - a commit it passes can still be shown against a different account if the email were changed."
+    },
     "count-guard-check.js": {
       "kind": "guard",
       "step": "Guarded writes read their count",
