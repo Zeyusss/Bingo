@@ -120,7 +120,11 @@ it("says nothing has moved when the wallet has no rows", async () => {
 
   renderPage();
 
-  await waitFor(() => expect(screen.getAllByText("0.00 EGP").length).toBeGreaterThanOrEqual(2));
+  // One 0.00, not two: the waiting card no longer prints a figure for a wait nothing is in
+  // (row 1220), so the headline is the only zero on the page and the card says what is true.
+  await waitFor(() => expect(screen.getByText("0.00 EGP")).toBeTruthy());
+  expect(screen.getAllByText("0.00 EGP").length).toBe(1);
+  expect(screen.getByText(/Nothing of yours is waiting on us/)).toBeTruthy();
   expect(screen.getByText(/Nothing has moved yet/)).toBeTruthy();
 });
 
@@ -129,6 +133,10 @@ it("does not break on a response that carries no statement at all", async () => 
 
   renderPage();
 
-  await waitFor(() => expect(screen.getAllByText("0.00 EGP").length).toBeGreaterThanOrEqual(2));
+  // One 0.00, not two: the waiting card no longer prints a figure for a wait nothing is in
+  // (row 1220), so the headline is the only zero on the page and the card says what is true.
+  await waitFor(() => expect(screen.getByText("0.00 EGP")).toBeTruthy());
+  expect(screen.getAllByText("0.00 EGP").length).toBe(1);
+  expect(screen.getByText(/Nothing of yours is waiting on us/)).toBeTruthy();
   expect(screen.getByText(/Nothing has moved yet/)).toBeTruthy();
 });

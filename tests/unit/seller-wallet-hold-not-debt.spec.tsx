@@ -108,6 +108,10 @@ it("shows the request on the waiting card, which is where the 1,000 now appears"
     availableMinor: 0,
     owedMinor: 0,
     pendingRequestMinor: 100000,
+    // The card prints the split the endpoint sends (row 1220): this request is pending, so its
+    // 1,000 is waiting on a decision and not on a payment.
+    awaitingDecisionMinor: 100000,
+    awaitingPaymentMinor: 0,
     heldMinor: 100000,
     refundReservedMinor: 0,
   });

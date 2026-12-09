@@ -38,7 +38,7 @@ import { escalateCaseToAdmin, refusalFollowUp } from "../../utils/case-escalatio
 import { pickCaseOwner } from "../../utils/case-owner";
 import { orderTotalMinor, refundedMinorRefusal, releaseRefundedMinor, withRefundedMinor } from "../../utils/order-refund-record";
 import { SELLER_ENTRY, walletBalanceOf } from "@packages/utils/seller-ledger";
-import { COUNTED_TOWARD_CAPS } from "@packages/utils/seller-withdrawal";
+import { COUNTED_TOWARD_CAPS, withdrawalWaitSplitOf } from "@packages/utils/seller-withdrawal";
 import { formatEgp } from "@packages/utils/currency";
 import { heldMinorForShop, readShopLedger, reservedRefundHoldMinorForShop } from "../../utils/seller-ledger-write";
 
@@ -902,13 +902,12 @@ export const reopenCase = async (req: Request, res: Response, next: NextFunction
           reservedRefundHoldMinorForShop(shopId, tx),
           tx.withdrawal_requests.findMany({
             where: { shopId, status: { in: [...COUNTED_TOWARD_CAPS] } },
-            select: { id: true, amountMinor: true },
+            select: { id: true, status: true, amountMinor: true },
           }),
         ]);
-        const pendingRequestMinor = (pendingRows as any[]).reduce(
-          (sum, other) => sum + Math.max(0, Math.round(Number(other.amountMinor) || 0)),
-          0,
-        );
+        // The one definition of what the cap statuses sum to (row 1220), read here through
+        // the transaction's own client so the answer cannot come from outside it.
+        const pendingRequestMinor = withdrawalWaitSplitOf(pendingRows as any[]).countedTowardCapsMinor;
         const availableMinor = walletBalanceOf(ledgerRows as any[], {
           now,
           heldMinor,

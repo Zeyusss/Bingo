@@ -1,6 +1,6 @@
 import prisma from "@packages/libs/prisma";
 import { walletBalanceOf } from "@packages/utils/seller-ledger";
-import { COUNTED_TOWARD_CAPS } from "@packages/utils/seller-withdrawal";
+import { COUNTED_TOWARD_CAPS, withdrawalWaitSplitOf } from "@packages/utils/seller-withdrawal";
 import {
   heldMinorForShop,
   reservedRefundHoldMinorForShop,
@@ -27,13 +27,12 @@ export const shopWalletFigures = async (shopId: string): Promise<ShopWalletFigur
     reservedRefundHoldMinorForShop(shopId),
     prisma.withdrawal_requests.findMany({
       where: { shopId, status: { in: [...COUNTED_TOWARD_CAPS] } },
-      select: { amountMinor: true },
+      select: { status: true, amountMinor: true },
     }),
   ]);
-  const pendingRequestMinor = pendingRequests.reduce(
-    (sum: number, row: any) => sum + Math.max(0, Math.round(Number(row.amountMinor) || 0)),
-    0,
-  );
+  // One definition of what these rows sum to, shared with the seller's own route (row 1220):
+  // the admin's figure and the seller's figure are the same subtraction.
+  const pendingRequestMinor = withdrawalWaitSplitOf(pendingRequests as any[]).countedTowardCapsMinor;
   const balance = walletBalanceOf(rows, {
     now: new Date(),
     heldMinor,
