@@ -12,7 +12,7 @@ import Pagination from 'apps/seller-ui/src/shared/components/pagination/Paginati
 import FilterControls from 'apps/seller-ui/src/shared/components/filters/FilterControls'
 import { usePaginationAndFilters } from 'apps/seller-ui/src/hooks/usePaginationAndFilters'
 import { formatEgp } from "@packages/utils/currency";
-import { DELIVERY_STATUSES } from "@packages/utils/delivery-status";
+import { DELIVERY_STATUSES, deliveryClassOf } from "@packages/utils/delivery-status";
 import { ORDER_STATUSES, orderStatusLabel } from "@packages/utils/order-status";
 import { shortOrderId } from "apps/seller-ui/src/shared/utils/short-order-id";
 
@@ -113,17 +113,12 @@ const OrdersTable = () => {
       accessorKey: "deliveryStatus",
       header: "Delivery",
       cell: ({ row }: any) => (
-        <span className={`px-2.5 py-0.5 rounded-full text-xs font-semibold ${
-          row.original.deliveryStatus === "Delivered"
-            ? "bg-green-100 text-green-800"
-            : row.original.deliveryStatus === "Out for Delivery"
-            ? "bg-blue-100 text-blue-800"
-            : row.original.deliveryStatus === "Shipped"
-            ? "bg-purple-100 text-purple-800"
-            : row.original.deliveryStatus === "Packed"
-            ? "bg-yellow-100 text-yellow-800"
-            : "bg-gray-100 text-gray-800"
-        }`}>
+        // The colour is the shared map's answer, not a second one built here
+        // (row 216): this cell had its own chain, and it disagreed with
+        // DELIVERY_CLASS in three arms - Shipped purple against blue, Packed
+        // yellow against indigo, Out for Delivery blue against orange - so the
+        // same delivery read one way in this table and another everywhere else.
+        <span className={`px-2.5 py-0.5 rounded-full text-xs font-semibold ${deliveryClassOf(row.original.deliveryStatus)}`}>
           {/* "Cancelled" in the payment column already says the order was
               cancelled; a delivery cell printing the same word beside it read
               as one fact twice. The delivery word now names what it is. */}

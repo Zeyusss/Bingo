@@ -33,24 +33,22 @@ jest.mock("react-hot-toast", () => ({
   toast: { success: jest.fn(), error: jest.fn() },
 }));
 
-const rows = [
-  {
-    id: "aaaaaa111111222233334444",
-    status: "pending_payment",
-    deliveryStatus: "Ordered",
-    total: 80,
-    createdAt: "2026-12-01T10:00:00Z",
-    user: { name: "Nour" },
-  },
-  {
-    id: "bbbbbb111111222233334444",
-    status: "abandoned",
-    deliveryStatus: "Ordered",
-    total: 80,
-    createdAt: "2026-12-01T10:00:00Z",
-    user: { name: "Guest" },
-  },
+const row = (id: string, status: string, deliveryStatus: string) => ({
+  id,
+  status,
+  deliveryStatus,
+  total: 80,
+  createdAt: "2026-12-01T10:00:00Z",
+  user: { name: "Nour" },
+});
+
+let rows = [
+  row("aaaaaa111111222233334444", "pending_payment", "Ordered"),
+  row("bbbbbb111111222233334444", "abandoned", "Ordered"),
 ];
+const withRows = (list: any[]) => {
+  rows = list;
+};
 
 jest.mock("@tanstack/react-query", () => ({
   __esModule: true,
@@ -70,8 +68,15 @@ jest.mock("apps/seller-ui/src/utils/axiosInstance", () => ({
 }));
 
 import OrdersTable from "../../apps/seller-ui/src/app/(routes)/dashboard/orders/page";
+import { DELIVERY_CLASS } from "@packages/utils/delivery-status";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  withRows([
+    row("aaaaaa111111222233334444", "pending_payment", "Ordered"),
+    row("bbbbbb111111222233334444", "abandoned", "Ordered"),
+  ]);
+});
 
 describe("seller order list status column", () => {
   it("says the checkout is waiting for payment, not the token", () => {
@@ -92,5 +97,38 @@ describe("seller order list status column", () => {
     expect(within(table).getByText("Closed without payment")).toBeTruthy();
     expect(within(table).queryByText("abandoned")).toBeNull();
     expect(screen.queryByText("abandoned")).toBeNull();
+  });
+});
+
+// Row 216. The Delivery cell built its own colour chain, and it disagreed with
+// the shared map in three arms. This asserts the class the shared map gives,
+// rather than a colour name copied out of the page: a spec that repeated the
+// page's own literals would agree with the bug.
+describe("seller order list delivery column", () => {
+  it("takes each delivery state's colour from the shared map", () => {
+    withRows([
+      row("cccccc111111222233334444", "Paid", "Shipped"),
+      row("dddddd111111222233334444", "Paid", "Packed"),
+      row("eeeeee111111222233334444", "Paid", "Out for Delivery"),
+      row("ffffff111111222233334444", "Paid", "Delivered"),
+      row("gggggg111111222233334444", "Cancelled", "Cancelled"),
+    ]);
+    render(<OrdersTable />);
+
+    const table = screen.getByRole("table");
+    const cases: [string, keyof typeof DELIVERY_CLASS][] = [
+      ["Shipped", "Shipped"],
+      ["Packed", "Packed"],
+      ["Out for Delivery", "Out for Delivery"],
+      ["Delivered", "Delivered"],
+      ["Delivery cancelled", "Cancelled"],
+    ];
+
+    for (const [word, status] of cases) {
+      const cell = within(table).getByText(word);
+      expect(cell.className).toBe(
+        `px-2.5 py-0.5 rounded-full text-xs font-semibold ${DELIVERY_CLASS[status]}`,
+      );
+    }
   });
 });
