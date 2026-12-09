@@ -4809,10 +4809,14 @@ export const settleManualOrderRefund = async (
         // alone wrote 0 on that arm, and a row reading "refunded" with 0 committed
         // is priced by netRevenueOf's first branch at the whole order: revenue on
         // the one row where the money went back.
-        const goneBackMinor = Math.max(
-          owedMinor,
-          Math.max(0, Math.round(Number(order.refundSettledMinor ?? 0)))
-        );
+        // GUARD, not a fix for a reachable row. Owed plus settled is what has gone back
+        // after this payout; max(owed, settled) undercounts it. The shape that shows the
+        // difference (no refundedMinor, settled above zero) is unreachable through every
+        // current writer, because each one sets refundedMinor in the same guarded write
+        // that sets refundSettledMinor. It stays correct for a future writer that sets
+        // the marker without the amount.
+        const goneBackMinor =
+          owedMinor + Math.max(0, Math.round(Number(order.refundSettledMinor ?? 0)));
         if (amountMissing) {
           await tx.orders.updateMany({
             where: {
