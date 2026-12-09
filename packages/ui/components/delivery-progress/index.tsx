@@ -10,7 +10,17 @@ import { DELIVERY_STEPS, type DeliveryProgress as Progress } from "@packages/uti
 // all: a cancelled delivery, the one moment the page most needs to say
 // something, said nothing (row 892). The three answers here are exhaustive, so
 // there is no index left for a status to fall out of.
-export const DeliveryProgress = ({ progress }: { progress: Progress }) => {
+// `audience` decides one sentence only: the seller's page tells the seller to
+// check the admin panel, and the admin's page cannot, because the reader is
+// already there. Everything else is one component for both screens, so the two
+// cannot describe the same delivery differently (row 1431).
+export const DeliveryProgress = ({
+  progress,
+  audience = "seller",
+}: {
+  progress: Progress;
+  audience?: "seller" | "admin";
+}) => {
   if (progress.kind === "cancelled") {
     return (
       <div
@@ -44,8 +54,9 @@ export const DeliveryProgress = ({ progress }: { progress: Progress }) => {
             This order&apos;s delivery status is not one this page knows
           </p>
           <p className="text-sm text-amber-700 font-[Work Sans]">
-            Nothing here can tell you how far it has got. Check the order in the
-            admin panel before promising the buyer anything.
+            {audience === "admin"
+              ? "Nothing here can tell you how far it has got."
+              : "Nothing here can tell you how far it has got. Check the order in the admin panel before promising the buyer anything."}
           </p>
         </div>
       </div>

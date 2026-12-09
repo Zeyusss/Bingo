@@ -7,6 +7,8 @@ import { formatEgp } from "@/utils/format-currency";
 import CaseRefundPanel from "./CaseRefundPanel";
 import { orderCouponUsedLabel, orderDiscountLine, orderDiscountParts } from "../../../utils/order-discount-line";
 import { adminRefundStateWord } from "../../../utils/order-refund-state";
+import { DELIVERY_STEPS, deliveryProgressOf } from "@packages/utils/delivery-status";
+import DeliveryProgressCard from "packages/ui/components/delivery-progress";
 
 
 interface OrderItem {
@@ -58,14 +60,6 @@ interface Order {
   items: OrderItem[];
 }
 
-const statuses = [
-  "Ordered",
-  "Packed",
-  "Shipped",
-  "Out for Delivery",
-  "Delivered"
-];
-
 const fallbackImg = "/placeholder.png";
 
 const Toast = ({ message, type, onClose }: { message: string; type: 'success' | 'error'; onClose: () => void }) => (
@@ -79,8 +73,8 @@ const Toast = ({ message, type, onClose }: { message: string; type: 'success' | 
 
 const Stepper = ({ current }: { current: number }) => (
   <div className="flex flex-col sm:flex-row items-center gap-4 sm:gap-0 w-full">
-    {statuses.map((step, idx) => {
-      const isDelivered = current === statuses.length - 1 && idx === current;
+    {DELIVERY_STEPS.map((step, idx) => {
+      const isDelivered = current === DELIVERY_STEPS.length - 1 && idx === current;
       const isActive = idx === current && !isDelivered;
       const isCompleted = idx < current || isDelivered;
       return (
@@ -93,7 +87,7 @@ const Stepper = ({ current }: { current: number }) => (
             </div>
             <span className={`mt-2 text-xs font-semibold ${isCompleted ? 'text-green-600' : isActive ? 'text-blue-600' : 'text-gray-400'}`}>{step}</span>
           </div>
-          {idx !== statuses.length - 1 && (
+          {idx !== DELIVERY_STEPS.length - 1 && (
             <div className={`hidden sm:block flex-1 h-1 mx-1 rounded-full transition-all duration-200
               ${idx < current ? 'bg-green-500' : idx === current ? 'bg-blue-400' : 'bg-gray-200'}`}
             />
@@ -182,11 +176,22 @@ const Page = () => {
   }
 
 
-  const currentStatusIdx = statuses.indexOf(order.deliveryStatus);
-  // A cancelled order cannot move: the API refuses it, so the control says so
-  // instead of offering five statuses that all come back as an error.
+  // Where the delivery is, read from the one list the API and both screens share.
+  // This page kept its own five names, and that second opinion is how it came to
+  // show "Ordered" for a delivery that was cancelled (row 1431).
+  const deliveryProgress = deliveryProgressOf(order.deliveryStatus);
+  const currentStatusIdx =
+    deliveryProgress.kind === "step" ? deliveryProgress.index : -1;
+  // A cancelled order cannot move: the route refuses it whichever field carries
+  // the word. Nothing here offers a way back - reviving a cancelled delivery is
+  // an operator decision that does not exist yet (row 1419).
   const isCancelled =
-    order.status === "Cancelled" || order.deliveryStatus === "Cancelled";
+    order.status === "Cancelled" || deliveryProgress.kind === "cancelled";
+  // A stored value outside the vocabulary. The route can still take such an
+  // order to the first step - its own comment says it is "recovered, not
+  // stranded" - so the control names the value it read and offers that one step.
+  const unknownStatus =
+    deliveryProgress.kind === "unrecognised" ? order.deliveryStatus : null;
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-gray-950 to-gray-900 pb-10">
@@ -208,22 +213,54 @@ const Page = () => {
         {/* Stepper */}
         <section className="mb-10">
           <div className="bg-gray-800/80 rounded-xl shadow-lg p-6">
+            {/* A delivery that is not walking the steps gets the same card the
+                seller's page draws, from one component, so the two screens cannot
+                describe the same fact differently (row 1431). The step case keeps
+                this page's own drawing. */}
             <div className="mb-6">
-              <Stepper current={currentStatusIdx} />
+              {deliveryProgress.kind === "step" ? (
+                <Stepper current={currentStatusIdx} />
+              ) : (
+                <DeliveryProgressCard progress={deliveryProgress} audience="admin" />
+              )}
             </div>
             <div className="flex flex-col sm:flex-row items-center gap-4">
+              {isCancelled ? (
+                // No control at all: a disabled select says "you may not", and the
+                // truth is that nobody can, because the route refuses every change
+                // to a cancelled order and no route reopens one. It carries no
+                // "Update Delivery Status" heading either, for the same reason
+                // (row 1431).
+                <span data-testid="status-cancelled" className='text-sm text-gray-300'>
+                  Nothing on this screen can put it back.
+                </span>
+              ) : (
+              <>
               <label htmlFor="status-select" className='text-sm font-semibold text-gray-300'>
                 Update Delivery Status:
               </label>
               <select
                 id="status-select"
                 ref={statusSelect}
-                value={order.deliveryStatus}
+                value={unknownStatus ?? order.deliveryStatus}
                 onChange={handleStatusChange}
-                disabled={updating || isCancelled}
-                className='border border-gray-700 bg-gray-900 text-gray-200 px-4 py-2 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 transition duration-150 min-w-[180px]'
+                disabled={updating}
+                className={`border border-gray-700 bg-gray-900 text-gray-200 px-4 py-2 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 transition duration-150 ${
+                  // Room for "Stored:" in front of a free-string value; at 180px it
+                  // clipped to "Stored: Returne" at 1280 (row 1431).
+                  unknownStatus !== null ? "min-w-[240px]" : "min-w-[180px]"
+                }`}
               >
-                {statuses.map((status, idx) => (
+                {unknownStatus !== null && (
+                  // "Stored:" and not the bare value: a select reads as the current
+                  // choice, so a bare "Returned" in a picker of steps reads as a
+                  // step name. The prefix cannot be read that way and the sentence
+                  // beside the control says the rest (row 1431).
+                  <option value={unknownStatus} disabled>
+                    Stored: {unknownStatus}
+                  </option>
+                )}
+                {DELIVERY_STEPS.map((status, idx) => (
                   <option
                     key={status}
                     value={status}
@@ -242,9 +279,12 @@ const Page = () => {
                   </option>
                 ))}
               </select>
-              {isCancelled && (
-                <span className='text-xs text-gray-400'>
-                  This order was cancelled and cannot change status.
+              </>
+              )}
+              {unknownStatus !== null && (
+                <span data-testid="status-unknown" className='text-xs text-gray-400'>
+                  Its stored status is not a delivery step this page knows. Choosing Ordered puts
+                  the order back on the ladder.
                 </span>
               )}
               {updating && <Loader2 className='animate-spin w-4 h-4 text-blue-500 ml-2' />}

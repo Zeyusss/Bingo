@@ -13,6 +13,7 @@ Everything here is presentation only: no data fetching, no app state, no routing
 | `modal.tsx` | Dialog that takes `isOpen` and `onClose` |
 | `table.tsx` | Table and its parts (header, body, row, head, cell, caption) |
 | `logo.tsx` | The square Bingo mark |
+| `components/delivery-progress/` | A delivery's progress as a card or the five-step stepper, fed by the answer from `@packages/utils/delivery-status` rather than an index |
 
 `cn` (class name merge helper) lives in `packages/utils/cn.ts`.
 
