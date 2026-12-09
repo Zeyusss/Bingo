@@ -1269,20 +1269,25 @@ await check("a live refund nobody can attribute stops another one being issued",
   // Live, no order id, and not this order's amount: it cannot be attributed to
   // anyone, which is exactly the case that must not be retried.
   stripeStub.seedRefund(intentId, { status: "succeeded", amount: Math.round(total * 100) + 500, metadata: null });
-  // The first attempt declines, so the cancel goes down the recovery path.
-  stripeStub.failNextCreates(intentId, 1);
 
+  // No create is attempted at all, and that is the change this flow now pins. The route
+  // used to send first and discover this afterwards: the create declined, the recovery
+  // path asked the provider, found a live refund it could not attribute, and left the
+  // order Cancelled with a pending refund. The pre-send check asks before anything is
+  // sent, so the answer arrives with no create in the log - a stronger guarantee than
+  // "we sent one and it failed", and the reason no decline is staged here any more.
   const before = stripeStub.calls.length;
   const r = await call("PUT", `/order/api/cancel-order/${order.id}`, { jar: userJar });
   expectStatus(r, [200], "cancel with an unattributable live refund");
   const creates = stripeStub.calls.slice(before).filter((c) => c.method === "POST" && c.path === "/v1/refunds");
-  expect(creates.length === 1, `${creates.length} refund creates, expected only the declined attempt`);
-  expect(creates[0].failed === true, "the only create was not the declined attempt");
+  expect(creates.length === 0, `${creates.length} refund creates, expected none`);
 
   const settled = await prisma.orders.findUnique({ where: { id: order.id } });
   expect(settled.status === "Cancelled", `order status is ${settled.status}`);
-  expect(settled.refundStatus === "pending", `refund status is ${settled.refundStatus}, expected pending`);
-  expect(r.json?.refund?.pending === true, `the response says ${JSON.stringify(r.json?.refund)}`);
+  // Manual, not pending: nothing was sent and no machine will send it, so the row goes in
+  // front of a person instead of the sweep that only looks for pending refunds.
+  expect(settled.refundStatus === "manual", `refund status is ${settled.refundStatus}, expected manual`);
+  expect(r.json?.refund?.manual === true, `the response says ${JSON.stringify(r.json?.refund)}`);
   const back = await prisma.products.findUnique({ where: { id: product.id } });
   expect(back.stock === sold.stock + quantity, `stock is ${back.stock}, expected ${sold.stock + quantity}`);
 });

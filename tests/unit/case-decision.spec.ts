@@ -83,6 +83,26 @@ jest.mock("../../apps/order-service/src/utils/payment-provider", () => ({
   resolveProvider: jest.fn(),
 }));
 
+// The refund arm under test is the one that ships, so the case below drives the real
+// processRefund instead of a return value invented in the test. Only the provider's own
+// API is faked: the refunds list is the call the pre-send check makes, and a rate limit is
+// the answer that used to come back as "pending".
+const mockStripeRefundList = jest.fn();
+jest.mock(
+  "stripe",
+  () =>
+    class StripeMock {
+      refunds = { create: jest.fn(), list: mockStripeRefundList };
+      paymentIntents = {
+        retrieve: jest.fn(async () => ({
+          transfer_data: { destination: "acct_1" },
+          application_fee_amount: 0,
+        })),
+      };
+    },
+  { virtual: true },
+);
+
 // The completion a keep-the-money decision re-runs (row 729). Mocked because
 // what it does is proved in its own specs; what is asserted here is that the
 // decision asks for it, with the claim that makes the sale stand.
@@ -291,6 +311,41 @@ describe("a provider that answers that nothing moved is a failure, not a decisio
     const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
     expect(result).toMatchObject({ ok: false, code: 400, reason: "unknown_method" });
     expect(prisma.__tx.order_cases.updateMany).not.toHaveBeenCalled();
+  });
+});
+
+describe("a provider that could not be read leaves the decision open", () => {
+  it("records the refund as owed, not as money that is on its way", async () => {
+    // The real processRefund, so this pins what the shipped arm does to a decision rather
+    // than what a stub returns. A rate limit on the pre-send check is the answer that means
+    // nobody read the provider; if it came back as "pending", REFUND_STATUSES_THAT_MOVED_MONEY
+    // would record the buyer's refund as sent and commit the decision with nothing sent.
+    const { processRefund } = require("../../apps/order-service/src/utils/processRefund");
+    // A card order: a cash one answers "no payment to refund" before the provider is ever
+    // asked, so the arm under test would never run.
+    prisma.orders.findUnique.mockResolvedValue({
+      ...order,
+      paymentMethod: "Credit Card",
+      paymentIntentId: "pi_case_unreadable",
+    });
+    provider((args: any) =>
+      processRefund(args.order, { amountMinor: args.amountMinor, idempotencyKey: args.idempotencyKey }),
+    );
+    mockStripeRefundList.mockRejectedValue(
+      Object.assign(new Error("rate limited"), { type: "StripeRateLimitError" }),
+    );
+
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+    expect(result).toMatchObject({ ok: true, refundStatus: "manual_pending" });
+    // "pending" is the status that counts as money moved; "manual_pending" is the one that
+    // puts the row in front of a person.
+    expect(moneyMovedByRefundStatus("manual_pending")).toBe(false);
+    expect(prisma.__tx.order_cases.updateMany).toHaveBeenCalledWith({
+      where: expect.objectContaining({ id: "case-1" }),
+      data: expect.objectContaining({ refundStatus: "manual_pending" }),
+    });
+    expect(prisma.__tx.ledger_entries.create).not.toHaveBeenCalled();
   });
 });
 

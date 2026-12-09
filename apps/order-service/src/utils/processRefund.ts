@@ -220,11 +220,19 @@ export const processRefund = async (
       };
     }
     if (already === "provider-unreadable") {
+      // Not "pending": pending already means the provider holds this refund and is
+      // settling it, and this answer means nobody read the provider at all. On a rate
+      // limit or a 5xx the old answer walked through the case path as money moved -
+      // refundStatus "pending" is in REFUND_STATUSES_THAT_MOVED_MONEY, so the decision
+      // committed with the buyer's money recorded as sent while nothing was sent and no
+      // sweep would look again. "manual" is the true answer: nothing was sent and a
+      // person has to check the provider and settle it, which every caller records.
       return {
         refunded: false,
-        pending: true,
+        pending: false,
+        manual: true,
         message:
-          "The payment provider could not be read, so no refund was sent; the next check asks again.",
+          "The payment provider could not be read, so no refund was sent; a person has to check the provider and settle it.",
       };
     }
     if (already === "provider-refused" || already === "partial" || already === "unattributable") {

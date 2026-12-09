@@ -76,7 +76,12 @@ it("sends nothing when the provider cannot be read, because nothing is known", a
 
   expect(create).not.toHaveBeenCalled();
   expect(result.refunded).toBe(false);
-  expect(result.pending).toBe(true);
+  // Manual, not pending. Pending already means the provider holds this refund and is
+  // settling it; this answer means nobody read the provider. The difference is not
+  // wording: a case decision records "pending" as money moved and commits, while
+  // "manual" leaves the decision open with a person to settle it.
+  expect(result.pending).toBe(false);
+  expect(result.manual).toBe(true);
 });
 
 it("still sends the ordinary refund when the provider holds nothing for this order", async () => {

@@ -550,6 +550,26 @@ describe("row 668: the dispute's refund sentence agrees with the copy module", (
     expect(noticeFor("seller-1")).toContain(REFUND_WAITING_TIME);
   });
 
+  // The provider could not be read, so nothing was sent and no machine will send it: the
+  // pre-send check answers manual. Both parties must read that the refund is owed, not that
+  // it is on its way - "accepted and is still settling" describes a refund the provider
+  // holds, and on an answer nobody got it is false in the direction that costs the buyer.
+  it("says the refund is owed, not on its way, when the provider could not be read", async () => {
+    mockProcessRefund.mockResolvedValue({
+      refunded: false,
+      pending: false,
+      manual: true,
+      message:
+        "The payment provider could not be read, so no refund was sent; a person has to check the provider and settle it.",
+    });
+    await run("cancel-refund", card);
+
+    for (const receiver of ["buyer-1", "seller-1"]) {
+      expect(noticeFor(receiver)).toContain("the automatic refund did not go through");
+      expect(noticeFor(receiver)).not.toContain("accepted and is still settling");
+    }
+  });
+
   // The notice goes to both parties, so one state needs two voices: the buyer
   // reads about their own money, the seller about the buyer's. The module already
   // keeps a buyer and a seller variant of the manual-refund promise for exactly
