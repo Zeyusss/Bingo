@@ -332,6 +332,35 @@ describe("closing a lost chargeback", () => {
     });
   });
 
+  it("clears the disputed refund status from the order when the loss close succeeds", async () => {
+    // The first write records the lost chargeback and clears the reconciliation stamp.
+    // The second, conditional write removes only the dispute handler's `disputed`
+    // marker. Preserve the order document here so the assertion checks the resulting
+    // state, not just that an updateMany call was shaped to request a clear.
+    const persistedOrder = lostChargebackOrder({ refundStatus: "disputed" });
+    db.orders.findUnique.mockResolvedValue(persistedOrder);
+    db.orders.updateMany.mockImplementation(async ({ where, data }: any) => {
+      if (where.refundStatus && persistedOrder.refundStatus !== where.refundStatus) {
+        return { count: 0 };
+      }
+      if (where.needsReconciliationAt && !persistedOrder.needsReconciliationAt) {
+        return { count: 0 };
+      }
+      Object.assign(persistedOrder, data);
+      return { count: 1 };
+    });
+
+    const { res } = await call(undefined, persistedOrder);
+
+    expect(statusOf(res)).toBe(200);
+    expect(persistedOrder).toMatchObject({
+      status: "Paid",
+      needsReconciliationAt: null,
+      refundStatus: null,
+      chargebackLostMinor: 48700,
+    });
+  });
+
   it("refuses an order whose refund is marked manual, and sends it to a person", async () => {
     // "manual" is also what the sweep writes over a pending refund it could not
     // confirm, so the row may be a refund whose status was lost rather than a
