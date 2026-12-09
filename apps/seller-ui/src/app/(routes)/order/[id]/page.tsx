@@ -283,7 +283,7 @@ const Page = () => {
         <section className="mb-10">
           <div className="bg-white rounded-2xl shadow-lg p-6 border border-orange-100">
             <div className="mb-6">
-              <DeliveryProgress progress={deliveryProgress} />
+              <DeliveryProgress progress={deliveryProgress} audience="seller" />
             </div>
             <div className="flex flex-col sm:flex-row items-center gap-4">
               {deliveryCancelled ? (
