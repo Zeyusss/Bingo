@@ -280,41 +280,49 @@ describe("the reconciliation queue screen", () => {
     expect(screen.queryByText("Complete order")).toBeNull();
   });
 
+  // Row 1077: the amount and the reason are collected in one confirmation that prints the
+  // order and the shop, instead of the two prompts these cases used to drive. The two
+  // assertions are the ones they always made - the figure goes on the wire in minor units,
+  // and a figure above the order sends nothing - read off the panel that replaced them.
   it("sends what the bank took, in minor units, to the chargeback route", async () => {
     respondWith([chargebackRow()]);
-    const prompt = jest.spyOn(window, "prompt");
-    prompt.mockReturnValueOnce("487").mockReturnValueOnce("Stripe shows the dispute closed as lost");
     http.post.mockResolvedValue({ data: { success: true, message: "The chargeback loss is recorded." } });
     render(<ReconciliationQueuePage />);
 
     fireEvent.click(await waitFor(() => screen.getByText("Record chargeback loss")));
+    fireEvent.change(screen.getByLabelText("Amount the bank took (EGP)"), { target: { value: "487" } });
+    fireEvent.change(screen.getByLabelText(/Why is this order being closed/), {
+      target: { value: "Stripe shows the dispute closed as lost" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Record the loss" }));
 
     await waitFor(() => expect(http.post).toHaveBeenCalledTimes(1));
     expect(http.post.mock.calls[0][0]).toBe(
       "/order/api/admin-close-lost-chargeback/ord_01HZX9ABCDEFGH"
     );
-    // EGP in the prompt, minor units on the wire: the route records piastres, and
+    // EGP in the panel, minor units on the wire: the route records piastres, and
     // 487 EGP is 48700 of them.
     expect(http.post.mock.calls[0][1]).toEqual({
       amountMinor: 48700,
       reason: "Stripe shows the dispute closed as lost",
     });
-    prompt.mockRestore();
   });
 
   it("sends nothing when the amount is more than the order charged", async () => {
     respondWith([chargebackRow()]);
-    const prompt = jest.spyOn(window, "prompt");
-    prompt.mockReturnValueOnce("500").mockReturnValueOnce("Stripe shows the dispute closed as lost");
     render(<ReconciliationQueuePage />);
 
     fireEvent.click(await waitFor(() => screen.getByText("Record chargeback loss")));
+    fireEvent.change(screen.getByLabelText("Amount the bank took (EGP)"), { target: { value: "500" } });
+    fireEvent.change(screen.getByLabelText(/Why is this order being closed/), {
+      target: { value: "Stripe shows the dispute closed as lost" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Record the loss" }));
 
     await waitFor(() =>
       expect(screen.getByText(/more than the order charged/)).toBeTruthy()
     );
     expect(http.post).not.toHaveBeenCalled();
-    prompt.mockRestore();
   });
 
   it("draws an empty queue as a sentence, without a table or a pager", async () => {

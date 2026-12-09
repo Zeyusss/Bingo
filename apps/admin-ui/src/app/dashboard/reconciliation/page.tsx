@@ -255,6 +255,19 @@ const ReconciliationQueuePage = () => {
   const [clearError, setClearError] = useState("");
   // Which row's id was just copied, so the control says so instead of nothing.
   const [copied, setCopied] = useState("");
+  // Row 1077. The loss is the one action here that nothing can undo - a refund cannot be
+  // reversed at the provider, and neither can this - so the figure is read back on screen
+  // beside the order and the shop it belongs to, and it stays editable until the confirm.
+  // The two window.prompt dialogs this replaces asked the same two questions one at a
+  // time, with neither the order nor the shop in front of the person typing the amount.
+  const [chargeback, setChargeback] = useState<{
+    row: ReconciliationQueueRow;
+    amount: string;
+    reason: string;
+  } | null>(null);
+  // A refused figure is not a refused read: the panel stays open with what was typed, so
+  // the correction happens in the field rather than by starting the action again.
+  const [chargebackError, setChargebackError] = useState("");
 
   const load = useCallback(async (wantedPage: number) => {
     setLoading(true);
@@ -335,38 +348,48 @@ const ReconciliationQueuePage = () => {
   // what the bank took, which this screen cannot know, so it asks for it in EGP -
   // the unit the operator reads in the provider - and refuses to send anything
   // that is not a number above zero, or one larger than the order charged.
-  const recordChargebackLoss = async (row: ReconciliationQueueRow) => {
-    const entered = window.prompt(
-      `What did the bank take on order ${row.id.slice(-6)}?\n\nThe order charged ${money(row.total)}. Enter the amount the dispute took, in EGP, as the payment provider shows it.`
-    );
-    if (entered === null) return;
-    const amount = Number(String(entered).replace(/,/g, "").trim());
-    if (!Number.isFinite(amount) || amount <= 0) {
-      setClearError("The amount the bank took is required, in EGP, as a number above zero.");
+  const openChargeback = (row: ReconciliationQueueRow) => {
+    setChargebackError("");
+    setClearError("");
+    setNotice("");
+    setChargeback({ row, amount: "", reason: "" });
+  };
+
+  // Cancelling sends nothing: the panel is the only place this action can be confirmed,
+  // so closing it is the whole of the undo.
+  const cancelChargeback = () => {
+    setChargebackError("");
+    setChargeback(null);
+  };
+
+  const recordChargebackLoss = async () => {
+    if (!chargeback) return;
+    const row = chargeback.row;
+    const amount = Number(String(chargeback.amount).replace(/,/g, "").trim());
+    if (!chargeback.amount.trim() || !Number.isFinite(amount) || amount <= 0) {
+      setChargebackError("The amount the bank took is required, in EGP, as a number above zero.");
       return;
     }
     const amountMinor = Math.round(amount * 100);
     if (amountMinor > orderTotalMinor(row.total)) {
-      setClearError(
+      setChargebackError(
         `That is more than the order charged (${money(row.total)}), so it cannot be this order's loss. Nothing was sent.`
       );
       return;
     }
-    const reason = window.prompt(
-      `Why is order ${row.id.slice(-6)} being closed as a lost chargeback?\n\nThis is recorded on the order with the amount. The order keeps its status, its stock and its refunded amount.`
-    );
-    if (reason === null) return;
-    if (!reason.trim()) {
-      setClearError("A reason is required: the route records it against the order.");
+    if (!chargeback.reason.trim()) {
+      setChargebackError("A reason is required: the route records it against the order.");
       return;
     }
+    const reason = chargeback.reason.trim();
     setClearing(row.id);
+    setChargebackError("");
     setClearError("");
     setNotice("");
     try {
       const res = await axiosInstance.post(
         `/order/api/admin-close-lost-chargeback/${row.id}`,
-        { amountMinor, reason: reason.trim() },
+        { amountMinor, reason },
         { requestOptions: { quiet: true } }
       );
       // The route's own words, because on a row whose refund was still pending they are
@@ -380,9 +403,13 @@ const ReconciliationQueuePage = () => {
               )} was cancelled.`
             : "The chargeback loss was recorded on the order and the reconciliation stamp cleared.")
       );
+      setChargeback(null);
       await load(page);
     } catch (err: any) {
-      setClearError(
+      // The panel stays open on a refusal, with the figure still in the field: the
+      // message says nothing was written, so the person can correct what the server
+      // refused rather than retyping the whole thing.
+      setChargebackError(
         err?.response?.data?.message ||
           "The chargeback loss could not be recorded. Nothing was changed; reload before trying again."
       );
@@ -609,7 +636,7 @@ const ReconciliationQueuePage = () => {
                         {offersChargebackClose(row) ? (
                           <div className="flex flex-col items-end gap-1">
                             <button
-                              onClick={() => void recordChargebackLoss(row)}
+                              onClick={() => openChargeback(row)}
                               disabled={clearing === row.id}
                               aria-describedby={`action-why-${row.id}`}
                               className="inline-flex items-center gap-2 whitespace-nowrap rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700 focus:bg-red-700 disabled:opacity-50"
@@ -747,6 +774,111 @@ const ReconciliationQueuePage = () => {
             </div>
           </div>
         </>
+      )}
+
+      {/* Row 1077. One confirmation between the decision and the POST, and the only place
+          the loss can be sent from. It prints the amount, the order reference and the shop
+          the loss is being written against, because the figure comes off the provider's
+          screen and the order comes off this one: a person has to be able to see that the
+          two belong together before an action nothing can undo. The amount stays editable
+          here, so a wrong figure is corrected in front of the person who typed it.
+          Cancelling closes the panel and sends nothing. */}
+      {chargeback && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-gray-900/60 p-4">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="chargeback-confirm-heading"
+            className="w-full max-w-lg rounded-xl bg-white p-6 shadow-xl"
+          >
+            <h2 id="chargeback-confirm-heading" className="text-lg font-semibold text-gray-900">
+              Record a lost chargeback
+            </h2>
+            <p className="mt-1 text-sm text-gray-600">
+              The bank has this money. Nothing here can undo the record once it is written, so
+              check the figure against the payment provider before you confirm.
+            </p>
+
+            <dl className="mt-4 grid grid-cols-1 gap-3 rounded-lg border border-gray-200 bg-gray-50 p-4 sm:grid-cols-2">
+              <div>
+                <dt className="text-xs uppercase tracking-wide text-gray-500">Order</dt>
+                <dd className="font-mono text-sm font-semibold text-gray-900" title={chargeback.row.id}>
+                  {chargeback.row.id.slice(-6)}
+                </dd>
+                <dd className="mt-0.5 break-all font-mono text-[11px] leading-snug text-gray-500">
+                  {chargeback.row.id}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-xs uppercase tracking-wide text-gray-500">Shop</dt>
+                <dd className="text-sm font-semibold text-gray-900">
+                  {chargeback.row.shop?.name ?? "No shop recorded"}
+                </dd>
+                <dd className="mt-0.5 text-[11px] leading-snug text-gray-500">
+                  The order charged {money(chargeback.row.total)}.
+                </dd>
+              </div>
+            </dl>
+
+            <label htmlFor="chargeback-amount" className="mt-4 block text-sm font-semibold text-gray-800">
+              Amount the bank took (EGP)
+            </label>
+            <input
+              id="chargeback-amount"
+              value={chargeback.amount}
+              onChange={(e) => setChargeback({ ...chargeback, amount: e.target.value })}
+              inputMode="decimal"
+              autoFocus
+              aria-describedby="chargeback-amount-why"
+              className="mt-1 block w-full rounded-md border border-gray-300 px-3 py-2 text-sm text-gray-900 focus:outline-none focus:ring-2 focus:ring-red-500"
+            />
+            <p id="chargeback-amount-why" className="mt-1 text-xs text-gray-500">
+              Enter what the dispute took, as the payment provider shows it. This is recorded on
+              the order and is what the bank's loss is written at.
+            </p>
+
+            <label htmlFor="chargeback-reason" className="mt-4 block text-sm font-semibold text-gray-800">
+              Why is this order being closed as a lost chargeback?
+            </label>
+            <textarea
+              id="chargeback-reason"
+              value={chargeback.reason}
+              onChange={(e) => setChargeback({ ...chargeback, reason: e.target.value })}
+              rows={3}
+              className="mt-1 block w-full rounded-md border border-gray-300 px-3 py-2 text-sm text-gray-900 focus:outline-none focus:ring-2 focus:ring-red-500"
+            />
+            <p className="mt-1 text-xs text-gray-500">
+              The reason is recorded on the order with the amount. The order keeps its status, its
+              stock and its refunded amount.
+            </p>
+
+            {chargebackError && (
+              <p role="alert" className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+                {chargebackError}
+              </p>
+            )}
+
+            <div className="mt-5 flex flex-wrap items-center justify-end gap-3">
+              <button
+                type="button"
+                onClick={cancelChargeback}
+                disabled={clearing === chargeback.row.id}
+                className="rounded-lg border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50"
+              >
+                Cancel, send nothing
+              </button>
+              <button
+                type="button"
+                onClick={() => void recordChargebackLoss()}
+                disabled={clearing === chargeback.row.id}
+                className="inline-flex items-center gap-2 rounded-lg bg-red-600 px-4 py-2 text-sm font-semibold text-white hover:bg-red-700 disabled:opacity-50"
+              >
+                <AlertTriangle size={14} />
+                {clearing === chargeback.row.id ? "Recording..." : "Record the loss"}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );
