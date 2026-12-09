@@ -4,6 +4,12 @@ on:
   push:
     branches:
       - master
+      # A merge branch is where a merge commit is tested before master moves to it:
+      # the commit that passes here is the exact commit master is fast-forwarded to,
+      # so master only ever moves to a sha that was green as itself. A pull request
+      # is not the vehicle, because one opened and closed per merge is noise on the
+      # repository's own history.
+      - 'merge/**'
   pull_request:
 
 # A superseded run on the same ref has nothing to add, so cancel it: a PR that
