@@ -493,15 +493,26 @@ describe("clearing a reconciliation stamp", () => {
     expect(db.audit_logs.create).not.toHaveBeenCalled();
   });
 
-  it("completes when the provider cannot be asked and the order records nothing", async () => {
+  // Row 1168. The provider's answer was "unknown", so "has any of this money gone back?"
+  // was never settled. This used to complete the order - a refund on a rail with no refund
+  // listing became a delivery the buyer paid for twice. It refuses instead, and nothing is
+  // written: the stamp stays where a person can see the row.
+  it("refuses when the provider's answer is unknown and the order records nothing", async () => {
     refundStateAtProvider.mockResolvedValue("unknown");
     db.orders.findUnique.mockResolvedValue(stampedOrder());
     completeOrders.mockResolvedValue([{ id: "order-1", status: "Paid" }]);
 
     const { res } = await call();
 
-    expect(res.status).toHaveBeenCalledWith(200);
-    expect(completeOrders).toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(409);
+    const message = res.json.mock.calls[0][0].message;
+    expect(message).toMatch(/record shows no refund/);
+    expect(message).toMatch(/could not be established/);
+    expect(message).not.toMatch(/nothing came back/i);
+    expect(message).toMatch(/still on it/);
+    expect(completeOrders).not.toHaveBeenCalled();
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+    expect(db.audit_logs.create).not.toHaveBeenCalled();
   });
 
   it("refuses an order that carries no stamp", async () => {

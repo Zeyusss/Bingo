@@ -17,10 +17,13 @@
 // Two sources, because either can be the only one that knows: the order's own
 // record (a case decision or a refund webhook writes refundedMinor and
 // refundStatus), and the provider, asked directly for the charge's refunds. A
-// provider that cannot be asked answers "unknown", and an unknown is not a
-// refusal - the order's own record is what the caller has to go on. A provider
-// "succeeded" is proof the whole order came back: refundStateAtProvider answers
-// that only when the settled refunds cover the order's own share.
+// provider that cannot be asked answers "unknown", and that is not the answer
+// "nothing came back" - it is no answer at all. The order's own record is read
+// first and decides the row whenever it says anything; when it says nothing, the
+// unanswered question refuses the clear instead of letting it through (row 1168:
+// a rail with no refund listing completed the order with the question never put).
+// A provider "succeeded" is proof the whole order came back: refundStateAtProvider
+// answers that only when the settled refunds cover the order's own share.
 import { REFUND_DECIDED_STATES } from "@packages/utils/order-status";
 import { formatEgp } from "@packages/utils/currency";
 import type { RefundProviderState } from "./processRefund";
@@ -42,6 +45,9 @@ export { REFUND_DECIDED_STATES };
 const money = (minor: number) => formatEgp(minor / 100);
 
 export type RefundOutcome =
+  // Nothing has gone back, and that is known: the provider answered that it holds no
+  // refund for this order and the record shows none. A provider that could not be asked
+  // is not this case - it is "unaskable", below.
   | { kind: "none" }
   | {
       kind: "refunded_in_full";
@@ -54,7 +60,12 @@ export type RefundOutcome =
     }
   | {
       kind: "refused";
-      reason: "partial" | "in_flight" | "refunded_without_amount" | "unknown_amount";
+      reason:
+        | "partial"
+        | "in_flight"
+        | "refunded_without_amount"
+        | "unknown_amount"
+        | "unaskable";
       completionRefusal: string;
     };
 
@@ -160,5 +171,32 @@ export const refundOutcome = (
     };
   }
 
+  // The last arm, and the one row 1168 is about. Every arm above that can decide from the
+  // order's own record has already returned, so what is left is a row whose record says
+  // nothing and a provider answer of "unknown". Reading that as "nothing came back"
+  // completes an order that may already have been paid back, which is the failure this
+  // file exists to stop - the question was never answered, so the clear must not act as if
+  // it was. Same shape as the capture check the case completion makes: a question that
+  // could not be settled refuses rather than passing.
+  //
+  // The sentence names no cause, because "unknown" is not one cause. refundStateAtProvider
+  // answers it for six different situations - a rail with no refund listing, an order with no
+  // payment intent to ask about, a provider read that threw, a live refund covering less than
+  // this order's share, attempts that cannot be attributed with no total to compare against,
+  // and a live refund on the intent that carries no order id - and only some of those are an
+  // outage. Four of the six are rows where an operator has the most to do, and naming the
+  // wrong one sends them looking for a fault that is not there. So it says what is known (the
+  // record shows no refund) and what is not (whether the provider returned any of the money),
+  // and a later row can split the type so the sentence can say more.
+  if (providerState === "unknown") {
+    return {
+      kind: "refused",
+      reason: "unaskable",
+      completionRefusal:
+        "This order's record shows no refund, and whether the payment provider has returned any of this money could not be established. Completing the order could deliver it for money the buyer has already had back.",
+    };
+  }
+
+  // The provider answered and holds no refund for this order.
   return { kind: "none" };
 };
