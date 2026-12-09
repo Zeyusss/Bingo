@@ -285,10 +285,9 @@ Some exclusions apply, subject to review by Bingo’s case system. Eligible buye
     <li>Cost of shipping disputes.</li>
     <li>Items that are purchased in person.</li>
     <li>Transactions where payment is not processed by Bingo Payments, for example in an offsite transaction.</li>
-    <li>Disputes covered by local warranty or return laws applicable to a seller or their product</li>
-    <li>Cash on delivery orders may qualify for a case, subject to the same eligibility rules.</li>
-    <li>Wherever a qualifying case is escalated for Bingo’s review, we will evaluate the claim to the best of our ability. Please be prepared to supply additional documentation if requested.</li>
+    <li>Disputes covered by local warranty or return laws applicable to a seller or their product.</li>
   </ul>
+  <p className="text-gray-500  ml-2 mt-4">Cash on delivery orders may qualify for a case, subject to the same eligibility rules. Wherever a qualifying case is escalated for Bingo’s review, we will evaluate the claim to the best of our ability. Please be prepared to supply additional documentation if requested.</p>
   <br /><strong className="text-gray-700  ml-4">Requesting a Cancellation:</strong><br />
 <p className="text-gray-500  ml-6">-A buyer can cancel a paid order, or a cash on delivery order that is still pending, from the order page until the seller packs it (while its status is Ordered). A cancelled paid order is refunded. Once the seller has packed the order, it can no longer be cancelled. If the item does not arrive, arrives damaged, or is not as described, message the seller and open a case, which can end in a full refund, a partial refund, no refund, or a replacement. Note that all cancellations must comply with our Anti- <br />&nbsp;&nbsp;Discrimination Policy.</p>
 <br /><strong className="text-gray-700  ml-4">Returning an Item:</strong><br />

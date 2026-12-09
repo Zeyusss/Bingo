@@ -29,6 +29,31 @@ describe("policy pages match what the code does", () => {
     ]));
   });
 
+  it("keeps the COD rule in the prose under the exclusions list, not in the list", () => {
+    // The list now sits under a real heading, which made the COD sentence read as
+    // one more exclusion. It is not one: it says COD orders qualify under the same
+    // eligibility rules. So the list is checked as a region, and the paragraph
+    // after it is checked for both sentences byte for byte.
+    const listStart = buyer.indexOf('<ul className="mt-4', buyer.indexOf("Unless required by law"));
+    const listEnd = buyer.indexOf("</ul>", listStart);
+    expect(listStart).toBeGreaterThan(-1);
+    const exclusions = buyer.slice(listStart, listEnd);
+    expect(exclusions).not.toContain("Cash on delivery orders may qualify");
+    expect(exclusions).not.toContain("Wherever a qualifying case is escalated");
+    expect(exclusions).toContain("<li>Disputes covered by local warranty or return laws applicable to a seller or their product.</li>");
+    // The item ends at one full stop, like the six above it: the run-on left the
+    // last bullet open and then carried on inside it.
+    expect(exclusions).not.toMatch(/their product\s*\n/);
+
+    const paragraphStart = buyer.indexOf('<p className="text-gray-500  ml-2 mt-4">', listEnd);
+    expect(paragraphStart).toBeGreaterThan(listEnd);
+    expect(paragraphStart).toBeLessThan(buyer.indexOf("Requesting a Cancellation"));
+    const paragraphEnd = buyer.indexOf("</p>", paragraphStart);
+    expect(buyer.slice(paragraphStart, paragraphEnd)).toBe(
+      '<p className="text-gray-500  ml-2 mt-4">Cash on delivery orders may qualify for a case, subject to the same eligibility rules. Wherever a qualifying case is escalated for Bingo\u2019s review, we will evaluate the claim to the best of our ability. Please be prepared to supply additional documentation if requested.'
+    );
+  });
+
   it("lists the payment methods checkout takes, from the same list the cart panel reads", () => {
     expect(CHECKOUT_PAYMENT_METHODS.map((method) => method.id)).toEqual(["card", "cash"]);
     expect(buyer).toContain("CHECKOUT_PAYMENT_METHODS");
