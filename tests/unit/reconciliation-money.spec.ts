@@ -17,7 +17,7 @@ const order = (over: Record<string, any> = {}) => ({
 
 describe("refundOutcome", () => {
   it("closes an order whose record shows the whole total refunded", () => {
-    const outcome = refundOutcome(order({ refundedMinor: 30000 }), "none");
+    const outcome = refundOutcome(order({ refundedMinor: 30000 }), { state: "none" });
 
     expect(outcome.kind).toBe("refunded_in_full");
     if (outcome.kind !== "refunded_in_full") throw new Error("unreachable");
@@ -30,7 +30,7 @@ describe("refundOutcome", () => {
   });
 
   it("closes it when the provider shows the refund the order does not know about", () => {
-    const outcome = refundOutcome(order(), "succeeded");
+    const outcome = refundOutcome(order(), { state: "succeeded" });
 
     expect(outcome.kind).toBe("refunded_in_full");
     if (outcome.kind !== "refunded_in_full") throw new Error("unreachable");
@@ -41,7 +41,7 @@ describe("refundOutcome", () => {
   });
 
   it("refuses a partial refund rather than closing the order", () => {
-    const outcome = refundOutcome(order({ refundedMinor: 10000 }), "none");
+    const outcome = refundOutcome(order({ refundedMinor: 10000 }), { state: "none" });
 
     expect(outcome.kind).toBe("refused");
     if (outcome.kind !== "refused") throw new Error("unreachable");
@@ -52,20 +52,20 @@ describe("refundOutcome", () => {
   it("refuses a refund it cannot measure against a total", () => {
     // Money recorded, no total to compare it against: full or partial cannot be
     // said, so it is not closed.
-    const outcome = refundOutcome(order({ total: null, refundedMinor: 48700 }), "none");
+    const outcome = refundOutcome(order({ total: null, refundedMinor: 48700 }), { state: "none" });
     expect(outcome.kind).toBe("refused");
     if (outcome.kind !== "refused") throw new Error("unreachable");
     expect(outcome.reason).toBe("unknown_amount");
     // The provider saying "refunded" is not proof of the amount either when
     // there is no total to compare it with.
-    expect(refundOutcome(order({ total: null }), "succeeded").kind).toBe("refused");
+    expect(refundOutcome(order({ total: null }), { state: "succeeded" }).kind).toBe("refused");
     // An order with no total and nothing refunded is untouched, and completes.
-    expect(refundOutcome(order({ total: null }), "none").kind).toBe("none");
+    expect(refundOutcome(order({ total: null }), { state: "none" }).kind).toBe("none");
   });
 
   it("refuses for every state that means the money is going back", () => {
     for (const refundStatus of ["pending", "manual", "manual_pending"]) {
-      const outcome = refundOutcome(order({ refundStatus }), "none");
+      const outcome = refundOutcome(order({ refundStatus }), { state: "none" });
       expect(outcome.kind).toBe("refused");
       if (outcome.kind !== "refused") throw new Error("unreachable");
       expect(outcome.reason).toBe("in_flight");
@@ -77,7 +77,7 @@ describe("refundOutcome", () => {
     // The third vocabulary this column spoke: this reader answered "none" for a
     // disputed order, so the completion decision treated it as having no refund
     // on it while case-decision refused the same order.
-    const outcome = refundOutcome(order({ refundStatus: "disputed" }), "none");
+    const outcome = refundOutcome(order({ refundStatus: "disputed" }), { state: "none" });
     expect(outcome.kind).toBe("refused");
     if (outcome.kind !== "refused") throw new Error("unreachable");
     expect(outcome.reason).toBe("in_flight");
@@ -91,7 +91,7 @@ describe("refundOutcome", () => {
   // could never change. The refusal is right; the sentence has to say what is
   // actually missing and what a person does about it.
   it("says the amount is missing, not that money is moving, when a refunded order records none", () => {
-    const outcome = refundOutcome(order({ refundStatus: "refunded" }), "none");
+    const outcome = refundOutcome(order({ refundStatus: "refunded" }), { state: "none" });
     expect(outcome.kind).toBe("refused");
     if (outcome.kind !== "refused") throw new Error("unreachable");
     expect(outcome.reason).toBe("refunded_without_amount");
@@ -102,16 +102,16 @@ describe("refundOutcome", () => {
   });
 
   it("refuses while a refund is in flight at the provider", () => {
-    const outcome = refundOutcome(order(), "inflight");
+    const outcome = refundOutcome(order(), { state: "inflight" });
     expect(outcome.kind).toBe("refused");
     if (outcome.kind !== "refused") throw new Error("unreachable");
     expect(outcome.completionRefusal).toMatch(/in flight/);
   });
 
   it("lets the completion through when the provider says nothing has gone back", () => {
-    expect(refundOutcome(order({ refundStatus: null }), "none").kind).toBe("none");
+    expect(refundOutcome(order({ refundStatus: null }), { state: "none" }).kind).toBe("none");
     // The empty status is what a row written before the column existed carries.
-    expect(refundOutcome(order({ refundStatus: "" }), "none").kind).toBe("none");
+    expect(refundOutcome(order({ refundStatus: "" }), { state: "none" }).kind).toBe("none");
   });
 
   // Row 1133, and the line this replaces is the assumption the row overturns: it read a
@@ -119,7 +119,7 @@ describe("refundOutcome", () => {
   // value no writer had classified. The old fixture was "unattributed", which no writer
   // puts on this column - it stood for whatever the next writer adds, and that refuses.
   it("refuses a refund status it does not know rather than reading it as no refund", () => {
-    const outcome = refundOutcome(order({ refundStatus: "part_settled" }), "none");
+    const outcome = refundOutcome(order({ refundStatus: "part_settled" }), { state: "none" });
     expect(outcome.kind).toBe("refused");
     if (outcome.kind !== "refused") throw new Error("unreachable");
     expect(outcome.reason).toBe("unrecognised_refund_status");
@@ -127,29 +127,128 @@ describe("refundOutcome", () => {
     expect(outcome.completionRefusal).toMatch(/has to be one this check knows/);
   });
 
-  // Row 1168. An "unknown" provider answer is not the provider answering "nothing". This
+  // Row 1168. An unanswered refund question is not the provider answering "nothing". This
   // arm used to return `none`, so a rail with no refund listing completed the order with
   // the question never put - and a hand refund on that rail could never be seen.
-  it("refuses when the provider's answer is unknown and the order records nothing", () => {
-    const outcome = refundOutcome(order(), "unknown");
+  it("refuses when the refund question could not be put and the order records nothing", async () => {
+    const outcome = refundOutcome(order(), { state: "unaskable", why: "provider_read_failed" });
 
     expect(outcome.kind).toBe("refused");
     if (outcome.kind !== "refused") throw new Error("unreachable");
     expect(outcome.reason).toBe("unaskable");
     // What is known: the order's own record shows no refund. What is not: whether the
-    // provider returned any of the money. The sentence names no cause, because "unknown"
-    // covers six different situations and four of them are not an outage.
+    // provider returned any of the money.
     expect(outcome.completionRefusal).toMatch(/record shows no refund/);
     expect(outcome.completionRefusal).toMatch(/could not be established/);
     expect(outcome.completionRefusal).not.toMatch(/nothing came back/i);
-    expect(outcome.completionRefusal).not.toMatch(/cannot be asked|could not be read/);
   });
 
-  // And an unaskable provider does not overrule the order's own record: when that record
+  // Row 1190, and the line that makes the copy possible: one "unknown" was five situations
+  // and the sentence could name none of them. These assert the classification, not the
+  // words - a reworded sentence that still cannot tell a dead rail from a failed read is
+  // the defect, so each cause has to arrive as its own value.
+  it("classifies why the question could not be put, and names the rail when the rail is why", async () => {
+    const rail = refundOutcome(order({ paymentMethod: "Paymob" }), {
+      state: "unaskable",
+      why: "rail_without_a_refund_listing",
+    });
+    if (rail.kind !== "refused") throw new Error("unreachable");
+    expect(rail.reason).toBe("unaskable");
+    expect(rail.cause).toBe("rail_without_a_refund_listing");
+    // The rail's name is the fact the old sentence could not carry, and it is the one that
+    // tells an operator this will not clear on its own.
+    expect(rail.completionRefusal).toContain("Paymob");
+    expect(rail.completionRefusal).toMatch(/no refund listing/);
+    expect(rail.completionRefusal).not.toMatch(/could not be established/);
+
+    const noIntent = refundOutcome(order(), { state: "unaskable", why: "no_payment_intent" });
+    if (noIntent.kind !== "refused") throw new Error("unreachable");
+    expect(noIntent.cause).toBe("no_payment_intent");
+    expect(noIntent.completionRefusal).toMatch(/no payment intent/);
+    // An outage is not what happened here, so nothing may say the provider was unreadable.
+    expect(noIntent.completionRefusal).not.toMatch(/could not be established|could not be read/);
+
+    const failed = refundOutcome(order(), { state: "unaskable", why: "provider_read_failed" });
+    if (failed.kind !== "refused") throw new Error("unreachable");
+    expect(failed.cause).toBe("provider_read_failed");
+    expect(failed.completionRefusal).toMatch(/could not be established/);
+  });
+
+  // Row 1190's other half: a provider that answered, with an answer that cannot be tied to
+  // this order. That is not an outage and must not be sent to one.
+  it("classifies an answer it cannot attribute, and does not call it an outage", async () => {
+    const noTotal = refundOutcome(order({ total: null }), {
+      state: "unattributable",
+      why: "no_order_total",
+    });
+    if (noTotal.kind !== "refused") throw new Error("unreachable");
+    expect(noTotal.reason).toBe("unattributable");
+    expect(noTotal.cause).toBe("no_order_total");
+    expect(noTotal.completionRefusal).toMatch(/records no total/);
+    expect(noTotal.completionRefusal).not.toMatch(/could not be established|could not be read/);
+
+    const noId = refundOutcome(order(), {
+      state: "unattributable",
+      why: "refund_carries_no_order_id",
+    });
+    if (noId.kind !== "refused") throw new Error("unreachable");
+    expect(noId.cause).toBe("refund_carries_no_order_id");
+    expect(noId.completionRefusal).toMatch(/carries no order id/);
+    expect(noId.completionRefusal).not.toMatch(/could not be established/);
+  });
+
+  // Row 1196. The provider holds this order's money in an amount, so the sentence states the
+  // amount. The old answer was "unknown", which produced a sentence saying the provider's
+  // figure could not be established while the provider was holding it.
+  it("states the provider's figure when the money came back in part", async () => {
+    const outcome = refundOutcome(order(), {
+      state: "partial",
+      settledMinor: 10000,
+      liveMinor: 10000,
+      expectedMinor: 30000,
+    });
+
+    expect(outcome.kind).toBe("refused");
+    if (outcome.kind !== "refused") throw new Error("unreachable");
+    expect(outcome.reason).toBe("partial_at_provider");
+    expect(outcome.completionRefusal).toMatch(/returned 100\.00 EGP of the 300\.00 EGP taken/);
+    expect(outcome.completionRefusal).not.toMatch(/could not be established/);
+    // A partial is not a close: nothing is written for it.
+    expect(outcome.kind).not.toBe("refunded_in_full");
+  });
+
+  it("separates what is back from what is still moving when both are under the share", async () => {
+    const outcome = refundOutcome(order(), {
+      state: "partial",
+      settledMinor: 10000,
+      liveMinor: 15000,
+      expectedMinor: 30000,
+    });
+    if (outcome.kind !== "refused") throw new Error("unreachable");
+    expect(outcome.completionRefusal).toMatch(/100\.00 EGP of the 300\.00 EGP taken/);
+    expect(outcome.completionRefusal).toMatch(/50\.00 EGP more is still moving/);
+  });
+
+  it("says a refund under the share is still moving when none of it has paid out", async () => {
+    const outcome = refundOutcome(order(), {
+      state: "partial",
+      settledMinor: 0,
+      liveMinor: 10000,
+      expectedMinor: 30000,
+    });
+    if (outcome.kind !== "refused") throw new Error("unreachable");
+    expect(outcome.reason).toBe("partial_at_provider");
+    expect(outcome.completionRefusal).toMatch(/holds a refund of 100\.00 EGP/);
+    expect(outcome.completionRefusal).toMatch(/still moving/);
+    // Nothing came back yet, so nothing may say it did.
+    expect(outcome.completionRefusal).not.toMatch(/has returned/);
+  });
+
+  // And an unanswered question does not overrule the order's own record: when that record
   // says something, it still decides the row.
-  it("still reads the order's own record when the provider's answer is unknown", () => {
-    expect(refundOutcome(order({ refundedMinor: 30000 }), "unknown").kind).toBe("refunded_in_full");
-    const inFlight = refundOutcome(order({ refundStatus: "pending" }), "unknown");
+  it("still reads the order's own record when the refund question could not be put", async () => {
+    expect(refundOutcome(order({ refundedMinor: 30000 }), { state: "unaskable", why: "provider_read_failed" }).kind).toBe("refunded_in_full");
+    const inFlight = refundOutcome(order({ refundStatus: "pending" }), { state: "unaskable", why: "provider_read_failed" });
     expect(inFlight.kind).toBe("refused");
     if (inFlight.kind !== "refused") throw new Error("unreachable");
     expect(inFlight.reason).toBe("in_flight");

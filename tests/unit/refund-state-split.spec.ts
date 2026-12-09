@@ -65,6 +65,7 @@ jest.mock("../../apps/order-service/src/utils/stock-reservation", () => ({
 import Stripe from "stripe";
 import {
   refundAlreadyIssued,
+  refundReadingAtProvider,
   refundStateAtProvider,
 } from "../../apps/order-service/src/utils/processRefund";
 import { settlePendingRefund } from "../../apps/order-service/src/jobs/order-lifecycle.job";
@@ -186,11 +187,82 @@ describe("refundStateAtProvider answers 'is the money back'", () => {
   });
 
   it("says unknown for a partial refund of the order's share", async () => {
-    // 200 of 500 back is neither paid nor on its way: a person has to look.
+    // 200 of 500 back is neither paid nor on its way: a person has to look. The string view
+    // keeps saying that - six callers ask only "is the money back", and none of them may
+    // start acting differently because the classification got finer.
     stripeRefunds.list.mockResolvedValue({
       data: [{ id: "re_part", amount: 200_00, status: "succeeded", metadata: { orderId } }],
     });
     await expect(refundStateAtProvider(order)).resolves.toBe("unknown");
+  });
+
+  // Row 1196. The same shape, read with its amount instead of flattened: the provider holds
+  // 200.00 of the order's 500.00, so the clear can say so rather than saying the provider's
+  // figure could not be established.
+  it("reads a settled partial as partial, with the amounts the provider holds", async () => {
+    stripeRefunds.list.mockResolvedValue({
+      data: [{ id: "re_part", amount: 200_00, status: "succeeded", metadata: { orderId } }],
+    });
+    await expect(refundReadingAtProvider(order)).resolves.toEqual({
+      state: "partial",
+      settledMinor: 200_00,
+      liveMinor: 200_00,
+      expectedMinor: 500_00,
+    });
+  });
+
+  it("separates a settled partial from money that is still moving", async () => {
+    stripeRefunds.list.mockResolvedValue({
+      data: [
+        { id: "re_paid", amount: 100_00, status: "succeeded", metadata: { orderId } },
+        { id: "re_moving", amount: 100_00, status: "pending", metadata: { orderId } },
+      ],
+    });
+    await expect(refundReadingAtProvider(order)).resolves.toEqual({
+      state: "partial",
+      settledMinor: 100_00,
+      liveMinor: 200_00,
+      expectedMinor: 500_00,
+    });
+  });
+
+  // Row 1190. The five situations that shared one "unknown" are separated here, because the
+  // clear's sentence to an operator depends on which one it was.
+  it("classifies a failed read, a rail with no listing and a missing intent apart", async () => {
+    stripeRefunds.list.mockRejectedValue(new Error("stripe down"));
+    await expect(refundReadingAtProvider(order)).resolves.toEqual({
+      state: "unaskable",
+      why: "provider_read_failed",
+    });
+
+    await expect(
+      refundReadingAtProvider({ ...order, paymentMethod: "Paymob" }),
+    ).resolves.toEqual({ state: "unaskable", why: "rail_without_a_refund_listing" });
+
+    await expect(
+      refundReadingAtProvider({ ...order, paymentIntentId: null }),
+    ).resolves.toEqual({ state: "unaskable", why: "no_payment_intent" });
+  });
+
+  it("classifies an answer it cannot attribute apart from a question it could not put", async () => {
+    // A live refund with no order id on it: the provider answered, and the answer may be
+    // another order's money. Not an outage, and not this order's refund either.
+    stripeRefunds.list.mockResolvedValue({
+      data: [{ id: "re_hand", amount: 100_00, status: "succeeded", metadata: {} }],
+    });
+    await expect(refundReadingAtProvider(order)).resolves.toEqual({
+      state: "unattributable",
+      why: "refund_carries_no_order_id",
+    });
+
+    // Attempts exist, none matches this order, and there is no total to measure them
+    // against: nothing can be tied to the row.
+    stripeRefunds.list.mockResolvedValue({
+      data: [{ id: "re_other", amount: 300_00, status: "failed", metadata: {} }],
+    });
+    await expect(
+      refundReadingAtProvider({ ...order, total: undefined }),
+    ).resolves.toEqual({ state: "unattributable", why: "no_order_total" });
   });
 });
 

@@ -40,8 +40,18 @@ jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
 // The provider is asked for the charge's refunds, because a hand refund writes
 // nothing on the order. Every case below says what it answers.
 const refundStateAtProvider = jest.fn();
+// Rows 1190/1196: the route reads the full reading, which carries why a question could not
+// be answered and the provider's amount when the money came back in part. Each case below
+// names a state, so the reading is built from it unless the case names a reading of its own.
+const refundReadingAtProvider: jest.Mock = jest.fn(async (order: any) => {
+  const state = await refundStateAtProvider(order);
+  // A case that names the old flat "unknown" means the read failed: that is the cause the
+  // classification separates out, and it keeps every case below saying one thing.
+  return state === "unknown" ? { state: "unaskable", why: "provider_read_failed" } : { state };
+});
 jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
   refundStateAtProvider: (...a: any[]) => refundStateAtProvider(...a),
+  refundReadingAtProvider: (...a: any[]) => refundReadingAtProvider(...a),
 }));
 
 import prisma from "@packages/libs/prisma";

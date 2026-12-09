@@ -24,9 +24,20 @@
 // a rail with no refund listing completed the order with the question never put).
 // A provider "succeeded" is proof the whole order came back: refundStateAtProvider
 // answers that only when the settled refunds cover the order's own share.
+//
+// The provider's answer arrives as a reading, not a state (rows 1190 and 1196): one
+// "unknown" covered six situations, so a sentence shown for all of them could not name
+// the one an operator was looking at, and the live-partial shape - where the provider
+// holds this order's money in an amount - was flattened before the sentence was chosen.
+// The reading carries the cause, and the amount when there is one.
 import { REFUND_DECIDED_STATES } from "@packages/utils/order-status";
 import { formatEgp } from "@packages/utils/currency";
-import type { RefundProviderState } from "./processRefund";
+import { assertNever } from "./assert-never";
+import type {
+  RefundAnswerUnattributable,
+  RefundProviderReading,
+  RefundQuestionUnaskable,
+} from "./processRefund";
 
 // The order's total in minor units, the same conversion orderTotalMinor makes.
 // Kept local rather than imported: that module pulls in the prisma client at load,
@@ -62,63 +73,49 @@ export type RefundOutcome =
       kind: "refused";
       reason:
         | "partial"
+        /** Row 1196: the provider holds this order's money in part, and says how much. */
+        | "partial_at_provider"
         | "in_flight"
         | "refunded_without_amount"
         | "unknown_amount"
+        | "unrecognised_refund_status"
+        /** Row 1190: the question could not be put. */
         | "unaskable"
-        | "unrecognised_refund_status";
+        /** Row 1190: the provider answered, and the answer cannot be tied to this order. */
+        | "unattributable";
       completionRefusal: string;
+      /**
+       * On the two arms that are a question rather than an answer, which question and why
+       * it could not be settled. Present on exactly those two: a caller that has to say
+       * what is still open - the clear's composed refusal - reads it from the value instead
+       * of matching the sentence, so rewording the copy cannot change what it says.
+       */
+      cause?: RefundQuestionUnaskable | RefundAnswerUnattributable;
     };
 
 /**
- * What the money says about this order: untouched, back in full, or refused with
- * the sentence that says why.
+ * What the order's own record says, or null when it says nothing and the provider's answer
+ * is what is left to decide on.
+ *
+ * Split out because two of the reading's states decide before the record is read (a full
+ * refund at the provider, and a refund in flight) and the rest read it first. Keeping the
+ * record in one place is what makes that order readable, and it is the same order it had
+ * when this was one run of if-statements.
  */
-export const refundOutcome = (
+const refundRecordOutcome = (
   order: {
     refundStatus?: string | null;
     refundedMinor?: number | null;
     total?: number | null;
   },
-  providerState: RefundProviderState,
-): RefundOutcome => {
-  const totalMinor = totalMinorOf(order.total);
-  const recorded = Number(order.refundedMinor ?? 0);
-  const status = order.refundStatus ? String(order.refundStatus) : "";
+  totalMinor: number,
+  recorded: number,
+  status: string,
+): RefundOutcome | null => {
   // Without a total there is nothing to compare what came back against, so no
   // amount can be called full - and "Cancelled" on a partial overstates what the
   // buyer got, which is the same class of wrong statement as a false note.
   const known = totalMinor > 0;
-
-  if (providerState === "inflight") {
-    return {
-      kind: "refused",
-      reason: "in_flight",
-      completionRefusal:
-        "A refund on this payment is in flight at the provider, so completing the order would race the money back to the buyer.",
-    };
-  }
-
-  if (providerState === "succeeded") {
-    if (!known) {
-      return {
-        kind: "refused",
-        reason: "unknown_amount",
-        completionRefusal:
-          "The payment provider shows a refund on this payment, but the order records no total, so whether the whole order came back cannot be checked.",
-      };
-    }
-    return {
-      kind: "refunded_in_full",
-      // The provider is the better record of what it paid; the order's own field
-      // is not written here, it is only read.
-      refundedMinor: recorded > 0 ? recorded : totalMinor,
-      totalMinor,
-      note: `The payment provider shows this order's payment refunded in full (${money(totalMinor)}).`,
-      completionRefusal:
-        "The payment provider shows a refund on this payment, so completing the order would deliver it for money the buyer has had back.",
-    };
-  }
 
   if (recorded > 0) {
     if (!known) {
@@ -190,32 +187,158 @@ export const refundOutcome = (
     };
   }
 
-  // The last arm, and the one row 1168 is about. Every arm above that can decide from the
-  // order's own record has already returned, so what is left is a row whose record says
-  // nothing and a provider answer of "unknown". Reading that as "nothing came back"
-  // completes an order that may already have been paid back, which is the failure this
-  // file exists to stop - the question was never answered, so the clear must not act as if
-  // it was. Same shape as the capture check the case completion makes: a question that
-  // could not be settled refuses rather than passing.
-  //
-  // The sentence names no cause, because "unknown" is not one cause. refundStateAtProvider
-  // answers it for six different situations - a rail with no refund listing, an order with no
-  // payment intent to ask about, a provider read that threw, a live refund covering less than
-  // this order's share, attempts that cannot be attributed with no total to compare against,
-  // and a live refund on the intent that carries no order id - and only some of those are an
-  // outage. Four of the six are rows where an operator has the most to do, and naming the
-  // wrong one sends them looking for a fault that is not there. So it says what is known (the
-  // record shows no refund) and what is not (whether the provider returned any of the money),
-  // and a later row can split the type so the sentence can say more.
-  if (providerState === "unknown") {
-    return {
-      kind: "refused",
-      reason: "unaskable",
-      completionRefusal:
-        "This order's record shows no refund, and whether the payment provider has returned any of this money could not be established. Completing the order could deliver it for money the buyer has already had back.",
-    };
-  }
+  return null;
+};
 
-  // The provider answered and holds no refund for this order.
-  return { kind: "none" };
+/**
+ * What the money says about this order: untouched, back in full, or refused with
+ * the sentence that says why.
+ *
+ * A switch over the reading, with assertNever in the default, rather than a run of
+ * if-statements that falls through to `{ kind: "none" }`. That fall-through is how this file
+ * could answer "nothing came back" for a state nobody had written an arm for - row 1168's
+ * failure mode - and TypeScript would have said nothing. Now a state added to
+ * RefundProviderReading without an arm here is a compile error.
+ */
+export const refundOutcome = (
+  order: {
+    refundStatus?: string | null;
+    refundedMinor?: number | null;
+    total?: number | null;
+    /** Named in the refusal when the rail itself is why the question could not be put. */
+    paymentMethod?: string | null;
+  },
+  reading: RefundProviderReading,
+): RefundOutcome => {
+  const totalMinor = totalMinorOf(order.total);
+  const recorded = Number(order.refundedMinor ?? 0);
+  const status = order.refundStatus ? String(order.refundStatus) : "";
+  // Without a total there is nothing to compare what came back against, so no amount can
+  // be called full (the provider's "succeeded" arm reads it too).
+  const known = totalMinor > 0;
+  // Read once. The two arms that decide before the record is read ignore it.
+  const recordOutcome = refundRecordOutcome(order, totalMinor, recorded, status);
+
+  switch (reading.state) {
+    case "inflight": {
+      return {
+        kind: "refused",
+        reason: "in_flight",
+        completionRefusal:
+          "A refund on this payment is in flight at the provider, so completing the order would race the money back to the buyer.",
+      };
+    }
+
+    case "succeeded": {
+      if (!known) {
+        return {
+          kind: "refused",
+          reason: "unknown_amount",
+          completionRefusal:
+            "The payment provider shows a refund on this payment, but the order records no total, so whether the whole order came back cannot be checked.",
+        };
+      }
+      return {
+        kind: "refunded_in_full",
+        // The provider is the better record of what it paid; the order's own field
+        // is not written here, it is only read.
+        refundedMinor: recorded > 0 ? recorded : totalMinor,
+        totalMinor,
+        note: `The payment provider shows this order's payment refunded in full (${money(totalMinor)}).`,
+        completionRefusal:
+          "The payment provider shows a refund on this payment, so completing the order would deliver it for money the buyer has had back.",
+      };
+    }
+
+    case "partial": {
+      if (recordOutcome) return recordOutcome;
+      const settled = reading.settledMinor;
+      const live = reading.liveMinor;
+      const expected = reading.expectedMinor;
+      const stillMoving = live > settled ? `, and ${money(live - settled)} more is still moving` : "";
+      return {
+        kind: "refused",
+        reason: "partial_at_provider",
+        completionRefusal:
+          settled > 0
+            ? `The money came back in part: the payment provider has returned ${money(settled)} of the ${money(expected)} taken${stillMoving}. The order's record shows no refund, so it is still open and cannot be closed as refunded, and completing it would deliver it for money the buyer has already had back.`
+            : `The payment provider holds a refund of ${money(live)} on this payment, still moving, against the ${money(expected)} this order was charged. The order's record shows no refund, so whether the whole order will come back cannot be told yet, and completing it now would race money that is on its way to the buyer.`,
+      };
+    }
+
+    case "unattributable": {
+      if (recordOutcome) return recordOutcome;
+      return {
+        kind: "refused",
+        reason: "unattributable",
+        cause: reading.why,
+        completionRefusal:
+          reading.why === "no_order_total"
+            ? "The payment provider holds refunds on this payment and this order records no total, so none of them can be measured against the order's share. The order's record shows no refund either, so whether any of this order's money came back cannot be told, and completing it could deliver it for money the buyer has already had returned."
+            : "A live refund on this payment carries no order id, so whether it is this order's money that came back cannot be told. The order's record shows no refund either, so completing the order could deliver it for money the buyer has already had returned.",
+      };
+    }
+
+    case "unaskable": {
+      if (recordOutcome) return recordOutcome;
+      const rail = order.paymentMethod ? String(order.paymentMethod) : "this payment rail";
+      return {
+        kind: "refused",
+        reason: "unaskable",
+        cause: reading.why,
+        completionRefusal:
+          reading.why === "rail_without_a_refund_listing"
+            ? `The rail this order was paid on (${rail}) has no refund listing this check can read, so whether the payment provider has returned any of this money could not be asked. The order's record shows no refund either, so completing it could deliver it for money the buyer has already had back.`
+            : reading.why === "no_payment_intent"
+              ? "This order carries no payment intent, so there is no payment at the provider to ask about a refund. Its record shows no refund either, and that is not the same as nothing having come back: if money was taken for this order, it was taken without a payment this check can name. Completing it could deliver it for money the buyer has already had back."
+              : "This order's record shows no refund, and whether the payment provider has returned any of this money could not be established. Completing the order could deliver it for money the buyer has already had back.",
+      };
+    }
+
+    case "none":
+      // The provider answered and holds no refund for this order, so the record decides
+      // whatever it says, and a record that says nothing is the one "nothing came back".
+      return recordOutcome ?? { kind: "none" };
+
+    default:
+      return assertNever(reading);
+  }
+};
+
+/**
+ * Whether this outcome is an answer or the record of a question that was never settled.
+ *
+ * The clear route asks the capture question before a refusal that settles nothing (row
+ * 1191): "the payment was never taken" answers the refund question too, so it has to speak
+ * first, and a refusal that says a question could not be put must not stand in front of it.
+ * A refusal that does answer - a partial, money in flight, a status this check cannot read -
+ * keeps its place above the capture question, because asking capture cannot change it.
+ */
+export const refundQuestionUnsettled = (outcome: RefundOutcome): boolean =>
+  outcome.kind === "refused" &&
+  (outcome.reason === "unaskable" || outcome.reason === "unattributable");
+
+/**
+ * The provider's answer as one line for a log.
+ *
+ * The clear's refusal log carried the flattened state and nothing else, so the amount the
+ * provider held was lost twice over - once when the state was flattened and once when the
+ * line was written. This is the second half of row 1196: with the reading in hand the log
+ * has the figure and the cause to print.
+ */
+export const describeRefundReading = (reading: RefundProviderReading): string => {
+  switch (reading.state) {
+
+    case "partial":
+      return `partial (${formatEgp(reading.settledMinor / 100)} settled and ${formatEgp(reading.liveMinor / 100)} live of ${formatEgp(reading.expectedMinor / 100)})`;
+
+    case "unaskable":
+      return `unaskable (${reading.why})`;
+
+    case "unattributable":
+      return `unattributable (${reading.why})`;
+
+    default:
+      return reading.state;
+  }
 };
