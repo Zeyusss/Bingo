@@ -14,6 +14,13 @@ jest.mock("@packages/libs/prisma", () => {
   // cases assert on the write the route made, not on which client carried it.
   const db: any = {
     orders: { findUnique: jest.fn(), updateMany: jest.fn() },
+    // Row 1281: the close reads the dispute record, and writes the loss onto it in the
+    // same transaction as the order's own figures.
+    chargeback_disputes: {
+      findFirst: jest.fn(),
+      upsert: jest.fn().mockResolvedValue({}),
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+    },
     audit_logs: { create: jest.fn().mockResolvedValue({}) },
   };
   db.$transaction = jest.fn(async (fn: any) => fn(db));
@@ -33,8 +40,10 @@ jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
   CouponCapReachedError: class CouponCapReachedError extends Error {},
 }));
 const refundStateAtProvider = jest.fn();
+const disputeStateAtProvider = jest.fn();
 jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
   refundStateAtProvider: (...a: any[]) => refundStateAtProvider(...a),
+  disputeStateAtProvider: (...a: any[]) => disputeStateAtProvider(...a),
 }));
 // The seller's debit is the ledger writer's job, proved in its own specs. What these
 // cases assert is that the close asks for it, in the transaction that wrote the loss.
@@ -105,6 +114,12 @@ beforeEach(() => {
   db.audit_logs.create.mockResolvedValue({});
   completeOrders.mockReset();
   refundStateAtProvider.mockReset();
+  disputeStateAtProvider.mockReset();
+  db.chargeback_disputes.findFirst.mockReset();
+  db.chargeback_disputes.findFirst.mockResolvedValue(null);
+  db.chargeback_disputes.upsert.mockClear();
+  db.chargeback_disputes.updateMany.mockClear();
+  db.chargeback_disputes.updateMany.mockResolvedValue({ count: 1 });
   syncSellerLedgerInTransaction.mockReset();
   syncSellerLedgerInTransaction.mockResolvedValue({ written: [], dropped: null, refusals: [] });
 });
@@ -635,5 +650,82 @@ describe("a chargeback loss that is delivered twice", () => {
     expect(matchesWhere(chargebackLossStampWhere("pi_1"), fresh)).toBe(true);
     // And an order of another payment is not this event's, as before.
     expect(matchesWhere(chargebackLossStampWhere("pi_2"), fresh)).toBe(false);
+  });
+});
+
+// Row 1281. A loss is a fact about a dispute the bank has decided, and nothing on the
+// order says whether it has: the stamp means "a dispute touched this payment", not "the
+// dispute is over". Recording a loss on a live dispute writes off money the bank may hand
+// back, and the seller's card stops counting it as at risk.
+describe("a loss is recorded only on a dispute the bank decided", () => {
+  const stampedWith = (disputeId: string) =>
+    lostChargebackOrder({ chargebackDisputeId: disputeId });
+
+  it("refuses while the dispute is still open at the provider", async () => {
+    db.chargeback_disputes.findFirst.mockResolvedValue({ state: "open" });
+    disputeStateAtProvider.mockResolvedValue("open");
+
+    const { res, next } = await call(undefined, stampedWith("dp_A"));
+
+    expect(next).not.toHaveBeenCalled();
+    expect(statusOf(res)).toBe(409);
+    expect(refusal(res)).toContain("has not decided this dispute yet");
+    expect(refusal(res)).toContain("dp_A");
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("refuses when the dispute was won, because nothing was taken", async () => {
+    db.chargeback_disputes.findFirst.mockResolvedValue({ state: "open" });
+    disputeStateAtProvider.mockResolvedValue("won");
+
+    const { res } = await call(undefined, stampedWith("dp_A"));
+
+    expect(statusOf(res)).toBe(409);
+    expect(refusal(res)).toContain("in the shop's favour");
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("refuses when the provider cannot be read rather than guessing either way", async () => {
+    db.chargeback_disputes.findFirst.mockResolvedValue({ state: "open" });
+    disputeStateAtProvider.mockResolvedValue("unreadable");
+
+    const { res } = await call(undefined, stampedWith("dp_A"));
+
+    expect(statusOf(res)).toBe(409);
+    expect(refusal(res)).toContain("could not be established");
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("records the loss when the provider says the bank kept the money", async () => {
+    // The closed event never arrived: the record is behind the truth, and the provider
+    // is the only thing that can say so. Refusing on the record alone would leave this
+    // row closable by nothing.
+    db.chargeback_disputes.findFirst.mockResolvedValue({ state: "open" });
+    disputeStateAtProvider.mockResolvedValue("lost");
+
+    const { res } = await call(undefined, stampedWith("dp_A"));
+
+    expect(statusOf(res)).toBe(200);
+    expect(db.chargeback_disputes.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { orderId_disputeId: { orderId: ORDER_ID, disputeId: "dp_A" } },
+        update: expect.objectContaining({ state: "lost" }),
+      }),
+    );
+    expect(db.orders.updateMany).toHaveBeenCalled();
+  });
+
+  it("asks the provider nothing when the record already says the dispute was lost", async () => {
+    db.chargeback_disputes.findFirst.mockResolvedValue({ state: "lost" });
+
+    const { res } = await call(undefined, stampedWith("dp_A"));
+
+    expect(statusOf(res)).toBe(200);
+    expect(disputeStateAtProvider).not.toHaveBeenCalled();
+    // The loss is written onto the dispute it belongs to, in the same transaction.
+    expect(db.chargeback_disputes.updateMany).toHaveBeenCalledWith({
+      where: { orderId: ORDER_ID, disputeId: "dp_A" },
+      data: expect.objectContaining({ lostMinor: 48700, recordedBy: "admin-1" }),
+    });
   });
 });
