@@ -144,7 +144,7 @@ Here are a couple of things to keep in mind:
 <p className="text-gray-500 text-[16px] ml-4">Items arrive undamaged, and are packaged to withstand handling in transit.</p>
  <strong><h1 className="text-gray-700 text-[18px]  text-bold">C. Items Match the Listing Description</h1></strong>
 <p className="text-gray-500 text-[16px] ml-4">Items received should not be significantly different from the listing description or photos. We may ask the buyer to provide us with documentation to demonstrate that the item is significantly different. Here are a few examples of qualifying scenarios:</p><br />
- <ul className="text-gray-500 ml-4">
+ <ul className="list-disc pl-5 text-gray-500 ml-4">
   <li>The item received is a different color, model, version, or size.</li>
   <li>The item has a different design or material.</li>
   <li>The seller failed to disclose that an item is damaged or is missing parts.</li>
