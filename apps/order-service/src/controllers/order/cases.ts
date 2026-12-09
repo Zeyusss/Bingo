@@ -73,6 +73,11 @@ const refusedOrder = (order: any): string | null => {
   if (order?.needsReconciliationAt && isDisputeReconciliation(order)) {
     return BUYER_REASON_SENTENCES.order_disputed;
   }
+  // The hand payout that is owed has its own sentence here too, from the one place
+  // the words live: this path asks the same question as the case-open gate, and a
+  // buyer who reached the ask instead of the open was being told their money had
+  // come back (row 1460).
+  if (order?.refundStatus === "manual_pending") return BUYER_REASON_SENTENCES.order_refund_owed;
   if (order?.refundStatus) return BUYER_REASON_SENTENCES.order_refunded;
   return null;
 };

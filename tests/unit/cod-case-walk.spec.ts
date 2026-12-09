@@ -1,0 +1,352 @@
+// One cash-on-delivery order, walked through the buyer's own door.
+//
+// Row 1460 asked a question that reading could answer and could not settle: does
+// anything on the way into a case treat a cash order differently from a card one?
+// The reading said no - neither createHelpRequest nor caseEligibility reads
+// paymentMethod or a paid flag - but a gate that reads a field a cash order
+// happens not to carry would not show up as a payment-method read. So this drives
+// the two real handlers, with the real rules, against a row store, and lets the
+// answer be a case that opened rather than an argument that it would.
+//
+// The store is a table per model with a where matcher, because these handlers do
+// the things a real one does: a claim is an updateMany whose condition is the
+// field it sets, and a transaction that throws has to leave nothing behind. A
+// jest.fn double answering {count: 1} would pass the claim whether or not the
+// store could refuse it.
+jest.mock("@packages/libs/prisma", () => {
+  type Row = Record<string, any>;
+  const tables: Record<string, Row[]> = {
+    orders: [],
+    help_requests: [],
+    order_cases: [],
+    case_events: [],
+    users: [],
+    shops: [],
+    notifications: [],
+  };
+
+  const isCondition = (value: any) =>
+    value !== null && typeof value === "object" && !(value instanceof Date) && !Array.isArray(value);
+
+  const matchValue = (rowValue: any, condition: any): boolean => {
+    // An optional column that was never written is absent, not null, and the
+    // handlers' filters go through unset() to accept both forms. A store that
+    // only understood === would refuse the open for a reason no real row has.
+    if (condition === null) return rowValue === null || rowValue === undefined;
+    if (isCondition(condition)) {
+      if ("isSet" in condition) return condition.isSet ? rowValue != null : rowValue == null;
+      if ("in" in condition) return condition.in.includes(rowValue);
+      if ("notIn" in condition) return !condition.notIn.includes(rowValue);
+      if ("not" in condition) return rowValue !== condition.not;
+      throw new Error(`row store: unsupported condition ${JSON.stringify(condition)}`);
+    }
+    return rowValue === condition;
+  };
+
+  const matches = (row: Row, where: Row = {}): boolean =>
+    Object.entries(where).every(([key, condition]) => {
+      if (key === "AND") return ([] as Row[]).concat(condition).every((clause) => matches(row, clause));
+      if (key === "OR") return ([] as Row[]).concat(condition).some((clause) => matches(row, clause));
+      if (key === "NOT") return !matches(row, condition);
+      return matchValue(row[key], condition);
+    });
+
+  let sequence = 0;
+  const model = (name: string) => {
+    const rows = () => tables[name];
+    const find = (where: Row) => rows().find((row) => matches(row, where));
+    return {
+      findUnique: async ({ where }: any) => {
+        const row = find(where);
+        return row ? { ...row } : null;
+      },
+      findFirst: async ({ where }: any = {}) => {
+        const row = find(where);
+        return row ? { ...row } : null;
+      },
+      findMany: async ({ where }: any = {}) =>
+        rows()
+          .filter((row) => matches(row, where))
+          .map((row) => ({ ...row })),
+      create: async ({ data }: any) => {
+        const row = { id: data.id ?? `${name}-${++sequence}`, ...data };
+        rows().push(row);
+        return { ...row };
+      },
+      update: async ({ where, data }: any) => {
+        const row = find(where);
+        if (!row) throw new Error(`row store: ${name} update matched no row`);
+        Object.assign(row, data);
+        return { ...row };
+      },
+      updateMany: async ({ where, data }: any) => {
+        const hit = rows().filter((row) => matches(row, where));
+        hit.forEach((row) => Object.assign(row, data));
+        return { count: hit.length };
+      },
+      count: async ({ where }: any = {}) => rows().filter((row) => matches(row, where)).length,
+    };
+  };
+
+  const client: any = {};
+  Object.keys(tables).forEach((name) => {
+    client[name] = model(name);
+  });
+  // A transaction is a snapshot a throw rolls back. The open claims the request
+  // and then the order inside one, and the loser of either claim has to leave
+  // neither behind - which is the property the second-open case below rests on.
+  client.$transaction = async (fn: any) => {
+    const snapshot = JSON.parse(JSON.stringify(tables));
+    try {
+      return await fn(client);
+    } catch (error) {
+      Object.keys(tables).forEach((name) => {
+        tables[name] = snapshot[name];
+      });
+      throw error;
+    }
+  };
+  client.__seed = (rows: Record<string, Row[]>) => {
+    Object.keys(tables).forEach((name) => {
+      tables[name] = rows[name] ?? [];
+    });
+  };
+  client.__rows = (name: string) => tables[name];
+  return { __esModule: true, default: client };
+});
+
+const prisma = require("@packages/libs/prisma").default;
+const { createHelpRequest, openCase } = require("../../apps/order-service/src/controllers/order/cases");
+
+const DAY = 24 * 60 * 60 * 1000;
+const daysAgo = (days: number) => new Date(Date.now() - days * DAY);
+
+// What checkout actually writes for a cash order (checkout.ts:197): the display
+// label, a Pending status, and no payment intent, because no provider was ever
+// asked for money.
+const cashOrder = (over: Record<string, any> = {}) => ({
+  id: "order-cod",
+  userId: "buyer-1",
+  shopId: "shop-1",
+  status: "Pending",
+  paymentMethod: "Cash on Delivery",
+  paymentIntentId: null,
+  total: 420,
+  refundedMinor: 0,
+  isDeleted: false,
+  estimatedDeliveryAt: daysAgo(2),
+  deliveryStatus: "Delivered",
+  ...over,
+});
+
+const cardOrder = (over: Record<string, any> = {}) =>
+  cashOrder({
+    id: "order-card",
+    paymentMethod: "Credit Card",
+    paymentIntentId: "pi_1",
+    status: "Paid",
+    ...over,
+  });
+
+const ask = (over: Record<string, any> = {}) => ({
+  id: "request-1",
+  orderId: "order-cod",
+  userId: "buyer-1",
+  shopId: "shop-1",
+  type: "not_as_described",
+  message: "The kettle arrived with a cracked lid.",
+  createdAt: daysAgo(3),
+  caseOpenedAt: null,
+  ...over,
+});
+
+const seed = (rows: Record<string, any[]>) =>
+  prisma.__seed({
+    users: [{ id: "admin-1", role: "admin", isDeleted: false, isBlocked: false }],
+    shops: [{ id: "shop-1", sellerId: "seller-1" }],
+    ...rows,
+  });
+
+const makeRes = () => {
+  const res: any = {};
+  res.status = jest.fn().mockReturnValue(res);
+  res.json = jest.fn().mockReturnValue(res);
+  return res;
+};
+
+const makeReq = (body: Record<string, any>, user: Record<string, any> = { id: "buyer-1" }) =>
+  ({ user, body, params: {} } as any);
+
+const answer = (res: any) => ({
+  status: res.status.mock.calls[0]?.[0],
+  body: res.json.mock.calls[0]?.[0],
+});
+
+describe("a cash on delivery order at the buyer's door", () => {
+  it("can ask the seller for help, which is the only thing createHelpRequest asks for", async () => {
+    seed({ orders: [cashOrder()] });
+    const res = makeRes();
+
+    await createHelpRequest(
+      makeReq({ orderId: "order-cod", type: "not_as_described", message: "The kettle arrived with a cracked lid." }),
+      res,
+      jest.fn(),
+    );
+
+    const { status, body } = answer(res);
+    expect(status).toBe(201);
+    expect(body.helpRequest).toBeTruthy();
+
+    const requests = prisma.__rows("help_requests");
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toMatchObject({ orderId: "order-cod", userId: "buyer-1", type: "not_as_described" });
+    // The 48 hours start at the ask, and the seller heard about it in the same
+    // breath: the notice is what the buyer's window is waiting on.
+    expect(requests[0].caseUnlockedAt.getTime()).toBe(
+      requests[0].createdAt.getTime() + 48 * 60 * 60 * 1000,
+    );
+    expect(requests[0].sellerNotifiedAt).toBeInstanceOf(Date);
+    expect(prisma.__rows("notifications")).toHaveLength(1);
+  });
+
+  it("opens a case on that request once the seller's window is up, and freezes the order", async () => {
+    seed({ orders: [cashOrder()], help_requests: [ask()] });
+    const res = makeRes();
+
+    await openCase(makeReq({ orderId: "order-cod" }), res, jest.fn());
+
+    const { status, body } = answer(res);
+    expect(status).toBe(201);
+    expect(body.case).toMatchObject({ orderId: "order-cod", type: "not_as_described", status: "awaiting_seller" });
+
+    const cases = prisma.__rows("order_cases");
+    expect(cases).toHaveLength(1);
+    // The freeze is the order's mark, and it is the same field the open claimed.
+    const order = prisma.__rows("orders")[0];
+    expect(order.fundsFrozenAt).toBeInstanceOf(Date);
+    expect(order.openCaseId).toBe(cases[0].id);
+    expect(prisma.__rows("help_requests")[0].caseOpenedAt).toBeInstanceOf(Date);
+    expect(prisma.__rows("case_events").map((event: any) => event.kind)).toEqual(["opened"]);
+  });
+
+  it("takes the same path as a card order: nothing on the way in reads how the order was paid", async () => {
+    seed({ orders: [cardOrder()], help_requests: [ask({ orderId: "order-card" })] });
+    const res = makeRes();
+
+    await openCase(makeReq({ orderId: "order-card" }), res, jest.fn());
+
+    expect(answer(res).status).toBe(201);
+    expect(prisma.__rows("order_cases")).toHaveLength(1);
+    expect(prisma.__rows("orders")[0].fundsFrozenAt).toBeInstanceOf(Date);
+  });
+
+  it("refuses a second case on the same order, because the order's mark is taken", async () => {
+    // Two asks on one order, the second one fresh. The first open takes the
+    // order's frozen mark; the second is refused for the order, not for the ask,
+    // and the rollback leaves the second request unclaimed.
+    seed({
+      orders: [cashOrder()],
+      help_requests: [ask(), ask({ id: "request-2" })],
+    });
+    const first = makeRes();
+    await openCase(makeReq({ orderId: "order-cod" }), first, jest.fn());
+    expect(answer(first).status).toBe(201);
+
+    const second = makeRes();
+    await openCase(makeReq({ orderId: "order-cod" }), second, jest.fn());
+
+    expect(answer(second).status).toBe(409);
+    expect(prisma.__rows("order_cases")).toHaveLength(1);
+    const untouched = prisma.__rows("help_requests").filter((request: any) => !request.caseOpenedAt);
+    expect(untouched.map((request: any) => request.id)).toEqual(["request-2"]);
+  });
+
+  it("refuses a not-received claim while the carrier still has the parcel, and that is the gate a cash order can meet", async () => {
+    // The two gates that can stop a cash order are about the delivery, not the
+    // money. This is the one a delivered-looking date can hide behind.
+    seed({
+      orders: [cashOrder({ deliveryStatus: "Shipped" })],
+      help_requests: [ask({ type: "not_received" })],
+    });
+    const res = makeRes();
+
+    await openCase(makeReq({ orderId: "order-cod" }), res, jest.fn());
+
+    const { status, body } = answer(res);
+    expect(status).toBe(409);
+    expect(body.message).toMatch(/carrier still has this parcel/);
+    expect(prisma.__rows("order_cases")).toHaveLength(0);
+  });
+
+  it("refuses a not-received claim with no delivery date, which is a data fault and not a cash one", async () => {
+    seed({
+      orders: [cashOrder({ estimatedDeliveryAt: undefined })],
+      help_requests: [ask({ type: "not_received" })],
+    });
+    const res = makeRes();
+
+    await openCase(makeReq({ orderId: "order-cod" }), res, jest.fn());
+
+    const { status, body } = answer(res);
+    expect(status).toBe(409);
+    expect(body.message).toMatch(/no delivery date/);
+    expect(prisma.__rows("order_cases")).toHaveLength(0);
+  });
+
+  it("cannot open a second case while its first refund is still owed, and is told the payout is owed rather than sent", async () => {
+    // A cash decision writes manual_pending on the order, and that is what closes
+    // the door afterwards - the same refusal a card order gets. The gate is right
+    // and the words were not: "already refunded" over a hand payout that has not
+    // been sent tells a cash buyer their money came back.
+    seed({
+      orders: [cashOrder({ refundStatus: "manual_pending" })],
+      help_requests: [ask()],
+    });
+    const res = makeRes();
+
+    await openCase(makeReq({ orderId: "order-cod" }), res, jest.fn());
+
+    const { status, body } = answer(res);
+    expect(status).toBe(409);
+    expect(body.message).toBe(
+      "This order already has a refund approved and it is being paid out by hand, so you cannot open another case.",
+    );
+    expect(prisma.__rows("order_cases")).toHaveLength(0);
+  });
+
+  it("says the same thing at the ask, which is the earlier door on the same order", async () => {
+    // createHelpRequest carries its own copy of the refund refusal, so the sentence
+    // has to be right in both places or a buyer who asks first reads the old one.
+    seed({ orders: [cashOrder({ refundStatus: "manual_pending" })] });
+    const res = makeRes();
+
+    await createHelpRequest(
+      makeReq({ orderId: "order-cod", type: "not_as_described", message: "The kettle arrived with a cracked lid." }),
+      res,
+      jest.fn(),
+    );
+
+    const { status, body } = answer(res);
+    expect(status).toBe(409);
+    expect(body.message).toBe(
+      "This order already has a refund approved and it is being paid out by hand, so you cannot open another case.",
+    );
+    expect(prisma.__rows("help_requests")).toHaveLength(0);
+  });
+
+  it.each([
+    ["refunded", "This order was already refunded."],
+    ["manual_settled", "This order was already refunded."],
+    ["pending", "This order was already refunded."],
+  ])("keeps the refunded sentence for a %s order, because that one was paid", async (state, sentence) => {
+    // The owed words are for the state that means "approved, not sent". Every other
+    // refund state keeps the sentence that is true of it, which is the whole point of
+    // naming the one state rather than branching on "not refunded".
+    seed({ orders: [cashOrder({ refundStatus: state })], help_requests: [ask()] });
+    const res = makeRes();
+
+    await openCase(makeReq({ orderId: "order-cod" }), res, jest.fn());
+
+    expect(answer(res).body.message).toBe(sentence);
+  });
+});

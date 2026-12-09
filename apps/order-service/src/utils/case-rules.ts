@@ -142,6 +142,7 @@ export type EligibilityReason =
   | "past_window"
   | "order_cancelled"
   | "order_refunded"
+  | "order_refund_owed"
   | "order_disputed"
   | "case_already_open"
   | "case_already_decided"
@@ -165,6 +166,14 @@ export const BUYER_REASON_SENTENCES: Record<EligibilityReason, string> = {
   past_window: "The window for opening a case on this order has closed.",
   order_cancelled: "This order was cancelled, so there is nothing to claim for.",
   order_refunded: "This order was already refunded.",
+  // A hand payout that is owed is not a refund that happened. The gate refuses the
+  // second case either way - one refund decision per order is the rule - but a cash
+  // buyer waiting on a transfer that has not been sent was told "already refunded",
+  // which says the money came back when it has not. Only manual_pending gets these
+  // words: it is the one state that means "approved and not yet paid", and the other
+  // refund states keep the sentence that is true of them. Row 1460.
+  order_refund_owed:
+    "This order already has a refund approved and it is being paid out by hand, so you cannot open another case.",
   // A disputed order is not a refunded one: the buyer's bank is taking the payment
   // back, so there is nothing here for a case to claim and nothing of ours to wait
   // for. Saying "already refunded" over a chargeback told the buyer the opposite of
@@ -276,6 +285,12 @@ export const caseEligibility = (input: {
   if (order?.needsReconciliationAt && isDisputeReconciliation(order)) {
     return { allowed: false, reason: "order_disputed" };
   }
+  // The state is named rather than left to the general refusal below, because the
+  // words are not the same: manual_pending is money approved and not yet sent, and
+  // "already refunded" over it tells the buyer the opposite of where their money is.
+  // Read by the value and not by "not refunded", so a refund state added later keeps
+  // the sentence that is true of it until someone writes its own.
+  if (order?.refundStatus === "manual_pending") return { allowed: false, reason: "order_refund_owed" };
   if (order?.refundStatus) return { allowed: false, reason: "order_refunded" };
   // A running case speaks first: it is the state a buyer can still act on today.
   if (input.openCase) return { allowed: false, reason: "case_already_open" };
