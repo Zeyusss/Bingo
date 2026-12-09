@@ -134,7 +134,7 @@ As a member of the community, you have the opportunity to flag an item or a shop
 </ol>
 </div>
 <div><br />
-  <h1 className="text-xl font-bold mb-4 text-gray-700">Harassment and Discrimination</h1>
+  <h2 className="text-xl font-bold mb-4 text-gray-700">Harassment and Discrimination</h2>
   <p className="text-gray-500 ml-2">-Any use of Messages to harass other members is strictly prohibited. Similarly, Messages may not be used to support or glorify hatred or otherwise violate our <br />&nbsp;Anti-Discrimination Policy. If you receive a Message that violates this policy, please let us know right away.</p>
 </div>
 
@@ -252,10 +252,7 @@ If an order does not meet the following expectations, the outcome may be a full 
 
     <li>
       <h3 className="font-bold text-gray-700">Undamaged & Proper Packaging</h3>
-      <ul className="mt-1 list-disc pl-6 space-y-1 text-gray-700">
-        <li>Items arrive undamaged, and are packaged to withstand handling in transit.</li>
-        
-      </ul>
+      <p className="text-gray-700 mt-1">Items arrive undamaged, and are packaged to withstand handling in transit.</p>
     </li>
     <li ><h3 className="font-bold text-gray-700">Items match the listing description</h3>
       <p className="text-gray-500">Items received should not be significantly different from the listing description or photos. We may ask the buyer to provide us with documentation to demonstrate that the item is significantly different. Here are a few examples of qualifying scenarios:</p>
