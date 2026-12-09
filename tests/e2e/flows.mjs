@@ -1404,7 +1404,26 @@ await check("the refund queue lists the refunds a person must settle, with their
   // order "manual" and no case owns it, so this route is the only clear it has.
   const owedBefore = byId.get(manual.id).refundOwedMinor;
   expect(owedBefore > 0, `the manual row owes ${owedBefore}, so the queue cannot show what to send`);
-  const settled = await call("POST", `/order/api/admin-settle-refund/${manual.id}`, { jar: adminJar });
+  // The reference is required where the money is recorded, and nothing is written
+  // without one: the ledger row and the case row carry it as the only tie to the
+  // transfer that moved the money. This is the row's own subject and it had no e2e
+  // coverage - which is why a stale caller surfaced instead of this guard.
+  const unreferenced = await call("POST", `/order/api/admin-settle-refund/${manual.id}`, { jar: adminJar });
+  expect(
+    unreferenced.status === 400 && unreferenced.json?.reason === "reference_required",
+    `a settle with no reference answered ${unreferenced.status}: ${JSON.stringify(unreferenced.json)}`,
+  );
+  const untouched = await prisma.orders.findUnique({ where: { id: manual.id } });
+  expect(
+    untouched.refundStatus === "manual" && untouched.refundOwedMinor === owedBefore,
+    `a refused settle wrote the row: ${untouched.refundStatus} owing ${untouched.refundOwedMinor}`,
+  );
+  const refusedLedger = await prisma.ledger_entries.findFirst({ where: { orderId: manual.id } });
+  expect(!refusedLedger, `a refused settle wrote a ledger row: ${refusedLedger?.entryType}`);
+  const settled = await call("POST", `/order/api/admin-settle-refund/${manual.id}`, {
+    jar: adminJar,
+    body: { reference: `e2e-transfer-${run}` },
+  });
   expectStatus(settled, [200], "settle a hand refund");
   const after = await prisma.orders.findUnique({ where: { id: manual.id } });
   expect(after.refundStatus === "refunded", `after settling the order is ${after.refundStatus}`);
@@ -1446,7 +1465,10 @@ await check("the refund queue lists the refunds a person must settle, with their
   // The question must not move money: an intent whose refunds all failed used to
   // get a fresh refund created from this click.
   const refundCreatesBefore = stripeStub.calls.filter((c) => c.method === "POST" && c.path === "/v1/refunds").length;
-  const stuckSettle = await call("POST", `/order/api/admin-settle-refund/${stuck.id}`, { jar: adminJar });
+  const stuckSettle = await call("POST", `/order/api/admin-settle-refund/${stuck.id}`, {
+    jar: adminJar,
+    body: { reference: `e2e-transfer-stuck-${run}` },
+  });
   expectStatus(stuckSettle, [200], "settle a stuck pending refund");
   const refundCreates = stripeStub.calls
     .filter((c) => c.method === "POST" && c.path === "/v1/refunds")
