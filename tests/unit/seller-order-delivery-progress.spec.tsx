@@ -19,10 +19,10 @@ jest.mock("apps/seller-ui/src/utils/axiosInstance", () => ({
 
 import OrderPage from "../../apps/seller-ui/src/app/(routes)/order/[id]/page";
 
-const order = (deliveryStatus: string | null) => ({
+const order = (deliveryStatus: string | null, status = "Paid") => ({
   id: "order-1",
   deliveryStatus,
-  status: "Paid",
+  status,
   total: 500,
   createdAt: "2026-12-09T10:00:00.000Z",
   items: [],
@@ -30,8 +30,8 @@ const order = (deliveryStatus: string | null) => ({
   paidAt: "2026-12-09T10:00:00.000Z",
 });
 
-const renderOrder = async (deliveryStatus: string | null) => {
-  get.mockResolvedValue({ data: { order: order(deliveryStatus) } });
+const renderOrder = async (deliveryStatus: string | null, status = "Paid") => {
+  get.mockResolvedValue({ data: { order: order(deliveryStatus, status) } });
   render(<OrderPage />);
   await screen.findByText("Order Items");
 };
@@ -80,6 +80,29 @@ describe("the seller's status control", () => {
     expect(screen.queryByLabelText("Update Delivery Status:")).toBeNull();
     expect(screen.getByTestId("status-cancelled").textContent).toContain("Nothing on this screen can put it back");
     expect(screen.queryByText(/Ordered/)).toBeNull();
+  });
+
+  // Row 1439. The route refuses an order whose status is Cancelled even when its
+  // delivery status still names a step ("This order was cancelled."), and the
+  // admin page already reads both. The seller page read only the delivery status,
+  // so a cancelled order whose delivery status said Packed kept a live select
+  // that the route refused on every use.
+  it("shows no control for an order whose status is Cancelled while its delivery status names a step", async () => {
+    for (const step of ["Ordered", "Packed", "Shipped"]) {
+      await renderOrder(step, "Cancelled");
+      expect(screen.queryByLabelText("Update Delivery Status:")).toBeNull();
+      expect(screen.queryByRole("combobox")).toBeNull();
+      expect(screen.getByTestId("status-cancelled")).toBeTruthy();
+      expect(screen.getByTestId("delivery-cancelled")).toBeTruthy();
+      expect(screen.queryByTestId("delivery-stepper")).toBeNull();
+      expect(screen.queryByText("Estimated delivery (optional)")).toBeNull();
+      cleanup();
+    }
+  });
+
+  it("still offers the control for a paid order on the same step", async () => {
+    await renderOrder("Packed", "Paid");
+    expect((screen.getByLabelText("Update Delivery Status:") as HTMLSelectElement).disabled).toBe(false);
   });
 
   // The other half of the same row. Naming the stored value was #1194's fix; the
