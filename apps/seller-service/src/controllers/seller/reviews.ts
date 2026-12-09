@@ -7,6 +7,7 @@ import {
 } from "@packages/libs/ratings/standing-reviews";
 import { PUBLIC_REVIEW_WHERE } from "@packages/libs/reviews/moderation";
 import { pathParam } from "@packages/middleware/params";
+import { maskDeletedAuthors } from "@packages/utils/mask-deleted-author";
 
 // create review for shop
 export const createShopReview = async (
@@ -163,12 +164,21 @@ const skip = (page - 1) * limit;
         skip,
         take: limit,
         orderBy: { createdAt: "desc" },
-        include: {
+        // An explicit shape, the one the product page's review read uses: the review
+        // row carries the moderation fields and the reviewer's id, and `avatar: true`
+        // returned the whole images row - whose userId is the reviewer's account id,
+        // so dropping `id` from the user select alone would not have been enough.
+        // Neither belongs in a public read (rows 1316, 1319).
+        select: {
+          id: true,
+          rating: true,
+          reviews: true,
+          createdAt: true,
           user: {
             select: {
-              id: true,
               name: true,
-              avatar: true,
+              avatar: { select: { url: true } },
+              isDeleted: true,
             },
           },
         },
@@ -180,7 +190,8 @@ const skip = (page - 1) * limit;
 
     res.status(200).json({
       success: true,
-      reviews,
+      // A deleted account is not named on a shop's review list (row 1319).
+      reviews: maskDeletedAuthors(reviews),
       pagination: {
         total,
         page,
