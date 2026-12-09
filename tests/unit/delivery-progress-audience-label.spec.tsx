@@ -44,9 +44,10 @@ describe("the pending label, per audience", () => {
     }
   });
 
-  // The seller's page passes no audience, so the default is the seller's
-  // answer. A default that drifted to the admin's would be invisible on every
-  // admin screen and wrong on every seller one.
+  // This pins the default, not a live call site: both pages now name their
+  // audience (row 1438), so a default that drifted would be invisible today.
+  // It is kept because the default is real and it is the safe answer, and a
+  // future caller who omits the prop should get the seller's colour.
   it("is gray-500 when no audience is named at all", () => {
     render(<DeliveryProgress progress={deliveryProgressOf("Shipped")} />);
     for (const step of ["Out for Delivery", "Delivered"]) {
