@@ -179,7 +179,7 @@ export default function Home() {
               <li>Live animals.</li>
               <li>
                 Items created using any endangered or threatened animal species. We define these as animal species
-                designated  as threatened or endangered by the Egyptian <br />   &nbsp;&nbsp;&nbsp;Endangered Species Act or listed in Appendix I
+                designated  as threatened or endangered by the Egyptian Endangered Species Act or listed in Appendix I
                 of the Convention on International Trade in Endangered Species of Wild Fauna and Flora (CITES).
               </li>
               <li>Items made from cat and dog parts or pelts as defined by Egyptian Law.</li>
