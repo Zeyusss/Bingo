@@ -28,6 +28,7 @@
 // "Owed, not sent", "At risk"), because a seller who reads 150.00 EGP owed on
 // the payments page should not meet a different name for it on the order.
 import { netRevenueOf, orderStatusLabel } from "@packages/utils/order-status";
+import { formatEgp } from "@packages/utils/currency";
 
 export type OrderPaymentTone = "paid" | "closed" | "attention";
 
@@ -135,6 +136,21 @@ export const orderPaymentSummary = (
   const net = toEgp(netRevenueOf(order));
   const refunded = toEgp(total - net);
 
+  // A refund larger than the sale is the one figure that must stay visible (netRevenueOf has no
+  // clamp on purpose), and two numbers in two colours are only wrong if the seller does the
+  // subtraction. So the card does the subtraction and prints the result.
+  //
+  // It prints the result and nothing else. The sentence used to end "That is not a rounding
+  // difference", which is a claim about cause made by a function that only knows magnitude:
+  // both figures are already rounded to the piastre by toEgp, the delta is the difference left
+  // between them, and a one-piastre over-refund - provider rounding, an FX step on the
+  // provider's side, a per-line split - is exactly the shape where the cause may well be
+  // rounding. A card that says otherwise asserts as fact something nothing here measured.
+  //
+  // One sentence, used by both arms below, because a seller who sees two cards must not have to
+  // work out whether they describe the same thing.
+  const overRefundSentence = `${formatEgp(toEgp(refunded - total))} more has been refunded than this order was paid.`;
+
   // A chargeback is decided before the refund, because a row can carry both and
   // the settled-refund branch below would call it finished: a partial refund
   // settles and moves the marker without touching refundStatus
@@ -174,10 +190,12 @@ export const orderPaymentSummary = (
       // of zero rather than an absence of one; and a negative is not an amount a
       // bank can take at all. The sentence is true at both.
       ...(atRisk > 0 ? { atRisk } : {}),
-      note:
+      note: [
         atRisk > 0
           ? "The buyer's bank is holding this payment, so what this order kept can still be taken back."
           : "The buyer's bank is holding this payment, and there is nothing left of this order for it to take back.",
+        ...(net < 0 ? [overRefundSentence] : []),
+      ].join(" "),
     };
   }
 
@@ -189,13 +207,9 @@ export const orderPaymentSummary = (
       refunded,
       net,
       // No clamp, because `netRevenueOf` has none on purpose: a settled refund
-      // larger than the order is the one figure that must stay visible.
-      ...(net < 0
-        ? {
-            note:
-              "More went back than this order took, so it reads below zero. That is the anomaly to look at, not a rounding error.",
-          }
-        : {}),
+      // larger than the order is the one figure that must stay visible. Same
+      // sentence as the disputed arm: one fact, one explanation.
+      ...(net < 0 ? { note: overRefundSentence } : {}),
     };
   }
 

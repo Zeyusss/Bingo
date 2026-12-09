@@ -110,6 +110,11 @@ it("shows a partial refund as three numbers that cannot be read as one", async (
   expect(screen.getByText("150.00 EGP")).toBeTruthy();
   expect(screen.getByText("Net after refund:")).toBeTruthy();
   expect(screen.getByText("350.00 EGP")).toBeTruthy();
+  // The non-disputed arm's gate, pinned on its own: 350 is money the order kept, so
+  // there is no over-refund to describe. Drop `net < 0` from that arm and this card
+  // prints "-150.00 EGP more has been refunded than this order was paid", a negative
+  // amount of "more", which is why the gate needs a case that reds when it goes.
+  expect(screen.queryByText(/more has been refunded than this order was paid/i)).toBeNull();
 });
 
 it("gives the three figures a hierarchy instead of one colour", async () => {
@@ -159,7 +164,14 @@ it("reports an open chargeback as money at risk, not as money returned", async (
   // The order total and the amount at risk are the same figure here: the bank can
   // take the lot, and the page says so on both lines rather than hiding one.
   expect(screen.getAllByText("500.00 EGP")).toHaveLength(2);
-  expect(screen.getByText(/buyer's bank is holding this payment/)).toBeTruthy();
+  // Pinned in full, not by its opening clause: the second half is the part that
+  // says what the figure beside it means, and "so the whole order can still be
+  // taken back" contradicted the 350 printed above it with the suite green.
+  expect(
+    screen.getByText(
+      /The buyer's bank is holding this payment, so what this order kept can still be taken back\./,
+    ),
+  ).toBeTruthy();
   expect(screen.queryByText("Refunded:")).toBeNull();
   expect(screen.queryByText("Net after refund:")).toBeNull();
 });
@@ -208,7 +220,14 @@ it("does not call a part-refunded order finished when the rest is charged back",
   // 500, which would count the refunded part a second time.
   expect(screen.getByText("At risk:")).toBeTruthy();
   expect(screen.getByText("350.00 EGP")).toBeTruthy();
-  expect(screen.getByText(/buyer's bank is holding this payment/)).toBeTruthy();
+  // Pinned in full, not by its opening clause: the second half is the part that
+  // says what the figure beside it means, and "so the whole order can still be
+  // taken back" contradicted the 350 printed above it with the suite green.
+  expect(
+    screen.getByText(
+      /The buyer's bank is holding this payment, so what this order kept can still be taken back\./,
+    ),
+  ).toBeTruthy();
   // The at-risk figure is the net, so the net is not printed twice.
   expect(screen.queryByText("Net after refund:")).toBeNull();
 });
@@ -238,6 +257,10 @@ it("prints no at-risk figure when the bank has nothing left to take", async () =
   expect(screen.getAllByText("500.00 EGP")).toHaveLength(2);
   expect(screen.queryByText("At risk:")).toBeNull();
   expect(screen.getByText(/nothing left of this order for it to take back/)).toBeTruthy();
+  // Nothing went back beyond the total, so the over-refund sentence stays out. Matched on the
+  // clause that carries the fact rather than the old opening words: the sentence now leads with
+  // the delta, so the old matcher would have passed on any card at all.
+  expect(screen.queryByText(/more has been refunded than this order was paid/i)).toBeNull();
 });
 
 it("does not call a zero-total order refunded in full when it is disputed", async () => {
@@ -249,6 +272,8 @@ it("does not call a zero-total order refunded in full when it is disputed", asyn
   expect(screen.queryByText(/refunded in full/)).toBeNull();
   expect(screen.queryByText("Refunded:")).toBeNull();
   expect(screen.queryByText("At risk:")).toBeNull();
+  // Same arm as the over-refund card, and it must not print that sentence.
+  expect(screen.queryByText(/more has been refunded than this order was paid/i)).toBeNull();
 });
 
 it("says nothing is left to take when more went back than the order took", async () => {
@@ -262,6 +287,39 @@ it("says nothing is left to take when more went back than the order took", async
   expect(screen.getByText("550.00 EGP").className).toContain("text-orange-600");
   expect(screen.queryByText("At risk:")).toBeNull();
   expect(screen.getByText(/nothing left of this order for it to take back/)).toBeTruthy();
+  // Two numbers in two colours are only wrong if the seller does the subtraction, so the card
+  // does it: 550 back against a 500 order is 50, printed. Pinned as the whole sentence, because
+  // the part after the comma is what a seller acts on.
+  expect(
+    screen.getByText(/50\.00 EGP more has been refunded than this order was paid\./),
+  ).toBeTruthy();
+});
+
+it("prints the over-refund delta and says nothing about its cause", async () => {
+  // A one-piastre over-refund is the shape where the cause may well be rounding: both figures
+  // are rounded to the piastre before the subtraction, and this function only ever knows the
+  // difference between them. So the card prints the difference - 0.01 - and claims nothing
+  // about why it is there. The old sentence ended "That is not a rounding difference", which
+  // was a causal claim the code had no measurement behind, and it was false exactly here.
+  await renderWith(order({ refundStatus: "refunded", refundedMinor: 50001 }));
+
+  expect(
+    screen.getByText("0.01 EGP more has been refunded than this order was paid."),
+  ).toBeTruthy();
+  expect(screen.queryAllByText(/rounding/i)).toHaveLength(0);
+
+  cleanup();
+
+  // The disputed arm says the same words for the same fact: one sentence, so a seller who sees
+  // both cards is not left to work out whether they describe the same thing.
+  await renderWith(
+    order({ refundStatus: "disputed", refundedMinor: 50001, refundSettledMinor: 50001 }),
+  );
+
+  expect(
+    screen.getByText(/0\.01 EGP more has been refunded than this order was paid\./),
+  ).toBeTruthy();
+  expect(screen.queryAllByText(/rounding/i)).toHaveLength(0);
 });
 
 it("names a dispute on a row whose refund amount was never attributed", async () => {
