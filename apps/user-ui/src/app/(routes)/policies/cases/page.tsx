@@ -140,19 +140,18 @@ Here are a couple of things to keep in mind:
 
 <strong> <h4  className="text-gray-700 ml-2 text-[18px]">--Exceptions</h4></strong> 
 <p  className="text-gray-500 ml-4">Items delayed due to events outside the seller’s control, such as carrier strikes, natural disasters, war, or similar force majeure events, as determined by Bingo, do not qualify for the Purchase Protection Program.</p>
-<strong><h1 className="text-gray-700 text-[18px]  text-bold">B. Items arrive undamaged, and are packaged to withstand handling in transit.</h1></strong> 
- <strong><h1 className="text-gray-700 text-[18px]  text-bold">C. Items match the listing description. Items received should not be significantly 
- different from the listing description or photos. We may ask the buyer to provide us with 
- documentation to demonstrate that the item is significantly different. Here are a few 
- examples of qualifying scenarios:</h1></strong><br />
+<strong><h1 className="text-gray-700 text-[18px]  text-bold">B. Undamaged Items and Packaging</h1></strong>
+<p className="text-gray-500 text-[16px] ml-4">Items arrive undamaged, and are packaged to withstand handling in transit.</p>
+ <strong><h1 className="text-gray-700 text-[18px]  text-bold">C. Items Match the Listing Description</h1></strong>
+<p className="text-gray-500 text-[16px] ml-4">Items received should not be significantly different from the listing description or photos. We may ask the buyer to provide us with documentation to demonstrate that the item is significantly different. Here are a few examples of qualifying scenarios:</p><br />
  <ul className="text-gray-500 ml-4">
-  <li>•	The item received is a different color, model, version, or size.</li>
-  <li>•	The item has a different design or material.</li>
-  <li>•	The seller failed to disclose that an item is damaged or is missing parts.</li>
-  <li>•	The buyer received the incorrect quantity of items (e.g., the buyer purchased three items but only received two).</li>
-  <li>•	The item was advertised as authentic but is not authentic.</li>
-  <li>•	The condition of the item is misrepresented (e.g., the item is described as new but is used).</li>
-  <li>•	The item was shipped from a different location than advertised 
+  <li>The item received is a different color, model, version, or size.</li>
+  <li>The item has a different design or material.</li>
+  <li>The seller failed to disclose that an item is damaged or is missing parts.</li>
+  <li>The buyer received the incorrect quantity of items (e.g., the buyer purchased three items but only received two).</li>
+  <li>The item was advertised as authentic but is not authentic.</li>
+  <li>The condition of the item is misrepresented (e.g., the item is described as new but is used).</li>
+  <li>The item was shipped from a different location than advertised 
     Some exclusions apply, subject to review by Bingo’s case system. Eligible buyers must 
     have a registered account on Bingo in good standing (that means not violating any of Bingo's policies).
     Abuse of this program could result in program exclusion at Bingo’s discretion.</li>
@@ -176,13 +175,13 @@ Here are a couple of things to keep in mind:
          <ul className='list-[upper-alpha] pl-6 space-y-2 text-gray-500 ml-6'>
    
      
-      <li>•	Items that have been altered, used, worn, washed, or discarded after receipt.</li>
-      <li>•	Items that are returned without a return agreement.</li>
-      <li>•	Items that are accurately described but don’t meet a buyer's expectations.</li>
-      <li>•	Cost of shipping disputes.</li>
-      <li>•	Items that are purchased in person.</li>
-      <li>•	Transactions where payment is not processed by Bingo Payments, for example in an offsite transaction.</li>
-      <li>•	Disputes covered by local warranty or return laws applicable to a seller or their product</li>
+      <li>Items that have been altered, used, worn, washed, or discarded after receipt.</li>
+      <li>Items that are returned without a return agreement.</li>
+      <li>Items that are accurately described but don’t meet a buyer's expectations.</li>
+      <li>Cost of shipping disputes.</li>
+      <li>Items that are purchased in person.</li>
+      <li>Transactions where payment is not processed by Bingo Payments, for example in an offsite transaction.</li>
+      <li>Disputes covered by local warranty or return laws applicable to a seller or their product</li>
       </ul>
       <br/>
       <p className="text-gray-500 ml-4">Wherever a qualifying case is escalated for Bingo’s review, we will evaluate the claim to the best of our ability. Please be aware that our case mediation capabilities may be limited for certain types of items, which may result in a refund. Bingo reserves the right, in its sole discretion, to change its original decision based on information obtained after the case was originally evaluated.</p>

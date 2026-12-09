@@ -80,7 +80,7 @@ export default function Home() {
     <p className="text-gray-500 ml-2 " >-Bingo is a marketplace where you can purchase unique goods directly from sellers around the world. Whether you are looking for handmade or<br />&nbsp; vintage goods or craft supplies, we want you to have a positive experience shopping on Bingo. Please read on to find out more about your rights,<br />&nbsp; as well as what is expected of you, as a buyer.
 
 </p>
-<h1 className=" font-bold mb-4 text-gray-700 ml-2">This policy is a part of our Terms of Use. By shopping on Bingo, you’re agreeing to this policy and our Terms of Use:</h1>
+<p className=" font-bold mb-4 text-gray-700 ml-2">This policy is a part of our Terms of Use. By shopping on Bingo, you’re agreeing to this policy and our Terms of Use:</p>
      <ol className="list-decimal pl-5 space-y-1 text-gray-500 mt-2 ml-10">
 
          <li>Understanding Bingo’s Limitations as a Marketplace</li>
@@ -123,7 +123,6 @@ As a member of the community, you have the opportunity to flag an item or a shop
 </ol>
 
 <p className="text-gray-500 ml-2">-Always use caution when exchanging any personal information which is not strictly necessary for the completion of a transaction.
-Interference
 </p>
 <div>
   <p className="text-gray-500 ml-2">-Interference occurs when a member intentionally interferes with another member’s shop in order to drive away their business. Interference is strictly prohibited <br />&nbsp; on Bingo. Examples of interference include:</p>
@@ -258,7 +257,8 @@ If an order does not meet the following expectations, the outcome may be a full 
         
       </ul>
     </li>
-    <li ><h3 className="font-bold text-gray-700">Items match the listing description. Items received should not be significantly different from the listing description or photos. We may ask the buyer to provide us with documentation to demonstrate that the item is significantly different. Here are a few examples of qualifying scenarios:</h3>
+    <li ><h3 className="font-bold text-gray-700">Items match the listing description</h3>
+      <p className="text-gray-500">Items received should not be significantly different from the listing description or photos. We may ask the buyer to provide us with documentation to demonstrate that the item is significantly different. Here are a few examples of qualifying scenarios:</p>
       <ul className="list-disc pl-6 space-y-1 text-gray-500">
   <li>The item received is a different color, model, version, or size.</li>
   <li>The item has a different design or material.</li>
