@@ -132,14 +132,14 @@ export default function Home() {
     {/* <div className="w-2 h-2 bg-gray-700 rounded-full mt-2"></div> */}
     <p className="text-gray-500 text-[16px] ml-4">
       -In order to help provide clarity and insight into our policy making process, we have included the 
-      rationale behind our decisions and details about how they <br />   &nbsp;will be enforced, including some.
+      rationale behind our decisions and details about how they will be enforced, including some examples.
     </p>
   </li>
 
   <li className="flex gap-2">
     {/* <div className="w-2 h-2 bg-gray-700 rounded-full mt-2"></div> */}
     <p className="text-gray-500 text-[16px] ml-4">
-      -Representative examples below of what is allowed on Bingo. We reserve the right to remove listings 
+      -Below are representative examples of what is allowed on Bingo. We reserve the right to remove listings 
       that we determine are not within the spirit of Bingo.<br />   &nbsp; Violating this policy may result in the member's 
       selling privileges being suspended and/or terminated.
     </p>
@@ -278,7 +278,7 @@ export default function Home() {
   </li>
 </ol>
 <p className="text-gray-500 ml-4">
-  - Unauthorized replicas or copies of items, and patterns or designs enabling their creation, are prohibited on Bingo,
+  - Unauthorized replicas or copies of items, and patterns or designs enabling their creation, are prohibited on Bingo.
   We consider counterfeit or unauthorized goods <br /> &nbsp;&nbsp; to be  items that imitate an authentic good,
   particularly by using a brand’s name, logo, or protected design without the brand owner’s consent.
   Additionally, we <br /> &nbsp;&nbsp; may consider up-cycled or re-purposed items, even if using authentic materials,
@@ -303,7 +303,7 @@ export default function Home() {
   Additionally, due to complex legal
 </p><br />
 <p className="text-gray-500 ml-4 ">
-  - Restrictions that vary by location, Bingo does not permit the sale of real estate, housing, or motor vehicles
+  - Because restrictions vary by location, Bingo does not permit the sale of real estate, housing, or motor vehicles
   (for example: automobiles, motorcycles, boats,<br /> &nbsp;&nbsp;&nbsp; travel trailers, etc.).
 </p><br />
 
@@ -354,7 +354,7 @@ export default function Home() {
 
 <p className="text-gray-500 ml-4">
   -We define mature content as printed or visual depictions of human genitalia, sexual activity or content, profane language,
-  sexual wellness items, <br /> &nbsp;violent images (within reason.), and explicit types or representations of taxidermy.
+  sexual wellness items, <br /> &nbsp;violent images (within reason), and explicit types or representations of taxidermy.
   Not all nudity is considered mature, and examples are listed below.<br /> &nbsp;
   If you find yourself questioning whether your item is mature,
   then it is likely a good idea to assume that it is mature content,

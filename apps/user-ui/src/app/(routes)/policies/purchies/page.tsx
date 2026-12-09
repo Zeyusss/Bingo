@@ -119,7 +119,7 @@ Bingo's  <br />   &nbsp;&nbsp;Purchase Protection program for sellers applies to
 </p>
 
 <p className="text-gray-500 text-[16px] ml-4">
- -If a seller has obtained third party insurance, or has carrier, and/or payment processor coverage, we ask that they first submit a claim to their primary  <br />   &nbsp;coverage. Bingo reserves the right to process a refund only where other coverages do not apply.
+ -If a seller has obtained third party insurance, carrier, and/or payment processor coverage, we ask that they first submit a claim to their primary  <br />   &nbsp;coverage. Bingo reserves the right to process a refund only where other coverages do not apply.
 </p>
  
         </section>

@@ -159,8 +159,8 @@ export default function Home() {
   <li>Not create duplicate shops or take any other action (such as manipulating clicks, carts or sales) for the purpose of shilling, manipulating search or circumventing Bingo's policies.</li>
   <li>Not coordinate pricing with other sellers.</li>
 </ol>
-<strong><h1 className="text-gray-700 text-[18px]">d-Seller Standards By: </h1></strong>
-<p  className=" mb-4 text-gray-500 ml-4">listing a product for sale on Bingo you understand and agree that you are responsible for complying with all applicable laws and regulations for the products you list for sale, including any required labels and warnings. Bingo assumes no responsibility for the accuracy, labeling, or content of your listings.<br/>
+<strong><h1 className="text-gray-700 text-[18px]">Seller Standards</h1></strong>
+<p  className=" mb-4 text-gray-500 ml-4">By listing a product for sale on Bingo you understand and agree that you are responsible for complying with all applicable laws and regulations for the products you list for sale, including any required labels and warnings. Bingo assumes no responsibility for the accuracy, labeling, or content of your listings.<br/>
 </p>
 <strong  className="text-gray-700 ">-Meeting Service Level Standards</strong>
 <p  className=" mb-4 text-gray-500 ml-4">As a seller, you must provide great customer service and maintain trust with your buyers. These requirements are called our Seller Service Level Standards. Bingo may reach out to you if your shop fails to meet Bingo's Seller Service Level Standards. Read more here.<br/>
