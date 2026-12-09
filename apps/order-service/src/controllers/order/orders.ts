@@ -1446,7 +1446,17 @@ export const createOrder = async (
     // marked, no seller was told, and the shipping guard only looks at
     // refundStatus, so the goods went out while the money was pulled back.
     // Stripe's own event is the only warning we get.
-    if (event.type === "charge.dispute.created" || event.type === "charge.dispute.closed") {
+    //
+    // Row 1455: `charge.dispute.funds_reinstated` is the third event on this arm. It is
+    // Stripe saying the money went back to the platform's balance - a dispute won, or a
+    // loss the bank reversed later. Without it a seller stays debited for money the bank
+    // handed back until a closed(won) arrives, and a closed event that was missed leaves
+    // nothing to recover it: no other signal says the loss is over.
+    if (
+      event.type === "charge.dispute.created" ||
+      event.type === "charge.dispute.closed" ||
+      event.type === "charge.dispute.funds_reinstated"
+    ) {
       const dispute = event.data.object as Stripe.Dispute;
       const intentId =
         typeof dispute.payment_intent === "string"
@@ -1487,9 +1497,18 @@ export const createOrder = async (
       // other closed status is not a clear outcome and stays blocked, which is
       // the safe default.
       const closed = event.type === "charge.dispute.closed";
+      // Row 1455: the bank returned the money. Read as a win, because the two things a
+      // win does are the two things this event needs: the loss record and its stamp come
+      // off the order, and the wallet sync credits back the debit the loss wrote. The
+      // dispute's own status is not consulted - it can still read "lost" on a payment
+      // whose loss was reversed, and Stripe's reinstatement is the later fact about the
+      // money either way.
+      const reinstated = event.type === "charge.dispute.funds_reinstated";
       // A plain string: the installed Stripe typings do not list "prevented".
       const status: string = dispute.status;
-      const won = closed && (status === "won" || status === "warning_closed" || status === "prevented");
+      const won =
+        reinstated ||
+        (closed && (status === "won" || status === "warning_closed" || status === "prevented"));
       const lost = closed && status === "lost";
 
       // The reconciliation stamp goes on every order of the payment, whatever
@@ -1605,8 +1624,12 @@ export const createOrder = async (
       const total = disputedOrders
         .filter((order) => !settledOrOwed.has(order.refundStatus ?? ""))
         .reduce((sum, order) => sum + Number(order.total ?? 0), 0);
-      const headline = won ? "Chargeback won" : lost ? "Chargeback lost" : closed ? "Chargeback closed" : "Chargeback opened";
-      const detail = won
+      const headline = reinstated
+        ? "Chargeback funds returned"
+        : won ? "Chargeback won" : lost ? "Chargeback lost" : closed ? "Chargeback closed" : "Chargeback opened";
+      const detail = reinstated
+        ? `The bank returned the money from the dispute on payment ${intentId}, so the loss recorded on it is cleared and the seller's debit is reversed. Shipping is unblocked for ${changed.count} order(s).`
+        : won
         ? `The dispute on payment ${intentId} was won, so the money is back. Shipping is unblocked for ${changed.count} order(s).`
         : lost
           ? `The dispute on payment ${intentId} was lost and the money is gone. ${changed.count} order(s) stay blocked from shipping; settle the rest by hand.`
