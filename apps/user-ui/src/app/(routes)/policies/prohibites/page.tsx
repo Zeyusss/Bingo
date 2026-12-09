@@ -154,7 +154,7 @@ export default function Home() {
       <p className="text-gray-500 ml-4"> -Alcohol, tobacco, and drugs are prohibited on Bingo. These items may be subject to legal requirements and, in some cases, are considered controlled substances <br/>&nbsp;   under applicable law</p>
 <p  className="text-gray-500 ml-4">-Our policy also applies to medical drugs, medical devices, and any other item that claims to treat, prevent, mitigate, cure, or diagnose a disease or medical  <br/>&nbsp;   condition. Possible legal restrictions aside, these items are not in the spirit of Bingo.</p><br/>
    
-   <strong className="text-gray-700 ml-4 text-bold text-[18px]">More Details:</strong>
+   <strong className="text-gray-700 ml-4 font-bold text-[18px]">More Details:</strong>
       
  <ul className="list-decimal list-inside space-y-2 mt-2 text-gray-700  whitespace-pre-line ml-6">
               <li>Alcohol.</li>
@@ -173,7 +173,7 @@ export default function Home() {
         <section id="section2" className=" pt-[150px]" >
           <h2 className="text-2xl font-bold mb-4 text-gray-700">Animal Products and Human Remains</h2>
    <p className="text-gray-500 text-[18px] ml-4">-Certain animal products are highly regulated and prohibited on Bingo due to the risk of harm to live, companion, or endangered animals.</p><br/><br/>
-  <strong className="text-gray-700 ml-4 text-bold text-[18px]">More Details:</strong>
+  <strong className="text-gray-700 ml-4 font-bold text-[18px]">More Details:</strong>
    {/* <ul className="list-decimal list-inside space-y-2 mt-2 text-gray-700  whitespace-pre-line"> */}
      <ul className="list-decimal list-inside space-y-2 mt-2 text-gray-700  whitespace-pre-line ml-6">
               <li>Live animals.</li>
@@ -199,11 +199,11 @@ export default function Home() {
          <section id="section3" className=" pt-[150px] ">
           <h2 className="text-2xl font-bold mb-4 text-gray-700">Dangerous Items: Hazardous Materials, Recalled Items, and Weapons</h2>
           <p className="text-gray-500 ml-4 text-[18px]">-For safety and legal reasons, we prohibit certain dangerous items from our marketplace.</p><br/>
-      <strong className="text-gray-700 ml-4 text-bold text-[20px]">More Details:</strong>
+      <strong className="text-gray-700 ml-4 font-bold text-[20px]">More Details:</strong>
    {/* <ul className="list-decimal list-inside space-y-2 mt-2 text-gray-700  whitespace-pre-line"> */}
      {/* <ul className="list-decimal list-inside space-y-2 mt-2 text-gray-700  whitespace-pre-line ml-6"> */}
        <br/>
-        <strong className="text-gray-700 ml-4 text-bold text-[20px]">Hazardous Materials</strong>
+        <strong className="text-gray-700 ml-4 font-bold text-[20px]">Hazardous Materials</strong>
       <p className="text-gray-500 ml-6 "> -Due to the potential harm caused by hazardous materials, as well as complex legal and shipping regulations surrounding such materials, hazardous materials are  <br/>&nbsp; prohibited on Bingo. We also prohibit kits, instructions, patterns, and designs enabling the creation of these items.</p>
        
        <p className="text-gray-500 ml-6 ">-While not exhaustive, the following materials are examples of prohibited hazardous materials:</p>
@@ -219,7 +219,7 @@ export default function Home() {
       <p className="text-gray-500  mb-3 ml-4">- Some ingredients are considered hazardous when found in certain contexts. Recalled Items or Items that May Pose a Health or Safety Hazard. Items that have been  <br/>&nbsp;  recalled by governments or manufacturers are prohibited from being sold on Bingo. A few examples of items that have been recalled are certain vintage Corning  &nbsp;&nbsp;&nbsp;  &nbsp;&nbsp;&nbsp; Ware percolators,lawn darts, and drop side cribs. </p>
       <p className="text-gray-500  mb-3 ml-4">- Items that may pose a health or safety hazard are prohibited, even if they have not been the subject of a recall. This would include, for example, items that present <br/>&nbsp;  achoking, electrocution, or strangulation hazard. We rely on information from user reports and various government agencies to identify these items. </p>
       <p className="text-gray-500  mb-3 ml-4">- Bingo prohibits certain loose or separable high-powered magnets that fit into a 2.25 inches long and 1.25 inches wide “small parts” cylinder and have a flux of 50<br/>&nbsp;  kG2 mm2 or more, because of the safety risk they pose if swallowed. </p>
-       <strong className="text-gray-700 ml-4 text-bold text-[20px]">Weapons</strong>
+       <strong className="text-gray-700 ml-4 font-bold text-[20px]">Weapons</strong>
       <p className="text-gray-500 ml-4 ">
         -Context matters when it comes to defining what is or is not a weapon.
         When in doubt, it’s safe to assume that we won’t allow any item intended to be used as a <br/>&nbsp; weapon to inflict harm.
@@ -241,7 +241,7 @@ export default function Home() {
     and even different types of artistic taste and humor feel welcome.
     Art is <br/>&nbsp;  incredibly subjective, and what is offensive to one is not necessarily offensive to others.
   </p>
- <strong className="text-gray-700 ml-4 text-bold text-[20px]">More Details:</strong>
+ <strong className="text-gray-700 ml-4 font-bold text-[20px]">More Details:</strong>
   <p className="text-gray-500  ml-4">- Bingo does not allow items or listings with violent or degrading language toward people based upon: race, ethnicity, national origin, religion, gender, identity, <br />&nbsp; disability, sexual orientation, immigration status, or caste (collectively, “protected classes”). We also prohibit items or content that promote organizations with such <br />&nbsp; views.</p><br/>
 
 <p className="  mb-3  text-gray-700 ml-4 font-bold text-[20px]">The following items are not allowed on Bingo:</p>
@@ -260,7 +260,7 @@ export default function Home() {
    <p className="text-gray-500  mb-3 ml-4 text-[18px]">-
    We respect the law and expect Bingo sellers to respect the law as well.
   </p>
-< strong className="text-gray-700 ml-4 text-bold text-[18px]">More Details:</strong>
+< strong className="text-gray-700 ml-4 font-bold text-[18px]">More Details:</strong>
   <p className="text-gray-500  mb-3 ml-4">- Illegal items, items that promote illegal activity, and stolen items are not allowed on Bingo. Neither are certain items that are subject to complex legal regulations <br/> &nbsp;&nbsp;or registration systems. We require sellers to follow all applicable laws for the items they list. Listings may be unavailable for users in regions where the item is<br /> &nbsp; restricted to purchase or sell.</p>
 <p className="text-gray-500 ml-4">- Because Bingo is a Egyptian team, it’s important to abide by the laws of the markets in which you are selling. What is legal in one country may be illegal in another.   <br /> &nbsp;&nbsp;&nbsp;All forms of illegal activity are strictly prohibited. This includes, but is not limited to the sale of:</p>
 
@@ -340,7 +340,7 @@ export default function Home() {
   If you are selling<br /> &nbsp; mature content, we ask that you be respectful of differing sensibilities
   by listing and tagging your items properly.
 </p><br />
-< strong className="text-gray-700 ml-4 text-bold text-[18px]">More Details:</strong>
+< strong className="text-gray-700 ml-4 font-bold text-[18px]">More Details:</strong>
       <p className="text-gray-500 ml-4">
   -We prohibit items which are not aligned with Bingo’s brand and values,
   or which carry legal or other restrictions.
