@@ -20,7 +20,7 @@ export default function RootLayout({
   return (
     <html lang="en" suppressHydrationWarning>
       <body 
-        className=""
+        className="page-surface"
         suppressHydrationWarning
         style={{
           backgroundImage: "url('/assets/wd-furniture-background.webp')",

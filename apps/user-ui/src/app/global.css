@@ -335,3 +335,35 @@
     }
   }
 }
+
+/* --- Text colour pairings -------------------------------------------------
+   Tailwind's gray-500 (#6b7280) is one value asked to work on two backgrounds.
+   On a white card it measures 4.83:1 and passes AA. On the cream the body
+   paints (the body image's dominant #f3f2ee, and 3.42:1 on that image's darker
+   pixels) it measures 4.32:1, under AA's 4.5:1 for normal text. The token was
+   never wrong; the pairing was undefined, so it is defined here, once, instead
+   of hand-editing every use.
+   Numbers are measured against the rendered pixels, not against a guess. */
+:root {
+  /* Text drawn straight on the page background. */
+  --text-on-page: #4b5563; /* 6.75:1 on the cream, 5.34:1 on its dark pixels */
+  /* Text drawn on the footer's dark gradient, where the step goes the other
+     way: gray-500 measures 3.82:1 there, and gray-600 would be 2.45:1. */
+  --text-on-dark: #9ca3af; /* 7.28:1 on the footer's #0f141b, 8.13:1 on #020305 */
+}
+
+/* Every use on the page background takes the paired colour. */
+.page-surface :where(.text-gray-500) {
+  color: var(--text-on-page);
+}
+
+/* A panel paints its own background, where the bare grey already passes
+   (4.83:1 on white, 4.63:1 on gray-50): panels keep the colour they had. */
+.page-surface :where(.bg-white, .bg-gray-50) :where(.text-gray-500) {
+  color: #6b7280;
+}
+
+/* The footer is dark, so its microcopy lightens rather than darkens. */
+.page-surface :where(footer) :where(.text-gray-500) {
+  color: var(--text-on-dark);
+}
