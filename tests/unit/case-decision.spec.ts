@@ -2020,7 +2020,7 @@ describe("a case whose dispute the bank decided against the shop", () => {
         id: { not: "case-1" },
         OR: [
           { status: { in: ["open", "awaiting_seller"] } },
-          { refundStatus: { in: ["pending", "manual", "manual_pending"] } },
+          { refundStatus: { in: ["pending", "manual", "manual_pending", "unverified"] } },
         ],
       },
     });

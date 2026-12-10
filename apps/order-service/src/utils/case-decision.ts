@@ -608,7 +608,7 @@ export const settleManualRefund = async (input: {
           id: { not: input.caseId },
           OR: [
             { status: { in: [...HOLDING_CASE_STATUSES] } },
-            { refundStatus: { in: ["pending", "manual", "manual_pending"] } },
+            { refundStatus: { in: ["pending", "manual", "manual_pending", "unverified"] } },
           ],
         },
       });
@@ -1663,7 +1663,7 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
                 id: { not: input.caseId },
                 OR: [
                   { status: { in: [...HOLDING_CASE_STATUSES] } },
-                  { refundStatus: { in: ["pending", "manual", "manual_pending"] } },
+                  { refundStatus: { in: ["pending", "manual", "manual_pending", "unverified"] } },
                 ],
               },
             });

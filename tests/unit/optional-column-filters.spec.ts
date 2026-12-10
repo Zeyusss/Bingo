@@ -484,7 +484,7 @@ describe("the seller ledger repair selection", () => {
   it("excludes the reservation states without negating the column as a whole", () => {
     const where: any = sellerLedgerReversalWhere();
     expect(partialArm(where).OR).toContainEqual({
-      refundStatus: { notIn: ["manual_pending", "pending", "manual"] },
+      refundStatus: { notIn: ["manual_pending", "pending", "manual", "unverified"] },
     });
     // `NOT: { refundStatus: { in: [...] } }` matches no row when the field is absent.
     expect(JSON.stringify(where)).not.toContain('"NOT"');

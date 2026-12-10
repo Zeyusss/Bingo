@@ -195,7 +195,16 @@ export const releaseAtOf = (
  * with one list in the money module, a change to it is a change to both, and it has to be
  * argued as one.
  */
-export const RESERVATION_REFUND_STATES = ["manual_pending", "pending", "manual"] as const;
+//
+// "unverified" is in the list for the reason the hold exists. The settle sweep writes
+// that status when the provider could not be read, and it writes only the status and the
+// note: `refundedMinor` still carries the committed refund, because the commit happened
+// and only the provider's answer is missing. A status outside this list therefore leaves
+// the committed figure on the order while the wallet stops holding the share the reversal
+// will take back - the seller can withdraw money a reversal is about to reclaim, through a
+// status value rather than through a missing row. A refund whose outcome is merely unknown
+// is the last one that should release a hold.
+export const RESERVATION_REFUND_STATES = ["manual_pending", "pending", "manual", "unverified"] as const;
 
 export const earningKeyOf = (orderId: string): string => `order:${orderId}:earning`;
 

@@ -19,7 +19,7 @@ const now = new Date("2026-12-10T03:00:00.000Z");
 // presence pair. Deleting either left every case green, because the assertion compared the
 // call against `disputeStampSweepWhere()` - the same function the code calls, so the two
 // moved together and neither could be wrong. These are the two hidden clauses, literal.
-const REFUND_QUEUE = { in: ["manual", "manual_pending", "pending"] };
+const REFUND_QUEUE = { in: ["manual", "manual_pending", "pending", "unverified"] };
 
 const NEEDS_RECONCILIATION_ABSENT = {
   OR: [{ needsReconciliationAt: null }, { needsReconciliationAt: { isSet: false } }],

@@ -108,8 +108,10 @@ export const disputeStampSweepWhere = () => ({
   // `manual` is the refund queue a person pays by hand, `manual_pending` is the case
   // settle route that pays the same money after a decision, and `pending` is the row
   // the unattended sweep still owns - it flips to `manual` after a day, so a dispute
-  // that lands in that window must not be missed either.
-  refundStatus: { in: ["manual", "manual_pending", "pending"] },
+  // that lands in that window must not be missed either. `unverified` is a committed
+  // refund whose provider answer has not been read: the money may already be back, and a
+  // dispute that lands on it must be stamped like any other refund in the path.
+  refundStatus: { in: ["manual", "manual_pending", "pending", "unverified"] },
   paymentIntentId: { isSet: true, not: null },
   AND: [
     { OR: [{ needsReconciliationAt: null }, { needsReconciliationAt: { isSet: false } }] },
