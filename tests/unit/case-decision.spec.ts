@@ -3,6 +3,8 @@
 // a bad amount never reaches a provider, and the ledger gets exactly one row per
 // movement.
 
+import { stripeWebhookOrderPaymentMethod } from "../helpers/stripe-order-payment-method";
+
 jest.mock("@packages/libs/prisma", () => {
   const tx = {
     // Row 693's release reads the order's remaining open cases inside the same
@@ -88,11 +90,12 @@ jest.mock("../../apps/order-service/src/utils/payment-provider", () => ({
 // API is faked: the refunds list is the call the pre-send check makes, and a rate limit is
 // the answer that used to come back as "pending".
 const mockStripeRefundList = jest.fn();
+const mockStripeRefundCreate = jest.fn();
 jest.mock(
   "stripe",
   () =>
     class StripeMock {
-      refunds = { create: jest.fn(), list: mockStripeRefundList };
+      refunds = { create: mockStripeRefundCreate, list: mockStripeRefundList };
       paymentIntents = {
         retrieve: jest.fn(async () => ({
           transfer_data: { destination: "acct_1" },
@@ -190,6 +193,8 @@ const orderWriteCount = (statusCount: number) => async (args: any) =>
 
 beforeEach(() => {
   jest.clearAllMocks();
+  mockStripeRefundList.mockReset();
+  mockStripeRefundCreate.mockReset();
   // The default transaction runs its callback against the shared double. The
   // rollback cases at the end of this file install their own, and this puts the
   // ordinary one back for every other case.
@@ -311,6 +316,32 @@ describe("a provider that answers that nothing moved is a failure, not a decisio
     const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
     expect(result).toMatchObject({ ok: false, code: 400, reason: "unknown_method" });
     expect(prisma.__tx.order_cases.updateMany).not.toHaveBeenCalled();
+  });
+});
+
+it("decides a refund on the card label Stripe checkout stored and sends it to Stripe", async () => {
+  const actualProvider = jest.requireActual("../../apps/order-service/src/utils/payment-provider");
+  resolveProvider.mockImplementation(actualProvider.resolveProvider);
+  prisma.orders.findUnique.mockResolvedValue({
+    ...order,
+    status: "Paid",
+    paymentMethod: stripeWebhookOrderPaymentMethod(),
+    paymentIntentId: "pi_checkout_fixture",
+  });
+  mockStripeRefundList.mockResolvedValueOnce({ data: [] });
+  mockStripeRefundCreate.mockResolvedValueOnce({ id: "re_checkout_fixture", status: "succeeded" });
+
+  const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+  expect(result).toMatchObject({ ok: true, amountMinor: 80_00, refundStatus: "refunded" });
+  expect(mockStripeRefundCreate).toHaveBeenCalledTimes(1);
+  expect(mockStripeRefundCreate).toHaveBeenCalledWith(
+    expect.objectContaining({ payment_intent: "pi_checkout_fixture", amount: 80_00 }),
+    { idempotencyKey: "case-refund-case-1" },
+  );
+  expect(prisma.__tx.order_cases.updateMany).toHaveBeenCalledWith({
+    where: expect.objectContaining({ id: "case-1" }),
+    data: expect.objectContaining({ refundStatus: "refunded" }),
   });
 });
 

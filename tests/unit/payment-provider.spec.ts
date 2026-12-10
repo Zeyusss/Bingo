@@ -3,6 +3,8 @@
 // never learn which provider paid it, so what is asserted here is the shape of the
 // answer, not Stripe's or Paymob's details.
 
+import { stripeWebhookOrderPaymentMethod } from "../helpers/stripe-order-payment-method";
+
 jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
   processRefund: jest.fn(),
 }));
@@ -77,6 +79,25 @@ describe("which provider owns an order's money", () => {
     const lookup = resolveProvider(method);
     expect(lookup.ok).toBe(true);
     if (lookup.ok) expect(lookup.provider.name).toBe(expected);
+  });
+
+  it("routes the Stripe webhook's stored payment method to Stripe", () => {
+    expect(resolveProvider(stripeWebhookOrderPaymentMethod())).toEqual({ ok: true, provider: stripeProvider });
+  });
+
+  it("routes a mixed-case spelling of the Stripe webhook's stored payment method to Stripe", () => {
+    const mixedCase = Array.from(stripeWebhookOrderPaymentMethod(), (char, index) =>
+      index % 2 === 0 ? char.toUpperCase() : char.toLowerCase(),
+    ).join("");
+    expect(resolveProvider(mixedCase)).toEqual({ ok: true, provider: stripeProvider });
+  });
+
+  it.each(["", null, undefined])("refuses a blank or absent payment method (%s)", (method) => {
+    expect(resolveProvider(method)).toMatchObject({
+      ok: false,
+      reason: "unknown_method",
+      message: expect.stringContaining("no payment method recorded"),
+    });
   });
 
   it("refuses a method no provider handles, and says which one", () => {
