@@ -387,6 +387,103 @@ export const giveBackCouponUse = async ({
 };
 
 /**
+ * Row 785. Whether a refunded order's coupon use comes back.
+ *
+ * The use comes back when the buyer ends up with neither the goods nor the thing they
+ * spent it on: the order was cancelled, or the parcel never arrived. It stays spent on
+ * every other full refund, and that half is what keeps the rule from being an exploit: a
+ * full refund on a delivered order is either a return this schema does not record or a
+ * goodwill refund where the buyer keeps the parcel, and nothing on the row tells those
+ * apart. Giving the use back on either would let a buyer redeem a one-use code, keep the
+ * product, and redeem it again.
+ *
+ * The condition, named:
+ *   - a full refund, and then
+ *   - the order reads Cancelled, or the case is a `not_received` one.
+ *
+ * Cancelled because the cancel path gives the use back itself, and a decision that lands
+ * on an order already cancelled must answer the same. `not_received` because the buyer
+ * never got the parcel, so there was nothing to keep. A partial refund keeps the use in
+ * every case: the buyer kept part of the order, and part of what the code paid for is
+ * theirs.
+ *
+ * What it cannot see, said rather than papered over: an order that was delivered and then
+ * returned in full. Nothing on `order_cases` or `orders` records that the goods came back,
+ * so that buyer keeps a spent use until a field says so.
+ */
+export const couponUseComesBackOnRefund = (input: {
+  outcome?: string | null;
+  caseType?: string | null;
+  orderStatus?: string | null;
+}): boolean => {
+  if (String(input.outcome ?? "") !== "full_refund") return false;
+  if (String(input.orderStatus ?? "") === "Cancelled") return true;
+  return String(input.caseType ?? "") === "not_received";
+};
+
+/**
+ * Hands back the redemption rows an order holds, with the uses they stand for.
+ *
+ * The rows are deleted one at a time and the delete count is what gives a use back, so a
+ * second call for the same order removes nothing and hands back nothing: a retried
+ * decision cannot hand the buyer two uses. The cancel path keeps its own copy of this
+ * because it also has to remember the rows it removed, so an undo can put them back; this
+ * one has no undo and only needs the count.
+ *
+ * `usedCount` comes down with the rows and never below zero, the same floor the cancel
+ * path applies: the rows an order holds and the counter it decrements disagree when a
+ * legacy duplicate redemption row exists, and a counter below zero stops limiting the
+ * code.
+ */
+export const releaseOrderRedemptions = async ({
+  tx,
+  orderId,
+  userId,
+  couponCode,
+}: {
+  tx: any;
+  orderId: string;
+  userId?: string | null;
+  couponCode?: string | null;
+}): Promise<{ couponId: string; createdAt: Date }[]> => {
+  if (!couponCode) return [];
+  const rows = await tx.coupon_redemptions.findMany({
+    where: { orderId, ...(userId ? { userId } : {}) },
+    select: { id: true, couponId: true, createdAt: true },
+  });
+  const removed: { couponId: string; createdAt: Date }[] = [];
+  for (const row of rows) {
+    const gone = await tx.coupon_redemptions.deleteMany({ where: { id: row.id } });
+    if (Number(gone?.count ?? 0) > 0) removed.push({ couponId: row.couponId, createdAt: row.createdAt });
+  }
+  if (removed.length === 0) return removed;
+  const givenBack = await tx.discount_codes.updateMany({
+    where: { discountCode: couponCode, usedCount: { gte: removed.length } },
+    data: { usedCount: { decrement: removed.length } },
+  });
+  if (Number(givenBack?.count ?? 0) === 0) {
+    const floored = await tx.discount_codes.updateMany({
+      where: { discountCode: couponCode, usedCount: { lt: removed.length } },
+      data: { usedCount: 0 },
+    });
+    if (Number(floored?.count ?? 0) === 0) {
+      logger.warning(
+        `Order ${orderId}: ${removed.length} redemption row(s) for coupon ${couponCode} were given back, but the counter matched nothing to floor, so it was already zero or the code row is gone.`,
+      );
+    }
+  }
+  for (const row of removed) {
+    await giveBackCouponUse({
+      prisma: tx,
+      couponId: row.couponId,
+      userId: userId as string,
+      claimRef: orderId,
+    });
+  }
+  return removed;
+};
+
+/**
  * Takes a use back without a claim, for the two paths that write a redemption
  * row with no claim in hand: undoing a cancellation, and a payment that lands
  * after the sweep has already returned the claim's use. Either way the row is a

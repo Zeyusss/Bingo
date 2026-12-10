@@ -2809,3 +2809,112 @@ describe("a hand refund tells both sides at the decision", () => {
     expect(prisma.__tx.ledger_entries.create).not.toHaveBeenCalled();
   });
 });
+
+describe("a refund that leaves the buyer with nothing gives the coupon use back (row 785)", () => {
+  // The describes above install a fake ledger on this same double, keyed by idempotency
+  // key, and it keeps the keys their fixtures wrote. A decision here writes the same key
+  // and would read that as a duplicate payment.
+  beforeEach(() => {
+    prisma.__tx.ledger_entries.create.mockReset().mockResolvedValue({});
+    prisma.__tx.ledger_entries.findFirst.mockResolvedValue(null);
+  });
+
+  // The redemption tables the release reads. Attached per test rather than added to the
+  // module's shared double, so the fixtures that never reach this path cannot start
+  // answering for it by accident.
+  const couponTables = (rows: any[] = []) => {
+    const findMany = jest.fn(async () => rows);
+    const deleteMany = jest.fn(async () => ({ count: 1 }));
+    const codes = { updateMany: jest.fn(async () => ({ count: 1 })) };
+    const usage = { updateMany: jest.fn(async () => ({ count: 1 })) };
+    (prisma.__tx as any).coupon_redemptions = { findMany, deleteMany };
+    (prisma.__tx as any).discount_codes = codes;
+    (prisma.__tx as any).coupon_user_usage = usage;
+    return { findMany, deleteMany, codes, usage };
+  };
+
+  it("hands the rows back on a full refund of a parcel that never arrived", async () => {
+    prisma.order_cases.findUnique.mockResolvedValue({ ...openCase, type: "not_received" });
+    prisma.orders.findUnique.mockResolvedValue({
+      ...order,
+      status: "Paid",
+      userId: "buyer-1",
+      couponCode: "SAVE10",
+    });
+    const tables = couponTables([{ id: "r1", couponId: "coupon-1", createdAt: new Date() }]);
+
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+    expect(result).toMatchObject({ ok: true });
+    expect(tables.findMany).toHaveBeenCalledWith({
+      where: { orderId: "order-1", userId: "buyer-1" },
+      select: { id: true, couponId: true, createdAt: true },
+    });
+    expect(tables.deleteMany).toHaveBeenCalledWith({ where: { id: "r1" } });
+    // One row gone, so the code's counter comes down by one and never below zero.
+    expect(tables.codes.updateMany).toHaveBeenCalledWith({
+      where: { discountCode: "SAVE10", usedCount: { gte: 1 } },
+      data: { usedCount: { decrement: 1 } },
+    });
+    expect(tables.usage.updateMany).toHaveBeenCalled();
+  });
+
+  it("hands the rows back on a full refund of an order that was cancelled", async () => {
+    // The order itself is the goods coming back, whatever the case was opened for.
+    prisma.order_cases.findUnique.mockResolvedValue({ ...openCase, type: "damaged" });
+    prisma.orders.findUnique.mockResolvedValue({
+      ...order,
+      status: "Cancelled",
+      userId: "buyer-1",
+      couponCode: "SAVE10",
+    });
+    const tables = couponTables([{ id: "r1", couponId: "coupon-1", createdAt: new Date() }]);
+
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+    expect(result).toMatchObject({ ok: true });
+    expect(tables.deleteMany).toHaveBeenCalledWith({ where: { id: "r1" } });
+  });
+
+  it("keeps the use when the refund is full but the buyer kept the goods", async () => {
+    // The exploit the condition exists to stop: a one-use code, a full refund, and the
+    // product still in the buyer's hands. Nothing on the row says the goods came back.
+    prisma.order_cases.findUnique.mockResolvedValue({ ...openCase, type: "damaged" });
+    prisma.orders.findUnique.mockResolvedValue({
+      ...order,
+      status: "Paid",
+      userId: "buyer-1",
+      couponCode: "SAVE10",
+    });
+    const tables = couponTables([{ id: "r1", couponId: "coupon-1", createdAt: new Date() }]);
+
+    await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+    expect(tables.findMany).not.toHaveBeenCalled();
+    expect(tables.deleteMany).not.toHaveBeenCalled();
+  });
+
+  it("keeps the use on a partial refund of a parcel that never arrived", async () => {
+    prisma.order_cases.findUnique.mockResolvedValue({ ...openCase, type: "not_received" });
+    prisma.orders.findUnique.mockResolvedValue({
+      ...order,
+      status: "Paid",
+      userId: "buyer-1",
+      couponCode: "SAVE10",
+    });
+    const tables = couponTables([{ id: "r1", couponId: "coupon-1", createdAt: new Date() }]);
+
+    const result = await decideCase({
+      caseId: "case-1",
+      actorId: "admin-1",
+      outcome: "partial_refund",
+      amountMinor: 30_00,
+      // A partial refund has to name the lines it gives back, so the money comes off the
+      // products that returned rather than every product in the order.
+      lineIds: ["line-1"],
+    });
+
+    expect(result).toMatchObject({ ok: true });
+    expect(tables.findMany).not.toHaveBeenCalled();
+  });
+});

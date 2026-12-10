@@ -64,6 +64,7 @@ import {
   settledMarkerFor,
 } from "./order-refund-record";
 import { drainRefundObligation } from "./refund-obligations";
+import { couponUseComesBackOnRefund, releaseOrderRedemptions } from "./coupon-claim";
 import {
   HOLDING_CASE_STATUSES,
   releaseOrderMoneyAfterCommit,
@@ -1993,6 +1994,34 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
             logger.warning(
               `Decision on case ${input.caseId} left order ${existing.orderId} marked for another case; the mark was not cleared.`,
             );
+          }
+          // Row 785. A refund can leave the buyer holding a coupon use they got nothing
+          // for: the money came back and the use stayed spent, so a one-use code is gone
+          // on an order that ended with the buyer keeping nothing. Released here, in the
+          // transaction that decides the case, and only for the refunds that leave them
+          // with nothing - see couponUseComesBackOnRefund for why a delivered full refund
+          // is not one of them.
+          //
+          // The delete count is what gives a use back, so a retry of this decision finds
+          // nothing to remove and hands back nothing.
+          if (
+            couponUseComesBackOnRefund({
+              outcome: input.outcome,
+              caseType: existing.type,
+              orderStatus: order.status,
+            })
+          ) {
+            const givenBack = await releaseOrderRedemptions({
+              tx,
+              orderId: existing.orderId,
+              userId: order.userId,
+              couponCode: order.couponCode,
+            });
+            if (givenBack.length > 0) {
+              logger.info(
+                `Case ${input.caseId} refunded order ${existing.orderId} in full with nothing kept, so ${givenBack.length} coupon use(s) went back to the buyer.`,
+              );
+            }
           }
           // Row 693, the release half. This is the only path that closes a case,
           // so it is the only place the release can be taken, and it is taken in
