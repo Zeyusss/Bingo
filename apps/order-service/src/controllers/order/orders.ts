@@ -57,7 +57,12 @@ import {
   raiseRefundedMinorToTotal,
   refundRecord,
 } from "../../utils/order-refund-record";
-import { planRefundAllocation, type AllocatableRefund } from "../../utils/refund-allocation";
+import {
+  planRefundAllocation,
+  type AllocatableRefund,
+  type AllocationPlan,
+  type OrderAllocation,
+} from "../../utils/refund-allocation";
 import type { RefundIssuedAnswer } from "../../utils/processRefund";
 import {
   buyerRefundCopy,
@@ -106,6 +111,29 @@ const asAllocatableRefund = (refund: any): AllocatableRefund => ({
 
 const keepRefunds = (list: any[]): AllocatableRefund[] =>
   list.filter(countsAsRefunded).map(asAllocatableRefund);
+
+/**
+ * The refund list's money on one order, for an allocation that adds no figure.
+ *
+ * `addedMinor` is what the plan raises the committed figure by, and it is zero when the
+ * order already carries this money as a reservation - a case decision records the amount
+ * it is about to pay before anything leaves - so the plan's own added figure says nothing
+ * about money the provider has since sent. The refunds the plan attributed to that order
+ * are what landed on it.
+ *
+ * An allocation that adds nothing took no share of the pool, because a pool share raises
+ * the figure; so every refund id here is one that named this order, and their amounts are
+ * what it took, up to the figure the plan wrote. A named refund larger than the order
+ * spills the rest onto the other orders, and the cap keeps that part out of this one.
+ */
+const placedByNamedRefundsMinor = (
+  allocation: OrderAllocation,
+  amountByRefundId: Map<string, number>
+): number =>
+  Math.min(
+    allocation.refundIds.reduce((sum, id) => sum + (amountByRefundId.get(id) ?? 0), 0),
+    allocation.targetMinor
+  );
 
 // Reads every refund on the charge, not just the first page.
 // The refunds on a charge, raw. Two questions are asked of them - what the
@@ -2143,17 +2171,59 @@ export const createOrder = async (
         // the value the plan was built from. A guard that matches nothing means
         // someone wrote first: the plan is rebuilt from a fresh read, once. If that
         // write conflicts too, nothing is claimed as placed and the payment is held.
-        let toWrite = plan ? plan.allocations.filter((allocation) => allocation.addedMinor > 0) : [];
+        //
+        // What this event writes, and how much money each write records as settled.
+        //
+        // `addedMinor` is what the plan raises the committed figure by, and it is zero when
+        // the order already carries the money as a reservation: a case decision records the
+        // amount it is about to pay before anything leaves, so a provider refund of that
+        // amount lands on a row whose figure already holds it. Zero added is not zero moved
+        // - the refund list placed the money on this order - and the settled marker is the
+        // column that says so. Keeping the write to allocations that add a figure left those
+        // rows at a marker of zero with the money gone, and the hand payout is priced from
+        // that marker (caseHandRefundPrice), so it paid the decision again over the
+        // provider's refund.
+        //
+        // So the write runs for an allocation that moves money the marker has not counted
+        // yet, and records what moved rather than what was added. On an allocation that adds
+        // nothing, the money is the refund list's own figure for this order less the marker
+        // already on it, so a redelivery of the same event writes nothing.
+        const refundAmountById = new Map<string, number>(
+          (refundsForPlan ?? []).map((refund) => [
+            String(refund.id ?? ""),
+            Math.max(0, Math.round(Number(refund.amountMinor ?? 0))),
+          ])
+        );
+        const plannedWrites = (planned: AllocationPlan) =>
+          planned.allocations
+            .map((allocation) => ({
+              allocation,
+              movedMinor:
+                allocation.addedMinor > 0
+                  ? allocation.addedMinor
+                  : Math.max(
+                      0,
+                      placedByNamedRefundsMinor(allocation, refundAmountById) -
+                        Math.max(0, Math.round(Number(markerById.get(allocation.orderId) ?? 0)))
+                    ),
+            }))
+            .filter((entry) => entry.movedMinor > 0);
+        let toWrite = plan ? plannedWrites(plan) : [];
+        // True when every write this event makes is the marker alone. `nothingNew`
+        // reads it: a row whose committed figure already held the money was recorded
+        // when that figure was written, so the marker moving is not news for a seller.
+        let addedNoFigure = toWrite.every((entry) => entry.allocation.addedMinor === 0);
         let writeConflict = false;
         // What the plan wanted to add and the guard refused to write. This is the
         // figure a person reconciles against: the rebuilt plan's own unallocated
         // remainder says nothing about money that was planned and never written.
         let unrecordedMinor = 0;
         for (let attempt = 0; plan && attempt < 2; attempt += 1) {
-          toWrite = plan.allocations.filter((allocation) => allocation.addedMinor > 0);
+          toWrite = plannedWrites(plan);
           let conflicted = false;
-          unrecordedMinor = toWrite.reduce((sum, allocation) => sum + allocation.addedMinor, 0);
-          for (const allocation of toWrite) {
+          unrecordedMinor = toWrite.reduce((sum, entry) => sum + entry.allocation.addedMinor, 0);
+          addedNoFigure = toWrite.every((entry) => entry.allocation.addedMinor === 0);
+          for (const { allocation, movedMinor } of toWrite) {
             const written = await prisma.orders.updateMany({
               where:
                 allocation.alreadyMinor === 0
@@ -2170,16 +2240,20 @@ export const createOrder = async (
                     }
                   : { id: allocation.orderId, refundedMinor: allocation.alreadyMinor },
               data: {
-                refundedMinor: allocation.targetMinor,
+                // The figure, and only on the allocation that adds one: a write that adds
+                // nothing is here for the marker alone, because its figure already holds
+                // this money and re-stating it is an increment of zero under a guard that
+                // has to keep matching.
+                ...(allocation.addedMinor > 0 ? { refundedMinor: allocation.targetMinor } : {}),
                 // This branch records a refund the provider has already paid back, so what it
-                // adds is settled by definition. The marker rides the same guarded write as
-                // the figure, from the values the plan was built from: the difference this
-                // write added, never the target, so a partial after a partial adds rather
-                // than replacing.
+                // records as settled is settled by definition. The marker rides the same
+                // guarded write as the figure, from the values the plan was built from: the
+                // money this write moved, never the target, so a partial after a partial adds
+                // rather than replacing.
                 ...settledMarkerFor({
                   currentMarker: markerById.get(allocation.orderId) ?? null,
                   statusBefore: statusById.get(allocation.orderId) ?? null,
-                  amountMovedMinor: allocation.addedMinor,
+                  amountMovedMinor: movedMinor,
                   committedTotalAfterMinor: allocation.targetMinor,
                   now: new Date(),
                 }),
@@ -2202,8 +2276,13 @@ export const createOrder = async (
             // The status guard leaves a row a case or a dispute owns alone: their own
             // routes settle it, and the figure above is this writer's existing
             // behaviour for those rows.
+            // The status promotion below belongs to an allocation that recorded the figure:
+            // it says this order's own total came back through this event. An allocation
+            // that adds nothing wrote the marker on a row whose figure is a reservation a
+            // case owns, and that row's status is the case's to close.
             const totalMinor = totalById.get(allocation.orderId) ?? 0;
             const refundedInFull =
+              allocation.addedMinor > 0 &&
               totalMinor > 0 &&
               allocation.targetMinor >= totalMinor &&
               allocation.refundIds.length > 0 &&
@@ -2287,7 +2366,11 @@ export const createOrder = async (
             `[stripe] Charge ${charge.id} (payment ${intentId}): an order changed while the refund was being recorded, so the plan was rebuilt and still did not match. Nothing was lowered, and ${unrecordedMinor} minor units the plan wanted to add were not written. Needs reconciliation.`
           );
         } else if (toWrite.length > 0) {
-          placedOn = toWrite.map((allocation) => allocation.orderId);
+          // Only the orders whose figure this event moved: a write that recorded the
+          // marker alone says nothing new about where the money went.
+          placedOn = toWrite
+            .filter((entry) => entry.allocation.addedMinor > 0)
+            .map((entry) => entry.allocation.orderId);
         }
 
         // What the orders on this payment record, and what the plan can justify
@@ -2348,12 +2431,14 @@ export const createOrder = async (
               `[stripe] Charge ${charge.id} (payment ${intentId}): the refund money could not be placed on any order and the orders could not be marked unattributed either - no live order matches this payment now. Nothing holds a case on it and ${unplacedMinor} minor units are unaccounted for. Needs reconciliation.`
             );
           }
-        } else if (!writeConflict && toWrite.length === 0 && plan) {
+        } else if (!writeConflict && addedNoFigure && plan) {
           // The plan placed the money and every order already records it: a
           // replayed event, or a refund this platform issued, whose amount was
           // written before the webhook arrived. Nothing to write, and nothing to
           // hold: marking these orders unattributed would put every case on them
-          // on hold over money that is already on the books.
+          // on hold over money that is already on the books. A marker written on
+          // its own is the same situation to a reader - the money was already on
+          // the record - so it does not turn this into news either.
           planAddedNothing = true;
           placedOn = plan.allocations
             .filter((allocation) => allocation.plannedMinor > 0)

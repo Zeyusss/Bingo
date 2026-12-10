@@ -1,0 +1,520 @@
+// A provider refund that lands on a row already carrying the money has to raise the
+// settled marker, or the hand payout pays the same money twice.
+//
+// The chain, on master before this spec: a case decision reserves what it is about to
+// pay by adding it to `refundedMinor` before anything leaves, so the row already holds
+// the amount the provider then refunds. The allocation planner answers planned =
+// max(already, named) and added = 0 (refund-allocation.ts:237-256), the webhook kept
+// only allocations with addedMinor > 0, and every write in that path - the figure and
+// the settled marker together - sat inside the loop over that filtered list. So the
+// allocation that added no figure wrote neither: the row stayed refundStatus
+// manual_pending with refundSettledMinor 0 while the money did leave.
+//
+// settleManualRefund then prices the hand payout from that marker
+// (caseHandRefundPrice, case-decision.ts:724-730) and does not ask the provider. With
+// the marker at 0 the price is "owed" for the whole decision, price.kind === "covered"
+// never fires, and the hand payout goes out over the provider's refund.
+//
+// Each case below drives the real webhook (createOrder, the charge.refunded branch) over
+// a row store that enforces the guarded writes the handler sends, then prices the hand
+// payout through caseHandRefundPrice on the row that came out of it - which is the
+// question the settle route asks, not a proxy for it.
+jest.mock("stripe", () => class StripeMock {}, { virtual: true });
+jest.mock("@packages/libs/redis", () => ({
+  __esModule: true,
+  default: {
+    get: jest.fn(),
+    del: jest.fn(),
+    set: jest.fn(),
+    ttl: jest.fn(),
+    hset: jest.fn(),
+    hgetall: jest.fn(),
+    hdel: jest.fn(),
+  },
+}));
+jest.mock("@packages/libs/prisma", () => {
+  const ledgerState: any = { rows: [] };
+  (globalThis as any).__webhookLedger = ledgerState;
+  const client: any = {
+    orders: { findMany: jest.fn(), findFirst: jest.fn(), findUnique: jest.fn(), updateMany: jest.fn() },
+    users: { findUnique: jest.fn(), findFirst: jest.fn() },
+    order_cases: { findMany: jest.fn() },
+    notifications: { create: jest.fn() },
+    // The ledger, for the one case that runs the real writer instead of the mocked one.
+    shops: { findUnique: async () => ({ sellers: { releaseDelayDays: null } }) },
+    ledger_entries: {
+      findMany: async ({ where }: any) =>
+        ledgerState.rows
+          .filter((row: any) => (where?.shopId ? row.shopId === where.shopId : true))
+          .map((row: any) => ({ ...row })),
+      create: async ({ data }: any) => {
+        ledgerState.rows.push({ ...data, shopId: data.shopId ?? "shop-1" });
+        return data;
+      },
+    },
+    ledger_refusals: { create: async ({ data }: any) => data },
+    chargeback_disputes: { findMany: async () => [] },
+    chargeback_caps: {
+      findUnique: async () => null,
+      upsert: async ({ create }: any) => create,
+      updateMany: async () => ({ count: 0 }),
+    },
+  };
+  client.$transaction = jest.fn((fn: any) => fn(client));
+  return { __esModule: true, default: client };
+});
+const mockSyncQuietly = jest.fn();
+const mockSyncInTransaction = jest.fn();
+jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
+  syncSellerLedgerQuietly: (...args: any[]) => mockSyncQuietly(...args),
+  syncSellerLedgerInTransaction: (...args: any[]) => mockSyncInTransaction(...args),
+  syncSellerLedgerForOrder: jest.fn(),
+  readShopLedger: jest.fn(),
+  heldMinorForShop: jest.fn(),
+  paidDirectlyToSellerMinor: jest.fn(),
+  unattributedMinorForShop: jest.fn(),
+  discountMinorForShop: jest.fn(),
+  ledgerStartOf: jest.fn(),
+  releaseDelayDaysForShop: jest.fn(),
+  ORDER_LEDGER_SELECT: {},
+}));
+jest.mock("../../apps/order-service/src/utils/stock-reservation", () => ({
+  releaseReservation: jest.fn(),
+  commitReservation: jest.fn(),
+}));
+jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
+  stripe: {
+    webhooks: { constructEvent: jest.fn() },
+    charges: { retrieve: jest.fn() },
+    refunds: { list: jest.fn() },
+  },
+  logger: { info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() },
+  completeOrders: jest.fn(),
+  handlePaidOrderCannotComplete: jest.fn(),
+  tellBuyerAboutTheRefund: jest.fn(),
+  OutOfStockError: class OutOfStockError extends Error {},
+  CouponCapReachedError: class CouponCapReachedError extends Error {
+    couponCode = "";
+    orderId = "";
+    reason = "cap";
+  },
+}));
+
+import prisma from "@packages/libs/prisma";
+import redis from "@packages/libs/redis";
+import { stripe } from "../../apps/order-service/src/controllers/order/shared";
+import { createOrder } from "../../apps/order-service/src/controllers/order/orders";
+import { caseHandRefundPrice } from "../../packages/utils/order-status";
+
+const db = prisma as any;
+const cache = redis as any;
+const webhooks = (stripe as any).webhooks;
+const charges = (stripe as any).charges;
+
+const DECIDED_AT = new Date("2026-12-09T09:00:00.000Z");
+
+const makeRes = () => {
+  const res: any = {};
+  res.status = jest.fn().mockReturnValue(res);
+  res.json = jest.fn().mockReturnValue(res);
+  res.send = jest.fn().mockReturnValue(res);
+  return res;
+};
+
+/**
+ * The order rows the handler reads and writes, with the guarded `updateMany` it sends
+ * actually enforced: a write whose `where` does not match the row it names lands
+ * nothing, which is what the handler's conflict retry is built on. Reading the mock's
+ * call arguments instead would not tell the two apart.
+ */
+const orderRows = (rows: Record<string, any>[]) => {
+  const byId: Record<string, any> = {};
+  for (const row of rows) byId[row.id] = { ...row };
+  const writes: any[] = [];
+
+  const armMatches = (row: any, arm: any): boolean => {
+    if ("refundedMinor" in arm) {
+      const want = arm.refundedMinor;
+      if (want === null) return row.refundedMinor === null || row.refundedMinor === undefined;
+      if (want && typeof want === "object" && "isSet" in want) {
+        return want.isSet
+          ? row.refundedMinor !== null && row.refundedMinor !== undefined
+          : row.refundedMinor === null || row.refundedMinor === undefined;
+      }
+      return row.refundedMinor === want;
+    }
+    if ("refundStatus" in arm) {
+      const want = arm.refundStatus;
+      if (want && typeof want === "object" && "notIn" in want) return !want.notIn.includes(row.refundStatus);
+      if (want && typeof want === "object" && "isSet" in want) {
+        return (row.refundStatus !== null && row.refundStatus !== undefined) === want.isSet;
+      }
+      return row.refundStatus === want;
+    }
+    return false;
+  };
+
+  const matches = (row: any, where: any): boolean => {
+    if (!where || where.id !== row.id) return false;
+    if ("refundedMinor" in where) {
+      const want = where.refundedMinor;
+      if (want === null) {
+        if (row.refundedMinor !== null && row.refundedMinor !== undefined) return false;
+      } else if (row.refundedMinor !== want) {
+        return false;
+      }
+    }
+    const ors = where.OR ?? (Array.isArray(where.AND) ? where.AND.flatMap((c: any) => c.OR ?? []) : null);
+    if (ors && !ors.some((arm: any) => armMatches(row, arm))) return false;
+    return true;
+  };
+
+  const apply = (row: any, data: any) => {
+    for (const [key, value] of Object.entries(data ?? {})) {
+      if (value && typeof value === "object" && "increment" in (value as any)) {
+        row[key] = Math.round(Number(row[key] ?? 0)) + Number((value as any).increment);
+      } else if (value && typeof value === "object" && "decrement" in (value as any)) {
+        row[key] = Math.round(Number(row[key] ?? 0)) - Number((value as any).decrement);
+      } else {
+        row[key] = value;
+      }
+    }
+  };
+
+  db.orders.findMany.mockImplementation(async ({ where }: any) =>
+    Object.values(byId)
+      .filter(
+        (row: any) =>
+          (where.paymentIntentId === undefined || row.paymentIntentId === where.paymentIntentId) &&
+          (where.shopId === undefined || row.shopId === where.shopId) &&
+          !row.isDeleted
+      )
+      .map((row: any) => ({ ...row }))
+  );
+  db.orders.findUnique.mockImplementation(async ({ where }: any) => (byId[where.id] ? { ...byId[where.id] } : null));
+  db.orders.updateMany.mockImplementation(async ({ where, data }: any) => {
+    const row = byId[where?.id];
+    if (!row || !matches(row, where)) return { count: 0 };
+    apply(row, data);
+    writes.push({ where, data });
+    return { count: 1 };
+  });
+
+  return { rows: byId, writes };
+};
+
+const run = async (charge: Record<string, any>, eventId = "evt_1") => {
+  webhooks.constructEvent.mockReturnValue({ id: eventId, type: "charge.refunded", data: { object: charge } });
+  const res = makeRes();
+  await createOrder({ headers: { "stripe-signature": "sig" }, rawBody: Buffer.from("{}") } as any, res, jest.fn());
+  return res;
+};
+
+/** A charge that is only partly refunded, so the event takes the allocation branch. */
+const partialCharge = (amountRefunded: number, refunds: Record<string, any>[]) => ({
+  id: "ch_1",
+  payment_intent: "pi_1",
+  amount_refunded: amountRefunded,
+  currency: "egp",
+  refunds: { data: refunds, has_more: false },
+});
+
+const settledRefund = (id: string, amount: number, orderId: string) => ({
+  id,
+  amount,
+  status: "succeeded",
+  metadata: { orderId },
+});
+
+/**
+ * The row a case decision leaves behind: the amount it is about to pay is already in
+ * `refundedMinor` as a reservation, the marker is where it stood when the cap was
+ * written, and the row is the case's (`manual_pending`) until a person settles it.
+ */
+const decisionRow = (over: Record<string, any> = {}) => ({
+  id: "o1",
+  paymentIntentId: "pi_1",
+  isDeleted: false,
+  status: "Paid",
+  total: 300,
+  refundedMinor: 30000,
+  refundSettledMinor: 0,
+  refundSettledBaseMinor: 0,
+  refundOwedMinor: 30000,
+  refundStatus: "manual_pending",
+  createdAt: new Date("2026-12-08T09:00:00.000Z"),
+  shop: { sellerId: "seller-1" },
+  ...over,
+});
+
+/** The other order on the payment, so the charge itself is not refunded in full. */
+const siblingRow = (over: Record<string, any> = {}) => ({
+  id: "o2",
+  paymentIntentId: "pi_1",
+  isDeleted: false,
+  status: "Paid",
+  total: 300,
+  refundedMinor: 0,
+  refundSettledMinor: null,
+  refundStatus: null,
+  createdAt: new Date("2026-12-08T10:00:00.000Z"),
+  shop: { sellerId: "seller-1" },
+  ...over,
+});
+
+const priceOf = (row: any, decisionMinor: number) =>
+  caseHandRefundPrice({
+    decisionMinor,
+    settledMinor: row.refundSettledMinor,
+    settledBaseMinor: row.refundSettledBaseMinor,
+    settledAt: row.refundSettledAt,
+    decidedAt: DECIDED_AT,
+  });
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  cache.get.mockResolvedValue(null);
+  cache.set.mockResolvedValue("OK");
+  cache.ttl.mockResolvedValue(null);
+  db.users.findFirst.mockResolvedValue({ id: "admin-1" });
+  db.notifications.create.mockResolvedValue({});
+  db.order_cases.findMany.mockResolvedValue([]);
+  charges.retrieve.mockResolvedValue({ id: "ch_1", refunds: { data: [], has_more: false } });
+  ((globalThis as any).__webhookLedger.rows as any[]).length = 0;
+});
+
+describe("a provider refund on an order that already carries the money", () => {
+  it("prices the hand payout as covered, so the decision is not paid a second time", async () => {
+    // The money: a 300.00 order, a case that decided 300.00 and reserved it, and the
+    // provider refunding that same 300.00 for the order. The plan places it and adds
+    // nothing to the figure, because the figure already holds it.
+    const { rows, writes } = orderRows([decisionRow(), siblingRow()]);
+
+    await run(partialCharge(30000, [settledRefund("re_1", 30000, "o1")]));
+
+    // The question the settle route asks, on the row the event left behind. At a
+    // marker of 0 it answers "owed 30000" and the hand payout sends 300.00 over the
+    // provider's 300.00: 600.00 on a 300.00 order.
+    expect(priceOf(rows.o1, 30000)).toEqual({ kind: "covered", settledSinceDecisionMinor: 30000 });
+
+    // What the marker has to say for that answer, and the write that put it there.
+    expect(rows.o1.refundSettledMinor).toBe(30000);
+    const onO1 = writes.filter((write) => write.where.id === "o1");
+    expect(onO1).toHaveLength(1);
+    // The figure is not written again: the row already holds this money as the
+    // decision's reservation, so the write is the marker's alone.
+    expect(onO1[0].data.refundedMinor).toBeUndefined();
+    // Guarded on the figure the plan was built from, like every other write here.
+    expect(onO1[0].where).toEqual({ id: "o1", refundedMinor: 30000 });
+    // The reservation is not added to, and a case owns this row until a person
+    // settles it, so its status is not this handler's to move.
+    expect(rows.o1.refundedMinor).toBe(30000);
+    expect(rows.o1.refundStatus).toBe("manual_pending");
+  });
+
+  it("records what moved, not the reservation it landed on", async () => {
+    // The reservation is larger than the provider's refund: a case decided 500.00 on a
+    // 500.00 order and the provider sent 300.00 of it. Recording the row's committed
+    // figure here would claim 500.00 went back, which understates revenue by 200.00
+    // and tells the case it is covered while the buyer is still short of 200.00.
+    const { rows } = orderRows([
+      decisionRow({ total: 500, refundedMinor: 50000, refundOwedMinor: 50000 }),
+      siblingRow({ total: 500 }),
+    ]);
+
+    await run(partialCharge(30000, [settledRefund("re_1", 30000, "o1")]));
+
+    expect(rows.o1.refundSettledMinor).toBe(30000);
+    expect(priceOf(rows.o1, 50000)).toEqual({ kind: "owed", owedMinor: 20000 });
+  });
+
+  it("writes nothing when the same refund is delivered again", async () => {
+    // A second event carrying the same refund list is the ordinary shape of a Stripe
+    // retry, and the marker is a running total: counting the same money twice would
+    // read as more settled than the decision, and the row would price at nothing.
+    const { rows, writes } = orderRows([decisionRow(), siblingRow()]);
+    await run(partialCharge(30000, [settledRefund("re_1", 30000, "o1")]));
+    expect(rows.o1.refundSettledMinor).toBe(30000);
+
+    writes.length = 0;
+    await run(partialCharge(30000, [settledRefund("re_1", 30000, "o1")]), "evt_2");
+
+    expect(writes.filter((write) => write.where.id === "o1")).toHaveLength(0);
+    expect(rows.o1.refundSettledMinor).toBe(30000);
+    expect(priceOf(rows.o1, 30000)).toEqual({ kind: "covered", settledSinceDecisionMinor: 30000 });
+  });
+
+  it("records only the part of the list the marker does not already hold", async () => {
+    // The refund list is the provider's whole total for the charge, not the money in
+    // this event: with 100.00 of a 200.00 refund already counted on the row, what
+    // arrived now is the other 100.00. Incrementing by the list's own figure would
+    // count the first 100.00 twice and read as more settled than the decision.
+    const { rows } = orderRows([
+      decisionRow({ total: 500, refundedMinor: 50000, refundOwedMinor: 50000, refundSettledMinor: 10000 }),
+      siblingRow({ total: 500 }),
+    ]);
+
+    await run(partialCharge(20000, [settledRefund("re_1", 20000, "o1")]));
+
+    expect(rows.o1.refundSettledMinor).toBe(20000);
+    expect(priceOf(rows.o1, 50000)).toEqual({ kind: "owed", owedMinor: 30000 });
+  });
+
+  it("stops the marker at the order when the refund that names it is larger", async () => {
+    // A 500.00 refund that names a 300.00 order: 300.00 of it landed here and the
+    // other 200.00 spilled onto the sibling order, which the plan places separately.
+    // The marker takes what this order could hold, not the refund's own amount, or
+    // it would say more went back on a 300.00 order than the order was worth.
+    const { rows } = orderRows([decisionRow(), siblingRow()]);
+
+    await run(partialCharge(50000, [settledRefund("re_1", 50000, "o1")]));
+
+    expect(rows.o1.refundSettledMinor).toBe(30000);
+    expect(rows.o2.refundSettledMinor).toBe(20000);
+    expect(priceOf(rows.o1, 30000)).toEqual({ kind: "covered", settledSinceDecisionMinor: 30000 });
+  });
+
+  it("never lowers a marker that a hand payout already raised", async () => {
+    // 400.00 already went back by hand and the provider's list places 200.00. The
+    // marker is ahead of the list, which is not this handler's to correct: taking it
+    // down to the list's figure would re-open 200.00 of a decision that was paid.
+    const { rows, writes } = orderRows([
+      decisionRow({ total: 500, refundedMinor: 50000, refundOwedMinor: 50000, refundSettledMinor: 40000 }),
+      siblingRow({ total: 500 }),
+    ]);
+
+    await run(partialCharge(20000, [settledRefund("re_1", 20000, "o1")]));
+
+    expect(writes.filter((write) => write.where.id === "o1")).toHaveLength(0);
+    expect(rows.o1.refundSettledMinor).toBe(40000);
+    expect(priceOf(rows.o1, 50000)).toEqual({ kind: "owed", owedMinor: 10000 });
+  });
+  it("does not lower the committed figure or move the status when it adds nothing", async () => {
+    // The row already records more than the order was worth: 400.00 committed against a
+    // 300.00 order, which is what a second writer on the same row leaves behind. The
+    // event adds no figure, and the promotion below it writes refundedMinor absolutely
+    // to the order's total - so on this shape promoting would take the committed figure
+    // DOWN from 400.00 to 300.00 and clear the commitment on a row whose figure this
+    // write did not set. The gate is the only thing standing between the two.
+    const { rows } = orderRows([
+      decisionRow({
+        refundedMinor: 40000,
+        refundOwedMinor: null,
+        refundSettledBaseMinor: null,
+        refundStatus: "pending",
+      }),
+      siblingRow(),
+    ]);
+
+    await run(partialCharge(40000, [settledRefund("re_1", 40000, "o1")]));
+
+    expect(rows.o1.refundedMinor).toBe(40000);
+    expect(rows.o1.refundStatus).toBe("pending");
+    expect(rows.o1.refundSettledMinor).toBe(40000);
+  });
+
+  it("says nothing to the seller when the money was already on the record", async () => {
+    // The marker write is the only thing this event does: the figure already held the
+    // money, so there is nothing here the seller did not already know. Telling them a
+    // refund was recorded on a redelivery is how a dashboard fills with notices about
+    // money that moved days ago - and the sentence it would fall back to, that nothing
+    // says which order the money belonged to, is false for an event that knows exactly
+    // which order it belongs to. The orders are not marked unattributed either: that
+    // would put every case on them on hold over money that is already on the books.
+    const { rows } = orderRows([decisionRow(), siblingRow()]);
+
+    await run(partialCharge(30000, [settledRefund("re_1", 30000, "o1")]));
+
+    expect(rows.o1.refundSettledMinor).toBe(30000);
+    const messages = db.notifications.create.mock.calls.map((call: any[]) =>
+      String(call[0]?.data?.message ?? "")
+    );
+    expect(messages).toEqual([]);
+    expect(messages.some((message: string) => message.includes("Nothing says which order"))).toBe(false);
+    expect(rows.o1.refundUnattributedAt).toBeUndefined();
+    expect(rows.o2.refundUnattributedAt).toBeUndefined();
+  });
+
+  it("does not name an order the money was already on as where it was placed", async () => {
+    // 500.00 refunded against two 300.00 orders: 300.00 of it lands on the order that
+    // already held it and the other 200.00 on the sibling. Only the sibling's figure
+    // moved, so only the sibling is where this event placed money. Naming the first
+    // order sends a seller looking for a movement that did not happen there, and syncs
+    // its ledger as though it had.
+    const { rows } = orderRows([decisionRow(), siblingRow()]);
+
+    await run(partialCharge(50000, [settledRefund("re_1", 50000, "o1")]));
+
+    expect(rows.o1.refundSettledMinor).toBe(30000);
+    expect(mockSyncQuietly.mock.calls.map((call: any[]) => call[0])).toEqual(["o2"]);
+    const message = String(db.notifications.create.mock.calls[0]?.[0]?.data?.message ?? "");
+    expect(message).toContain("recorded across order o2");
+    expect(message).not.toContain("o1");
+  });
+
+  it("re-syncs a replay under the same refund event, so the ledger key cannot double-write", async () => {
+    // A replay of the same event writes no figure, so every order the plan placed money
+    // on is synced again. That is safe only because the key is the order plus the
+    // provider's own refund ids: the same event carries the same ids, so the second sync
+    // lands on the row the first one wrote instead of adding a second reversal. This
+    // pins the key, not just the call: a different refundEventId here would be a second
+    // reversal for one refund.
+    const { rows, writes } = orderRows([decisionRow(), siblingRow()]);
+    await run(partialCharge(50000, [settledRefund("re_1", 50000, "o1")]));
+    expect(mockSyncQuietly.mock.calls.map((call: any[]) => [call[0], call[2]?.refundEventId])).toEqual([
+      ["o2", "re_1"],
+    ]);
+
+    mockSyncQuietly.mockClear();
+    writes.length = 0;
+    await run(partialCharge(50000, [settledRefund("re_1", 50000, "o1")]), "evt_2");
+
+    expect(writes).toHaveLength(0);
+    expect(rows.o1.refundSettledMinor).toBe(30000);
+    expect(rows.o2.refundSettledMinor).toBe(20000);
+    expect(mockSyncQuietly.mock.calls.map((call: any[]) => [call[0], call[2]?.refundEventId])).toEqual([
+      ["o1", "re_1"],
+      ["o2", "re_1"],
+    ]);
+  });
+  it("cannot write a reversal against an order that was never credited", async () => {
+    // The replay syncs the order that was already carrying the money, so this is the guard
+    // that has to hold there. A reversal is the difference between what the order's credit
+    // says and what the order is worth now, so an order with no credit row has nothing to
+    // take back. Without that floor the writer plans a debit of -450.00 on a 450.00 earning,
+    // which is a credit: the shop's ledger would read money that never existed, and the
+    // balance built from those rows would move with it.
+    //
+    // This runs the real writer rather than the mocked one the other cases use, because the
+    // guard lives in the module the webhook calls and nothing else in this spec reaches it.
+    const { rows } = orderRows([
+      decisionRow({
+        shopId: "shop-1",
+        paymentMethod: "card",
+        platformFeeMinor: 0,
+        platformFeeRecordedAt: new Date("2026-12-08T09:00:00Z"),
+        fundsHeldBy: "platform",
+        deliveryStatus: "Processing",
+        total: 500,
+        // 50.00 of a 500.00 order committed and nothing settled, so the settled view the
+        // writer takes prices the order at 450.00 kept - the earning the reversal is measured
+        // against. The ledger holds no row for it, which is the whole point: the credit this
+        // order should have had was never written.
+        refundedMinor: 5000,
+        refundSettledMinor: 0,
+      }),
+    ]);
+    const ledger = (globalThis as any).__webhookLedger;
+
+    const real = jest.requireActual("../../apps/order-service/src/utils/seller-ledger-write");
+    const result = await real.syncSellerLedgerForOrder("o1", {
+      refundEventId: "re_1",
+      refundSettled: true,
+    });
+
+    expect(result.written).toEqual([]);
+    expect(ledger.rows).toEqual([]);
+    expect(await real.readShopLedger("shop-1")).toEqual([]);
+    expect(await real.heldMinorForShop("shop-1")).toBe(0);
+  });
+});
