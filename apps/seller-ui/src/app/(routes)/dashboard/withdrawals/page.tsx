@@ -15,6 +15,7 @@ import {
 import axiosInstance from "../../../../utils/axiosInstance";
 import { formatEgp } from "@packages/utils/currency";
 import { destinationVerificationWait } from "@packages/utils/seller-payout-destinations";
+import { SETTLEMENT_WINDOW_SOURCE_BY_TYPE } from "@packages/utils/seller-withdrawal";
 
 /**
  * The rows behind the figures. `getSellerWallet` already sends the last page of the same
@@ -79,6 +80,63 @@ export const statementAmountOf = (row: StatementRow, currency: string): string =
   return `${String(row.direction ?? "") === "debit" ? "-" : "+"}${formatEgp((minor) / 100)}`;
 };
 
+/**
+ * Whether this saved destination sits on a rail the marketplace has retired.
+ *
+ * `unsupported`, which is the value the create route and the request route both refuse on. A
+ * rail we have no account on yet is a different state: saving it is allowed and the address is
+ * kept for the day it opens, so it keeps its option here.
+ *
+ * A retired row is not deleted from the screen - it is still the record of where the seller
+ * asked to be paid - but it loses the option, because a choice the screen offers and the server
+ * refuses is discovered only after an amount has been typed.
+ */
+export const isUnsupportedDestination = (row: { capability?: Destination["capability"] }): boolean =>
+  row?.capability?.state === "unsupported";
+
+/**
+ * The sentence a seller reads about when this destination's money lands.
+ *
+ * Two shapes arrive on the row: a published window, or the reason there is none - a rail we
+ * have no account on, one a person moves by hand, or one we no longer offer. Both are sentences
+ * a seller can act on, so both are printed; what must never happen is the second one being read
+ * as a settings gap, which is why the endpoint composes it rather than the screen.
+ */
+export const settlementSentenceOf = (
+  settlement?: Destination["settlement"],
+): string | null => {
+  if (!settlement) return null;
+  const label = settlement.known === true ? settlement.promise?.label : settlement.label;
+  const sentence = String(label ?? "").trim();
+  return sentence.length > 0 ? sentence : null;
+};
+
+/**
+ * Where a published window comes from.
+ *
+ * The endpoint sends the window and not its citation, and the contract is not this screen's to
+ * widen. The citation is a property of the rail rather than of this seller, so it is read from
+ * the table the window itself comes from, by type. A rail with no published window has no entry
+ * here, and one is not invented for it: the sentence beside it already says why there is none.
+ */
+export const settlementSourceOf = (type?: string | null): string | null => {
+  const key = String(type ?? "").trim();
+  const source = (SETTLEMENT_WINDOW_SOURCE_BY_TYPE as Record<string, string | undefined>)[key];
+  return source ?? null;
+};
+
+/**
+ * Whether this destination cannot be paid today, though it may be paid later.
+ *
+ * A rail we have no account on yet is not a retired one: the seller's address is kept for the
+ * day it opens, and the endpoint says what is missing. So it stays in the list and keeps its
+ * option - what it must not do is look ready. The request route refuses it exactly like a
+ * retired rail, and the seller who is not told that here is told it as a 409 after typing an
+ * amount, which is the same dead end by a slower road.
+ */
+export const cannotBePaidYet = (row: { capability?: Destination["capability"] }): boolean =>
+  row?.capability?.payable === false;
+
 /** The second line under a movement: what it was, or when the money lands. */
 export const statementNoteOf = (
   row: StatementRow,
@@ -103,6 +161,23 @@ type Destination = {
   // a request sits undecided.
   holderName?: string | null;
   verifiedStatus?: string | null;
+  // What this rail can do in this deployment: `state` is live, needs_account or unsupported,
+  // and `reason` is the sentence a seller reads when it is not live. The screen needs the
+  // state and not only the row, because a rail the marketplace has retired keeps its row -
+  // the destination is still where the seller asked to be paid - and loses the offer.
+  capability?: {
+    state?: string | null;
+    payable?: boolean | null;
+    reason?: string | null;
+  } | null;
+  // When the money is final on this rail, or the sentence that says why it publishes no
+  // window. The endpoint has sent it beside every row all along; nothing read it, so the
+  // choice of where the money goes was made without either answer.
+  settlement?: {
+    known?: boolean | null;
+    promise?: { label?: string | null } | null;
+    label?: string | null;
+  } | null;
 };
 
 type Withdrawal = {
@@ -360,12 +435,33 @@ const WithdrawalsPage = () => {
           withdrawnMinor: Number(wallet.data?.withdrawnMinor ?? 0),
         });
 
-  const liveDestinations = useMemo(
+  // Every saved row, then the ones that can be chosen. Both lists, because a retired
+  // destination is still the record of where the seller asked to be paid: dropping it from the
+  // screen would read as the row having vanished rather than as the rail having closed.
+  const savedDestinations = useMemo(
     () => (destinations.data ?? []).filter((row) => row && row.id),
     [destinations.data],
   );
+  const retiredDestinations = useMemo(
+    () => savedDestinations.filter(isUnsupportedDestination),
+    [savedDestinations],
+  );
+  const liveDestinations = useMemo(
+    () => savedDestinations.filter((row) => !isUnsupportedDestination(row)),
+    [savedDestinations],
+  );
   const selected = destinationId || liveDestinations[0]?.id || "";
   const selectedDestination = liveDestinations.find((row) => row.id === selected) ?? null;
+  // What this rail promises and where that promise comes from, read off the destination the
+  // select is pointing at rather than the first in the list, so the two sentences under the
+  // form describe the destination the request would use.
+  const selectedSettlement = settlementSentenceOf(selectedDestination?.settlement);
+  const selectedSettlementSource = settlementSourceOf(selectedDestination?.type);
+  // A destination that cannot be paid yet, and whether any other saved one can. The two
+  // sentences under the select are different: one points at a destination that works today,
+  // the other says there is nothing to point at, which is a different thing to be told.
+  const selectedCannotBePaid = selectedDestination ? cannotBePaidYet(selectedDestination) : false;
+  const anotherCanBePaid = liveDestinations.some((row) => !cannotBePaidYet(row));
   // The wait, in the same words the request route answers with: one sentence, from the module
   // that owns the rule, so the screen and the response cannot say two different things.
   const destinationWait = destinationVerificationWait(
@@ -465,6 +561,32 @@ const WithdrawalsPage = () => {
           </p>
         </div>
       </div>
+
+      {/* A saved destination on a rail we no longer offer, said at the top of the page rather
+          than at the moment a request is refused. The seller's money is aimed at it, so the
+          first thing they read here is that it cannot receive money and what to do about it.
+          The sentence is the endpoint's, not this screen's: it is the same one the request
+          route answers with, and it is the only place the balance clause is written. */}
+      {retiredDestinations.length > 0 ? (
+        <div className="mt-4 rounded-2xl border border-amber-200 bg-amber-50 p-5">
+          <div className="flex items-center gap-2 text-sm font-medium text-amber-800">
+            <Info className="h-4 w-4 flex-none" />
+            {retiredDestinations.length === 1
+              ? "A payout destination you saved is retired"
+              : "Some payout destinations you saved are retired"}
+          </div>
+          <ul className="mt-2 space-y-3">
+            {retiredDestinations.map((row) => (
+              <li key={row.id} className="text-sm leading-relaxed text-amber-800">
+                <p className="font-medium">
+                  {(row.type ?? "Destination").replace(/_/g, " ")} · {row.masked ?? row.identifierMasked ?? ""}
+                </p>
+                {row.capability?.reason ? <p className="mt-0.5">{row.capability.reason}</p> : null}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
 
       {/* One card: the available figure is the top of it and the two waits sit inline beneath a
           rule. Two equal columns rather than flex-wrap, so a longer caption cannot push the second
@@ -599,11 +721,16 @@ const WithdrawalsPage = () => {
               disabled={!open || liveDestinations.length === 0}
             >
               {liveDestinations.length === 0 ? (
-                <option value="">Add a payout destination first</option>
+                <option value="">
+                  {savedDestinations.length === 0
+                    ? "Add a payout destination first"
+                    : "None of your destinations can receive money"}
+                </option>
               ) : null}
               {liveDestinations.map((row) => (
                 <option key={row.id} value={row.id}>
                   {(row.type ?? "Destination").replace(/_/g, " ")} · {row.masked ?? row.identifierMasked ?? ""}
+                  {cannotBePaidYet(row) ? " · cannot be paid yet" : ""}
                   {row.verifiedStatus && row.verifiedStatus !== "verified" ? " · not checked yet" : ""}
                 </option>
               ))}
@@ -616,8 +743,39 @@ const WithdrawalsPage = () => {
                 Account name: {selectedDestination.holderName}
               </span>
             ) : null}
-            {open && destinationWait ? (
+            {/* Only with a destination in hand: the wait is a sentence about an account, and
+                with nothing selected there is no account to describe. Left ungated it printed
+                "this account has not been checked yet" over a select that said no destination
+                could receive money, which asserts an account the seller does not have. */}
+            {open && selectedDestination && destinationWait ? (
               <span className="mt-1 block text-xs text-amber-700">{destinationWait}</span>
+            ) : null}
+            {/* A rail we have no account on yet: offered, because the address is kept for the
+                day it opens, and never dressed as ready. The reason is the endpoint's own
+                sentence, and the second half is the way out of it - a destination that can be
+                paid today, or waiting. Without it the seller chooses this one, types an
+                amount, and meets the refusal as a 409 from a screen that never said so. */}
+            {selectedCannotBePaid ? (
+              <span className="mt-1 block text-xs text-amber-700">
+                {selectedDestination?.capability?.reason ?? "This destination cannot be paid yet."}{" "}
+                {anotherCanBePaid
+                  ? "Choose a destination that can be paid today, or wait until this one opens."
+                  : "None of your saved destinations can be paid yet; each address is kept for when its rail opens."}
+              </span>
+            ) : null}
+            {/* When the money is final on the chosen rail, and where that number comes from.
+                A window is a promise, so the source is printed beside it rather than left in
+                the module that states it: a seller choosing where their money goes is entitled
+                to read the same page the number was read from. The sentence is printed even
+                when there is no window, because the alternative - silence - reads as a screen
+                that forgot to say, and the endpoint already composed the honest answer. */}
+            {selectedSettlement ? (
+              <span className="mt-1 block text-xs text-gray-600">{selectedSettlement}</span>
+            ) : null}
+            {selectedSettlementSource ? (
+              <span className="mt-0.5 block text-xs text-gray-500">
+                Source: {selectedSettlementSource}
+              </span>
             ) : null}
           </label>
 
@@ -648,7 +806,7 @@ const WithdrawalsPage = () => {
           <button
             type="button"
             className="inline-flex items-center gap-2 rounded-xl bg-gray-900 px-4 py-2.5 text-sm font-medium text-white shadow-sm transition hover:bg-gray-800 disabled:cursor-not-allowed disabled:opacity-40"
-            disabled={!open || !selected || amountMinor <= 0 || tooMuch || ask.isPending}
+            disabled={!open || !selected || selectedCannotBePaid || amountMinor <= 0 || tooMuch || ask.isPending}
             onClick={() => ask.mutate()}
           >
             <ArrowUpRight className="h-4 w-4" />

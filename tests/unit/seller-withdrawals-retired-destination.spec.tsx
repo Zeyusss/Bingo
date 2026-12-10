@@ -1,0 +1,253 @@
+/**
+ * @jest-environment jsdom
+ */
+// The two facts the payout-destination response has carried since the retirement landed and the
+// withdrawals screen never printed: whether a rail can receive money at all, and when its money
+// is final.
+//
+// The endpoint sends `capability` and `settlement` on every row and a `rails` list beside them.
+// The page declared neither field, filtered its options on `row.id` alone, and so offered a
+// retired rail as a normal choice: a seller whose saved destination was Stripe Connect picked it,
+// typed an amount, and only then met a 409. This renders the page against the endpoint's own
+// shape and checks that the state decides the options, that the retirement is said where the
+// seller lands, and that the window is shown with the source it was read from.
+jest.mock("apps/seller-ui/src/utils/axiosInstance", () => ({
+  __esModule: true,
+  default: { get: jest.fn(), post: jest.fn(), patch: jest.fn(), delete: jest.fn() },
+}));
+
+jest.mock("next/navigation", () => ({
+  useRouter: () => ({ push: jest.fn(), replace: jest.fn(), refresh: jest.fn() }),
+  useSearchParams: () => new URLSearchParams(""),
+  usePathname: () => "/dashboard/withdrawals",
+}));
+
+jest.mock("react-hot-toast", () => ({
+  toast: { success: jest.fn(), error: jest.fn() },
+}));
+
+import React from "react";
+import { render, waitFor, cleanup, screen, fireEvent } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import axiosInstance from "apps/seller-ui/src/utils/axiosInstance";
+import WithdrawalsPage from "../../apps/seller-ui/src/app/(routes)/dashboard/withdrawals/page";
+
+const http = axiosInstance as any;
+
+// The sentence the endpoint sends for a retired rail, copied from
+// packages/utils/seller-payout-retired.ts rather than paraphrased: the screen must print the
+// server's words, so a test that accepted its own would pass while the real one changed.
+const RETIRED_SENTENCE =
+  "Stripe isn't available for seller payouts here, so this account can't receive your money. " +
+  "If you have a balance waiting on it, a person has to move that money for you - contact " +
+  "support. Choose another destination to get paid.";
+
+const stripeRow = {
+  id: "dest-stripe",
+  type: "stripe_connect",
+  masked: "•••• 4242",
+  holderName: "Zeyad Ali",
+  verifiedStatus: "verified",
+  capability: { state: "unsupported", payable: false, reason: RETIRED_SENTENCE },
+  settlement: { known: false, label: RETIRED_SENTENCE },
+};
+
+const payoneerRow = {
+  id: "dest-payoneer",
+  type: "payoneer",
+  masked: "•••• 8891",
+  holderName: "Zeyad Ali",
+  verifiedStatus: "verified",
+  capability: {
+    state: "needs_account",
+    payable: false,
+    reason: "We do not have a Payoneer payout programme yet, so this cannot be paid.",
+  },
+  settlement: { known: true, promise: { kind: "working_days", days: 3, label: "Arrives within 3 business days" } },
+};
+
+const vodafoneRow = {
+  id: "dest-vodafone",
+  type: "vodafone",
+  masked: "•••• 4750",
+  holderName: "Zeyad Ali",
+  verifiedStatus: "verified",
+  capability: { state: "live", payable: true, reason: null },
+  settlement: { known: true, promise: { kind: "instant", label: "Arrives immediately" } },
+};
+
+const handTransferRow = {
+  id: "dest-manual",
+  type: "manual_bank_transfer",
+  masked: "•••• 3310",
+  holderName: "Zeyad Ali",
+  verifiedStatus: "verified",
+  capability: { state: "live", payable: true, reason: null },
+  settlement: {
+    known: false,
+    label:
+      "A person sends this transfer by hand and records the reference, so no window is promised for it.",
+  },
+};
+
+const serve = (destinations: any[]) => {
+  http.get.mockImplementation((url: string) => {
+    if (url.includes("/seller/wallet")) {
+      return Promise.resolve({
+        data: {
+          success: true,
+          statement: [],
+          wallet: {
+            currency: "EGP",
+            withdrawalsOpen: true,
+            availableMinor: 45000,
+            owedMinor: 0,
+            pendingRequestMinor: 0,
+          },
+        },
+      });
+    }
+    if (url.includes("/payout-destinations")) {
+      return Promise.resolve({ data: { success: true, destinations, rails: [], coolingMinutes: 1440 } });
+    }
+    return Promise.resolve({ data: { success: true, withdrawals: [] } });
+  });
+};
+
+const renderPage = () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(
+    React.createElement(QueryClientProvider, { client }, React.createElement(WithdrawalsPage)),
+  );
+};
+
+const optionText = () =>
+  Array.from(document.querySelectorAll("option"))
+    .map((option) => String(option.textContent ?? "").replace(/\s+/g, " ").trim())
+    .join(" | ");
+
+afterEach(() => {
+  cleanup();
+  jest.clearAllMocks();
+});
+
+it("does not offer a retired destination as a choice, and says at the top that it is retired", async () => {
+  serve([stripeRow, vodafoneRow]);
+
+  renderPage();
+
+  await waitFor(() => expect(screen.getByText(/A payout destination you saved is retired/)).toBeTruthy());
+  // The reason, in the endpoint's words, on the page rather than behind a submit.
+  expect(screen.getByText(RETIRED_SENTENCE)).toBeTruthy();
+  // The row is still named, so the seller can see which destination it is.
+  expect(screen.getByText(/stripe connect · •••• 4242/)).toBeTruthy();
+  // And it is not in the select: the only option is the rail that can actually be paid.
+  await waitFor(() => expect(optionText()).toContain("vodafone"));
+  expect(optionText()).not.toMatch(/stripe/i);
+});
+
+it("shows the window of the chosen destination, and the source the window was read from", async () => {
+  serve([payoneerRow]);
+
+  renderPage();
+
+  await waitFor(() => expect(screen.getByText("Arrives within 3 business days")).toBeTruthy());
+  // The citation, not a paraphrase: the same string SETTLEMENT_WINDOW_SOURCE_BY_TYPE carries.
+  const source = screen.getByText(/^Source:/);
+  expect(source.textContent).toContain("payoneer.custhelp.com/app/answers/detail/a_id/33930");
+});
+
+it("moves the window with the selection, and prints no source for a rail that carries none", async () => {
+  serve([payoneerRow, vodafoneRow]);
+
+  renderPage();
+
+  await waitFor(() => expect(screen.getByText("Arrives within 3 business days")).toBeTruthy());
+  fireEvent.change(screen.getByRole("combobox"), { target: { value: "dest-vodafone" } });
+  await waitFor(() => expect(screen.getByText("Arrives immediately")).toBeTruthy());
+  // The seven Paymob channels state their windows in seller-withdrawal.ts without a citation in
+  // the source table, so nothing is printed rather than a source invented for them.
+  expect(screen.queryByText(/^Source:/)).toBeNull();
+});
+
+it("prints the reason a rail publishes no window instead of leaving the line empty", async () => {
+  serve([handTransferRow]);
+
+  renderPage();
+
+  await waitFor(() =>
+    expect(
+      screen.getByText(
+        "A person sends this transfer by hand and records the reference, so no window is promised for it.",
+      ),
+    ).toBeTruthy(),
+  );
+  expect(screen.queryByText(/^Source:/)).toBeNull();
+});
+
+it("keeps a rail we have no account on in the list, and says it cannot be paid yet", async () => {
+  serve([payoneerRow, vodafoneRow]);
+
+  renderPage();
+
+  // Offered, because the address is kept for the day the rail opens - not hidden like the
+  // retired one, and not dressed as ready either.
+  await waitFor(() => expect(optionText()).toContain("payoneer"));
+  expect(optionText()).toContain("cannot be paid yet");
+  expect(screen.queryByText(/A payout destination you saved is retired/)).toBeNull();
+  // The reason the endpoint gives, and the way out of it, before an amount is typed.
+  const reason = screen.getByText(/We do not have a Payoneer payout programme yet/);
+  expect(reason.textContent).toContain(
+    "Choose a destination that can be paid today, or wait until this one opens.",
+  );
+  // The window and its source are still shown: the seller can read what will happen once it is
+  // set up, and the citation is not gated on the rail being payable.
+  expect(screen.getByText("Arrives within 3 business days")).toBeTruthy();
+  expect(screen.getByText(/^Source:/).textContent).toContain("payoneer.custhelp.com");
+  // And the request cannot be sent from it, even with an amount typed: the refusal is not
+  // something the seller discovers at submit.
+  fireEvent.change(screen.getByPlaceholderText("0.00"), { target: { value: "100" } });
+  const button = screen.getByRole("button", { name: /Request withdrawal/ }) as HTMLButtonElement;
+  expect(button.disabled).toBe(true);
+});
+
+it("says no saved destination can be paid when none of them can", async () => {
+  serve([payoneerRow]);
+
+  renderPage();
+
+  await waitFor(() =>
+    expect(screen.getByText(/None of your saved destinations can be paid yet/)).toBeTruthy(),
+  );
+  expect(screen.queryByText(/Choose a destination that can be paid today/)).toBeNull();
+});
+
+it("leaves the request open when a destination that can be paid is chosen", async () => {
+  serve([payoneerRow, vodafoneRow]);
+
+  renderPage();
+
+  await waitFor(() => expect(optionText()).toContain("vodafone"));
+  fireEvent.change(screen.getByRole("combobox"), { target: { value: "dest-vodafone" } });
+  await waitFor(() => expect(screen.getByText("Arrives immediately")).toBeTruthy());
+  // The needs-account reason is gone with the selection, and the request is only held by the
+  // amount now, which is the form's own business.
+  expect(screen.queryByText(/We do not have a Payoneer payout programme/)).toBeNull();
+  fireEvent.change(screen.getByPlaceholderText("0.00"), { target: { value: "100" } });
+  const button = screen.getByRole("button", { name: /Request withdrawal/ }) as HTMLButtonElement;
+  expect(button.disabled).toBe(false);
+});
+
+it("offers nothing to choose when every saved destination is retired", async () => {
+  serve([stripeRow]);
+
+  renderPage();
+
+  await waitFor(() => expect(screen.getByText(/A payout destination you saved is retired/)).toBeTruthy());
+  // "Add a payout destination first" would be false: there is one, and the reason is above.
+  expect(optionText()).toContain("None of your destinations can receive money");
+  expect(optionText()).not.toContain("Add a payout destination first");
+  // And no account is described, because none is chosen: the unchecked-account sentence used to
+  // print over an empty select, asserting an account the seller does not have.
+  expect(screen.queryByText(/has not been checked yet/)).toBeNull();
+});
