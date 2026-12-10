@@ -47,6 +47,8 @@ import { hasUserAccount, isSeller } from "@packages/middleware/authorizeRoles";
 
 import { auditRoute } from "@packages/libs/audit/audit-log";
 import { requireCsrf } from "@packages/middleware/csrf";
+import { rateLimit } from "express-rate-limit";
+import { sellerPublicReadOptions } from "../middleware/publicReadLimiter";
 
 const router: Router = express.Router();
 
@@ -74,9 +76,18 @@ router.post("/upload-image", isAuthenticated, isSeller, sellerCsrf, uploadImage)
 router.put("/update-image", isAuthenticatedFresh, isSeller, sellerCsrf, auditRoute("shop.image_update", "shop"), updateProfilePictures);
 router.put("/edit-profile", isAuthenticatedFresh, isSeller, sellerCsrf, auditRoute("seller.profile_update", "seller"), editSellerProfile);
 router.put("/update-shop-slug", isAuthenticatedFresh, isSeller, sellerCsrf, auditRoute("shop.slug_update", "shop"), updateShopSlug);
-router.get("/get-seller/:id", getSellerInfo);
-router.get("/get-seller-products/:id", getSellerProducts);
-router.get("/get-seller-events/:id", getSellerEvents);
+// The four public shop reads are the only routes on this mount that no session
+// guard protects, and they are where the two CodeQL alerts sit
+// (js/missing-rate-limiting on GET /get-seller/:id and GET /get-reviews/:id) plus
+// the two that would otherwise carry the traffic: limiting two of four moves a
+// crawler to the other two. One bucket across all four
+// (middleware/publicReadLimiter.ts), keyed on the client address. The
+// rateLimit(...) call is written in each chain rather than held as a named
+// instance because the scan does not credit a named reference - see the note at
+// apps/admin-service/src/routes/admin.routes.ts:210-216.
+router.get("/get-seller/:id", rateLimit(sellerPublicReadOptions()), getSellerInfo);
+router.get("/get-seller-products/:id", rateLimit(sellerPublicReadOptions()), getSellerProducts);
+router.get("/get-seller-events/:id", rateLimit(sellerPublicReadOptions()), getSellerEvents);
 router.get(
   "/seller-notifications",
   isAuthenticated,
@@ -124,7 +135,7 @@ router.post("/follow-shop", isAuthenticated, hasUserAccount, userCsrf, followSho
 router.post("/unfollow-shop", isAuthenticated, hasUserAccount, userCsrf, unfollowShop);
 router.get("/is-following/:id", isAuthenticated, hasUserAccount, isFollowing);
 router.post("/create-review", isAuthenticated, hasUserAccount, userCsrf, createShopReview);
-router.get("/get-reviews/:id", getShopReviews);
+router.get("/get-reviews/:id", rateLimit(sellerPublicReadOptions()), getShopReviews);
 router.delete("/delete-review", isAuthenticated, hasUserAccount, userCsrf, deleteShopReview);
 // A seller reports a review; an admin decides. Reporting never hides it.
 router.post("/report-review", isAuthenticated, isSeller, sellerCsrf, reportReview);

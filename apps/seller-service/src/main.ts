@@ -23,11 +23,24 @@ import { publishJobRegistry, publicJobRecordHealth } from "@packages/libs/job-ru
 import express from "express";
 import cors from "cors";
 import cookieParser from "cookie-parser";
+import { parseTrustProxy } from "@packages/utils/trust-proxy";
 import router from "./routes/seller.routes";
 import "./jobs/shop-deletion.job";
 import { applyExpress4Compat } from "@packages/middleware/express4-compat";
 
 const app = express();
+
+// The four public shop reads are counted per client address
+// (middleware/publicReadLimiter.ts), and an address only survives the hop if this
+// is set: the gateway forwards the real client as a single x-forwarded-for entry
+// (apps/api-gateway/src/main.ts:298) and this ladder trusts loopback and private
+// peers by default, so a request through the gateway is counted as the shopper and
+// one sent straight at the service is counted as its own peer. Without it every
+// request through the gateway carries the gateway's address and one 120-a-minute
+// bucket becomes a ceiling for the whole site - the failure DEPLOY.md warns about
+// for every address-keyed limiter. Set before anything mounts, so no request is
+// handled under the default.
+app.set("trust proxy", parseTrustProxy(process.env.TRUST_PROXY));
 
 // Row 392: publish the jobs this process actually registered, so the admin cron
 // dashboard lists them from the registry the code uses instead of a list someone
