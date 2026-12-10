@@ -8,7 +8,20 @@ jest.mock("@packages/libs/redis", () => ({
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
-    orders: { findMany: jest.fn(), findFirst: jest.fn(), updateMany: jest.fn() },
+    orders: {
+      findMany: jest.fn(),
+      findFirst: jest.fn(),
+      updateMany: jest.fn(),
+      // The event writer reads the row before it claims it, to fold its state snapshot.
+      findUnique: jest.fn().mockResolvedValue({ stateVersion: 1, stateProjection: null }),
+    },
+    // The dispute open is a fact on the order's own log now, so the double needs the model
+    // the writer reaches for: without it the writer throws by name rather than the case
+    // passing on a mock that agrees with itself.
+    order_events: {
+      findUnique: jest.fn().mockResolvedValue(null),
+      create: jest.fn().mockResolvedValue({}),
+    },
     // Rows 1434 and 1437: the dispute itself is recorded per order before the wallet is
     // synced, and both of the ledger's chargeback arms are planned from that record.
     chargeback_disputes: {
@@ -1545,5 +1558,40 @@ describe("charge.dispute.funds_reinstated records the win on the row", () => {
     });
 
     expect(rowFor("o1")?.state).toBe("won");
+  });
+});
+
+describe("chargeback_opened on the order's own log", () => {
+  it("records the open once, keyed by the dispute", async () => {
+    await run("charge.dispute.created", { id: "dp_9", payment_intent: "pi_1", amount: 25000, currency: "egp" });
+
+    const events = db.order_events.create.mock.calls.map((call: any[]) => call[0].data);
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ kind: "chargeback_opened", actorType: "provider" });
+    // The key names the dispute: a dispute opens once, and this event is redelivered.
+    expect(events[0].idempotencyKey).toContain("dispute:dp_9");
+  });
+
+  it("moves the order's state in the same write as its version", async () => {
+    // The fold's chargeback_opened arm answers moneyState "disputed". Until this write
+    // nothing in the tree could reach that arm, so the state existed in the type and never
+    // on a row. The snapshot proves the event reached the fold.
+    await run("charge.dispute.created", { id: "dp_9", payment_intent: "pi_1", amount: 25000, currency: "egp" });
+
+    const claim = db.orders.updateMany.mock.calls
+      .map((call: any[]) => call[0])
+      .find((args: any) => args.data?.stateProjection);
+    expect(claim.data.stateProjection).toMatchObject({ moneyState: "disputed", version: 2 });
+    expect(claim.data.stateVersion).toEqual({ increment: 1 });
+  });
+
+  it("writes nothing on a redelivery of the same dispute", async () => {
+    // The courtesy read finds the row the first delivery wrote, which is what stops a fold
+    // seeing two opens for one dispute.
+    db.order_events.findUnique.mockResolvedValue({ seq: 2 });
+
+    await run("charge.dispute.created", { id: "dp_9", payment_intent: "pi_1", amount: 25000, currency: "egp" });
+
+    expect(db.order_events.create).not.toHaveBeenCalled();
   });
 });

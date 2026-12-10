@@ -99,6 +99,7 @@ import {
   deliveryStepEventKind,
   positionedDiscriminator,
   recordOrderEvent,
+  recordOrderEventIn,
   withOrderEvent,
 } from "../../utils/order-events";
 
@@ -769,6 +770,10 @@ const claimDisputeDecision = async (input: {
     }
 
     try {
+      // No `chargeback_opened` event is written here, and that is deliberate: this row is a
+      // decision the bank already made, not an opening. The open is recorded once by the
+      // webhook's `charge.dispute.created` arm (order-events.ts, keyed on the dispute), and a
+      // second event from a close would put two opens in one log.
       await prisma.chargeback_disputes.create({
         data: {
           orderId,
@@ -1986,6 +1991,35 @@ export const createOrder = async (
                 { state: disputeState, providerAmountMinor }
               : { providerAmountMinor },
           });
+
+          // The order's own log gets the fact, once per dispute. Until this write the fold
+          // had a `chargeback_opened` arm and nothing in the tree could reach it: the state
+          // was in the type and never on a row, so a page could say "disputed" and no order
+          // ever did.
+          //
+          // Written after the row above, not before. The dispute row is the money input the
+          // seller ledger plans its debit from; the event is the state a screen reads. If a
+          // crash lands between the two, the money record is the one that has to survive - a
+          // page that understates is recoverable, a wallet that never debited is not.
+          //
+          // The key is the dispute, because a dispute opens once and `charge.dispute.created`
+          // is redelivered routinely: the courtesy read finds the row this wrote and moves
+          // nothing, and the unique index on the key refuses a second delivery that races the
+          // first. It cannot fire twice for one dispute, and it does not fire for a
+          // reinstatement - that is a win, not an opening.
+          if (!closed && !reinstated) {
+            await recordOrderEventIn(
+              prisma,
+              {
+                orderId: disputed.id,
+                kind: "chargeback_opened",
+                actorType: "provider",
+                discriminator: `dispute:${dispute.id}`,
+                data: { disputeId: dispute.id, amountMinor: providerAmountMinor },
+              },
+              { where: { id: disputed.id }, data: {} },
+            );
+          }
         }
       }
 
