@@ -375,3 +375,48 @@ describe("the base a queue-settled row carries", () => {
     expect(state.row.refundSettledMinor).toBe(30000);
   });
 });
+
+// The two hand routes, on one order. This one is the queue's; the other is
+// settleManualRefund (case-decision.ts:434), which closes a case by recording the cash a
+// person handed over. Each was read on its own and each is right on its own; nothing had
+// looked at the pair, so the pairing is what this case drives: the row the case route
+// leaves behind, handed to the queue route.
+//
+// settleManualRefund's close is one update that writes refundStatus "refunded", the marker
+// and the cleared cap and base together (case-decision.ts:847-880). The row below is that
+// write's result, and the assertion is that the second route will not price it: a refusal
+// here is the gate doing the work, not a price that happens to come out at zero, which is
+// why the marker is set to the whole order and the cap is cleared.
+describe("the row a case's hand payout already closed", () => {
+  it("refuses it, so the two hand routes cannot pay one order twice", async () => {
+    const { state, apply } = rowStore(
+      queuedRow({
+        refundStatus: "refunded",
+        refundOwedMinor: null,
+        refundSettledMinor: 30000,
+        refundSettledBaseMinor: null,
+      }),
+    );
+    db.orders.findUnique.mockResolvedValue({ ...state.row });
+    db.orders.updateMany.mockImplementation(async ({ where, data }: any) => {
+      if (!matches(where, state.row)) return { count: 0 };
+      apply(data);
+      state.writes.push({ where, data });
+      return { count: 1 };
+    });
+
+    const res = await settle();
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(res.json.mock.calls[0][0]).toEqual({
+      status: "error",
+      message: "This order has no refund waiting for a person, so there is nothing to settle.",
+    });
+    // Nothing was written, nothing was debited, and the provider was not even asked:
+    // the refusal is the status gate, which is the first thing this route reads.
+    expect(state.writes).toEqual([]);
+    expect(db.ledger_entries.create).not.toHaveBeenCalled();
+    expect(mockRefundState).not.toHaveBeenCalled();
+    expect(mockProcessRefund).not.toHaveBeenCalled();
+  });
+});

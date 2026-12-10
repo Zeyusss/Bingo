@@ -2625,6 +2625,34 @@ export const createOrder = async (
             // it says this order's own total came back through this event. An allocation
             // that adds nothing wrote the marker on a row whose figure is a reservation a
             // case owns, and that row's status is the case's to close.
+            //
+            // A row with no case and no status cannot be the row this leaves at the total
+            // with nothing said, and that is why the gate above is sufficient rather than
+            // merely narrow. An allocation that adds nothing moves the marker only by the
+            // refunds the plan NAMED to this order (placedByNamedRefundsMinor, 140), and a
+            // named refund is one carrying this order's id in its metadata, which only
+            // refundBody stamps, from the id its caller passed. Four call sites pass a real
+            // order id: the late-succeeded-session arm here (1168), resolveDeliveryDispute
+            // (4661, in this file), cancelOrder (6355, also here - 6352 is the ternary arm, 6355 is the call) and the refund sweep, which
+            // hands its own caller's processRefund the order at
+            // apps/order-service/src/utils/settle-pending-refund.ts:471. That is two kinds,
+            // with one exception. The
+            // platform routes among them write a refundStatus on the row in the same
+            // transaction, except the late-succeeded arm, which passes the real id so the
+            // reconcile job finds a refund that reached the provider before an error and
+            // writes no status anywhere. That row needs no status written elsewhere,
+            // because the allocation that places its refund adds money to it, and the
+            // promotion below writes the status on any allocation that does. The CASE_MOVED
+            // recovery (case-decision.ts:2071) is not one of the four: it records the figure
+            // and the marker together rather than issuing a refund, so that money is already
+            // in the marker and movedMinor comes to zero. The two arms that pass a synthetic
+            // id - the seller-unavailable arm (1340) and the cancelled-order path in
+            // shared.ts (402) - name no row at all, so their refunds are never named to
+            // one. And the money an admin clears carries no order id - that is what made it
+            // unattributed - so it can only be placed as pool money, which raises
+            // addedMinor and therefore reaches this gate. A row whose figure already holds
+            // the total, with no case and no status, has no named refund left to receive,
+            // so nothing here can lift its marker to the total.
             const totalMinor = totalById.get(allocation.orderId) ?? 0;
             const refundedInFull =
               allocation.addedMinor > 0 &&

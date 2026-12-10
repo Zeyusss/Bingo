@@ -156,6 +156,16 @@ export const processRefund = async (
   // intent in one pass. It is not a way to send without asking: a caller that
   // leaves it out gets the check, which is the safe default for the next caller
   // written against this function.
+  //
+  // Nothing may set it without asking first, and nothing may widen what "asking"
+  // means. The send below is the only code in the system that creates money at the
+  // provider, and this flag is the one way to reach it without the question - so a
+  // caller that sets it turns the guard off for its whole route, silently, and the
+  // only thing standing between that caller and a second refund on a payment that
+  // already has one is the provider's own idempotency. The only caller that sets
+  // the flag is the refund sweep (settle-pending-refund.ts:478), which asked at :261
+  // and reaches its send only on "not-issued". A new caller means a new place that
+  // has to ask the same question, not a new caller that may skip it.
   options: { amountMinor?: number; idempotencyKey?: string; providerChecked?: boolean } = {},
   // Three answers, not two. `pending` is a refund the provider accepted and has not
   // settled; `manual` is one no machine will ever send, because a person has to move
