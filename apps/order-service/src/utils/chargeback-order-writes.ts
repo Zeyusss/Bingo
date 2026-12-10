@@ -16,6 +16,7 @@
 // job and the hand-payout guard read; the refund state next, and only where the order has
 // no refund state worth keeping; the wallet sync last, because it is planned from the
 // columns the two writes above just set.
+import { recordOrderEventIn } from "./order-events";
 import { chargebackLossStampWhere, chargebackWinClearData, chargebackWinClearWhere } from "@packages/utils/reconciliation-chargeback";
 import { DISPUTE_RECONCILIATION_REASON } from "@packages/utils/reconciliation-reason";
 import prisma from "@packages/libs/prisma";
@@ -25,6 +26,28 @@ import { syncSellerLedgerQuietly } from "./seller-ledger-write";
 const logger = createLogger("order-service");
 
 /** The orders of one payment, as the handler reads them and as the sweep re-reads them. */
+/**
+ * The refund states a dispute must not overwrite.
+ *
+ * An order already refunded on this payment keeps that state, and neither may a refund that is
+ * still owed be overwritten: a cancelled order waiting to be refunded ("pending", or "manual"
+ * for the ones a person settles) that turned disputed would lose the refund, and a won dispute
+ * clears the flag, so the buyer is never paid back. "manual_pending" is a case lane's own
+ * decision, and the case's settle route writes where the state is still "manual_pending".
+ * The clause accepts null and absent too: Prisma on Mongo does not match `not` against an
+ * absent refundStatus.
+ *
+ * One definition for both arms below - the open dispute's write and a decision's claim -
+ * because a second copy is a copy that can stop one word short, and the row it overwrites is
+ * the one the settle sweep is asking the provider about.
+ */
+const REFUND_STATE_A_DISPUTE_MUST_NOT_OVERWRITE = {
+  OR: [
+    { refundStatus: { notIn: ["refunded", "pending", "manual", "manual_pending", "unverified"] } },
+    { refundStatus: { isSet: false } },
+  ],
+};
+
 export type ChargebackWriteOrder = {
   id: string;
   total?: number | null;
@@ -34,10 +57,25 @@ export type ChargebackWriteOrder = {
 
 export type ClosedDisputeWritesInput = {
   intentId: string;
-  /** The provider's dispute, of which only the id is used: it scopes every write below. */
-  dispute: { id: string };
-  /** True when the bank gave the money back: the win arm clears, the lost arm stamps. */
-  won: boolean;
+  /**
+   * The provider's dispute: the id scopes every write below, and the amount is the figure the
+   * loss carries on the order's log. Nothing else is read, so nothing else is asked for.
+   */
+  dispute: { id: string; amount?: unknown };
+  /**
+   * What this call is applying, stated by the caller rather than read off the dispute again.
+   *
+   * "open" is the created event: a dispute that is only opening blocks the orders and
+   * decides nothing. "won" and "lost" are the two decisions, and the closed-with-neither
+   * outcome is "lost" - nothing says the money came back.
+   *
+   * It is one field and not a `won` boolean beside it because the two would be able to
+   * disagree: a caller that passed `won: true, decision: "lost"` would clear the stamp on a
+   * win arm while the log said the dispute was lost, and no reader could tell which of the
+   * two the row meant. The mapping from the provider's status is the handler's, made once at
+   * the call site that already reads it.
+   */
+  decision: "won" | "lost" | "open";
   now: Date;
   disputedOrders: ChargebackWriteOrder[];
 };
@@ -59,7 +97,8 @@ export type ClosedDisputeWritesResult = {
 export const applyClosedDisputeWrites = async (
   input: ClosedDisputeWritesInput
 ): Promise<ClosedDisputeWritesResult> => {
-  const { intentId, dispute, won, now, disputedOrders } = input;
+  const { intentId, dispute, decision, now, disputedOrders } = input;
+  const won = decision === "won";
 
   // The reconciliation stamp goes on every order of the payment, whatever
   // refund state it carries, and it carries the reason it was written for.
@@ -131,47 +170,98 @@ export const applyClosedDisputeWrites = async (
   // refund with it would lose the refund a won dispute has to resume. A won
   // dispute hands the money back - this state cleared where it was written,
   // and the stamp above cleared by the reason it was written for.
-  const changed = await prisma.orders.updateMany({
-    where: won
-      ? {
-          paymentIntentId: intentId,
-          refundStatus: "disputed",
-          // Row 1434, the same scope as the stamp above and for the same reason:
-          // clearing this on a win for another dispute would unblock shipping and
-          // resume refunds on an order whose own dispute is still open.
-          AND: [
-            {
-              OR: [
-                { chargebackDisputeId: null },
-                { chargebackDisputeId: { isSet: false } },
-                { chargebackDisputeId: dispute.id },
-              ],
-            },
-          ],
-        }
-      : {
-          paymentIntentId: intentId,
-          // An order already refunded on this payment keeps that state;
-          // marking it "disputed" would overwrite the refund record. Nor may
-          // a refund that is still owed be overwritten: a cancelled order
-          // waiting to be refunded ("pending", or "manual" for the ones a
-          // person settles) that turns disputed would lose the refund, and a
-          // won dispute clears the flag, so the buyer is never paid back.
-          // "manual_pending" is a case lane's own decision, and the case's
-          // settle route writes where the state is still "manual_pending":
-          // stamping it disputed here would leave that route recording
-          // nothing.
-          // The clause accepts null and absent too: Prisma on Mongo does not
-          // match `not` against an absent refundStatus.
-          AND: [{
-            OR: [
-              { refundStatus: { notIn: ["refunded", "pending", "manual", "manual_pending", "unverified"] } },
-              { refundStatus: { isSet: false } },
-            ],
-          }],
+  // An open dispute blocks; it does not decide, and this path keeps the shape it had: one
+  // updateMany for the payment. There is no decision fact to keep in step with a claim here -
+  // the fact is the `chargeback_opened` event the handler writes per order before it reaches
+  // this function - and the write below only moves the column the shipping guard reads.
+  let blockedCount = 0;
+  if (decision === "open") {
+    const changed = await prisma.orders.updateMany({
+      where: {
+        paymentIntentId: intentId,
+        AND: [REFUND_STATE_A_DISPUTE_MUST_NOT_OVERWRITE],
+      },
+      data: { refundStatus: "disputed", updatedAt: now },
+    });
+    blockedCount = changed?.count ?? 0;
+  } else {
+    // A decision is one claim per order, not one update for the payment.
+    //
+    // The invariant this shape buys, and the reason for it: for a decided event, the event is
+    // written only where its claim matched, so this function can leave work undone but cannot
+    // record work it did not do. The open arm above is not an exception to that: it records no
+    // decision, so there is nothing to keep in step with a claim, and the event an open dispute
+    // needs is the handler's own per-order write before it gets here.
+    // A multi-row update followed by per-order appends would do the opposite for these arms -
+    // an event for an order the update skipped is a log that says the dispute was lost over
+    // a row that still says nothing about it, and nothing detects that, because the replay
+    // check compares a snapshot to a fold and both would say lost.
+    //
+    // The atomicity property changes, deliberately: one updateMany for the whole payment
+    // becomes one transaction per order, so a partial close is now possible where the old
+    // shape was all-or-nothing. The new failure mode is visible rather than silent - the
+    // `ordersWrittenAt` marker on the decision row stays pending until the writes finish,
+    // and utils/chargeback-writes-sweep.ts re-runs exactly those rows. This is a behaviour
+    // change in a money path, not a refactor, and it should be read as one.
+    //
+    // What a partial close costs its two callers: the webhook counts `blocked` for the
+    // opened notice and the sweep counts `completed`/`alreadyMarked` for its run line, so a
+    // half-applied decision changes those numbers and changes no response to the provider -
+    // the webhook answers 200 either way, and the rows it did not reach keep their pending
+    // marker for the next sweep.
+    const blockedOrders: string[] = [];
+    for (const disputed of disputedOrders) {
+      const claimed = await recordOrderEventIn(
+        prisma,
+        {
+          orderId: disputed.id,
+          // A win hands the money back; `closed_other` is neither and it comes here as
+          // "lost", because nothing says the money came back.
+          kind: won ? "chargeback_won" : "chargeback_lost",
+          actorType: "provider",
+          // Keyed on the dispute, so a redelivered close finds its own row and moves nothing,
+          // and one dispute on two orders of the same payment gets two events - the order is
+          // part of the key, the dispute is what makes the fact the same fact.
+          discriminator: `dispute:${dispute.id}`,
+          data: {
+            disputeId: dispute.id,
+            amountMinor: Number.isFinite(Number(dispute.amount))
+              ? Math.max(0, Math.round(Number(dispute.amount)))
+              : null,
+          },
         },
-    data: { refundStatus: won ? null : "disputed", updatedAt: now },
-  });
+        {
+          where: won
+            ? {
+                id: disputed.id,
+                refundStatus: "disputed",
+                // Row 1434, the same scope as the stamp above and for the same reason:
+                // clearing this on a win for another dispute would unblock shipping and
+                // resume refunds on an order whose own dispute is still open.
+                AND: [
+                  {
+                    OR: [
+                      { chargebackDisputeId: null },
+                      { chargebackDisputeId: { isSet: false } },
+                      { chargebackDisputeId: dispute.id },
+                    ],
+                  },
+                ],
+              }
+            : {
+                id: disputed.id,
+                // The refund-vocabulary arm, unchanged from the write this replaces: the
+                // words are the handler's, "unverified" included, and the settle sweep and
+                // the wallet sync read them.
+                AND: [REFUND_STATE_A_DISPUTE_MUST_NOT_OVERWRITE],
+              },
+          data: { refundStatus: won ? null : "disputed", updatedAt: now },
+        },
+      );
+      if (claimed.count === 1) blockedOrders.push(disputed.id);
+    }
+    blockedCount = blockedOrders.length;
+  }
 
   // Only the orders this actually blocked: a refunded order, and one whose
   // refund is still owed, are skipped above.
@@ -197,7 +287,7 @@ export const applyClosedDisputeWrites = async (
     synced.push({ id: disputed.id, sellerId: disputed.shop?.sellerId ?? null });
   }
 
-  return { blocked: changed?.count ?? 0, synced };
+  return { blocked: blockedCount, synced };
 };
 
 /**

@@ -147,6 +147,15 @@ const disputedWrite = () =>
   db.orders.updateMany.mock.calls
     .map((call: any) => call[0])
     .find((args: any) => args?.data && "refundStatus" in args.data);
+// The decision write now carries the order's folded state snapshot and the version stamp the
+// event writer adds (utils/order-events.ts), so a case reads the refund fields off it instead
+// of comparing the whole data object. The snapshot's own content is pinned where it is folded
+// (order-projection.spec.ts), and what this file is about is the refund state and the row it
+// lands on.
+const refundData = (write: any) => ({
+  refundStatus: write?.data?.refundStatus,
+  updatedAt: write?.data?.updatedAt,
+});
 const stampWrite = () =>
   db.orders.updateMany.mock.calls
     .map((call: any) => call[0])
@@ -440,10 +449,10 @@ describe("charge.dispute.closed", () => {
     // matches is asserted rather than the literal: a disputed order carrying this
     // dispute matches, one carrying another dispute's does not (pinned below).
     const clear = disputedWrite();
-    expect(clear.data).toEqual({ refundStatus: null, updatedAt: expect.any(Date) });
+    expect(refundData(clear)).toEqual({ refundStatus: null, updatedAt: expect.any(Date) });
     expect(
       whereMatches(clear.where, {
-        paymentIntentId: "pi_1",
+        id: "o1",
         refundStatus: "disputed",
         chargebackDisputeId: "dp_1",
       }),
@@ -580,10 +589,10 @@ describe("charge.dispute.closed", () => {
     // matches is asserted rather than the literal: a disputed order carrying this
     // dispute matches, one carrying another dispute's does not (pinned below).
     const clear = disputedWrite();
-    expect(clear.data).toEqual({ refundStatus: null, updatedAt: expect.any(Date) });
+    expect(refundData(clear)).toEqual({ refundStatus: null, updatedAt: expect.any(Date) });
     expect(
       whereMatches(clear.where, {
-        paymentIntentId: "pi_1",
+        id: "o1",
         refundStatus: "disputed",
         chargebackDisputeId: "dp_1",
       }),
@@ -603,10 +612,10 @@ describe("charge.dispute.closed", () => {
     // matches is asserted rather than the literal: a disputed order carrying this
     // dispute matches, one carrying another dispute's does not (pinned below).
     const clear = disputedWrite();
-    expect(clear.data).toEqual({ refundStatus: null, updatedAt: expect.any(Date) });
+    expect(refundData(clear)).toEqual({ refundStatus: null, updatedAt: expect.any(Date) });
     expect(
       whereMatches(clear.where, {
-        paymentIntentId: "pi_1",
+        id: "o1",
         refundStatus: "disputed",
         chargebackDisputeId: "dp_1",
       }),
@@ -671,14 +680,25 @@ describe("the bank returns the money from a dispute", () => {
 
     // Scoped to the dispute the reinstatement is about, for the reason the stamp is: clearing
     // this on a row whose own dispute is still open would unblock shipping on money the bank
-    // kept. Asserted by the rows it matches rather than as an object literal, because what
-    // matters is the rows, not the shape.
+    // kept. The claim names one order and one dispute - "dp_1" is the only id in the arm - so a
+    // row carrying another dispute's id cannot match it.
     const cleared = db.orders.updateMany.mock.calls
       .map((call: any) => call[0])
       .find((args: any) => args?.data && "refundStatus" in args.data);
-    expect(cleared.data).toEqual({ refundStatus: null, updatedAt: expect.any(Date) });
-    expect(whereMatches(cleared.where, stampedRow("dp_1"))).toBe(true);
-    expect(whereMatches(cleared.where, stampedRow("dp_9"))).toBe(false);
+    expect(refundData(cleared)).toEqual({ refundStatus: null, updatedAt: expect.any(Date) });
+    expect(cleared.where).toEqual({
+      id: "o1",
+      refundStatus: "disputed",
+      AND: [
+        {
+          OR: [
+            { chargebackDisputeId: null },
+            { chargebackDisputeId: { isSet: false } },
+            { chargebackDisputeId: "dp_1" },
+          ],
+        },
+      ],
+    });
   });
 
   // The two rows a reversal leaves: the debit the chargeback wrote and the credit a won
@@ -820,7 +840,9 @@ describe("the bank returns the money from a dispute", () => {
       amount: 25000,
     });
 
-    expect(disputedWrite().where).toEqual({ paymentIntentId: "pi_1", AND: [NOT_REFUNDED_OR_OWED] });
+    // One claim per order now, so the row is named by id rather than by the payment it
+    // belongs to; the refund-vocabulary arm is the one this case is about.
+    expect(disputedWrite().where).toEqual({ id: "o1", AND: [NOT_REFUNDED_OR_OWED] });
     expect(disputedWrite().data.refundStatus).toBe("disputed");
     expect(db.notifications.create.mock.calls[0][0].data.title).toBe("Chargeback closed");
   });
@@ -908,7 +930,7 @@ describe("a win clears the dispute it is about, and no other", () => {
 
     const stateClear = disputedWrite();
     const row = (disputeId: string) => ({
-      paymentIntentId: "pi_1",
+      id: "o1",
       refundStatus: "disputed",
       chargebackDisputeId: disputeId,
     });
@@ -1558,6 +1580,74 @@ describe("charge.dispute.funds_reinstated records the win on the row", () => {
     });
 
     expect(rowFor("o1")?.state).toBe("won");
+  });
+});
+
+// The decision, on the order's own log.
+//
+// A closed event used to move the columns and record nothing on the order itself: the fold
+// had a chargeback_lost and a chargeback_won arm and no writer reached either, so an order's
+// page could say "disputed" while its log said nothing about how that ended. The write that
+// applies a decision now records it, and it records it in the same transaction as the claim -
+// an event exists only where the claim matched, so a close can leave work undone but cannot
+// record work it did not do.
+describe("the decision on the order's own log", () => {
+  it("records the loss on the order, keyed on the dispute", async () => {
+    await run("charge.dispute.closed", { id: "dp_1", payment_intent: "pi_1", status: "lost", amount: 25000, currency: "egp" });
+
+    const events = db.order_events.create.mock.calls.map((call: any[]) => call[0].data);
+    const lost = events.find((event: any) => event.kind === "chargeback_lost");
+    expect(lost).toBeDefined();
+    expect(lost).toMatchObject({ orderId: "o1", actorType: "provider" });
+    // The key is the dispute, so a redelivered close finds its own row and moves nothing.
+    expect(lost.idempotencyKey).toBe("chargeback_lost:o1:dispute:dp_1");
+    // The figure the loss carries is the provider's, in minor units.
+    expect(lost.data).toMatchObject({ disputeId: "dp_1", amountMinor: 25000 });
+  });
+
+  it("records the win on a row that was still disputed, which this case has to seed", async () => {
+    // Synthetic, and this is why: a win's claim only matches an order still reading
+    // "disputed", and the only thing that leaves a row in that state is the created event's
+    // own write, which this spec drives through a mocked updateMany. So the row the real
+    // sequence would have produced is seeded here rather than produced. The claim's
+    // conditions themselves are pinned against the rows they match above; what this case adds
+    // is that the win arm reaches the log with the kind a reader expects, which no other case
+    // covers - the fold's chargeback_won arm had no writer before this cut.
+    db.orders.findMany.mockResolvedValue([
+      {
+        ...order,
+        refundStatus: "disputed",
+        chargebackDisputeId: "dp_1",
+        reconciliationKind: "dispute",
+        reconciliationReason: DISPUTE_RECONCILIATION_REASON,
+      },
+    ]);
+
+    await run("charge.dispute.closed", { id: "dp_1", payment_intent: "pi_1", status: "won", amount: 25000, currency: "egp" });
+
+    const events = db.order_events.create.mock.calls.map((call: any[]) => call[0].data);
+    const won = events.find((event: any) => event.kind === "chargeback_won");
+    expect(won).toBeDefined();
+    expect(won.idempotencyKey).toBe("chargeback_won:o1:dispute:dp_1");
+    expect(won).toMatchObject({ orderId: "o1", actorType: "provider" });
+    // And the snapshot the claim wrote is the fold's answer for a win, not the state it read.
+    const claim = db.orders.updateMany.mock.calls
+      .map((call: any[]) => call[0])
+      .find((args: any) => args.data?.stateProjection && "refundStatus" in args.data);
+    expect(claim.data.stateProjection).toMatchObject({ moneyState: "paid" });
+  });
+
+  it("records nothing when the claim did not match", async () => {
+    // The invariant the shape exists for. The row is already refunded, so the claim misses;
+    // a log entry written anyway would say the dispute was lost over an order that never took
+    // the state, and the replay check would agree with it, because the fold reads the log.
+    db.orders.findMany.mockResolvedValue([{ ...order, refundStatus: "refunded" }]);
+    db.orders.updateMany.mockResolvedValue({ count: 0 });
+
+    await run("charge.dispute.closed", { id: "dp_1", payment_intent: "pi_1", status: "lost", amount: 25000, currency: "egp" });
+
+    const kinds = db.order_events.create.mock.calls.map((call: any[]) => call[0].data.kind);
+    expect(kinds).not.toContain("chargeback_lost");
   });
 });
 

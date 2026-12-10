@@ -2038,7 +2038,13 @@ export const createOrder = async (
       const { blocked, synced } = await applyClosedDisputeWrites({
         intentId,
         dispute,
-        won,
+        // Read off `disputeState`, which is the one place this handler maps the provider's
+        // status to an outcome, rather than from `closed` and `won` again: a created event
+        // opens a dispute and decides nothing, a reinstatement is the win it is read as above,
+        // and a close that is neither a win nor a loss comes here as a loss because nothing
+        // says the money came back.
+        decision:
+          disputeState === "open" ? "open" : disputeState === "won" ? "won" : "lost",
         now,
         disputedOrders,
       });
