@@ -127,13 +127,11 @@ export const returnWindowDaysField = z.preprocess(
     .number({ invalid_type_error: "returnWindowDays must be a number" })
     .int("returnWindowDays must be a whole number")
     .min(1, "returnWindowDays must be at least 1 day")
-    // 30 days, not 365. The case gate closes a not-received case 30 days after the
-    // estimated delivery date (apps/order-service/src/utils/case-rules.ts:21,
-    // CASE_WINDOW_DAYS), and it reads that constant rather than the product, so a
-    // window past it is a promise the platform will refuse to honour: the buyer is
-    // shown a window the gate closes first. This ceiling rises in the patch that
-    // makes the gate read the product's own window; until then it is the largest
-    // number that can actually be kept.
+    // 30 days, not 365. Since row 221 the gate reads this window rather than closing on
+    // CASE_WINDOW_DAYS alone: the buyer's deadline is the later of the estimate + 30 days
+    // and arrival + this window, so a longer window here would widen the deadline with it
+    // rather than be refused. The ceiling is the seller's own cap, not a stopgap, and the
+    // 180-day refund limit is what actually bounds how far the deadline can run.
     .max(30, "returnWindowDays cannot exceed 30 days")
     .optional(),
 );

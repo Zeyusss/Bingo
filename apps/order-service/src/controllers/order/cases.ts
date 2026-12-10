@@ -20,6 +20,7 @@ import {
   BUYER_REASON_SENTENCES,
 } from "../../utils/case-rules";
 import { isDisputeReconciliation } from "@packages/utils/reconciliation-reason";
+import { RETURN_WINDOW_MAX_DAYS, returnWindowDaysOf } from "@packages/utils/return-window";
 import { createLogger } from "@packages/libs/logs/structured-logger";
 import { unset } from "@packages/libs/mongo/unset";
 import { findOrCreatePairConversation } from "@packages/utils/pair-conversation";
@@ -60,6 +61,47 @@ const ownedOrder = async (orderId: string, userId: string) => {
   const order = await prisma.orders.findUnique({ where: { id: orderId } });
   if (!order || order.isDeleted || order.userId !== userId) return null;
   return order;
+};
+
+// Row 221. The delivered clock counts from the product's own return window, and the order
+// does not carry it: it lives on the products the order's items point at, so the caller
+// resolves it and the rule stays pure. On a multi-item order the widest window wins,
+// because narrowing one line's right to dispute it because another line came with a
+// shorter window is a refusal nobody asked for and the buyer cannot act on.
+/**
+ * The widest return window on the order, for the case deadline.
+ *
+ * An order can hold products with different windows, and the widest one wins. The case
+ * deadline is the buyer's window to complain in, so narrowing it because a second line
+ * came with a shorter window would take away a right nobody asked them to give up, and
+ * they could not act on the refusal anyway. The narrow reading would also make the
+ * deadline depend on which item happened to be in the cart. Settled as marketplace
+ * practice for row 221, not left as a question.
+ *
+ * Every read that cannot answer returns the schema's ceiling, never the platform default.
+ * An order whose lines did not come back, and an order whose product rows did not all come
+ * back, are the same thing from here: a number the read failed to produce. Answering the
+ * default for either would take days off a buyer whose window may be 30 - the narrowest
+ * legal answer, picked by a fallback for a number it could not read, which is the wrong
+ * direction for a right. An order with no lines at all is a data fault rather than a
+ * buyer's state, so the ceiling costs nothing there and removes a silent path to a
+ * shortened window.
+ */
+export const orderReturnWindowDays = async (orderId: string): Promise<number> => {
+  const items = await prisma.order_items.findMany({
+    where: { orderId },
+    select: { productId: true },
+  });
+  const productIds = Array.from(new Set(items.map((item) => item.productId).filter(Boolean)));
+  if (productIds.length === 0) return RETURN_WINDOW_MAX_DAYS;
+  const products = await prisma.products.findMany({
+    where: { id: { in: productIds } },
+    select: { returnWindowDays: true },
+  });
+  // Fewer rows than ids: at least one product did not come back, and the one that did not
+  // may be the widest on the order.
+  if (products.length < productIds.length) return RETURN_WINDOW_MAX_DAYS;
+  return Math.max(...products.map((product) => returnWindowDaysOf(product)));
 };
 
 const refusedOrder = (order: any): string | null => {
@@ -179,7 +221,15 @@ export const getHelpRequest = async (req: Request, res: Response, next: NextFunc
       where: { orderId: order.id, status: { in: ["decided", "closed"] } },
       orderBy: { decidedAt: "desc" },
     });
-    const eligibility = caseEligibility({ order, helpRequest, openCase, decidedCase, now: new Date() });
+    const returnWindowDays = await orderReturnWindowDays(order.id);
+    const eligibility = caseEligibility({
+      order,
+      helpRequest,
+      openCase,
+      decidedCase,
+      returnWindowDays,
+      now: new Date(),
+    });
     return res.status(200).json({
       helpRequest,
       openCase,
@@ -552,12 +602,22 @@ export const openCase = async (req: Request, res: Response, next: NextFunction) 
       where: { orderId: order.id, status: { in: ["decided", "closed"] } },
       orderBy: { decidedAt: "desc" },
     });
-    const eligibility = caseEligibility({ order, helpRequest, openCase, decidedCase, now: new Date() });
+    const returnWindowDays = await orderReturnWindowDays(order.id);
+    const eligibility = caseEligibility({
+      order,
+      helpRequest,
+      openCase,
+      decidedCase,
+      returnWindowDays,
+      now: new Date(),
+    });
     if (!eligibility.allowed) {
       const messages: Record<string, string> = {
         no_help_request: "Message the seller first: a case opens 48 hours after you do.",
         locked: "This case unlocks 48 hours after your first message, or once the parcel was due.",
-        past_window: "A case can be opened up to 30 days after the estimated delivery date.",
+        past_window: "The window for opening a case on this order has closed.",
+        past_refund_limit:
+          "This order is past the 180 days in which a refund can be paid, so a case on it could not end in one.",
         order_cancelled: "This order was cancelled, so there is nothing to claim for.",
         case_already_open: "This order already has a case open.",
         funds_frozen: "This order already has money held for a case.",

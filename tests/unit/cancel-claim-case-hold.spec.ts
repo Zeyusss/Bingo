@@ -56,7 +56,12 @@ jest.mock("@packages/libs/prisma", () => ({
   default: {
     $transaction: jest.fn((fn: any) => fn(tx)),
     orders: { findUnique: jest.fn(), update: jest.fn().mockResolvedValue({}) },
-    order_items: { findMany: jest.fn() },
+    // Row 221: the case window reads the order's lines and their products' windows. This
+    // fixture is written without lines, so both reads answer nothing and the resolver
+    // answers the schema's ceiling - which is the same window every one of these cases
+    // saw before the window was read at all, since none of them is about the deadline.
+    order_items: { findMany: jest.fn(async () => []) },
+    products: { findMany: jest.fn(async () => []) },
     help_requests: { findFirst: jest.fn(), updateMany: jest.fn() },
     order_cases: { findFirst: jest.fn(), create: jest.fn(), update: jest.fn(), updateMany: jest.fn() },
     case_events: { create: jest.fn() },

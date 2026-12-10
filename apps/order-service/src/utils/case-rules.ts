@@ -5,11 +5,20 @@
 // route does.
 
 import { unset } from "@packages/libs/mongo/unset";
+// Imported as well as re-exported: the case window counts the delivered clock from the
+// product's own return window, so this file calls it, not just passes it on.
+import {
+  CASE_WINDOW_DAYS,
+  REFUND_LIMIT_DAYS,
+  returnWindowDaysOf,
+} from "@packages/utils/return-window";
 
 // The window and its default live in packages/utils/return-window, because
 // product-service returns the same effective number to a buyer. Re-exported from
 // here so every existing import keeps working unchanged.
 export {
+  CASE_WINDOW_DAYS,
+  REFUND_LIMIT_DAYS,
   RETURN_WINDOW_DEFAULT_DAYS,
   returnWindowDaysOf,
 } from "@packages/utils/return-window";
@@ -17,8 +26,9 @@ export {
 /** The seller's answer window. Past this, the buyer may open a case. */
 export const CASE_UNLOCK_HOURS = 48;
 
-/** How long after the estimated delivery date a case may still be opened. */
-export const CASE_WINDOW_DAYS = 30;
+// Row 221's two numbers, CASE_WINDOW_DAYS and REFUND_LIMIT_DAYS, are defined in
+// packages/utils/return-window and re-exported above: the buyer's product page prints
+// the same deadline the gate enforces, and a copy of the number in the UI could drift.
 
 /** When a seller ships without naming a date, the promise is this far out. */
 export const DEFAULT_ESTIMATED_DELIVERY_DAYS = 7;
@@ -140,6 +150,7 @@ export type EligibilityReason =
   | "no_help_request"
   | "locked"
   | "past_window"
+  | "past_refund_limit"
   | "order_cancelled"
   | "order_refunded"
   | "order_refund_owed"
@@ -164,6 +175,8 @@ export const BUYER_REASON_SENTENCES: Record<EligibilityReason, string> = {
   no_help_request: "Message the seller first: a case opens 48 hours after you do.",
   locked: "A case opens 48 hours after you first message the seller, or once the parcel was due.",
   past_window: "The window for opening a case on this order has closed.",
+  past_refund_limit:
+    "This order is past the 180 days in which a refund can be paid, so a case on it could not end in one.",
   order_cancelled: "This order was cancelled, so there is nothing to claim for.",
   order_refunded: "This order was already refunded.",
   // A hand payout that is owed is not a refund that happened. The gate refuses the
@@ -215,6 +228,44 @@ export type Eligibility = {
 };
 
 /**
+ * When the case window on an order closes (row 221).
+ *
+ * The later of the estimated delivery date plus 30 days and the day the parcel actually
+ * arrived plus the product's own return window, capped by the 180-day refund limit. Two
+ * clocks rather than one because a late delivery must never shorten a buyer's right to
+ * dispute it: on the estimate alone, a parcel that arrived 25 days late left a 7-day
+ * product five days to complain in, and one that arrived after the 30 days had closed left
+ * none.
+ *
+ * Which clock wins is decided by the lateness, not by the window: the delivered clock takes
+ * over once the parcel is later than 30 days minus the window - 23 days for a 7-day
+ * product, any lateness at all for a 30-day one - so a 7-day product delivered 25 days late
+ * closes at the estimate + 32 rather than + 30. `null` when neither date is known, which
+ * leaves the window open rather than silently expired - the same answer the estimate-only
+ * rule gave with nothing to count from.
+ */
+export const caseWindowClosesAt = (input: {
+  estimatedDeliveryAt?: Date | null;
+  deliveredAt?: Date | null;
+  returnWindowDays?: number | null;
+  placedAt?: Date | null;
+}): Date | null => {
+  const estimateAt = input.estimatedDeliveryAt
+    ? input.estimatedDeliveryAt.getTime() + CASE_WINDOW_DAYS * DAY
+    : null;
+  const deliveredAt = input.deliveredAt
+    ? input.deliveredAt.getTime() +
+      returnWindowDaysOf({ returnWindowDays: input.returnWindowDays }) * DAY
+    : null;
+  const open = Math.max(estimateAt ?? -Infinity, deliveredAt ?? -Infinity);
+  if (!Number.isFinite(open)) return null;
+  const limitAt = input.placedAt
+    ? input.placedAt.getTime() + REFUND_LIMIT_DAYS * DAY
+    : null;
+  return new Date(limitAt === null ? open : Math.min(open, limitAt));
+};
+
+/**
  * Whether a case may open now. Every refusal names its reason, because the buyer
  * is shown why: a dead button with no sentence is the thing this replaces.
  */
@@ -234,7 +285,17 @@ export const caseEligibility = (input: {
     fundsFrozenAt?: Date | null;
     estimatedDeliveryAt?: Date | null;
     deliveryStatus?: string | null;
+    /** Row 221: the day the parcel actually arrived, when the carrier said so. */
+    deliveredAt?: Date | null;
+    /** Row 221: when the order was placed, which is what the 180-day limit counts from. */
+    createdAt?: Date | null;
   } | null;
+  /**
+   * Row 221. The return window of the product on this order, resolved by the caller
+   * because this file is pure and the window lives on the product. Absent means the
+   * product's own default, which is what returnWindowDaysOf already answers.
+   */
+  returnWindowDays?: number | null;
   helpRequest?: { createdAt: Date; type: string; caseOpenedAt?: Date | null } | null;
   /**
    * A case on this order that is still open, read from order_cases by the caller.
@@ -334,11 +395,21 @@ export const caseEligibility = (input: {
   });
   if (now.getTime() < unlockAt.getTime()) return { allowed: false, reason: "locked", unlockAt };
 
-  // The 30 days run from the estimated delivery date. Without one there is
-  // nothing to count from, so the window is open rather than silently expired.
-  if (order?.estimatedDeliveryAt) {
-    const closes = order.estimatedDeliveryAt.getTime() + CASE_WINDOW_DAYS * DAY;
-    if (now.getTime() > closes) return { allowed: false, reason: "past_window" };
+  // Row 221. The hard limit first: past 180 days from the transaction no refund can be
+  // paid, so a case that could only be refused at the end is refused on the day.
+  if (order?.createdAt) {
+    const limitAt = order.createdAt.getTime() + REFUND_LIMIT_DAYS * DAY;
+    if (now.getTime() > limitAt) return { allowed: false, reason: "past_refund_limit" };
+  }
+  // Then the window, which is the later of the two clocks and already carries the cap.
+  const closesAt = caseWindowClosesAt({
+    estimatedDeliveryAt: order?.estimatedDeliveryAt ?? null,
+    deliveredAt: order?.deliveredAt ?? null,
+    returnWindowDays: input.returnWindowDays ?? null,
+    placedAt: order?.createdAt ?? null,
+  });
+  if (closesAt && now.getTime() > closesAt.getTime()) {
+    return { allowed: false, reason: "past_window" };
   }
   return { allowed: true };
 };

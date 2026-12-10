@@ -23,6 +23,11 @@ jest.mock("@packages/libs/prisma", () => {
     users: [],
     shops: [],
     notifications: [],
+    // Row 221: the case gate resolves the product's return window for the order it is
+    // about, so the store answers those two reads. No items means no product window, which
+    // leaves the window on the estimate plus 30 - what these cases were written against.
+    order_items: [],
+    products: [],
   };
 
   const isCondition = (value: any) =>

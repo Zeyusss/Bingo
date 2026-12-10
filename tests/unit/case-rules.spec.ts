@@ -460,6 +460,7 @@ it("gives every eligibility reason a buyer sentence, and points at no support ro
     "no_help_request",
     "locked",
     "past_window",
+    "past_refund_limit",
     "order_cancelled",
     "order_refunded",
     "order_refund_owed",

@@ -24,6 +24,13 @@ const tx = {
 };
 const prisma: any = {
   orders: { findUnique: jest.fn() },
+  // Row 221: the case window reads the order's lines and their products' windows. This
+  // fixture's order is written without lines, so the read answers nothing and the platform
+  // default applies - the same window these suites saw before the window was read at all.
+  // A test that wants a seller's own window sets it in its own fixture.
+  order_items: { findMany: jest.fn(async () => []) },
+  products: { findMany: jest.fn(async () => []) },
+
   // A working users.findMany on the outer client, answering with a different admin
   // than the transaction's pool does. The owner assertions below then fail on two
   // counts if the pick is moved out of the transaction, instead of passing because

@@ -15,6 +15,10 @@ jest.mock("@packages/libs/prisma", () => {
     orders: { findUnique: jest.fn() },
     help_requests: { findFirst: jest.fn() },
     order_cases: { findFirst: jest.fn() },
+    // Row 221: the gate reads the order's products for the return window the delivered
+    // clock counts from. No items, so the window stays on the estimate plus 30 here.
+    order_items: { findMany: jest.fn(async () => []) },
+    products: { findMany: jest.fn(async () => []) },
     $transaction: jest.fn(),
   };
   return { __esModule: true, default: prisma };

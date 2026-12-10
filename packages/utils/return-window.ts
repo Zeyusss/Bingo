@@ -10,6 +10,29 @@
 export const RETURN_WINDOW_DEFAULT_DAYS = 14;
 
 /**
+ * The largest window a seller may set - the product schema's own `.max(30)` in
+ * apps/product-service/src/schemas/product.schemas.ts. Named here because the case gate
+ * needs it as an answer, not as a rule: when an order has lines but their product rows
+ * did not come back, the widest window the product could have had is the only answer that
+ * cannot shorten a buyer's deadline.
+ */
+export const RETURN_WINDOW_MAX_DAYS = 30;
+
+/**
+ * How long after the estimated delivery date a case may still be opened. One of the two
+ * clocks the case deadline is the later of, and it lives here for the same reason the
+ * window does: the buyer's product page prints the deadline, and a second copy of the
+ * number in the UI would be a promise the gate could refuse.
+ */
+export const CASE_WINDOW_DAYS = 30;
+
+/**
+ * The furthest the platform can pay a refund, counted from the transaction. Past it a
+ * case could only be refused at the end, so the gate refuses it on the day instead.
+ */
+export const REFUND_LIMIT_DAYS = 180;
+
+/**
  * The return window for a product. The column's default only applies to rows
  * written after it existed, so every product that predates it is null, and null
  * has to mean the default: a missing number is not a refusal to accept returns.

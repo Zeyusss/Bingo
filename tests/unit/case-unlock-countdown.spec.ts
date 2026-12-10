@@ -8,6 +8,13 @@
 // could not change by waiting. The refusal now decides the countdown.
 const prisma: any = {
   orders: { findUnique: jest.fn() },
+  // Row 221: the case window reads the order's lines and their products' windows. This
+  // fixture's order is written without lines, so the read answers nothing and the platform
+  // default applies - the same window these suites saw before the window was read at all.
+  // A test that wants a seller's own window sets it in its own fixture.
+  order_items: { findMany: jest.fn(async () => []) },
+  products: { findMany: jest.fn(async () => []) },
+
   order_cases: { findFirst: jest.fn() },
   help_requests: { findFirst: jest.fn() },
 };

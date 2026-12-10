@@ -1,0 +1,75 @@
+// Row 221. The case deadline is not one number. It is the later of two clocks - the
+// estimated delivery date plus 30 days, and the day the parcel actually arrived plus the
+// product's own return window - and it is capped by the 180-day limit in which a refund
+// can still be paid.
+//
+// The defect this replaces: the gate read the estimate alone, so a parcel that arrived 25
+// days late left a 7-day product five days to complain in and one that arrived after the
+// 30 days had closed left none - a delay that was the carrier's shrank the buyer's right.
+// The delivered clock takes over once the lateness passes 30 days minus the window (23 days
+// for a 7-day product), so the widening case is a 30-day-late delivery, pinned below. The
+// cap is the counterweight, and it is in the gate rather than in the refund path because a
+// case that can only be refused at the end must not be opened on the day.
+import { caseEligibility, caseWindowClosesAt } from "../../apps/order-service/src/utils/case-rules";
+
+const at = (iso: string) => new Date(iso);
+
+// The request the gate reads: a not-received case, asked long enough ago that the 48-hour
+// seller wait is over, on an order the carrier has delivered.
+const helpRequest = { createdAt: at("2026-01-01T00:00:00Z"), type: "not_received", caseOpenedAt: null };
+
+const eligibilityAt = (
+  now: string,
+  order: Record<string, unknown>,
+  returnWindowDays: number | null
+) =>
+  caseEligibility({
+    order: { status: "Delivered", refundStatus: null, deliveryStatus: "Delivered", ...order },
+    helpRequest,
+    openCase: null,
+    decidedCase: null,
+    returnWindowDays,
+    now: at(now),
+  });
+
+it("a late delivery widens the window past estimate + 30 when the product's return window reaches further", () => {
+  // Estimated 10 January, delivered 30 days late on 9 February, 7-day product: the
+  // delivered clock closes on 16 February, past the estimate's 9 February. The old rule
+  // refused this buyer on 10 February, ten days after the parcel turned up.
+  const order = { estimatedDeliveryAt: at("2026-01-10T00:00:00Z"), deliveredAt: at("2026-02-09T00:00:00Z"), createdAt: at("2026-01-01T00:00:00Z") };
+  expect(caseWindowClosesAt({ ...order, returnWindowDays: 7, placedAt: order.createdAt })?.toISOString()).toBe("2026-02-16T00:00:00.000Z");
+  expect(eligibilityAt("2026-02-12T00:00:00Z", order, 7).allowed).toBe(true);
+  // And it still closes, on the delivered clock rather than never.
+  expect(eligibilityAt("2026-02-17T00:00:00Z", order, 7)).toMatchObject({ allowed: false, reason: "past_window" });
+});
+
+it("a 30-day product delivered on time closes at delivery + 30, not later", () => {
+  const order = { estimatedDeliveryAt: at("2026-01-10T00:00:00Z"), deliveredAt: at("2026-01-10T00:00:00Z"), createdAt: at("2026-01-01T00:00:00Z") };
+  expect(caseWindowClosesAt({ ...order, returnWindowDays: 30, placedAt: order.createdAt })?.toISOString()).toBe("2026-02-09T00:00:00.000Z");
+  expect(eligibilityAt("2026-02-08T12:00:00Z", order, 30).allowed).toBe(true);
+  expect(eligibilityAt("2026-02-10T00:00:00Z", order, 30)).toMatchObject({ allowed: false, reason: "past_window" });
+});
+
+it("the 180-day limit refuses a case the window would still allow", () => {
+  // A very late delivery pushes the delivered clock past the refund limit. Opening a case
+  // there would hand the buyer a case number for money the platform can no longer move.
+  const order = { estimatedDeliveryAt: at("2026-01-10T00:00:00Z"), deliveredAt: at("2026-07-25T00:00:00Z"), createdAt: at("2026-01-01T00:00:00Z") };
+  const closes = caseWindowClosesAt({ ...order, returnWindowDays: 30, placedAt: order.createdAt });
+  expect(closes?.toISOString()).toBe("2026-06-30T00:00:00.000Z"); // placedAt + 180, the cap
+  expect(eligibilityAt("2026-07-01T00:00:00Z", order, 30)).toMatchObject({
+    allowed: false,
+    reason: "past_refund_limit",
+  });
+});
+
+it("without a delivery date the window is estimate + 30, as it was", () => {
+  const order = { estimatedDeliveryAt: at("2026-01-10T00:00:00Z"), deliveredAt: null, createdAt: at("2026-01-01T00:00:00Z") };
+  expect(caseWindowClosesAt({ ...order, returnWindowDays: 30, placedAt: order.createdAt })?.toISOString()).toBe("2026-02-09T00:00:00.000Z");
+  expect(eligibilityAt("2026-02-10T00:00:00Z", order, 30)).toMatchObject({ allowed: false, reason: "past_window" });
+});
+
+it("the buyer's sentence for the cap says why, not just that it is closed", () => {
+  const { BUYER_REASON_SENTENCES } = require("../../apps/order-service/src/utils/case-rules");
+  expect(BUYER_REASON_SENTENCES.past_refund_limit).toMatch(/180 days/);
+  expect(BUYER_REASON_SENTENCES.past_refund_limit).toMatch(/refund can be paid/);
+});
