@@ -509,6 +509,25 @@ const page = () => {
   // have already answered in those states. Without a log it keeps the column, which
   // is the only truth an order without a history has.
   const paymentLine = order?.state ? paymentLineOf(order.state) : null;
+  // A row with no log has two sentences about its money and no third: the payment line and
+  // the refund line. "Paid" above a refund line saying the money came back is two answers to
+  // one question, and it was the shape this page kept on every order without a history. So
+  // when the refund view has something to say, the payment line says its word - the label
+  // off the same function the refund block calls (refundLabelFor), so the two cannot drift:
+  // there is no second vocabulary here to edit, and changing either sentence moves both.
+  // The word only replaces a claim about the money. "Cancelled" is a fact about the order
+  // and the refund line under it is a second fact, not a second answer to the same question;
+  // "Paid" is the claim, and a refund view that says the money moved, is owed or cannot be
+  // confirmed contradicts it. A failed refund is the one status the payment line keeps for
+  // itself: the money did not move, "Paid" is still true, and the attempt's own line under
+  // it says what went wrong.
+  const columnPaymentWord = orderStatusLabel(order.status);
+  const refundWord =
+    columnPaymentWord === "Paid" &&
+    (refundView.kind === "settled" ||
+      (refundView.kind === "status" && refundView.status !== "failed"))
+      ? refundView.label
+      : null;
   // Money arrived at some point in every money state except unpaid, so the figure is
   // labelled from the log rather than from the column's `status === "Paid"`.
   const moneyArrived = order?.state
@@ -773,8 +792,16 @@ const page = () => {
         ) : (
           <p>
             <span className="font-semibold">Payment Status</span>{" "}
-            <span className={paid ? "text-green-600 font-medium" : statusTone(order.status)}>
-              {orderStatusLabel(order.status)}
+            <span
+              className={
+                refundWord
+                  ? "text-gray-700 font-medium"
+                  : paid
+                    ? "text-green-600 font-medium"
+                    : statusTone(order.status)
+              }
+            >
+              {refundWord ?? columnPaymentWord}
             </span>
           </p>
         )}
