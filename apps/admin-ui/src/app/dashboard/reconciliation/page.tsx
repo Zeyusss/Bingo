@@ -474,9 +474,25 @@ const ReconciliationQueuePage = () => {
         </div>
       ) : (
         <>
-          <div className="mt-6 overflow-x-auto rounded-xl border border-gray-200 bg-white">
-            <table className="min-w-full text-sm">
-              <thead className="bg-gray-50 text-left text-gray-600">
+          {/* Row 1260. Above 1440 this is a table; below it, one card per row.
+              The breakpoint is measured, not chosen. With the action column at its 18rem
+              floor the table's own width is 1027px, and the card is the viewport less the
+              280px sidebar, 112px of page padding and the 15px scrollbar - so the table first
+              fits at a 1436 viewport. The breakpoint is 1440, the first round width at or
+              above that, so the table is never shown on a width where four pixels are all the
+              slack it has. At 1024 the card is 617px and the action's left edge began 412px
+              past it, so the
+              order, its money, the wait and the action - the four things that decide a row -
+              were never on screen together.
+              Below the breakpoint the same seven cells are laid out as one card per row: the
+              id and the total on the headline, the buyer, the shop, the method and the wait on
+              labelled lines, the row's own reason under the id, and the action in the card's
+              footer. It is the same DOM in both shapes, so each row still holds exactly one
+              control and nothing is duplicated for a screen reader; the header is the only
+              thing that goes, and each line carries its label in its place. */}
+          <div className="mt-6 overflow-x-auto rounded-xl border border-gray-200 bg-white max-[1439px]:overflow-visible max-[1439px]:border-0 max-[1439px]:bg-transparent">
+            <table className="min-w-full text-sm max-[1439px]:block">
+              <thead className="bg-gray-50 text-left text-gray-600 max-[1439px]:hidden">
                 <tr>
                   <th className="px-4 py-3 font-medium">Order</th>
                   <th className="px-4 py-3 font-medium">Buyer</th>
@@ -507,17 +523,23 @@ const ReconciliationQueuePage = () => {
                   <th className="sticky right-0 z-10 min-w-[18rem] border-l border-gray-100 bg-gray-50 px-4 py-3 font-medium">Action</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-gray-100">
+              <tbody className="divide-y divide-gray-100 max-[1439px]:block max-[1439px]:divide-y-0">
                 {loading && (
-                  <tr>
-                    <td colSpan={7} className="px-4 py-8 text-center text-gray-500">
+                  <tr className="max-[1439px]:block">
+                    <td
+                      colSpan={7}
+                      className="px-4 py-8 text-center text-gray-500 max-[1439px]:block max-[1439px]:rounded-xl max-[1439px]:border max-[1439px]:border-gray-200 max-[1439px]:bg-white"
+                    >
                       Reading the queue...
                     </td>
                   </tr>
                 )}
                 {!loading && error && (
-                  <tr>
-                    <td colSpan={7} className="px-4 py-8 text-center text-red-600">
+                  <tr className="max-[1439px]:block">
+                    <td
+                      colSpan={7}
+                      className="px-4 py-8 text-center text-red-600 max-[1439px]:block max-[1439px]:rounded-xl max-[1439px]:border max-[1439px]:border-gray-200 max-[1439px]:bg-white"
+                    >
                       {error}
                     </td>
                   </tr>
@@ -525,8 +547,11 @@ const ReconciliationQueuePage = () => {
                 {!loading &&
                   !error &&
                   rows.map((row) => (
-                    <tr key={row.id}>
-                      <td className="px-4 py-3">
+                    <tr
+                      key={row.id}
+                      className="max-[1439px]:mb-3 max-[1439px]:grid max-[1439px]:grid-cols-[minmax(0,1fr)_auto] max-[1439px]:gap-x-4 max-[1439px]:gap-y-1 max-[1439px]:rounded-xl max-[1439px]:border max-[1439px]:border-gray-200 max-[1439px]:bg-white max-[1439px]:p-4"
+                    >
+                      <td className="px-4 py-3 max-[1439px]:col-start-1 max-[1439px]:row-start-1 max-[1439px]:px-0 max-[1439px]:py-0">
                         {/* The order id is the way to see what happened to the money,
                             and the 409s name the provider and the amount, so the order
                             has to be one click away. The tail is what a person reads;
@@ -554,32 +579,30 @@ const ReconciliationQueuePage = () => {
                         <div className="mt-0.5 whitespace-nowrap text-xs text-gray-500">
                           {orderDate(row.createdAt)}
                         </div>
-                        {/* A lost-chargeback row says the same thing in the action cell,
-                            in a column wide enough to read. Printing it here too put a
-                            13-line sliver beside the sentence that repeats it. */}
-                        {ownReason(row) && !offersChargebackClose(row) && (
-                          <div className="mt-1 max-w-xs text-xs text-gray-500">
-                            {ownReason(row)}
-                          </div>
-                        )}
                       </td>
-                      {/* Same treatment as the shop: one line, cut off, whole name on
-                          hover. "No buyer recorded" said the same thing as "No buyer"
-                          and wrapped doing it.
-                          Capped at 8rem, not 12rem: two 12rem columns took 384px of a
-                          1046px table and squeezed the reason column into five lines on
-                          the long-buyer-and-long-shop fixture, which is the realistic
-                          one. 8rem truncates the same values and the rows stay one line. */}
+                      {/* Row 1260. The buyer's name wraps instead of being cut off.
+                          It was capped at 8rem with the tail in a title attribute, which
+                          was right while the table had to live in a 632px card: the cap
+                          was what made seven columns fit at all. The table now appears
+                          only above 1440, and there the cap was costing the row its
+                          identity - "Abdelrahm..." beside "Heliopolis L..." on the width
+                          where the table is at its best, and two buyers with the same
+                          first eight characters are the same buyer to the person working
+                          the queue. Measured with a 27-character name and a 24-character
+                          shop at a 1440 viewport: uncapped, both columns take what they
+                          need, the table is 1031px inside a 1031px card, neither cell
+                          clips, and the row is as tall as the action sentence already
+                          made it. "No buyer" still says what it always said. */}
                       <td
-                        className="max-w-[8rem] truncate px-4 py-3"
+                        className="min-w-[8rem] px-4 py-3 max-[1439px]:col-start-1 max-[1439px]:row-start-2 max-[1439px]:min-w-0 max-[1439px]:px-0 max-[1439px]:py-0 max-[1439px]:text-xs max-[1439px]:before:mr-1 max-[1439px]:before:text-gray-500 max-[1439px]:before:content-['Buyer']"
                         title={row.user?.name ?? "No buyer"}
                       >
                         {row.user?.name ?? "No buyer"}
                       </td>
-                      {/* A long shop name cuts off with the whole of it on hover:
-                          overflowing is worse, and wrapping makes the row taller. */}
+                      {/* The shop's name wraps for the same reason the buyer's does; the
+                          whole name is still on hover for a name that runs to five lines. */}
                       <td
-                        className="max-w-[8rem] truncate px-4 py-3"
+                        className="min-w-[8rem] px-4 py-3 max-[1439px]:col-start-2 max-[1439px]:row-start-2 max-[1439px]:min-w-0 max-[1439px]:px-0 max-[1439px]:py-0 max-[1439px]:text-right max-[1439px]:text-xs max-[1439px]:before:mr-1 max-[1439px]:before:text-gray-500 max-[1439px]:before:content-['Shop']"
                         title={row.shop?.name ?? ""}
                       >
                         {row.shop?.name ?? "-"}
@@ -589,16 +612,18 @@ const ReconciliationQueuePage = () => {
                           cell had room for "12,345.67" and put "EGP" on the next line,
                           on the screen whose whole job is comparing amounts. No fixed
                           width - the cell takes what the figure needs and the columns
-                          that already truncate give up the difference. */}
-                      <td className="whitespace-nowrap px-4 py-3">{money(row.total)}</td>
-                      <td className="whitespace-nowrap px-4 py-3">
+                          that wrap give up the difference. */}
+                      <td className="whitespace-nowrap px-4 py-3 max-[1439px]:col-start-2 max-[1439px]:row-start-1 max-[1439px]:px-0 max-[1439px]:py-0 max-[1439px]:text-right max-[1439px]:text-base max-[1439px]:font-semibold max-[1439px]:text-gray-900">
+                        {money(row.total)}
+                      </td>
+                      <td className="whitespace-nowrap px-4 py-3 max-[1439px]:col-start-1 max-[1439px]:row-start-3 max-[1439px]:whitespace-normal max-[1439px]:px-0 max-[1439px]:py-0 max-[1439px]:text-xs max-[1439px]:before:mr-1 max-[1439px]:before:text-gray-500 max-[1439px]:before:content-['Method']">
                         {methodLabel(row.paymentMethod)}
                       </td>
                       {/* One line per value, digits lined up down the column: "5 d
                           20 h" wrapped and left a lone "h" on three rows when the
                           column kept its old width. */}
                       <td
-                        className={`whitespace-nowrap px-4 py-3 font-medium tabular-nums ${
+                        className={`whitespace-nowrap px-4 py-3 font-medium tabular-nums max-[1439px]:col-start-2 max-[1439px]:row-start-3 max-[1439px]:px-0 max-[1439px]:py-0 max-[1439px]:text-right max-[1439px]:before:mr-1 max-[1439px]:before:text-gray-500 max-[1439px]:before:content-['Waiting'] ${
                           isOldest(row.needsReconciliationAt) ? "text-gray-900" : "text-gray-600"
                         }`}
                       >
@@ -618,7 +643,7 @@ const ReconciliationQueuePage = () => {
                       {/* Row 1204: the cell every action on this screen lives in, pinned
                           to the card's right edge so it is on screen at 1024, where the
                           six cells before it are wider than the card. */}
-                      <td className="sticky right-0 z-10 min-w-[18rem] border-l border-gray-100 bg-white px-4 py-3 text-right">
+                      <td className="sticky right-0 z-10 min-w-[18rem] max-w-[18rem] border-l border-gray-100 bg-white px-4 py-3 text-left max-[1439px]:static max-[1439px]:col-span-2 max-[1439px]:row-start-4 max-[1439px]:mt-2 max-[1439px]:min-w-0 max-[1439px]:max-w-none max-[1439px]:border-l-0 max-[1439px]:border-t max-[1439px]:border-gray-100 max-[1439px]:bg-transparent max-[1439px]:px-0 max-[1439px]:pb-0 max-[1439px]:pt-3">
                         {/* Rows 482 and 483. The lost-claim sentence is too long for the
                             Order column - but a title attribute puts it out of reach of a
                             touch screen and a keyboard, which is the fault row 1059 named
@@ -634,10 +659,23 @@ const ReconciliationQueuePage = () => {
                             order cannot disagree. The generic note under the button stays on
                             these rows too - that is about what pressing it does - and the
                             button names both blocks. */}
+                        {/* Row 1260. The row's own reason, where the action is. It used to sit
+                            in the Order column: a 320px block inside a 113px cell, where a cap
+                            wider than its cell does nothing and the sentence wrapped one or two
+                            words a line - on the row where someone records what the payment did.
+                            The families below already say their sentences here, in the one place
+                            on the row wide enough to read them, and this is the same treatment
+                            for the reasons that are not one of those families. A lost-chargeback
+                            row keeps its own note instead, because that note is this reason. */}
+                        {ownReason(row) && !offersChargebackClose(row) && (
+                          <div className="mb-1 max-w-[18rem] max-[1439px]:max-w-none text-[11px] leading-snug text-gray-500">
+                            {ownReason(row)}
+                          </div>
+                        )}
                         {isCompletionRefusedReconciliation(row) && (
                           <div
                             id={`completion-refused-why-${row.id}`}
-                            className="mb-1 max-w-[18rem] text-[11px] leading-snug text-gray-500"
+                            className="mb-1 max-w-[18rem] max-[1439px]:max-w-none text-[11px] leading-snug text-gray-500"
                           >
                             <span className="block font-medium text-gray-700">
                               The order did not complete
@@ -648,7 +686,7 @@ const ReconciliationQueuePage = () => {
                         {isLostClaimReconciliation(row) && (
                           <div
                             id={`lost-claim-why-${row.id}`}
-                            className="mb-1 max-w-[18rem] text-[11px] leading-snug text-gray-500"
+                            className="mb-1 max-w-[18rem] max-[1439px]:max-w-none text-[11px] leading-snug text-gray-500"
                           >
                             <span className="block font-medium text-gray-700">
                               Completion did not go through
@@ -671,7 +709,7 @@ const ReconciliationQueuePage = () => {
                             </button>
                             <p
                               id={`action-why-${row.id}`}
-                              className="max-w-[18rem] text-[11px] leading-snug text-gray-500"
+                              className="max-w-[18rem] max-[1439px]:max-w-none text-[11px] leading-snug text-gray-500"
                             >
                               {chargebackCloseNote(chargebackCloseAsksProvider(row))}
                             </p>
@@ -688,37 +726,37 @@ const ReconciliationQueuePage = () => {
                             </button>
                             <p
                               id={`action-why-${row.id}`}
-                              className="max-w-[18rem] text-[11px] leading-snug text-gray-500"
+                              className="max-w-[18rem] max-[1439px]:max-w-none text-[11px] leading-snug text-gray-500"
                             >
                               The money has already gone back in full, so this closes the order as
                               Cancelled. Nothing is completed and no money is moved.
                             </p>
                           </div>
                         ) : rowMoney(row) === "partial" ? (
-                          <div className="flex flex-col items-end gap-1">
+                          <div className="flex flex-col items-start gap-1">
                             <span className="whitespace-nowrap text-xs font-semibold text-gray-900">Refunded in part</span>
-                            <p className="max-w-[18rem] text-[11px] leading-snug text-gray-500">
+                            <p className="max-w-[18rem] max-[1439px]:max-w-none text-[11px] leading-snug text-gray-500">
                               The money came back in part, so the order is still open: closing it
                               would say the buyer got all of it back.
                             </p>
                           </div>
                         ) : rowMoney(row) === "onRecord" ? (
-                          <div className="flex flex-col items-end gap-1">
+                          <div className="flex flex-col items-start gap-1">
                             <span className="whitespace-nowrap text-xs font-semibold text-gray-900">
                               {onRecordLabel(row)}
                             </span>
-                            <p className="max-w-[18rem] text-[11px] leading-snug text-gray-500">
+                            <p className="max-w-[18rem] max-[1439px]:max-w-none text-[11px] leading-snug text-gray-500">
                               {onRecordRefusal(row)}
                             </p>
                           </div>
                         ) : decisionOwedOnExpiryQueue(row) ? (
-                          <div className="flex flex-col items-end gap-1">
+                          <div className="flex flex-col items-start gap-1">
                             <span className="whitespace-nowrap text-xs font-semibold text-gray-900">
                               Decision owed
                             </span>
                             <p
                               id={`expiry-decision-owed-${row.id}`}
-                              className="max-w-[18rem] text-[11px] leading-snug text-gray-500"
+                              className="max-w-[18rem] max-[1439px]:max-w-none text-[11px] leading-snug text-gray-500"
                             >
                               {decisionOwedSentence(row)}{" "}
                               {/* The path used to be prose in this note. At 166px wide the path
@@ -755,7 +793,7 @@ const ReconciliationQueuePage = () => {
                             {!isLostClaimReconciliation(row) && (
                               <p
                                 id={`action-why-${row.id}`}
-                                className="max-w-[18rem] text-[11px] leading-snug text-gray-500"
+                                className="max-w-[18rem] max-[1439px]:max-w-none text-[11px] leading-snug text-gray-500"
                               >
                                 This asks the payment provider first. If the buyer has already been
                                 paid back in full, the order is closed as Cancelled, not completed.

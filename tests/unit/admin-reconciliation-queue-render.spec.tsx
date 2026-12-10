@@ -185,14 +185,24 @@ describe("the reconciliation queue screen", () => {
     expect(screen.getByText("2 December")).toBeTruthy();
   });
 
-  it("cuts a long shop name off with the whole of it on hover, rather than wrapping", async () => {
+  it("shows the whole shop name, wrapped, with the whole of it on hover too", async () => {
+    // Row 1260 changed this cell's job. It used to be capped at 8rem and cut off with the
+    // tail in a title attribute, which was right while the table had to fit a 632px card.
+    // The table now appears only above 1440, and there the cut was costing the row its
+    // identity: "Heliopolis L..." on the width where the table is at its best. Measured at a
+    // 1440 viewport with a 24-character shop and a 27-character buyer: uncapped, the table is
+    // 1031px inside a 1031px card with no sideways scroll, neither cell clips, and the row is
+    // as tall as the action sentence already made it. jsdom measures none of that, so this
+    // pins the mechanism: no cap, no nowrap, and the whole name in the cell and on hover.
     respondWith([row({ shop: { id: "s1", name: "The Very Long Named Cairo Bazaar And Lamp Studio" } })]);
     render(<ReconciliationQueuePage />);
 
     const shop = await waitFor(() =>
       screen.getByText("The Very Long Named Cairo Bazaar And Lamp Studio"),
     );
-    expect(shop.className).toContain("truncate");
+    expect(shop.className).not.toContain("truncate");
+    expect(shop.className).not.toContain("whitespace-nowrap");
+    expect(shop.className).toContain("min-w-[8rem]");
     expect(shop.getAttribute("title")).toBe("The Very Long Named Cairo Bazaar And Lamp Studio");
   });
 
@@ -229,7 +239,7 @@ describe("the reconciliation queue screen", () => {
     expect(screen.queryByRole("button", { name: /Close as refunded/ })).toBeNull();
   });
 
-  it("gives the buyer column the same one-line treatment, with a shorter fallback", async () => {
+  it("gives the buyer column the same treatment, with a shorter fallback", async () => {
     respondWith([
       row({ id: "ord_01HZX9NOBUYER", user: null }),
       row({ id: "ord_01HZX9BUYER2", user: { id: "u2", name: "Youssef Hany El-Sayed Ibrahim" } }),
@@ -237,10 +247,12 @@ describe("the reconciliation queue screen", () => {
     render(<ReconciliationQueuePage />);
 
     const fallback = await waitFor(() => screen.getByText("No buyer"));
-    expect(fallback.className).toContain("truncate");
+    // Same change as the shop's: a floor instead of a cap, and the whole name visible.
+    expect(fallback.className).toContain("min-w-[8rem]");
+    expect(fallback.className).not.toContain("truncate");
     expect(screen.queryByText("No buyer recorded")).toBeNull();
     const buyer = screen.getByText("Youssef Hany El-Sayed Ibrahim");
-    expect(buyer.className).toContain("truncate");
+    expect(buyer.className).not.toContain("truncate");
     expect(buyer.getAttribute("title")).toBe("Youssef Hany El-Sayed Ibrahim");
   });
 
