@@ -15,9 +15,49 @@ export const HELP_TYPE_LABELS: Record<string, string> = {
   other: "something else is wrong",
 };
 
-/** The buyer's own words, shortened: a notification is a glance, not the case. */
-export const helpPreview = (text: string): string =>
-  text.length <= 200 ? text : `${text.slice(0, 197)}...`;
+export const HELP_PREVIEW_MAX = 200;
+const HELP_PREVIEW_ELLIPSIS = "...";
+const HELP_PREVIEW_TERMINATORS = [".", "?", "!"];
+// How close to the cap a sentence end has to sit to be worth cutting to. Further
+// back it drops the part of the complaint the seller acts on: in one real text the
+// first sentence was the damage report and the second was "two messages
+// unanswered, a refund asked for", so cutting at the first full stop handed the
+// seller a complaint with the ask removed.
+const HELP_PREVIEW_SENTENCE_WINDOW = 40;
+// Punctuation left at the cut reads like a broken string rather than a cut:
+// "yet,..." instead of "yet...". Trimmed with any space it leaves behind.
+const HELP_PREVIEW_TRAILING = /[\s,;:\u2013\u2014-]+$/;
+
+const trimmedCut = (value: string): string => value.replace(HELP_PREVIEW_TRAILING, "");
+
+/**
+ * The buyer's own words, shortened: a notification is a glance, not the case.
+ *
+ * The cut lands on a boundary, not at a character count. Cutting at 197 landed
+ * inside a word for some buyer texts, and the notice then read as if the buyer
+ * had stopped mid-sentence before the platform's own sentence began. One rule:
+ * the last sentence end within HELP_PREVIEW_SENTENCE_WINDOW of the cap, else the
+ * last word boundary. The ellipsis counts inside the 200, so the cap has not
+ * moved.
+ */
+export const helpPreview = (text: string): string => {
+  if (text.length <= HELP_PREVIEW_MAX) return text;
+  const room = HELP_PREVIEW_MAX - HELP_PREVIEW_ELLIPSIS.length;
+  const head = text.slice(0, room);
+  // A full stop is absorbed by the ellipsis so the preview never ends "...."; a
+  // question or an exclamation keeps its mark.
+  for (let i = head.length - 1; i >= room - HELP_PREVIEW_SENTENCE_WINDOW; i -= 1) {
+    const mark = head[i];
+    const next = text[i + 1];
+    if (HELP_PREVIEW_TERMINATORS.includes(mark) && (next === undefined || next === " ")) {
+      const kept = mark === "." ? text.slice(0, i) : text.slice(0, i + 1);
+      return `${trimmedCut(kept)}${HELP_PREVIEW_ELLIPSIS}`;
+    }
+  }
+  const space = head.lastIndexOf(" ");
+  // A single token with no space in it has no boundary to cut at; it keeps the cap.
+  return `${trimmedCut(text.slice(0, space > 0 ? space : room))}${HELP_PREVIEW_ELLIPSIS}`;
+};
 
 /**
  * How long a help request may sit with no sellerNotifiedAt before the sweep
