@@ -451,9 +451,19 @@ const WithdrawalsQueuePage = () => {
         </div>
       ) : null}
 
-      <div className="mt-6 rounded-2xl border border-gray-200 bg-white shadow-sm">
-        <Table>
-          <TableHeader>
+      {/* Below 1200 this is one card per row instead of a table. The breakpoint is measured:
+          the seven columns' minimum content width is 780px, the card is the viewport less the
+          280px sidebar, the page's padding and the scrollbar - 394px in the frames - so the
+          table first fits at a 1174 viewport and 1200 is the first round width above it. At
+          1024 the card is 630px, the table is 780px, and Approve, Decline, Mark paid and
+          Payout failed all sat past its right edge: the screen an admin releases money from
+          could not reach its own controls. It is the same shape row 1260 gave the
+          reconciliation queue, and it is one DOM in both states - the header is the only thing
+          that goes, each line carries its label in its place, and every row still holds
+          exactly one set of controls. */}
+      <div className="mt-6 rounded-2xl border border-gray-200 bg-white shadow-sm max-[1199px]:border-0 max-[1199px]:bg-transparent max-[1199px]:shadow-none">
+        <Table containerClassName="max-[1199px]:!bg-none" className="max-[1199px]:block">
+          <TableHeader className="max-[1199px]:hidden">
             <TableRow>
               <TableHead>Asked</TableHead>
               <TableHead className="w-[128px] whitespace-nowrap text-right">Amount</TableHead>
@@ -473,10 +483,10 @@ const WithdrawalsQueuePage = () => {
               {showingPaid ? null : <TableHead className="text-right">Decision</TableHead>}
             </TableRow>
           </TableHeader>
-          <TableBody>
+          <TableBody className="max-[1199px]:block max-[1199px]:space-y-3">
             {tableBusy ? (
-              <TableRow>
-                <TableCell colSpan={showingPaid ? 5 : 6} className="py-6 text-gray-500">
+              <TableRow className="max-[1199px]:block max-[1199px]:rounded-xl max-[1199px]:border max-[1199px]:border-gray-200 max-[1199px]:bg-white max-[1199px]:p-4">
+                <TableCell colSpan={showingPaid ? 5 : 6} className="py-6 text-gray-500 max-[1199px]:block max-[1199px]:p-0">
                   Loading the queue…
                 </TableCell>
               </TableRow>
@@ -488,8 +498,8 @@ const WithdrawalsQueuePage = () => {
                 reachable with nothing else going wrong. The failure is stated above the
                 table, and this sentence only renders once a read has succeeded. */}
             {!tableBusy && !tableFailed && tableRows.length === 0 ? (
-              <TableRow>
-                <TableCell colSpan={showingPaid ? 5 : 6} className="py-10 text-center text-gray-500">
+              <TableRow className="max-[1199px]:block max-[1199px]:rounded-xl max-[1199px]:border max-[1199px]:border-gray-200 max-[1199px]:bg-white max-[1199px]:p-4">
+                <TableCell colSpan={showingPaid ? 5 : 6} className="py-10 text-center text-gray-500 max-[1199px]:block max-[1199px]:p-0">
                   {showingPaid
                     ? "Nothing has been paid yet. A request appears here once the rail has sent it."
                     : "Nothing is waiting. Requests appear here the moment a seller asks."}
@@ -500,8 +510,11 @@ const WithdrawalsQueuePage = () => {
               const settled = settledParts(row);
               const pill = statusPill(row);
               return (
-              <TableRow key={row.id}>
-                <TableCell className="text-gray-600">
+              <TableRow
+                key={row.id}
+                className="max-[1199px]:block max-[1199px]:rounded-xl max-[1199px]:border max-[1199px]:border-gray-200 max-[1199px]:bg-white max-[1199px]:p-4 max-[1199px]:shadow-sm"
+              >
+                <TableCell className="text-gray-600 max-[1199px]:block max-[1199px]:p-0">
                   <div className="flex items-center gap-2">
                     <Clock3 className="h-3.5 w-3.5 text-gray-400" />
                     {when(row.requestedAt)}
@@ -525,10 +538,16 @@ const WithdrawalsQueuePage = () => {
                     </div>
                   ) : null}
                 </TableCell>
-                <TableCell className="whitespace-nowrap text-right font-medium tabular-nums text-gray-900">
+                <TableCell className="whitespace-nowrap text-right font-medium tabular-nums text-gray-900 max-[1199px]:block max-[1199px]:p-0 max-[1199px]:pt-2 max-[1199px]:text-left max-[1199px]:text-lg max-[1199px]:font-semibold">
+                  <span className="hidden text-xs font-normal uppercase tracking-wide text-gray-400 max-[1199px]:block">
+                    Amount
+                  </span>
                   {formatEgp((row.amountMinor) / 100)}
                 </TableCell>
-                <TableCell className="text-gray-600">
+                <TableCell className="text-gray-600 max-[1199px]:block max-[1199px]:p-0 max-[1199px]:pt-2">
+                  <span className="hidden text-xs uppercase tracking-wide text-gray-400 max-[1199px]:block">
+                    After this request
+                  </span>
                   {/* What the shop can be paid right now, from the same derivation the
                       seller's own screen uses. A dash means the figure could not be read,
                       which is not the same as zero. Whether the button refuses, warns or pays
@@ -562,7 +581,10 @@ const WithdrawalsQueuePage = () => {
                     <span className="text-gray-400">—</span>
                   )}
                 </TableCell>
-                <TableCell className="text-gray-600">
+                <TableCell className="text-gray-600 max-[1199px]:block max-[1199px]:p-0 max-[1199px]:pt-2">
+                  <span className="hidden text-xs uppercase tracking-wide text-gray-400 max-[1199px]:block">
+                    Destination
+                  </span>
                   <div className="capitalize">{(row.methodType ?? "—").replace(/_/g, " ")}</div>
                   <div className="text-xs text-gray-400">{row.methodMasked ?? ""}</div>
                   {/* The name on the account. The masked number says where the money goes and
@@ -595,7 +617,10 @@ const WithdrawalsQueuePage = () => {
                     </div>
                   ) : null}
                 </TableCell>
-                <TableCell>
+                <TableCell className="max-[1199px]:block max-[1199px]:p-0 max-[1199px]:pt-2">
+                  <span className="hidden text-xs uppercase tracking-wide text-gray-400 max-[1199px]:block">
+                    Status
+                  </span>
                   {/* A paid row answers a different question: what left, when, and under which
                       reference. The line replaces the pill rather than sitting under it, because
                       the pill can only say "Paid" - the figure, the day and the rail's reference
@@ -666,8 +691,8 @@ const WithdrawalsQueuePage = () => {
                 {/* No decision column on the paid scope: every cell in it is empty, and a
                     heading over nothing reads as a control that failed to load. */}
                 {showingPaid ? null : (
-                <TableCell className="text-right">
-                  <div className="flex flex-wrap items-center justify-end gap-2">
+                <TableCell className="text-right max-[1199px]:block max-[1199px]:p-0 max-[1199px]:pt-3">
+                  <div className="flex flex-wrap items-center justify-end gap-2 max-[1199px]:justify-start">
                     {/* The actions follow the status, not "has it settled yet": pay only leaves
                         approved (`seller-withdrawal-decision.ts`), so "Mark paid" on a declined or
                         failed row was a button the route answers with a refusal - and "Payout

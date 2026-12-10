@@ -3,15 +3,15 @@ import { cn } from "../utils/cn"
 
 const Table = React.forwardRef<
   HTMLTableElement,
-  React.HTMLAttributes<HTMLTableElement>
->(({ className, ...props }, ref) => (
+  React.HTMLAttributes<HTMLTableElement> & { containerClassName?: string }
+>(({ className, containerClassName, ...props }, ref) => (
   // The shadows are the only thing that says a table scrolls sideways: they are
   // drawn at the content edges (background-attachment: local) and covered by the
   // container edges (scroll), so a shadow appears only on a side that actually
   // has more table past it. Without them a wide table looks like a table that
   // simply ends at the card's edge.
   <div
-    className="relative w-full overflow-auto"
+    className={cn("relative w-full overflow-auto", containerClassName)}
     style={{
       backgroundImage: [
         "linear-gradient(to right, rgba(0,0,0,0.10), rgba(0,0,0,0))",
