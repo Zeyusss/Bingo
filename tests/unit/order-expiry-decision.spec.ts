@@ -36,6 +36,9 @@ import type { WorkItemDecision } from "@packages/utils/reconciliation-work-decis
 
 // The cancellation and the reservation release are the route's own code, mocked here so these cases
 // can assert that the decision calls them rather than writing a smaller cancellation beside them.
+jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
+  syncSellerLedgerInTransaction: jest.fn(async () => undefined),
+}));
 jest.mock("../../apps/order-service/src/utils/order-cancel", () => ({
   cancelOrderClaim: jest.fn(async () => ({ salesRestored: new Set(), releasedRedemptions: [] })),
 }));
@@ -714,6 +717,35 @@ describe("the completion landing orders the two writes the only safe way", () =>
     expect(result.arm).toBe("refused");
     expect(result.reason).toBe("no_buyer");
     expect(writes(calls, "reconciliation_work_items")).toHaveLength(0);
+  });
+});
+
+describe("a refund this decision records reaches the seller's ledger", () => {
+  const writer = () =>
+    require("../../apps/order-service/src/utils/seller-ledger-write").syncSellerLedgerInTransaction as jest.Mock;
+
+  beforeEach(() => writer().mockClear());
+
+  it("syncs the reversal in the same transaction as the refund it records", async () => {
+    const order = { ...PENDING_STAMPED, refundStatus: "refunded", refundedMinor: 45000 };
+    const { client } = fakeClient({ order });
+
+    const result = await applyExpiryDecision(deps(client), { ...INPUT, decision: "payment_refunded" });
+
+    expect(result.landing).toBe("cancel_refunded");
+    expect(writer()).toHaveBeenCalledTimes(1);
+    expect(writer()).toHaveBeenCalledWith("order-1", client, {
+      refundEventId: "expiry-decision-refund",
+    });
+  });
+
+  it("does not sync on a landing that records no refund", async () => {
+    const { client } = fakeClient({ order: PENDING_STAMPED });
+
+    const result = await applyExpiryDecision(deps(client), { ...INPUT, decision: "no_payment_taken" });
+
+    expect(result.landing).toBe("cancel");
+    expect(writer()).not.toHaveBeenCalled();
   });
 });
 

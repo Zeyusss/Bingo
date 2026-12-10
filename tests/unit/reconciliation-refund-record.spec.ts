@@ -27,6 +27,12 @@ jest.mock("@packages/libs/prisma", () => ({
   },
 }));
 
+// The seller's reversal for this refund is a mock here: this suite owns the order's own record.
+// What it must not become is a real write against the prisma double above, which knows nothing
+// about wallets.
+jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
+  syncSellerLedgerInTransaction: jest.fn(async () => undefined),
+}));
 const completeOrders = jest.fn();
 jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
   stripe: { webhooks: { constructEvent: jest.fn() } },

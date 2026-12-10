@@ -52,6 +52,12 @@ const refundReadingAtProvider: jest.Mock = jest.fn(async (order: any) => {
   // classification separates out, and it keeps every case below saying one thing.
   return state === "unknown" ? { state: "unaskable", why: "provider_read_failed" } : { state };
 });
+// The seller's reversal for the refund this route records is asserted here, not exercised: what
+// it does to a wallet is the writer's own suite. What this suite owns is that the refund and the
+// reversal are one transaction, which is why the call is a mock with its arguments checked.
+jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
+  syncSellerLedgerInTransaction: jest.fn(async () => undefined),
+}));
 jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
   refundStateAtProvider: (...a: any[]) => refundStateAtProvider(...a),
   refundReadingAtProvider: (...a: any[]) => refundReadingAtProvider(...a),
@@ -460,6 +466,14 @@ describe("clearing a reconciliation stamp", () => {
       }),
     });
     expect(res.json.mock.calls[0][0].order).toEqual({ id: "order-1", status: "Cancelled" });
+    // The seller's side of that refund, in the same transaction as the order's own write.
+    const { syncSellerLedgerInTransaction } = require("../../apps/order-service/src/utils/seller-ledger-write");
+    expect(syncSellerLedgerInTransaction).toHaveBeenCalledTimes(1);
+    expect(syncSellerLedgerInTransaction).toHaveBeenCalledWith(
+      "order-1",
+      expect.anything(),
+      { refundEventId: "reconciliation-refunded-in-full" },
+    );
   });
 
   it("closes it when the provider shows a refund the order does not know about", async () => {

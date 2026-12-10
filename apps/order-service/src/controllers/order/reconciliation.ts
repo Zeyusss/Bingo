@@ -219,6 +219,16 @@ export const clearReconciliation = async (
           new Date(),
           refundInFullSupersedes(refund.note),
         );
+        // The seller's side of the refund this write records. It belongs in this transaction
+        // because the refund and the reversal are one fact: a reversal that survives a rolled-back
+        // order write would debit a seller for a refund the record does not show, and an order
+        // closed as refunded with no reversal is a wallet that still holds money the buyer has
+        // back. The writer derives the amount from the order's own figures and keys it on the
+        // movement, so a retry - or the same refund reaching the ledger from another path - writes
+        // nothing twice.
+        await syncSellerLedgerInTransaction(order.id, tx, {
+          refundEventId: "reconciliation-refunded-in-full",
+        });
         await writeAuditLog({
           actorType: "admin",
           actorId: req.user.id,

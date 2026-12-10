@@ -757,6 +757,31 @@ const releaseReservationBeforeCancel = async (
  * thing keeping that decision honest is that the state it was checked against is the state at the
  * moment the row is decided.
  */
+/**
+ * The seller's side of a refund this decision records.
+ *
+ * The two landings that put money back - `cancel_refunded` and `refund_recorded` - write the
+ * refund on the order and, until now, told nobody who had earned it. The wallet kept the sale
+ * earning and the platform carried the refund, and nothing transitioned the order afterwards to
+ * trigger a sync, so the reversal was lost unless the repair sweep could re-derive it. It runs in
+ * the decision's own transaction because the refund and the reversal are one fact, and the writer
+ * derives the amount from the order's figures and keys it on the movement, so a retry writes
+ * nothing twice.
+ */
+const syncRefundReversalIfRecorded = async (
+  tx: any,
+  orderId: string,
+  landing: string | undefined,
+): Promise<void> => {
+  if (landing !== "cancel_refunded" && landing !== "refund_recorded") return;
+  // Required here rather than imported at the top: the writer imports the Prisma client, and this
+  // module is loaded by the queue's own plan spec with no DATABASE_URL. Same pattern as the clear's
+  // processRefund require.
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const { syncSellerLedgerInTransaction } = require("./seller-ledger-write");
+  await syncSellerLedgerInTransaction(orderId, tx, { refundEventId: "expiry-decision-refund" });
+};
+
 const decideInTransaction = async (
   tx: any,
   input: ApplyExpiryDecisionInput,
@@ -801,11 +826,13 @@ const decideInTransaction = async (
       operatorId: input.actorId,
     });
     if (!claimed) throw new OrderMovedDuringDecision();
+    await syncRefundReversalIfRecorded(tx, fresh.id, plan.landing);
     return fromPlan(plan, input.decision, fresh);
   }
 
   const moved = await tx.orders.updateMany({ where: write.where, data: write.data });
   if (moved.count !== 1) throw new OrderMovedDuringDecision();
+  await syncRefundReversalIfRecorded(tx, fresh.id, plan.landing);
   return fromPlan(plan, input.decision, fresh);
 };
 

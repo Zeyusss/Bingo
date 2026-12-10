@@ -145,6 +145,25 @@ describe("what a refund takes back", () => {
     expect(entry!.idempotencyKey).toBe(`order:${refunded.id}:reversal:1`);
   });
 
+  it("prices nothing for whichever path runs second, because the amount is not the key", () => {
+    // Two paths write this movement for the same refund: the clear route's sync, keyed on the
+    // event id, and the repair sweep, keyed on the sequence. If the key were the guard a seller
+    // would be debited twice, so it is not: the writer prices every reversal against the rows
+    // already on the order (`credited - reversed`), and the second caller finds the earning
+    // already accounted for and gets nothing to write.
+    const fully = order({ refundedMinor: 50000, refundStatus: "refunded" });
+    const first = reversalEntryFor(fully, 45000, {
+      reversalSeq: 1,
+      refundEventId: "reconciliation-refunded-in-full",
+    });
+    expect(first!.amountMinor).toBe(45000);
+    expect(first!.idempotencyKey).toBe(`order:${fully.id}:reversal:reconciliation-refunded-in-full`);
+
+    // What the sweep passes after that row exists: the credit, less what the rows already reversed.
+    const creditedMinusReversed = 45000 - first!.amountMinor;
+    expect(reversalEntryFor(fully, creditedMinusReversed, { reversalSeq: 2 })).toBeNull();
+  });
+
   it("debits nothing when nothing went back", () => {
     expect(reversalEntryFor(order(), 45000, { reversalSeq: 1 })).toBeNull();
   });
