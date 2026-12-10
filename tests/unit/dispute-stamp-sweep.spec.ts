@@ -1,4 +1,5 @@
 import {
+  DISPUTE_STAMP_SWEEP_DISPUTES,
   DISPUTE_STAMP_SWEEP_PAGE,
   disputeStatusIsWin,
   stampDisputesTheWebhookMissed,
@@ -68,9 +69,14 @@ const askedMark = (ids: string[]) => ({
 // The fake splits the two page reads by the arm that tells them apart, and returns what
 // each one is given. Nothing else about the query is decided here - the shapes are
 // asserted literally above, so a wrong where cannot hide behind this fake.
+//
+// The dispute list is given per payment in the order the provider returns it, newest
+// first, and the fake honours the limit it is asked for: a fake that ignored the limit
+// would answer the same way however wide the read was, and the width is half of what the
+// two-dispute cases below are about.
 const makeDeps = (
   neverAsked: any[],
-  found: Record<string, { id: string; status?: string } | undefined> = {},
+  found: Record<string, Array<{ id: string; status?: string }>> = {},
   askedBefore: any[] = []
 ) => {
   const findMany = jest.fn(async (args: any) =>
@@ -78,8 +84,8 @@ const makeDeps = (
   );
   const updateMany = jest.fn().mockResolvedValue({ count: 1 });
   const list = jest.fn(async (params: any) => {
-    const dispute = found[String(params.payment_intent)];
-    return { data: dispute ? [dispute] : [] };
+    const rows = found[String(params.payment_intent)] ?? [];
+    return { data: rows.slice(0, Number(params.limit ?? rows.length)) };
   });
   const logger = { info: jest.fn(), warning: jest.fn(), error: jest.fn() };
   return {
@@ -128,13 +134,16 @@ describe("the sweep that stamps a dispute the webhook missed", () => {
     ]);
     await stampDisputesTheWebhookMissed(deps);
     expect(list).toHaveBeenCalledTimes(1);
-    expect(list).toHaveBeenCalledWith({ payment_intent: "pi_1", limit: 1 });
+    expect(list).toHaveBeenCalledWith({
+      payment_intent: "pi_1",
+      limit: DISPUTE_STAMP_SWEEP_DISPUTES,
+    });
   });
 
   it("writes the handler's own stamp, through the handler's own where", async () => {
     const { deps, updateMany } = makeDeps(
       [{ id: "o1", paymentIntentId: "pi_1", refundStatus: "manual" }],
-      { pi_1: { id: "dp_1", status: "lost" } }
+      { pi_1: [{ id: "dp_1", status: "lost" }] }
     );
     const result = await stampDisputesTheWebhookMissed(deps);
 
@@ -180,7 +189,7 @@ describe("the sweep that stamps a dispute the webhook missed", () => {
         { id: "o1", paymentIntentId: "pi_won", refundStatus: "manual" },
         { id: "o2", paymentIntentId: "pi_lost", refundStatus: "manual" },
       ],
-      { pi_won: { id: "dp_won", status: "won" }, pi_lost: { id: "dp_lost", status: "lost" } }
+      { pi_won: [{ id: "dp_won", status: "won" }], pi_lost: [{ id: "dp_lost", status: "lost" }] }
     );
     const result = await stampDisputesTheWebhookMissed(deps);
 
@@ -200,7 +209,7 @@ describe("the sweep that stamps a dispute the webhook missed", () => {
   it("still stamps a dispute the provider reports as open, and marks the row asked", async () => {
     const { deps, updateMany } = makeDeps(
       [{ id: "o1", paymentIntentId: "pi_1", refundStatus: "manual" }],
-      { pi_1: { id: "dp_1", status: "needs_response" } }
+      { pi_1: [{ id: "dp_1", status: "needs_response" }] }
     );
     const result = await stampDisputesTheWebhookMissed(deps);
 
@@ -220,7 +229,7 @@ describe("the sweep that stamps a dispute the webhook missed", () => {
         { id: "o2", paymentIntentId: "pi_1", refundStatus: "manual" },
         { id: "o3", paymentIntentId: "pi_1", refundStatus: "manual" },
       ],
-      { pi_1: { id: "dp_1", status: "lost" } }
+      { pi_1: [{ id: "dp_1", status: "lost" }] }
     );
     updateMany.mockResolvedValue({ count: 3 });
     const result = await stampDisputesTheWebhookMissed(deps);
@@ -237,7 +246,7 @@ describe("the sweep that stamps a dispute the webhook missed", () => {
         { id: "o1", paymentIntentId: "pi_1", refundStatus: "manual" },
         { id: "o2", paymentIntentId: "pi_2", refundStatus: "pending" },
       ],
-      { pi_2: { id: "dp_2", status: "lost" } }
+      { pi_2: [{ id: "dp_2", status: "lost" }] }
     );
     list.mockImplementation(async (params: any) => {
       if (params.payment_intent === "pi_1") throw new Error("provider down");
@@ -253,6 +262,45 @@ describe("the sweep that stamps a dispute the webhook missed", () => {
     expect(updateMany.mock.calls[0][0].data.chargebackDisputeId).toBe("dp_2");
     expect(updateMany).toHaveBeenCalledWith(askedMark(["o1"]));
     expect(result).toEqual({ looked: 2, stamped: 1, asked: 2, won: 0 });
+  });
+
+  it("stamps a payment whose newer dispute was won when an older one was lost", async () => {
+    const { deps, updateMany, list } = makeDeps(
+      [{ id: "o1", paymentIntentId: "pi_1", refundStatus: "manual" }],
+      // Newest first, as the provider lists them.
+      { pi_1: [{ id: "dp_won", status: "won" }, { id: "dp_lost", status: "lost" }] }
+    );
+    const result = await stampDisputesTheWebhookMissed(deps);
+
+    // The win is about the newer dispute. The bank kept the money on the older one, so
+    // that is the dispute this payment is stamped for.
+    expect(updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: chargebackLossStampWhere("pi_1", "dp_lost") })
+    );
+    expect(result).toEqual({ looked: 1, stamped: 1, asked: 1, won: 0 });
+    // One question, wide enough to see the second dispute.
+    expect(list).toHaveBeenCalledWith({
+      payment_intent: "pi_1",
+      limit: DISPUTE_STAMP_SWEEP_DISPUTES,
+    });
+  });
+
+  it("does not stamp a payment whose disputes were all won", async () => {
+    const { deps, updateMany, list } = makeDeps(
+      [{ id: "o1", paymentIntentId: "pi_1", refundStatus: "manual" }],
+      { pi_1: [{ id: "dp_1", status: "won" }, { id: "dp_2", status: "warning_closed" }] }
+    );
+    const result = await stampDisputesTheWebhookMissed(deps);
+
+    // Only the mark: nothing is stamped, and the payment is counted once as won rather
+    // than once per dispute.
+    expect(updateMany).toHaveBeenCalledTimes(1);
+    expect(updateMany).toHaveBeenCalledWith(askedMark(["o1"]));
+    expect(result).toEqual({ looked: 1, stamped: 0, asked: 1, won: 1 });
+    expect(list).toHaveBeenCalledWith({
+      payment_intent: "pi_1",
+      limit: DISPUTE_STAMP_SWEEP_DISPUTES,
+    });
   });
 
   it("asks nobody when no row is queued", async () => {
