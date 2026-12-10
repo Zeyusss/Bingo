@@ -242,7 +242,24 @@ it("hands back the order's case when the seller answers a request the case does 
   // conversation, not to one request.
   prisma.help_requests.findUnique.mockResolvedValue({ ...helpRequest, id: "req-older", caseOpenedAt: new Date() });
   prisma.order_cases.findFirst.mockResolvedValue(null);
-  prisma.order_cases.findMany.mockResolvedValue([{ id: "case-1" }]);
+  // The one waiting case, as the row actually is: it carries the order and the
+  // shop and it carries no helpRequestId at all, which is the whole point of the
+  // match below. A fake that hands the case back regardless of the where would
+  // keep this test green with the hand-back keyed on a helpRequestId nothing
+  // matches, so this fake reads the where it is given and answers it.
+  const waitingCase = { id: "case-1", orderId: helpRequest.orderId, shopId: "shop-1", status: "awaiting_seller" };
+  prisma.order_cases.findMany.mockImplementation(async (args: any) => {
+    const where = args?.where ?? {};
+    const rows = [waitingCase].filter(
+      (row: any) =>
+        (where.id === undefined || row.id === where.id) &&
+        (where.orderId === undefined || row.orderId === where.orderId) &&
+        (where.shopId === undefined || row.shopId === where.shopId) &&
+        (where.helpRequestId === undefined || row.helpRequestId === where.helpRequestId) &&
+        (where.status === undefined || row.status === where.status),
+    );
+    return args?.take ? rows.slice(0, args.take) : rows;
+  });
 
   const res = makeRes();
   await answerHelpRequest(sellerReq({ params: { id: "req-older" } }), res, next);
@@ -254,6 +271,18 @@ it("hands back the order's case when the seller answers a request the case does 
     shopId: "shop-1",
     status: "awaiting_seller",
   });
+  // The read that finds the case to hand back is the second one, inside the
+  // transaction, and it is the one the write depends on. Asserting only the
+  // pre-check left this unpinned: the hand-back could be keyed on anything and
+  // this test still passed.
+  const handBackRead = prisma.order_cases.findMany.mock.calls[1][0];
+  expect(handBackRead.where).toMatchObject({
+    orderId: helpRequest.orderId,
+    shopId: "shop-1",
+    status: "awaiting_seller",
+  });
+  expect(handBackRead.where).not.toHaveProperty("helpRequestId");
+  expect(handBackRead.take).toBe(2);
   expect(prisma.order_cases.updateMany.mock.calls[0][0].where.id).toBe("case-1");
   expect(prisma.order_cases.updateMany.mock.calls[0][0].data).toMatchObject({
     status: "open",
