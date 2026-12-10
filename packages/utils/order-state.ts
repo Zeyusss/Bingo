@@ -196,154 +196,217 @@ const CANCELLED = "Cancelled";
  * against the columns today. Cut 2 collapses the two shapes into one state and
  * this fold loses its `order_closed` arm.
  */
+/**
+ * The nine fields a log folds into, before the headline is chosen.
+ *
+ * This is the fold's whole state, and it is separate from `DerivedOrderState` for one
+ * reason: the headline is a rendering decision taken from the finished fields, so it is
+ * not something an event can set. Keeping it out is what makes the fold a function of
+ * (state, event) with nothing else in scope.
+ */
+export type OrderStateFields = {
+  status: string | null;
+  deliveryStatus: string | null;
+  moneyState: OrderMoneyState;
+  paymentTerms: "cod" | "prepaid" | null;
+  refundedMinor: number;
+  problemOpen: boolean;
+  problemResolved: boolean;
+  caseOpen: boolean;
+  unknownKinds: string[];
+};
+
+/**
+ * The state of a log with no events in it.
+ *
+ * Deliberately NOT what `deriveOrderState` answers for an empty log: that answers null,
+ * because "no log" and "a log that says nothing" are different facts and a projection has
+ * to be able to tell them apart. This value is the identity the fold reduces from, and a
+ * caller that starts here has already decided it is looking at a log.
+ */
+export const EMPTY_ORDER_STATE: OrderStateFields = {
+  status: null,
+  deliveryStatus: null,
+  moneyState: "unpaid",
+  paymentTerms: null,
+  refundedMinor: 0,
+  problemOpen: false,
+  problemResolved: false,
+  caseOpen: false,
+  unknownKinds: [],
+};
+
+/**
+ * Every kind the fold has an arm for.
+ *
+ * Here rather than only in the switch so a property test can drive every one of them, and
+ * so adding an arm without adding it here is a failing test rather than a silently
+ * uncovered kind. The list is checked against the switch's own labels by
+ * tests/unit/order-state-fold-reduce.spec.ts.
+ */
+export const KNOWN_ORDER_EVENT_KINDS = [
+  "order_placed",
+  "cod_placed",
+  "payment_settled",
+  "payment_abandoned",
+  "payment_expired",
+  "completion_refused",
+  "order_closed",
+  "cancelled",
+  "cancellation_reverted",
+  "ordered",
+  "packed",
+  "shipped",
+  "out_for_delivery",
+  "delivered",
+  "receipt_confirmed",
+  "problem_reported",
+  "dispute_resolved",
+  "case_opened",
+  "case_closed",
+  "case_decided",
+  "refund_committed",
+  "refund_settled",
+  "refund_failed",
+  "refund_unverified",
+  "chargeback_opened",
+  "chargeback_lost",
+  "chargeback_won",
+] as const;
+
+/**
+ * One event, folded into the state before it.
+ *
+ * Pure, and a function of exactly its two arguments: it cannot see the rest of the log,
+ * the row, or the clock. That is the property the fold-equals-reduce test holds it to,
+ * and the reason the projection can be written one event at a time later without the log
+ * length mattering.
+ */
+export const applyOrderEvent = (
+  state: OrderStateFields,
+  event: StoredOrderEvent,
+): OrderStateFields => {
+  const data = (event.data ?? {}) as Record<string, any>;
+  const next = (over: Partial<OrderStateFields>): OrderStateFields => ({ ...state, ...over });
+  switch (event.kind) {
+    case "order_placed":
+      return next({ status: "pending_payment", deliveryStatus: "Ordered", paymentTerms: "prepaid" });
+    case "cod_placed":
+      // A cash order is placed without a card settling, so nothing has been
+      // paid yet; the cash is collected at the door and confirmed later.
+      return next({
+        status: "Pending",
+        paymentTerms: "cod",
+        deliveryStatus: state.deliveryStatus ?? "Ordered",
+      });
+    case "payment_settled":
+      return next({ status: "Paid", moneyState: "paid" });
+    case "payment_abandoned":
+      return next({ status: "abandoned" });
+    case "payment_expired":
+      return next({ status: data.refundAlreadyBack ? CANCELLED : "abandoned" });
+    case "completion_refused":
+      return next({ status: CANCELLED });
+    case "order_closed":
+      return next({ status: CANCELLED });
+    case "cancelled":
+      return next({ status: CANCELLED, deliveryStatus: CANCELLED });
+    case "cancellation_reverted":
+      // The undo restores the pair the cancellation replaced, which is the one
+      // fact whose payload is a state: it has nothing else to say.
+      return next({
+        status: data.status ?? state.status,
+        deliveryStatus: data.deliveryStatus ?? state.deliveryStatus,
+      });
+    case "ordered":
+      return next({ deliveryStatus: "Ordered" });
+    case "packed":
+      return next({ deliveryStatus: "Packed" });
+    case "shipped":
+      return next({ deliveryStatus: "Shipped" });
+    case "out_for_delivery":
+      return next({ deliveryStatus: "Out for Delivery" });
+    case "delivered":
+      return next({ deliveryStatus: "Delivered" });
+    case "receipt_confirmed":
+      return next({ status: "Paid", moneyState: "paid" });
+    case "problem_reported":
+      return next({ problemOpen: true, problemResolved: false });
+    case "dispute_resolved":
+      if (data.outcome === "cancelled") {
+        return next({
+          problemOpen: false,
+          problemResolved: true,
+          status: CANCELLED,
+          deliveryStatus: CANCELLED,
+        });
+      }
+      return next({ problemOpen: false, problemResolved: true, status: "Paid", moneyState: "paid" });
+    case "case_opened":
+      return next({ caseOpen: true });
+    case "case_closed":
+      return next({ caseOpen: false });
+    case "case_decided":
+      // A decision ends the case; whether it moved money is a refund event.
+      return next({ caseOpen: false });
+    case "refund_committed":
+      return next({ moneyState: "refund_pending" });
+    case "refund_settled":
+      return next({
+        refundedMinor: state.refundedMinor + Math.max(0, Math.round(Number(data.amountMinor ?? 0))),
+        moneyState: data.full === true ? "refunded" : "partly_refunded",
+      });
+    case "refund_failed":
+      return next({ moneyState: "refund_manual" });
+    case "refund_unverified":
+      // Deliberately its own state: "manual" tells a buyer the money is owed and a
+      // person will pay it, which is a claim about money nobody has been able to
+      // check. It is not terminal either - the sweep asks again - so it must not
+      // read as an outcome.
+      return next({ moneyState: "refund_unverified" });
+    case "chargeback_opened":
+    case "chargeback_lost":
+      return next({ moneyState: "disputed" });
+    case "chargeback_won":
+      // The bank gave the money back, so the dispute is over and what the
+      // order kept is what it kept before it.
+      return next({ moneyState: state.refundedMinor > 0 ? "partly_refunded" : "paid" });
+    default:
+      // An unknown kind is not folded into a guess. A log that carries one is
+      // a log written by code this file does not know, and the replay check
+      // reports the row rather than inventing a state for it. It is recorded
+      // here so a screen can say its state may be behind instead of showing a
+      // stale answer as the current one.
+      if (state.unknownKinds.includes(event.kind)) return state;
+      return next({ unknownKinds: [...state.unknownKinds, event.kind] });
+  }
+};
+
+/**
+ * The state a log describes, or null when there is no log at all.
+ *
+ * Null is not `EMPTY_ORDER_STATE`: a row with no events has no derived state to show,
+ * and a row whose log exists but says nothing about status has one. Everything below is
+ * the ordered reduce over `applyOrderEvent`, so the answer and the incremental write are
+ * the same function rather than two that have to agree.
+ */
 export const deriveOrderState = (events: StoredOrderEvent[]): DerivedOrderState | null => {
   if (!events || events.length === 0) return null;
 
   const ordered = [...events].sort((a, b) => Number(a.seq ?? 0) - Number(b.seq ?? 0));
-
-  let status: string | null = null;
-  let deliveryStatus: string | null = null;
-  let moneyState: OrderMoneyState = "unpaid";
-  let paymentTerms: "cod" | "prepaid" | null = null;
-  let refundedMinor = 0;
-  let problemOpen = false;
-  let problemResolved = false;
-  let caseOpen = false;
-  const unknownKinds: string[] = [];
-
-  for (const event of ordered) {
-    const data = (event.data ?? {}) as Record<string, any>;
-    switch (event.kind) {
-      case "order_placed":
-        status = "pending_payment";
-        deliveryStatus = "Ordered";
-        paymentTerms = "prepaid";
-        break;
-      case "cod_placed":
-        status = "Pending";
-        paymentTerms = "cod";
-        // A cash order is placed without a card settling, so nothing has been
-        // paid yet; the cash is collected at the door and confirmed later.
-        deliveryStatus = deliveryStatus ?? "Ordered";
-        break;
-      case "payment_settled":
-        status = "Paid";
-        moneyState = "paid";
-        break;
-      case "payment_abandoned":
-        status = "abandoned";
-        break;
-      case "payment_expired":
-        status = data.refundAlreadyBack ? CANCELLED : "abandoned";
-        break;
-      case "completion_refused":
-        status = CANCELLED;
-        break;
-      case "order_closed":
-        status = CANCELLED;
-        break;
-      case "cancelled":
-        status = CANCELLED;
-        deliveryStatus = CANCELLED;
-        break;
-      case "cancellation_reverted":
-        // The undo restores the pair the cancellation replaced, which is the one
-        // fact whose payload is a state: it has nothing else to say.
-        status = data.status ?? status;
-        deliveryStatus = data.deliveryStatus ?? deliveryStatus;
-        break;
-      case "ordered":
-        deliveryStatus = "Ordered";
-        break;
-      case "packed":
-        deliveryStatus = "Packed";
-        break;
-      case "shipped":
-        deliveryStatus = "Shipped";
-        break;
-      case "out_for_delivery":
-        deliveryStatus = "Out for Delivery";
-        break;
-      case "delivered":
-        deliveryStatus = "Delivered";
-        break;
-      case "receipt_confirmed":
-        status = "Paid";
-        moneyState = "paid";
-        break;
-      case "problem_reported":
-        problemOpen = true;
-        problemResolved = false;
-        break;
-      case "dispute_resolved":
-        problemOpen = false;
-        problemResolved = true;
-        if (data.outcome === "cancelled") {
-          status = CANCELLED;
-          deliveryStatus = CANCELLED;
-        } else {
-          status = "Paid";
-          moneyState = "paid";
-        }
-        break;
-      case "case_opened":
-        caseOpen = true;
-        break;
-      case "case_closed":
-        caseOpen = false;
-        break;
-      case "case_decided":
-        // A decision ends the case; whether it moved money is a refund event.
-        caseOpen = false;
-        break;
-      case "refund_committed":
-        moneyState = "refund_pending";
-        break;
-      case "refund_settled":
-        refundedMinor += Math.max(0, Math.round(Number(data.amountMinor ?? 0)));
-        moneyState = data.full === true ? "refunded" : "partly_refunded";
-        break;
-      case "refund_failed":
-        moneyState = "refund_manual";
-        break;
-      case "refund_unverified":
-        // Deliberately its own state: "manual" tells a buyer the money is owed and a
-        // person will pay it, which is a claim about money nobody has been able to
-        // check. It is not terminal either - the sweep asks again - so it must not
-        // read as an outcome.
-        moneyState = "refund_unverified";
-        break;
-      case "chargeback_opened":
-      case "chargeback_lost":
-        moneyState = "disputed";
-        break;
-      case "chargeback_won":
-        // The bank gave the money back, so the dispute is over and what the
-        // order kept is what it kept before it.
-        moneyState = refundedMinor > 0 ? "partly_refunded" : "paid";
-        break;
-      default:
-        // An unknown kind is not folded into a guess. A log that carries one is
-        // a log written by code this file does not know, and the replay check
-        // reports the row rather than inventing a state for it. It is recorded
-        // here so a screen can say its state may be behind instead of showing a
-        // stale answer as the current one.
-        if (!unknownKinds.includes(event.kind)) unknownKinds.push(event.kind);
-        break;
-    }
-  }
+  const fields = ordered.reduce(applyOrderEvent, EMPTY_ORDER_STATE);
 
   return {
-    status,
-    deliveryStatus,
-    moneyState,
-    paymentTerms,
-    headline: headlineOf({ status, deliveryStatus, moneyState, problemOpen }),
-    problemOpen,
-    problemResolved,
-    caseOpen,
-    refundedMinor,
-    unknownKinds,
+    status: fields.status,
+    deliveryStatus: fields.deliveryStatus,
+    moneyState: fields.moneyState,
+    headline: headlineOf(fields),
+    paymentTerms: fields.paymentTerms,
+    problemOpen: fields.problemOpen,
+    problemResolved: fields.problemResolved,
+    caseOpen: fields.caseOpen,
+    refundedMinor: fields.refundedMinor,
+    unknownKinds: fields.unknownKinds,
   };
 };
 
