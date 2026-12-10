@@ -15,7 +15,7 @@ import { positionedDiscriminator } from "../../apps/order-service/src/utils/orde
 const ROOT = path.join(__dirname, "..", "..");
 
 /** A transaction whose order row and event log live in memory, so a second claim sees the first. */
-const liveTx = (row: Record<string, any>) => {
+const liveTx = (row: any) => {
   const events: any[] = [];
   const tx = {
     order_events: {
