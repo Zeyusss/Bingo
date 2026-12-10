@@ -45,7 +45,17 @@ export type ReconcileResult = {
    * number a dry run reports is the number the apply run would really set.
    */
   wouldFix: number;
-  /** Coupons whose row has no usedCount at all, so this job cannot write them. */
+  /**
+   * Coupons whose missing counter this run seeded from their redemption rows. A row
+   * written before usedCount got its default has the field absent, and an absent field
+   * matches no compare-and-set - so this used to be a row the job reported and never
+   * repaired. The seed is the same raw $set the completion path uses.
+   */
+  seeded: number;
+  /**
+   * Coupons whose missing counter could not be seeded this run, because the row changed
+   * under it. Not a class of row the job cannot fix: the next run seeds it.
+   */
   unwritable: number;
   danglingRows: number;
   /**
@@ -82,6 +92,41 @@ const counterIsAbsent = async (prisma: any, couponId: string): Promise<boolean> 
   }
 };
 
+/**
+ * Write a counter the row does not have, from the redemption rows it already carries.
+ *
+ * The same document write `takeFirstCouponUse` uses, for the same reason: Prisma reads an
+ * absent usedCount as 0 and matches a filter on 0 against nothing, so a compare-and-set can
+ * never reach this row. `usedCount: null` matches the absent field, `$set` writes the count
+ * this run took, and `nModified` is the evidence: a counter that appeared between the read
+ * and this write makes the filter miss, and the row is left to the next run rather than
+ * overwritten with a count taken before the change.
+ *
+ * A failed command answers false rather than throwing: one coupon this job could not seed
+ * must not stop the rest of the slice from being repaired.
+ */
+const seedAbsentCounter = async (
+  prisma: any,
+  couponId: string,
+  rows: number,
+): Promise<boolean> => {
+  try {
+    const res: any = await prisma.$runCommandRaw({
+      update: 'discount_codes',
+      updates: [
+        {
+          q: { _id: { $oid: couponId }, usedCount: null },
+          u: { $set: { usedCount: rows } },
+          multi: false,
+        },
+      ],
+    });
+    return Number(res?.nModified ?? 0) === 1;
+  } catch {
+    return false;
+  }
+};
+
 const plural = (count: number, one: string, many: string): string =>
   `${count} ${count === 1 ? one : many}`;
 
@@ -91,19 +136,28 @@ const plural = (count: number, one: string, many: string): string =>
 const summaryLine = (result: ReconcileResult, applied: boolean): string =>
   `Coupon usage reconcile: checked ${plural(result.checked, 'coupon', 'coupons')}, ` +
   `${result.differing} differed, ` +
-  `${applied ? `${result.fixed} fixed` : `${result.wouldFix} would be fixed`}, ` +
+  `${applied ? `${result.fixed} fixed` : `${result.wouldFix} would be fixed`}` +
+  `${result.seeded > 0 ? ` (${result.seeded} seeded a missing counter)` : ''}, ` +
   // The absent-counter check stops at the ceiling, so on a run that stopped the
   // count is a lower bound: it only examined the coupons it looked at.
-  `${result.unwritable > 0 ? `${result.stopped ? 'at least ' : ''}${result.unwritable} cannot be written (no usedCount; run scripts/backfill-legacy-defaults.mjs), ` : ''}` +
+  `${result.unwritable > 0 ? `${result.stopped ? 'at least ' : ''}${result.unwritable} could not be seeded (their row changed under the run), ` : ''}` +
   `${result.implausible > 0 ? `${result.implausible} implausible (more than ${MAX_PLAUSIBLE_ROWS} redemption rows, left alone), ` : ''}` +
   `${plural(result.danglingRows, 'dangling row', 'dangling rows')} skipped` +
-  `${result.stopped ? `, stopped: ${result.stopped}` : ''}.`;
+  `${result.stopped ? `, stopped: ${result.stopped}` : ''}. ` +
+  // Said in the output, not only in a comment: the figure is redemption rows and nothing
+  // else. A held claim has no redemption row yet, and this counter only rises - a claim
+  // added to it would put the counter above the rows it can ever match, so an expired
+  // claim would refuse a real buyer a coupon for good. The claims mechanism, not this
+  // job, is what protects a reservation in flight.
+  `Counted redemption rows only: a claim in flight is not in the figure.`;
 
 type Differing = {
   id: string;
   code: string;
   stored: number;
   rows: number;
+  /** The row has no counter at all, so it is written with a raw $set, not a compare-and-set. */
+  absent?: boolean;
 };
 
 /**
@@ -162,6 +216,7 @@ export const reconcileCouponUsage = async ({
       differing: 0,
       fixed: 0,
       wouldFix: 0,
+      seeded: 0,
       unwritable: 0,
       danglingRows: 0,
       implausible: 0,
@@ -206,25 +261,22 @@ export const reconcileCouponUsage = async ({
     differing: differing.length,
     fixed: 0,
     wouldFix: 0,
+    seeded: 0,
     unwritable: 0,
     danglingRows,
     implausible,
   };
 
-  // Prisma reads an absent usedCount as 0 and matches a filter on 0 against
-  // nothing, so a coupon whose row has no usedCount can never be written here,
-  // however many runs it is given. Those are counted first and kept out of the
-  // slice: spending the ceiling on them would leave the coupons this job can
-  // fix waiting behind a backlog that never shrinks. That is the data problem
-  // coupon-data.ts already names, with the same fix.
+  // A coupon whose row has no counter is not a coupon this job cannot write: it is a row
+  // that needs the raw seed instead of the compare-and-set (Prisma reads an absent
+  // usedCount as 0 and matches a filter on 0 against nothing, so the conditional write can
+  // never reach it). It is marked here and written by the seed below, which is why the
+  // hourly run repairs these rows instead of printing a script name at an operator every
+  // hour. It counts against the same ceiling: the write is a write.
   const fixable: typeof differing = [];
   for (const item of differing) {
     if (item.stored === 0 && (await counterIsAbsent(prisma, item.id))) {
-      result.unwritable += 1;
-      logger.error(
-        `Coupon usage reconcile: coupon ${item.id} (${item.code}) has no usedCount on its row, so the counted ${item.rows} could not be written. Run scripts/backfill-legacy-defaults.mjs.`,
-      );
-      continue;
+      item.absent = true;
     }
     fixable.push(item);
     // Each check above is a round trip to Mongo, so the pre-check stops as soon
@@ -258,6 +310,22 @@ export const reconcileCouponUsage = async ({
   }
 
   for (const item of toFix) {
+    if (item.absent) {
+      const seeded = await seedAbsentCounter(prisma, item.id, item.rows);
+      if (seeded) {
+        result.seeded += 1;
+        result.fixed += 1;
+        logger.warning(
+          `Coupon usage reconcile: coupon ${item.id} (${item.code}) had no usedCount on its row; seeded it from the ${item.rows} redemption rows it already carries.`,
+        );
+      } else {
+        result.unwritable += 1;
+        logger.error(
+          `Coupon usage reconcile: coupon ${item.id} (${item.code}) has no usedCount and could not be seeded, because the row changed while the run was working; left for the next run.`,
+        );
+      }
+      continue;
+    }
     // Conditional on what was read: a redemption that landed while this ran
     // bumps the counter, this misses, and the next run counts it.
     const written = await prisma.discount_codes.updateMany({
