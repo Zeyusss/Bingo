@@ -1,0 +1,64 @@
+// The allow-list that decides whether the buyer's failure paragraph is a second copy.
+//
+// The page prints "the automatic refund did not go through" under a refund line that
+// says something else, and suppresses it when the fold's own line already says it. The
+// list of states that suppress it is deliberately not "every state that carries a money
+// fact": MONEY_FACT_STATE_LIST has no failure member, so a gate on that category
+// suppressed the paragraph on every row whose payload carried a state, and a pending
+// refund whose automatic attempt had failed lost the only sentence that said so.
+//
+// So the list is written one member at a time, and this spec is what keeps it honest.
+// A member whose moneyState does not exist is a type error. A member whose state line
+// does NOT say the failure is the bug above, one vocabulary change later - which is the
+// case below. It passes vacuously while the list is empty, and it is meant to: the day
+// someone adds a member, the state they added has to say the failure itself.
+import {
+  MONEY_STATES_THAT_SAY_THE_FAILURE,
+  orderStatusView,
+  type DerivedOrderState,
+  type MoneyFactState,
+} from "../../packages/utils/order-state";
+import { refundLineFor } from "../../packages/utils/refund-copy";
+
+const FAILED = refundLineFor("failed");
+
+// A delivered, prepaid order: the headline the money line is added under when the fold
+// did not already make the money the status line, which is the shape the page's
+// paragraph renders beside.
+const stateWith = (moneyState: MoneyFactState): DerivedOrderState => ({
+  status: "Paid",
+  deliveryStatus: "Delivered",
+  moneyState,
+  headline: "delivered",
+  paymentTerms: "prepaid",
+  problemOpen: false,
+  problemResolved: false,
+  caseOpen: false,
+  refundedMinor: 0,
+  unknownKinds: [],
+});
+
+describe("the states that suppress the buyer's failure paragraph", () => {
+  it("each one says the failure in its own words", () => {
+    for (const moneyState of MONEY_STATES_THAT_SAY_THE_FAILURE) {
+      const view = orderStatusView(stateWith(moneyState), {
+        totalMajor: 500,
+        refundMethod: "card",
+      });
+      const said = [view.sentence, ...view.lines];
+      // Named in the assertion so a red one says which member broke it.
+      expect({ moneyState, saysTheFailure: said.includes(FAILED) }).toEqual({
+        moneyState,
+        saysTheFailure: true,
+      });
+    }
+  });
+
+  it("is empty today, because no state's line is the failure sentence", () => {
+    // The other direction of the same rule: while the list is empty this pins that it
+    // was emptied on purpose rather than left empty by accident, and it is the line a
+    // reviewer reads when a state is added that does say the failure - the member
+    // belongs in the list, and this case is where that shows up.
+    expect(MONEY_STATES_THAT_SAY_THE_FAILURE).toEqual([]);
+  });
+});

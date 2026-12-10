@@ -105,6 +105,25 @@ const MONEY_FACT_STATE_LIST = [
 
 export type MoneyFactState = (typeof MONEY_FACT_STATE_LIST)[number];
 
+/**
+ * The money states whose own sentence IS the failure sentence, `refundLineFor("failed")`.
+ *
+ * Empty today, and it is an allow-list rather than a check against MONEY_FACT_STATE_LIST
+ * on purpose. No state's line can say a refund failed - a failed automatic refund is a
+ * flag on the payload, not something the fold derives - so a gate on the category
+ * suppresses the buyer's failure paragraph on every row whose payload carries a state,
+ * which is how a pending refund whose automatic attempt failed lost the only sentence
+ * that said so. A category gate hides the members it grows; a list makes the next person
+ * write the reason.
+ *
+ * The buyer's order page reads this to decide whether its failure paragraph would repeat
+ * a line the status block already printed. It is exported so the rule can be guarded
+ * rather than only commented: refund-failure-state-allow-list.spec.ts builds a state for
+ * every member here and fails unless that state's own lines really do say the failure.
+ * Adding a member is therefore two deliberate edits, and a typo is a type error.
+ */
+export const MONEY_STATES_THAT_SAY_THE_FAILURE: readonly MoneyFactState[] = [];
+
 export type OrderMoneyState = "unpaid" | "paid" | MoneyFactState;
 
 /**

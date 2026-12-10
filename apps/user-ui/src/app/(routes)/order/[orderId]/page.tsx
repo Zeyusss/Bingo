@@ -7,7 +7,11 @@ import React, { useEffect, useState } from "react";
 import { toast } from "react-hot-toast";
 import { formatEgp } from "@packages/utils/currency";
 import { caseRefusedLine, orderAfterCancel, refundCaveatOf, refundFailedLine, refundStatusOf, refundViewOf } from "apps/user-ui/src/shared/refund-status";
-import { stateCarriesMoneyFact } from "@packages/utils/order-state";
+import {
+  MONEY_STATES_THAT_SAY_THE_FAILURE,
+  stateCarriesMoneyFact,
+  type MoneyFactState,
+} from "@packages/utils/order-state";
 import {
   REFUSAL_FOLLOW_UP_HREF,
   REFUSAL_FOLLOW_UP_LEAD,
@@ -181,17 +185,11 @@ const page = () => {
       : refundView.kind === "failed"
         ? refundView.line
         : (refundCaveatOf(refundView) ?? cashRefundCaveat);
-  // The states whose own money sentence IS the failure sentence. Named one at a time,
-  // and empty today: MONEY_FACT_STATE_LIST carries no failure member, so no state's
-  // line can say a refund failed, and a gate on that category could only ever suppress
-  // this paragraph on rows whose state says nothing about the failure - which is how a
-  // pending row with a failed automatic refund came to lose its caveat. A state added to
-  // the vocabulary later is not in this list until someone writes why it belongs: a
-  // category gate hides the members it grows, an allow-list makes the next person write
-  // the reason.
-  const STATE_MONEY_LINES_THAT_SAY_THE_FAILURE: readonly string[] = [];
-  const stateAlreadySaysTheFailure = STATE_MONEY_LINES_THAT_SAY_THE_FAILURE.includes(
-    String(order?.state?.moneyState ?? ""),
+  // Whether the fold's own line already says the failure, in which case this paragraph
+  // would be the same sentence twice. The list lives in the state vocabulary so a spec
+  // can guard it; it is empty today because no state's line can say a refund failed.
+  const stateAlreadySaysTheFailure = MONEY_STATES_THAT_SAY_THE_FAILURE.includes(
+    String(order?.state?.moneyState ?? "") as MoneyFactState,
   );
   // Null unless a card attempt on this order failed and the order is still
   // waiting for the money. See apps/user-ui/src/shared/payment-decline.ts.
