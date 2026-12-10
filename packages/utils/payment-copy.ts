@@ -56,7 +56,13 @@ export const paymentLineOf = (
   }
 
   if (state.moneyState === "unpaid") {
-    // Cash first: a cash order is `unpaid` for its whole life, so the awaiting-payment
+    // A cancelled order is not waiting for a payment, and the cash sentence is a demand:
+    // "you pay when it arrives" under a cancelled order tells the buyer to pay for
+    // something that is not coming. The headline and the refund line answer this state;
+    // the block says nothing. Found on the live stack, on a cancelled cash-on-delivery
+    // order that had never had a payment to collect.
+    if (state.headline === "cancelled") return null;
+    // Cash next: a cash order is `unpaid` for its whole life, so the awaiting-payment
     // sentence would be true of it and useless - the buyer's question is when they pay,
     // not whether they have.
     if (state.paymentTerms === "cod") return PAYMENT_LINE.cashOnDelivery;

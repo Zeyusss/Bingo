@@ -6,7 +6,7 @@ import { useParams } from "next/navigation";
 import React, { useEffect, useState } from "react";
 import { toast } from "react-hot-toast";
 import { formatEgp } from "@packages/utils/currency";
-import { caseRefusedLine, orderAfterCancel, refundCaveatOf, refundFailedLine, refundStatusOf, refundViewOf, refundWordInsteadOfPaid } from "apps/user-ui/src/shared/refund-status";
+import { caseRefusedLine, refundCaveatOf, refundFailedLine, refundStatusOf, refundViewOf, refundWordInsteadOfPaid } from "apps/user-ui/src/shared/refund-status";
 import {
   MONEY_STATES_THAT_SAY_THE_FAILURE,
   stateCarriesMoneyFact,
@@ -323,9 +323,13 @@ const page = () => {
       // needs a person. Its wording is the honest one; a fixed "cancelled
       // successfully" hides all of that from the buyer.
       toast.success(res?.data?.message || "Order cancelled successfully.");
-      // The response carries the refund outcome, so the refund line shows the
-      // moment the buyer cancels, not after a reload.
-      setOrder((prev: any) => (prev ? orderAfterCancel(prev, res?.data?.refund) : prev));
+      // Read the order back rather than patching the row. The headline and the payment
+      // block read the state the server folds from the order's own events, and the patch
+      // that used to stand here set only `status` and `deliveryStatus`: the toast said
+      // cancelled while the block under it still read "Order placed / You pay when it
+      // arrives", and its refundStatus put "you will still be refunded" on a cash order
+      // where nothing had been collected. Both answers are the server's, so this asks it.
+      setReloadKey((key) => key + 1);
     } catch (error: any) {
       // 409 means the order is already cancelled, which is what the buyer asked
       // for: a second click, or a stale tab. Toasting that as a failure reads as

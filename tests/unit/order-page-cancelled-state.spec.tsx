@@ -13,7 +13,7 @@
 // cancellation and anyone else's), the refund line under it, and the one case that
 // is not a state at all: an order with no history, which must not borrow the words
 // of a state it does not have.
-import { render, screen, cleanup, waitFor } from "@testing-library/react";
+import { render, screen, cleanup, fireEvent, waitFor } from "@testing-library/react";
 
 jest.mock("next/navigation", () => ({
   useParams: () => ({ orderId: "64b7f0f0f0f0f0f0f0f0f0f0" }),
@@ -33,9 +33,14 @@ jest.mock("react-hot-toast", () => ({
 }));
 
 const getMock = jest.fn();
+const putMock = jest.fn();
 jest.mock("apps/user-ui/src/utils/axiosInstance", () => ({
   __esModule: true,
-  default: { get: (...args: any[]) => getMock(...args), post: jest.fn(), put: jest.fn() },
+  default: {
+    get: (...args: any[]) => getMock(...args),
+    post: jest.fn(),
+    put: (...args: any[]) => putMock(...args),
+  },
 }));
 
 import OrderPage from "../../apps/user-ui/src/app/(routes)/order/[orderId]/page";
@@ -487,5 +492,93 @@ describe("the money the buyer can add up", () => {
     expect(screen.getByText("Refunded")).toBeTruthy();
     expect(screen.queryByText("Remaining")).toBeNull();
     expect(screen.queryByText("Total Paid")).toBeNull();
+  });
+});
+
+describe("the cancel itself", () => {
+  const fold = (events: any[]) => deriveOrderState(events);
+
+  // Two defects the live verifier found on the stack, both on a cash-on-delivery order
+  // with nothing collected: the frame after the cancel still read "Order placed / You pay
+  // when it arrives" under a toast saying it was cancelled, and after a reload the payment
+  // block still promised a payment on arrival on an order that had been withdrawn.
+  const placedCod = [
+    { seq: 1, kind: "cod_placed", actorType: "buyer", data: {} },
+  ];
+  const cancelledCod = [
+    ...placedCod,
+    { seq: 2, kind: "cancelled", actorType: "buyer", data: {} },
+  ];
+
+  it("does not tell a cancelled cash buyer to pay on arrival", async () => {
+    await renderPage({
+      order: order({
+        status: "Cancelled",
+        deliveryStatus: "Cancelled",
+        paymentMethod: "Cash on Delivery",
+        cancelledBy: "buyer",
+        state: fold(cancelledCod),
+        stateKnown: true,
+      }),
+    });
+
+    expect(screen.getByText("You cancelled this order.")).toBeTruthy();
+    // The sentence is a demand, and the order that made it is gone.
+    expect(screen.queryByText("You pay when it arrives.")).toBeNull();
+  });
+
+  it("reads the order back after a cancel, so the frame is the server's state and not the row's", async () => {
+    const before = order({
+      status: "Pending",
+      deliveryStatus: "Ordered",
+      paymentMethod: "Cash on Delivery",
+      state: fold(placedCod),
+      stateKnown: true,
+    });
+    const after = order({
+      status: "Cancelled",
+      deliveryStatus: "Cancelled",
+      paymentMethod: "Cash on Delivery",
+      cancelledBy: "buyer",
+      state: fold(cancelledCod),
+      stateKnown: true,
+    });
+    let served: any = before;
+    getMock.mockImplementation(async (url: string) => {
+      if (String(url).includes("/cases/")) {
+        throw Object.assign(new Error("no case"), { response: { status: 404 } });
+      }
+      if (String(url).includes("/help-request/")) {
+        return { data: { helpRequest: null, openCase: null, canOpenCase: false } };
+      }
+      return { data: { order: served } };
+    });
+    putMock.mockImplementation(async () => {
+      // The write lands on the server, and the next read is the truth about it.
+      served = after;
+      return {
+        data: {
+          message:
+            "Order 64b7f0 was cancelled. Nothing was paid online, so there is nothing to refund and nothing to pay on delivery.",
+        },
+      };
+    });
+    const confirmSpy = jest.spyOn(window, "confirm").mockReturnValue(true);
+
+    render(<OrderPage />);
+    await waitFor(() => expect(screen.getByText(/Order #/)).toBeTruthy());
+    // The frame before the cancel, so the case can see the change it makes.
+    expect(screen.getByText("You pay when it arrives.")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: /Cancel Order/i }));
+
+    await waitFor(() => expect(screen.getByText("You cancelled this order.")).toBeTruthy());
+    // The row the page used to patch said "Cancelled" while the state it rendered did
+    // not, so the headline kept the word of the state from before the cancel.
+    expect(screen.queryByText("Order placed")).toBeNull();
+    expect(screen.queryByText("You pay when it arrives.")).toBeNull();
+    // And no refund promise: nothing was collected, so there is nothing to refund.
+    expect(screen.queryByText(/will still be refunded/i)).toBeNull();
+    confirmSpy.mockRestore();
   });
 });

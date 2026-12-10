@@ -2,7 +2,6 @@ import {
   caseRefusedLabel,
   caseRefusedLine,
   caseRefusedRefund,
-  orderAfterCancel,
   refundFailedLine,
   refundLabel,
   refundLine,
@@ -55,33 +54,6 @@ describe("refundStatusOf", () => {
     expect(refundStatusOf({ ...card, refundStatus: "manual_settled" })).toBe("manual_settled");
     expect(refundStatusOf({ ...card, refundStatus: "failed" })).toBe("failed");
     expect(refundStatusOf({ ...card, refundStatus: "disputed" })).toBe("disputed");
-  });
-});
-
-describe("orderAfterCancel", () => {
-  // The cancel response carries the refund outcome; the page must show the
-  // refund line from it, so the buyer sees it the moment they cancel, not
-  // after a reload.
-  it("shows the pending line right after a cancel whose refund is still unconfirmed", () => {
-    const paid = { paymentMethod: "Credit Card", status: "Paid", refundStatus: null };
-    const cancelled = orderAfterCancel(paid, { refunded: false, pending: true });
-    expect(cancelled.status).toBe("Cancelled");
-    expect(refundStatusOf(cancelled)).toBe("pending");
-  });
-
-  it("shows the refunded line right after a cancel whose refund the provider accepted", () => {
-    const paid = { paymentMethod: "Credit Card", status: "Paid", refundStatus: null };
-    expect(refundStatusOf(orderAfterCancel(paid, { refunded: true }))).toBe("refunded");
-  });
-
-  it("shows the manual line right after a cancel the provider refused", () => {
-    const paid = { paymentMethod: "Credit Card", status: "Paid", refundStatus: null };
-    expect(refundStatusOf(orderAfterCancel(paid, { refunded: false, pending: false }))).toBe("manual");
-  });
-
-  it("still shows no line for a cash on delivery cancel", () => {
-    const cod = { paymentMethod: "Cash on Delivery", status: "Pending", refundStatus: null };
-    expect(refundStatusOf(orderAfterCancel(cod, undefined))).toBe(null);
   });
 });
 
@@ -230,30 +202,6 @@ describe("the buyer-facing words", () => {
     expect(refundFailedLine({ refundFailed: false })).toBeNull();
     expect(refundFailedLine({})).toBeNull();
     expect(refundFailedLine({ refundStatus: "refunded" })).toBeNull();
-  });
-});
-
-describe("orderAfterCancel", () => {
-  const paid = { status: "Paid", paymentMethod: "Credit Card", refundStatus: null };
-
-  it("shows the refund the money did", () => {
-    expect(orderAfterCancel(paid, { refunded: true }).refundStatus).toBe("refunded");
-    expect(orderAfterCancel(paid, { pending: true }).refundStatus).toBe("pending");
-  });
-
-  it("lets the buyer's outcome win over what the money did, because the toast says it", () => {
-    // The cancel response sets this in the one branch where the refund landed and
-    // the order's record of it could not be written: the toast says the refund is
-    // being confirmed, and the line underneath must not say the money is back.
-    const after = orderAfterCancel(paid, { refunded: true, buyerOutcome: "pending" });
-    expect(after.refundStatus).toBe("pending");
-  });
-
-  it("reads an outcome that names none of the three states as nothing to say", () => {
-    // Rather than falling through to "manual", which would promise the team has
-    // it when the server said something this page does not know.
-    const after = orderAfterCancel(paid, { refunded: true, buyerOutcome: "skipped" });
-    expect(after.refundStatus).toBeNull();
   });
 });
 
