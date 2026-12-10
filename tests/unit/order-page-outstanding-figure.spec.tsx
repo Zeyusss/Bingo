@@ -212,6 +212,40 @@ it("prints no outstanding figure on a cash order", async () => {
   ]);
 });
 
+it("says an unverified refund is not confirmed back, and never says it returned", async () => {
+  // The row that was open on a maybe: a card order, paid, no log, with a settled figure below
+  // the total and a refund the provider could not be read for. The question was whether the
+  // page tells the buyer their money came back when the code has not established that it did.
+  // It does not: the figure is "Not confirmed back", the payment line speaks the refund's own
+  // word ("Checking your refund"), and no sentence here claims a refund landed.
+  route(
+    order({
+      status: "Paid",
+      refundStatus: "unverified",
+      refundSettledMinor: 20000,
+      state: null,
+    }),
+  );
+
+  render(<OrderPage />);
+
+  await waitFor(() => expect(screen.getByText("Total Paid")).toBeTruthy());
+  expect(blockLines("Total Paid")).toEqual([
+    // The claim about the money, in the refund's own words rather than the column's "Paid".
+    "Payment Status Checking your refund",
+    "Total Paid 500 EGP",
+    // No "Refunded" line on this state: the row has a settled figure and an unread provider,
+    // and printing the settled amount as money returned is the claim the state exists to
+    // refuse. The arithmetic still shows in the outstanding figure.
+    "Not confirmed back 300 EGP",
+    `Refund: ${refundLineFor("unverified")}`,
+    dateLine,
+  ]);
+  // And nothing on the row says the money went back: no landed sentence, no refund date.
+  expect(screen.queryByText(/5 to 10 business days/)).toBeNull();
+  expect(screen.queryByText(/has been refunded|Refunded in full/i)).toBeNull();
+});
+
 it("reads the row's own settled figure when the order has no log", async () => {
   // Without a log the block keeps the column's shape - the total stays Total Paid - and
   // the outstanding figure is the only new line. The settled figure has to reach the
