@@ -318,8 +318,14 @@ const PageContent = () => {
     // Keyed by value, not by identity: these are arrays, and a re-render that
     // hands back an equal-but-new one re-armed this effect for nothing. The
     // effect reads the current arrays through the closure, so a key that only
-    // moves when the contents move is the whole fix - the same shape /offers
-    // took when row 287 fixed it there.
+    // moves when the contents move is the whole fix.
+    //
+    // That is the rule for any effect armed on an array: the key belongs on the
+    // contents, not on the reference. Where a route also writes a query string
+    // from the same state it needs the value comparison on that write as well,
+    // because the two protections cover different things - one stops the effect
+    // re-arming on an equal array, the other stops the URL being rewritten with
+    // a string that did not change - and neither substitutes for the other.
   }, [filterKey]);
 
   useEffect(() => {
