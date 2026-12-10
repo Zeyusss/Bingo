@@ -481,7 +481,7 @@ const ALLOW = [
       "tx.orders.updateMany({ where: { id: order.id, refundedMinor: refundedTotal, OR: [ { refundStatus: { notIn: REFUND_DECIDED_STATES } }, { refundStatus: { isSet: false } }, ], }, data: { refundStatus: promotion.refundStatus, refundOwedMinor: promotion.refundOwedMinor ?? null, refundSettledBaseMinor: promotion.refundSettledBaseMinor ?? null, refundNote: promotion.refundNote ?? null, updatedAt: now, }, })",
     reason:
       "Promotes the row to refunded when a clear brings its committed figure to the order's total. Zero rows means the row's status became one of the five a case, a dispute or the refund path owns, so the promotion is not this route's to make and is left to whoever owns the row now. The clear is not abandoned: the case event, the mark clear and the settled marker in the same transaction are written either way, which is why the count is dropped rather than asserted - a throw here would roll back money facts that are right because a status this route may not touch had moved, and turn another route's state into a failed clear. What a miss leaves behind is a row another route is already watching, so nobody has to be told. This write is one of the two that set refundStatus directly and it may do so: it writes refundStatus and the reservation fields and never orders.status, which is the column the event writer owns, and the fold reads moneyState from order_events and never reads refundStatus, so it adds no money fact a log row would have to explain - though the other side of that is real, and a surface reading the fold will not see this promotion until the column has an event of its own.",
-    fnHash: "824a400b2d8286ab",
+    fnHash: "21dc55b5ffed6560",
   },
   {
     rule: "A",

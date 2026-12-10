@@ -14,6 +14,13 @@ jest.mock("@packages/libs/prisma", () => {
   prisma.__tx = tx;
   return { __esModule: true, default: prisma };
 });
+// The ledger writer is observed, not stubbed out: everything else in the module stays
+// real, because this route reads heldMinorForShop and reservedRefundHoldMinorForShop
+// from it.
+jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
+  ...jest.requireActual("../../apps/order-service/src/utils/seller-ledger-write"),
+  syncSellerLedgerInTransaction: jest.fn(async () => ({ written: [], refusals: [], dropped: null })),
+}));
 jest.mock("@packages/mail", () => ({ sendEmail: jest.fn() }));
 jest.mock("@packages/libs/logs/structured-logger", () => ({
   createLogger: () => ({ info: jest.fn(), error: jest.fn(), debug: jest.fn() }),
@@ -21,6 +28,12 @@ jest.mock("@packages/libs/logs/structured-logger", () => ({
 
 import prisma from "@packages/libs/prisma";
 import { clearUnattributedRefund } from "../../apps/order-service/src/controllers/order";
+import { syncSellerLedgerInTransaction } from "../../apps/order-service/src/utils/seller-ledger-write";
+import {
+  reversalEntryFor,
+  walletBalanceOf,
+  type OrderForLedger,
+} from "@packages/utils/seller-ledger";
 
 const db = prisma as any;
 const tx = db.__tx;
@@ -32,10 +45,13 @@ const makeRes = () => {
 };
 const run = async (body: Record<string, any>) => {
   const res = makeRes();
+  // Two arguments, because that is the handler's shape: it answers through res and
+  // never calls next. A third argument here compiled only because ts-jest runs with
+  // diagnostics off, which is the same hole that let a spec in another lane ship green
+  // and red.
   await clearUnattributedRefund(
     { params: { id: "case-1" }, body, user: { id: "admin-1" } } as any,
-    res,
-    jest.fn()
+    res
   );
   return res;
 };
@@ -82,6 +98,130 @@ beforeEach(() => {
     refundUnattributedAt: new Date("2026-12-01T10:00:00Z"),
   });
   tx.orders.updateMany.mockResolvedValue({ count: 1 });
+});
+
+describe("the shop's side of a clear", () => {
+  it("writes the seller's debit inside the same transaction, keyed by the event it just wrote", async () => {
+    // Row 1789: this route paid the buyer back and wrote nothing on the seller's
+    // ledger, so the order's entry never carried the debit and a hand payout could be
+    // priced off an order whose refund the shop was never charged for.
+    tx.case_events.create.mockResolvedValue({ id: "evt-1" });
+    const res = await run({ amountMinor: 30_00 });
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(syncSellerLedgerInTransaction).toHaveBeenCalledTimes(1);
+    expect(syncSellerLedgerInTransaction).toHaveBeenCalledWith(
+      "order-1",
+      tx,
+      { refundSettled: true, refundEventId: "case-clear:evt-1" }
+    );
+  });
+
+  it("does not write a debit for a clear that adds nothing", async () => {
+    // Zero means none of the refund belonged to this order: no money moved on this
+    // order, so there is nothing for the shop to give back.
+    tx.case_events.create.mockResolvedValue({ id: "evt-2" });
+    const res = await run({ amountMinor: 0 });
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(syncSellerLedgerInTransaction).not.toHaveBeenCalled();
+  });
+});
+
+describe("what the debit does to the wallet", () => {
+  // A PARTIAL clear, because a full one cannot prove the flag is load-bearing: a full
+  // clear promotes the status to "refunded" by itself, so the reversal would be written
+  // with or without `refundSettled`. The partial is the population this commit exists
+  // for - the status stays manual_pending, and only the flag's view opens the gate.
+  const day = 24 * 60 * 60 * 1000;
+  const delivered = new Date(Date.now() - 30 * day);
+  const order: OrderForLedger = {
+    id: "order-1",
+    shopId: "shop-1",
+    status: "Paid",
+    isDeleted: false,
+    paymentMethod: "Card",
+    total: 500,
+    platformFeeMinor: 5000,
+    // 400.00 of the 500.00 has gone back, and the row is still manual_pending: the
+    // provider answered by hand and the status was never promoted.
+    refundedMinor: 400_00,
+    refundStatus: "manual_pending",
+    refundUnattributedAt: null,
+    fundsHeldBy: "platform",
+    deliveryStatus: "Delivered",
+    deliveredAt: delivered,
+    deliveryConfirmedAt: null,
+    cashRemittedAt: null,
+  };
+  const creditedNet = 45_000; // 500.00 taken, 50.00 kept by the platform
+  // What the writer reads the order with when the caller says the money settled
+  // (settledViewOf): the same object with the status its refund earned.
+  const view = { ...order, refundStatus: "refunded" };
+  const reversal = reversalEntryFor(view, creditedNet, {
+    reversalSeq: 1,
+    refundEventId: "case-clear:evt-1",
+  }) as any;
+  const earning = {
+    entryType: "earning",
+    direction: "credit",
+    amountMinor: creditedNet,
+    availableAt: delivered,
+    orderId: order.id,
+  };
+  const rows = [{ ...reversal, orderId: order.id }, earning];
+  const now = new Date();
+
+  it("writes the debit only because the caller says the money settled", () => {
+    // The gate is the status (seller-ledger.ts:308), not the marker: on the row as it
+    // stands the reversal is null, and that is the partial clear a bare sync would leave
+    // unwritten.
+    expect(reversalEntryFor(order, creditedNet, { reversalSeq: 1 })).toBeNull();
+    expect(reversal).not.toBeNull();
+    // The share the seller gives back: what the ledger credited, less what the
+    // unrefunded part of the order still earns them (100.00 kept, 90.00 net).
+    expect(reversal.direction).toBe("debit");
+    expect(reversal.amountMinor).toBe(36_000);
+    // Keyed by the case_events row, so a second clear on this order writes its own
+    // reversal instead of colliding with this one.
+    expect(reversal.idempotencyKey).toContain("case-clear:evt-1");
+  });
+
+  it("leaves the seller's available figure where the hold had already put it", () => {
+    // Before the debit lands the share is held out of available by the reservation hold
+    // (reservedRefundHoldMinorForShop), which is why nothing was withdrawable meanwhile.
+    // The reversal row replaces that hold with a real debit: the same figure, on the
+    // books this time.
+    const held = walletBalanceOf([earning], {
+      now,
+      heldMinor: 0,
+      pendingRequestMinor: 0,
+      refundReservedMinor: 36_000,
+    });
+    const debited = walletBalanceOf(rows, {
+      now,
+      heldMinor: 0,
+      pendingRequestMinor: 0,
+      refundReservedMinor: 0,
+    });
+    expect(held.reversedMinor).toBe(0);
+    expect(debited.reversedMinor).toBe(36_000);
+    expect(debited.availableMinor).toBe(held.availableMinor);
+  });
+
+  it("pays the seller money the buyer got back when the debit is not written", () => {
+    // The state this commit ends, and the state a bare sync would leave for every
+    // partial clear: no reversal row, and the books say the seller still holds the net
+    // share of money the buyer has already been given back.
+    const withoutTheDebit = walletBalanceOf([earning], {
+      now,
+      heldMinor: 0,
+      pendingRequestMinor: 0,
+      refundReservedMinor: 0,
+    });
+    expect(withoutTheDebit.reversedMinor).toBe(0);
+    expect(withoutTheDebit.availableMinor).toBe(creditedNet);
+  });
 });
 
 describe("clearing an unattributed refund", () => {

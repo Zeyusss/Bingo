@@ -74,13 +74,6 @@
       "count": 1
     },
     {
-      "file": "tests/unit/case-clear-unattributed.spec.ts",
-      "line": 38,
-      "code": "TS2554",
-      "message": "Expected 2 arguments, but got 3.",
-      "count": 1
-    },
-    {
       "file": "tests/unit/case-escalation-rounds.spec.ts",
       "line": 347,
       "code": "TS2345",

@@ -43,7 +43,12 @@ import { SELLER_ENTRY, walletBalanceOf } from "@packages/utils/seller-ledger";
 import { COUNTED_TOWARD_CAPS, withdrawalWaitSplitOf } from "@packages/utils/seller-withdrawal";
 import { formatEgp } from "@packages/utils/currency";
 import { REFUND_DECIDED_STATES } from "@packages/utils/order-status";
-import { heldMinorForShop, readShopLedger, reservedRefundHoldMinorForShop } from "../../utils/seller-ledger-write";
+import {
+  heldMinorForShop,
+  readShopLedger,
+  reservedRefundHoldMinorForShop,
+  syncSellerLedgerInTransaction,
+} from "../../utils/seller-ledger-write";
 
 const logger = createLogger("order-service");
 
@@ -1523,7 +1528,7 @@ export const clearUnattributedRefund = async (req: Request, res: Response) => {
         return null;
       },
       write: async (tx: any, refundedTotal: number) => {
-        await tx.case_events.create({
+        const event = await tx.case_events.create({
           data: {
             caseId: orderCase.id,
             at: now,
@@ -1630,6 +1635,28 @@ export const clearUnattributedRefund = async (req: Request, res: Response) => {
               },
             });
           }
+          // The shop's side of the same money. This route paid the buyer back and wrote
+          // nothing on the seller's ledger, so the order's entry never carried the debit:
+          // reversedMinor and grossEarnedMinor disagreed with the money that moved, and a
+          // hand payout could be priced off an order whose refund the shop was never
+          // charged for. The reversal is sized from sellerEarningMinorOf - net of
+          // commission - exactly as the other settle paths size it: the seller gives back
+          // their net share and the platform absorbs the commission on a refund it made. A
+          // tenth site that clawed the commission back would make a seller's balance depend
+          // on which path a refund took; if commission is ever to be recovered it is one
+          // policy change across all of them, with one argument.
+          //
+          // `refundSettled: true` is honest here rather than a shortcut past the writer's
+          // gate. The money did settle at the provider - an admin settled it by hand and is
+          // telling this order what share of it was its own - so the row is not pending, and
+          // the flag is what makes the writer read the order with the status its refund
+          // earned (settledViewOf) instead of pricing a manual_pending row as still owed.
+          // The key is the event this transaction just wrote, so two clears on one order
+          // cannot share a reversal, and a replay of one clear writes nothing.
+          await syncSellerLedgerInTransaction(order.id, tx, {
+            refundSettled: true,
+            refundEventId: `case-clear:${event.id}`,
+          });
         }
       },
     });
