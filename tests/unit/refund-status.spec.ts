@@ -323,3 +323,30 @@ describe("refundWordsFor", () => {
     expect(refundWordsFor({ ...card })).toBe(null);
   });
 });
+
+// Precedence: when the payload carries a folded money state, that is the answer, and
+// the column is what it is - a projection other writers also set. The page's gate keeps
+// the column line off the screen when the fold has a money fact; this keeps the reader
+// itself from answering with the column when both are present.
+describe("the folded money state wins over the column", () => {
+  const card = { status: "Cancelled", paymentMethod: "Credit Card", refundMethod: "card" as const };
+
+  it("reads the log when the column says something else", () => {
+    expect(
+      refundStatusOf({ ...card, refundStatus: "manual", state: { moneyState: "refund_pending" } })
+    ).toBe("pending");
+  });
+
+  it("still reads the column when the log has no money state", () => {
+    expect(refundStatusOf({ ...card, refundStatus: "manual", state: { moneyState: "paid" } })).toBe(
+      "manual"
+    );
+    expect(refundStatusOf({ ...card, refundStatus: "manual", state: null })).toBe("manual");
+  });
+
+  it("falls through for a partial, whose sentence needs both amounts and is built elsewhere", () => {
+    expect(
+      refundStatusOf({ ...card, refundStatus: "pending", state: { moneyState: "partly_refunded" } })
+    ).toBe("pending");
+  });
+});

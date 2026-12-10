@@ -49,6 +49,16 @@ type OrderRefund = {
    * with no refund writes nothing on the order, so this is the only thing on the
    * payload that can carry the answer.
    */
+  /**
+   * The state the server folded from the order's own events, when the payload carries
+   * one. The folded money state wins over the column below: the column is a projection
+   * other writers also set (the cancel path, the day-old sweep, charge.refunded), while
+   * the money state is read off the log, and when the two disagree the buyer must read
+   * the log. The page's gate keeps the column line off the screen when the fold has a
+   * money fact; this keeps the reader itself from answering with the column, so there
+   * is one rule rather than two that have to agree.
+   */
+  state?: { moneyState?: string | null } | null;
   caseDecision?: {
     outcome?: string | null;
     decidedAt?: string | null;
@@ -70,6 +80,20 @@ type OrderRefund = {
  * reads a refund line about money they never sent. Do not remove it as
  * redundant: it is the only thing standing between that row and the buyer.
  */
+/**
+ * The folded money states that a buyer sentence exists for.
+ *
+ * `partly_refunded` is absent on purpose: the partial sentence needs both amounts and
+ * is built by the status view, not by this reader, so a partial falls through to the
+ * column rather than printing a full-refund sentence with the amount missing.
+ */
+const MONEY_STATE_TO_REFUND_STATE: Record<string, RefundStatus> = {
+  refund_pending: "pending",
+  refund_manual: "manual",
+  refunded: "refunded",
+  disputed: "disputed",
+};
+
 export const refundStatusOf = (order: OrderRefund): RefundStatus | null => {
   if (isCashOnDelivery(order.paymentMethod)) return null;
   // A case decided that no refund is owed, so nothing about a refund may be said
@@ -79,6 +103,11 @@ export const refundStatusOf = (order: OrderRefund): RefundStatus | null => {
   // its way" beside the decision that refused it. The decision wins, here, once,
   // for the page and the list together.
   if (caseRefusedRefund(order)) return null;
+  // The log first. Only the money states that have a buyer sentence are mapped: a
+  // folded state this reader cannot voice falls through to the column rather than
+  // inventing a word for it.
+  const folded = MONEY_STATE_TO_REFUND_STATE[String(order.state?.moneyState ?? "")];
+  if (folded) return folded;
   const value = order.refundStatus;
   const known: readonly (string | null | undefined)[] = [
     "refunded",

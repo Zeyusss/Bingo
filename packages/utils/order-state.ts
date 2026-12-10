@@ -128,6 +128,14 @@ export type DerivedOrderState = {
   deliveryStatus: string | null;
   moneyState: OrderMoneyState;
   headline: OrderHeadline;
+  /**
+   * How the order is paid for, as the log says it: `cod_placed` is the event that
+   * makes an order a cash order, so the fact is in the log and the page does not
+   * have to recover it from `paymentMethod`. Null when the log carries neither
+   * placement event - a log that does not say, rather than a guess that looks like
+   * an answer.
+   */
+  paymentTerms: "cod" | "prepaid" | null;
   problemOpen: boolean;
   /** A problem was reported and then resolved by a decision that did not cancel. */
   problemResolved: boolean;
@@ -165,6 +173,7 @@ export const deriveOrderState = (events: StoredOrderEvent[]): DerivedOrderState 
   let status: string | null = null;
   let deliveryStatus: string | null = null;
   let moneyState: OrderMoneyState = "unpaid";
+  let paymentTerms: "cod" | "prepaid" | null = null;
   let refundedMinor = 0;
   let problemOpen = false;
   let problemResolved = false;
@@ -177,9 +186,11 @@ export const deriveOrderState = (events: StoredOrderEvent[]): DerivedOrderState 
       case "order_placed":
         status = "pending_payment";
         deliveryStatus = "Ordered";
+        paymentTerms = "prepaid";
         break;
       case "cod_placed":
         status = "Pending";
+        paymentTerms = "cod";
         // A cash order is placed without a card settling, so nothing has been
         // paid yet; the cash is collected at the door and confirmed later.
         deliveryStatus = deliveryStatus ?? "Ordered";
@@ -288,6 +299,7 @@ export const deriveOrderState = (events: StoredOrderEvent[]): DerivedOrderState 
     status,
     deliveryStatus,
     moneyState,
+    paymentTerms,
     headline: headlineOf({ status, deliveryStatus, moneyState, problemOpen }),
     problemOpen,
     problemResolved,
@@ -485,8 +497,10 @@ export const orderStatusView = (
   let sentence = "";
   switch (state.headline) {
     case "awaiting_payment":
-      sentence =
-        "We will start on this order when the payment goes through. Nothing has been charged yet.";
+      // The money clause is not here: "Nothing has been charged yet" is the payment
+      // block's sentence, and a status sentence that says it first teaches the buyer to
+      // skim the line that matters. One fact, one place on the screen.
+      sentence = "We will start on this order when the payment goes through.";
       break;
     case "placed":
       // The paid sentence is selected by the fold, never by the caller's flag: a
@@ -501,8 +515,14 @@ export const orderStatusView = (
           "The problem you reported was looked at, and the order is moving again.";
       } else if (state.moneyState === "paid") {
         sentence = "The shop has your payment and is getting the order ready.";
-      } else if (ctx.cashOnDelivery) {
+      } else if (
         // Cash, and the log does not say paid: the sentence says when the money moves.
+        // The log answers this itself now - `cod_placed` is the event that makes an
+        // order a cash order - so the caller's flag is only consulted for a log that
+        // carries neither placement event and therefore does not say.
+        state.paymentTerms === "cod" ||
+        (state.paymentTerms === null && ctx.cashOnDelivery)
+      ) {
         sentence = "You pay when it arrives.";
       } else {
         // No paid state in the log, and the caller's flag does not make one. The flag
@@ -511,8 +531,7 @@ export const orderStatusView = (
         // the paid sentence, which is reachable whenever the cash helper disagrees with
         // the fold's `cod_placed` - the buyer told the shop has their money on an order
         // the log says is unpaid. An unpaid placed order gets the unpaid sentence.
-        sentence =
-          "We will start on this order when the payment goes through. Nothing has been charged yet.";
+        sentence = "We will start on this order when the payment goes through.";
       }
       break;
     case "packed":

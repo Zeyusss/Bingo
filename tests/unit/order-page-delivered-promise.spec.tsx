@@ -31,6 +31,7 @@ jest.mock("react-hot-toast", () => ({
   toast: { success: jest.fn(), error: jest.fn() },
 }));
 jest.mock("@packages/utils/currency", () => ({
+  toMinorUnits: (value: number) => Math.round(Number(value) * 100),
   formatEgp: (value: number) => `${value} EGP`,
 }));
 

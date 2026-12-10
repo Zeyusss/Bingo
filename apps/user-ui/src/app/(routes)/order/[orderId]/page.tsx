@@ -20,6 +20,7 @@ import {
 import { isCashOnDelivery } from "@packages/utils/payment-method";
 import { orderStatusLabel } from "@packages/utils/order-status";
 import { isTerminalHeadline, orderStatusView } from "@packages/utils/order-state";
+import { paymentFiguresOf, paymentLineOf } from "@packages/utils/payment-copy";
 import { paymentDeclineOf } from "apps/user-ui/src/shared/payment-decline";
 import { discountReason } from "apps/user-ui/src/shared/order-discount";
 // The zone the buyer lives in, named once for the whole app rather than here.
@@ -134,7 +135,11 @@ const page = () => {
     order?.status === "Pending" && /cash on delivery/i.test(order?.paymentMethod || "");
   // Null unless this order is cancelled, was paid online, and carries a refund
   // state worth telling the buyer about.
-  const refundState = order ? refundStatusOf(order) : null;
+  // The state goes in, so the folded money state wins over the column inside the
+  // reader rather than at a second gate here.
+  const refundState = order
+    ? refundStatusOf({ ...order, state: order.state ?? null })
+    : null;
   // The case row's state in the cash voice, for the order refundStatusOf
   // deliberately says nothing about. Read through the copy module's map so this
   // page and the case page cannot describe the same money two ways.
@@ -488,6 +493,25 @@ const page = () => {
       </p>
     ) : null;
 
+  // The payment block speaks from the log when the order has one, and says nothing
+  // when the state has no sentence for it - the status headline and the refund line
+  // have already answered in those states. Without a log it keeps the column, which
+  // is the only truth an order without a history has.
+  const paymentLine = order?.state ? paymentLineOf(order.state) : null;
+  // Money arrived at some point in every money state except unpaid, so the figure is
+  // labelled from the log rather than from the column's `status === "Paid"`.
+  const moneyArrived = order?.state
+    ? order.state.moneyState !== "unpaid"
+    : paid;
+  // The figures under the sentence come from the fold too: the order's total and the
+  // refund the log added up, so a refund no longer prints above a total that ignores
+  // it. Without a log the column is the whole truth, which is what the module falls
+  // back to.
+  const paymentFigures = paymentFiguresOf({
+    state: order?.state,
+    totalMajor: order?.total,
+    moneyArrived,
+  });
   return (
     <div className="max-w-5xl mx-auto px-4 py-10">
       <h1 className="text-2xl font-bold text-gray-800 mb-4">
@@ -717,19 +741,36 @@ const page = () => {
         </div>
       )}
       <div className="mb-6 space-y-1 text-sm text-gray-700">
-        <p>
-          <span className="font-semibold">Payment Status</span>{" "}
-          <span className={paid ? "text-green-600 font-medium" : statusTone(order.status)}>
-            {orderStatusLabel(order.status)}
-          </span>
-        </p>
-        <p>
-          {/* Not "Total Paid" while nothing has been paid: the raw status token
-              said pending_payment and the total line said Paid under a message
-              saying the payment failed. */}
-          <span className="font-semibold">{paid ? "Total Paid" : "Order total"}</span>{" "}
-          <span className="font-medium">{formatEgp(order.total)}</span>
-        </p>
+        {order?.state ? (
+          // The block adds a sentence; it never repeats one. On the states where the
+          // status sentence is already the payment answer - a cash order, an order
+          // that closed without payment - the same sentence would render twice on one
+          // screen, which is two voices for one fact even when both are true.
+          paymentLine && paymentLine !== statusView?.sentence ? (
+            <p>
+              <span className="font-semibold">Payment</span>{" "}
+              <span className="font-medium">{paymentLine}</span>
+            </p>
+          ) : null
+        ) : (
+          <p>
+            <span className="font-semibold">Payment Status</span>{" "}
+            <span className={paid ? "text-green-600 font-medium" : statusTone(order.status)}>
+              {orderStatusLabel(order.status)}
+            </span>
+          </p>
+        )}
+        {/* Not "Total Paid" while nothing has been paid: the raw status token said
+            pending_payment and the total line said Paid under a message saying the
+            payment failed. With a log the label follows the log, and a refund prints
+            as three figures - cost, refunded, left - rather than a refund sentence
+            above a total that ignores it. */}
+        {paymentFigures.map((figure) => (
+          <p key={figure.label}>
+            <span className="font-semibold">{figure.label}</span>{" "}
+            <span className="font-medium">{figure.value}</span>
+          </p>
+        ))}
         {caseRefused && (
           <p>
             <span className="font-semibold">Case decision:</span>{" "}

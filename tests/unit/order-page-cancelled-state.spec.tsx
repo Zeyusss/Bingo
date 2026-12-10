@@ -93,8 +93,8 @@ describe("a cancelled order on the buyer's page", () => {
       order: order({ state: state(), stateKnown: true, cancelledBy: "buyer" }),
     });
 
-    // The word appears twice on purpose: the status line, and the payment block
-    // below it, which still reads the order's own status column.
+    // The status line carries the word; the payment block below it says nothing for
+    // a cancelled state, because the status and the refund line have already said it.
     expect(screen.getAllByText("Cancelled").length).toBeGreaterThan(0);
     expect(screen.getByText("You cancelled this order.")).toBeTruthy();
 
@@ -147,8 +147,8 @@ describe("a cancelled order on the buyer's page", () => {
       order: order({ state: state(), stateKnown: true, cancelledBy: "admin" }),
     });
 
-    // The word appears twice on purpose: the status line, and the payment block
-    // below it, which still reads the order's own status column.
+    // The status line carries the word; the payment block below it says nothing for
+    // a cancelled state.
     expect(screen.getAllByText("Cancelled").length).toBeGreaterThan(0);
     expect(screen.getByText("This order was cancelled.")).toBeTruthy();
     expect(screen.queryByText("You cancelled this order.")).toBeNull();
@@ -251,5 +251,213 @@ describe("a refund that is owed on an order the fold can say little about", () =
         "We have not been able to confirm this refund yet. We are still watching it, and if we cannot confirm it, our team takes it over.",
       ).length,
     ).toBe(1);
+  });
+});
+
+// The payment block: three selectors and a silence.
+//
+// It used to print the column - `orderStatusLabel(order.status)` beside a `paid` flag
+// read from the same column - while the money line under it read the log, so on a
+// drifted row the two adjacent paragraphs contradicted each other. Every sentence here
+// is selected by a folded fact, and every case folds the events a writer actually
+// records rather than hand-building a state.
+describe("the payment block", () => {
+  const fold = (events: any[]) => deriveOrderState(events);
+
+  it("says nothing has been charged while the order waits for its payment", async () => {
+    await renderPage({
+      order: order({
+        status: "pending_payment",
+        deliveryStatus: "Ordered",
+        total: 5000,
+        state: fold([{ seq: 1, kind: "order_placed", actorType: "buyer", data: {} }]),
+        stateKnown: true,
+      }),
+    });
+
+    expect(screen.getByText("Nothing has been charged yet.")).toBeTruthy();
+    expect(screen.getByText("Order total")).toBeTruthy();
+  });
+
+  it("tells a cash buyer when the money moves, from the log rather than the column", async () => {
+    await renderPage({
+      order: order({
+        status: "Pending",
+        paymentMethod: "Cash on Delivery",
+        total: 5000,
+        state: fold([{ seq: 1, kind: "cod_placed", actorType: "buyer", data: {} }]),
+        stateKnown: true,
+      }),
+    });
+
+    // Once, not twice: the status sentence says it and the payment block does not
+    // repeat it.
+    expect(screen.getAllByText("You pay when it arrives.")).toHaveLength(1);
+    expect(screen.getByText("Order total")).toBeTruthy();
+  });
+
+  it("says the shop is working on a paid order that has not shipped, and labels the figure Total Paid", async () => {
+    await renderPage({
+      order: order({
+        status: "Paid",
+        deliveryStatus: "Packed",
+        total: 5000,
+        state: fold([
+          { seq: 1, kind: "order_placed", actorType: "buyer", data: {} },
+          { seq: 2, kind: "payment_settled", actorType: "provider", data: {} },
+          { seq: 3, kind: "packed", actorType: "seller", data: {} },
+        ]),
+        stateKnown: true,
+      }),
+    });
+
+    expect(
+      screen.getByText("The shop has your payment and is getting the order ready.")
+    ).toBeTruthy();
+    expect(screen.getByText("Total Paid")).toBeTruthy();
+  });
+
+  it("says nothing of its own once the parcel has left the shop", async () => {
+    // "It has left the shop" and "is getting the order ready" together read as a shop
+    // preparing a parcel it has already sent. After dispatch the headline and Total
+    // Paid carry it, and the block adds nothing.
+    await renderPage({
+      order: order({
+        status: "Paid",
+        deliveryStatus: "Shipped",
+        total: 5000,
+        state: fold([
+          { seq: 1, kind: "order_placed", actorType: "buyer", data: {} },
+          { seq: 2, kind: "payment_settled", actorType: "provider", data: {} },
+          { seq: 3, kind: "shipped", actorType: "seller", data: {} },
+        ]),
+        stateKnown: true,
+      }),
+    });
+
+    expect(screen.getByText("It has left the shop.")).toBeTruthy();
+    expect(screen.getByText("Total Paid")).toBeTruthy();
+    expect(
+      screen.queryByText("The shop has your payment and is getting the order ready.")
+    ).toBeNull();
+  });
+
+  it("says the order closed without payment, and that nothing was charged", async () => {
+    await renderPage({
+      order: order({
+        status: "abandoned",
+        deliveryStatus: "Ordered",
+        total: 5000,
+        state: fold([
+          { seq: 1, kind: "order_placed", actorType: "buyer", data: {} },
+          { seq: 2, kind: "payment_abandoned", actorType: "buyer", data: {} },
+        ]),
+        stateKnown: true,
+      }),
+    });
+
+    expect(
+      screen.getAllByText("This order closed without payment. Nothing was charged.")
+    ).toHaveLength(1);
+  });
+
+  it("prints the folded refund sentence, not the column's, when the two disagree", async () => {
+    // The column says the refund was handed to a person; the log says it is still with
+    // the provider. The buyer reads the log, and reads it once.
+    await renderPage({
+      order: order({
+        status: "Cancelled",
+        deliveryStatus: "Cancelled",
+        refundStatus: "manual",
+        total: 5000,
+        state: fold([
+          { seq: 1, kind: "order_placed", actorType: "buyer", data: {} },
+          { seq: 2, kind: "payment_settled", actorType: "provider", data: {} },
+          { seq: 3, kind: "cancelled", actorType: "buyer", data: {} },
+          { seq: 4, kind: "refund_committed", actorType: "system", data: {} },
+        ]),
+        stateKnown: true,
+      }),
+    });
+
+    expect(screen.getByText(/We have not been able to confirm this refund yet/)).toBeTruthy();
+    expect(screen.queryByText(/our team pays these back by hand/i)).toBeNull();
+  });
+
+  it("says nothing of its own when a refund line is already the answer", async () => {
+    await renderPage({
+      order: order({
+        status: "Cancelled",
+        deliveryStatus: "Cancelled",
+        refundStatus: "pending",
+        total: 5000,
+        state: fold([
+          { seq: 1, kind: "order_placed", actorType: "buyer", data: {} },
+          { seq: 2, kind: "payment_settled", actorType: "provider", data: {} },
+          { seq: 3, kind: "cancelled", actorType: "buyer", data: {} },
+          { seq: 4, kind: "refund_committed", actorType: "system", data: {} },
+        ]),
+        stateKnown: true,
+      }),
+    });
+
+    // The refund line is the money sentence on this screen; a second one beside it
+    // would be two voices for one fact.
+    expect(screen.queryByText("The shop has your payment and is getting the order ready.")).toBeNull();
+    expect(screen.queryByText("Nothing has been charged yet.")).toBeNull();
+    expect(screen.getByText(/We have not been able to confirm this refund yet/)).toBeTruthy();
+  });
+});
+
+// The figures under the payment block, on the page itself.
+describe("the money the buyer can add up", () => {
+  const fold = (events: any[]) => deriveOrderState(events);
+
+  it("prints the cost, the refund and the remainder, and never Total Paid, on a partly refunded order", async () => {
+    await renderPage({
+      order: order({
+        // The column still says Paid: the row was never updated when the money went
+        // back. The log says a part of it did, and the block reads the log.
+        status: "Paid",
+        deliveryStatus: "Delivered",
+        total: 5000,
+        state: fold([
+          { seq: 1, kind: "order_placed", actorType: "buyer", data: {} },
+          { seq: 2, kind: "payment_settled", actorType: "provider", data: {} },
+          { seq: 3, kind: "refund_settled", actorType: "provider", data: { amountMinor: 15000, full: false } },
+        ]),
+        stateKnown: true,
+      }),
+    });
+
+    expect(screen.getByText("Order total")).toBeTruthy();
+    expect(screen.getByText("5,000.00 EGP")).toBeTruthy();
+    expect(screen.getByText("Refunded")).toBeTruthy();
+    expect(screen.getByText("150.00 EGP")).toBeTruthy();
+    expect(screen.getByText("Remaining")).toBeTruthy();
+    expect(screen.getByText("4,850.00 EGP")).toBeTruthy();
+    // The figure that used to sit above the refund sentence, ignoring it.
+    expect(screen.queryByText("Total Paid")).toBeNull();
+  });
+
+  it("prints no remainder when the whole order came back", async () => {
+    await renderPage({
+      order: order({
+        status: "Cancelled",
+        deliveryStatus: "Cancelled",
+        total: 5000,
+        state: fold([
+          { seq: 1, kind: "order_placed", actorType: "buyer", data: {} },
+          { seq: 2, kind: "payment_settled", actorType: "provider", data: {} },
+          { seq: 3, kind: "cancelled", actorType: "buyer", data: {} },
+          { seq: 4, kind: "refund_settled", actorType: "provider", data: { amountMinor: 500000, full: true } },
+        ]),
+        stateKnown: true,
+      }),
+    });
+
+    expect(screen.getByText("Refunded")).toBeTruthy();
+    expect(screen.queryByText("Remaining")).toBeNull();
+    expect(screen.queryByText("Total Paid")).toBeNull();
   });
 });

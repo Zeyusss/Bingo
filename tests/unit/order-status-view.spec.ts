@@ -40,7 +40,7 @@ describe("the sentence under the status line", () => {
     const view = orderStatusView(fold([ev(1, "order_placed")]));
     expect(view.label).toBe("Waiting for payment");
     expect(view.sentence).toBe(
-      "We will start on this order when the payment goes through. Nothing has been charged yet."
+      "We will start on this order when the payment goes through."
     );
     expect(view.lines).toEqual([]);
   });
@@ -98,11 +98,13 @@ describe("the sentence under the status line", () => {
     // caller's flag says not cash. A flag may narrow the choice, never widen it, so the
     // paid sentence cannot be selected here. It used to be, and this case is what makes
     // the comment above the arm true of the code.
+    // The payment block makes the fold answer this itself: `cod_placed` is the event
+    // that makes an order a cash order, so the caller's flag cannot talk the arm out of
+    // the cash sentence - the log wins, and a false flag on a cash order no longer
+    // reaches the paid sentence.
     const view = orderStatusView(fold([ev(1, "cod_placed")]), { cashOnDelivery: false });
     expect(view.label).toBe("Order placed");
-    expect(view.sentence).toBe(
-      "We will start on this order when the payment goes through. Nothing has been charged yet."
-    );
+    expect(view.sentence).toBe("You pay when it arrives.");
   });
 
   it("V4 placed after a problem was closed without cancelling says so", () => {
