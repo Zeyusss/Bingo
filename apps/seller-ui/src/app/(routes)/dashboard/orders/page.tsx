@@ -83,8 +83,13 @@ const OrdersTable = () => {
               className="w-6 h-6 rounded-full object-cover"
             />
           )}
+          {/* Row 1819: an absence, not a kind of buyer. `orders.userId` is a
+              required column, so there is no guest checkout for this word to
+              mean: a missing `user` here is a buyer row that did not resolve,
+              and "Guest" told the seller a category instead of a gap. The rest
+              of the tree says "N/A" for a value it does not have. */}
           <span className="text-gray-900 font-[Work Sans]">
-            {row.original.user?.name ?? "Guest"}
+            {row.original.user?.name ?? "N/A"}
           </span>
         </div>
       )
