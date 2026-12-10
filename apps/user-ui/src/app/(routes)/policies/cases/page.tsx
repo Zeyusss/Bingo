@@ -1,6 +1,7 @@
 
 "use client";
 import { useEffect, useState } from "react";
+import { CASE_WINDOW_DAYS, REFUND_LIMIT_DAYS } from "@packages/utils/return-window";
 
 export default function Home() {
   const sections = [
@@ -112,7 +113,7 @@ Here are a couple of things to keep in mind:
        <p className="text-gray-500 ml-2" >In order for a case to be opened with Bingo, an order must meet the following criteria:</p>
       
    <ol className="list-decimal pl-5 space-y-1 text-gray-500 mt-2  ">
-  <li>The case is opened within 30 days after the order’s estimated delivery date. After that the case can no longer be opened.</li>
+  <li>The case is opened up to {CASE_WINDOW_DAYS} days after the order’s estimated delivery date, and in any case for the shop’s own return window after the parcel arrives, but never more than {REFUND_LIMIT_DAYS} days after you ordered. Whichever of the first two dates is later is the last day you can open one.</li>
   <li>The buyer has reported the order issue to the seller by selecting Help with Order within the Purchases and Reviews section, and has given the seller 48 hours to resolve the issue.</li>
   <li>The buyer wants to open a case because the item never arrived, arrived after the estimated delivery date window, or does not match the listing description, as described below.</li>
 </ol><br />

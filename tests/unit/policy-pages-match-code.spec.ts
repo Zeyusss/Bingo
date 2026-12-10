@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { CASE_WINDOW_DAYS, DECISION_OUTCOMES } from "../../apps/order-service/src/utils/case-rules";
+import { REFUND_LIMIT_DAYS } from "../../packages/utils/return-window";
 import { CHECKOUT_PAYMENT_METHODS } from "../../packages/utils/payment-method";
 
 const dir = join(__dirname, "../../apps/user-ui/src/app/(routes)/policies");
@@ -106,11 +107,21 @@ describe("policy pages match what the code does", () => {
     expect(buyer).not.toMatch(/return agreement\.\./);
   });
 
-  it("states the one case window the code enforces, in both places, and no longer one", () => {
+  it("states the case window the code enforces - both clocks and the ceiling - in both places", () => {
     expect(CASE_WINDOW_DAYS).toBe(30);
-    const window = `${CASE_WINDOW_DAYS} days after the order’s estimated delivery date`;
-    expect(cases).toContain(window);
-    expect(buyer).toContain(window);
-    expect(buyer).not.toMatch(/180[ -]day/);
+    expect(REFUND_LIMIT_DAYS).toBe(180);
+    // The window is the later of the estimate plus 30 days and the arrival plus
+    // the product's own return window, capped at the refund limit
+    // (apps/order-service/src/utils/case-rules.ts:265-297). The pages used to
+    // state one clock and the earlier date, which told a buyer whose parcel
+    // arrived late that their right had expired while the route still took the
+    // case. Both pages now name both clocks and the ceiling, and take the two
+    // numbers from the constants: a retyped 30 is how the last version drifted.
+    for (const [name, text] of [["cases", cases], ["buyer", buyer]] as const) {
+      expect([name, text.includes("{CASE_WINDOW_DAYS}")]).toEqual([name, true]);
+      expect([name, text.includes("{REFUND_LIMIT_DAYS}")]).toEqual([name, true]);
+      expect([name, /within 30 days after the order/.test(text)]).toEqual([name, false]);
+      expect([name, /30 days after the order’s estimated delivery date\. After that/.test(text)]).toEqual([name, false]);
+    }
   });
 });

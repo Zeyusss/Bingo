@@ -76,17 +76,20 @@ const DeleteShopModal: React.FC<DeleteShopModalProps> = ({
               </div>
               <div className="ml-3">
                 <h3 className="text-sm font-medium text-red-800">
-                  Warning: This action cannot be undone
+                  Warning: your shop closes on the date you choose, and can be
+                  restored until then
                 </h3>
                 <div className="mt-2 text-sm text-red-700">
                   <p>
-                    Scheduling your shop for deletion will permanently remove:
+                    Your shop will close on the date you choose and your products
+                    will be removed after that. Your order history and account
+                    records are kept.
                   </p>
                   <ul className="list-disc list-inside mt-2">
-                    <li>All your products and inventory</li>
-                    <li>All order history and customer data</li>
-                    <li>All shop images and content</li>
-                    <li>Your seller account and profile</li>
+                    <li>Your shop closes and stops appearing to buyers</li>
+                    <li>Your products and inventory are removed after that date</li>
+                    <li>Your seller account is blocked</li>
+                    <li>Your order history, customer records and shop images are kept</li>
                   </ul>
                 </div>
               </div>
@@ -105,7 +108,8 @@ const DeleteShopModal: React.FC<DeleteShopModalProps> = ({
               className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-red-500 focus:border-red-500"
             />
             <p className="text-xs text-gray-500 mt-1">
-              Your shop will be permanently deleted on this date
+              Your shop closes on this date. Its products are removed after that;
+              your order history and account records are kept
             </p>
           </div>
 
@@ -299,8 +303,8 @@ const SettingsPage: React.FC = () => {
                   Danger Zone
                 </h2>
                 <p className="text-sm text-red-700 mb-4">
-                  Once you schedule your shop for deletion, there is no going back. 
-                  Please be certain before proceeding.
+                  Your shop closes on the date you choose, and you can restore it
+                  until then. Please be certain before proceeding.
                 </p>
                 
                 <div className="space-y-4">
@@ -310,7 +314,7 @@ const SettingsPage: React.FC = () => {
                         Delete Shop
                       </h3>
                       <p className="text-sm text-red-600">
-                        Permanently delete your shop and all associated data
+                        Close your shop. Order history and records are kept
                       </p>
                     </div>
                     <button
