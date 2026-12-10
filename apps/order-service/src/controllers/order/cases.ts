@@ -427,16 +427,49 @@ export const answerHelpRequest = async (req: any, res: Response, next: NextFunct
     if (!helpRequest || helpRequest.shopId !== shop.id) {
       return sendApiError(res, 404, "Help request not found.");
     }
-    // A decided case has nothing left to answer. The claim below stopped checking
-    // caseOpenedAt, which is right, but nothing else checks the case's own state -
-    // so an answer on a decided case would record, tell the buyer the seller
-    // answered, and move nothing.
-    const caseOnRequest = await prisma.order_cases.findFirst({
-      where: { helpRequestId: helpRequest.id },
-      orderBy: { openedAt: "desc" },
+    // Whether this answer is refused, read from the order rather than from the
+    // request. A buyer can ask twice and the case hangs off the newest ask, so the
+    // request's own case is not the order's case: refusing on a decided request
+    // while the order has a case waiting left the buyer with a case nobody could
+    // move, since the answer is what moves it.
+    //
+    // The rule is one sentence: an answer is refused only when the order has no case
+    // waiting for one. A waiting case means the answer is allowed whatever request it
+    // arrives on, and handCaseBackAfterAnswer takes that case. More than one waiting
+    // is the broken invariant both reads fail closed on - createHelpRequest refuses a
+    // second ask while one is open, so an order should never have two.
+    const waitingCases = await prisma.order_cases.findMany({
+      where: {
+        orderId: helpRequest.orderId,
+        shopId: shop.id,
+        status: "awaiting_seller",
+        AND: [unset("decidedAt")],
+      },
+      select: { id: true },
+      take: 2,
     });
-    if (caseOnRequest && (caseOnRequest.status === "decided" || caseOnRequest.status === "closed")) {
-      return sendApiError(res, 409, "This case has already been decided, so there is nothing left to answer here.");
+    const waitingCount = Array.isArray(waitingCases) ? waitingCases.length : 0;
+    if (waitingCount > 1) {
+      // Nothing is written: an answer that moved one of two waiting cases would hand
+      // an admin a case the seller may not have answered. The sentence is the only
+      // one that is true here, and this state is one the system does not produce.
+      return sendApiError(
+        res,
+        409,
+        "This order has more than one case waiting for the seller, so this answer cannot be recorded.",
+      );
+    }
+    if (waitingCount === 0) {
+      // Nothing waiting, so the refusal is the one this route already gave: a decided
+      // case has nothing left to answer, and an answer on one would record, tell the
+      // buyer the seller answered, and move nothing.
+      const caseOnRequest = await prisma.order_cases.findFirst({
+        where: { helpRequestId: helpRequest.id },
+        orderBy: { openedAt: "desc" },
+      });
+      if (caseOnRequest && (caseOnRequest.status === "decided" || caseOnRequest.status === "closed")) {
+        return sendApiError(res, 409, "This case has already been decided, so there is nothing left to answer here.");
+      }
     }
 
     const now = new Date();

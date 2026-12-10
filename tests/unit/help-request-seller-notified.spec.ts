@@ -24,7 +24,7 @@ jest.mock("@packages/libs/prisma", () => {
   };
   const prisma: any = {
     orders: { findUnique: jest.fn() },
-    order_cases: { findFirst: jest.fn() },
+    order_cases: { findFirst: jest.fn(), findMany: jest.fn() },
     help_requests: { create: jest.fn(), update: jest.fn(), updateMany: jest.fn(), findFirst: jest.fn(), findUnique: jest.fn() },
     shops: { findUnique: jest.fn() },
     notifications: { create: jest.fn() },
@@ -116,6 +116,7 @@ beforeEach(() => {
   jest.clearAllMocks();
   db.orders.findUnique.mockResolvedValue(order);
   db.order_cases.findFirst.mockResolvedValue(null);
+  db.order_cases.findMany.mockResolvedValue([]);
   db.help_requests.create.mockResolvedValue(helpRow);
   db.help_requests.update.mockResolvedValue(helpRow);
   db.shops.findUnique.mockResolvedValue({ id: "shop-1", sellerId: "seller-1" });

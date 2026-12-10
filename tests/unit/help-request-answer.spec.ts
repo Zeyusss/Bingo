@@ -263,8 +263,9 @@ it("hands back the order's case when the seller answers a request the case does 
 
 it("fails closed when the order somehow has more than one waiting case", async () => {
   // At most one case on an order is open or awaiting_seller, which is what makes a
-  // second ask impossible while one is. If that ever breaks, taking the first case
-  // would hand an admin a case the seller may not have answered.
+  // second ask impossible while one is. If that ever breaks, answering would record
+  // the answer and move one of two cases, handing an admin a case the seller may not
+  // have answered - so nothing is written and the seller is told why.
   prisma.help_requests.findUnique.mockResolvedValue({ ...helpRequest, caseOpenedAt: new Date() });
   prisma.order_cases.findFirst.mockResolvedValue(null);
   prisma.order_cases.findMany.mockResolvedValue([{ id: "case-1" }, { id: "case-2" }]);
@@ -272,9 +273,38 @@ it("fails closed when the order somehow has more than one waiting case", async (
   const res = makeRes();
   await answerHelpRequest(sellerReq(), res, next);
 
-  expect(res.status).toHaveBeenCalledWith(200);
+  expect(res.status).toHaveBeenCalledWith(409);
+  expect(prisma.help_requests.updateMany).not.toHaveBeenCalled();
+  expect(prisma.message.create).not.toHaveBeenCalled();
   expect(prisma.order_cases.updateMany).not.toHaveBeenCalled();
   expect(prisma.case_events.create).not.toHaveBeenCalled();
+});
+
+it("refuses an answer on a decided request only when the order has no case waiting", async () => {
+  // The refusal that was there before, kept for the state it was written for. With a
+  // case waiting on the order the same answer is allowed, because that answer is what
+  // moves it - the two halves below differ only in whether the order has one waiting.
+  prisma.order_cases.findMany.mockResolvedValue([]);
+  prisma.order_cases.findFirst.mockResolvedValue({ id: "case-1", status: "decided" });
+
+  const refused = makeRes();
+  await answerHelpRequest(sellerReq(), refused, next);
+  expect(refused.status).toHaveBeenCalledWith(409);
+  expect(prisma.message.create).not.toHaveBeenCalled();
+
+  jest.clearAllMocks();
+  next = jest.fn();
+  prisma.shops.findUnique.mockResolvedValue({ id: "shop-1", sellerId: "seller-1" });
+  prisma.help_requests.findUnique.mockResolvedValue({ ...helpRequest, caseOpenedAt: new Date() });
+  prisma.help_requests.updateMany.mockResolvedValue({ count: 1 });
+  prisma.order_cases.findMany.mockResolvedValue([{ id: "case-2" }]);
+  prisma.order_cases.updateMany.mockResolvedValue({ count: 1 });
+  prisma.$transaction.mockImplementation(async (fn: any) => fn(prisma));
+
+  const allowed = makeRes();
+  await answerHelpRequest(sellerReq(), allowed, next);
+  expect(allowed.status).toHaveBeenCalledWith(200);
+  expect(prisma.order_cases.updateMany.mock.calls[0][0].where.id).toBe("case-2");
 });
 
 it("writes nothing about a case when the request has none", async () => {
