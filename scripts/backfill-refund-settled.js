@@ -44,6 +44,14 @@
 // What it deliberately does not do:
 //   - It does not touch a row whose marker is already above zero. A second run writes
 //     nothing, and a row a writer has since priced is never restated.
+//   - It does not accept the seller ledger's `sale_reversal` as the movement it needs. That
+//     row proves a refund settled but not how much of the buyer's money it was: it carries
+//     the seller's share of the sale, which is a different figure, and the marker this pass
+//     writes is the figure revenue subtracts and a hand payout is priced from. It is not
+//     guaranteed to exist either - the refund paths sync the ledger quietly, and a movement
+//     the writer cannot make is recorded in ledger_refusals instead of written - so a row
+//     with no refund movement may still have money back. The proof for the figure only
+//     exists where the writer had it: the provider's answer, or a case's payout row.
 //   - It does not overwrite a stamp that is already there. A writer's own stamp is the
 //     writer's fact; this pass only fills a blank.
 //   - It does not touch a queued row (`manual`, `manual_pending`). Those are
