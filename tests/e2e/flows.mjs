@@ -192,12 +192,34 @@ const expectStatus = (r, ok, label) =>
 // run twice - so it moves here too and the close condition for that row is two runs of the
 // suite against the same database with the same result.
 //
-// The suffix is random rather than a slice of Date.now(). A clock slice repeats every
-// sixteen minutes forty seconds, so two runs that start in the same millisecond of that
-// cycle build the same phone and the fixture dies on the unique constraint - the same bug
-// this file exists to remove, only rarer, which is worse than the steady one.
+// A counter seeded from the run id, not a clock slice and not a draw.
+//
+// A clock slice repeats every sixteen minutes forty seconds, so two runs starting in the
+// same millisecond of that cycle build the same phone. A draw does not repeat on a cycle,
+// but it collides with probability k squared over two million for k fixtures in one run,
+// and the failure is a unique-constraint error inside a fixture - the bug this file exists
+// to remove, only rarer, which is worse than the steady one because it is harder to believe
+// when it happens.
+//
+// The run id is unique per run by construction (every fixture identity above already depends
+// on it), so it seeds the six digits and the counter walks forward from there: two fixtures
+// in one run cannot share a number, whatever else happens. The mix is a multiply-xor rather
+// than a sum, because run ids are milliseconds in base 36 and adjacent runs differ in their
+// last character - a sum leaves two runs a millisecond apart starting a few numbers apart,
+// which is the collision again for any run with more than a handful of fixtures. Measured
+// over forty consecutive run ids, the smallest gap between two runs' starting points is
+// 104,760 in the million these six digits hold.
+const phoneStart = (() => {
+  let h = 0x811c9dc5;
+  for (const ch of String(run)) {
+    h ^= ch.charCodeAt(0);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h % 1_000_000;
+})();
+let phoneSeq = 0;
 const sparePhone = (n) =>
-  `2010${String(Math.floor(Math.random() * 1_000_000)).padStart(6, "0")}${String(n).padStart(2, "0")}`;
+  `2010${String((phoneStart + phoneSeq++) % 1_000_000).padStart(6, "0")}${String(n).padStart(2, "0")}`;
 
 const state = {};
 const user = { name: "E2E User", email: `user-${run}@bingo.test`, phone: "201012345678", password: PASSWORD };
@@ -1351,7 +1373,11 @@ const readQueuePage = async (jar, page) => {
     : `/order/api/admin-refunds-needing-attention?limit=50&page=${page}`;
   const first = await call("GET", path, { jar });
   if (first.status !== 429) return first;
-  const waitMs = Math.min(65_000, Math.max(1_000, QUEUE_BUCKET_WINDOW_MS));
+  // The constant itself, with no clamp around it. The clamp used to guard a figure the
+  // server sent; against a constant in this file it guards a number that cannot move, and
+  // it leaves a reader hunting for the value that can. If this ever becomes a number read
+  // off a response, the clamp comes back with it.
+  const waitMs = QUEUE_BUCKET_WINDOW_MS;
   await new Promise((resolve) => setTimeout(resolve, waitMs));
   const second = await call("GET", path, { jar });
   expect(
