@@ -46,6 +46,14 @@ it("gives the buyer's list the same figure, and only that one", () => {
   }
 });
 
+it("gives no staff list the buyer's figure, so the audience is not decoration", () => {
+  // Every case above asks the buyer's list, so a conditional flipped to
+  // audience !== "seller", or one that defaulted to buyer, would leave them all
+  // green. The caller that does not exist yet is the reason the parameter is here.
+  expect(orderListSelect("seller")).not.toHaveProperty("refundSettledMinor");
+  expect(orderListSelect("admin")).not.toHaveProperty("refundSettledMinor");
+});
+
 it("keeps the seller's other refund figures away from the buyer", () => {
   const buyer = orderDetailLineView("buyer") as Record<string, unknown>;
   for (const field of SELLER_ONLY) {

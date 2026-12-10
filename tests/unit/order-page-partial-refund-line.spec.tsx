@@ -11,7 +11,7 @@
 // not appear beside a state that already describes the refund.
 import { render, screen, cleanup, waitFor } from "@testing-library/react";
 
-let mockOrderId = "64b7f0f0f0f0f0f0f0f0f0f0";
+const mockOrderId = "64b7f0f0f0f0f0f0f0f0f0f0";
 jest.mock("next/navigation", () => ({
   useParams: () => ({ orderId: mockOrderId }),
 }));
