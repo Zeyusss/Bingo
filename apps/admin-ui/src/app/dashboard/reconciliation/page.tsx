@@ -484,7 +484,27 @@ const ReconciliationQueuePage = () => {
                   <th className="whitespace-nowrap px-4 py-3 font-medium">Total</th>
                   <th className="px-4 py-3 font-medium">Method</th>
                   <th className="px-4 py-3 font-medium">Waiting</th>
-                  <th className="px-4 py-3 font-medium"></th>
+                  {/* Row 1204. The card the table sits in is the viewport minus the
+                      280px sidebar and 112px of padding, so it is 632px at 1024. The six
+                      cells before this one are wider than that on their own: Buyer and
+                      Shop are capped at 8rem, and Total, Method and Waiting are set not to
+                      wrap, so their floors are their own text. The action was the seventh
+                      cell, so at 1024 its left edge began past the card's right edge and no
+                      row showed a button - a queue an operator could not act on, with the
+                      sideways scroll the only way to find the control the screen exists
+                      for. The action is pinned to the card's visible right edge instead, so
+                      it holds its place while the data columns scroll under it. The pin
+                      itself is inert where the table already fits, but two things about this
+                      cell are not: the left rule and the opaque background apply at every
+                      width, so from 1280 up the action column now has a vertical rule to its
+                      left that it did not have before, and the background is what stops the
+                      scrolling columns showing through the buttons. The column also gets a
+                      floor width, because at 1024 the pinned cell is about 135px and the
+                      sentence under each action wrapped to two or three words a line; 18rem
+                      is the width the sentence was already capped at, so the floor states
+                      what the cell needed rather than inventing a number. The header cell is
+                      pinned with it, or the columns would scroll under a gap in the header. */}
+                  <th className="sticky right-0 z-10 min-w-[18rem] border-l border-gray-100 bg-gray-50 px-4 py-3 font-medium">Action</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100">
@@ -595,7 +615,10 @@ const ReconciliationQueuePage = () => {
                           names that text with aria-describedby. The sentences are
                           shorter than the titles were so the queue stays scannable; no
                           fact is dropped from them. */}
-                      <td className="px-4 py-3 text-right">
+                      {/* Row 1204: the cell every action on this screen lives in, pinned
+                          to the card's right edge so it is on screen at 1024, where the
+                          six cells before it are wider than the card. */}
+                      <td className="sticky right-0 z-10 min-w-[18rem] border-l border-gray-100 bg-white px-4 py-3 text-right">
                         {/* Rows 482 and 483. The lost-claim sentence is too long for the
                             Order column - but a title attribute puts it out of reach of a
                             touch screen and a keyboard, which is the fault row 1059 named
