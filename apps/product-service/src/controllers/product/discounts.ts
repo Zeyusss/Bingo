@@ -90,15 +90,23 @@ export const createDiscountCodes = async (
       prisma.discount_codes.findMany({
         where: {
           sellerId: req.seller.id,
-          // A code with no expiry is the normal case: the create omits the
-          // field, so it is absent rather than null. Both spellings are listed,
-          // and the isSet arm is what makes the null arm safe to write - a bare
-          // null on an optional field matches a stored null and no absent field,
-          // which is the trap unset() exists for.
-          OR: [
-            { expiresAt: { isSet: false } },
-            { expiresAt: null },
-            { expiresAt: { gt: new Date() } },
+          // A deactivated code is not an active one: its row survives only so the
+          // redemption rows that point at it keep meaning something, and counting
+          // it here would spend one of the seller's eight on a code they deleted.
+          AND: [
+            { OR: [{ deactivatedAt: { isSet: false } }, { deactivatedAt: null }] },
+            // A code with no expiry is the normal case: the create omits the
+            // field, so it is absent rather than null. Both spellings are listed,
+            // and the isSet arm is what makes the null arm safe to write - a bare
+            // null on an optional field matches a stored null and no absent field,
+            // which is the trap unset() exists for.
+            {
+              OR: [
+                { expiresAt: { isSet: false } },
+                { expiresAt: null },
+                { expiresAt: { gt: new Date() } },
+              ],
+            },
           ],
         },
         select: { discountType: true, expiresAt: true, maxUses: true, usedCount: true },
@@ -198,6 +206,12 @@ export const getDiscountCodes = async (
     const discount_codes = await prisma.discount_codes.findMany({
       where: {
         sellerId: req.seller.id,
+        // A deactivated code is gone as far as the seller is concerned: it does
+        // not work, it does not count against the active-code cap, and its row
+        // exists only so the rows that point at it keep meaning something. Both
+        // spellings are listed because a row written before the field existed has
+        // it absent, and a bare null matches a stored null and no absent field.
+        OR: [{ deactivatedAt: { isSet: false } }, { deactivatedAt: null }],
       },
     });
     res.status(200).json({
@@ -242,35 +256,74 @@ export const deleteDiscountCode = async (
       return next(new ForbiddenError("Unauthorized access!"));
     }
 
-    // Counted before the row goes, so the line below can say what the delete
-    // leaves behind. Redemption rows, buyer allowances and claim rows all point
-    // at this id, and none of them is removed with it: the same code text can be
-    // created again as a new row, and every buyer then starts with no allowance
-    // for it. Nothing here refuses or changes the delete - this is the record the
-    // next "why can this buyer use the code again" is answered from.
+    // Counted before the row goes, because the count decides which of the two
+    // deletes this is. Redemption rows, buyer allowances and claim rows all point
+    // at this id, and none of them is removed with it. When there are none, the
+    // row goes: nothing refers to it and there is nothing to keep.
+    //
+    // When there are some, the row stays and is deactivated instead - marked, and
+    // its text released so the seller can run the same campaign again as a new
+    // row. Deleting it outright left every one of those rows pointing at an id
+    // that no longer exists, and the two ways of naming a coupon then disagreed:
+    // the counter is written by id and the cancel path decremented by text, so a
+    // cancel for the old code landed on whichever new row had taken its text.
+    // Keeping the row means the id keeps resolving and the text can be rebound
+    // without anything crossing over.
     //
     // Claim rows, not live claims: the count is every claim row for this id,
     // expired and unswept included, because that is what the per-user limit
     // counts. An expiry filter here would understate what the buyer still holds.
     //
     // The three counts are a snapshot, not a guarantee. They are read outside the
-    // delete's own statement, so a redemption that lands between the read and the
-    // delete is not in the line. The row it writes outlives the coupon either
-    // way, so the ledger stays intact and the line is a little low at worst;
-    // nothing should reconcile from it.
+    // write, so a redemption that lands between the read and the write is not in
+    // the line. The row it writes outlives the coupon either way, so the ledger
+    // stays intact and the line is a little low at worst; nothing should
+    // reconcile from it.
     const [redemptions, allowances, claimRows] = await Promise.all([
       prisma.coupon_redemptions.count({ where: { couponId: id } }),
       prisma.coupon_user_usage.count({ where: { couponId: id } }),
       prisma.coupon_claims.count({ where: { couponId: id } }),
     ]);
 
-    await prisma.discount_codes.delete({ where: { id } });
-
     if (redemptions > 0 || allowances > 0 || claimRows > 0) {
+      // Deactivated, not deleted. The text is released so the seller can create
+      // the same code again as a new row with its own allowance - a new campaign,
+      // which is what deleting one and starting another means. The prefix is not
+      // something the create screen produces, and the id keeps it unique; the
+      // second attempt is there for the one case it could collide, a seller who
+      // typed this exact string as a code of their own.
+      let released = `deleted:${id}`;
+      let deactivated = false;
+      for (const attempt of [released, `${released}:${Date.now()}`]) {
+        released = attempt;
+        try {
+          await prisma.discount_codes.update({
+            where: { id },
+            data: { deactivatedAt: new Date(), discountCode: released },
+          });
+          deactivated = true;
+          break;
+        } catch (error: any) {
+          if (error?.code !== "P2002") throw error;
+        }
+      }
+      if (!deactivated) {
+        return next(
+          new ValidationError(
+            "Discount code could not be retired because its text is held by another code. Try again.",
+          ),
+        );
+      }
       logger.info(
-        `Discount code ${discountCode.discountCode} (${id}) deleted for seller ${sellerId}; left behind: redemption rows ${redemptions}, buyer allowances ${allowances}, claim rows ${claimRows}, all pointing at an id that no longer exists.`,
+        `Discount code ${discountCode.discountCode} (${id}) deactivated for seller ${sellerId}, text released as ${released}; kept: redemption rows ${redemptions}, buyer allowances ${allowances}, claim rows ${claimRows}, all still pointing at it.`,
       );
+      return res.status(200).json({
+        message:
+          "Discount code deleted. It stops working now, and orders that already used it keep their discount.",
+      });
     }
+
+    await prisma.discount_codes.delete({ where: { id } });
 
     return res
       .status(200)

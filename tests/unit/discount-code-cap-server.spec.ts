@@ -110,14 +110,26 @@ it("counts only the seller's own codes", async () => {
   // Prisma cannot express as a filter.
   const read = db.discount_codes.findMany.mock.calls[0][0];
   expect(read.where.sellerId).toBe("seller-1");
+  // Two questions, and both have to hold: is it still the seller's live code,
+  // and could it still be used. They are separate ORs under one AND because each
+  // has a null arm that must not be flattened into the other's.
+  expect(read.where.AND).toHaveLength(2);
+  // A deactivated code is not active: its row survives the delete so the rows
+  // that point at it keep meaning something, and counting it here would spend
+  // one of the seller's eight on a code they deleted.
+  expect(read.where.AND[0]).toEqual({
+    OR: [{ deactivatedAt: { isSet: false } }, { deactivatedAt: null }],
+  });
   // Three arms: absent, a stored null, and an expiry still in the future. The
   // first two are how a code with no expiry is stored (the create omits the
   // field) and the third is the only one that can rule a code out.
-  expect(read.where.OR).toEqual([
-    { expiresAt: { isSet: false } },
-    { expiresAt: null },
-    { expiresAt: { gt: expect.any(Date) } },
-  ]);
+  expect(read.where.AND[1]).toEqual({
+    OR: [
+      { expiresAt: { isSet: false } },
+      { expiresAt: null },
+      { expiresAt: { gt: expect.any(Date) } },
+    ],
+  });
   expect(read.select).toEqual({
     discountType: true,
     expiresAt: true,
