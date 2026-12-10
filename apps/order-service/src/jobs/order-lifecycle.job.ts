@@ -1175,7 +1175,7 @@ export const cleanupAbandonedOrders = async () => {
 // downstream asks the provider again. This sweep does: the rows queued for a refund, the
 // ones no run has asked yet first and then the ones asked longest ago, one provider
 // question per payment, stamped with the handler's own where and its own reason when the
-// payment has a dispute the handler never recorded.
+// payment has a dispute the handler never recorded and the provider does not report as won.
 export const disputeStampSweepJob = scheduleJob(
   'order-dispute-stamp-sweep',
   '*/20 * * * *',
