@@ -78,6 +78,19 @@ const mount = async (data: any, props: Record<string, any> = {}) => {
   await screen.findByText("Order #aaaaaa");
 };
 
+// Three facts used to share one sentence here, and two of them were false. The remainder is
+// what decides whether a refund is offered; the order's total is what decides which of these
+// is true. A zero-total order never had anything go back, and an order with no usable total
+// cannot be spoken about at all.
+const NOTHING_TO_REFUND = {
+  unknown:
+    "This screen was not given the order's total, so it cannot say whether anything is left to refund. The two closes that pay nobody are what it can record.",
+  zero:
+    "This order's total is zero, so nothing was charged and there is nothing for a refund to give back. The two closes that pay nobody are the decisions this screen can record.",
+  refunded:
+    "Nothing is left to refund on this order: everything the buyer paid has already gone back, so the two closes that pay nobody are the decisions this screen can record.",
+};
+
 describe("the refund form", () => {
   it("names the figure the route will send, before anything is clicked", async () => {
     await mount(payload());
@@ -183,9 +196,22 @@ describe("the refund form", () => {
     expect(screen.queryByText(/The refund was recorded/)).toBeNull();
   });
 
-  it("says so when the order has nothing left to refund", async () => {
+  it("says the money has gone back when the order is fully refunded", async () => {
     await mount(payload(), { orderRefundedMinor: 50000 });
-    expect(screen.getByText(/This order has nothing left to refund/)).toBeTruthy();
+    // The sentence is printed in both places the screen speaks about the remainder, and they
+    // say the same thing.
+    expect(screen.getAllByText(NOTHING_TO_REFUND.refunded, { exact: false })).toHaveLength(2);
+    expect(screen.queryByText(NOTHING_TO_REFUND.zero, { exact: false })).toBeNull();
+    expect(screen.queryByText(NOTHING_TO_REFUND.unknown, { exact: false })).toBeNull();
+    expect(screen.queryByText(/Refund .* to the buyer/)).toBeNull();
+  });
+
+  it("says nothing was charged when the order's total is zero", async () => {
+    // A genuine zero-total order: nothing was ever paid, so nothing can have gone back.
+    await mount(payload(), { orderTotalMinor: 0, orderRefundedMinor: 0 });
+    expect(screen.getAllByText(NOTHING_TO_REFUND.zero, { exact: false })).toHaveLength(2);
+    expect(screen.queryByText(NOTHING_TO_REFUND.refunded, { exact: false })).toBeNull();
+    expect(screen.queryByText(NOTHING_TO_REFUND.unknown, { exact: false })).toBeNull();
     expect(screen.queryByText(/Refund .* to the buyer/)).toBeNull();
   });
 });
@@ -202,17 +228,20 @@ describe("a case the route will not decide", () => {
     expect(screen.queryByText("Refund the buyer")).toBeNull();
   });
 
-  it("draws no refund form when the order's own figures are not on the page", async () => {
-    await mount(payload(), { orderTotalMinor: undefined, orderRefundedMinor: undefined });
-    expect(screen.queryByText("Refund the buyer")).toBeNull();
+  it("draws no refund form when the total it was handed is not a number", async () => {
+    // What the page actually passes for a total it cannot read: Number(order.total) is NaN,
+    // so the malformed read arrives as NaN rather than as an absence.
+    await mount(payload(), { orderTotalMinor: Number.NaN, orderRefundedMinor: 0 });
+    expect(screen.queryByText(/Refund .* to the buyer/)).toBeNull();
+    expect(screen.queryByText(/The amount that goes back for those lines/)).toBeNull();
   });
 
-  it("does not say nothing is left to refund when it was never given the figures", async () => {
-    await mount(payload(), { orderTotalMinor: undefined, orderRefundedMinor: undefined });
-    // A remainder of zero and a missing total both made refundOffered false, and the false
-    // branch said nothing was left - a claim about the order made from a figure this page
-    // was never handed. Three states, not two.
-    expect(screen.getByText(/was not given the order's total/)).toBeTruthy();
-    expect(screen.queryByText(/Nothing is left to refund/)).toBeNull();
+  it("does not say nothing is left to refund when it could not read the total", async () => {
+    await mount(payload(), { orderTotalMinor: Number.NaN, orderRefundedMinor: 0 });
+    // The remainder is not zero here, it is unknown, and the sentence that says the buyer's
+    // money has already gone back is a claim this screen is in no position to make.
+    expect(screen.getAllByText(NOTHING_TO_REFUND.unknown, { exact: false })).toHaveLength(2);
+    expect(screen.queryByText(NOTHING_TO_REFUND.refunded, { exact: false })).toBeNull();
+    expect(screen.queryByText(NOTHING_TO_REFUND.zero, { exact: false })).toBeNull();
   });
 });

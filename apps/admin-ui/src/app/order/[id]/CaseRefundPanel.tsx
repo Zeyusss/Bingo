@@ -122,6 +122,23 @@ const readMinor = (value: unknown): number | null | undefined => {
 // `reasonCode` straight through), so there is no enumerated vocabulary to offer. The
 // four reasons a case can be opened for are the only reason vocabulary this system
 // has for one, so the form offers those and starts on the one the buyer gave.
+// "There is nothing to refund" is three different facts, and they used to share one
+// sentence. The screen split on the refundable remainder, but the fact that decides which
+// sentence is true is the order's total: a zero-total order never had anything go back, and
+// an order the screen was handed no usable total for cannot be spoken about at all. Keyed on
+// the remainder, both of those printed the sentence that belongs to a fully refunded order,
+// which is a claim about money this screen was in no position to make.
+const NOTHING_TO_REFUND = {
+  // No usable total on the page: an absent one arrives here as NaN (the page hands over
+  // Number(order.total)), so this is also the malformed-read case.
+  unknown:
+    "This screen was not given the order's total, so it cannot say whether anything is left to refund. The two closes that pay nobody are what it can record.",
+  zero:
+    "This order's total is zero, so nothing was charged and there is nothing for a refund to give back. The two closes that pay nobody are the decisions this screen can record.",
+  refunded:
+    "Nothing is left to refund on this order: everything the buyer paid has already gone back, so the two closes that pay nobody are the decisions this screen can record.",
+} as const;
+
 const CASE_REASONS = [
   { value: "not_received", label: "The order never arrived" },
   { value: "damaged", label: "It arrived damaged" },
@@ -284,12 +301,33 @@ export default function CaseRefundPanel({
   // states that figure in its refusal (case-decision.ts, validateDecision). Nothing
   // here re-implements the cap: this is the same arithmetic on the same two inputs,
   // printed so a person sees the figure before the click.
-  const refundableMinor =
-    orderTotalMinor === undefined || orderTotalMinor === null
-      ? null
-      : Math.max(0, Math.round(orderTotalMinor) - Math.max(0, Math.round(orderRefundedMinor ?? 0)));
+  // A total this screen can price from. `Number.isFinite` rather than `=== null`: the page
+  // hands over Number(order.total), so a total that is absent or unparsable arrives as NaN,
+  // and NaN is a read this screen cannot price - not a total of zero, and not a remainder of
+  // zero either. Both of those used to fall through to the sentence that says the buyer's
+  // money has already gone back.
+  const totalMinor =
+    typeof orderTotalMinor === "number" && Number.isFinite(orderTotalMinor)
+      ? Math.round(orderTotalMinor)
+      : null;
+  const alreadyBackMinor =
+    typeof orderRefundedMinor === "number" && Number.isFinite(orderRefundedMinor)
+      ? Math.max(0, Math.round(orderRefundedMinor))
+      : 0;
+  const refundableMinor = totalMinor === null ? null : Math.max(0, totalMinor - alreadyBackMinor);
   const refundable = refundableMinor === null ? null : formatEgp(refundableMinor / 100);
   const refundOffered = refundableCase && refundableMinor !== null && refundableMinor > 0;
+  // Which of the three facts holds, if any. Null means there is money left to give back and
+  // the form is the answer instead.
+  const nothingToRefund: keyof typeof NOTHING_TO_REFUND | null =
+    refundableMinor === null
+      ? "unknown"
+      : refundableMinor > 0
+        ? null
+        : totalMinor === 0
+          ? "zero"
+          : "refunded";
+  const nothingToRefundSentence = nothingToRefund === null ? null : NOTHING_TO_REFUND[nothingToRefund];
   // The lines the order page handed down. A row without an id cannot be named to the
   // route, so it is not offered: an unticked box the server would refuse as `unknown_line`
   // is worse than a line that is simply not in the picker.
@@ -690,9 +728,7 @@ export default function CaseRefundPanel({
             No decision has been made on this case yet.{" "}
             {refundOffered
               ? "A refund of the buyer's money is recorded from this screen, and so are the two closes that pay nobody. Whichever you choose decides the case."
-              : refundableMinor === null
-                ? "This screen was not given the order's total, so it cannot say whether anything is left to refund. The two closes that pay nobody are what it can record."
-                : "Nothing is left to refund on this order: everything the buyer paid has already gone back, so the two closes that pay nobody are the decisions this screen can record."}
+              : nothingToRefundSentence}
           </p>
         ) : closedWithoutMoney ? (
           <p className="text-sm text-gray-400 mb-4">
@@ -881,13 +917,12 @@ export default function CaseRefundPanel({
             record at all: the two closes above pay nobody. Offered only on a case the
             route will decide, so a decided case gets reopen and never a second
             decision. */}
-        {refundableCase && refundable !== null && (
+        {refundableCase && (
           <div className="mt-2 mb-5 border-t border-gray-700 pt-5">
             <h3 className="text-sm font-semibold text-gray-200 mb-2">Refund the buyer</h3>
-            {refundableMinor === 0 ? (
+            {nothingToRefundSentence !== null ? (
               <p className="text-sm text-gray-400" role="status">
-                This order has nothing left to refund: everything the buyer paid has already gone
-                back, so the only decisions left are the two closes above.
+                {nothingToRefundSentence}
               </p>
             ) : (
               <>

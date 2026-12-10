@@ -402,7 +402,7 @@ const Page = () => {
           // The two numbers the refund form prints: what the order took, and what a
           // refund has already committed. Both are on this page's own read of the
           // order, so the form needs no second request and no new field.
-          orderTotalMinor={Math.round(Number(order.total ?? 0) * 100)}
+          orderTotalMinor={Math.round(Number(order.total) * 100)}
           orderRefundedMinor={Number(order.refundedMinor ?? 0)}
           // The lines a refund gives back. A decision names them by id, and the admin's
           // read carries each line's id for that reason alone; the row's own figures are
