@@ -31,6 +31,7 @@
 // holds this order's money in an amount - was flattened before the sentence was chosen.
 // The reading carries the cause, and the amount when there is one.
 import { REFUND_DECIDED_STATES } from "@packages/utils/order-status";
+import { chargebackLossRecorded } from "@packages/utils/reconciliation-chargeback";
 import { formatEgp } from "@packages/utils/currency";
 import { assertNever } from "./assert-never";
 import type {
@@ -113,6 +114,17 @@ const refundRecordOutcome = (
     /** Money that actually moved, as opposed to money committed (order-refund-record.ts:47). */
     refundSettledMinor?: number | null;
     total?: number | null;
+    /**
+     * The bank's loss record, written only by the lost-chargeback close (reconciliation.ts).
+     *
+     * Read here because of when the word "disputed" is written: the dispute handler writes it on
+     * the outcome where the question is closed - the bank ruled and the platform lost - and it
+     * stays on the row until a person records the loss on the reconciliation queue. A sentence in
+     * the present tense over a row that carries this record tells a person the bank is still
+     * deciding a payment it has already taken.
+     */
+    chargebackLostAt?: Date | string | null;
+    chargebackLostMinor?: number | null;
   },
   totalMinor: number,
   recorded: number,
@@ -169,9 +181,15 @@ const refundRecordOutcome = (
       return {
         kind: "refused",
         reason: "in_flight",
+        // The loss record outranks the status word. "disputed" is written when the bank has
+        // already ruled and the platform lost, so on a row carrying the loss the present tense
+        // names a decision that has been made: the money is with the buyer, and what is left is a
+        // person recording what the bank took.
         completionRefusal:
           status === "disputed"
-            ? `This order records ${money(recorded)} of the ${money(totalMinor)} refunded and its payment is under a bank dispute. The money is not ours to refund, and completing the order would deliver it for money the bank is taking back.`
+            ? chargebackLossRecorded(order)
+              ? `This order records ${money(recorded)} of the ${money(totalMinor)} refunded and its payment was lost to a chargeback, which is recorded on the order. The bank has already returned the money to the buyer, so there is nothing here to refund, and completing the order would deliver it for money the buyer already has back.`
+              : `This order records ${money(recorded)} of the ${money(totalMinor)} refunded and its payment is under a bank dispute. The money is not ours to refund, and completing the order would deliver it for money the bank is taking back.`
             : `This order records ${money(recorded)} of the ${money(totalMinor)} refunded, and its refund status is "${status}". ${settledClause} The clear cannot close the order as refunded.`,
       };
     }
@@ -231,9 +249,14 @@ const refundRecordOutcome = (
     return {
       kind: "refused",
       reason: "in_flight",
+      // Same read as the arm above, on the row that records no amount: the status alone cannot
+      // tell a dispute the bank is still deciding from one it has decided and a person has
+      // recorded.
       completionRefusal:
         status === "disputed"
-          ? "This order's payment is under a bank dispute: the money is not ours to refund, and completing it would deliver an order the bank is taking the money back for."
+          ? chargebackLossRecorded(order)
+            ? "This order's payment was lost to a chargeback, which is recorded on the order: the bank has already returned the money to the buyer, so completing it would deliver the order for money the buyer already has back."
+            : "This order's payment is under a bank dispute: the money is not ours to refund, and completing it would deliver an order the bank is taking the money back for."
           : `This order's money is already in the refund path (${status}), so completing it would deliver an order that is being paid back.`,
     };
   }
@@ -273,6 +296,9 @@ export const refundOutcome = (
     refundOwedMinor?: number | null;
     refundSettledMinor?: number | null;
     total?: number | null;
+    /** The bank's loss record, read by the disputed arms (see refundRecordOutcome). */
+    chargebackLostAt?: Date | string | null;
+    chargebackLostMinor?: number | null;
     /** Named in the refusal when the rail itself is why the question could not be put. */
     paymentMethod?: string | null;
   },

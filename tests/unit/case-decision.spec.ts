@@ -1100,6 +1100,39 @@ describe("a refunding decision refuses money that already moved outside the case
     expect(prisma.__tx.ledger_entries.create).not.toHaveBeenCalled();
   });
 
+  it("says the chargeback was lost when the loss is recorded, instead of that a bank is deciding", async () => {
+    // The status still says "disputed" on a row the loss is recorded on, which is the shape the
+    // close leaves when it reached the row carrying a status it does not clear. The refusal is
+    // the same and the reason is the same; what was false is the sentence, and it was false on a
+    // row this decision had already read as lost two branches above.
+    prisma.orders.findUnique.mockResolvedValue({
+      ...order,
+      refundStatus: "disputed",
+      chargebackLostAt: new Date("2026-12-09T10:00:00Z"),
+      chargebackLostMinor: 80_00,
+    });
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+    expect(result).toMatchObject({ ok: false, code: 409, reason: "order_refund_blocked" });
+    expect(result.message).toContain("the loss is recorded on this order");
+    expect(result.message).toContain("decide it as no refund");
+    expect(result.message).not.toContain("bank dispute");
+    // The one exit the suffix offers on every other blocked row is the one the hand-payout guard
+    // refuses here, so this sentence does not offer it.
+    expect(result.message).not.toContain("settle the payment by hand");
+    expect(prisma.__tx.order_cases.updateMany).not.toHaveBeenCalled();
+    expect(prisma.__tx.ledger_entries.create).not.toHaveBeenCalled();
+
+    // The exit the sentence names has to work, or the sentence is the second dead end in the
+    // same breath. no_refund moves no money, so the refund-state block above is not reached at
+    // all, and the case closes on the row shape the refusal just described.
+    const closed = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "no_refund" });
+    expect(closed).toMatchObject({ ok: true, alreadyDecided: false, amountMinor: 0 });
+    expect(prisma.__tx.order_cases.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ status: "decided" }) }),
+    );
+  });
+
   it("refuses when a refund on the order's payment could not be attributed to an order", async () => {
     // A partial refund at the provider on a payment covering several orders moves
     // money without saying whose. Deciding a refund on top would pay twice.
@@ -2236,6 +2269,43 @@ describe("a chargeback outranks a hand payout", () => {
     // order carries no shop, so the writer has nothing to write against either way.
     expect(prisma.__tx.ledger_entries.create).not.toHaveBeenCalled();
     expect(prisma.__tx.orders.updateMany.mock.calls[0][0].data.refundedMinor).toBe(0);
+  });
+
+  it("asks the row inside the transaction for the bank's loss record, so a lost chargeback closes instead of being refused as open", async () => {
+    // The read inside the transaction is the one that decides this row: the guard outside
+    // lets a lost chargeback through, and this read is what tells the close apart from a
+    // dispute still open. It is a projection, so a column it does not ask for reads
+    // undefined and the close refuses with "the bank may have taken the money back" on a row
+    // where the bank already had. That is why the read is asserted and not only the outcome:
+    // a fake row supplies the column whether or not the query asked for it, so the outcome
+    // alone stayed green while the projection could lose it.
+    manualPending();
+    const lostAt = new Date();
+    prisma.orders.findUnique.mockResolvedValue({
+      ...order,
+      total: 800,
+      refundedMinor: 30_00,
+      chargebackLostAt: lostAt,
+      chargebackLostMinor: 80_000,
+    });
+    prisma.__tx.orders.findUnique.mockResolvedValue({
+      refundedMinor: 30_00,
+      refundStatus: "manual_pending",
+      chargebackLostAt: lostAt,
+    });
+    prisma.__tx.orders.updateMany.mockImplementation(orderWriteCount(1));
+
+    const result = await settleManualRefund({ caseId: "case-1", adminId: "admin-1" });
+
+    expect(result).toEqual({ ok: true, closedWithoutPayout: "chargeback" });
+    // The settle read itself, not any read in the transaction: the ledger writer's own
+    // projection asks for the loss too, so a looser assertion stayed green while this
+    // one lost the column.
+    const settleRead = prisma.__tx.orders.findUnique.mock.calls
+      .map((call: any[]) => call[0]?.select ?? {})
+      .filter((select: any) => select.reconciliationKind === true);
+    expect(settleRead).toHaveLength(1);
+    expect(settleRead[0]).toMatchObject({ chargebackLostAt: true, chargebackLostMinor: true });
   });
 
   it("refuses when a chargeback lands between the guard and the payout", async () => {

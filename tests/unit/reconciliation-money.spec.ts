@@ -85,6 +85,51 @@ describe("refundOutcome", () => {
     expect(outcome.completionRefusal).not.toMatch(/already in the refund path/);
   });
 
+  it("says the chargeback was lost when the loss is recorded, and stops calling it a dispute", () => {
+    // "disputed" is written by the dispute handler on the outcome where the question is closed:
+    // the bank ruled and the platform lost. It stays on the row until a person records the loss on
+    // the reconciliation queue, and the status alone cannot tell that row from one the bank is
+    // still deciding. Read from the status alone, this sentence told a person the bank was taking
+    // money it had already taken.
+    const outcome = refundOutcome(
+      order({
+        refundStatus: "disputed",
+        refundedMinor: 30000,
+        chargebackLostAt: new Date("2026-12-09T10:00:00Z"),
+      }),
+      { state: "none" },
+    );
+
+    expect(outcome.kind).toBe("refused");
+    if (outcome.kind !== "refused") throw new Error("unreachable");
+    expect(outcome.reason).toBe("in_flight");
+    expect(outcome.completionRefusal).toMatch(/was lost to a chargeback, which is recorded on the order/);
+    expect(outcome.completionRefusal).toMatch(/already returned the money to the buyer/);
+    expect(outcome.completionRefusal).not.toMatch(/bank dispute/);
+    expect(outcome.completionRefusal).not.toMatch(/is taking back/);
+  });
+
+  it("says the same on a lost chargeback that records no amount, and keeps the dispute sentence for one still open", () => {
+    // The amount is the other half of the loss record (chargebackLossRecorded reads either), and
+    // this is the arm a row with no recorded refund takes: it has nothing to compare, so the
+    // status was the only thing it read before.
+    const lost = refundOutcome(order({ refundStatus: "disputed", chargebackLostMinor: 30000 }), {
+      state: "none",
+    });
+    expect(lost.kind).toBe("refused");
+    if (lost.kind !== "refused") throw new Error("unreachable");
+    expect(lost.reason).toBe("in_flight");
+    expect(lost.completionRefusal).toMatch(/was lost to a chargeback, which is recorded on the order/);
+    expect(lost.completionRefusal).not.toMatch(/bank dispute/);
+
+    // A dispute with no loss recorded is still the bank's to decide, and the sentence for that is
+    // the one this reader shipped: the new read must not take it away.
+    const open = refundOutcome(order({ refundStatus: "disputed" }), { state: "none" });
+    expect(open.kind).toBe("refused");
+    if (open.kind !== "refused") throw new Error("unreachable");
+    expect(open.completionRefusal).toMatch(/under a bank dispute/);
+  });
+
   // The expiry writer records the whole total on an order whose refund a person still owes
   // the buyer (settle-pending-refund.ts), so a decided status and a full recorded amount
   // arrive together. Read separately each looks answered - the status says a decision

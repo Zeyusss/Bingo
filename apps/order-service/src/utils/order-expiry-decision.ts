@@ -38,6 +38,7 @@ import {
 } from "@packages/utils/reconciliation-work-decisions";
 import { isCancellableDeliveryStatus } from "@packages/utils/delivery-status";
 import { refundOutcome, type RefundOutcome } from "./reconciliation-money";
+import { chargebackLossRecorded } from "@packages/utils/reconciliation-chargeback";
 import { hasRefundOnRecord } from "./refund-on-record";
 import { providerRefundWrite } from "./reconciliation-refund-write";
 import { stampedOrderStatuses } from "./reconciliation-statuses";
@@ -60,6 +61,16 @@ export type ExpiryOrderFacts = {
   refundStatus?: string | null;
   refundedMinor?: number | null;
   refundOwedMinor?: number | null;
+  /**
+   * The bank's loss record, written only by the lost-chargeback close (reconciliation.ts).
+   *
+   * The decision reads it beside the status because "disputed" is the word the dispute handler
+   * writes on the outcome where the bank has already ruled: the status alone cannot say whether
+   * the dispute is still open, and a refusal that says the bank is deciding one it has decided
+   * sends a person looking for a decision that is already made.
+   */
+  chargebackLostAt?: Date | string | null;
+  chargebackLostMinor?: number | null;
   paymentMethod?: string | null;
   paymentIntentId?: string | null;
   userId?: string | null;
@@ -212,9 +223,15 @@ const RETURN_SENTENCE = (order: ExpiryOrderFacts) => {
 // evidence source about money that moved, and it is read before the amount is.
 const REFUND_IN_FLIGHT_STATUSES = ["pending", "manual", "manual_pending", "disputed"];
 
-const REFUND_IN_FLIGHT_SENTENCE = (status: string) =>
+// The loss record is read beside the status, for the reason the type says: on a row that carries
+// it the bank has already returned the money, so the refusal must not tell a person the dispute is
+// still being decided. The refusal itself stands either way - a decision recorded here would still
+// be a refund over a payment the buyer already has back.
+const REFUND_IN_FLIGHT_SENTENCE = (order: ExpiryOrderFacts, status: string) =>
   status === "disputed"
-    ? "This order's payment is under a bank dispute, so the money is not the platform's to refund and a decision here would record a refund over a clawback. The case and refund queues own that order."
+    ? chargebackLossRecorded(order)
+      ? "This order's payment was lost to a chargeback, which is recorded on the order, so the buyer already has the money back and a refund recorded here would pay them twice. The case and refund queues own that order."
+      : "This order's payment is under a bank dispute, so the money is not the platform's to refund and a decision here would record a refund over a clawback. The case and refund queues own that order."
     : `This order's own record says its money is already in the refund path (${status}). Recording a refund here would overwrite an in-flight refund with a settled one, so the refund queue owns that order and this row stays open.`;
 
 const PAYMENT_TAKEN_REFUND_SENTENCE =
@@ -422,7 +439,7 @@ export const planExpiryDecision = (
   // a fully recorded amount beside it does not make the money settled.
   const refundStatus = String(order.refundStatus ?? "");
   if (REFUND_IN_FLIGHT_STATUSES.includes(refundStatus)) {
-    return { arm: "refused", reason: "refund_in_flight", sentence: REFUND_IN_FLIGHT_SENTENCE(refundStatus) };
+    return { arm: "refused", reason: "refund_in_flight", sentence: REFUND_IN_FLIGHT_SENTENCE(order, refundStatus) };
   }
   // One predicate, the outcome's own kind: it already folds "the provider says succeeded" and "the
   // record says the total came back" into one answer, and a second check on the raw reading state is

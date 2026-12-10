@@ -243,6 +243,32 @@ describe("the decision table, one row at a time", () => {
     }
   });
 
+  it("payment_refunded says the chargeback was lost when the loss is recorded, not that a bank is deciding", () => {
+    // "disputed" is the word the dispute handler writes on the outcome where the bank has already
+    // ruled and the platform lost, and it stays on the row until a person records the loss on the
+    // reconciliation queue. The refusal stands either way - a refund recorded here would pay a
+    // buyer who already has the money - but the reason it gives has to be the one that is true.
+    const order = {
+      ...CANCELLED_UNSTAMPED,
+      refundStatus: "disputed",
+      chargebackLostAt: new Date("2026-12-09T10:00:00Z"),
+    };
+    const plan = planExpiryDecision(order, "payment_refunded");
+    expect(plan.arm).toBe("refused");
+    if (plan.arm !== "refused") throw new Error("unreachable");
+    expect(plan.reason).toBe("refund_in_flight");
+    expect(plan.sentence).toContain("was lost to a chargeback, which is recorded on the order");
+    expect(plan.sentence).toContain("would pay them twice");
+    expect(plan.sentence).not.toContain("bank dispute");
+
+    // No loss recorded is a dispute the bank has not decided, and that is the case the present
+    // tense was written for: the read must not take that sentence away.
+    const open = planExpiryDecision({ ...CANCELLED_UNSTAMPED, refundStatus: "disputed" }, "payment_refunded");
+    expect(open.arm).toBe("refused");
+    if (open.arm !== "refused") throw new Error("unreachable");
+    expect(open.sentence).toContain("under a bank dispute");
+  });
+
   it("still_unknown holds, on every state", () => {
     for (const [, order] of STATES) {
       expect(planExpiryDecision(order, "still_unknown")).toEqual({ arm: "held", sentence: HOLD_SENTENCE });

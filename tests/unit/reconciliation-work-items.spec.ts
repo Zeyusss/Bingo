@@ -304,6 +304,45 @@ describe("what each row shows about its decisions", () => {
     expect(nothing.disabledReason).toBe(nothing.sentence);
     expect(nothing.disabledReason).toContain("Paid");
   });
+
+  it("hands the options the bank's loss record, so a lost chargeback is not shown as an open dispute", async () => {
+    // The status cannot carry this: the lost-chargeback close clears `refundStatus` on the paths
+    // that act on one, and a row that reached the close carrying "disputed" keeps the status
+    // beside the loss. An order read without these two columns builds its options from a hole, and
+    // the screen tells a person the bank is still deciding a payment it has already taken.
+    items.findMany.mockResolvedValue([row()]);
+    items.count.mockResolvedValue(1);
+    items.groupBy.mockResolvedValue([]);
+    orders.findMany.mockResolvedValue([
+      {
+        id: "order_1",
+        status: "Paid",
+        total: 450,
+        refundStatus: "disputed",
+        refundedMinor: 0,
+        refundOwedMinor: null,
+        refundSettledBaseMinor: null,
+        needsReconciliationAt: new Date(),
+        reconciliationKind: "payment_unconfirmed_at_expiry",
+        chargebackLostAt: new Date("2026-12-09T10:00:00Z"),
+        chargebackLostMinor: null,
+        user: null,
+        shop: null,
+      },
+    ]);
+
+    const res = response();
+    await getReconciliationWorkItems(req({ query: {} }), res, jest.fn());
+
+    const pageRead = (orders.findMany as jest.Mock).mock.calls
+      .map((call) => call[0])
+      .find((args) => args?.select?.paymentMethod === true);
+    expect(pageRead.select).toMatchObject({ chargebackLostAt: true, chargebackLostMinor: true });
+
+    const refunded = res.body.items[0].options.find((option: any) => option.decision === "payment_refunded");
+    expect(refunded.disabledReason).toContain("was lost to a chargeback, which is recorded on the order");
+    expect(refunded.disabledReason).not.toContain("bank dispute");
+  });
 });
 
 describe("taking a row", () => {

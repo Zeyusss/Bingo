@@ -1333,6 +1333,20 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
       Boolean(unattributed);
     if (blocked) {
       await release();
+      if (state === "disputed" && lostChargeback) {
+        // The status says "disputed" and the loss is recorded: the bank has ruled and returned
+        // the money, which the guard above has already read (lostChargeback). The refusal stands,
+        // because nothing may be sent on this order, but the present tense would name a decision
+        // that has been made. The shared suffix is not used here either: it offers settling the
+        // payment by hand, which is the one exit the hand-payout guard refuses on this row.
+        return {
+          ok: false,
+          code: 409,
+          reason: "order_refund_blocked",
+          message:
+            "The bank has taken this payment back through a chargeback and the loss is recorded on this order, so the buyer already has the money. No refund was issued and the case is still open: decide it as no refund.",
+        };
+      }
       const why =
         state === "disputed"
           ? "The payment on this order is under a bank dispute, so the money is not ours to refund."

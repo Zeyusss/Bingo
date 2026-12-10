@@ -201,6 +201,13 @@ export const getReconciliationWorkItems = async (req: any, res: Response, next: 
             // screen would build its options from a hole: `needsReconciliationAt` is what says the
             // stamp is present, and it is half of every CAS in the applier.
             refundOwedMinor: true,
+            // The bank's loss record, because the status cannot carry it: the lost-chargeback
+            // close writes this and clears `refundStatus` on the paths that act on one, and a row
+            // that reached the close carrying "disputed" keeps the status beside the loss. Without
+            // it the options built below tell a person the bank is still deciding a payment it
+            // has already taken.
+            chargebackLostAt: true,
+            chargebackLostMinor: true,
             deliveryStatus: true,
             needsReconciliationAt: true,
             // The list preview and the decide path both need it: it is what says the stamp is the
