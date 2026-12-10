@@ -194,6 +194,13 @@ type CronJobRow = {
   // last completed one reads Overdue while it is working (row 1387).
   runningSince: string | null;
   errorMessage?: string;
+  // What the last run reported about its own work, when it reported anything. A
+  // sweep that asked 25 payments and could not read one records Success, and that
+  // word is true - the run finished - so the number that says the run was not
+  // entirely clean lives here rather than in a status of its own (register 1687).
+  // The same Redis read that produced the status already carried it; nothing on
+  // the page rendered it.
+  lastDetails?: Record<string, unknown>;
 };
 
 // Last run of a job, as recorded by the service that runs it. A job that has not
@@ -205,6 +212,7 @@ const getJobStatus = async (
   lastRun: Date | null;
   lastDuration: number | null;
   errorMessage?: string;
+  lastDetails?: Record<string, unknown>;
 }> => {
   const last = await getLastJobRun(jobId);
   if (!last) {
@@ -215,6 +223,10 @@ const getJobStatus = async (
     lastRun: new Date(last.startedAt),
     lastDuration: last.durationMs,
     ...(last.error ? { errorMessage: last.error } : {}),
+    // Passed through as the job wrote it. The page decides what it can render: most
+    // jobs report counts that are not about readability at all, and a row that
+    // grows a number it cannot explain is worse than one that shows the word alone.
+    ...(last.details && typeof last.details === "object" ? { lastDetails: last.details } : {}),
   };
 };
 

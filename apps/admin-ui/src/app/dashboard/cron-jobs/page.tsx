@@ -32,6 +32,10 @@ interface CronJob {
   intervalMs: number | null;
   runningSince: string | null;
   errorMessage?: string;
+  // What the last run said about its own work. A run that finished but could not
+  // read everything it asked records Success, and Success is true; the number that
+  // says so lives here (register 1687).
+  lastDetails?: Record<string, unknown> | null;
 }
 
 interface PaginationData {
@@ -230,7 +234,17 @@ export default function CronJobsPage() {
       const response = await fetch(`/admin/api/cron-jobs/details/${job.id}`);
       if (response.ok) {
         const data = await response.json();
-        setSelectedJob({ ...job, ...data.data.job });
+        // The count belongs to the last run, and both reads answer with the same row:
+        // the details endpoint builds its job with the builder the list uses, so its
+        // lastDetails is the same value. Nothing here reads a second place for it -
+        // an executionHistory entry carries the same run's details under a different
+        // key, and taking the count from there would make the panel and the row two
+        // sources for one number.
+        setSelectedJob({
+          ...job,
+          ...data.data.job,
+          lastDetails: data.data.job?.lastDetails ?? job.lastDetails ?? null,
+        });
         setShowJobDetails(true);
       } else {
         toast.error('Failed to fetch job details');
@@ -241,7 +255,39 @@ export default function CronJobsPage() {
     }
   };
 
-  const getStatusBadge = (status: string) => {
+  /**
+   * How much of its own work the last run could not read, when the run says.
+   *
+   * The details are the only place the number exists: a sweep that asked 25 payments
+   * and could not read one records Success, which is true - the run finished - and
+   * then looks on this page exactly like a run that read all 25. The count is what
+   * tells them apart, and it sits beside the word rather than replacing it, because
+   * "finished" and "finished cleanly" are two facts and only one of them has a word.
+   *
+   * Null for every job whose details do not carry the pair: most jobs report counts
+   * that are not about readability, and a row that grows a number it cannot explain
+   * is worse than one that shows the word alone.
+   */
+  const unreadableOf = (details?: Record<string, unknown> | null) => {
+    const asked = details?.asked;
+    const failed = details?.failed;
+    if (typeof asked !== "number" || typeof failed !== "number") return null;
+    if (!Number.isInteger(asked) || !Number.isInteger(failed)) return null;
+    if (asked <= 0 || failed < 0 || failed > asked) return null;
+    return { asked, failed };
+  };
+
+  // Where the badge is drawn decides how much it says. The row is read at a glance,
+  // so its badge carries the count only when the run succeeded and something inside
+  // it did not: a clean run stays the plain word, and "Failed" already says failed.
+  // The details panel is where someone has gone to look, so there the number is
+  // shown for a failed run too - failing with 25 of 25 unreadable is not the same
+  // failure as failing after reading everything.
+  const getStatusBadge = (
+    status: string,
+    details?: Record<string, unknown> | null,
+    where: "row" | "panel" = "row"
+  ) => {
     // Four states have to be told apart at a glance, so the palette is picked as a
     // set and measured rather than by name: green means it worked, red means it
     // failed, amber means it stopped, and Pending - "never ran", which is not a
@@ -260,11 +306,22 @@ export default function CronJobsPage() {
     
     const config = statusConfig[status as keyof typeof statusConfig];
     const Icon = config?.icon || Clock;
-    
+
+    // Only where the word is the last run's own word. Running, Overdue and Pending
+    // describe the job now, not the run whose details these are, so a count beside
+    // them would be a fact about a different run.
+    const unreadable = unreadableOf(details);
+    const besideTheWord =
+      unreadable !== null &&
+      unreadable.failed > 0 &&
+      (status === "Success" || (where === "panel" && status === "Failed"));
+
     return (
-      <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${config?.color || 'bg-gray-100 text-gray-800'}`}>
+      <span className={`inline-flex items-center whitespace-nowrap px-2.5 py-0.5 rounded-full text-xs font-medium ${config?.color || 'bg-gray-100 text-gray-800'}`}>
         <Icon className="w-3 h-3 mr-1" />
-        {status}
+        {besideTheWord
+          ? `${status} - ${unreadable.failed} of ${unreadable.asked} unreadable`
+          : status}
       </span>
     );
   };
@@ -538,7 +595,7 @@ export default function CronJobsPage() {
                   cronJobs.map((job) => {
                     const CategoryIcon = getCategoryIcon(job.category);
                     return (
-                      <tr key={job.id} className="hover:bg-gray-50">
+                      <tr key={job.id} className="hover:bg-gray-50" data-testid="cron-job-row">
                         <td className="px-4 py-4">
                           <div className="flex items-center">
                             <div className="p-2 bg-gray-100 rounded-lg mr-3 flex-shrink-0">
@@ -551,7 +608,7 @@ export default function CronJobsPage() {
                           </div>
                         </td>
                         <td className="px-3 py-4">
-                          {getStatusBadge(job.status)}
+                          {getStatusBadge(job.status, job.lastDetails)}
                           {job.status === "Overdue" && job.lastStatus ? (
                             <div className="mt-1 text-xs text-gray-600">
                               {`last run ${job.lastStatus.toLowerCase()}`}
@@ -839,7 +896,10 @@ export default function CronJobsPage() {
                   <p><span className="font-medium">Category:</span> {selectedJob.category}</p>
                   <p><span className="font-medium">Schedule:</span> {selectedJob.schedule}</p>
                   <p><span className="font-medium">Frequency:</span> {selectedJob.frequency}</p>
-                  <p><span className="font-medium">Status:</span> {getStatusBadge(selectedJob.status)}</p>
+                  <p>
+                    <span className="font-medium">Status:</span>{" "}
+                    {getStatusBadge(selectedJob.status, selectedJob.lastDetails, "panel")}
+                  </p>
                 </div>
               </div>
               

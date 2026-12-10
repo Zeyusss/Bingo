@@ -97,6 +97,33 @@ const rows = async () => {
   return res.json.mock.calls[0][0].data.jobs;
 };
 
+// Register 1687: the count a run reports about its own work has to reach the page, and
+// the status read is where it already was - getLastJobRun returns the run, details and
+// all. It was dropped here, so the badge could only ever say the word.
+it("passes the last run's own details through to the row, so the badge can count them", async () => {
+  (getLastJobRun as jest.Mock).mockImplementation(async (id: string) =>
+    id === "order_mark_abandoned"
+      ? {
+          status: "Success",
+          startedAt: new Date(Date.now() - 60_000).toISOString(),
+          durationMs: 1200,
+          details: { asked: 25, failed: 1 },
+        }
+      : null
+  );
+
+  const jobs = await rows();
+  const abandoned = jobs.find((job: any) => job.id === "order_mark_abandoned");
+  expect(abandoned.lastDetails).toEqual({ asked: 25, failed: 1 });
+  // The word is still the run's own word: the count does not become a status.
+  expect(abandoned.status).toBe("Success");
+
+  // A run that reported nothing leaves the field off rather than sending an empty
+  // object, so the page shows the word alone instead of a badge that counts nothing.
+  const caseSweep = jobs.find((job: any) => job.id === "case_sweep");
+  expect(caseSweep.lastDetails).toBeUndefined();
+});
+
 it("lists each job once, not once per id spelling", async () => {
   const jobs = await rows();
   expect(jobs).toHaveLength(3);

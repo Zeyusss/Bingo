@@ -77,6 +77,181 @@ afterEach(() => {
   jest.restoreAllMocks();
 });
 
+// Register 1687: a run that finished but could not read part of its own work records
+// Success, and Success is true. What the word cannot say is whether the run read
+// everything it asked, and that number was in the details with nothing rendering it -
+// so a sweep that asked 25 payments and could not read 1 looked on this page exactly
+// like a run that read all 25.
+const withDetails = (details: any, status = "Success", id = "dispute_stamp_sweep") => ({
+  ...job,
+  id,
+  name: "Dispute stamp sweep",
+  status,
+  lastDetails: details,
+});
+
+const serve = (jobs: any[]) => {
+  const fetchMock = jest.fn((url: string) => {
+    if (url.startsWith("/admin/api/cron-jobs/all"))
+      return jsonOk({
+        success: true,
+        data: {
+          jobs,
+          pagination: { currentPage: 1, totalPages: 1, totalItems: jobs.length, itemsPerPage: 10, hasNext: false, hasPrev: false },
+          stats: { total: jobs.length, active: jobs.length, successful: jobs.length, failed: 0, running: 0, pending: 0, categories: {} },
+          recordFailures: { rows: [], readError: null },
+        },
+      });
+    if (url === "/admin/api/cron-jobs/stats") return jsonOk(statsResponse);
+    if (url === "/admin/api/cron-jobs/categories") return jsonOk({ success: true, data: [] });
+    return jsonOk(healthy);
+  });
+  (global as any).fetch = fetchMock;
+};
+
+it("prints how much of its own work a finished run could not read, beside the word", async () => {
+  serve([withDetails({ asked: 25, failed: 1 })]);
+
+  render(<CronJobsPage />);
+
+  const row = await screen.findByTestId("cron-job-row");
+  // The word stays the word, and the count sits beside it: no third state, and no
+  // second source for "Success".
+  expect(row.textContent).toContain("Success - 1 of 25 unreadable");
+});
+
+it("leaves a clean run plain, so the counted row is the one that stands out", async () => {
+  // A suffix on every clean row is the language of failure spent on a healthy run,
+  // and on a table of twelve clean rows it is twelve readings to find the one that
+  // matters. The two runs still do not look the same: one carries the count, the
+  // other is the plain word.
+  serve([withDetails({ asked: 25, failed: 0 })]);
+
+  render(<CronJobsPage />);
+
+  const row = await screen.findByTestId("cron-job-row");
+  expect(row.textContent).toContain("Success");
+  expect(row.textContent).not.toContain("unreadable");
+});
+
+it("shows the word alone when the run's details carry no count", async () => {
+  // Most jobs return details, and none of them should grow a badge: these counts are
+  // not about readability at all.
+  serve([withDetails({ deleted: 4, refreshed: 12 }, "Success", "order_mark_abandoned")]);
+
+  render(<CronJobsPage />);
+
+  const row = await screen.findByTestId("cron-job-row");
+  expect(row.textContent).toContain("Success");
+  expect(row.textContent).not.toContain("unreadable");
+});
+
+it("shows the word alone when the numbers are not a count of anything", async () => {
+  // Half a payment is not a payment: a fractional or impossible pair would put a
+  // number on the row that no run could have produced.
+  for (const details of [{ asked: 25.5, failed: 1 }, { asked: 25, failed: 26 }, { asked: 0, failed: 0 }, { asked: "25", failed: 1 }]) {
+    serve([withDetails(details)]);
+    render(<CronJobsPage />);
+
+    const row = await screen.findByTestId("cron-job-row");
+    expect(row.textContent).toContain("Success");
+    expect(row.textContent).not.toContain("unreadable");
+    cleanup();
+  }
+});
+
+it("shows the word alone when the badge is about the job now, not the run", async () => {
+  // Overdue describes the job at this moment; the details belong to the run that
+  // stopped, so a count beside "Overdue" would be a fact about something else.
+  serve([withDetails({ asked: 25, failed: 1 }, "Overdue")]);
+
+  render(<CronJobsPage />);
+
+  const row = await screen.findByTestId("cron-job-row");
+  expect(row.textContent).toContain("Overdue");
+  expect(row.textContent).not.toContain("unreadable");
+});
+
+it("shows the same count in the details panel, from the same row the list read", async () => {
+  const row = withDetails({ asked: 25, failed: 1 });
+  const fetchMock = jest.fn((url: string) => {
+    if (url.startsWith("/admin/api/cron-jobs/all"))
+      return jsonOk({
+        success: true,
+        data: {
+          jobs: [row],
+          pagination: { currentPage: 1, totalPages: 1, totalItems: 1, itemsPerPage: 10, hasNext: false, hasPrev: false },
+          stats: { total: 1, active: 1, successful: 1, failed: 0, running: 0, pending: 0, categories: {} },
+          recordFailures: { rows: [], readError: null },
+        },
+      });
+    if (url === "/admin/api/cron-jobs/stats") return jsonOk(statsResponse);
+    if (url === "/admin/api/cron-jobs/categories") return jsonOk({ success: true, data: [] });
+    if (url.startsWith("/admin/api/cron-jobs/details/"))
+      return jsonOk({
+        success: true,
+        data: {
+          job: row,
+          // The run's details are also in the history, under a key of their own.
+          // The panel must not prefer that copy: one number, one source.
+          executionHistory: [{ id: "exec_1", startTime: "2026-12-06T15:05:00.000Z", endTime: "2026-12-06T15:05:01.200Z", status: "Success", duration: 1200, details: {} }],
+          recentLogs: [],
+          performance: {},
+        },
+      });
+    return jsonOk(healthy);
+  });
+  (global as any).fetch = fetchMock;
+
+  render(<CronJobsPage />);
+
+  const rowEl = await screen.findByTestId("cron-job-row");
+  expect(rowEl.textContent).toContain("Success - 1 of 25 unreadable");
+
+  fireEvent.click(screen.getByRole("button", { name: /view/i }));
+
+  const panel = await screen.findByText(/Job Details: Dispute stamp sweep/);
+  const dialog = panel.parentElement?.parentElement as HTMLElement;
+  await waitFor(() => expect(dialog.textContent).toContain("Success - 1 of 25 unreadable"));
+});
+
+it("says failed and nothing else on the row, and keeps the count for the panel", async () => {
+  // "Failed - 25 of 25 unreadable" repeats what the word already says, and a failed
+  // badge is failed. The number belongs where someone has gone to look, because a
+  // failure that read nothing is not the same failure as one that read everything.
+  const row = withDetails({ asked: 25, failed: 25 }, "Failed");
+  const fetchMock = jest.fn((url: string) => {
+    if (url.startsWith("/admin/api/cron-jobs/all"))
+      return jsonOk({
+        success: true,
+        data: {
+          jobs: [row],
+          pagination: { currentPage: 1, totalPages: 1, totalItems: 1, itemsPerPage: 10, hasNext: false, hasPrev: false },
+          stats: { total: 1, active: 1, successful: 0, failed: 1, running: 0, pending: 0, categories: {} },
+          recordFailures: { rows: [], readError: null },
+        },
+      });
+    if (url === "/admin/api/cron-jobs/stats") return jsonOk(statsResponse);
+    if (url === "/admin/api/cron-jobs/categories") return jsonOk({ success: true, data: [] });
+    if (url.startsWith("/admin/api/cron-jobs/details/"))
+      return jsonOk({ success: true, data: { job: row, executionHistory: [], recentLogs: [], performance: {} } });
+    return jsonOk(healthy);
+  });
+  (global as any).fetch = fetchMock;
+
+  render(<CronJobsPage />);
+
+  const rowEl = await screen.findByTestId("cron-job-row");
+  expect(rowEl.textContent).toContain("Failed");
+  expect(rowEl.textContent).not.toContain("unreadable");
+
+  fireEvent.click(screen.getByRole("button", { name: /view/i }));
+
+  const heading = await screen.findByText(/Job Details: Dispute stamp sweep/);
+  const dialog = heading.parentElement?.parentElement as HTMLElement;
+  await waitFor(() => expect(dialog.textContent).toContain("Failed - 25 of 25 unreadable"));
+});
+
 it("lists a run that could not be recorded, with the fields that were dropped", async () => {
   mockFetch(
     {
