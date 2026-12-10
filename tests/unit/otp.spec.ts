@@ -1,22 +1,55 @@
+// A Redis double with the two shapes the code store uses: SET ... EX NX, which
+// writes only into an empty slot, and a TTL, so "a live code" here means a live
+// key and not a flag kept somewhere beside it.
 const store = new Map<string, string>();
+const expiresAt = new Map<string, number>();
+// The double's clock, moved by the spec that needs time to pass. Global timers
+// stay real: the code under test never waits on one, and a spec that replaces
+// them for its own convenience leaves handles behind for the rest of the run.
+let nowMs = Date.now();
+const now = () => nowMs;
+
+const isLive = (k: string) => {
+  const at = expiresAt.get(k);
+  if (at !== undefined && at <= now()) {
+    store.delete(k);
+    expiresAt.delete(k);
+    return false;
+  }
+  return store.has(k);
+};
 
 jest.mock("@packages/libs/redis", () => ({
   __esModule: true,
   default: {
-    get: jest.fn(async (k: string) => store.get(k) ?? null),
-    set: jest.fn(async (k: string, v: any) => {
+    get: jest.fn(async (k: string) => (isLive(k) ? store.get(k) ?? null : null)),
+    set: jest.fn(async (k: string, v: unknown, ...args: unknown[]) => {
+      const options = args.map((a) => String(a).toUpperCase());
+      // NX on a live key is the one case that answers without writing.
+      if (options.includes("NX") && isLive(k)) return null;
       store.set(k, String(v));
+      const ex = options.indexOf("EX");
+      if (ex >= 0) expiresAt.set(k, now() + Number(args[ex + 1]) * 1000);
+      else expiresAt.delete(k);
       return "OK";
     }),
     incr: jest.fn(async (k: string) => {
-      const next = Number(store.get(k) ?? 0) + 1;
+      const next = Number((isLive(k) ? store.get(k) : undefined) ?? 0) + 1;
       store.set(k, String(next));
       return next;
     }),
-    expire: jest.fn(async () => 1),
+    expire: jest.fn(async (k: string, seconds: number) => {
+      if (store.has(k)) expiresAt.set(k, now() + Number(seconds) * 1000);
+      return 1;
+    }),
     del: jest.fn(async (...keys: string[]) => {
       let n = 0;
-      for (const k of keys) if (store.delete(k)) n++;
+      for (const k of keys) {
+        if (store.delete(k)) {
+          expiresAt.delete(k);
+          n++;
+        }
+      }
       return n;
     }),
   },
@@ -39,6 +72,8 @@ const email = "a@b.c";
 
 beforeEach(() => {
   store.clear();
+  expiresAt.clear();
+  nowMs = Date.now();
   jest.clearAllMocks();
 });
 
@@ -119,6 +154,96 @@ describe("OTP", () => {
     await expect(
       checkOtpRestrictions(email, "register", "1.2.3.4"),
     ).rejects.toThrow("wait for 1 minute");
+  });
+
+  describe("a code that is already live", () => {
+    // The send routes are unauthenticated, and the budget in front of them is
+    // keyed by the caller's address (otpKey), so a caller who knows an address
+    // spends its own allowance into that address's slot. The slot itself carried
+    // no caller address, so every send replaced the code the owner was holding.
+    it("is not replaced by a send from another address", async () => {
+      await sendOtp(email, "A", "tpl", "register", "1.2.3.4");
+      const firstCode = (sendEmail as jest.Mock).mock.calls[0][3].otp;
+
+      // A second caller: its own bucket, so the throttle lets it through.
+      await expect(
+        sendOtp(email, "A", "tpl", "register", "5.6.7.8"),
+      ).resolves.toBeUndefined();
+
+      // The code the owner is holding still opens the account.
+      await expect(
+        verifyUserRegistrationOtp(email, firstCode, "register", "9.9.9.9"),
+      ).resolves.toBeUndefined();
+      // The refusal is silent: the caller is answered exactly as a send answers.
+      expect(sendEmail).toHaveBeenCalledTimes(1);
+    });
+
+    it("is in the slot before the mail is handed to the provider", async () => {
+      (sendEmail as jest.Mock).mockImplementationOnce(
+        async (_to: string, _subject: string, _tpl: string, data: { otp: string }) => {
+          expect(store.get(`otp:register:${email}`)).toBe(data.otp);
+          return true;
+        },
+      );
+      await sendOtp(email, "A", "tpl", "register", "1.2.3.4");
+      expect(sendEmail).toHaveBeenCalledTimes(1);
+    });
+
+    it("a refused send does not extend the live code's expiry", async () => {
+      // The refusal is a claim that did not happen, not a claim renewed. A later
+      // edit that adds an expire on the refusal arm, because keeping a live code
+      // alive feels helpful, would hand the caller control of the owner's window.
+      const written = new Date("2026-12-10T10:00:00Z");
+      nowMs = written.getTime();
+      await sendOtp(email, "A", "tpl", "register", "1.2.3.4");
+      const firstCode = (sendEmail as jest.Mock).mock.calls[0][3].otp;
+      const writtenExpiry = expiresAt.get(`otp:register:${email}`);
+      // The code the owner holds is good for five minutes, which is what the
+      // slot's expiry is asked for.
+      expect(writtenExpiry).toBe(written.getTime() + 300 * 1000);
+
+      // A second caller arrives with 200 of those seconds left.
+      nowMs = new Date("2026-12-10T10:03:20Z").getTime();
+      await sendOtp(email, "A", "tpl", "register", "5.6.7.8");
+
+      // The refusal wrote nothing: same code in the slot, same expiry on it.
+      expect(store.get(`otp:register:${email}`)).toBe(firstCode);
+      expect(expiresAt.get(`otp:register:${email}`)).toBe(writtenExpiry);
+
+      // And the slot is gone 300 seconds after it was written, not after the refusal.
+      nowMs = new Date("2026-12-10T10:05:01Z").getTime();
+      await expect(
+        verifyUserRegistrationOtp(email, firstCode, "register", "9.9.9.9"),
+      ).rejects.toThrow("Invalid or expired OTP");
+
+      // A send after the expiry is not refused by the slot that just lapsed.
+      await sendOtp(email, "A", "tpl", "register", "5.6.7.8");
+      expect(sendEmail).toHaveBeenCalledTimes(2);
+    });
+
+    it("is not left behind when the provider refuses the mail", async () => {
+      (sendEmail as jest.Mock).mockResolvedValueOnce(false);
+      await expect(
+        sendOtp(email, "A", "tpl", "register", "1.2.3.4"),
+      ).rejects.toThrow("Failed to send OTP email");
+      expect(store.has(`otp:register:${email}`)).toBe(false);
+
+      // A slot nobody was mailed a code for would answer the owner's next
+      // request with silence for the code's whole lifetime.
+      await sendOtp(email, "A", "tpl", "register", "5.6.7.8");
+      const code = (sendEmail as jest.Mock).mock.calls[1][3].otp;
+      await expect(
+        verifyUserRegistrationOtp(email, code, "register", "1.2.3.4"),
+      ).resolves.toBeUndefined();
+    });
+
+    it("is not left behind when the provider throws", async () => {
+      (sendEmail as jest.Mock).mockRejectedValueOnce(new Error("smtp down"));
+      await expect(
+        sendOtp(email, "A", "tpl", "register", "1.2.3.4"),
+      ).rejects.toThrow("smtp down");
+      expect(store.has(`otp:register:${email}`)).toBe(false);
+    });
   });
 
   it("a wrong length code is just wrong", async () => {

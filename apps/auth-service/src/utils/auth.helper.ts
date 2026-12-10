@@ -106,6 +106,16 @@ export const validateRegistrationData = (
 const otpKey = (name: string, scope: string, email: string, ip: string) =>
   `otp_${name}:${scope}:${email}:${ip || "unknown"}`;
 
+// The slot one live code lives in: one per purpose, per address. The write, the read
+// and the failed-send delete all go through this builder. The template used to be
+// spelled out at each of those three places, and a slot written under one spelling and
+// cleared under another is a slot that outlives its code.
+export const otpCodeKey = (scope: string, email: string) =>
+  `otp:${scope}:${email}`;
+
+// How long a code stays usable, and therefore how long its slot is held.
+const OTP_TTL_SECONDS = 300;
+
 export const checkOtpRestrictions = async (
   email: string,
   scope = "default",
@@ -163,8 +173,9 @@ export const verifyUserRegistrationOtp = async (
 ) => {
   // One code per purpose. A single `otp:<email>` key meant a password-reset
   // code could be replayed at the registration endpoint, creating a seller
-  // account on someone else's email.
-  const otpStoreKey = `otp:${scope}:${email}`;
+  // account on someone else's email. The same builder writes it, so the read
+  // here and the write in sendOtp cannot drift apart.
+  const otpStoreKey = otpCodeKey(scope, email);
   const cachedOtp = await redis.get(otpStoreKey);
   if (!cachedOtp) {
     throw new ValidationError("Invalid or expired OTP");
@@ -210,14 +221,48 @@ export const sendOtp = async (
   ip = "",
 ) => {
   const otp = crypto.randomInt(100000, 1000000).toString();
-  const sent = await sendEmail(email, "Your OTP Code", template, { otp, name });
+  const otpStoreKey = otpCodeKey(scope, email);
+  // Claim the slot before the mail goes out, and only while it is empty. Every
+  // route that sends a code here is unauthenticated, and the budget in front of
+  // them is keyed by the caller's address, so a caller who knows an address can
+  // spend its own allowance into that address's slot: a plain write let them
+  // replace the code its owner was about to enter with one they cannot read.
+  // SET NX settles the claim in one round trip, so two sends racing for an empty
+  // slot cannot both go on to mail a code.
+  const claimed = await redis.set(
+    otpStoreKey,
+    otp,
+    "EX",
+    OTP_TTL_SECONDS,
+    "NX",
+  );
+  if (!claimed) {
+    // The owner already holds a live code, and it is not this one. Answering
+    // differently would say which addresses are holding one, so the caller is
+    // answered exactly as a send answers and no second mail goes out. The live
+    // code keeps the expiry it was written with: the refusal does not extend it.
+    return;
+  }
+  let sent = false;
+  try {
+    sent = await sendEmail(email, "Your OTP Code", template, { otp, name });
+  } finally {
+    // The slot is written before the send, so a send that does not go through has
+    // to take it back: a slot holding a code nobody received refuses its owner a
+    // new one for the code's whole lifetime, which is worse than the replacement
+    // this prevents. It runs in `finally` so the throw below, and a throw from the
+    // mail provider, both clear it first.
+    if (!sent) await redis.del(otpStoreKey);
+  }
   if (!sent) {
     throw new ValidationError(
       "Failed to send OTP email. Please try again later.",
     );
   }
-  await redis.set(`otp:${scope}:${email}`, otp, "EX", 300);
   // Same scoped key checkOtpRestrictions reads, or the resend cooldown is dead.
+  // Set only on a send that happened: a refused or failed one mailed nothing, and
+  // spending the caller's cooldown for it would slow its next real attempt without
+  // a mail behind it.
   await redis.set(otpKey("cooldown", scope, email, ip), "true", "EX", 60);
 };
 
