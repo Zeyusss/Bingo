@@ -129,7 +129,6 @@ import {
   resolveDeliveryDispute,
 } from "../../apps/order-service/src/controllers/order/orders";
 
-const db = prismaMock as any;
 const cache = redis as any;
 const log = mockJobLogger;
 
@@ -886,7 +885,7 @@ describe("row 601: the three writes in runOrderNotifications read their counts",
       (row: any) => row.title === "Order confirmation could not be sent",
     );
     expect(gaveUp).toBeDefined();
-    expect(gaveUp.receiverId).toBe("admin-1");
+    expect(gaveUp?.receiverId).toBe("admin-1");
     expect(deps.double.rows.orders[0].notifyAbandonedAt).toBeTruthy();
   });
 });
