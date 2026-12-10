@@ -206,9 +206,9 @@ export const ReconciliationWorkQueue: React.FC<WorkQueueProps> = ({
         it, no payment cancels it, and a refund cancels it with the money its record already shows.
         An option this order cannot take is shown with the reason rather than hidden.
       </p>
-      <div className="overflow-x-auto rounded-lg border border-gray-200 bg-white">
-        <table className="min-w-full text-sm">
-          <thead className="bg-gray-50 text-left text-xs uppercase tracking-wide text-gray-500">
+      <div className="overflow-x-auto rounded-lg border border-gray-200 bg-white max-[1439px]:overflow-visible max-[1439px]:border-0 max-[1439px]:bg-transparent">
+        <table className="min-w-full text-sm max-[1439px]:block">
+          <thead className="bg-gray-50 text-left text-xs uppercase tracking-wide text-gray-500 max-[1439px]:hidden">
             <tr>
               <th className="px-4 py-3">Order</th>
               <th className="px-4 py-3">Why it is here</th>
@@ -217,13 +217,17 @@ export const ReconciliationWorkQueue: React.FC<WorkQueueProps> = ({
               <th className="px-4 py-3">Decision</th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-gray-100">
+          <tbody className="divide-y divide-gray-100 max-[1439px]:block max-[1439px]:divide-y-0">
             {items.map((item) => {
               const due = dueState(item.dueAt, now);
               const isOpen = draft?.id === item.id;
               return (
-                <tr key={item.id} data-testid={`work-item-${item.id}`}>
-                  <td className="px-4 py-3 align-top">
+                <tr
+                  key={item.id}
+                  data-testid={`work-item-${item.id}`}
+                  className="max-[1439px]:mb-3 max-[1439px]:grid max-[1439px]:grid-cols-[minmax(0,1fr)_auto] max-[1439px]:gap-x-4 max-[1439px]:gap-y-1 max-[1439px]:rounded-xl max-[1439px]:border max-[1439px]:border-gray-200 max-[1439px]:bg-white max-[1439px]:p-4"
+                >
+                  <td className="px-4 py-3 align-top max-[1439px]:col-start-1 max-[1439px]:row-start-1 max-[1439px]:px-0 max-[1439px]:py-0">
                     <div className="font-medium text-gray-900">{item.subjectId}</div>
                     <div className="text-xs text-gray-500">
                       {item.order
@@ -231,7 +235,7 @@ export const ReconciliationWorkQueue: React.FC<WorkQueueProps> = ({
                         : "the order row is gone; the queue row is the only record"}
                     </div>
                   </td>
-                  <td className="px-4 py-3 align-top text-gray-700">
+                  <td className="px-4 py-3 align-top text-gray-700 max-[1439px]:col-span-2 max-[1439px]:row-start-2 max-[1439px]:px-0 max-[1439px]:py-0 max-[1439px]:text-xs max-[1439px]:before:mr-1 max-[1439px]:before:text-gray-500 max-[1439px]:before:content-['Why']">
                     <div>{item.whyItIsHere ?? reasonSentence(item.reasonCode)}</div>
                     {item.held ? (
                       <div className="mt-1 rounded bg-amber-50 px-2 py-1 text-xs text-amber-800">
@@ -240,7 +244,7 @@ export const ReconciliationWorkQueue: React.FC<WorkQueueProps> = ({
                       </div>
                     ) : null}
                   </td>
-                  <td className="px-4 py-3 align-top">
+                  <td className="px-4 py-3 align-top max-[1439px]:col-start-2 max-[1439px]:row-start-1 max-[1439px]:px-0 max-[1439px]:py-0 max-[1439px]:text-right max-[1439px]:text-xs">
                     <span
                       className={
                         due.overdue
@@ -252,7 +256,7 @@ export const ReconciliationWorkQueue: React.FC<WorkQueueProps> = ({
                       {due.label}
                     </span>
                   </td>
-                  <td className="px-4 py-3 align-top text-gray-700">
+                  <td className="px-4 py-3 align-top text-gray-700 max-[1439px]:col-start-1 max-[1439px]:row-start-3 max-[1439px]:px-0 max-[1439px]:py-0 max-[1439px]:text-xs max-[1439px]:before:mr-1 max-[1439px]:before:text-gray-500 max-[1439px]:before:content-['Owner:']">
                     {item.ownerId ? (
                       <span title={item.ownerId}>Taken</span>
                     ) : (
@@ -266,7 +270,7 @@ export const ReconciliationWorkQueue: React.FC<WorkQueueProps> = ({
                       </button>
                     )}
                   </td>
-                  <td className="px-4 py-3 align-top">
+                  <td className="px-4 py-3 align-top max-[1439px]:col-span-2 max-[1439px]:row-start-4 max-[1439px]:mt-2 max-[1439px]:border-t max-[1439px]:border-gray-100 max-[1439px]:px-0 max-[1439px]:pb-0 max-[1439px]:pt-3">
                     {isOpen ? (
                       <div className="space-y-2">
                         {/* The options arrive from the route with the order state each produces, so a
