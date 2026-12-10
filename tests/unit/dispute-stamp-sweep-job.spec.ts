@@ -1,17 +1,41 @@
-// The job's own body, not only the pure function it calls.
+// The job's own body, run the way the cron runs it: through `trackedRun`.
 //
-// The failure this covers is the one a fake of the sweep can never show: the job hands
-// the sweep `(stripe as any).disputes`, and a client without that member type-checks and
-// then throws on the first payment. Read per payment, that is one warning and no stamp,
-// every twenty minutes, with the run recorded as a success - so a sweep that stamps
-// nothing looks exactly like a sweep with nothing to stamp. The body has to refuse it
-// once and record a failed run.
+// Two failures live in this file and neither is visible in the sweep's return value.
 //
-// The sweep itself registers crons at import, so the body is exported with its
-// dependencies and exercised here directly.
+// The first is the one a fake of the sweep can never show: the job hands the sweep
+// `(stripe as any).disputes`, and a client without that member type-checks and then
+// throws on the first payment. Read per payment, that is one warning and no stamp, every
+// twenty minutes, with the run recorded as a success - so a sweep that stamps nothing
+// looks exactly like a sweep with nothing to stamp. The body has to refuse it once.
+//
+// The second is the shape of the record. `trackedRun` writes Success for anything the
+// body returns and Failed only for what it throws, and the dashboard reads that status
+// and nothing else. A body that returns `{ details: { failed: true } }` is therefore
+// recorded as a success carrying a field nothing reads, so a case that asserts the
+// returned object pins that shape instead of the run an operator sees. These cases
+// assert what reaches `recordJobRun`, which is what the dashboard reads.
+//
+// The sweep itself registers crons at import, so `scheduleJob` is stubbed to hand back
+// the handler it is given: the exported job is then the same tracked run the cron calls.
 jest.mock("node-cron", () => ({
   __esModule: true,
   default: { schedule: jest.fn(() => ({ stop: jest.fn(), start: jest.fn() })) },
+}));
+
+jest.mock("@packages/libs/lifecycle", () => ({
+  __esModule: true,
+  scheduleJob: (_name: string, _expression: string, handler: unknown) => handler,
+}));
+
+// The run's own record is the claim here, so it is a mock this file can read.
+const mockRecordJobRun = jest.fn().mockResolvedValue(undefined);
+jest.mock("@packages/libs/job-runs", () => ({
+  __esModule: true,
+  recordJobRun: (...args: unknown[]) => mockRecordJobRun(...args),
+  recordJobStart: jest.fn(),
+  clearJobStart: jest.fn(),
+  refreshJobStart: jest.fn(),
+  runningHeartbeatOf: () => ({ heartbeatMs: 60_000 }),
 }));
 
 jest.mock("@packages/libs/prisma", () => ({
@@ -37,8 +61,10 @@ jest.mock("@packages/libs/ratings/standing-reviews", () => ({
   refreshRatingsForOrder: jest.fn(),
 }));
 
+// One shared object, so a case can read what the job's own module-level logger said.
+const mockJobLogger = { info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() };
 jest.mock("@packages/libs/logs/structured-logger", () => ({
-  createLogger: () => ({ info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() }),
+  createLogger: () => mockJobLogger,
 }));
 
 jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
@@ -50,36 +76,93 @@ jest.mock("../../apps/order-service/src/utils/stock-reservation", () => ({
   RESERVATION_MS: 15 * 60 * 1000,
 }));
 
-import { runDisputeStampSweepJob } from "../../apps/order-service/src/jobs/order-lifecycle.job";
+import prisma from "@packages/libs/prisma";
+import { stripe } from "../../apps/order-service/src/controllers/order/shared";
+import { disputeStampSweepJob } from "../../apps/order-service/src/jobs/order-lifecycle.job";
 
-const makeDeps = (overrides: Record<string, unknown> = {}) => {
-  const findMany = jest.fn().mockResolvedValue([]);
-  const updateMany = jest.fn().mockResolvedValue({ count: 0 });
-  const logger = { info: jest.fn(), warning: jest.fn(), error: jest.fn() };
-  return {
-    orders: { findMany, updateMany },
-    disputes: { list: jest.fn().mockResolvedValue({ data: [] }) },
-    logger,
-    ...overrides,
-    // kept reachable for the assertions
-    findMany,
-    updateMany,
-    error: logger.error,
-    warning: logger.warning,
-  };
+// `scheduleJob` is stubbed above to hand back its handler, so the exported job is the
+// tracked run itself. Its declared type is node-cron's ScheduledTask, which is the thing
+// the stub replaced.
+const runSweep = disputeStampSweepJob as unknown as () => Promise<void>;
+
+const db = prisma as any;
+const provider = stripe as any;
+
+// The page read twice: the never-asked rows, then the rest of the page.
+const queued = (rows: Array<Record<string, unknown>>) => {
+  db.orders.findMany.mockResolvedValueOnce(rows).mockResolvedValue([]);
 };
+
+// The record the dashboard reads: the job id, and the run it wrote.
+const recordedRun = () => {
+  expect(mockRecordJobRun).toHaveBeenCalledTimes(1);
+  const [jobId, run] = mockRecordJobRun.mock.calls[0];
+  expect(jobId).toBe("order_dispute_stamp_sweep");
+  return run as { status: string; error?: string; details?: Record<string, unknown> };
+};
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  mockRecordJobRun.mockResolvedValue(undefined);
+  db.orders.findMany.mockResolvedValue([]);
+  db.orders.updateMany.mockResolvedValue({ count: 0 });
+  provider.disputes = { list: jest.fn().mockResolvedValue({ data: [] }) };
+});
 
 describe("the dispute stamp sweep job", () => {
   it("records a failed run when the provider client carries no dispute reader", async () => {
-    const deps = makeDeps({ disputes: undefined });
+    provider.disputes = undefined;
 
-    const outcome = await runDisputeStampSweepJob(deps as any);
+    await runSweep();
 
-    expect(outcome).toEqual({ details: { failed: true } });
-    expect(deps.error).toHaveBeenCalledWith(expect.stringContaining("stripe.disputes"));
+    const run = recordedRun();
+    expect(run.status).toBe("Failed");
+    expect(run.error).toContain("stripe.disputes");
+    expect(mockJobLogger.error).toHaveBeenCalledWith(expect.stringContaining("stripe.disputes"));
     // Refused before a row is read, so no run can record "looked at 25, stamped 0" as a
     // success while the reader is missing.
-    expect(deps.findMany).not.toHaveBeenCalled();
-    expect(deps.warning).not.toHaveBeenCalled();
+    expect(db.orders.findMany).not.toHaveBeenCalled();
+    expect(mockJobLogger.warning).not.toHaveBeenCalled();
+  });
+
+  it("records a failed run when every ask on the page was refused", async () => {
+    queued([
+      { id: "o1", paymentIntentId: "pi_1", refundStatus: "manual" },
+      { id: "o2", paymentIntentId: "pi_2", refundStatus: "pending" },
+    ]);
+    provider.disputes.list = jest.fn().mockRejectedValue(new Error("provider down"));
+
+    await runSweep();
+
+    // A provider that has stopped answering reads on the dashboard exactly like a sweep
+    // with nothing to stamp unless the run itself is recorded as a failure.
+    const run = recordedRun();
+    expect(run.status).toBe("Failed");
+    expect(run.error).toContain("every one of the 2 payment(s) on this page could not be read");
+    // Both rows were asked about and left, so both keep their place: the mark is the only
+    // write, and it was made before the run was called a failure.
+    expect(mockJobLogger.warning).toHaveBeenCalledTimes(2);
+    expect(db.orders.updateMany).toHaveBeenCalledTimes(1);
+  });
+
+  it("records a success carrying the refused count when the provider refused only some of the asks", async () => {
+    queued([
+      { id: "o1", paymentIntentId: "pi_1", refundStatus: "manual" },
+      { id: "o2", paymentIntentId: "pi_2", refundStatus: "pending" },
+    ]);
+    // The stamp matches one order, so the run has something to show for itself.
+    db.orders.updateMany.mockResolvedValue({ count: 1 });
+    provider.disputes.list = jest.fn(async (params: { payment_intent?: string }) => {
+      if (params.payment_intent === "pi_1") throw new Error("provider down");
+      return { data: [{ id: "dp_2", status: "lost" }] };
+    });
+
+    await runSweep();
+
+    // One payment was answered for, so the run did work and is not a failure; the count
+    // says one ask was refused.
+    const run = recordedRun();
+    expect(run.status).toBe("Success");
+    expect(run.details).toEqual({ looked: 2, stamped: 1, asked: 2, won: 0, failed: 1 });
   });
 });
