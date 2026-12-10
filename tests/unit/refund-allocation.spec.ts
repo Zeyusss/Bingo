@@ -7,10 +7,20 @@
 
 import { planRefundAllocation } from "../../apps/order-service/src/utils/refund-allocation";
 
-const order = (id: string, totalMinor: number, refundedMinor = 0, day = 1) => ({
+// `settledMinor` is the money the record can prove arrived. It defaults to what the
+// record holds so a fixture that does not mention it describes a covered record; a
+// fixture that reserves more than it settled has to say so.
+const order = (
+  id: string,
+  totalMinor: number,
+  refundedMinor = 0,
+  day = 1,
+  settledMinor = refundedMinor
+) => ({
   id,
   totalMinor,
   refundedMinor,
+  settledMinor,
   createdAt: new Date(Date.UTC(2026, 0, day)),
 });
 
@@ -215,12 +225,49 @@ describe("planRefundAllocation", () => {
     expect(plan.unallocatedMinor).toBe(0);
   });
 
+  it("holds a pool that only a reservation covers, and prices one that settled money covers", () => {
+    // Same numbers, two records: 300.00 charged, 300.00 returned unnamed, and the two
+    // orders hold 300.00 between them. On the left none of it is settled - the record
+    // is a decision's plan to pay, so the 300.00 on it explains nothing and the pool is
+    // held. On the right the same 300.00 arrived, so the pool is covered and reported
+    // unallocated as before.
+    const reserved = planRefundAllocation(
+      [order("a", 10000, 10000, 1, 0), order("b", 20000, 20000, 2, 0)],
+      [refund("re_1", 30000)]
+    );
+    expect(reserved.allocations.map((a) => a.addedMinor)).toEqual([0, 0]);
+    expect(reserved.unallocatedMinor).toBe(30000);
+
+    const settled = planRefundAllocation(
+      [order("a", 10000, 10000, 1, 10000), order("b", 20000, 20000, 2, 20000)],
+      [refund("re_1", 30000)]
+    );
+    expect(settled.allocations.map((a) => a.addedMinor)).toEqual([0, 0]);
+    expect(settled.unallocatedMinor).toBe(0);
+  });
+
+  it("places the new money and holds the reserved remainder", () => {
+    // o1 holds 40.00 against a 100.00 charge and has settled none of it. The charge
+    // returned 50.00, so 10.00 of it is money the record does not hold and it goes on
+    // o1; the other 40.00 is only on the reservation, so it is held and not reported
+    // as covered.
+    const plan = planRefundAllocation(
+      [order("o1", 10000, 4000, 1, 0)],
+      [refund("re_1", 5000)]
+    );
+    expect(plan.allocations.map((a) => a.addedMinor)).toEqual([1000]);
+    expect(plan.allocations.map((a) => a.targetMinor)).toEqual([5000]);
+    expect(plan.unallocatedMinor).toBe(4000);
+  });
+
   it("only reports money unallocated when the record already covers the charge", () => {
     // Once the pool is capped at what the charge says moved and the record does not
     // already hold, the pool always fits the room the record left. So unplaced money
     // and a record that is SHORT of the charge cannot happen together: the only
     // situation that reports unallocated money is a record that is ahead of it. That
-    // is why the two situations get different sentences.
+    // is why the two situations get different sentences. The one exception is a record
+    // that holds the money without having settled it: that money covers nothing, so the
+    // pool is held even while the record is short of the charge.
     const fixtures: [ReturnType<typeof order>[], ReturnType<typeof refund>[]][] = [
       [[order("a", 10000, 10000, 1), order("b", 20000, 20000, 2)], [refund("re_1", 5000)]],
       [[order("a", 10000, 9000, 1), order("b", 20000, 20000, 2)], [refund("re_1", 5000)]],

@@ -25,6 +25,13 @@ export type AllocatableOrder = {
   totalMinor: number;
   /** What is already recorded on this order as refunded, in minor units. */
   refundedMinor: number;
+  /**
+   * How much of that recorded money actually moved - the order's settled marker - in
+   * minor units. A case decision writes the amount it is about to pay into
+   * refundedMinor before anything leaves, so a row can carry committed money that has
+   * not moved, and only this column can tell the two apart.
+   */
+  settledMinor: number;
   createdAt: Date | string;
 };
 
@@ -267,10 +274,17 @@ export const planRefundAllocation = (
   // than that, the excess explains nothing and the pool is left reported.
   const poolNotPlaced = pool - placeablePool;
   const namedTotal = sorted.reduce((sum, order) => sum + (namedPlaced.get(order.id) ?? 0), 0);
+  // Only money that actually moved covers the pool. A reservation is a decision's plan
+  // to pay, not proof that it paid: an order carrying 300.00 reserved and nothing
+  // settled does not explain an unattributed 300.00, it only happens to add up to it.
+  // Counting the reservation here reported the pool as covered and placed nothing, so
+  // the payment looked accounted for while the money was on nobody's marker and a case
+  // on that order could still be paid by hand over the provider's refund.
+  const settledTotal = sorted.reduce((sum, order) => sum + wholeMinor(order.settledMinor), 0);
   const coveredByRecord =
     recordedTotal > refundedMinor
       ? 0
-      : Math.min(poolNotPlaced, Math.max(0, recordedTotal - namedTotal));
+      : Math.min(poolNotPlaced, Math.max(0, settledTotal - namedTotal));
   const unallocatedMinor = Math.max(0, leftover + poolNotPlaced - coveredByRecord);
 
   return {

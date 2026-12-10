@@ -2413,6 +2413,7 @@ export const createOrder = async (
             id: order.id,
             totalMinor: orderTotalMinor(order.total),
             refundedMinor: Math.round(Number(order.refundedMinor ?? 0)),
+            settledMinor: Math.round(Number((order as any).refundSettledMinor ?? 0)),
             createdAt: (order as any).createdAt ?? new Date(0),
           }));
         // Each order's own total, for deciding when a partial-refund event has in
@@ -2663,9 +2664,18 @@ export const createOrder = async (
           : 0;
         const unaccountedMinor = Math.max(0, refundedMinor - placedTotal);
         // A pool that could not be placed is money nobody can act on - unless the
-        // orders already record exactly what the charge says moved, which is a
-        // replay of an event that was recorded the first time.
-        const unplacedUnexplained = plan ? plan.unallocatedMinor > 0 && recordedTotal !== refundedMinor : false;
+        // orders already record exactly what the charge says moved AND that record is
+        // money that settled, which is a replay of an event that was recorded the first
+        // time. A record made of reservations is not that: a decision writes what it is
+        // about to pay before anything leaves, so a pool the record only covers in
+        // reservations is an unattributed payment that happens to add up, and the case
+        // on that order must hold rather than price a hand payout over it.
+        const settledTotal = [...markerById.values()].reduce(
+          (sum, value) => sum + Math.max(0, Math.round(Number(value ?? 0))),
+          0
+        );
+        const recordIsSettled = recordedTotal === refundedMinor && settledTotal >= recordedTotal;
+        const unplacedUnexplained = plan ? plan.unallocatedMinor > 0 && !recordIsSettled : false;
         const markUnattributed = writeConflict || !plan || unaccountedMinor > 0 || unplacedUnexplained;
 
         if (plan && recordedTotal > refundedMinor) {

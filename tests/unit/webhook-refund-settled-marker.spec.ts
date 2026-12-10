@@ -155,7 +155,10 @@ const orderRows = (rows: Record<string, any>[]) => {
   };
 
   const matches = (row: any, where: any): boolean => {
-    if (!where || where.id !== row.id) return false;
+    if (!where) return false;
+    // The handler writes a payment's orders in one statement, keyed on the payment
+    // rather than the row, so an absent id means "every row the other clauses match".
+    if (where.id !== undefined && where.id !== row.id) return false;
     if ("refundedMinor" in where) {
       const want = where.refundedMinor;
       if (want === null) {
@@ -193,11 +196,20 @@ const orderRows = (rows: Record<string, any>[]) => {
   );
   db.orders.findUnique.mockImplementation(async ({ where }: any) => (byId[where.id] ? { ...byId[where.id] } : null));
   db.orders.updateMany.mockImplementation(async ({ where, data }: any) => {
-    const row = byId[where?.id];
-    if (!row || !matches(row, where)) return { count: 0 };
-    apply(row, data);
-    writes.push({ where, data });
-    return { count: 1 };
+    const targets =
+      where?.id !== undefined
+        ? [byId[where.id]].filter(Boolean)
+        : Object.values(byId).filter(
+            (row: any) => where?.paymentIntentId === undefined || row.paymentIntentId === where.paymentIntentId
+          );
+    let count = 0;
+    for (const row of targets) {
+      if (!matches(row, where)) continue;
+      apply(row, data);
+      writes.push({ where, data });
+      count += 1;
+    }
+    return { count };
   });
 
   return { rows: byId, writes };
@@ -431,6 +443,35 @@ describe("a provider refund on an order that already carries the money", () => {
     );
     expect(messages).toEqual([]);
     expect(messages.some((message: string) => message.includes("Nothing says which order"))).toBe(false);
+    expect(rows.o1.refundUnattributedAt).toBeUndefined();
+    expect(rows.o2.refundUnattributedAt).toBeUndefined();
+  });
+
+  it("holds the orders when the pool is only covered by a reservation", async () => {
+    // The charge returned 300.00 with no order named, and o1 carries exactly that as a
+    // case decision's reservation with nothing settled. The numbers add up and the money
+    // is on nobody's marker, so it is an unattributed payment: the plan places nothing
+    // and the orders are held, which is what stops a case on o1 deciding a refund of its
+    // own over money the provider has already returned.
+    const { rows } = orderRows([decisionRow(), siblingRow()]);
+
+    await run(partialCharge(30000, [{ id: "re_1", amount: 30000, status: "succeeded", metadata: {} }]));
+
+    expect(rows.o1.refundUnattributedAt).toBeInstanceOf(Date);
+    expect(rows.o2.refundUnattributedAt).toBeInstanceOf(Date);
+    // Nothing was priced onto the row on the strength of the reservation.
+    expect(rows.o1.refundedMinor).toBe(30000);
+    expect(rows.o1.refundSettledMinor).toBe(0);
+  });
+
+  it("leaves the same numbers unheld once the money on them settled", async () => {
+    // The control: the identical record and the identical refund list, with the 300.00
+    // on o1 having actually arrived. That is a replay of an event already recorded, so
+    // there is nothing to hold and nothing to tell the seller.
+    const { rows } = orderRows([decisionRow({ refundSettledMinor: 30000 }), siblingRow()]);
+
+    await run(partialCharge(30000, [{ id: "re_1", amount: 30000, status: "succeeded", metadata: {} }]));
+
     expect(rows.o1.refundUnattributedAt).toBeUndefined();
     expect(rows.o2.refundUnattributedAt).toBeUndefined();
   });
