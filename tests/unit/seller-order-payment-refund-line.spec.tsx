@@ -43,6 +43,7 @@ jest.mock("apps/seller-ui/src/utils/axiosInstance", () => ({
   default: { get: (...args: any[]) => sellerGetMock(...args), put: jest.fn() },
 }));
 
+import { deriveOrderState, type StoredOrderEvent } from "@packages/utils/order-state";
 import SellerOrderPage from "../../apps/seller-ui/src/app/(routes)/order/[id]/page";
 
 const order = (extra: any = {}) => ({
@@ -432,22 +433,24 @@ it("leaves a paid order with no refund alone", async () => {  await renderWith(o
   expect(screen.queryByText(/refund/)).toBeNull();
 });
 
-// The state the block answers with, now that the page reads the fold (seller money block
-// row). The columns and the log disagree on exactly the rows the replay check names, and
-// the seller must be told the same state the buyer is told.
-const fold = (over: any = {}) => ({
-  status: "Paid",
-  deliveryStatus: "Delivered",
-  moneyState: "paid",
-  headline: "placed",
-  paymentTerms: "prepaid",
-  refundedMinor: 0,
-  problemOpen: false,
-  problemResolved: false,
-  caseOpen: false,
-  unknownKinds: [],
-  ...over,
-});
+// The state these cases hand the page is folded from a real log, not written as a literal.
+//
+// A hand-built moneyState proves the page reads a field; a folded one proves it reads what
+// the writer would have produced, which is the thing that has to agree with the buyer's
+// page. The fold is the same function the order service runs (packages/utils/order-state.ts)
+// and the same one that writes the snapshot on the row, so an arm that changes moves these
+// cases with it rather than leaving them asserting a shape nothing produces any more.
+const log = (kinds: string[]) =>
+  kinds.map((kind, index) => ({
+    seq: index + 1,
+    kind,
+    actorType: "provider",
+    at: "2026-12-01T10:00:00Z",
+    data: {},
+  })) as StoredOrderEvent[];
+
+// Placed and paid, not yet moved: the state a lost chargeback lands on.
+const PAID_AND_UNMOVED = ["order_placed", "payment_settled"];
 
 it("answers the state from the fold, not from the column, when the row carries one", async () => {
   // A lost chargeback: the close clears the refund status and leaves the status Paid, so the
@@ -459,7 +462,7 @@ it("answers the state from the fold, not from the column, when the row carries o
       refundStatus: null,
       chargebackLostAt: "2026-12-05T10:00:00Z",
       stateKnown: true,
-      state: fold({ moneyState: "disputed" }),
+      state: deriveOrderState(log([...PAID_AND_UNMOVED, "chargeback_opened", "chargeback_lost"])),
     }),
   );
 
@@ -486,7 +489,9 @@ it("keeps the column answer for a row with no log at all", async () => {
 it("does not call an order paid when the fold says the money never arrived", async () => {
   // The column says Paid; the log says the payment never settled. `paid` is the fold's
   // answer, so the total line does not claim the seller was paid it.
-  await renderWith(order({ status: "Paid", stateKnown: true, state: fold({ moneyState: "unpaid", headline: "awaiting_payment" }) }));
+  await renderWith(
+    order({ status: "Paid", stateKnown: true, state: deriveOrderState(log(["order_placed"])) }),
+  );
 
   // The state, not the column: the seller is told the order is waiting for its payment.
   expect(screen.getByText(/Waiting for payment/)).toBeTruthy();
