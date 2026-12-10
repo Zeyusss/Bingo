@@ -553,7 +553,7 @@ const page = () => {
           fell back to a stand-in word for anything else, which matched no step, so
           every dot drew grey with nothing marked. A sentence cannot draw a wrong
           bar, and it says the same thing when the state is unknown. */}
-      <div className="my-4 rounded-lg border border-gray-200 p-4">
+      <div data-testid="status-block" className="my-4 rounded-lg border border-gray-200 p-4">
         <p className="text-lg font-semibold text-gray-900">
           {statusView ? statusView.label : "We cannot show this order's status."}
         </p>
@@ -771,7 +771,7 @@ const page = () => {
           </p>
         </div>
       )}
-      <div className="mb-6 space-y-1 text-sm text-gray-700">
+      <div data-testid="money-block" className="mb-6 space-y-1 text-sm text-gray-700">
         {order?.state ? (
           // The block adds a sentence; it never repeats one. On the states where the
           // status sentence is already the payment answer - a cash order, an order

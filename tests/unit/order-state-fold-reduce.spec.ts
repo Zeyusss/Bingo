@@ -1,21 +1,31 @@
 // The fold is a reducer, and this file is what holds it to that.
 //
 // deriveOrderState answers the whole log; applyOrderEvent answers one event against the
-// state before it. The first property here is that the answer for a log and the ordered
-// reduce over its events agree for every log, not for the ones a case happens to name.
+// state before it. The arms are what carry the money, so an arm is only as good as the
+// expectation written against it.
 //
-// What that property catches, and what it does not, is worth being exact about, because it
-// compares the fold to itself: both sides call applyOrderEvent, so an arm that reads
-// something outside its two arguments - the rest of the log, the row, a module constant, a
-// clock - answers wrongly on both sides and the comparison stays green. It catches the
-// wrapper disagreeing with the incremental apply: a deriveOrderState that is not a plain
-// ordered reduce, or one that sets something up before reducing.
+// The first version of this file compared the fold to itself: deriveOrderState against a
+// hand-written reduce over the same events, and it claimed that as coverage. It is not.
+// Both sides call applyOrderEvent, so an arm that reads something outside its two
+// arguments - the rest of the log, the row, a module constant, a clock - answers wrongly on
+// both sides and the comparison stays green. Review proved it by making the cod_placed arm
+// read a module constant, which folded every cash order to prepaid while the corpus stayed
+// 7 of 7 green. Those three corpus cases are gone rather than retitled: a case whose only
+// job is to pass is not evidence, and leaving it in place under a hedged name is how the
+// next reader is misled.
 //
-// The arms are held by the other two: a determinism case, which calls the same arm twice
-// with the same arguments and requires the same answer, and a table of expected outputs,
-// one row per kind, written down from the kind list rather than read off the code. A stable
-// external read shows up there as a wrong answer against a written expectation, which is the
-// only place it can show up at all.
+// What holds the arms instead is the table below, "what each kind means, written down
+// rather than compared to itself": one expected output per kind, written from
+// KNOWN_ORDER_EVENT_KINDS rather than read off the switch. That is the case that reddens
+// when an arm stops reading its own event, because it is a written expectation rather than
+// a comparison. The determinism case beside it calls each arm twice with the same
+// (state, event) and requires the same answer: the smallest true statement about a reducer,
+// and it catches a clock, a counter or a random id. It cannot catch a stable external read,
+// since a module constant is stable, which is why the table exists.
+//
+// Two cases at the end are about the fold's shape rather than its arms, and say so: the log
+// is read in seq order, and "no log" is not "a log that says nothing". Neither can fail on a
+// wrong arm and neither claims to.
 import fs from "fs";
 import path from "path";
 import {
@@ -43,55 +53,7 @@ const log = (kinds: readonly string[]): StoredOrderEvent[] =>
 
 const KINDS = KNOWN_ORDER_EVENT_KINDS as readonly string[];
 
-describe("the fold equals the ordered reduce over its own events", () => {
-  it("for every single kind", () => {
-    for (const kind of KINDS) {
-      const events = log([kind]);
-      expect({ kind, state: deriveOrderState(events) }).toEqual({
-        kind,
-        state: { ...reduceOf(events), headline: deriveOrderState(events)!.headline },
-      });
-    }
-  });
-
-  it("for every ordered pair of kinds", () => {
-    for (const first of KINDS) {
-      for (const second of KINDS) {
-        const events = log([first, second]);
-        // The reduce first, deliberately: an arm that reads something the wrapper set
-        // up would answer differently on the two sides of this comparison, and which
-        // side runs first must not be able to hide that.
-        const reduced = reduceOf(events);
-        const derived = deriveOrderState(events)!;
-        // One assertion per pair, naming the pair: a failure says which two events. The
-        // comparison is structural, so a field's position in the object is not the test.
-        expect({ pair: `${first} then ${second}`, state: derived }).toEqual({
-          pair: `${first} then ${second}`,
-          state: { ...reduced, headline: derived.headline },
-        });
-      }
-    }
-  });
-
-  it("for a sample of three-event logs", () => {
-    const step = Math.max(1, Math.floor((KINDS.length * KINDS.length) / 200));
-    let checked = 0;
-    for (let a = 0; a < KINDS.length; a += 1) {
-      for (let b = 0; b < KINDS.length; b += step) {
-        const third = KINDS[(a + b) % KINDS.length];
-        const events = log([KINDS[a], KINDS[b], third]);
-        const reduced = reduceOf(events);
-        const derived = deriveOrderState(events)!;
-        expect({ log: `${KINDS[a]}/${KINDS[b]}/${third}`, state: derived }).toEqual({
-          log: `${KINDS[a]}/${KINDS[b]}/${third}`,
-          state: { ...reduced, headline: derived.headline },
-        });
-        checked += 1;
-      }
-    }
-    expect(checked).toBeGreaterThan(100);
-  });
-
+describe("an arm reads only its two arguments", () => {
   it("gives the same answer for the same two arguments, whatever ran before", () => {
     // The arm cannot see the log, the row or the clock. A module value the wrapper sets
     // before reducing is exactly the leak this catches, and the shape of the check is what
@@ -114,6 +76,9 @@ describe("the fold equals the ordered reduce over its own events", () => {
     }
   });
 
+});
+
+describe("the fold's own shape, which no arm can break", () => {
   it("reads by seq, not by the order the rows arrive in", () => {
     const ordered = [event("order_placed", 1), event("payment_settled", 2), event("shipped", 3)];
     const shuffled = [ordered[2], ordered[0], ordered[1]];
@@ -134,7 +99,7 @@ describe("the fold equals the ordered reduce over its own events", () => {
 describe("the kind list is the switch's own", () => {
   it("names every arm in applyOrderEvent, and nothing it does not have", () => {
     // Scanned from the source rather than listed twice: an arm added without a line in
-    // KNOWN_ORDER_EVENT_KINDS is a kind the property above would never drive.
+    // KNOWN_ORDER_EVENT_KINDS is a kind the expected-output table has no row for.
     const file = fs
       .readFileSync(path.resolve(__dirname, "../../packages/utils/order-state.ts"), "utf8")
       .replace(/\/\*[\s\S]*?\*\//g, "")
@@ -154,9 +119,11 @@ describe("the kind list is the switch's own", () => {
 
 // One row per kind, written from the kind list rather than from the switch.
 //
-// The reduce property above cannot see a wrong arm: it compares the fold to itself. These
-// rows are the statement of what each kind means, so an arm that reads a module constant, a
-// row column or a clock answers something no one wrote down and the row fails. The base
+// Nothing else in this file can see a wrong arm: the determinism case catches a clock and
+// the seq case catches a misordered read, and neither sees an arm that answers the same
+// wrong thing twice. These rows are the statement of what each kind means, so an arm that
+// reads a module constant, a row column or a clock answers something no one wrote down and
+// the row fails. The base
 // states are spelled out rather than built, so a change to how a state starts cannot quietly
 // change what these rows are asserting.
 const PAID: OrderStateFields = {

@@ -1,0 +1,197 @@
+/**
+ * @jest-environment jsdom
+ */
+// Every sentence the money region may print, written down per money state.
+//
+// The refund half of this stack is closed by construction: MONEY_STATE_TO_REFUND_STATE is a
+// table over MoneyFactState and the reader is a lookup into it, so a state with no entry
+// cannot grow a sentence. The status and money half is not closed. Its copy comes from
+// conditional chains - the paid question is `moneyState !== "unpaid"` inside a ternary, the
+// money lines are selected by switch arms - and nothing enumerated what it may print, so a
+// branch could add a sentence no case forbids and "no /processing/i, no /Estimated delivery/"
+// would not see it.
+//
+// This case turns that absence into a written expectation: for each money state in the union,
+// on a cancelled order, the exact paragraphs the status block and the money block render. A
+// new branch that adds a sentence changes the set and reddens the row for the state it was
+// added to.
+//
+// One figure is chosen per state so the arithmetic the block prints is the arithmetic that
+// state would carry: a partly refunded row has 150.00 EGP of 500.00 back, a refunded row has
+// all of it, and the rest have none.
+import { render, screen, cleanup } from "@testing-library/react";
+
+const mockOrderId = "64b7f0f0f0f0f0f0f0f0f0f0";
+jest.mock("next/navigation", () => ({
+  useParams: () => ({ orderId: mockOrderId }),
+}));
+jest.mock("next/link", () => ({
+  __esModule: true,
+  default: ({ href, children, ...rest }: any) => (
+    <a href={typeof href === "string" ? href : "#"} {...rest}>
+      {children}
+    </a>
+  ),
+}));
+jest.mock("react-hot-toast", () => ({
+  __esModule: true,
+  default: { success: jest.fn(), error: jest.fn() },
+  toast: { success: jest.fn(), error: jest.fn() },
+}));
+jest.mock("@packages/utils/currency", () => ({
+  toMinorUnits: (value: number) => Math.round(Number(value) * 100),
+  formatEgp: (value: number) => `${value} EGP`,
+}));
+
+const getMock = jest.fn();
+jest.mock("apps/user-ui/src/utils/axiosInstance", () => ({
+  __esModule: true,
+  default: { get: (...args: any[]) => getMock(...args), post: jest.fn(), put: jest.fn() },
+}));
+
+import OrderPage from "../../apps/user-ui/src/app/(routes)/order/[orderId]/page";
+import {
+  partialRefundNote,
+  partialRefundSentence,
+  refundLineFor,
+} from "../../packages/utils/refund-copy";
+import type { OrderMoneyState } from "@packages/utils/order-state";
+
+const order = (moneyState: OrderMoneyState, refundedMinor: number) => ({
+  id: mockOrderId,
+  status: "Cancelled",
+  deliveryStatus: "Cancelled",
+  paymentMethod: "Credit Card",
+  total: 500,
+  refundStatus: null,
+  refundSettledMinor: 0,
+  items: [],
+  createdAt: "2026-12-01T10:00:00Z",
+  state: {
+    status: "Cancelled",
+    deliveryStatus: "Cancelled",
+    moneyState,
+    headline: "cancelled",
+    paymentTerms: "prepaid",
+    problemOpen: false,
+    problemResolved: false,
+    caseOpen: false,
+    refundedMinor,
+    unknownKinds: [],
+  },
+});
+
+const route = (payload: any) =>
+  getMock.mockImplementation(async (url: string) => {
+    if (String(url).includes("/cases/")) {
+      throw Object.assign(new Error("no case"), { response: { status: 404 } });
+    }
+    if (String(url).includes("/help-request/")) {
+      return { data: { helpRequest: null, openCase: null, canOpenCase: false } };
+    }
+    return { data: { order: payload } };
+  });
+
+/** Every paragraph of a block, whitespace collapsed the way the browser renders it. */
+const paragraphs = (testId: string): string[] =>
+  Array.from(screen.getByTestId(testId).querySelectorAll("p")).map((p) =>
+    (p.textContent ?? "").replace(/\s+/g, " ").trim(),
+  );
+
+const CANCELLED = "This order was cancelled.";
+// The block closes with the order's date line, so the expectation carries it: the set is
+// everything the region prints, and a paragraph joining it is exactly what this case is for.
+const DATE_LINE = "Date : 12/1/2026";
+
+type Row = {
+  moneyState: OrderMoneyState;
+  refundedMinor: number;
+  /** The status block's paragraphs: its label, its sentence, then the lines under it. */
+  status: string[];
+  /** The money block's paragraphs: its sentence, if any, then its figures. */
+  money: string[];
+};
+
+const ROWS: Row[] = [
+  {
+    moneyState: "unpaid",
+    refundedMinor: 0,
+    status: ["Cancelled", CANCELLED],
+    money: ["Order total 500 EGP"],
+  },
+  {
+    moneyState: "paid",
+    refundedMinor: 0,
+    status: ["Cancelled", CANCELLED],
+    money: ["Total Paid 500 EGP"],
+  },
+  {
+    moneyState: "refund_pending",
+    refundedMinor: 0,
+    status: ["Cancelled", CANCELLED, refundLineFor("pending")],
+    money: ["Total Paid 500 EGP", "Not yet back 500 EGP"],
+  },
+  {
+    moneyState: "partly_refunded",
+    refundedMinor: 15000,
+    status: [
+      "Cancelled",
+      CANCELLED,
+      partialRefundSentence("150 EGP", "500 EGP"),
+      partialRefundNote,
+    ],
+    money: ["Order total 500 EGP", "Refunded 150 EGP", "Remaining 350 EGP"],
+  },
+  {
+    moneyState: "refunded",
+    refundedMinor: 50000,
+    status: ["Cancelled", CANCELLED, refundLineFor("refunded")],
+    money: ["Order total 500 EGP", "Refunded 500 EGP"],
+  },
+  {
+    moneyState: "refund_manual",
+    refundedMinor: 0,
+    status: ["Cancelled", CANCELLED, refundLineFor("manual")],
+    money: ["Total Paid 500 EGP", "Not yet back 500 EGP"],
+  },
+  {
+    moneyState: "refund_unverified",
+    refundedMinor: 0,
+    status: ["Cancelled", CANCELLED, refundLineFor("unverified")],
+    money: ["Total Paid 500 EGP", "Not confirmed back 500 EGP"],
+  },
+  {
+    moneyState: "disputed",
+    refundedMinor: 0,
+    status: ["Cancelled", CANCELLED, refundLineFor("disputed")],
+    money: ["Total Paid 500 EGP"],
+  },
+];
+
+afterEach(cleanup);
+
+it("has a row for every money state in the union", () => {
+  expect(ROWS.map((row) => row.moneyState).sort()).toEqual([
+    "disputed",
+    "paid",
+    "partly_refunded",
+    "refund_manual",
+    "refund_pending",
+    "refund_unverified",
+    "refunded",
+    "unpaid",
+  ]);
+});
+
+it.each(ROWS)(
+  "$moneyState on a cancelled order prints exactly its own paragraphs",
+  async (row) => {
+    route(order(row.moneyState, row.refundedMinor));
+
+    render(<OrderPage />);
+
+    await screen.findByTestId("status-block");
+    expect(paragraphs("status-block")).toEqual(row.status);
+    expect(paragraphs("money-block")).toEqual([...row.money, DATE_LINE]);
+  },
+);
