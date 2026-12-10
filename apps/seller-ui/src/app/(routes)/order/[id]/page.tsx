@@ -3,6 +3,7 @@ import React, { useEffect, useState } from "react";
 import { ArrowLeft, Loader2, CheckCircle2, XCircle } from "lucide-react";
 import axiosInstance from "apps/seller-ui/src/utils/axiosInstance";
 import { useParams, useRouter } from "next/navigation";
+import Link from "next/link";
 import { formatEgp } from "@packages/utils/currency";
 import { updateStatusMessage } from "apps/seller-ui/src/shared/utils/update-status-message";
 import { shortOrderId } from "apps/seller-ui/src/shared/utils/short-order-id";
@@ -75,7 +76,67 @@ interface Order {
   items: OrderItem[];
 }
 
+/**
+ * The case on this order, as the seller's own case read answers it.
+ *
+ * The page said what happened to the money and stopped, so a seller whose order
+ * had a case open - including one sitting at awaiting_seller, waiting on that
+ * very seller - could not tell from the page they would look at that anything was
+ * happening. They could not prepare, and could not tell an admin anything the
+ * admin might need. The money block is right and stays; this is the line beside
+ * it, and it carries the case's state and the next step rather than its contents:
+ * the buyer's photos, the reason and the admin's notes belong to the case, and
+ * putting them on an order row is a different decision than this one.
+ */
+type CaseOnOrder = {
+  status: string | null;
+  openedAt: string | null;
+  adminRequestAt: string | null;
+  adminRequestDueAt: string | null;
+  sellerAnsweredAt: string | null;
+  decidedAt: string | null;
+  /**
+   * The request this case was opened from: the only id the answer route takes.
+   *
+   * Required and unique on the row (prisma/schema.prisma, order_cases.helpRequestId), so a
+   * case without one cannot exist and no caller has to render for that state. It is typed
+   * as present for the same reason the schema says so.
+   */
+  helpRequestId: string;
+};
+
+/**
+ * The read's answer, with "there is no case" kept apart from "the read failed".
+ *
+ * The route answers 404 for an order with no case, which is a fact about the
+ * order. Any other failure is not, and printing it as "no case" would be the same
+ * defect this line exists to fix, one layer down: a page that says nothing while
+ * a case waits on the person reading it.
+ */
+type CaseRead = { kind: "case"; row: CaseOnOrder } | { kind: "none" } | { kind: "unreadable" };
+
 const fallbackImg = "/placeholder.png";
+
+/**
+ * A moment with the month written out.
+ *
+ * This is an Egyptian marketplace, and "08/12/2026" is 8 December to one reader and
+ * 12 August to another. On a deadline that is a seller being told the wrong month for
+ * the one thing they have to act on, and on a decision date it reads as a decision
+ * that landed four months ago. The month is a word, and the time stays because a
+ * deadline is a moment rather than a day.
+ *
+ * Read in the reader's own clock: a promise is a calendar date, which is why the
+ * delivery line above pins UTC, but a deadline is an instant that already happened.
+ */
+const caseMoment = (value: string | null): string | null => {
+  if (!value) return null;
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return null;
+  const day = date.toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" });
+  const time = `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+  return `${day} at ${time}`;
+};
 
 // What the money block's colour is allowed to say, chosen per state rather than
 // fallen out of a predicate (row 1222). A completed refund is a closed state,
@@ -145,6 +206,10 @@ const Page = () => {
     message: string;
     type: "success" | "error";
   } | null>(null);
+  // Null until the case read answers: the line renders from this and never from
+  // "the order loaded, so there is no case".
+  const [caseRead, setCaseRead] = useState<CaseRead | null>(null);
+  const [answeringCase, setAnsweringCase] = useState(false);
   const router = useRouter();
 
   const fetchOrder = async () => {
@@ -188,8 +253,66 @@ const Page = () => {
     }
   };
 
+  const fetchCase = async (id: string) => {
+    try {
+      const res = await axiosInstance.get(`/order/api/cases/${id}`);
+      const row = res.data?.case ?? null;
+      setCaseRead(row ? { kind: "case", row } : { kind: "none" });
+    } catch (err: any) {
+      // 404 is the route's answer for an order with no case. Everything else is a
+      // read that failed, and it says so rather than passing for silence.
+      setCaseRead(
+        err?.response?.status === 404 ? { kind: "none" } : { kind: "unreadable" },
+      );
+    }
+  };
+
+  /**
+   * The seller's answer to the request the case was opened from.
+   *
+   * This is the same route the help-requests page answers on, and the only one
+   * that moves an awaiting_seller case back to a person. It is deliberately not
+   * the reply: a message to the buyer is written in the conversation, writes a
+   * message row and nothing on the case, and does not answer the request or stop
+   * the deadline. The two are offered as two things on the line below.
+   */
+  const answerCase = async (choice: "accept" | "decline") => {
+    if (caseRead?.kind !== "case") return;
+    const helpRequestId = caseRead.row.helpRequestId;
+    setAnsweringCase(true);
+    try {
+      await axiosInstance.post(`/order/api/seller/help-requests/${helpRequestId}/answer`, {
+        answer: choice,
+      });
+      // The message, not the telling. recordHelpAnswer writes the answer as a line in
+      // the pair's conversation inside the same transaction as the claim, so a 200 means
+      // that line committed. The buyer's notification is sent after the commit and is
+      // best effort on purpose - a publish that fails must never roll back an answer the
+      // seller gave - so "the buyer has been told" would be a claim this page cannot make.
+      setToast({
+        message: "Your answer is in the conversation with the buyer.",
+        type: "success",
+      });
+    } catch (err: any) {
+      setToast({
+        message:
+          err?.response?.data?.message || "Could not send your answer. Try again in a moment.",
+        type: "error",
+      });
+    } finally {
+      setAnsweringCase(false);
+      // Either way the case's state is re-read rather than assumed: an answer that
+      // landed from another tab leaves the row at open, and a refusal leaves it
+      // where it was. The route stays the authority on what the case is now.
+      await fetchCase(orderId);
+    }
+  };
+
   useEffect(() => {
-    if (orderId) fetchOrder();
+    if (orderId) {
+      fetchOrder();
+      fetchCase(orderId);
+    }
   }, [orderId]);
 
   if (loading) {
@@ -536,6 +659,92 @@ const Page = () => {
                   {payment.note}
                 </p>
               )}
+              {/* The case, beside the money it will move. The money block is the
+                  only thing this card used to say about a disputed order, so the
+                  seller read what the bank had done and nothing about the case
+                  waiting on them. */}
+              {caseRead?.kind === "unreadable" && (
+                <p
+                  className="text-sm text-gray-700 font-[Work Sans]"
+                  data-testid="seller-case-line"
+                >
+                  This page could not read whether there is a case on this order.
+                </p>
+              )}
+              {caseRead?.kind === "case" && (() => {
+                const onOrder = caseRead.row;
+                const waiting = onOrder.status === "awaiting_seller";
+                const decided = onOrder.status === "decided" || onOrder.status === "closed";
+                const deadline = caseMoment(onOrder.adminRequestDueAt);
+                const answeredAt = caseMoment(onOrder.sellerAnsweredAt);
+                const decidedAt = caseMoment(onOrder.decidedAt);
+                return (
+                  <div
+                    className="mt-4 border-t border-orange-100 pt-3 space-y-2"
+                    data-testid="seller-case-line"
+                  >
+                    <p className="text-sm text-gray-800 font-[Work Sans]">
+                      {decided
+                        ? decidedAt
+                          ? `A case on this order was decided on ${decidedAt}. Nothing is needed from you.`
+                          : "A case on this order has been decided. Nothing is needed from you."
+                        : waiting
+                          ? "A case is open on this order and waiting on your answer. If you do not answer, an admin decides it."
+                          : answeredAt
+                            ? `You answered on ${answeredAt}. The case is with an admin for a decision.`
+                            : "A case is open on this order and is with an admin for a decision. Nothing is needed from you right now."}
+                    </p>
+                    {/* The deadline on its own line. Run into the sentence above it
+                        it wrapped with a single word left over at 1024, and a deadline
+                        is the one thing on this page a seller has to read. */}
+                    {waiting && deadline && (
+                      <p className="text-sm text-gray-800 font-[Work Sans]">
+                        Answer by {deadline}.
+                      </p>
+                    )}
+                    {waiting && (
+                      <div className="space-y-2">
+                        {/* The answer and the reply are two things, and the line says
+                            so: the answer is what moves the case, and a message to the
+                            buyer is not an answer. Both are offered at once, so neither
+                            reads as a step the other waits for. */}
+                        <p className="text-xs text-gray-600 font-[Work Sans]">
+                          Your answer goes to the buyer and hands the case back to an admin.
+                          Asking the buyer a question is a message, not your answer: it does
+                          not answer the case or stop the deadline.
+                        </p>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => answerCase("accept")}
+                            disabled={answeringCase}
+                            data-testid="seller-case-answer-accept"
+                            className="inline-flex items-center px-3 py-2 rounded-full text-sm font-semibold text-white bg-green-600 hover:bg-green-700 disabled:opacity-50 font-[Work Sans]"
+                          >
+                            I will help
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => answerCase("decline")}
+                            disabled={answeringCase}
+                            data-testid="seller-case-answer-decline"
+                            className="inline-flex items-center px-3 py-2 rounded-full text-sm font-semibold text-gray-800 bg-gray-100 hover:bg-gray-200 disabled:opacity-50 font-[Work Sans]"
+                          >
+                            Cannot help
+                          </button>
+                          <Link
+                            href="/dashboard/inbox"
+                            data-testid="seller-case-message-buyer"
+                            className="inline-flex items-center px-3 py-2 rounded-full text-sm font-semibold text-orange-700 bg-orange-50 hover:bg-orange-100 font-[Work Sans]"
+                          >
+                            Message the buyer
+                          </Link>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
               {order.discountAmount > 0 && (
                 <div className="flex items-center gap-2">
                   <span className="font-semibold text-gray-700 font-[Work Sans]">Discount:</span>
