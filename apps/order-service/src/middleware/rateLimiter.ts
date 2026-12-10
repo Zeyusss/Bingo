@@ -182,32 +182,30 @@ export const couponRateLimiter = createRateLimiter({
 // The buyer's case routes: asking for help, opening a case, reading one. Per
 // account, so a shared address is not one bucket, and generous enough that a
 // person describing three broken orders is nowhere near it.
-export const caseBuyerRateLimiter = createRateLimiter({
-  windowMs: 60 * 60 * 1000,
-  maxRequests: 30,
-  message: 'Too many case requests. Please wait an hour before trying again.',
+//
+// The constants live here and the limiter is built in routes/order.routes.ts,
+// beside the routes that register it, in the shape ADMIN_CASE_LIMIT already has:
+// static analysis only recognises a limiter constructed in the file that
+// registers the route, and the same instance imported from this folder read as
+// no limiter at all.
+export const CASE_BUYER_LIMIT = {
   prefix: 'order-case-buyer',
-  byUser: true,
-});
+  windowMs: 60 * 60 * 1000,
+  max: 30,
+  message: 'Too many case requests. Please wait an hour before trying again.',
+};
 
 // The seller's side of a help request: the list they answer from and the answer
 // itself. Per seller account, and as generous as the buyer's - a seller working
-// through a morning's requests is nowhere near thirty an hour, and a loop has to
-// be stopped before it writes lines into buyers' chats.
-export const caseSellerRateLimiter = createRateLimiter({
-  windowMs: 60 * 60 * 1000,
-  maxRequests: 60,
-  message: 'Too many help request actions. Please wait an hour before trying again.',
+// through a morning's requests is nowhere near sixty an hour, and a loop has to
+// be stopped before it writes lines into buyers' chats. Built in the routes file
+// for the same reason as the buyer's above.
+export const CASE_SELLER_LIMIT = {
   prefix: 'order-case-seller',
-  // Per seller, not per address. byUser reads req.user.id, and a seller's account
-  // is on req.seller - isAuthenticated puts a seller token there and never on
-  // req.user - so byUser would have fallen back to the client IP: one bucket for
-  // every seller behind the same address. The address is only the last resort.
-  keyGenerator: (req: any) =>
-    req.seller?.id
-      ? `seller-${req.seller.id}`
-      : `ip-${req.ip || req.socket?.remoteAddress || 'unknown'}`,
-});
+  windowMs: 60 * 60 * 1000,
+  max: 60,
+  message: 'Too many help request actions. Please wait an hour before trying again.',
+};
 
 // The admin's refund queue, as a direct express-rate-limit instance.
 //

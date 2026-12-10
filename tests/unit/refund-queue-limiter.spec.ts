@@ -34,9 +34,11 @@ jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
 import fs from "fs";
 import path from "path";
 import redis from "@packages/libs/redis";
-import { ADMIN_CASE_LIMIT } from "../../apps/order-service/src/middleware/rateLimiter";
+import { ADMIN_CASE_LIMIT, CASE_BUYER_LIMIT, CASE_SELLER_LIMIT } from "../../apps/order-service/src/middleware/rateLimiter";
 import {
   caseAdminRateLimiter,
+  caseBuyerRateLimiter,
+  caseSellerRateLimiter,
   refundQueueAdminRateLimiter,
 } from "../../apps/order-service/src/routes/order.routes";
 
@@ -181,5 +183,101 @@ describe("the admin limiters", () => {
     expect(routes).toMatch(/Too many refund queue requests/);
     expect(routes).toMatch(/Too many resend requests/);
     expect(routes).not.toMatch(/Too many case actions/);
+  });
+});
+
+// The buyer's and seller's case limiters were built through createRateLimiter in
+// the middleware folder, and CodeQL read them as no limiter at all on the routes
+// that carry them (js/missing-rate-limiting). They are built in the routes file
+// now, for the same reason the admin ones are, and these drive the real
+// instances: the shape of the config is not what can go wrong here, the key is.
+describe("the buyer and seller case limiters", () => {
+  const buyer = (id: string) => ({ ip: "10.0.0.7", user: { id }, socket: {}, headers: {} }) as any;
+  const makeRefusalRes = () => {
+    const res: any = { set: jest.fn(), setHeader: jest.fn(), status: jest.fn(), send: jest.fn(), json: jest.fn() };
+    res.status.mockReturnValue(res);
+    res.send.mockReturnValue(res);
+    res.json.mockReturnValue(res);
+    return res;
+  };
+
+  it("counts a buyer by account, so two buyers behind one address do not share a bucket", async () => {
+    expect(await countedKey(caseBuyerRateLimiter, buyer("buyer-1"))).toBe(
+      `ratelimit:${CASE_BUYER_LIMIT.prefix}:user-buyer-1`,
+    );
+    expect(await countedKey(caseBuyerRateLimiter, buyer("buyer-2"))).toBe(
+      `ratelimit:${CASE_BUYER_LIMIT.prefix}:user-buyer-2`,
+    );
+  });
+
+  it("counts a seller on the seller account, because that is where isAuthenticated puts it", async () => {
+    const seller = { seller: { id: "seller-1" }, ip: "10.0.0.7", socket: {}, headers: {} } as any;
+    const other = { seller: { id: "seller-2" }, ip: "10.0.0.7", socket: {}, headers: {} } as any;
+    expect(await countedKey(caseSellerRateLimiter, seller)).toBe(
+      `ratelimit:${CASE_SELLER_LIMIT.prefix}:seller-seller-1`,
+    );
+    // A buyer-shaped request has no seller on it, so it falls to the address
+    // rather than sharing a bucket with every seller: the fallback is the last
+    // resort, not the key.
+    expect(await countedKey(caseSellerRateLimiter, buyer("buyer-1"))).toBe(
+      `ratelimit:${CASE_SELLER_LIMIT.prefix}:seller-10.0.0.7`,
+    );
+    expect(await countedKey(caseSellerRateLimiter, other)).not.toBe(
+      `ratelimit:${CASE_SELLER_LIMIT.prefix}:seller-seller-1`,
+    );
+  });
+
+  it("answers a buyer refusal in the case routes' words", async () => {
+    db.incr.mockResolvedValueOnce(31);
+    const res = makeRefusalRes();
+    const next = jest.fn();
+    await caseBuyerRateLimiter(buyer("buyer-1"), res, next);
+    expect(res.status).toHaveBeenCalledWith(429);
+    expect(res.send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        status: "error",
+        code: "rate_limited",
+        message: CASE_BUYER_LIMIT.message,
+      }),
+    );
+    expect(next).not.toHaveBeenCalled();
+  });
+
+  it("answers a seller refusal in the help request routes' words", async () => {
+    db.incr.mockResolvedValueOnce(61);
+    const res = makeRefusalRes();
+    const next = jest.fn();
+    await caseSellerRateLimiter(
+      { seller: { id: "seller-1" }, ip: "10.0.0.7", socket: {}, headers: {} } as any,
+      res,
+      next,
+    );
+    expect(res.status).toHaveBeenCalledWith(429);
+    expect(res.send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        status: "error",
+        code: "rate_limited",
+        message: CASE_SELLER_LIMIT.message,
+      }),
+    );
+    expect(next).not.toHaveBeenCalled();
+  });
+
+  it("builds both in the routes file, where the scanner can see them, on every route that needs one", () => {
+    expect(routes).toMatch(/const caseBuyerRateLimiter = rateLimit\(\{/);
+    expect(routes).toMatch(/const caseSellerRateLimiter = rateLimit\(\{/);
+    for (const [routePath, limiter] of [
+      ['"/help-request", isAuthenticated', "caseBuyerRateLimiter"],
+      ['"/help-request/:orderId"', "caseBuyerRateLimiter"],
+      ['"/cases", isAuthenticated, hasUserAccount', "caseBuyerRateLimiter"],
+      ['"/cases/:orderId"', "caseBuyerRateLimiter"],
+      ['"/seller/help-requests"', "caseSellerRateLimiter"],
+      ['"/seller/help-requests/:id/answer"', "caseSellerRateLimiter"],
+    ] as const) {
+      const at = routes.indexOf(routePath);
+      expect(at).toBeGreaterThan(-1);
+      const chain = routes.slice(at, routes.indexOf(");", at));
+      expect(chain).toContain(limiter);
+    }
   });
 });

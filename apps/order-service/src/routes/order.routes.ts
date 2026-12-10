@@ -67,8 +67,8 @@ import {
   ADMIN_CASE_ADDRESS_LIMIT,
   ADMIN_CASE_ADDRESS_MESSAGE,
   ADMIN_CASE_LIMIT,
-  caseBuyerRateLimiter,
-  caseSellerRateLimiter,
+  CASE_BUYER_LIMIT,
+  CASE_SELLER_LIMIT,
   couponRateLimiter,
 } from '../middleware/rateLimiter';
 
@@ -126,6 +126,57 @@ export const caseAdminRateLimiter = rateLimit({
   message: {
     status: "error",
     message: ADMIN_CASE_LIMIT.message,
+    code: "rate_limited",
+  },
+});
+
+// The buyer's case routes - asking for help, opening a case, reading one - and
+// the seller's side of a help request: the list they answer from and the answer
+// itself.
+//
+// Both are built here rather than beside the other limiters in the middleware
+// folder for the reason the two admin limiters above are: static analysis only
+// recognises a limiter constructed in the file that registers the route, and an
+// instance imported from the middleware folder read as no limiter at all, which
+// is how these routes were flagged as "authorization but is not rate-limited"
+// while carrying one. The window, the limit, the Redis prefix and the words are
+// the ones they were built from before, so the bucket a buyer is already
+// spending is the bucket that counts.
+export const caseBuyerRateLimiter = rateLimit({
+  windowMs: CASE_BUYER_LIMIT.windowMs,
+  max: CASE_BUYER_LIMIT.max,
+  store: new RedisRateLimitStore(CASE_BUYER_LIMIT.prefix),
+  standardHeaders: true,
+  legacyHeaders: false,
+  // After isAuthenticated, so the account is what is counted, not the address.
+  // The address fallback goes through express-rate-limit's own ipKeyGenerator,
+  // as ADMIN_CASE_LIMIT.key does, so an IPv6 client counts once rather than once
+  // per address in its /56.
+  keyGenerator: (req: any) =>
+    `user-${(req as any).user?.id ?? ipKeyGenerator(String((req as any).ip ?? ''), 56)}`,
+  message: {
+    status: "error",
+    message: CASE_BUYER_LIMIT.message,
+    code: "rate_limited",
+  },
+});
+
+// The seller's bucket keys on the seller account, not the address:
+// isAuthenticated puts a seller token on req.seller and never on req.user, so a
+// buyer-shaped key would have fallen back to the client address and given every
+// seller behind one address the same bucket. The address is only the last
+// resort, through ipKeyGenerator for the reason above.
+export const caseSellerRateLimiter = rateLimit({
+  windowMs: CASE_SELLER_LIMIT.windowMs,
+  max: CASE_SELLER_LIMIT.max,
+  store: new RedisRateLimitStore(CASE_SELLER_LIMIT.prefix),
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req: any) =>
+    `seller-${(req as any).seller?.id ?? ipKeyGenerator(String((req as any).ip ?? ''), 56)}`,
+  message: {
+    status: "error",
+    message: CASE_SELLER_LIMIT.message,
     code: "rate_limited",
   },
 });
