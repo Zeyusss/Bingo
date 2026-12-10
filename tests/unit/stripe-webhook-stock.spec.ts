@@ -164,6 +164,10 @@ describe("payment_intent.succeeded webhook", () => {
       data: { status: "Paid", paymentIntentId: "pi_1", paymentMethod: "Credit Card",
         stateVersion: { increment: 1 },
         lastEventAt: expect.any(Date),
+        // The fold's snapshot lands in the same write that moves the column, stamped with
+        // the version it will be read at. Without it a paid order has no snapshot and every
+        // screen folds the log instead, which is the path this suite's other cases cover.
+        stateProjection: expect.objectContaining({ status: "Paid", version: 1, moneyState: "paid" }),
       },
     });
     // Stock first, because no reservation row stands behind this line.

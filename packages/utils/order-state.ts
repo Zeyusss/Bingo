@@ -91,6 +91,15 @@ export type StoredOrderEvent = {
   data?: Record<string, any> | null;
 };
 
+/**
+ * One fact the fold reads: a stored row, or the write that is about to become one.
+ *
+ * The fold reads `kind`, `actorType`, `at` and `data`. `seq` orders a log; it is not a
+ * property of a single fact, so a writer that has not landed its row yet hands its event
+ * over without inventing one. Every StoredOrderEvent is one of these.
+ */
+export type FoldableOrderEvent = Omit<StoredOrderEvent, "seq">;
+
 /** The money question, answered apart from the delivery question. */
 /**
  * The money states that carry a fact about money having moved.
@@ -284,7 +293,7 @@ export const KNOWN_ORDER_EVENT_KINDS = [
  */
 export const applyOrderEvent = (
   state: OrderStateFields,
-  event: StoredOrderEvent,
+  event: FoldableOrderEvent,
 ): OrderStateFields => {
   const data = (event.data ?? {}) as Record<string, any>;
   const next = (over: Partial<OrderStateFields>): OrderStateFields => ({ ...state, ...over });
@@ -479,7 +488,7 @@ export const readOrderStateProjection = (value: unknown): OrderStateProjection |
  */
 export const projectOrderState = (
   previous: unknown,
-  event: StoredOrderEvent,
+  event: FoldableOrderEvent,
   version: number,
 ): OrderStateProjection => ({
   ...applyOrderEvent(readOrderStateProjection(previous) ?? EMPTY_ORDER_STATE, event),

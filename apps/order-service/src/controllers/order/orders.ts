@@ -3936,7 +3936,7 @@ export const getOrderDetails = async (
       // The state snapshot is read for every audience and never sent: `orderResponse`
       // builds the payload from the audience's own field list, so a wider query cannot
       // widen a response.
-      select: { ...orderDetailSelect(audience), stateProjection: true },
+      select: { ...orderDetailSelect(audience), stateProjection: true, stateVersion: true },
     });
     if (!order) {
       return next(new NotFoundError("Order not found with this id!"));
