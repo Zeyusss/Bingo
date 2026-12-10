@@ -387,7 +387,15 @@ const Page = () => {
             agreed, a refund already recorded - and would have been false on an undecided
             one. Those sentences now branch on the case's state instead, which is the
             fact they were standing in for. */}
+        {/* Keyed by the order it is showing. The panel holds per-order state - the row, the
+            read's own state, the loading flag - and without a key one instance survives
+            navigation between order pages: a 429 on order A stayed on screen for order B, and
+            order A's case, with its decision controls, was drawn under order B's reference
+            while B loaded. A click in that window acts on the previous order's case. A key
+            makes that state per-order by construction rather than by remembering to reset
+            each field the next time one is added. */}
         <CaseRefundPanel
+          key={order.id}
           orderId={order.id}
           orderRef={`Order #${order.id.slice(-6)}`}
           orderStatus={order.status}

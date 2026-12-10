@@ -154,6 +154,12 @@ export default function CaseRefundPanel({ orderId, orderRef, orderStatus }: { or
   // certainly true, but the reopen block above it is the answer the server gave before
   // the write - and a screen that does not know the state must not state it.
   const [refreshFailed, setRefreshFailed] = useState(false);
+  // Row 1395: the read is on every order-page view, and its failures are not one thing.
+  // A 404 means this order has no case and the panel is correctly empty; a 429 means the
+  // read was refused; anything else means it did not happen. Only the first is silence -
+  // the old catch drew nothing for all three, so a starved or broken read looked exactly
+  // like an order with no case.
+  const [readFailure, setReadFailure] = useState<"throttled" | "failed" | null>(null);
   const [orderStamp, setOrderStamp] = useState<{
     status?: string | null;
     reconciliationKind?: string | null;
@@ -176,10 +182,15 @@ export default function CaseRefundPanel({ orderId, orderRef, orderStatus }: { or
           setSettledAt(res?.data?.refundSettledAt ?? null);
           setOrderRefundStatus(res?.data?.orderRefundStatus ?? null);
         }
-      } catch {
-        // No case on this order, or it cannot be read: nothing to record here,
-        // and an empty panel is better than a control that would come back 404.
-        if (live) setRow(null);
+      } catch (err: any) {
+        if (!live) return;
+        const status = err?.response?.status;
+        setRow(null);
+        // 404: no case on this order. Silence is the correct answer, and the panel is
+        // empty for the same reason a case with nothing to do is.
+        // 429: the read was refused, so this screen does not know whether a case exists.
+        // Anything else: the read failed, which is also not "no case".
+        setReadFailure(status === 404 ? null : status === 429 ? "throttled" : "failed");
       } finally {
         if (live) setLoading(false);
       }
@@ -187,7 +198,19 @@ export default function CaseRefundPanel({ orderId, orderRef, orderStatus }: { or
     return () => { live = false; };
   }, [orderId]);
 
-  if (loading || !row) return null;
+  if (loading) return null;
+  // The read did not happen. Saying so is the whole point: an empty panel here would tell
+  // an admin there is no case to decide when nobody looked.
+  if (readFailure) {
+    return (
+      <div className="mt-6 rounded-xl bg-gray-800 p-5 text-sm text-gray-300 ring-1 ring-gray-700">
+        {readFailure === "throttled"
+          ? "This order's case could not be read: too many case reads from this account in the last hour. That is not the same as there being no case on this order - the read will answer again once that hour rolls over."
+          : "This order's case could not be read. That is not the same as there being no case on this order, so nothing here says whether one exists."}
+      </div>
+    );
+  }
+  if (!row) return null;
 
   // No decision on this case yet. The two closes below are the outcomes that move no
   // money and they are the route's own; a refund of the buyer's money is a different
@@ -524,12 +547,12 @@ export default function CaseRefundPanel({ orderId, orderRef, orderStatus }: { or
           <div className="mt-2 mb-5 border-t border-gray-700 pt-5">
             <h3 className="text-sm font-semibold text-gray-200 mb-2">What the buyer photographed</h3>
             <div className="flex flex-wrap gap-3">
-              {photos.map((photo) => (
+              {photos.map((photo, index) => (
                 <a key={photo.url} href={photo.url} target="_blank" rel="noreferrer" className="block">
                   {/* eslint-disable-next-line @next/next/no-img-element */}
                   <img
                     src={photo.url}
-                    alt="A photo attached to this case"
+                    alt={`Photo ${index + 1} of ${photos.length}, attached to this case`}
                     className="h-24 w-24 rounded-md border border-gray-700 object-cover"
                   />
                 </a>

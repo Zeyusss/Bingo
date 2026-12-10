@@ -170,3 +170,51 @@ describe("the panel on a decided case", () => {
     expect(screen.getByText("I paid this by hand")).toBeTruthy();
   });
 });
+
+// Row 1395: the read is on every order-page view now, and its failures are not one thing.
+//
+// The catch used to draw nothing for all of them, so a refused read (429) or a broken one
+// (500) looked exactly like an order with no case - which is the defect the queue exists to
+// fix, reachable by two pages of triage once the read started spending a 30-an-hour bucket.
+describe("when the case read does not happen", () => {
+  it("draws nothing for a 404, because that is an order with no case", async () => {
+    getMock.mockRejectedValue({ response: { status: 404 } });
+    const { container } = render(
+      React.createElement(CaseRefundPanel, {
+        orderId: "order-1",
+        orderRef: "Order #aaaaaa",
+        orderStatus: "Paid",
+      })
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(container.textContent).toBe("");
+  });
+
+  it("says the read was refused on a 429, rather than drawing an empty panel", async () => {
+    getMock.mockRejectedValue({ response: { status: 429 } });
+    render(
+      React.createElement(CaseRefundPanel, {
+        orderId: "order-1",
+        orderRef: "Order #aaaaaa",
+        orderStatus: "Paid",
+      })
+    );
+    expect(
+      await screen.findByText(/could not be read: too many case reads from this account/i)
+    ).toBeTruthy();
+    expect(screen.getByText(/not the same as there being no case/i)).toBeTruthy();
+  });
+
+  it("says the read failed on anything else, and does not call it no case", async () => {
+    getMock.mockRejectedValue({ response: { status: 500 } });
+    render(
+      React.createElement(CaseRefundPanel, {
+        orderId: "order-1",
+        orderRef: "Order #aaaaaa",
+        orderStatus: "Paid",
+      })
+    );
+    expect(await screen.findByText(/This order.s case could not be read\./i)).toBeTruthy();
+    expect(screen.queryByText(/No decision has been made on this case yet/)).toBeNull();
+  });
+});
