@@ -36,6 +36,31 @@ being faked changes shape. Delete a field from the schema, drop `$transaction` f
 handle, rename a status, and the case has to go red. A case that stays green through all
 of that is not testing the code; it is testing the fake's answer.
 
+### The layer above the double: replace the narrowest thing
+
+A double decides what one call answers. A `jest.mock` decides which module the code under
+test even loads, and a mock that replaces a whole module and then asserts against its own
+replacement is the same mistake one layer up: the spec proves the mock, not the code.
+Replace the export that has to be replaced and leave the rest of the module real.
+
+```ts
+jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => {
+  const actual = jest.requireActual("../../apps/order-service/src/utils/seller-ledger-write");
+  return { ...actual, syncSellerLedgerQuietly: jest.fn(async () => {}) };
+});
+```
+
+Whatever stays real that the code starts to call now runs against the row store, so it
+throws instead of handing back a default no case chose. `guarded-write-counts` replaced four
+modules whole; narrowed to the eleven exports it actually drives, all 21 cases stay green and
+nine exports stop being answered for - three ledger readers named nowhere in the spec or the
+code under test, the ledger delay and select, `syncSellerLedgerForOrder`, `RESERVATION_MS`,
+and the two error classes. That they were never consulted is exactly why removing them
+changes nothing, and why the narrowing is worth doing: the next case that strays into one now
+fails instead of reading a zero. Where narrowing is not possible the reason goes in the
+spec's header: either the module is another suite's subject (the shared order controller), or
+the route reaches into something it should have been handed.
+
 ## The four defects this rule was written from
 
 All four shipped past green suites in one morning. Each is a fake answering where it
