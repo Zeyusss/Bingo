@@ -4,8 +4,9 @@
 import { prismaDouble } from "../helpers/prisma-double";
 
 const SCHEMA = {
-  orders: ["id", "total", "status", "refundStatus", "refundedMinor", "refundNote", "shopId"],
+  orders: ["id", "total", "status", "refundStatus", "refundedMinor", "refundNote", "shopId", "items", "shop"],
   order_events: ["id", "orderId", "seq", "kind"],
+  shops: ["id", "sellerId", "name"],
 };
 
 const seed = () => ({
@@ -60,6 +61,74 @@ describe("a double that reads its argument", () => {
     const row = await db.client.orders.findUnique({ where: { id: "o1" } });
     expect(row.deliveredAt).toBeInstanceOf(Date);
     expect(row.deliveredAt.getTime()).toBe(when.getTime());
+  });
+
+  it("refuses a relation filter instead of matching every row", () => {
+    // `some` is a filter the double cannot evaluate. Matching it would return the
+    // row for a condition nothing checked, which is the defect this helper exists to
+    // remove, wearing the opposite face.
+    const db = prismaDouble(SCHEMA, { orders: [{ ...seed().orders[0], items: [{ id: "i1" }] }] });
+    return expect(
+      db.client.orders.updateMany({
+        where: { id: "o1", items: { some: { id: "no-such-item" } } },
+        data: { refundStatus: "refunded" },
+      }),
+    ).rejects.toThrow(/does not implement the relation filter `some`/);
+  });
+
+  it("refuses an operator it does not evaluate instead of matching every row", () => {
+    const db = prismaDouble(SCHEMA, seed());
+    return expect(
+      db.client.orders.count({ where: { status: { contains: "ai" } } }),
+    ).rejects.toThrow(/does not implement the `contains` operator/);
+  });
+
+  it("honours NOT, so a negated filter excludes the row it names", async () => {
+    // NOT was skipped entirely, which made every negated filter match everything.
+    const db = prismaDouble(SCHEMA, seed());
+    const rows = await db.client.orders.findMany({ where: { NOT: { status: "Cancelled" } } });
+    expect(rows.map((row: any) => row.id)).toEqual(["o2"]);
+  });
+
+  it("throws on a nested select naming a field that exists in no model", () => {
+    // The currency defect one level deeper: the top-level check never looked inside
+    // a relation's select, so a field the related model does not have passed.
+    const db = prismaDouble(SCHEMA, seed());
+    return expect(
+      db.client.orders.findUnique({
+        where: { id: "o1" },
+        select: { id: true, shop: { select: { sellerId: true, notAField: true } } },
+      }),
+    ).rejects.toThrow(/Unknown field `notAField` in the nested select under `shop`/);
+  });
+
+  it("answers an update with the projection the select asked for", async () => {
+    const db = prismaDouble(SCHEMA, seed());
+    const row = await db.client.orders.update({
+      where: { id: "o1" },
+      data: { refundNote: "changed" },
+      select: { id: true, refundNote: true },
+    });
+    expect(row).toEqual({ id: "o1", refundNote: "changed" });
+  });
+
+  it("clones a Map and a class instance as themselves, not as plain objects", async () => {
+    // The JSON round trip this replaced turned a Map into {} and a Prisma Decimal
+    // into a string: fixing Date alone fixed the instance, not the class.
+    class Money {
+      constructor(public minor: number) {}
+      get major() {
+        return this.minor / 100;
+      }
+    }
+    const db = prismaDouble({ ...SCHEMA, orders: [...SCHEMA.orders, "amount", "tags"] }, {
+      orders: [{ ...seed().orders[0], amount: new Money(1250), tags: new Map([["a", 1]]) }],
+    });
+    const row = await db.client.orders.findUnique({ where: { id: "o1" } });
+    expect(row.amount).toBeInstanceOf(Money);
+    expect(row.amount.major).toBe(12.5);
+    expect(row.tags).toBeInstanceOf(Map);
+    expect(row.tags.get("a")).toBe(1);
   });
 
   it("counts a write whose where is a list of clauses", async () => {

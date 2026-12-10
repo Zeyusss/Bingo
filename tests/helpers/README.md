@@ -81,14 +81,31 @@ const db = prismaDouble(
   its index as a field name refuses every compound where, which is the shape every guarded
   count has.
 
+**What the double refuses, and why that is the point.** Any filter operator it does not
+evaluate - `contains`, `startsWith`, `mode`, `has`, `hasSome` - throws instead of matching,
+and so does every relation filter (`some`, `every`, `none`, `is`, `isNot`). A double that
+ignored them would match every row for a condition nothing checked, which is the defect this
+helper exists to remove wearing the opposite face: the old fake answered whatever the test
+handed it, and this one would answer yes to a query it never evaluated, while looking like
+Prisma. `NOT` is evaluated, not skipped.
+
+**Two stated limits.** Relations are not resolved: a nested `select` or `include` returns the
+value the seeded row carries under that name, and a nested field is checked against every
+field any declared model has, not against the related model's own list, because the schema
+does not declare relations. So a nested field that exists on some other model passes the
+check, and no suite can exercise a relation read through this double - seed the shape the row
+carries instead, and test the relation itself against a real database or the service that
+owns it.
+
 ### The bar for migrating a case onto it
 
-The case must fail when the handle loses `$transaction`, when the path opens one. A path
-that never opens a transaction has nothing to lose: the bar for it is that the case fails
-when the row state that decides the answer changes - seed the row moved, or move it at the
-point the code reads it, and the verdict has to move with it. Both are measured, not
-asserted: run the case with the handle's `$transaction` removed, or with the row moved, and
-watch it go red. `prisma-double.spec.ts` pins the
+**A migration where every case stays green has proved nothing.** That is the bar, and it is
+per case rather than per suite: each migrated case has to redden for its own reason. For a
+path that opens a transaction, the reason is the handle losing `$transaction`. For a path
+that never opens one - the notification sweep, the receipt reminder - requiring that would be
+requiring the wrong thing; the reason there is the row state that decides the answer, so move
+the row (seed it moved, or move it at the point the code reads it) and the verdict has to move
+with it. Measured, not asserted: run the case both ways and watch it go red. `prisma-double.spec.ts` pins the
 pattern: the same journal assertion passes against `{ transaction: true }` and must throw
 against `{ transaction: false }`. A migration where every case stays green has moved code
 and proved nothing.

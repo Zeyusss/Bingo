@@ -87,6 +87,12 @@ export type PrismaDouble = {
 
 const OPERATORS = ["increment", "decrement", "multiply", "divide", "set", "push", "pull", "unset"] as const;
 
+/** The filter operators this double evaluates. Anything else throws. */
+const WHERE_OPERATORS = ["in", "notIn", "isSet", "equals", "not", "lt", "lte", "gt", "gte"] as const;
+
+/** Relation filters: not implemented, and refused rather than ignored. */
+const RELATION_OPERATORS = ["some", "every", "none", "is", "isNot"] as const;
+
 /**
  * A copy of the value, keeping the types Prisma returns.
  *
@@ -97,14 +103,31 @@ const OPERATORS = ["increment", "decrement", "multiply", "divide", "set", "push"
  */
 const clone = <T,>(value: T): T => {
   if (value === undefined || value === null) return value;
+  if (typeof value !== "object") return value;
   if (value instanceof Date) return new Date(value.getTime()) as unknown as T;
-  if (Array.isArray(value)) return value.map((one) => clone(one)) as unknown as T;
-  if (typeof value === "object") {
-    const out: any = {};
-    for (const [key, one] of Object.entries(value as any)) out[key] = clone(one);
-    return out as T;
+  if (typeof Buffer !== "undefined" && Buffer.isBuffer(value)) return Buffer.from(value as any) as unknown as T;
+  if (value instanceof Map) {
+    const copy = new Map();
+    for (const [key, one] of value as any) copy.set(clone(key), clone(one));
+    return copy as unknown as T;
   }
-  return value;
+  if (value instanceof Set) {
+    const copy = new Set();
+    for (const one of value as any) copy.add(clone(one));
+    return copy as unknown as T;
+  }
+  if (Array.isArray(value)) return value.map((one) => clone(one)) as unknown as T;
+  if (ArrayBuffer.isView(value as any)) {
+    const view: any = value;
+    return (typeof view.slice === "function" ? view.slice() : value) as unknown as T;
+  }
+  // A class instance keeps its prototype: a Prisma Decimal, or anything else whose
+  // methods read their own fields, has to answer the same way out of a row as in it.
+  // The JSON round trip this replaced turned every one of them into a plain object.
+  const prototype = Object.getPrototypeOf(value as any);
+  const out: any = prototype === Object.prototype || prototype === null ? {} : Object.create(prototype);
+  for (const key of Reflect.ownKeys(value as any)) out[key as any] = clone((value as any)[key as any]);
+  return out as T;
 };
 
 const fail = (message: string) => {
@@ -145,6 +168,8 @@ export const prismaDouble = (
   const failures: { model: string; op: string; error: Error; when?: (args: any) => boolean }[] = [];
   let depth = 0;
 
+  const allFields = new Set(Object.values(schema).flat());
+
   const checkFields = (model: string, arg: any, clause: string) => {
     const known = schema[model];
     if (!known) fail(`the double was asked about model "${model}", which this schema does not declare`);
@@ -158,17 +183,55 @@ export const prismaDouble = (
         fail(`Unknown field \`${field}\` for ${clause} statement on model \`${model}\`.`);
       }
     }
+    // One level down: a nested select names fields of the related model, which this
+    // schema does not declare. Checking them against every declared field still
+    // catches the field that exists nowhere, which is the currency defect one level
+    // deeper than the top-level check reaches.
+    for (const [field, value] of Object.entries(arg)) {
+      if (!value || typeof value !== "object" || Array.isArray(value)) continue;
+      const inner: any = (value as any).select ?? (value as any).include;
+      if (!inner || typeof inner !== "object") continue;
+      for (const key of Object.keys(inner)) {
+        if ((inner as any)[key] === false) continue;
+        if (!allFields.has(key)) {
+          fail(`Unknown field \`${key}\` in the nested select under \`${field}\` on model \`${model}\`.`);
+        }
+      }
+    }
   };
 
   const matches = (row: Row, where: any): boolean => {
     if (!where || typeof where !== "object") return true;
     if (Array.isArray(where.AND) && !where.AND.every((w: any) => matches(row, w))) return false;
     if (Array.isArray(where.OR) && !where.OR.some((w: any) => matches(row, w))) return false;
+    if (where.NOT !== undefined) {
+      const nots = Array.isArray(where.NOT) ? where.NOT : [where.NOT];
+      if (nots.some((one: any) => matches(row, one))) return false;
+    }
     for (const [field, condition] of Object.entries(where)) {
       if (field === "AND" || field === "OR" || field === "NOT") continue;
       const value = row[field];
       if (condition && typeof condition === "object" && !Array.isArray(condition)) {
         const c: any = condition;
+        // Anything this double does not implement throws rather than matching. A
+        // filter it silently ignored would match every row, which is the defect this
+        // helper exists to remove wearing the opposite face: the old fake answered
+        // whatever the test handed it, and this one would answer "yes" to a query it
+        // never evaluated - worse, because it looks like Prisma.
+        for (const operator of Object.keys(c)) {
+          if (RELATION_OPERATORS.includes(operator)) {
+            fail(
+              `the double does not implement the relation filter \`${operator}\` on \`${field}\`; ` +
+                `relations are not resolved by this helper (see tests/helpers/README.md)`,
+            );
+          }
+          if (!WHERE_OPERATORS.includes(operator)) {
+            fail(
+              `the double does not implement the \`${operator}\` operator on \`${field}\`; ` +
+                `it refuses a filter it cannot evaluate rather than matching every row`,
+            );
+          }
+        }
         if ("in" in c && !c.in.includes(value)) return false;
         if ("notIn" in c && c.notIn.includes(value)) return false;
         if ("isSet" in c) {
@@ -187,6 +250,7 @@ export const prismaDouble = (
     }
     return true;
   };
+;
 
   const project = (row: Row, select: any) => {
     if (!select || typeof select !== "object") return clone(row);
@@ -297,11 +361,15 @@ export const prismaDouble = (
       update: async (args: any) => {
         checkFields(model, args?.where, "where");
         checkFields(model, args?.data, "data");
+        checkFields(model, args?.select, "select");
         entry("update", args);
         const row = table().find((r) => matches(r, args?.where));
         if (!row) fail(`An operation failed because it depends on one or more records that were required but not found. (${model}.update)`);
         applyData(row, args?.data);
-        return clone(row);
+        // Prisma answers an update with the row the select asked for, not the whole
+        // row: a case reading a column the select never named would see it here and
+        // not in production.
+        return project(row, args?.select);
       },
       create: async (args: any) => {
         checkFields(model, args?.data, "data");
