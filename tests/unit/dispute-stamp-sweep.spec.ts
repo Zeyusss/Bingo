@@ -1,6 +1,5 @@
 import {
   DISPUTE_STAMP_SWEEP_PAGE,
-  disputeStampSweepWhere,
   disputeStatusIsWin,
   stampDisputesTheWebhookMissed,
 } from "../../apps/order-service/src/utils/dispute-stamp-sweep";
@@ -12,8 +11,49 @@ import { DISPUTE_RECONCILIATION_REASON } from "../../packages/utils/reconciliati
 
 const now = new Date("2026-12-10T03:00:00.000Z");
 
+// The clauses written out rather than imported from the code they check.
+//
+// The read's where is the only thing deciding which rows this sweep ever looks at, and it
+// had two arms nothing in this file could see: `isDeleted: false` and the `paymentIntentId`
+// presence pair. Deleting either left every case green, because the assertion compared the
+// call against `disputeStampSweepWhere()` - the same function the code calls, so the two
+// moved together and neither could be wrong. These are the two hidden clauses, literal.
+const REFUND_QUEUE = { in: ["manual", "manual_pending", "pending"] };
+
 const NEEDS_RECONCILIATION_ABSENT = {
   OR: [{ needsReconciliationAt: null }, { needsReconciliationAt: { isSet: false } }],
+};
+
+const CHARGEBACK_LOSS_ABSENT = {
+  AND: [
+    { OR: [{ chargebackLostAt: null }, { chargebackLostAt: { isSet: false } }] },
+    {
+      OR: [
+        { chargebackLostMinor: null },
+        { chargebackLostMinor: { isSet: false } },
+        { chargebackLostMinor: { lte: 0 } },
+      ],
+    },
+  ],
+};
+
+const NEVER_ASKED_WHERE = {
+  isDeleted: false,
+  refundStatus: REFUND_QUEUE,
+  paymentIntentId: { isSet: true, not: null },
+  AND: [
+    { OR: [{ sweepAttemptedAt: null }, { sweepAttemptedAt: { isSet: false } }] },
+    NEEDS_RECONCILIATION_ABSENT,
+    CHARGEBACK_LOSS_ABSENT,
+  ],
+};
+
+const ASKED_BEFORE_WHERE = {
+  isDeleted: false,
+  refundStatus: REFUND_QUEUE,
+  paymentIntentId: { isSet: true, not: null },
+  sweepAttemptedAt: { isSet: true },
+  AND: [NEEDS_RECONCILIATION_ABSENT, CHARGEBACK_LOSS_ABSENT],
 };
 
 const SWEEP_SELECT = { id: true, paymentIntentId: true, refundStatus: true };
@@ -26,7 +66,8 @@ const askedMark = (ids: string[]) => ({
 });
 
 // The fake splits the two page reads by the arm that tells them apart, and returns what
-// each one is given.
+// each one is given. Nothing else about the query is decided here - the shapes are
+// asserted literally above, so a wrong where cannot hide behind this fake.
 const makeDeps = (
   neverAsked: any[],
   found: Record<string, { id: string; status?: string } | undefined> = {},
@@ -56,13 +97,7 @@ describe("the sweep that stamps a dispute the webhook missed", () => {
     await stampDisputesTheWebhookMissed(deps);
 
     expect(findMany).toHaveBeenCalledWith({
-      where: {
-        ...disputeStampSweepWhere(),
-        AND: [
-          { OR: [{ sweepAttemptedAt: null }, { sweepAttemptedAt: { isSet: false } }] },
-          ...disputeStampSweepWhere().AND,
-        ],
-      },
+      where: NEVER_ASKED_WHERE,
       select: SWEEP_SELECT,
       orderBy: { updatedAt: "asc" },
       take: DISPUTE_STAMP_SWEEP_PAGE,
@@ -79,7 +114,7 @@ describe("the sweep that stamps a dispute the webhook missed", () => {
 
     expect(findMany).toHaveBeenCalledTimes(2);
     expect(findMany.mock.calls[1][0]).toEqual({
-      where: { ...disputeStampSweepWhere(), sweepAttemptedAt: { isSet: true } },
+      where: ASKED_BEFORE_WHERE,
       select: SWEEP_SELECT,
       orderBy: [{ sweepAttemptedAt: "asc" }, { updatedAt: "asc" }],
       take: DISPUTE_STAMP_SWEEP_PAGE - 1,
@@ -226,6 +261,21 @@ describe("the sweep that stamps a dispute the webhook missed", () => {
     expect(list).not.toHaveBeenCalled();
     expect(updateMany).not.toHaveBeenCalled();
     expect(result).toEqual({ looked: 0, stamped: 0, asked: 0, won: 0 });
+  });
+
+  it("refuses to run when the provider client carries no dispute reader", async () => {
+    const { deps, findMany, updateMany, logger } = makeDeps([
+      { id: "o1", paymentIntentId: "pi_1", refundStatus: "manual" },
+    ]);
+
+    await expect(
+      stampDisputesTheWebhookMissed({ ...deps, disputes: undefined as any })
+    ).rejects.toThrow(/stripe\.disputes/);
+    // Refused before anything is read: no row is asked about and no row is marked, so a
+    // client without the reader cannot look like a sweep that keeps finding nothing.
+    expect(findMany).not.toHaveBeenCalled();
+    expect(updateMany).not.toHaveBeenCalled();
+    expect(logger.warning).not.toHaveBeenCalled();
   });
 });
 
