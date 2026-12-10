@@ -21,10 +21,16 @@ jest.mock("@packages/libs/prisma", () => {
     orders: tx.orders,
     shops: { findUnique: jest.fn() },
     withdrawal_requests: tx.withdrawal_requests,
-    $transaction: jest.fn(async (fn: any) => fn(tx)),
   };
+  // Wired through the shared double: the callback is handed the double's tx client, so a
+  // write the product code makes on the root client while that transaction is open is
+  // recorded and refused instead of landing in the same fake and looking like a write
+  // inside the transaction.
+  const double = require("../helpers/transaction-double").transactionDouble(prisma, { tx, models: { orders: ["decrement"] } });
+  prisma.$transaction = jest.fn(double.$transaction);
+  (globalThis as any).__double = double;
   prisma.__tx = tx;
-  return { __esModule: true, default: prisma };
+  return { __esModule: true, default: double.root };
 });
 
 jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
@@ -286,4 +292,15 @@ describe("the settled figure latches: a released cycle still refuses every later
     );
     expect(refusal?.code).toBe("CASE_MONEY_OUT");
   });
+});
+
+// The class this file was migrated for, made self-detecting: a file whose transactions
+// never reach the double, or whose writes escape it, fails here rather than passing on a
+// callback that ran somewhere else. afterAll, not afterEach: a refusal case that answers
+// before any transaction is opened is legitimate, a file where none of them reaches the
+// double is not.
+afterAll(() => {
+  const double = (globalThis as any).__double;
+  double.assertTransactionRan();
+  double.assertNoEscapes();
 });

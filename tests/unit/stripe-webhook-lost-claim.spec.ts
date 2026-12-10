@@ -25,10 +25,8 @@ jest.mock("@packages/libs/redis", () => ({
   default: { get: jest.fn(), del: jest.fn(), set: jest.fn(), ttl: jest.fn().mockResolvedValue(58) },
 }));
 
-jest.mock("@packages/libs/prisma", () => ({
-  __esModule: true,
-  default: {
-    $transaction: jest.fn(),
+jest.mock("@packages/libs/prisma", () => {
+  const client: any = {
     orders: { findMany: jest.fn(), findFirst: jest.fn(), updateMany: jest.fn() },
     reconciliation_work_items: { updateMany: jest.fn(), findUnique: jest.fn() },
     products: { findMany: jest.fn(), updateMany: jest.fn() },
@@ -48,8 +46,17 @@ jest.mock("@packages/libs/prisma", () => ({
     shops: { findMany: jest.fn() },
     notifications: { create: jest.fn() },
     users: { findUnique: jest.fn(), findFirst: jest.fn() },
-  },
-}));
+  };
+  // Wired through the shared double: the callback is handed the double's tx client, so a
+  // write the product code makes on the root client while that transaction is open is
+  // recorded and refused instead of landing in the same fake and looking like a write
+  // inside the transaction.
+  const double = require("../helpers/transaction-double").transactionDouble(client, { mode: "record" });
+  // Kept a jest mock: this file re-answers $transaction per case.
+  client.$transaction = jest.fn(double.$transaction);
+  (globalThis as any).__double = double;
+  return { __esModule: true, default: double.root };
+});
 
 jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
   processRefund: jest.fn().mockResolvedValue({ refunded: true, message: "Stripe refund issued successfully." }),
@@ -166,7 +173,9 @@ beforeEach(() => {
   cache.set.mockResolvedValue("OK");
   db.users.findUnique.mockResolvedValue({ id: "user-1", name: "Zeyad", email: "z@example.com" });
   db.orders.findFirst.mockResolvedValue(null);
-  db.$transaction.mockImplementation((work: any) => work(db));
+  // The double's own transaction, not `work(db)`: re-answering it here would hand the callback
+  // the raw client back and the escape check would be watching nothing.
+  db.$transaction.mockImplementation((globalThis as any).__double.$transaction);
   db.orders.updateMany.mockResolvedValue({ count: 1 });
   db.reconciliation_work_items.updateMany.mockResolvedValue({ count: 1 });
   db.discount_codes.findUnique.mockResolvedValue(null);
@@ -561,4 +570,15 @@ describe("a payment that lands on a cancelled order with nothing recorded", () =
     expect(recordReconciliation).not.toHaveBeenCalled();
     expect(noticeWithTitle("Paid order was cancelled before it completed")).toBeUndefined();
   });
+});
+
+// The class this file was migrated for, made self-detecting: a file whose transactions
+// never reach the double, or whose writes escape it, fails here rather than passing on a
+// callback that ran somewhere else. afterAll, not afterEach: a refusal case that answers
+// before any transaction is opened is legitimate, a file where none of them reaches the
+// double is not.
+afterAll(() => {
+  const double = (globalThis as any).__double;
+  double.assertTransactionRan();
+  double.assertNoEscapes();
 });

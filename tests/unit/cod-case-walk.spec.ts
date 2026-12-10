@@ -100,10 +100,16 @@ jest.mock("@packages/libs/prisma", () => {
   // A transaction is a snapshot a throw rolls back. The open claims the request
   // and then the order inside one, and the loser of either claim has to leave
   // neither behind - which is the property the second-open case below rests on.
+  // The rollback below is this file's own and stays: it restores the row store when a case
+  // throws. What changes is whose client the callback receives - the double's tx, so a write
+  // that reaches the root client while this transaction is open is recorded and refused
+  // instead of looking like a write inside it.
+  const double = require("../helpers/transaction-double").transactionDouble(client);
+  (globalThis as any).__double = double;
   client.$transaction = async (fn: any) => {
     const snapshot = JSON.parse(JSON.stringify(tables));
     try {
-      return await fn(client);
+      return await double.$transaction(fn);
     } catch (error) {
       Object.keys(tables).forEach((name) => {
         tables[name] = snapshot[name];
@@ -117,7 +123,7 @@ jest.mock("@packages/libs/prisma", () => {
     });
   };
   client.__rows = (name: string) => tables[name];
-  return { __esModule: true, default: client };
+  return { __esModule: true, default: double.root };
 });
 
 const prisma = require("@packages/libs/prisma").default;
@@ -354,4 +360,14 @@ describe("a cash on delivery order at the buyer's door", () => {
 
     expect(answer(res).body.message).toBe(sentence);
   });
+});
+
+// The class this file was migrated for, made self-detecting: a file whose transactions never
+// reach the double, or whose writes escape it, fails here rather than passing on a callback
+// that ran somewhere else. afterAll, not afterEach: a refusal case that answers before any
+// transaction is opened is legitimate, a file where none of them reaches the double is not.
+afterAll(() => {
+  const double = (globalThis as any).__double;
+  double.assertTransactionRan();
+  double.assertNoEscapes();
 });

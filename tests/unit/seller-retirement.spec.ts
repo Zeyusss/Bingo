@@ -5,16 +5,23 @@ jest.mock("@packages/libs/imagekit", () => ({
 // Demoting a seller or promoting them to admin only marked the seller row
 // deleted, leaving the shop listed and its products buyable with nobody able to
 // sign in as the seller.
-jest.mock("@packages/libs/prisma", () => ({
-  __esModule: true,
-  default: {
+jest.mock("@packages/libs/prisma", () => {
+  const client: any = {
     sellers: { findUnique: jest.fn(), update: jest.fn() },
     shops: { update: jest.fn() },
     products: { updateMany: jest.fn() },
     users: { findUnique: jest.fn(), create: jest.fn() },
-    $transaction: jest.fn(),
-  },
-}));
+  };
+  // Wired through the shared double: the callback is handed the double's tx client, so a
+  // write the product code makes on the root client while that transaction is open is
+  // recorded and refused instead of landing in the same fake and looking like a write
+  // inside the transaction.
+  const double = require("../helpers/transaction-double").transactionDouble(client, { mode: "record" });
+  // Kept a jest mock: this file re-answers $transaction per case.
+  client.$transaction = jest.fn(double.$transaction);
+  (globalThis as any).__double = double;
+  return { __esModule: true, default: double.root };
+});
 
 import prisma from "@packages/libs/prisma";
 import { retireSeller } from "../../apps/admin-service/src/controllers/admin/seller-retirement";
@@ -32,7 +39,9 @@ const makeRes = () => {
 
 beforeEach(() => {
   jest.clearAllMocks();
-  db.$transaction.mockImplementation((cb: any) => cb(db));
+  // The double's own transaction, not `cb(db)`: re-answering it here would hand the callback
+  // the raw client back and the escape check would be watching nothing.
+  db.$transaction.mockImplementation((globalThis as any).__double.$transaction);
   db.sellers.update.mockResolvedValue({ id: sid });
   db.shops.update.mockResolvedValue({ id: "shop-1" });
   db.products.updateMany.mockResolvedValue({ count: 3 });
@@ -127,4 +136,15 @@ it("clears the identity documents on the row when a seller is retired", async ()
       verificationStatus: "None",
     }),
   });
+});
+
+// The class this file was migrated for, made self-detecting: a file whose transactions
+// never reach the double, or whose writes escape it, fails here rather than passing on a
+// callback that ran somewhere else. afterAll, not afterEach: a refusal case that answers
+// before any transaction is opened is legitimate, a file where none of them reaches the
+// double is not.
+afterAll(() => {
+  const double = (globalThis as any).__double;
+  double.assertTransactionRan();
+  double.assertNoEscapes();
 });

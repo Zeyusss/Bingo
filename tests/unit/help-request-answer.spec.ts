@@ -10,7 +10,6 @@
 const prisma: any = {
   // Both writes go through one transaction, so the mock runs the callback with
   // itself as the client.
-  $transaction: jest.fn(async (fn: any) => fn(prisma)),
   shops: { findUnique: jest.fn() },
   help_requests: {
     findUnique: jest.fn(),
@@ -30,8 +29,16 @@ const prisma: any = {
   order_cases: { findFirst: jest.fn(), findMany: jest.fn(), updateMany: jest.fn() },
   case_events: { create: jest.fn() },
 };
+// Wired through the shared double: the callback is handed the double's tx client, so a
+// write the product code makes on the root client while that transaction is open is
+// recorded and refused instead of landing in the same fake and looking like a write
+// inside the transaction.
+const double = require("../helpers/transaction-double").transactionDouble(prisma);
+(globalThis as any).__double = double;
+prisma.$transaction = jest.fn(double.$transaction);
 
-jest.mock("@packages/libs/prisma", () => ({ __esModule: true, default: prisma }));
+
+jest.mock("@packages/libs/prisma", () => ({ __esModule: true, default: double.root }));
 
 const mockLoggerError = jest.fn();
 // No Redis in this spec: the answer announces itself through the unseen counter
@@ -110,7 +117,7 @@ beforeEach(() => {
   prisma.order_cases.findMany.mockResolvedValue([]);
   prisma.order_cases.updateMany.mockResolvedValue({ count: 1 });
   prisma.case_events.create.mockResolvedValue({ id: "event-1" });
-  prisma.$transaction.mockImplementation(async (fn: any) => fn(prisma));
+  prisma.$transaction.mockImplementation((globalThis as any).__double.$transaction);
 });
 
 it("writes an accept as a system line in the pair's chat and stamps the answer", async () => {
@@ -328,7 +335,7 @@ it("refuses an answer on a decided request only when the order has no case waiti
   prisma.help_requests.updateMany.mockResolvedValue({ count: 1 });
   prisma.order_cases.findMany.mockResolvedValue([{ id: "case-2" }]);
   prisma.order_cases.updateMany.mockResolvedValue({ count: 1 });
-  prisma.$transaction.mockImplementation(async (fn: any) => fn(prisma));
+  prisma.$transaction.mockImplementation((globalThis as any).__double.$transaction);
 
   const allowed = makeRes();
   await answerHelpRequest(sellerReq(), allowed, next);
@@ -406,7 +413,7 @@ const durableRequest = () => {
   prisma.$transaction.mockImplementation(async (fn: any) => {
     begin();
     try {
-      const result = await fn(prisma);
+      const result = await fn((globalThis as any).__double.tx);
       commit();
       return result;
     } finally {
@@ -549,7 +556,7 @@ it("writes the claim, the line and the notice in one transaction", async () => {
   const order: string[] = [];
   prisma.$transaction.mockImplementationOnce(async (fn: any) => {
     order.push("begin");
-    const result = await fn(prisma);
+    const result = await fn((globalThis as any).__double.tx);
     order.push("commit");
     return result;
   });
@@ -584,7 +591,7 @@ it("a commit the seller never saw cannot be answered a second time", async () =>
   prisma.$transaction.mockImplementationOnce(async (fn: any) => {
     begin();
     try {
-      const result = await fn(prisma);
+      const result = await fn((globalThis as any).__double.tx);
       commit();
       throw new Error("the connection dropped after the commit");
     } finally {
@@ -676,4 +683,15 @@ it("re-reads the request before believing a failure, because the winner commits 
 
   expect(row.sellerFirstReplyAt).toBeInstanceOf(Date);
   expect(prisma.help_requests.findUnique).toHaveBeenCalledTimes(2);
+});
+
+// The class this file was migrated for, made self-detecting: a file whose transactions
+// never reach the double, or whose writes escape it, fails here rather than passing on a
+// callback that ran somewhere else. afterAll, not afterEach: a refusal case that answers
+// before any transaction is opened is legitimate, a file where none of them reaches the
+// double is not.
+afterAll(() => {
+  const double = (globalThis as any).__double;
+  double.assertTransactionRan();
+  double.assertNoEscapes();
 });
