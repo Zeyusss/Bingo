@@ -346,6 +346,18 @@ export const refundStillOwedMinor = (order: {
 }): number => {
   if (order.refundStatus === "refunded" || order.refundStatus === "disputed") return 0;
   const recordedMinor = Math.max(0, Math.round(Number(order.refundOwedMinor ?? 0)));
+  // No status and no cap is no obligation, not a cap of the whole order. Null is what the
+  // column holds for an order no refund path has touched (prisma/schema.prisma:553-560),
+  // and one writer uses it deliberately to say a cancellation owes nothing: the lost
+  // chargeback at order-cancel.ts:200-208 writes "no refund status, no owed amount"
+  // because the bank already returned the payment. The cap-at-the-order fallback below is
+  // for a queued row whose writer recorded no cap, and every writer that records a cap
+  // records a status with it, so a statusless row with no cap owes nothing. The two other
+  // readers already guard this way before asking - the seller's order card checks the cap
+  // (order-payment-summary.ts:260) and the admin refund queue checks it too
+  // (refund-queue.ts:212). Without this, every healthy paid order reads as owing its whole
+  // total, which is what the seller's payments tile summed.
+  if (!order.refundStatus && recordedMinor <= 0) return 0;
   const totalMinor = Math.round(Number(order.total ?? 0) * 100);
   if (totalMinor <= 0) return recordedMinor;
   const settledMinor = Math.max(0, Math.round(Number(order.refundSettledMinor ?? 0)));

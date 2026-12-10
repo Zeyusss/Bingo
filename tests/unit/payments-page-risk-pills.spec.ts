@@ -22,9 +22,13 @@ describe("the payments page names money at risk and money owed", () => {
     expect(PAGE).toMatch(/At risk: \{formatEgp\(summary\.atRiskTotal\)\} \(open chargeback\)/);
   });
 
-  it("shows the owed pill only above zero, and keeps it apart from revenue", () => {
+  it("shows the refund pill only above zero, and says the money goes back to buyers", () => {
+    // Not "Owed": this figure is money the shop still has to send back to buyers, and it
+    // sits beside "Your earnings (after refunds)", where "Owed" reads as money the
+    // platform is holding for the seller. The direction is in the pill, not a footnote.
     expect(PAGE).toMatch(/\(summary\.owedTotal \|\| 0\) > 0 && \(/);
-    expect(PAGE).toMatch(/Owed, not sent: \{formatEgp\(summary\.owedTotal\)\}/);
+    expect(PAGE).toMatch(/Refunds still to send: \{formatEgp\(summary\.owedTotal\)\} \(back to buyers\)/);
+    expect(PAGE).not.toMatch(/Owed, not sent/);
   });
 
   it("falls back to zero for both, so an older server response cannot print NaN", () => {

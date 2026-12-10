@@ -144,7 +144,9 @@ it("says a requested refund has not been sent instead of printing it as returned
   await renderWith(order({ refundStatus: "manual", refundedMinor: 15000, refundOwedMinor: 15000 }));
 
   expect(screen.getByText("Paid, refund requested")).toBeTruthy();
-  expect(screen.getByText("Owed, not sent:")).toBeTruthy();
+  // The order card names the direction too: this is money the shop still has to send
+  // back, on a card that also prints what the shop earned.
+  expect(screen.getByText("Refunds still to send:")).toBeTruthy();
   expect(screen.getByText("150.00 EGP")).toBeTruthy();
   // The gross is context here too: the figure that wants the eye is the one still
   // to be sent, and it is the only one in the attention colour.

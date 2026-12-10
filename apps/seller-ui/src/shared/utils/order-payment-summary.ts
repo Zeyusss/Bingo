@@ -25,7 +25,7 @@
 //   printing a number for any of those would be the same defect in a new place.
 //
 // The words are the payments page's words ("Refunded", "Net after refund",
-// "Owed, not sent", "At risk"), because a seller who reads 150.00 EGP owed on
+// "Refunds still to send", "At risk"), because a seller who reads 150.00 EGP owed on
 // the payments page should not meet a different name for it on the order.
 import { netRevenueOf, orderStatusLabel, refundStillOwedMinor } from "@packages/utils/order-status";
 import { formatEgp } from "@packages/utils/currency";
@@ -252,7 +252,7 @@ export const orderPaymentSummary = (
   // The owed figure is therefore read here, before this arm, and when it is
   // positive this arm reports it the way the owed arm below does: the same
   // `refundStillOwedMinor` reading, the same `owed` field, and so the page's own
-  // "Owed, not sent:" line. Two arms of one card must not disagree about one
+  // "Refunds still to send:" line. Two arms of one card must not disagree about one
   // number. The colour follows the tone table at the top of this file - a refund
   // requested and not sent is "attention", and "closed" is for a refund that is
   // over.

@@ -496,7 +496,7 @@ const Page = () => {
               {typeof payment.owed === "number" && (
                 <div className="flex items-center gap-2">
                   <span className="font-semibold text-gray-700 font-[Work Sans]">
-                    Owed, not sent:
+                    Refunds still to send:
                   </span>
                   <span className="font-bold text-yellow-700 font-[Work Sans]">
                     {formatEgp(payment.owed)}

@@ -96,6 +96,32 @@ describe("getSellerPayments summary", () => {
     expect(res.body.summary.totalRevenue).not.toBe(10000);
   });
 
+  it("reports nothing owed on the three healthy orders that used to add up to 2,700.00", async () => {
+    // The tile read the sum of every paid order's total, because a healthy order carries
+    // no refundStatus and the reader priced a null status as a cap of the whole order.
+    // 300 + 1,500 + 900 was 2,700.00 of money the platform was not holding.
+    const rows = [pageOrder("a", 300), pageOrder("b", 1500), pageOrder("c", 900)];
+    db.orders.findMany.mockImplementation(async (args: any) => (args?.take ? rows : rows));
+
+    const { res } = await call();
+
+    expect(res.body.summary.totalPayments).toBe(3);
+    expect(res.body.summary.totalRevenue).toBe(2700);
+    expect(res.body.summary.owedTotal).toBe(0);
+  });
+
+  it("still reports a queued refund on the tile", async () => {
+    // The other side of the same tile: a row with a refund queued and a cap recorded is
+    // money still to send, and it has to survive the fix.
+    const queued = { ...pageOrder("q", 300), refundStatus: "manual", refundOwedMinor: 200_00 };
+    const rows = [pageOrder("a", 300), queued];
+    db.orders.findMany.mockImplementation(async (args: any) => (args?.take ? rows : rows));
+
+    const { res } = await call();
+
+    expect(res.body.summary.owedTotal).toBe(200);
+  });
+
   it("reports the fee the server charges, and no fee on a cash order", async () => {
     const rows = [
       pageOrder("card", 1000, "Credit Card"),

@@ -203,11 +203,14 @@ describe("the amount a person still has to send", () => {
     // The row is hoisted out of the call because a fresh literal in a typed position is
     // checked for excess properties and these rows are not the function's parameter
     // type: the property is the point of the fixture, not an argument to the formula.
-    // 200 of a 300 order already settled, 100 committed and not moved.
-    const reserved = { total: 300, refundedMinor: 30000, refundSettledMinor: 20000 };
+    // 200 of a 300 order already settled, 100 committed and not moved. The status is on
+    // both rows because a cancellation writes "pending" beside the reservation
+    // (order-cancel.ts:220-232), and a row without one is an order no refund path has
+    // touched: that row owes nothing, whatever its refundedMinor says.
+    const reserved = { total: 300, refundStatus: "pending", refundedMinor: 30000, refundSettledMinor: 20000 };
     expect(refundStillOwedMinor(reserved)).toBe(10000);
     // Nothing settled yet: the whole order, which is why the queue records a cap.
-    const nothingSettledYet = { total: 300, refundedMinor: 30000, refundSettledMinor: null };
+    const nothingSettledYet = { total: 300, refundStatus: "pending", refundedMinor: 30000, refundSettledMinor: null };
     expect(refundStillOwedMinor(nothingSettledYet)).toBe(30000);
     // Everything settled: nothing left to send.
     expect(refundStillOwedMinor({ total: 300, refundSettledMinor: 30000, refundOwedMinor: 30000 })).toBe(0);
@@ -435,6 +438,9 @@ describe("the sweep's projection", () => {
       refundNote: null,
       refundOwedMinor: 0,
       refundSettledMinor: 20000,
+      // The sweep is a queue of rows a refund was requested on, so the status is there.
+      // Left out, the row would look like an order no refund path has touched.
+      refundStatus: "pending",
     };
     const selected: Record<string, any> = {};
     for (const key of Object.keys(PENDING_REFUND_SELECT)) selected[key] = values[key];
@@ -442,6 +448,9 @@ describe("the sweep's projection", () => {
     // The money that went back has to survive the projection: drop it and the row
     // below is priced at the whole order again.
     expect(Object.keys(PENDING_REFUND_SELECT)).toContain("refundSettledMinor");
+    // The status is what tells a queued row from a healthy one, and the formula reads it
+    // before it prices anything.
+    expect(Object.keys(PENDING_REFUND_SELECT)).toContain("refundStatus");
     expect(selected.refundSettledMinor).toBe(20000);
 
     const written: Record<string, any> = {};
