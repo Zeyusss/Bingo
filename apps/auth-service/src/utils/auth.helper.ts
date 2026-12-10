@@ -278,10 +278,11 @@ export const verifyUserRegistrationOtp = async (
   );
 };
 
-// Returns whether a mail actually went out. A refusal (the address already holds a
-// live code) and a send that failed both answer false, and neither may change the
-// caller's answer: the routes in front of this answer a refused send exactly as a
-// sent one, so what is left of the difference is what the log records.
+// True when this call claimed the address's slot and the mail went out. The one
+// false return is the refusal: the address already holds a live code, so nothing was
+// mailed and nothing was written. A send that fails does not answer false - it takes
+// the slot it claimed back and throws, so a failure and a refusal leave this function
+// by different doors.
 export const sendOtp = async (
   email: string,
   name: string,
