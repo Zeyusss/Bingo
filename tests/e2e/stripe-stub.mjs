@@ -10,6 +10,11 @@
 import http from "http";
 
 const json = (res, status, body) => {
+  // The status travels with the call, not only with the response: a check that
+  // asks "did the handler read the provider, and did the read succeed" cannot
+  // answer it from the request log alone, and a 404 the stub answered looks the
+  // same as a 200 there.
+  if (res.stubCall) res.stubCall.status = status;
   res.writeHead(status, { "content-type": "application/json" });
   res.end(JSON.stringify(body));
 };
@@ -23,6 +28,12 @@ export const startStripeStub = async (port = 12111) => {
   // The refunds that exist on each intent, so a check can seed one and the
   // service's own recovery path can see it.
   const refundsByIntent = new Map();
+  // What each charge looks like when the service asks the provider for it. The
+  // webhook's charge.refunded path reads the charge back with its refunds
+  // expanded, because the event payload's own list is not evidence that a refund
+  // settled; without this route that read failed at the provider and every e2e
+  // refund case took the unreadable branch instead of the one it was written for.
+  const charges = new Map();
   // Declines are counted per intent, not globally: a check that creates a refund
   // on another intent must not steal a decline meant for this one.
   const declinesByIntent = new Map();
@@ -49,6 +60,8 @@ export const startStripeStub = async (port = 12111) => {
         idempotencyKey: req.headers["idempotency-key"] ?? null,
       };
       calls.push(call);
+      // So json() can stamp the status on the call it is answering.
+      res.stubCall = call;
 
       const hangKey = `${req.method} ${url.pathname}`;
       const hangLeft = hangs.get(hangKey) ?? 0;
@@ -158,6 +171,58 @@ export const startStripeStub = async (port = 12111) => {
         return json(res, 200, refund);
       }
 
+      // The webhook reads the charge back rather than trusting the event payload:
+      // `expand: ["refunds"]` is the call that makes the difference between "the
+      // refunds are settled" and "this list was not expanded", so the list is
+      // answered inline, the way the provider answers it, and the charge's own
+      // amount_refunded/refunded figures are derived from the refunds it holds
+      // unless a check seeded them explicitly.
+      const chargeMatch = /^\/v1\/charges\/([^/]+)$/.exec(url.pathname);
+      if (req.method === "GET" && chargeMatch) {
+        const id = chargeMatch[1];
+        const seeded = charges.get(id) ?? null;
+        // A charge nobody seeded is a 404, not an invented one: a stub that answers
+        // a plausible empty charge lets a check pass while the handler reads a
+        // charge the run never created, which is the same silent-miss defect one
+        // layer down from the missing route.
+        if (!seeded) {
+          call.failed = true;
+          return json(res, 404, {
+            error: { type: "invalid_request_error", code: "resource_missing", message: `stripe stub: no charge ${id}` },
+          });
+        }
+        const intentId = seeded.payment_intent ?? null;
+        const refunds = seeded?.refunds ?? (intentId ? refundsByIntent.get(intentId) ?? [] : []);
+        const amount = Number(seeded?.amount ?? refunds.reduce((sum, r) => sum + Number(r.amount ?? 0), 0));
+        const amountRefunded =
+          seeded?.amount_refunded !== undefined
+            ? Number(seeded.amount_refunded)
+            : refunds
+                .filter((r) => r.status === "succeeded" || r.status === "pending" || r.status === "requires_action")
+                .reduce((sum, r) => sum + Number(r.amount ?? 0), 0);
+        const charge = {
+          id,
+          object: "charge",
+          status: "succeeded",
+          paid: true,
+          currency: seeded?.currency ?? "egp",
+          payment_intent: intentId,
+          ...seeded,
+          amount,
+          amount_refunded: amountRefunded,
+          refunded: amount > 0 && amountRefunded >= amount,
+          refunds: {
+            object: "list",
+            data: refunds,
+            has_more: false,
+            total_count: refunds.length,
+            url: `/v1/charges/${id}/refunds`,
+          },
+        };
+        call.chargeId = id;
+        return json(res, 200, charge);
+      }
+
       if (req.method === "GET" && url.pathname === "/v1/refunds") {
         const intentId = url.searchParams.get("payment_intent");
         const data = intentId ? refundsByIntent.get(intentId) ?? [] : [];
@@ -171,7 +236,9 @@ export const startStripeStub = async (port = 12111) => {
       if (req.method === "GET" && url.pathname === "/__calls") {
         // The parameters come back too: a route alone cannot tell a probe from a
         // service, and the point of this log is what the services sent.
-        return json(res, 200, { calls: calls.map((c) => ({ method: c.method, path: c.path, params: c.params })) });
+        return json(res, 200, {
+          calls: calls.map((c) => ({ method: c.method, path: c.path, params: c.params, status: c.status ?? null, failed: c.failed === true })),
+        });
       }
 
       json(res, 404, {
@@ -196,6 +263,15 @@ export const startStripeStub = async (port = 12111) => {
     /** Answer the next N refund creates on this intent with a decline, the way a real one can. */
     failNextCreates: (intentId, n = 1) => {
       declinesByIntent.set(intentId, n);
+    },
+    /**
+     * What the provider answers when the service reads a charge back. `refunds` is
+     * the list the charge holds; leave it out and the charge reports the refunds
+     * seeded on its intent. Everything else is spread over the defaults above, so a
+     * check can state the one figure it is about.
+     */
+    setCharge: (id, shape = {}) => {
+      charges.set(id, { id, ...shape });
     },
     /** Never answer the next N requests to this route, the way a stalled provider does. */
     hangNext: (path, n = 1, method = "POST") => {
