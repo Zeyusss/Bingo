@@ -50,6 +50,20 @@ const offsetMinutesAt = (date: Date, timeZone: string): number => {
   return (asIfUtc - Math.floor(date.getTime() / 1000) * 1000) / 60000;
 };
 
+/**
+ * The calendar day the clock in `timeZone` reads at `at`, as `YYYY-MM-DD`.
+ *
+ * The day a person in that zone would name, which is not the first ten characters of the
+ * stored string: a decision made at 01:30 in Cairo is stored 23:30Z the day before, and slicing
+ * the ISO string answers the previous day. Everything that prints or compares a day for a
+ * person reads it through here.
+ */
+export const civilDayIn = (timeZone: string, at: Date = new Date()): string => {
+  const p = partsIn(at, timeZone);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${p.year}-${pad(p.month)}-${pad(p.day)}`;
+};
+
 /** The instant the clock in `timeZone` reads 00:00 on the date `now` falls on. */
 export const startOfDayIn = (timeZone: string, now: Date = new Date()): Date => {
   const p = partsIn(now, timeZone);

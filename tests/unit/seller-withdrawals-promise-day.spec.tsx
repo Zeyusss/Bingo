@@ -99,6 +99,25 @@ describe("what the row says", () => {
     });
   });
 
+  it("counts from the Cairo day, not the UTC day the string starts with", () => {
+    // 01:30 on 3 Dec in Cairo is stored 23:30Z on the 2nd. Read off the string, the promise
+    // would count from the 2nd and answer 7 Dec; counted in Cairo it is 8 Dec - and on the
+    // morning of the 3rd the row would have said "it was due yesterday" about a request
+    // approved an hour earlier.
+    expect(
+      promiseLine({ ...approved, decidedAt: "2026-12-02T23:30:00Z" }, "2026-12-03"),
+    ).toEqual({ text: "Arrives by 8 Dec 2026", overdue: false });
+    expect(
+      promiseLine({ ...approved, decidedAt: "2026-12-02T23:30:00Z" }, "2026-12-08"),
+    ).toEqual({ text: "Arrives by 8 Dec 2026", overdue: false });
+    expect(
+      promiseLine({ ...approved, decidedAt: "2026-12-02T23:30:00Z" }, "2026-12-09"),
+    ).toEqual({
+      text: "It was due by 8 Dec 2026 and it has not arrived. It stays approved and the amount stays set aside.",
+      overdue: true,
+    });
+  });
+
   it("prints the sentence alone when the row carries no decision day", () => {
     expect(promiseLine({ settlementExpectation: "Arrives within 3 working days" }, "2026-12-10")).toEqual({
       text: "Arrives within 3 working days",

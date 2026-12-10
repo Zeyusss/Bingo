@@ -23,7 +23,7 @@ import {
 } from "@packages/utils/seller-withdrawal";
 import { storedDirectionOf } from "@packages/utils/withdrawal-direction";
 import type { SettlementPromise } from "@packages/utils/seller-withdrawal";
-import { BUSINESS_TIME_ZONE } from "@packages/utils/day-window";
+import { BUSINESS_TIME_ZONE, civilDayIn } from "@packages/utils/day-window";
 
 /**
  * The rows behind the figures. `getSellerWallet` already sends the last page of the same
@@ -63,12 +63,18 @@ export const dayLabelOf = (value?: string | null): string => {
   return month ? `${Number(match[3])} ${month} ${match[1]}` : "";
 };
 
-/** The civil day a stored timestamp names, as `YYYY-MM-DD`, read the same way `dayLabelOf`
- * reads it. Comparisons are made between these strings, never between Dates: two instants
- * that are the same Cairo day are different UTC days, and this is the day the seller lives in. */
+/**
+ * The civil day a stored timestamp falls on, in the market's zone.
+ *
+ * Not the first ten characters of the string: those are the UTC day, and a decision made at
+ * 01:30 in Cairo is stored 23:30Z the day before. Slicing it answered the previous day, so a
+ * request approved in the small hours was counted from the day before it was made and read
+ * "it was due yesterday" on the morning it was approved - every morning between midnight and
+ * two. `civilDayIn` is the reader `day-window.ts` already owns.
+ */
 const civilDayOf = (value?: string | null): string | null => {
-  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(value ?? ""));
-  return match ? `${match[1]}-${match[2]}-${match[3]}` : null;
+  const at = Date.parse(String(value ?? ""));
+  return Number.isFinite(at) ? civilDayIn(BUSINESS_TIME_ZONE, new Date(at)) : null;
 };
 
 const addDays = (iso: string, days: number): string => {
@@ -551,7 +557,7 @@ const WithdrawalsPage = () => {
   const open = wallet.data?.withdrawalsOpen === true;
   // The Cairo civil day, read once: every date on this screen is the seller's day, and two rows
   // on one screen cannot disagree about what day it is.
-  const today = new Date().toLocaleDateString("en-CA", { timeZone: BUSINESS_TIME_ZONE });
+  const today = civilDayIn(BUSINESS_TIME_ZONE);
   // Already net of what this seller has asked for and nobody has decided: the endpoint does
   // that subtraction once. Subtracting the pending sum again here would offer less than the
   // request route allows, which is the same bug pointing the other way.
