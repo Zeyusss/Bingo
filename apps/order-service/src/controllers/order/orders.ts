@@ -3569,12 +3569,46 @@ export const deliverySourceOf = (value: unknown): string | null =>
 /** One response row: the view's fields, with the reads that need normalising normalised.
  *  Every handler that answers with a line goes through here, so a field the type
  *  cannot hold correctly cannot reach one screen and not another. */
-export const orderResponse = (order: any, view: Record<string, true>): Record<string, any> => ({
+export const orderResponse = <V extends Record<string, true>>(
+  order: any,
+  view: V,
+): { [K in keyof V]: any } & { estimatedDeliverySource: string | null } => ({
   ...pickFields(order, view),
   estimatedDeliverySource: deliverySourceOf(order?.estimatedDeliverySource),
-});
+}) as { [K in keyof V]: any } & { estimatedDeliverySource: string | null };
 
 export type OrderAudience = "buyer" | "seller" | "admin";
+
+// The fields a view carries, keyed by the audience that asks for them.
+//
+// These functions were annotated `Record<string, true>`, which kept the values and threw
+// the keys away: the object carried `refundSettledMinor` at runtime and the compiler said
+// the property did not exist, so the case asserting it (row 1718's buyer figure) passed
+// and the spec type-check gate failed it. The types below are read off the same consts
+// each body spreads, so what the runtime carries and what the compiler sees are one set,
+// and an audience's own fields are not in another audience's type.
+type ByAudience<Buyer, Seller, Admin> = { buyer: Buyer; seller: Seller; admin: Admin };
+
+type LineFor<A extends OrderAudience> = ByAudience<
+  typeof ORDER_LINE_VIEW & typeof ORDER_SESSION_VIEW & { shippingAddressId: true; deliveryDisputedAt: true },
+  typeof ORDER_LINE_VIEW,
+  typeof ORDER_LINE_VIEW
+>[A];
+
+type ItemFor<A extends OrderAudience> = ByAudience<
+  typeof ORDER_ITEM_VIEW,
+  typeof ORDER_ITEM_VIEW & { personalizationData: true },
+  typeof ORDER_ITEM_VIEW
+>[A];
+
+type RefundFor<A extends OrderAudience> = ByAudience<
+  typeof ORDER_BUYER_REFUND_VIEW,
+  typeof ORDER_SELLER_REFUND_VIEW,
+  typeof ORDER_ADMIN_CHARGEBACK_LOSS_VIEW & typeof ORDER_ADMIN_REFUND_VIEW
+>[A];
+
+type DetailLineFor<A extends OrderAudience> = LineFor<A> & RefundFor<A>;
+
 
 /**
  * The columns an order page may see. `shippingAddressId` is the buyer's own, and
@@ -3584,18 +3618,18 @@ export type OrderAudience = "buyer" | "seller" | "admin";
  * from here - the page's own state cannot know it. The seller and admin screens
  * do not render it, so it stays off their projection.
  */
-export const orderLineView = (audience: OrderAudience): Record<string, true> => ({
+export const orderLineView = <A extends OrderAudience>(audience: A): LineFor<A> => ({
   ...ORDER_LINE_VIEW,
   ...(audience === "buyer"
     ? { ...ORDER_SESSION_VIEW, shippingAddressId: true, deliveryDisputedAt: true }
     : {}),
-});
+}) as LineFor<A>;
 
 /** The line-item fields, and the personalisation only the seller has to make. */
-export const orderItemView = (audience: OrderAudience): Record<string, true> =>
-  audience === "seller"
+export const orderItemView = <A extends OrderAudience>(audience: A): ItemFor<A> =>
+  (audience === "seller"
     ? { ...ORDER_ITEM_VIEW, personalizationData: true }
-    : { ...ORDER_ITEM_VIEW };
+    : { ...ORDER_ITEM_VIEW }) as ItemFor<A>;
 
 // The refund figures the seller's own order page prints (row 1222).
 //
@@ -3679,15 +3713,15 @@ const ORDER_BUYER_REFUND_VIEW = { refundSettledMinor: true } as const;
  * committed figure the admin's page reads. The select and the response both use this, so the two
  * cannot drift.
  */
-export const orderDetailLineView = (audience: OrderAudience): Record<string, true> => ({
+export const orderDetailLineView = <A extends OrderAudience>(audience: A): DetailLineFor<A> => ({
   ...orderLineView(audience),
   ...(audience === "buyer" ? ORDER_BUYER_REFUND_VIEW : {}),
   ...(audience === "seller" ? ORDER_SELLER_REFUND_VIEW : {}),
   ...(audience === "admin" ? { ...ORDER_ADMIN_CHARGEBACK_LOSS_VIEW, ...ORDER_ADMIN_REFUND_VIEW } : {}),
-});
+}) as DetailLineFor<A>;
 
 /** The query for one order: what the page sees, plus what the handler needs. */
-export const orderDetailSelect = (audience: OrderAudience) => ({
+export const orderDetailSelect = <A extends OrderAudience>(audience: A) => ({
   ...orderDetailLineView(audience),
   ...ORDER_INTERNAL_FIELDS,
   // One definition of the item fields for the query and the response, so the

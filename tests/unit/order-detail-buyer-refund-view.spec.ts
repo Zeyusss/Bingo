@@ -72,3 +72,21 @@ it("leaves the seller's and the admin's views as they were", () => {
   expect(admin.refundedMinor).toBe(true);
   expect(admin.refundSettledMinor).toBeUndefined();
 });
+
+// The cases above prove the payload carries the field. They cannot prove the TYPE carries
+// it, and that is the half that broke: the views were annotated `Record<string, true>`,
+// which kept the runtime keys and erased them from the type, so a case could assert a
+// field the object had and the spec type-check gate still fail the line. These lines pin
+// the type. If a view goes back to `Record<string, true>` the two buyer reads stop
+// compiling, and the two @ts-expect-error lines become unused directives, which the same
+// gate reports as an error - so the erasure cannot return quietly in either direction.
+it("types the buyer's figure in, and the other audiences' fields out", () => {
+  const settled: true = orderDetailSelect("buyer").refundSettledMinor;
+  const disputed: true = orderDetailSelect("buyer").deliveryDisputedAt;
+  expect(settled).toBe(true);
+  expect(disputed).toBe(true);
+  // @ts-expect-error - the seller's select carries no deliveryDisputedAt, in the type as in the payload
+  expect(orderDetailSelect("seller").deliveryDisputedAt).toBeUndefined();
+  // @ts-expect-error - the admin's select carries no refundSettledMinor, in the type as in the payload
+  expect(orderDetailSelect("admin").refundSettledMinor).toBeUndefined();
+});
