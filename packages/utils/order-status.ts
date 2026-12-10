@@ -402,10 +402,11 @@ export const caseHandRefundPrice = (row: {
   if (decisionMinor <= 0) return { kind: "no_decision" };
   const settledMinor = Math.max(0, Math.round(Number(row.settledMinor ?? 0)));
   // A row whose status says the refund settled and whose marker is absent records the
-  // outcome and not the money. Two writers leave that shape: `refundRecord(true, total)`
-  // writes "refunded" with the committed figure and no marker (orders.ts:1205, 1244,
-  // 1344, 2568 and shared.ts:444), and the lifecycle sweep writes it the same way when
-  // the provider confirms a refund (settle-pending-refund.ts:292 and :461). The marker
+  // outcome and not the money. `refundRecord(true, total)` leaves that shape: it writes
+  // "refunded" with the committed figure and no marker (orders.ts:1205, 1244, 1344, 2568
+  // and shared.ts:444). The lifecycle sweep used to leave it too, and does not any more:
+  // the provider answered for the order's own total, so it writes the marker with the
+  // status (settle-pending-refund.ts:292 and :461). The marker
   // is the figure everything below subtracts, so an absent one reads as zero and prices
   // the whole decision as still owed - on a refund the provider has already paid, which
   // pays it twice. Refusing sends the row to a person, who can see at the provider what

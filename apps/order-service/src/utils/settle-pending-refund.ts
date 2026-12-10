@@ -3,7 +3,7 @@
 // provider-client imports that module carries: the job re-exports it.
 import { unset } from "@packages/libs/mongo/unset";
 import { chargebackLossAbsentWhere } from '@packages/utils/reconciliation-chargeback';
-import { orderTotalMinor } from './order-refund-record';
+import { orderTotalMinor, settledMarkerFor } from './order-refund-record';
 import { refundStillOwedMinor } from '@packages/utils/order-status';
 import { buyerRefundCopy, refundMethodFor, type BuyerRefundState, type SettleState } from './buyer-refund-copy';
 import { notifyAdminRefundNeedsManual as notifyAdminRefundNeedsManualNotification } from './refund-notifications';
@@ -298,6 +298,22 @@ export const settlePendingRefund = async (
       refundOwedMinor: null,
       refundSettledBaseMinor: null,
       refundNote: null,
+      // The marker goes with the status. The provider answered for this order's own
+      // total, which is the proof backfill-refund-settled.js demands and the only place
+      // it exists; without it the row records the outcome and not the money, and the
+      // hand payout is priced from the marker (caseHandRefundPrice), so the decision
+      // would be paid again over a refund that had already gone back. The base stays
+      // null: the cap is cleared here, so there is no cap for it to measure.
+      ...settledMarkerFor({
+        currentMarker: order.refundSettledMinor,
+        statusBefore: order.refundStatus,
+        amountMovedMinor: Math.max(
+          0,
+          orderTotalMinor(order.total) - Math.max(0, Math.round(Number(order.refundSettledMinor ?? 0)))
+        ),
+        committedTotalAfterMinor: orderTotalMinor(order.total),
+        now: new Date(now),
+      }),
     });
     if (marked.count === 1) {
       // The buyer was told we would say when it clears, so say it. Only the run
@@ -467,6 +483,22 @@ export const settlePendingRefund = async (
         refundOwedMinor: null,
         refundSettledBaseMinor: null,
         refundNote: null,
+        // The marker goes with the status. The provider answered for this order's own
+        // total, which is the proof backfill-refund-settled.js demands and the only place
+        // it exists; without it the row records the outcome and not the money, and the
+        // hand payout is priced from the marker (caseHandRefundPrice), so the decision
+        // would be paid again over a refund that had already gone back. The base stays
+        // null: the cap is cleared here, so there is no cap for it to measure.
+        ...settledMarkerFor({
+          currentMarker: order.refundSettledMinor,
+          statusBefore: order.refundStatus,
+          amountMovedMinor: Math.max(
+            0,
+            orderTotalMinor(order.total) - Math.max(0, Math.round(Number(order.refundSettledMinor ?? 0)))
+          ),
+          committedTotalAfterMinor: orderTotalMinor(order.total),
+          now: new Date(now),
+        }),
       });
       // The money moved at the provider; whether this run is the one that records
       // it is a separate question, and this write is the answer to it. Another

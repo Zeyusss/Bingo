@@ -112,7 +112,7 @@ jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
 }));
 
 import prisma from "@packages/libs/prisma";
-import { refundStillOwedMinor } from "@packages/utils/order-status";
+import { caseHandRefundPrice, refundStillOwedMinor } from "@packages/utils/order-status";
 import { cancelOrder, settleManualOrderRefund } from "../../apps/order-service/src/controllers/order";
 import { PENDING_REFUND_SELECT, settlePendingRefund } from "../../apps/order-service/src/utils/settle-pending-refund";
 
@@ -512,5 +512,116 @@ describe("the hand route prices from the base its cap was written beside", () =>
     const ledger = db.ledger_entries.create.mock.calls.map((c: any[]) => c[0].data);
     expect(ledger).toHaveLength(1);
     expect(ledger[0].amountMinor).toBe(60000);
+  });
+});
+
+describe("the marker the sweep writes when it settles a refund", () => {
+  // The sweep was the one writer that closed an order on a provider refund without
+  // recording that the money moved: it wrote "refunded" and the committed total, left
+  // the marker alone, and the price a case asks then read the whole decision as still
+  // owed. Measured on this row against origin/master: owed 30000, a 300.00 payout over
+  // the provider's 300.00. With the status guard it is "unprovable" - a person is asked
+  // instead of paid, which is the right answer to a row that cannot prove its figure but
+  // still stops the refund from closing on its own. What the marker buys is the answer
+  // itself: the row knows what moved, so the decision prices at zero and nobody is asked.
+
+  const cancelledRow = (over: Record<string, any> = {}) => ({
+    id: ORDER_ID,
+    userId: "buyer-1",
+    isDeleted: false,
+    status: "Cancelled",
+    paymentMethod: "Credit Card",
+    paymentIntentId: "pi_1",
+    total: 300,
+    refundedMinor: 30000,
+    refundSettledMinor: null,
+    refundOwedMinor: 0,
+    refundStatus: "pending",
+    refundAttempts: 1,
+    refundLastAttemptAt: new Date(Date.now() - 40 * 60 * 60 * 1000),
+    updatedAt: new Date(Date.now() - 48 * 60 * 60 * 1000),
+    ...over,
+  });
+
+  const sweepDeps = (written: any[]) => {
+    const orders = {
+      updateMany: jest.fn(async ({ data }: any) => {
+        written.push(data);
+        return { count: 1 };
+      }),
+    };
+    return {
+      prisma: {
+        orders,
+        notifications: { create: jest.fn(async () => ({})) },
+        users: { findUnique: jest.fn(async () => ({ id: "buyer-1" })) },
+        $transaction: (fn: any) => fn({ orders }),
+      },
+      refundAlreadyIssued: mockRefundAlreadyIssued,
+      refundStateAtProvider: mockRefundState,
+      processRefund: mockProcessRefund,
+      logger: { info: jest.fn(), warning: jest.fn(), error: jest.fn() },
+    };
+  };
+
+  const priceAfter = (write: Record<string, any>) =>
+    caseHandRefundPrice({
+      status: write.refundStatus,
+      decisionMinor: 30000,
+      settledMinor: write.refundSettledMinor,
+      settledBaseMinor: write.refundSettledBaseMinor,
+      settledAt: write.refundSettledAt,
+      // The case is decided an hour after the refund settled: the decision has to be
+      // able to see the money, or the base rule refuses it before the marker is read.
+      decidedAt: new Date(new Date(write.refundSettledAt).getTime() + 60 * 60 * 1000),
+    });
+
+  it("records the money when the provider already has the refund", async () => {
+    const written: any[] = [];
+    const deps = sweepDeps(written);
+    mockRefundAlreadyIssued.mockResolvedValue("issued");
+    mockRefundState.mockResolvedValue("succeeded");
+
+    const outcome = await settlePendingRefund(cancelledRow() as any, deps as any);
+
+    expect(outcome.state).toBe("refunded");
+    const settled = written.find((data) => data?.refundStatus === "refunded");
+    expect(settled).toBeDefined();
+    expect(settled.refundSettledMinor).toBe(30000);
+    expect(settled.refundSettledAt).toBeInstanceOf(Date);
+    // The cap is cleared in the same write, so there is no cap for a base to measure.
+    expect(settled.refundSettledBaseMinor).toBeNull();
+    expect(priceAfter(settled)).toEqual({ kind: "covered", settledSinceDecisionMinor: 30000 });
+  });
+
+  it("records the money when its own retry is the one that settled the refund", async () => {
+    const written: any[] = [];
+    const deps = sweepDeps(written);
+    mockRefundAlreadyIssued.mockResolvedValue("not-issued");
+    mockProcessRefund.mockResolvedValue({ refunded: true, message: "refunded" });
+
+    const outcome = await settlePendingRefund(cancelledRow() as any, deps as any);
+
+    expect(outcome.state).toBe("refunded");
+    const settled = written.find((data) => data?.refundStatus === "refunded");
+    expect(settled).toBeDefined();
+    expect(settled.refundSettledMinor).toBe(30000);
+    expect(priceAfter(settled)).toEqual({ kind: "covered", settledSinceDecisionMinor: 30000 });
+  });
+
+  it("raises a marker that is already there instead of assigning the order total", async () => {
+    // A row that settled 100.00 earlier and is now closed by the provider's refund of
+    // the rest: the marker rises by what moved, so it lands on 300.00 rather than being
+    // set to it. Assigning the total here is the bug the marker's own doc describes.
+    const written: any[] = [];
+    const deps = sweepDeps(written);
+    mockRefundAlreadyIssued.mockResolvedValue("issued");
+    mockRefundState.mockResolvedValue("succeeded");
+
+    const outcome = await settlePendingRefund(cancelledRow({ refundSettledMinor: 10000 }) as any, deps as any);
+
+    expect(outcome.state).toBe("refunded");
+    const settled = written.find((data) => data?.refundStatus === "refunded");
+    expect(settled.refundSettledMinor).toEqual({ increment: 20000 });
   });
 });
