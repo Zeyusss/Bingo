@@ -43,10 +43,49 @@
  * mutually exclusive. If identity assertions become common enough to matter, that is a
  * design decision about a second raw handle, not a flag.
  *
+ * THREE FAILURE KINDS, AND WHAT EACH MODE DOES WITH THEM. There are three, not two,
+ * and every one of them is governed by `mode`:
+ *
+ *   kind                | "strict" (default)   | "record"
+ *   --------------------+----------------------+-------------------------------
+ *   escaping write      | throws at the write  | recorded in `double.escapes`
+ *   unmodelled write    | throws at the write  | recorded in `double.unmodelled`
+ *   declared model the  | throws at            | recorded in `double.missingModels`
+ *   fixture lacks       | construction         |
+ *
+ * Record mode throws for none of them, which is the whole of its promise: a suite
+ * adopts the double in one commit and asserts in the next, so nothing about its
+ * verdict can move before it has written an assertion. The three `assert*` methods
+ * (`assertNoEscapes`, `assertWritesModelled`, `assertModelsPresent`) throw in both
+ * modes by design, because a spec calls them deliberately to make a recorded fact
+ * fail its own test.
+ *
  * With no `models` entry for a model, every operator on it is unmodelled and
- * `assertWritesModelled()` fails; `mode: "record"` downgrades both failures to
- * recorded facts (`double.escapes`, `double.writes`, `double.unmodelled`) so a
- * suite can migrate in one commit and start asserting in the next.
+ * `assertWritesModelled()` fails.
+ *
+ *  4. THE MODELS IT WAS TOLD ABOUT ARE THERE. Every key in `models` is required to
+ *     exist on the client, and on `options.tx` when a spec supplies one. Without
+ *     this the failure belongs to the caller at the writer's first line - which is
+ *     how sixteen specs each forgot `order_events` and each failed the same way.
+ *     The list of what a writer needs lives in the exported MODELS bundles below,
+ *     not in each spec.
+ *
+ *     Strict throws at construction, naming the model and the fixture that lacks it;
+ *     record records the miss in `double.missingModels`, for `assertModelsPresent()`.
+ *
+ *     A DECISION, not a side effect of the loop: the model is required on the root
+ *     client even when a spec supplies its own `tx` fixture, so a spec whose fixture
+ *     carries a model the root does not has to add it to the root too - a model the
+ *     callback never writes through. The reason is the one the proxy comment gives:
+ *     the root is the client the product code reaches for anything outside the
+ *     transaction, and a root that silently lacks a model is the same missing model
+ *     one call later, in a place with no `tx` to blame. No adopter is in that shape
+ *     today; the seven that call the helper either declare no models or carry theirs
+ *     on both.
+ *
+ *     Known limit, stated rather than designed around: this watches writes and model
+ *     presence, not reads, so a suite that never answers a findUnique gets undefined
+ *     back and the helper will not notice.
  */
 
 type AnyFn = (...args: any[]) => any;
@@ -143,6 +182,29 @@ const rawWrite = (command: any): { model: string; kind: WriteKind } | null => {
   return null;
 };
 
+/**
+ * The models a double has to carry, named by the writer that needs them, so the list
+ * lives in one place instead of in every spec that adopts the helper.
+ *
+ * Why this exists: sixteen specs each built a double without an `order_events` model
+ * and each died at the writer's first line, one at a time, because the writer's own
+ * error was good and still arrived sixteen times. A bundle is where a person writes
+ * down "a double for this writer carries these models", and the presence check in
+ * transactionDouble then refuses a fixture that does not carry them, at construction,
+ * naming the model - before any test in the file runs.
+ *
+ * Adding one: when a writer starts touching a new table, add or extend the bundle it
+ * belongs to here. The specs that adopt that bundle do not change.
+ */
+export const MODELS: Record<string, Record<string, string[]>> = {
+  /**
+   * The order-events writer: it reads the order's last sequence number, then appends
+   * one event row. `create` writes plain fields, so order_events declares no operator;
+   * `orders` is read and its seq raised, hence "increment".
+   */
+  orderEvents: { order_events: [], orders: ["increment"] },
+};
+
 export type TransactionDouble = {
   /**
    * Pass this to the spec's `$transaction` slot. Callback form hands the callback
@@ -159,6 +221,11 @@ export type TransactionDouble = {
   escapes: RecordedWrite[];
   /** The writes whose `data` named an operator no model declared. */
   unmodelled: RecordedWrite[];
+  /**
+   * The declared models a fixture does not carry: `{ model, carrier }` per miss. In
+   * "strict" a miss throws at construction instead; in "record" it lands here.
+   */
+  missingModels: Array<{ model: string; carrier: string }>;
   /** How many times the callback ran. Zero is the defect in eight suites here. */
   runs: () => number;
   /** Forget everything recorded so far: call it in beforeEach, or the arrays grow. */
@@ -166,6 +233,7 @@ export type TransactionDouble = {
   assertTransactionRan: () => void;
   assertNoEscapes: () => void;
   assertWritesModelled: () => void;
+  assertModelsPresent: () => void;
 };
 
 export const transactionDouble = (
@@ -174,6 +242,32 @@ export const transactionDouble = (
 ): TransactionDouble => {
   const mode = options.mode ?? "strict";
   const models = options.models ?? {};
+
+  // A model the double was told about but the fixture does not carry is the defect
+  // this check exists for: without it the failure surfaces in the caller, at the first
+  // line the writer touches, and says nothing about what the double should have
+  // carried. Both carriers are checked, because the callback writes through the tx
+  // fixture when a spec supplies one and through the client otherwise.
+  const carriers: Array<[string, any]> = [
+    ["the root client", client],
+    ...(options.tx ? [["the tx fixture", options.tx] as [string, any]] : []),
+  ];
+  const missingModels: Array<{ model: string; carrier: string }> = [];
+  for (const model of Object.keys(models)) {
+    for (const [label, carrier] of carriers) {
+      if (!carrier || typeof carrier[model] !== "object" || carrier[model] === null) {
+        const message =
+          `the double was told it models ${model}, but ${label} it was given has no ${model}. ` +
+          `Add the model to the fixture instead of dropping it from models: a double that does not ` +
+          `carry a model the writer uses fails at the writer's first line, one spec at a time, ` +
+          `which is how sixteen specs each failed the same way.`;
+        // Record mode records, exactly as it does for a write: a spec adopting the
+        // helper has to be able to construct the double before it fixes its fixture.
+        if (mode === "strict") throw new Error(message);
+        missingModels.push({ model, carrier: label });
+      }
+    }
+  }
   const writes: RecordedWrite[] = [];
   const escapes: RecordedWrite[] = [];
   const unmodelled: RecordedWrite[] = [];
@@ -273,11 +367,14 @@ export const transactionDouble = (
     writes,
     escapes,
     unmodelled,
+    missingModels,
     runs: () => runs,
     reset: () => {
       writes.length = 0;
       escapes.length = 0;
       unmodelled.length = 0;
+      // A missing model is a fact about the fixture, not about a case, so reset does
+      // not clear it: clearing it would let the first beforeEach hide the miss.
       runs = 0;
     },
     assertTransactionRan: () => {
@@ -294,6 +391,15 @@ export const transactionDouble = (
         throw new Error(
           `${escapes.length} write(s) escaped the transaction; the first was ${first.model}.${first.kind}. ` +
             `Writes belong on the client the callback was handed.`,
+        );
+      }
+    },
+    assertModelsPresent: () => {
+      if (missingModels.length > 0) {
+        const first = missingModels[0];
+        throw new Error(
+          `${missingModels.length} declared model(s) are missing from the fixture; the first is ` +
+            `${first.model}, absent from ${first.carrier}.`,
         );
       }
     },

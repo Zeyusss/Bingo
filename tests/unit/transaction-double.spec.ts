@@ -1,6 +1,6 @@
 // The helper's own proof: each behaviour below fails loudly, and the permissive
 // mode records instead of throwing so a suite can migrate before it asserts.
-import { transactionDouble } from "../helpers/transaction-double";
+import { MODELS, transactionDouble } from "../helpers/transaction-double";
 
 const client = () => {
   const written: string[] = [];
@@ -17,6 +17,10 @@ const client = () => {
   });
   const base: any = {
     discount_codes: model("discount_codes"),
+    // Carried because one case below declares a model list that names it: the helper
+    // refuses a client that lacks a model it was told it models.
+    orders: model("orders"),
+    order_events: model("order_events"),
     coupon_redemptions: model("coupon_redemptions"),
     written,
     $runCommandRaw: jest.fn(async () => ({ ok: 1, nModified: 1 })),
@@ -198,7 +202,12 @@ describe("the handle a spec configures", () => {
 describe("a suite that already has its own tx fixture", () => {
   it("hands the callback that fixture, and still refuses a write that lands on the root client", async () => {
     const root = client();
-    const fixtureTx = { orders: { updateMany: jest.fn(async () => ({ count: 1 })) } };
+    const fixtureTx = {
+      orders: { updateMany: jest.fn(async () => ({ count: 1 })) },
+      // Carried because the case declares discount_codes too, and a declared model has
+      // to exist on the fixture the callback receives.
+      discount_codes: { updateMany: jest.fn(async () => ({ count: 1 })) },
+    };
     const double = transactionDouble(root, { tx: fixtureTx, models: { orders: ["decrement"], discount_codes: ["increment"] } });
 
     await double.$transaction(async (t: any) => {
@@ -270,5 +279,103 @@ describe("a migrated spec file", () => {
       .filter((line) => RE_ANSWER.test(line) && !line.includes("double.$transaction"));
     const declared = EXCEPTIONS[file]?.count ?? 0;
     expect({ file, reAnswers: hits.length }).toEqual({ file, reAnswers: declared });
+  });
+});
+
+// The presence check and the named bundles. Both exist for the same failure: a
+// double that does not carry a model the writer uses dies in the caller at the
+// writer's first line, one spec at a time, and says nothing about what the double
+// should have carried. These cases put that failure at construction instead.
+describe("a double told about a model the fixture does not carry", () => {
+  // Each strict case wraps the CONSTRUCTION call and nothing else, so it goes red if
+  // the check moves out of construction and into the writer: construction would then
+  // succeed, there would be no error to inspect, and the first matcher would fail.
+  const errorFrom = (fn: () => any): Error | null => {
+    try {
+      fn();
+      return null;
+    } catch (e) {
+      return e as Error;
+    }
+  };
+
+  it("throws at construction, naming the model and the fixture", () => {
+    const db = client();
+    delete db.order_events;
+    const error = errorFrom(() => transactionDouble(db, { models: { order_events: [] } }));
+    expect(error).not.toBeNull();
+    // Two matchers, not one substring that either fact could satisfy.
+    expect(error!.message).toContain("order_events");
+    expect(error!.message).toContain("the root client");
+  });
+
+  it("names the tx fixture when that is the one without the model", () => {
+    const db = client();
+    const tx = { orders: { updateMany: jest.fn() } };
+    const error = errorFrom(() => transactionDouble(db, { tx, models: { order_events: [] } }));
+    expect(error).not.toBeNull();
+    expect(error!.message).toContain("order_events");
+    expect(error!.message).toContain("the tx fixture");
+  });
+
+  it("does not throw in record mode, and records the miss instead", () => {
+    // Record mode's whole promise is that a bad double constructs and the defect is a
+    // recorded fact, the same way a bad write is. Reviewer 2 tests this rather than
+    // reading it, and so does this case.
+    const db = client();
+    delete db.order_events;
+    const double = transactionDouble(db, { mode: "record", models: { order_events: [] } });
+    expect(double.missingModels).toEqual([{ model: "order_events", carrier: "the root client" }]);
+    expect(() => double.assertModelsPresent()).toThrow(/order_events/);
+    expect(() => double.assertModelsPresent()).toThrow(/the root client/);
+  });
+
+  it("keeps an empty models object meaning what it documents: no model, nothing to check", () => {
+    // `models: {}` is the documented "models nothing" case, and the presence check must
+    // not read it as a missing model.
+    const db = client();
+    delete db.order_events;
+    expect(() => transactionDouble(db, { models: {} })).not.toThrow();
+  });
+
+  it("accepts a fixture that carries every model it was told about", () => {
+    const db = client();
+    expect(() => transactionDouble(db, { models: { order_events: [], orders: ["increment"] } })).not.toThrow();
+  });
+});
+
+describe("a bundle", () => {
+  it("declares the order-events writer's models in one line", () => {
+    // The bundle is the list of what the writer needs; a spec names it instead of
+    // restating the models, so the next writer touching a new table changes this
+    // file and no spec.
+    expect(Object.keys(MODELS.orderEvents).sort()).toEqual(["order_events", "orders"]);
+  });
+
+  it("drives the writer's two calls: a null read, then a create, inside one transaction", async () => {
+    const db = client();
+    db.orders.findUnique = jest.fn(async () => null);
+    const double = transactionDouble(db, { models: MODELS.orderEvents });
+
+    const appended = await double.$transaction(async (t: any) => {
+      const last = await t.orders.findUnique({ where: { id: "o1" }, select: { seq: true } });
+      expect(last).toBeNull();
+      return t.order_events.create({ data: { orderId: "o1", seq: 1, kind: "status" } });
+    });
+
+    // The create received the row the writer built, its own answer is what the callback
+    // returns, and it is the only write on the transaction: the read is not a write.
+    expect(db.order_events.create).toHaveBeenCalledWith({ data: { orderId: "o1", seq: 1, kind: "status" } });
+    expect(appended).toEqual({ id: "x" });
+    expect(double.runs()).toBe(1);
+    expect(double.unmodelled).toHaveLength(0);
+    expect(double.escapes).toHaveLength(0);
+    expect(double.writes.map((w) => `${w.model}.${w.kind}@${w.where}`)).toEqual(["order_events.create@tx"]);
+  });
+
+  it("fails the same way when the client lacks one of the bundle's models", () => {
+    const db = client();
+    delete db.order_events;
+    expect(() => transactionDouble(db, { models: MODELS.orderEvents })).toThrow(/has no order_events/);
   });
 });
