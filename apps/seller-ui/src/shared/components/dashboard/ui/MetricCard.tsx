@@ -19,6 +19,18 @@ interface MetricCardProps {
   className?: string;
 }
 
+// "1,270,000.00 EGP" splits into a figure that must stay on one line and a unit that may
+// wrap. A value with no space ("0%", "N/A") is all figure.
+const asText = (value: React.ReactNode): string =>
+  typeof value === "number" ? value.toLocaleString() : String(value ?? "");
+const splitAtLastSpace = (value: React.ReactNode): [string, string] => {
+  const text = asText(value);
+  const cut = text.lastIndexOf(" ");
+  return cut > 0 ? [text.slice(0, cut), text.slice(cut + 1)] : [text, ""];
+};
+const figureOf = (value: React.ReactNode): string => splitAtLastSpace(value)[0];
+const unitOf = (value: React.ReactNode): string => splitAtLastSpace(value)[1];
+
 export const MetricCard: React.FC<MetricCardProps> = ({
   title,
   value,
@@ -62,8 +74,20 @@ export const MetricCard: React.FC<MetricCardProps> = ({
       </CardHeader>
       <CardContent>
         <div className="space-y-3">
-          <div className="text-2xl font-bold text-gray-900">
-            {typeof value === "number" ? value.toLocaleString() : value}
+          {/* The box is a container so the figure can size itself against the room it
+              actually has. The figure may not break - "1,270,000." over "00 EGP" reads as
+              a different number - and it may not overflow either, which is what a wide
+              total did at 125% zoom. `min(1.5rem, 13cqi)` leaves the type at 1.5rem while
+              the box is wider than 184.6px (24 / 0.13), so the ordinary dashboard is unchanged, and
+              shrinks it below that instead of running out of the card. */}
+          <div className="[container-type:inline-size]">
+            <div
+              className="text-2xl font-bold text-gray-900"
+              style={{ fontSize: "min(1.5rem, 13cqi)" }}
+            >
+              <span className="whitespace-nowrap">{figureOf(value)}</span>
+              {unitOf(value) ? <>{" "}<span>{unitOf(value)}</span></> : null}
+            </div>
           </div>
           {description && (
             <p className="text-xs text-gray-500">{description}</p>

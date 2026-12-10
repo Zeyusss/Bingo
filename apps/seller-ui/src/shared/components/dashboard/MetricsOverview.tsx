@@ -19,7 +19,7 @@ export const MetricsOverview: React.FC = () => {
 
   if (error) {
     return (
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-3 gap-4">
         <div className="col-span-full">
           <div className="bg-red-50 border border-red-200 rounded-lg p-6 text-center">
             <AlertCircle className="h-8 w-8 text-red-500 mx-auto mb-3" />
@@ -130,10 +130,11 @@ export const MetricsOverview: React.FC = () => {
 
   return (
     <div className="space-y-3">
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-3 gap-4">
         {metrics.map((metric, index) => (
           <MetricCard
             key={index}
+            className="min-w-0"
             title={metric.title}
             value={metric.value}
             description={metric.description}

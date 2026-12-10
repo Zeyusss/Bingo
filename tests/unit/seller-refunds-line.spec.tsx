@@ -75,6 +75,16 @@ describe("the dashboard's revenue figure carries its refunds", () => {
   });
 });
 
+// The value is now two spans - a figure that must not break and a unit that may fall to the
+// next line - so the HTML string has no "1,000.00 EGP" in it even though the sentence a person
+// reads is unchanged. Read the text off the markup instead of the tags: if the space between the
+// figure and the unit ever goes missing this still fails, because "1,000.00EGP" is not "1,000.00 EGP".
+const visibleText = (html: string): string =>
+  html
+    .replace(/<[^>]*>/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+
 describe("the revenue card names the refunds", () => {
   it("says what came back when something did", () => {
     stats = {
@@ -88,8 +98,8 @@ describe("the revenue card names the refunds", () => {
     };
     const html = renderToStaticMarkup(React.createElement(MetricsOverview));
 
-    expect(html).toContain("1,000.00 EGP");
-    expect(html).toContain("net of 400.00 EGP refunds");
+    expect(visibleText(html)).toContain("1,000.00 EGP");
+    expect(visibleText(html)).toContain("net of 400.00 EGP refunds");
   });
 
   it("keeps the plain label when nothing did", () => {
