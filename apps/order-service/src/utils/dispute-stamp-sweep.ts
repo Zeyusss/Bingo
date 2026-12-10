@@ -31,8 +31,8 @@
 // and it is asked once per distinct payment intent on that page rather than once per
 // order, since orders of one payment share their disputes.
 //
-// The page has to advance, and it cannot advance on the stamp alone. Most paid orders
-// have no dispute at all, and those rows are the page's ordinary contents: they stay in
+// The page has to advance, and it cannot advance on the stamp alone. Most orders carrying a
+// payment intent have no dispute at all, and those rows are the page's ordinary contents: they stay in
 // this filter forever, because nothing about them changes, so a run that only reorders
 // by `updatedAt` asks the same twenty-five payments again and never reaches the row the
 // sweep exists to find. Every row a run asks about and leaves alone is therefore marked
@@ -164,8 +164,13 @@ export const DISPUTE_STAMP_WINDOW_DAYS = 180;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /**
- * The second pass: every order whose refund status is outside the queue the first pass asks
- * about, inside the window a dispute can still arrive in, and no stamp or loss on the order.
+ * The second pass: every order carrying a payment intent whose refund status is outside the
+ * queue the first pass asks about, inside the window a dispute can still arrive in, and with no
+ * stamp and no loss on it.
+ *
+ * What the pass promises, and no more: every order carrying a payment intent, inside the window
+ * in which a dispute can still arrive, asked at least once per cycle. A cash-on-delivery order
+ * carries no intent and is not in the class.
  *
  * The loss is booked where a person closes the row, not by the dispute handler: the handler
  * never writes `chargebackLostAt` at all - it only clears it on a win - and the one writer in
@@ -180,8 +185,21 @@ const DAY_MS = 24 * 60 * 60 * 1000;
  *
  * The page size is the same 25 as the first pass, and it is a bound rather than a measurement:
  * there is no data behind it. What makes it revisitable is the depth every run logs - the
- * number of rows this where matches in total, not only the number taken - so a queue that is
- * falling behind says so instead of just taking a week to come round.
+ * number of rows this where matches in total, not only the number taken.
+ *
+ * The arithmetic, so "at least once per cycle" can be checked rather than assumed: at 25 rows
+ * and three runs an hour the pass takes 1,800 rows a day, so a cycle is depth/1,800 days and the
+ * promise holds while the bounded class stays under 324,000 rows (1,800 x the 180-day window).
+ * At 2,000 card-paid orders a day the class is 360,000, and rows age out of the window before
+ * the page reaches them - so flat depth is not the test, under 324,000 is.
+ *
+ * One limit, on the loss axis rather than the status axis: the handler's own stamp where has a
+ * second arm that matches a row carrying a loss belonging to a different dispute, and neither
+ * pass asks about such a row. A second dispute landing missed on a payment that already carries
+ * a recorded loss for an earlier one is therefore asked by neither pass, where the handler would
+ * have stamped it. It is a coverage gap and not a money hole - the guard already blocks that row
+ * and it is already on the queue - but "a row is asked by exactly one pass" is true of the status
+ * axis and says nothing about the loss axis.
  */
 export const disputeStampSweepOutsideQueueWhere = (now: Date) => {
   const { refundStatus: _queued, AND, ...rest } = disputeStampSweepWhere();
