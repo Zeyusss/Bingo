@@ -773,7 +773,6 @@ export const openCase = async (req: Request, res: Response, next: NextFunction) 
   try {
     const userId = String((req as any).user?.id);
     const { orderId, photos } = req.body ?? {};
-    if (!orderId) return refuse(400, "An order is required.");
     // The photos the buyer uploaded for this case (POST /order/api/cases/photos). Only
     // paths this app wrote are accepted, so a row cannot be made to point at somebody
     // else's file, and the count is bounded so a case cannot arrive carrying an album.
@@ -783,6 +782,10 @@ export const openCase = async (req: Request, res: Response, next: NextFunction) 
           .map((p: any) => ({ fileId: String(p.fileId), path: String(p.path) }))
       : [];
     uploadedPhotos = photoList;
+    // Checked after the photos are in hand, not before: a request that carries photos but
+    // no order still uploaded them, and a check that returns above the assignment leaves
+    // refuse() with an empty list to give back.
+    if (!orderId) return refuse(400, "An order is required.");
     if (photoList.length > CASE_PHOTOS_MAX) {
       return refuse(400, `A case can carry up to ${CASE_PHOTOS_MAX} photos. Remove the extras and try again.`);
     }
@@ -989,7 +992,9 @@ export const openCase = async (req: Request, res: Response, next: NextFunction) 
           orderBy: { openedAt: "asc" },
         });
         if (openOnOrder) {
-          return sendApiError(res, 409, "This order already has a case open.");
+          // The winner claimed the order through the buyer's other ask, so no case here
+          // holds these photos either.
+          return refuse(409, "This order already has a case open.");
         }
         throw error;
       }
