@@ -1533,7 +1533,14 @@ await check("the refund queue lists the refunds a person must settle, with their
     legacyRow.refundOwedMinor == null,
     `the pre-deploy row already has an owed amount: ${legacyRow.refundOwedMinor}`,
   );
-  const legacySettle = await call("POST", `/order/api/admin-settle-refund/${legacy.id}`, { jar: adminJar });
+  // A pre-deploy row is a hand payout of the whole order like any other, so it carries the
+  // reference the route now requires. The two callers above that post none are not the same
+  // shape: the provider-already-sent row records no payout, and the retrying row is refused
+  // before the reference is read. This one pays money, so it is the one that needs it.
+  const legacySettle = await call("POST", `/order/api/admin-settle-refund/${legacy.id}`, {
+    jar: adminJar,
+    body: { reference: `e2e-transfer-legacy-${run}` },
+  });
   expectStatus(legacySettle, [200], "settle a pre-deploy row");
   expect(
     legacySettle.json?.amountMinor === Math.round(state.productA.regular_price * 100),
