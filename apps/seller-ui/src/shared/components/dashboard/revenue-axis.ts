@@ -19,6 +19,10 @@ import { formatEgpCompact } from "@packages/utils/currency";
 // enough at this size that a character count is a fair measure.
 const LABEL_PX_PER_CHAR = 7.1;
 // The rotated title's own height at 14px, and the gap it keeps from the label beside it.
+// The rotated glyph box renders 16px wide at 14px, not the 14 this model assumes, so the
+// model is ~4px optimistic: the measured gap is 8.2px in the small case against the 12px
+// it predicts. Do not tighten these to 12px of predicted clearance; that reintroduces the
+// collision the fixture caught.
 const TITLE_STRIP = 14;
 const TITLE_GAP = 5;
 // The space nivo puts between a tick label and the axis line.
