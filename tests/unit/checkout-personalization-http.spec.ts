@@ -77,11 +77,13 @@ jest.mock("apps/order-service/src/middleware/rateLimiter", () => {
     ADMIN_CASE_ADDRESS_KEY: () => "ip-test",
     ADMIN_CASE_ADDRESS_MESSAGE: "Too many requests from this network.",
     ADMIN_CASE_LIMIT: {},
+    // The case limiters are constructed in the routes file now, so what this
+    // module has to hand them is the constants, not the instances.
+    CASE_BUYER_LIMIT: { prefix: "order-case-buyer", windowMs: 3_600_000, max: 30, message: "Too many case requests." },
+    CASE_SELLER_LIMIT: { prefix: "order-case-seller", windowMs: 3_600_000, max: 60, message: "Too many help request actions." },
     createRateLimiter: () => passthrough,
     couponRateLimiter: passthrough,
-    caseBuyerRateLimiter: passthrough,
     caseAdminRateLimiter: passthrough,
-    caseSellerRateLimiter: passthrough,
   };
 });
 

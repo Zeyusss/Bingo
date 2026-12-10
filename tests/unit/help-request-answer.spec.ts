@@ -525,16 +525,19 @@ it("pages the queue so the request that waited longest is reachable, and says ho
 describe("the seller limiter", () => {
   const fs = require("fs");
   const path = require("path");
+  // The limiter is built in the routes file now, where static analysis can see
+  // it, so the source read has to follow it there.
   const source = fs.readFileSync(
-    path.resolve(__dirname, "../../apps/order-service/src/middleware/rateLimiter.ts"),
+    path.resolve(__dirname, "../../apps/order-service/src/routes/order.routes.ts"),
     "utf8"
   );
   const at = source.indexOf("export const caseSellerRateLimiter");
   const block = source.slice(at, at + 900);
 
   it("keys on the seller account, not the address", () => {
+    expect(at).toBeGreaterThan(-1);
     expect(block).toContain("keyGenerator");
-    expect(block).toContain("req.seller?.id");
+    expect(block).toContain("seller?.id");
     expect(block).not.toContain("byUser: true");
   });
 });
