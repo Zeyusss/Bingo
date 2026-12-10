@@ -159,7 +159,7 @@ describe("the sweep that stamps a dispute the webhook missed", () => {
         updatedAt: now,
       },
     });
-    expect(result).toEqual({ looked: 1, stamped: 1, asked: 1, won: 0 });
+    expect(result).toEqual({ looked: 1, stamped: 1, asked: 1, won: 0, failed: 0 });
     // The stamp is the whole point: the guard the payout routes ask now refuses the row.
     expect(
       handPayoutBlockedByDispute({
@@ -180,7 +180,7 @@ describe("the sweep that stamps a dispute the webhook missed", () => {
     // stops this row holding the head of every later page.
     expect(updateMany).toHaveBeenCalledTimes(1);
     expect(updateMany).toHaveBeenCalledWith(askedMark(["o1"]));
-    expect(result).toEqual({ looked: 1, stamped: 0, asked: 1, won: 0 });
+    expect(result).toEqual({ looked: 1, stamped: 0, asked: 1, won: 0, failed: 0 });
   });
 
   it("stamps a lost dispute and leaves a won one alone", async () => {
@@ -203,7 +203,7 @@ describe("the sweep that stamps a dispute the webhook missed", () => {
     // And the won row is marked as asked instead of being re-asked every run.
     expect(updateMany).toHaveBeenCalledWith(askedMark(["o1"]));
     expect(list).toHaveBeenCalledTimes(2);
-    expect(result).toEqual({ looked: 2, stamped: 1, asked: 2, won: 1 });
+    expect(result).toEqual({ looked: 2, stamped: 1, asked: 2, won: 1, failed: 0 });
   });
 
   it("still stamps a dispute the provider reports as open, and marks the row asked", async () => {
@@ -219,7 +219,7 @@ describe("the sweep that stamps a dispute the webhook missed", () => {
     expect(updateMany).toHaveBeenCalledWith(
       expect.objectContaining({ where: chargebackLossStampWhere("pi_1", "dp_1") })
     );
-    expect(result).toEqual({ looked: 1, stamped: 1, asked: 1, won: 0 });
+    expect(result).toEqual({ looked: 1, stamped: 1, asked: 1, won: 0, failed: 0 });
   });
 
   it("counts orders, not payments, when one payment stamps several of them", async () => {
@@ -234,7 +234,7 @@ describe("the sweep that stamps a dispute the webhook missed", () => {
     updateMany.mockResolvedValue({ count: 3 });
     const result = await stampDisputesTheWebhookMissed(deps);
 
-    expect(result).toEqual({ looked: 3, stamped: 3, asked: 1, won: 0 });
+    expect(result).toEqual({ looked: 3, stamped: 3, asked: 1, won: 0, failed: 0 });
     // The row was asked once and the write stamped all three of its orders, so nothing is
     // left to mark.
     expect(updateMany).toHaveBeenCalledTimes(1);
@@ -261,7 +261,27 @@ describe("the sweep that stamps a dispute the webhook missed", () => {
     expect(updateMany).toHaveBeenCalledTimes(2);
     expect(updateMany.mock.calls[0][0].data.chargebackDisputeId).toBe("dp_2");
     expect(updateMany).toHaveBeenCalledWith(askedMark(["o1"]));
-    expect(result).toEqual({ looked: 2, stamped: 1, asked: 2, won: 0 });
+    // The one ask the provider refused is counted as refused, not as an ask that found
+    // nothing: the caller needs the difference to tell a page it could not read from a page
+    // with nothing on it.
+    expect(result).toEqual({ looked: 2, stamped: 1, asked: 2, won: 0, failed: 1 });
+  });
+
+  it("counts every ask the provider refused, so a page nothing could be read from is not an empty page", async () => {
+    const { deps, updateMany, list } = makeDeps([
+      { id: "o1", paymentIntentId: "pi_1", refundStatus: "manual" },
+      { id: "o2", paymentIntentId: "pi_2", refundStatus: "pending" },
+      { id: "o3", paymentIntentId: "pi_3", refundStatus: "manual_pending" },
+    ]);
+    list.mockRejectedValue(new Error("provider down"));
+
+    const result = await stampDisputesTheWebhookMissed(deps);
+
+    // Nothing was read and nothing was stamped: all three asks are counted as refused, and
+    // the only write is the mark that keeps the rows off the head of the next page.
+    expect(result).toEqual({ looked: 3, stamped: 0, asked: 3, won: 0, failed: 3 });
+    expect(updateMany).toHaveBeenCalledTimes(1);
+    expect(updateMany).toHaveBeenCalledWith(askedMark(["o1", "o2", "o3"]));
   });
 
   it("stamps a payment whose newer dispute was won when an older one was lost", async () => {
@@ -277,7 +297,7 @@ describe("the sweep that stamps a dispute the webhook missed", () => {
     expect(updateMany).toHaveBeenCalledWith(
       expect.objectContaining({ where: chargebackLossStampWhere("pi_1", "dp_lost") })
     );
-    expect(result).toEqual({ looked: 1, stamped: 1, asked: 1, won: 0 });
+    expect(result).toEqual({ looked: 1, stamped: 1, asked: 1, won: 0, failed: 0 });
     // One question, wide enough to see the second dispute.
     expect(list).toHaveBeenCalledWith({
       payment_intent: "pi_1",
@@ -296,7 +316,7 @@ describe("the sweep that stamps a dispute the webhook missed", () => {
     // than once per dispute.
     expect(updateMany).toHaveBeenCalledTimes(1);
     expect(updateMany).toHaveBeenCalledWith(askedMark(["o1"]));
-    expect(result).toEqual({ looked: 1, stamped: 0, asked: 1, won: 1 });
+    expect(result).toEqual({ looked: 1, stamped: 0, asked: 1, won: 1, failed: 0 });
     expect(list).toHaveBeenCalledWith({
       payment_intent: "pi_1",
       limit: DISPUTE_STAMP_SWEEP_DISPUTES,
@@ -308,7 +328,7 @@ describe("the sweep that stamps a dispute the webhook missed", () => {
     const result = await stampDisputesTheWebhookMissed(deps);
     expect(list).not.toHaveBeenCalled();
     expect(updateMany).not.toHaveBeenCalled();
-    expect(result).toEqual({ looked: 0, stamped: 0, asked: 0, won: 0 });
+    expect(result).toEqual({ looked: 0, stamped: 0, asked: 0, won: 0, failed: 0 });
   });
 
   it("refuses to run when the provider client carries no dispute reader", async () => {
