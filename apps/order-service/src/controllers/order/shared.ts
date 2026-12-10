@@ -9,7 +9,7 @@ import { Prisma } from "@prisma/client";
 import { sendEmail } from "@packages/mail";
 import { createLogger } from "@packages/libs/logs/structured-logger";
 import { commitReservation, releaseReservation } from "../../utils/stock-reservation";
-import { couponUsedCountIsAbsent, takeFirstCouponUse } from "../../utils/coupon-data";
+import { couponUsedCountIsAbsent, takeCouponUseWithoutTheCheck, takeFirstCouponUse } from "../../utils/coupon-data";
 import { countHeldCouponUses, couponLimitRefusal, releaseCouponClaim, retakeCouponUse } from "../../utils/coupon-claim";
 import { redemptionAlreadyRecorded, redemptionDedupeKey } from "../../utils/coupon-redemption";
 import { caseHoldsTheMoney } from "../../utils/case-rules";
@@ -955,8 +955,9 @@ export const completeOrders = async (
                 // race either - the row has a counter now and the code is nowhere
                 // near its cap - so take the ordinary guarded increment against the
                 // value that writer left, which is the same compare-and-set every
-                // other completion uses. If that loses too, the cap arm below is a
-                // truthful refusal, because the count really did move under us.
+                // other completion uses. If that loses too, the count moved a second
+                // time, and the block below reads it again and decides between the
+                // cap and the use rather than refusing the buyer on a race.
                 const fresh = await tx.discount_codes.findUnique({
                   where: { id: couponId },
                   select: { usedCount: true },
@@ -969,7 +970,6 @@ export const completeOrders = async (
                       data: { usedCount: { increment: 1 } },
                     })
                   ).count === 1;
-                counterAbsent = false;
               }
             } else {
               counted =
@@ -981,15 +981,45 @@ export const completeOrders = async (
                 ).count === 1;
             }
             if (!counted && (counterAbsent || absenceReadFailure)) {
-              // Not a usage cap, and the consequence is worth naming plainly: the
-              // absence question went unanswered (or answered absent) and the
-              // compare-and-set that followed matched nothing, so this completion
-              // honours the discount, writes no redemption row, counts nothing, and
-              // leaves exactly one error line behind. The buyer is served; the count
-              // is short by one, which is why the line names the backfill and why it
-              // stays until the write that replaces it has a record.
-              couponDataError = true;
-              logger.error(`Coupon ${couponId} (${order.couponCode}) has no usedCount on its row, so redeeming it updated 0 rows (order ${order.id})${absenceReadFailure ? ` - the check itself could not run: ${absenceReadFailure}` : ""}. This is a data error, not a usage cap: run scripts/backfill-legacy-defaults.mjs. The discount was honored but not counted.`);
+              // The absence question went unanswered, and the compare-and-set that
+              // followed matched nothing. Not a usage cap on either shape, and the
+              // one thing this must never be is "discount honoured, nothing
+              // counted": the buyer paid a discounted total and the order completes
+              // with it, so a use nobody recorded is money out with no record.
+              //
+              // Refusing here instead was the other candidate and it is worse. The
+              // money is already taken, so a refusal refunds a buyer whose code is
+              // very likely fine, and a failure that lasts an hour refunds every
+              // buyer of that code for an hour - a bookkeeping fault turned into a
+              // code nobody can buy with. Counting without the guard costs at most
+              // one use over the cap in the instant two writers collide, and that
+              // number is on the row for a person to see.
+              //
+              // The cap is the one refusal this block makes, and only when the count
+              // it reads says the code is at its ceiling: that refusal is the same
+              // one every other completion is subject to, and the caller refunds the
+              // session and tells the buyer why.
+              const recovered = await takeCouponUseWithoutTheCheck(tx, couponId);
+              if (recovered === "cap") {
+                throw new CouponCapReachedError(order.couponCode, order.id, "cap");
+              }
+              if (recovered === "counted") {
+                counted = true;
+                logger.warning(
+                  `Coupon ${couponId} (${order.couponCode}) could not be checked for a missing usedCount (${absenceReadFailure ?? "the row carries none"}), and the guarded increment that followed matched nothing, so its use was counted without the guard (order ${order.id}). The count can be one above the code's redemption rows if another writer incremented in the same instant; the redemption this completion writes is the one to check it against.`,
+                );
+              } else {
+                couponDataError = true;
+                // Two different faults, and the head of the line has to name the one
+                // that happened: a row with no counter is the backfill's, and a
+                // counter that could not be read is not. The backfill advice belongs
+                // only in the first.
+                logger.error(
+                  counterAbsent
+                    ? `Coupon ${couponId} (${order.couponCode}) has no usedCount on its row, so redeeming it updated 0 rows (order ${order.id}). This is a data error, not a usage cap: run scripts/backfill-legacy-defaults.mjs. The discount was honored but not counted.`
+                    : `Coupon ${couponId} (${order.couponCode}) could not be counted: the check for a missing usedCount did not answer (${absenceReadFailure}), and every write that would have counted the use matched nothing (order ${order.id}). This is not a usage cap and not a missing counter - the row's count moved, or could not be written, under this completion. The discount was honored and no redemption row was written, so the count is short by one and this order's coupon use needs reconciling by hand.`,
+                );
+              }
             }
           }
           if (counted && coupon?.perUserLimit != null) {

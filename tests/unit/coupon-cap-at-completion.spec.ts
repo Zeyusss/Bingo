@@ -42,6 +42,7 @@ jest.mock("@packages/libs/logs/structured-logger", () => {
 
 import prisma from "@packages/libs/prisma";
 import { completeOrders, CouponCapReachedError } from "../../apps/order-service/src/controllers/order/shared";
+import { reconcileCouponUsage } from "../../apps/order-service/src/utils/coupon-usage-reconcile";
 
 const db = prisma as any;
 const buyer = { id: "buyer-1", name: "Buyer", email: "b@example.com" };
@@ -485,5 +486,344 @@ describe("the per-user limit when the money arrives", () => {
     // "the increment it made is the transaction's to undo" case covers that.
     expect(db.coupon_redemptions.create).not.toHaveBeenCalled();
     expect(db.coupon_claims.deleteMany).not.toHaveBeenCalled();
+  });
+});
+describe("a missing-counter check that cannot answer", () => {
+  // The path this file did not have: the question "does this row have a usedCount?"
+  // throws, so the completion falls to the ordinary compare-and-set, and that matches
+  // nothing. What the code used to do with that pair was honour the discount, write no
+  // redemption row and count nothing, behind one error line that blamed the row's
+  // counter and sent the reader to the backfill script - on a path where the counter
+  // was there and the backfill was not the remedy.
+  //
+  // The row's answers come from the row, not from a queue of prepared replies, so the
+  // second and third writes see what the first one left behind.
+  const rowWithCounter = (usedCount: number, maxUses: number | null) => {
+    const state = { usedCount, maxUses };
+    db.discount_codes.findUnique.mockImplementation(async ({ select }: any) =>
+      select && select.usedCount !== undefined
+        ? { usedCount: state.usedCount, maxUses: state.maxUses, perUserLimit: null }
+        : { id: "d1" },
+    );
+    // The aggregate on discount_codes answers without a cursor: that is the shape the
+    // server gives when the command did not run, and `couponUsedCountIsAbsent` refuses
+    // to read it as "the counter is present" - which is the throw this path is about.
+    db.$runCommandRaw.mockImplementation(async (command: any) => {
+      if (command?.aggregate === "discount_codes") return { ok: 1 };
+      if (command?.aggregate === "coupon_redemptions") {
+        return { cursor: { firstBatch: [] }, ok: 1 };
+      }
+      if (command?.update === "discount_codes") {
+        const filter = command?.updates?.[0]?.q ?? {};
+        const update = command?.updates?.[0]?.u ?? {};
+        // `usedCount: null` matches an absent field, and this row has a counter.
+        if (filter.usedCount === null) return { n: 1, nModified: 0, ok: 1 };
+        // The server applies whichever operator it is given, so this fake does too. A
+        // fake that recognises only the operator the code happens to use cannot tell a
+        // wrong write from a missing one: `$set` would come back as "no modification"
+        // and a case pinning the number would pass for the wrong reason.
+        if (update.$inc?.usedCount !== undefined) {
+          state.usedCount += Number(update.$inc.usedCount);
+          return { n: 1, nModified: 1, ok: 1 };
+        }
+        if (update.$set?.usedCount !== undefined) {
+          state.usedCount = Number(update.$set.usedCount);
+          return { n: 1, nModified: 1, ok: 1 };
+        }
+        return { n: 1, nModified: 0, ok: 1 };
+      }
+      return { n: 0, ok: 1 };
+    });
+    return state;
+  };
+
+  // The compare-and-set the failing check falls back to: it loses once, and every write
+  // after it is answered by the row.
+  const compareAndSetLosesOnce = (state: { usedCount: number }) => {
+    let calls = 0;
+    db.discount_codes.updateMany.mockImplementation(async ({ where, data }: any) => {
+      calls += 1;
+      if (calls === 1) return { count: 0 };
+      if (where?.usedCount !== undefined && where.usedCount !== state.usedCount) return { count: 0 };
+      state.usedCount += Number(data?.usedCount?.increment ?? 0);
+      return { count: 1 };
+    });
+  };
+
+  it("counts the use without the guard, and writes the redemption that justifies it", async () => {
+    // The fix. The discount is already honoured by the time this runs, so the use has to
+    // land on the row: counted without the guard, with the redemption row written beside
+    // it, and a line that names what could not be read rather than a counter that was
+    // never missing.
+    const state = rowWithCounter(2, 5);
+    compareAndSetLosesOnce(state);
+
+    const completed = await complete(order());
+
+    expect(completed.map((o: any) => o.id)).toEqual(["order-1"]);
+    expect(state.usedCount).toBe(3);
+    expect(db.coupon_redemptions.create).toHaveBeenCalledTimes(1);
+    expect((globalThis as any).__logger.warning).toHaveBeenCalledWith(
+      expect.stringContaining("could not be checked for a missing usedCount"),
+    );
+    expect((globalThis as any).__logger.error).not.toHaveBeenCalledWith(
+      expect.stringContaining("could not be counted"),
+    );
+  });
+
+  it("refuses at the cap, because the count it reads is the code's own ceiling", async () => {
+    // The one refusal this path still makes. The check could not answer, the
+    // compare-and-set lost, and the figure the row holds is the code's cap: refusing is
+    // the same answer every other completion gets, and the caller refunds the session.
+    const state = rowWithCounter(5, 5);
+    compareAndSetLosesOnce(state);
+
+    const failure = await complete(order()).catch((error: any) => error);
+
+    expect(failure).toBeInstanceOf(CouponCapReachedError);
+    expect(failure.reason).toBe("cap");
+    expect(db.coupon_redemptions.create).not.toHaveBeenCalled();
+  });
+
+  it("names the cause it has when nothing could be counted, and not the backfill", async () => {
+    // Every write loses: the counter is there, the row will not take the use, and this is
+    // the one outcome that leaves the count short. The line has to say that, and it must
+    // not send anyone to a backfill for a counter that exists.
+    const state = rowWithCounter(2, 5);
+    db.discount_codes.updateMany.mockResolvedValue({ count: 0 });
+    db.$runCommandRaw.mockImplementation(async (command: any) => {
+      if (command?.aggregate === "discount_codes") return { ok: 1 };
+      if (command?.aggregate === "coupon_redemptions") {
+        return { cursor: { firstBatch: [] }, ok: 1 };
+      }
+      return { n: 1, nModified: 0, ok: 1 };
+    });
+
+    const completed = await complete(order());
+
+    expect(completed.map((o: any) => o.id)).toEqual(["order-1"]);
+    expect(state.usedCount).toBe(2);
+    expect(db.coupon_redemptions.create).not.toHaveBeenCalled();
+    // The write was attempted and the row refused it, which is a different fact from
+    // the write never being reached: without this the case cannot tell a failing
+    // increment from a code path that never asked for one.
+    const unguardedAttempts = db.$runCommandRaw.mock.calls
+      .map((call: any[]) => call[0])
+      .filter((command: any) => command?.update === "discount_codes")
+      .filter((command: any) => command?.updates?.[0]?.u?.$inc?.usedCount === 1);
+    expect(unguardedAttempts).toHaveLength(1);
+    const logged = (globalThis as any).__logger.error.mock.calls
+      .map((call: any[]) => String(call[0]))
+      .join(" ");
+    expect(logged).toContain("could not be counted");
+    expect(logged).toContain("did not answer");
+    expect(logged).not.toContain("backfill-legacy-defaults");
+    expect(logged).not.toContain("has no usedCount on its row");
+  });
+
+  it("keeps the backfill advice for a row that really has no counter", async () => {
+    // The other fault, and the only one the backfill repairs: the row has no counter at
+    // all, the seeding write lost, and nothing after it could count the use either.
+    db.discount_codes.findUnique.mockImplementation(async ({ select }: any) =>
+      select && select.usedCount !== undefined
+        ? { usedCount: 0, maxUses: 5, perUserLimit: null }
+        : { id: "d1" },
+    );
+    db.discount_codes.updateMany.mockResolvedValue({ count: 0 });
+    db.$runCommandRaw.mockImplementation(async (command: any) => {
+      // The absence question answers true here: the row has no counter.
+      if (command?.aggregate === "discount_codes") {
+        return { cursor: { firstBatch: [{ n: 1 }] }, ok: 1 };
+      }
+      if (command?.aggregate === "coupon_redemptions") {
+        return { cursor: { firstBatch: [] }, ok: 1 };
+      }
+      return { n: 1, nModified: 0, ok: 1 };
+    });
+
+    const completed = await complete(order());
+
+    expect(completed.map((o: any) => o.id)).toEqual(["order-1"]);
+    expect(db.coupon_redemptions.create).not.toHaveBeenCalled();
+    expect((globalThis as any).__logger.error).toHaveBeenCalledWith(
+      expect.stringContaining("run scripts/backfill-legacy-defaults.mjs"),
+    );
+  });
+
+  it("refuses from the recovery when the count reaches the cap between the two reads", async () => {
+    // The claim's own pre-check reads 4 of 5 and lets the completion through. The
+    // absence question then fails, the compare-and-set loses, and the figure the
+    // recovery reads is the code's cap. The refusal has to come from the recovery:
+    // the pre-check has already said yes, so a case that starts at 5 of 5 pins code
+    // that predates the recovery and would stay green with its cap arm deleted.
+    const state = { usedCount: 4, maxUses: 5 };
+    let reads = 0;
+    db.discount_codes.findUnique.mockImplementation(async ({ select }: any) => {
+      if (!(select && select.usedCount !== undefined)) return { id: "d1" };
+      reads += 1;
+      // The first read is the claim's and the second the recovery's; the count moved
+      // in between, which is the whole reason the second one is read again.
+      return { usedCount: reads === 1 ? 4 : 5, maxUses: state.maxUses, perUserLimit: null };
+    });
+    db.discount_codes.updateMany.mockResolvedValue({ count: 0 });
+    db.$runCommandRaw.mockImplementation(async (command: any) => {
+      if (command?.aggregate === "discount_codes") return { ok: 1 };
+      if (command?.aggregate === "coupon_redemptions") {
+        return { cursor: { firstBatch: [] }, ok: 1 };
+      }
+      // The row carries a counter, so the repair's filter matches nothing.
+      return { n: 1, nModified: 0, ok: 1 };
+    });
+
+    const failure = await complete(order()).catch((error: any) => error);
+
+    expect(failure).toBeInstanceOf(CouponCapReachedError);
+    expect(failure.reason).toBe("cap");
+    expect(reads).toBeGreaterThanOrEqual(2);
+    expect(db.coupon_redemptions.create).not.toHaveBeenCalled();
+    expect(state.usedCount).toBe(4);
+  });
+
+  it("counts the use without the guard, one above its redemption rows, and the hourly pass puts it back", async () => {
+    // The trade this fix makes, as a number. Two redemption rows and a counter the
+    // other writer has already moved to 3; the recovery's guarded increment misses
+    // again, so the unguarded one counts this use and leaves 4 against the 3 rows
+    // this order's redemption makes - one over, visible, and the hourly reconcile is
+    // what takes it back down to the rows.
+    const state = rowWithCounter(3, 5);
+    const redemptionRows = ["r1", "r2"];
+    db.coupon_redemptions.create.mockImplementation(async () => {
+      redemptionRows.push(`r${redemptionRows.length + 1}`);
+      return {};
+    });
+    db.discount_codes.updateMany.mockResolvedValue({ count: 0 });
+
+    const completed = await complete(order());
+
+    expect(completed.map((o: any) => o.id)).toEqual(["order-1"]);
+    expect(state.usedCount).toBe(4);
+    expect(redemptionRows).toHaveLength(3);
+    // One use above the rows, and it is the use this completion wrote.
+    expect(state.usedCount - redemptionRows.length).toBe(1);
+
+    // The hourly pass counts the rows and writes that figure back, conditioned on
+    // the value it read.
+    const stored = { id: "d1", discountCode: "SAVE10", usedCount: state.usedCount };
+    const reconcilePrisma = {
+      discount_codes: {
+        findMany: jest.fn(async () => [stored]),
+        updateMany: jest.fn(async (args: any) => {
+          if (stored.usedCount !== args.where.usedCount) return { count: 0 };
+          stored.usedCount = args.data.usedCount;
+          return { count: 1 };
+        }),
+      },
+      coupon_redemptions: {
+        groupBy: jest.fn(async () => [
+          { couponId: "d1", _count: { _all: redemptionRows.length } },
+        ]),
+      },
+    };
+    const quiet = { info: jest.fn(), warning: jest.fn(), error: jest.fn() };
+    const result = await reconcileCouponUsage({
+      prisma: reconcilePrisma as any,
+      logger: quiet,
+      apply: true,
+    });
+
+    expect(result.fixed).toBe(1);
+    expect(stored.usedCount).toBe(3);
+    expect(stored.usedCount).toBe(redemptionRows.length);
+  });
+
+  // A row written before usedCount existed, and the two reads disagreeing about it in
+  // the way the server really does: the ORM answers the schema's default for a field
+  // that is not there, and the raw filter sees the document as it is. A fake that
+  // matches `usedCount: 0` against a document with no field is the exact opposite of
+  // the server, and it would let these cases pass over the write they exist to catch -
+  // so the fake refuses that match on purpose. That refusal is the whole reason a
+  // `$inc` landing here is visible as the bug it is.
+  const rowWithNoCounter = (
+    asRead: 0 | null,
+    rows: number,
+    maxUses: number | null,
+    opts: { countFailsOnce?: boolean } = {},
+  ) => {
+    const state = { usedCount: undefined as number | undefined, maxUses, rows, seeded: 0 };
+    db.discount_codes.findUnique.mockImplementation(async ({ select }: any) =>
+      select && select.usedCount !== undefined
+        ? { usedCount: asRead, maxUses: state.maxUses, perUserLimit: null }
+        : { id: "d1" },
+    );
+    let counts = 0;
+    db.$runCommandRaw.mockImplementation(async (command: any) => {
+      // The absence question could not answer: the aggregate came back without a cursor.
+      if (command?.aggregate === "discount_codes") return { ok: 1 };
+      if (command?.aggregate === "coupon_redemptions") {
+        counts += 1;
+        if (opts.countFailsOnce && counts === 1) return { ok: 1 };
+        return { cursor: { firstBatch: state.rows === 0 ? [] : [{ n: state.rows }] }, ok: 1 };
+      }
+      if (command?.update === "discount_codes") {
+        const filter = command?.updates?.[0]?.q ?? {};
+        const update = command?.updates?.[0]?.u ?? {};
+        const carriesCounter = state.usedCount !== undefined;
+        if ("usedCount" in filter) {
+          // `null` matches a field that was never written; `0` does not. That is the
+          // server's rule, and it is the rule this fake refuses to soften.
+          const matches =
+            filter.usedCount === null
+              ? !carriesCounter || state.usedCount === null
+              : carriesCounter && state.usedCount === filter.usedCount;
+          if (!matches) return { n: 1, nModified: 0, ok: 1 };
+        }
+        if (update.$set?.usedCount !== undefined) {
+          state.usedCount = Number(update.$set.usedCount);
+          state.seeded += 1;
+          return { n: 1, nModified: 1, ok: 1 };
+        }
+        if (update.$inc?.usedCount !== undefined) {
+          // $inc on a document with no field creates the field at the increment.
+          state.usedCount = Number(state.usedCount ?? 0) + Number(update.$inc.usedCount);
+          return { n: 1, nModified: 1, ok: 1 };
+        }
+        return { n: 1, nModified: 0, ok: 1 };
+      }
+      return { n: 0, ok: 1 };
+    });
+    return state;
+  };
+
+  it("seeds a counter-less row from its redemption rows, not at one use over a history it never counted", async () => {
+    // A code capped at 500 with 500 rows, its counter gone. The absence question failed,
+    // the compare-and-set matched nothing, and the recovery's repair is the only write
+    // that can put this row right: it counts the rows and seeds 501. The increment that
+    // the repair step exists to keep off this row would have seeded 1 and let 499 more
+    // through.
+    const state = rowWithNoCounter(0, 500, 500);
+    db.discount_codes.updateMany.mockResolvedValue({ count: 0 });
+
+    const completed = await complete(order());
+
+    expect(completed.map((o: any) => o.id)).toEqual(["order-1"]);
+    expect(state.usedCount).toBe(501);
+    expect(state.seeded).toBe(1);
+    expect(db.coupon_redemptions.create).toHaveBeenCalledTimes(1);
+  });
+
+  it("seeds from the redemption rows when the counter is still missing after the guarded increment missed", async () => {
+    // The same row, read the other way the schema allows: the ORM answers null rather
+    // than the default. The repair step's count could not be read, so it threw; the
+    // guarded increment then matched nothing, and the retry of the seeding write is what
+    // counts this use - not the unguarded increment, which would seed 1 here.
+    const state = rowWithNoCounter(null, 500, 500, { countFailsOnce: true });
+    db.discount_codes.updateMany.mockResolvedValue({ count: 0 });
+
+    const completed = await complete(order());
+
+    expect(completed.map((o: any) => o.id)).toEqual(["order-1"]);
+    expect(state.usedCount).toBe(501);
+    expect(state.seeded).toBe(1);
+    expect(db.coupon_redemptions.create).toHaveBeenCalledTimes(1);
   });
 });

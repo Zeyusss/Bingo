@@ -1,4 +1,5 @@
 import prisma from "@packages/libs/prisma";
+import { couponLimitRefusal } from "./coupon-claim";
 
 /**
  * True when the coupon row has no usedCount at all (or a null one).
@@ -118,4 +119,126 @@ export const takeFirstCouponUse = async (
     ],
   });
   return Number(res?.nModified ?? 0) === 1;
+};
+
+/**
+ * Add one to a coupon's counter with no condition on the value it holds.
+ *
+ * This is the last write of `takeCouponUseWithoutTheCheck`, and it exists because the
+ * alternative - a completion that honours a discount and counts nothing - is money out
+ * with no record. `$inc`, not `$set`: a figure computed from a read is stale by the time
+ * it lands, and this write is only reached when two writers have already moved the row.
+ *
+ * It cannot be used on a row that has no counter: `$inc` would create the field at 1, and
+ * a code with a history of redemptions would read as one use against a cap it had already
+ * spent. `takeFirstCouponUse` is the write for that row, because it counts the redemption
+ * rows before it writes; the caller reaches for this one only when the counter is there.
+ */
+export const takeCouponUseUnguarded = async (
+  client: RawClient,
+  couponId: string,
+): Promise<boolean> => {
+  const res: any = await client.$runCommandRaw({
+    update: "discount_codes",
+    updates: [
+      { q: { _id: { $oid: couponId } }, u: { $inc: { usedCount: 1 } }, multi: false },
+    ],
+  });
+  return Number(res?.nModified ?? 0) === 1;
+};
+
+type CouponWriteClient = RawClient & {
+  discount_codes: {
+    findUnique: (args: any) => PromiseLike<any>;
+    updateMany: (args: any) => PromiseLike<{ count: number }>;
+  };
+};
+
+/**
+ * What became of a use that had to be counted without the missing-counter check.
+ *
+ *   counted  the row carries the use, and the caller writes the redemption row that
+ *            justifies it.
+ *   cap      the row's own count is at the code's cap, so the refusal every other
+ *            completion makes is the truthful one and the caller refunds the buyer.
+ *   failed   nothing could be written. This is the only outcome that leaves the count
+ *            short of the discount that was honoured, and it is the caller's to log.
+ */
+export type UncheckedCouponUse = "counted" | "cap" | "failed";
+
+/**
+ * Take a coupon's use when the question "is this row's counter missing?" could not be
+ * answered, and the compare-and-set that followed matched nothing.
+ *
+ * The completion has already honoured the discount by the time this runs: the order
+ * completes with it, the buyer paid the discounted total, and the only open question is
+ * whether the use is on the row. So every step here is about counting it, and the one
+ * refusal it can make is the cap - the code's own ceiling, which is not this check's
+ * question and is answered the same way for every other completion.
+ *
+ * The two shapes behind a lost compare-and-set are both recoverable, and neither is a cap
+ * race:
+ *
+ *   - the row has no counter, so `where: { usedCount: 0 }` matched nothing. Prisma reads an
+ *     absent field as the schema default, which is exactly why the check exists. The
+ *     repair that can write this row is `takeFirstCouponUse`, whose filter is
+ *     `usedCount: null`.
+ *   - another writer moved the count in this instant. The fresh read below is the figure
+ *     to guard the next increment on.
+ *
+ * A third writer can still land between that read and that write. Then the guard is what
+ * gives way, not the count: `takeCouponUseUnguarded` adds the use anyway, which can leave
+ * the row one above its redemptions - a number a person can see and check - instead of a
+ * use that was never written. On a row that has no counter at all, that write would seed
+ * 1 over a history it never counted, so there the repair is retried once and a second
+ * failure is reported rather than papered over.
+ */
+export const takeCouponUseWithoutTheCheck = async (
+  client: CouponWriteClient,
+  couponId: string,
+): Promise<UncheckedCouponUse> => {
+  // The repair first: it is the only write that can reach a row with no counter, and the
+  // check that would have told us the row is one of those is the check that failed. Its
+  // own read counts the redemption rows, so it can fail too - and that is not a reason to
+  // stop, because the steps below still count the use.
+  try {
+    if (await takeFirstCouponUse(client, couponId)) return "counted";
+  } catch {
+    // The count of this coupon's redemptions could not be read. Fall through: the row may
+    // still carry a counter, and a guarded increment needs no history to be correct.
+  }
+
+  const fresh = await client.discount_codes.findUnique({
+    where: { id: couponId },
+    select: { usedCount: true, maxUses: true },
+  });
+  if (!fresh) return "failed";
+
+  // The ceiling, answered from the figure just read and before anything is written. It is
+  // the same refusal the top of the claim makes, and it is truthful here: the count really
+  // is at the cap.
+  if (
+    couponLimitRefusal({ usedCount: fresh.usedCount, heldForCode: 0, maxUses: fresh.maxUses }) ===
+    "cap"
+  ) {
+    return "cap";
+  }
+
+  const guarded = await client.discount_codes.updateMany({
+    where: { id: couponId, usedCount: fresh.usedCount },
+    data: { usedCount: { increment: 1 } },
+  });
+  if (guarded?.count === 1) return "counted";
+
+  if (fresh.usedCount == null) {
+    // Still no counter, so the seeding write is the only correct one and it is retried
+    // here rather than replaced by an increment of 1.
+    try {
+      return (await takeFirstCouponUse(client, couponId)) ? "counted" : "failed";
+    } catch {
+      return "failed";
+    }
+  }
+
+  return (await takeCouponUseUnguarded(client, couponId)) ? "counted" : "failed";
 };
