@@ -13,7 +13,16 @@
  * no export to import, and the alternative is that the next one is found by a reviewer
  * reading a diff.
  */
+jest.mock("@packages/libs/prisma", () => ({ __esModule: true, default: {} }));
+jest.mock("@packages/mail", () => ({ sendEmail: jest.fn() }));
+jest.mock("@packages/libs/logs/structured-logger", () => ({
+  createLogger: () => ({ info: jest.fn(), error: jest.fn(), debug: jest.fn() }),
+}));
+
 import { readFileSync } from "fs";
+import { hasRefundOnRecord } from "../../apps/order-service/src/utils/order-expiry-decision";
+import { REFUND_DECIDED_STATES } from "@packages/utils/order-status";
+import { adminRefundStateWord } from "../../apps/admin-ui/src/utils/order-refund-state";
 import { join } from "path";
 
 const source = (relative: string) =>
@@ -42,5 +51,73 @@ describe("every list that enumerates refund statuses", () => {
     const list = text.match(/refundStatus:\s*\{\s*in:\s*\[([^\]]*)\]/);
     expect(list).not.toBeNull();
     expect(list![1]).toContain('"unverified"');
+  });
+
+  it("keeps the decided-refund list to the values the writers put on the column", () => {
+    // A committed refund whose provider answer is missing is still a decision. Outside
+    // this list `hasRefundOnRecord` answers false for it, which lets a person record
+    // "nothing was taken" over money that may already be back; inside it, the case-clear
+    // promotion stops promoting the row, which is right because the sweep is still asking
+    // the provider. Pinned whole rather than by substring, because both of those follow
+    // from the exact contents.
+    expect([...REFUND_DECIDED_STATES]).toEqual([
+      "pending",
+      "manual",
+      "manual_pending",
+      "refunded",
+      "disputed",
+      "unverified",
+    ]);
+  });
+
+  it("keeps unverified in the expiry decision's in-flight list", () => {
+    const text = source("apps/order-service/src/utils/order-expiry-decision.ts");
+    const list = text.match(/REFUND_IN_FLIGHT_STATUSES = \[([^\]]*)\]/);
+    expect(list).not.toBeNull();
+    expect(list![1]).toContain('"unverified"');
+  });
+
+  it("keeps unverified in the four chargeback guards that name manual_pending", () => {
+    // The dispute handler must not overwrite a refund that is owed: overwriting it loses
+    // the row the settle sweep is asking the provider about, and the question is then
+    // never answered. Every guard in this file that names `manual_pending` names the
+    // same population, so each of them has to name `unverified` too.
+    const text = source("apps/order-service/src/controllers/order/orders.ts");
+    const notInLists = [...text.matchAll(/refundStatus:\s*\{\s*notIn:\s*\[([^\]]*)\]/g)]
+      .map((m) => m[1])
+      .filter((list) => list.includes('"manual_pending"'));
+    const setLists = [...text.matchAll(/new Set\(\[([^\]]*)\]\)/g)]
+      .map((m) => m[1])
+      .filter((list) => list.includes('"manual_pending"'));
+    expect(notInLists.length).toBe(3);
+    expect(setLists.length).toBe(1);
+    for (const list of [...notInLists, ...setLists]) expect(list).toContain('"unverified"');
+  });
+
+  it("keeps unverified in the admin screen's label list", () => {
+    // `refundLabelFor` has a word for it. Without it in this list the admin screen prints
+    // the raw token, which is the same failure as a chip that retypes its classes.
+    const text = source("apps/admin-ui/src/utils/order-refund-state.ts");
+    const list = text.match(/REFUND_STATES: readonly RefundState\[\] = \[([^\]]*)\]/);
+    expect(list).not.toBeNull();
+    expect(list![1]).toContain('"unverified"');
+  });
+});
+
+// What the widened lists actually answer, rather than only that they were written.
+describe("the readers the lists feed", () => {
+  it("records an unverified refund as a refund on the record", () => {
+    // The double-refund shape: a person recording "nothing was taken" on an order whose
+    // refund was committed and may already be back.
+    expect(hasRefundOnRecord({ refundStatus: "unverified", refundedMinor: 45000 })).toBe(true);
+    expect(hasRefundOnRecord({ refundStatus: "unverified", refundedMinor: null })).toBe(true);
+    // And the states that are not a refund decision still answer no.
+    expect(hasRefundOnRecord({ refundStatus: "failed", refundedMinor: null })).toBe(false);
+  });
+
+  it("gives an unverified refund the admin screen's word instead of the raw token", () => {
+    expect(adminRefundStateWord("unverified")).toBe("Checking your refund");
+    // A value nobody wrote copy for is still printed, so the screen is never silent.
+    expect(adminRefundStateWord("some_new_state")).toBe("some_new_state");
   });
 });

@@ -466,4 +466,9 @@ export const refundOwedOf = (order: {
 // "failed" and "manual_settled" are absent because they are case-row states: both
 // are written only on order_cases (case-decision.ts:676, :413), never on
 // orders.refundStatus.
-export const REFUND_DECIDED_STATES = ["pending", "manual", "manual_pending", "refunded", "disputed"];
+//
+// "unverified" is a decision: the refund was committed and only the provider's answer is
+// missing. Outside this list, `hasRefundOnRecord` answers false for it, so a person can
+// record "nothing was taken" over money that was committed and may already be back, and
+// the reconciliation clear can complete an order whose money is in the refund path.
+export const REFUND_DECIDED_STATES = ["pending", "manual", "manual_pending", "refunded", "disputed", "unverified"];

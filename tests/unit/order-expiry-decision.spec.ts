@@ -232,7 +232,7 @@ describe("the decision table, one row at a time", () => {
   it("payment_refunded refuses an order whose own record says the refund is in flight", () => {
     // refundStatus pending with a fully recorded amount: the amount is not the only evidence, and
     // writing "refunded" here would overwrite an in-flight refund with a settled one.
-    for (const refundStatus of ["pending", "manual", "manual_pending", "disputed"]) {
+    for (const refundStatus of ["pending", "manual", "manual_pending", "disputed", "unverified"]) {
       const order = { ...CANCELLED_UNSTAMPED, refundStatus, refundedMinor: 45000 };
       const plan = planExpiryDecision(order, "payment_refunded");
       expect({ refundStatus, arm: plan.arm, reason: plan.arm === "refused" ? plan.reason : null }).toEqual({
@@ -241,6 +241,22 @@ describe("the decision table, one row at a time", () => {
         reason: "refund_in_flight",
       });
     }
+  });
+
+  it("payment_refunded tells the truth about a refund nobody has read yet", () => {
+    // "unverified" is a committed refund whose provider answer is missing. The refusal is
+    // the same as any in-flight refund, but the sentence may not say the money is moving
+    // or that it has stopped: it says what is unknown, and who is asking.
+    const plan = planExpiryDecision(
+      { ...CANCELLED_UNSTAMPED, refundStatus: "unverified", refundedMinor: 45000 },
+      "payment_refunded"
+    );
+    expect(plan.arm).toBe("refused");
+    if (plan.arm !== "refused") throw new Error("unreachable");
+    expect(plan.reason).toBe("refund_in_flight");
+    expect(plan.sentence).toBe(
+      "This order's refund was committed but the payment provider has not been read, so nobody knows yet whether the money went back. Recording a refund here would settle one that may still be moving. The refund sweep keeps asking the provider, so nothing is done by hand here and this row stays open."
+    );
   });
 
   it("payment_refunded says the chargeback was lost when the loss is recorded, not that a bank is deciding", () => {

@@ -221,7 +221,10 @@ const RETURN_SENTENCE = (order: ExpiryOrderFacts) => {
 // refundStatus "refunded" unconditionally, and on an order whose record says pending or
 // manual_pending that would overwrite an in-flight refund with a settled one. The status is a second
 // evidence source about money that moved, and it is read before the amount is.
-const REFUND_IN_FLIGHT_STATUSES = ["pending", "manual", "manual_pending", "disputed"];
+// "unverified" is the same in-flight refund with an unread answer: the refund was committed
+// and the provider has not said whether the money went back. Writing "refunded" here would
+// settle a refund nobody has seen settle.
+const REFUND_IN_FLIGHT_STATUSES = ["pending", "manual", "manual_pending", "disputed", "unverified"];
 
 // The loss record is read beside the status, for the reason the type says: on a row that carries
 // it the bank has already returned the money, so the refusal must not tell a person the dispute is
@@ -232,7 +235,9 @@ const REFUND_IN_FLIGHT_SENTENCE = (order: ExpiryOrderFacts, status: string) =>
     ? chargebackLossRecorded(order)
       ? "This order's payment was lost to a chargeback, which is recorded on the order, so the buyer already has the money back and a refund recorded here would pay them twice. The case and refund queues own that order."
       : "This order's payment is under a bank dispute, so the money is not the platform's to refund and a decision here would record a refund over a clawback. The case and refund queues own that order."
-    : `This order's own record says its money is already in the refund path (${status}). Recording a refund here would overwrite an in-flight refund with a settled one, so the refund queue owns that order and this row stays open.`;
+    : status === "unverified"
+      ? "This order's refund was committed but the payment provider has not been read, so nobody knows yet whether the money went back. Recording a refund here would settle one that may still be moving. The refund sweep keeps asking the provider, so nothing is done by hand here and this row stays open."
+      : `This order's own record says its money is already in the refund path (${status}). Recording a refund here would overwrite an in-flight refund with a settled one, so the refund queue owns that order and this row stays open.`;
 
 const PAYMENT_TAKEN_REFUND_SENTENCE =
   "A refund is recorded on this order - an amount refunded or an amount still owed back - so the money came back and this is not a sale to complete. Record payment refunded instead.";

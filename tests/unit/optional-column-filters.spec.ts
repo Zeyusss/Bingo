@@ -100,7 +100,7 @@ describe("the refund clause the lost-webhook claim carries", () => {
   // absent, and `notIn` does not match an absent field on this client.
   it("asks for a decided refund state and for an absent column, with no bare null", () => {
     expect(refundDecidedAtAll.OR).toEqual([
-      { refundStatus: { notIn: ["pending", "manual", "manual_pending", "refunded", "disputed"] } },
+      { refundStatus: { notIn: ["pending", "manual", "manual_pending", "refunded", "disputed", "unverified"] } },
       { refundStatus: { isSet: false } },
     ]);
     expect(bareNullArms(refundDecidedAtAll)).toEqual([]);

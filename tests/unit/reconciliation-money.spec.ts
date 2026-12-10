@@ -73,6 +73,21 @@ describe("refundOutcome", () => {
     }
   });
 
+  it("says the provider was not read for an unverified refund, and does not say the money is moving", () => {
+    // "unverified" is a committed refund whose provider answer is missing. The refusal is the
+    // same as any other decided status, but the sentence may not say the money is in the refund
+    // path: nobody has read whether it went back. It names the fact that is missing, not a
+    // movement that may not have happened.
+    const outcome = refundOutcome(order({ refundStatus: "unverified" }), { state: "none" });
+    expect(outcome.kind).toBe("refused");
+    if (outcome.kind !== "refused") throw new Error("unreachable");
+    expect(outcome.reason).toBe("in_flight");
+    expect(outcome.completionRefusal).toBe(
+      "This order's refund was committed and the payment provider could not be read, so nobody knows yet whether the money went back. Completing it would deliver an order whose money may already be with the buyer."
+    );
+    expect(outcome.completionRefusal).not.toMatch(/already in the refund path/);
+  });
+
   it("refuses a payment under a bank dispute, and says the bank has it rather than a refund path", () => {
     // The third vocabulary this column spoke: this reader answered "none" for a
     // disputed order, so the completion decision treated it as having no refund
@@ -211,6 +226,23 @@ describe("refundOutcome", () => {
           : /No settled amount is recorded on it, so the figure is the amount committed/,
       );
     }
+  });
+
+  it("names the missing provider read, not the status token, when an unverified order records an amount", () => {
+    // The arm above the amount check, on the row an unverified status reaches with a figure on it.
+    // Its generic sentence printed the raw column value - `its refund status is "unverified"` - to
+    // an admin, which is the defect this series fixed on the admin order screen.
+    const outcome = refundOutcome(
+      order({ refundStatus: "unverified", refundedMinor: 10000 }),
+      { state: "none" }
+    );
+    expect(outcome.kind).toBe("refused");
+    if (outcome.kind !== "refused") throw new Error("unreachable");
+    expect(outcome.reason).toBe("in_flight");
+    expect(outcome.completionRefusal).toBe(
+      "This order records 100.00 EGP of the 300.00 EGP refunded, and the payment provider could not be read, so nobody knows yet whether that money went back. No settled amount is recorded on it, so the figure is the amount committed rather than money known to have moved. The clear cannot close the order as refunded."
+    );
+    expect(outcome.completionRefusal).not.toContain('"unverified"');
   });
 
   it("still closes a refunded order that records the full total", () => {

@@ -122,7 +122,7 @@ beforeEach(() => {
 // an absent field.
 const NOT_REFUNDED_OR_OWED = {
   OR: [
-    { refundStatus: { notIn: ["refunded", "pending", "manual", "manual_pending"] } },
+    { refundStatus: { notIn: ["refunded", "pending", "manual", "manual_pending", "unverified"] } },
     { refundStatus: { isSet: false } },
   ],
 };
@@ -254,7 +254,7 @@ describe("charge.dispute.created", () => {
     // #993 widened the list this handler refuses to overwrite, so the write below
     // now skips "manual_pending" too; the stamp is what marks those orders.
     const where = disputedWrite().where;
-    expect(JSON.stringify(where)).toContain('"refundStatus":{"notIn":["refunded","pending","manual","manual_pending"]}');
+    expect(JSON.stringify(where)).toContain('"refundStatus":{"notIn":["refunded","pending","manual","manual_pending","unverified"]}');
     expect(JSON.stringify(where)).toContain('"refundStatus":{"isSet":false}');
   });
 
@@ -332,7 +332,7 @@ describe("charge.dispute.created", () => {
     // it sets rather than by its position.
     const where = disputedWrite().where;
     expect(JSON.stringify(where)).toContain(
-      '"notIn":["refunded","pending","manual","manual_pending"]',
+      '"notIn":["refunded","pending","manual","manual_pending","unverified"]',
     );
   });
 

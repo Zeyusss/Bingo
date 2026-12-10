@@ -1983,7 +1983,7 @@ export const createOrder = async (
               // match `not` against an absent refundStatus.
               AND: [{
                 OR: [
-                  { refundStatus: { notIn: ["refunded", "pending", "manual", "manual_pending"] } },
+                  { refundStatus: { notIn: ["refunded", "pending", "manual", "manual_pending", "unverified"] } },
                   { refundStatus: { isSet: false } },
                 ],
               }],
@@ -2024,7 +2024,7 @@ export const createOrder = async (
 
       // Only the orders this actually blocked: a refunded order, and one whose
       // refund is still owed, are skipped above.
-      const settledOrOwed = new Set(["refunded", "pending", "manual", "manual_pending"]);
+      const settledOrOwed = new Set(["refunded", "pending", "manual", "manual_pending", "unverified"]);
 
       // The bank took the money, so the seller's wallet carries the loss now; a won
       // dispute hands it back, and the same sync writes the credit that reverses the
@@ -2422,7 +2422,7 @@ export const createOrder = async (
                   // settle and recorded a settlement it had not written - and a
                   // provider refund that later failed left the full total payable by
                   // hand on top of the refund the case had already decided.
-                  { refundStatus: { notIn: ["refunded", "disputed", "manual_pending"] } },
+                  { refundStatus: { notIn: ["refunded", "disputed", "manual_pending", "unverified"] } },
                   { refundStatus: { isSet: false } },
                 ],
               }],
@@ -2661,7 +2661,7 @@ export const createOrder = async (
                   id: allocation.orderId,
                   refundedMinor: allocation.targetMinor,
                   OR: [
-                    { refundStatus: { notIn: ["refunded", "disputed", "manual_pending"] } },
+                    { refundStatus: { notIn: ["refunded", "disputed", "manual_pending", "unverified"] } },
                     { refundStatus: { isSet: false } },
                   ],
                 },

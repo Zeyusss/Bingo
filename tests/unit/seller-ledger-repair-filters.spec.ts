@@ -39,7 +39,7 @@ describe("the card arm's selection", () => {
       deliveredAt: { gte: new Date("2026-11-08T12:00:00.000Z") },
       updatedAt: { lte: new Date("2026-12-08T11:30:00.000Z") },
       OR: [
-        { refundStatus: { notIn: ["manual_pending", "pending", "manual"] } },
+        { refundStatus: { notIn: ["manual_pending", "pending", "manual", "unverified"] } },
         { refundStatus: null },
         { refundStatus: { isSet: false } },
       ],

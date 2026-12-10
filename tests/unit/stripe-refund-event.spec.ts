@@ -570,7 +570,7 @@ describe("charge.refunded", () => {
         // Under the figure the first write set, so this write can never lower one.
         refundedMinor: 40000,
         OR: [
-          { refundStatus: { notIn: ["refunded", "disputed", "manual_pending"] } },
+          { refundStatus: { notIn: ["refunded", "disputed", "manual_pending", "unverified"] } },
           { refundStatus: { isSet: false } },
         ],
       },

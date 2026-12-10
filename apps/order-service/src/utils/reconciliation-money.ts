@@ -190,7 +190,9 @@ const refundRecordOutcome = (
             ? chargebackLossRecorded(order)
               ? `This order records ${money(recorded)} of the ${money(totalMinor)} refunded and its payment was lost to a chargeback, which is recorded on the order. The bank has already returned the money to the buyer, so there is nothing here to refund, and completing the order would deliver it for money the buyer already has back.`
               : `This order records ${money(recorded)} of the ${money(totalMinor)} refunded and its payment is under a bank dispute. The money is not ours to refund, and completing the order would deliver it for money the bank is taking back.`
-            : `This order records ${money(recorded)} of the ${money(totalMinor)} refunded, and its refund status is "${status}". ${settledClause} The clear cannot close the order as refunded.`,
+            : status === "unverified"
+              ? `This order records ${money(recorded)} of the ${money(totalMinor)} refunded, and the payment provider could not be read, so nobody knows yet whether that money went back. ${settledClause} The clear cannot close the order as refunded.`
+              : `This order records ${money(recorded)} of the ${money(totalMinor)} refunded, and its refund status is "${status}". ${settledClause} The clear cannot close the order as refunded.`,
       };
     }
     if (!known) {
@@ -257,7 +259,9 @@ const refundRecordOutcome = (
           ? chargebackLossRecorded(order)
             ? "This order's payment was lost to a chargeback, which is recorded on the order: the bank has already returned the money to the buyer, so completing it would deliver the order for money the buyer already has back."
             : "This order's payment is under a bank dispute: the money is not ours to refund, and completing it would deliver an order the bank is taking the money back for."
-          : `This order's money is already in the refund path (${status}), so completing it would deliver an order that is being paid back.`,
+          : status === "unverified"
+            ? "This order's refund was committed and the payment provider could not be read, so nobody knows yet whether the money went back. Completing it would deliver an order whose money may already be with the buyer."
+            : `This order's money is already in the refund path (${status}), so completing it would deliver an order that is being paid back.`,
     };
   }
 

@@ -10,6 +10,9 @@ import { refundLabelFor, type RefundState } from "@packages/utils/refund-copy";
 const REFUND_STATES: readonly RefundState[] = [
   "refunded",
   "pending",
+  // The provider could not be read. `refundLabelFor` has a word for it, and a list that
+  // omits it is what makes the screen print the raw token instead.
+  "unverified",
   "manual",
   "manual_pending",
   "manual_settled",
