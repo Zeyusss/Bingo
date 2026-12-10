@@ -114,6 +114,12 @@ helper exists to remove wearing the opposite face: the old fake answered whateve
 handed it, and this one would answer yes to a query it never evaluated, while looking like
 Prisma. `NOT` is evaluated, not skipped.
 
+Query arguments are held to the same rule. `orderBy` and `take` are evaluated; `skip`,
+`cursor` and `distinct` are not implemented, so a call that asks for one throws instead of
+answering the rows a real client would have paged or de-duplicated. Answering those would be
+the same lie one level up - a paging spec green on a read that never paged - and a document
+that promises more than the code does is the defect this file is written against.
+
 **Two stated limits.** Relations are not resolved: a nested `select` or `include` returns the
 value the seeded row carries under that name, and a nested field is checked against every
 field any declared model has, not against the related model's own list, because the schema

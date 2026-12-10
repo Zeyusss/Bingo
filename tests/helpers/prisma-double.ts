@@ -28,6 +28,14 @@
  *     matches nothing answers `{ count: 0 }` without the test having to say so.
  *  4. Writes land on the data. A test asserts the row afterwards, not the mock's answer.
  *
+ * WHAT A TRANSACTION RESTORES, AND WHAT IT DOES NOT. `$transaction` snapshots the rows at
+ * the outermost `begin` and restores them if the callback throws, so an attempt that lost a
+ * race leaves the rows it found rather than the writes it made before the conflict. The
+ * journal is not rolled back - what was attempted is the record, only the rows move. It has
+ * no isolation, though: a second transaction opened inside the same case does not see the
+ * first one's uncommitted writes the way a database would, and two interleaved transactions
+ * do not block each other. A case that depends on either is asserting this double and not
+ * the database, and it cannot fail for the reason it was written.
  * TWO FORMS, AND THAT IS THE POINT OF THE SECOND ONE. `form: "transaction"` gives the
  * handle a `$transaction`; `form: "no-transaction"` gives it none. Product code that
  * branches on whether it can open a transaction therefore takes a different path, and
@@ -134,6 +142,24 @@ const fail = (message: string): never => {
   const error = new Error(message);
   error.name = "PrismaClientValidationError";
   throw error;
+};
+
+/**
+ * Query arguments the double does not implement. `skip`, `cursor` and `distinct` change
+ * which rows come back, so answering them as though they were absent is a lie the caller
+ * cannot see: `findMany({ skip: 2 })` would return the rows a real client skips, and a
+ * paging case would be green on a read that never paged. Refused the way `contains` is.
+ */
+const UNIMPLEMENTED_QUERY_ARGS = ["skip", "cursor", "distinct"] as const;
+
+const checkQueryArgs = (args: any): void => {
+  for (const key of UNIMPLEMENTED_QUERY_ARGS) {
+    if (args && args[key] !== undefined) {
+      fail(
+        `the double does not implement the \`${key}\` query argument: it would have to page or de-duplicate the rows, and answering without doing so is a read the case never made`,
+      );
+    }
+  }
 };
 
 /** The fields a call names, so an unknown one can throw the way Prisma throws. */
@@ -318,6 +344,7 @@ export const prismaDouble = (
         return row ? project(row, args?.select) : null;
       },
       findFirst: async (args: any = {}) => {
+        checkQueryArgs(args);
         checkFields(model, args?.where, "where");
         checkFields(model, args?.select, "select");
         entry("findFirst", args);
@@ -325,6 +352,7 @@ export const prismaDouble = (
         return row ? project(row, args?.select) : null;
       },
       findMany: async (args: any = {}) => {
+        checkQueryArgs(args);
         checkFields(model, args?.where, "where");
         checkFields(model, args?.select, "select");
         entry("findMany", args);
@@ -344,6 +372,7 @@ export const prismaDouble = (
         return found.map((r) => project(r, args?.select));
       },
       count: async (args: any = {}) => {
+        checkQueryArgs(args);
         checkFields(model, args?.where, "where");
         entry("count", args);
         return table().filter((r) => matches(r, args?.where)).length;
@@ -430,9 +459,21 @@ export const prismaDouble = (
     rootClient.$transaction = async (fnOrOps: any, ...rest: any[]) => {
       depth += 1;
       record("begin", undefined, "root");
+      // A transaction that throws leaves the rows as it found them. Without this an
+      // attempt that lost a race would keep the writes it made before the conflict, and a
+      // retry case would be green on a fake: the retry would run on top of the failed
+      // attempt's rows instead of on the rows the attempt found. The journal keeps every
+      // call, because what was attempted is the record; only the rows roll back.
+      const snapshot = depth === 1 ? clone(rows) : null;
       try {
         if (Array.isArray(fnOrOps)) return await Promise.all(fnOrOps);
         return await fnOrOps(txClient, ...rest);
+      } catch (error) {
+        if (snapshot) {
+          for (const key of Object.keys(rows)) delete rows[key];
+          Object.assign(rows, snapshot);
+        }
+        throw error;
       } finally {
         depth -= 1;
         record("end", undefined, "root");
