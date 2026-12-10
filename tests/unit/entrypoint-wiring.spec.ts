@@ -129,12 +129,19 @@ describe("the cron locks that keep one sweep at a time", () => {
     { file: "apps/order-service/src/jobs/case-sweep.job.ts", lock: "reconciliation-sweep", work: "await escalateReconciliation()" },
     { file: "apps/order-service/src/jobs/case-sweep.job.ts", lock: "help-notify-sweep", work: "await retryHelpRequestNotifications()" },
     { file: "apps/order-service/src/jobs/case-release-sweep.schedule.ts", lock: "case-release-sweep", work: "await releaseClosedCaseOrders()" },
+    // A repair of a decided dispute the crash left unapplied: the lock has to be held before
+    // the sweep reads a row, or two instances describe the same work twice.
+    { file: "apps/order-service/src/jobs/order-lifecycle.job.ts", lock: "order-dispute-writes-sweep", work: "await deps.sweep()" },
   ];
 
   for (const { file, lock, work } of ordered) {
     it(`${lock} is taken before its sweep starts`, () => {
       const source = read(file);
-      const lockAt = source.indexOf(`acquireCronLock("${lock}"`);
+      // Either quote style: the files that use this spec's anchors are written in double
+      // quotes and order-lifecycle.job.ts in single ones, and a lock the anchor cannot find
+      // is a lock this case would silently stop checking.
+      const doubleQuoted = source.indexOf(`acquireCronLock("${lock}"`);
+      const lockAt = doubleQuoted !== -1 ? doubleQuoted : source.indexOf(`acquireCronLock('${lock}'`);
       const workAt = source.indexOf(work);
       expect(lockAt).toBeGreaterThan(-1);
       expect(workAt).toBeGreaterThan(-1);

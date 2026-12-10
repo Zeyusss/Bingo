@@ -82,7 +82,16 @@ describe("every list that enumerates refund statuses", () => {
     // the row the settle sweep is asking the provider about, and the question is then
     // never answered. Every guard in this file that names `manual_pending` names the
     // same population, so each of them has to name `unverified` too.
-    const text = source("apps/order-service/src/controllers/order/orders.ts");
+    // Three of these guards and the set they feed no longer live in orders.ts: the stamp,
+    // the refund-state write and the settled-or-owed set moved into
+    // utils/chargeback-order-writes.ts when a repair run began calling the same writes,
+    // and the handler now imports the set instead of holding a copy. Both files are read
+    // because the population is one population - a list that stops carrying `unverified`
+    // in the moved copy is the same defect in a place this pin would otherwise not look.
+    const text = [
+      source("apps/order-service/src/controllers/order/orders.ts"),
+      source("apps/order-service/src/utils/chargeback-order-writes.ts"),
+    ].join("\n");
     const notInLists = [...text.matchAll(/refundStatus:\s*\{\s*notIn:\s*\[([^\]]*)\]/g)]
       .map((m) => m[1])
       .filter((list) => list.includes('"manual_pending"'));

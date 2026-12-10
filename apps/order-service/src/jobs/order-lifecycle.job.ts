@@ -36,6 +36,7 @@ import {
   stampDisputesTheWebhookMissed,
   type DisputeStampSweepDeps,
 } from '../utils/dispute-stamp-sweep';
+import { describeDisputeSweep, sweepDisputeOrderWrites } from '../utils/chargeback-writes-sweep';
 export { settlePendingRefund };
 export type { PendingRefundOrder, SettleRefundDeps };
 import { syncSellerLedgerQuietly } from "../utils/seller-ledger-write";
@@ -1285,6 +1286,59 @@ export const disputeStampSweepJob = scheduleJob(
       disputes: (stripe as any).disputes,
       logger,
     })
+  )
+);
+
+// ─── Job: apply a dispute decision a crash left unapplied ───────────────────
+// The dispute handler commits a closed decision to the dispute row before it touches the
+// orders of the payment, and it marks that row with `ordersWrittenAt: null` in the same
+// write. A throw in between is caught and queued; a hard crash - SIGKILL, an OOM, a deploy
+// - runs no catch, and if the provider's retry never comes the row is left decided with
+// untouched orders and nothing in the queue naming it. This sweep is the only thing that
+// looks for that state, and the marker is exact: a decided row carrying null is a crash.
+// The body is exported with its dependencies so a spec can run it the way the cron does.
+export type DisputeWritesSweepJobDeps = {
+  sweep: typeof sweepDisputeOrderWrites;
+  logger: { info: (...args: any[]) => void; warning: (...args: any[]) => void; error: (...args: any[]) => void };
+};
+
+export const runDisputeWritesSweepJob = async (
+  deps: DisputeWritesSweepJobDeps
+): Promise<{ details?: Record<string, unknown>; skipped?: boolean }> => {
+  try {
+    if (!(await acquireCronLock('order-dispute-writes-sweep', 15 * 60 * 1000))) {
+      return { skipped: true as const };
+    }
+    const result = await deps.sweep();
+    // One sentence for the log and the same counts for the record, so the line a person
+    // reads at the time and the run the dashboard keeps cannot disagree.
+    const described = describeDisputeSweep(result);
+    deps.logger.info(`[order-lifecycle] ${described.sentence}`);
+    // A page where every row failed is not a run that found nothing to do. The rows keep
+    // their marker and the next run tries them again, so the sweep keeps its schedule, but
+    // the run is recorded as a failure: `trackedRun` reads the status and nothing else, and
+    // a success carrying a `queued` count is a field nothing on the dashboard reads. A
+    // single failed row among completed ones is not a failed run - the repair did its work,
+    // and the row it could not apply is logged with its ids.
+    if (result.looked > 0 && result.completed === 0 && result.queued === result.looked) {
+      throw new Error(
+        `[order-lifecycle] all ${result.looked} decided dispute row(s) on this page could not be applied to their orders, so no decision was repaired and every one of them is still pending. The rows keep their place and the next run tries again.`
+      );
+    }
+    return { details: described.details };
+  } catch (error: any) {
+    deps.logger.error(
+      `[order-lifecycle] dispute writes sweep failed: ${String(error?.message ?? error)}`
+    );
+    throw error;
+  }
+};
+
+export const disputeWritesSweepJob = scheduleJob(
+  'order-dispute-writes-sweep',
+  '*/15 * * * *',
+  trackedRun('order_dispute_writes_sweep', () =>
+    runDisputeWritesSweepJob({ sweep: sweepDisputeOrderWrites, logger })
   )
 );
 

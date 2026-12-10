@@ -1799,6 +1799,19 @@ model chargeback_disputes {
   recordedBy      String?
   openedAt        DateTime  @default(now())
   decidedAt       DateTime?
+  // When the order writes a closed decision gates had landed on the orders of this
+  // payment. Written as an explicit null in the same write that commits the decision,
+  // and set to the time those writes landed, so a decided row carrying null is a
+  // decision that was committed and never applied - the one state a hard crash leaves,
+  // because a thrown error is caught and put on the reconciliation queue.
+  //
+  // Absent is a different fact and must not be read as a crash: it is a row decided
+  // before this column existed, and it cannot be told apart from one whose writes
+  // finished. So the sweep counts those rows and acts on none of them, which is why the
+  // two sets are asked for with separate filters rather than one `null` arm - on Mongo a
+  // field never written is absent, and `{ ordersWrittenAt: { isSet: false } }` is the
+  // only clause that names them.
+  ordersWrittenAt DateTime?
   updatedAt       DateTime  @updatedAt
 
   @@unique([orderId, disputeId])

@@ -48,6 +48,15 @@ import { claimableOrderWhere } from "../../apps/order-service/src/utils/order-cl
 import { refundDecidedAtAll } from "../../apps/order-service/src/utils/refund-obligations";
 import { autoDecideWhere, sweepAttemptClaimWhere } from "../../apps/order-service/src/jobs/case-sweep.job";
 import { claimableCartWhere } from "../../apps/product-service/src/utils/cart-claim-filters";
+import {
+  disputeDecisionAbsentWhere,
+  disputeDecisionPendingWhere,
+} from "../../apps/order-service/src/utils/chargeback-order-writes";
+import {
+  disputeWritesInGraceWhere,
+  disputeWritesLegacyWhere,
+  disputeWritesSweepWhere,
+} from "../../apps/order-service/src/utils/chargeback-writes-sweep";
 import { providerRefundWrite } from "../../apps/order-service/src/utils/reconciliation-refund-write";
 import { sellerLedgerReversalWhere } from "../../apps/order-service/src/utils/seller-ledger-repair-filters";
 import {
@@ -581,5 +590,49 @@ describe("the cases one seller message may be stamped on", () => {
       AND: [unset("sellerMessagedAt")],
     });
     expect(bareNullArms(sellerMessagedClaimWhere("case-1"))).toEqual([]);
+  });
+});
+
+describe("the marker a committed dispute decision carries", () => {
+  // The one place in the tree where absent and null are two different facts, and the pair is
+  // asked for separately on purpose. An explicit null is a decision that was committed and
+  // never applied to its orders - a hard crash, which runs no catch and writes no queue
+  // entry. An absent marker is a row decided before the column existed, and it cannot be
+  // told apart from one whose writes finished. unset() merges the two, so it must not be
+  // used here: a sweep that merged them would re-apply a decision to orders that already
+  // carry it, or silently never repair anything. Measured on a real mongod through this
+  // client: { isSet: false } matches absent only, { isSet: true, equals: null } matches the
+  // explicit null alone.
+  it("names the explicit null alone, which is the crash set", () => {
+    expect(disputeDecisionPendingWhere()).toEqual({
+      ordersWrittenAt: { isSet: true, equals: null },
+    });
+  });
+
+  it("names the absent marker alone, which is the set nothing else would mention", () => {
+    expect(disputeDecisionAbsentWhere()).toEqual({ ordersWrittenAt: { isSet: false } });
+    expect(disputeWritesLegacyWhere()).toEqual({
+      state: { in: ["won", "lost", "closed_other"] },
+      ordersWrittenAt: { isSet: false },
+    });
+  });
+
+  it("keeps that clause in the page and in the count of what the run skipped", () => {
+    const cutoff = new Date("2026-12-10T12:00:00Z");
+
+    expect(disputeWritesSweepWhere(cutoff)).toEqual({
+      state: { in: ["won", "lost", "closed_other"] },
+      ordersWrittenAt: { isSet: true, equals: null },
+      decidedAt: { lte: cutoff },
+    });
+    expect(disputeWritesInGraceWhere(cutoff)).toEqual({
+      state: { in: ["won", "lost", "closed_other"] },
+      ordersWrittenAt: { isSet: true, equals: null },
+      decidedAt: { gt: cutoff },
+    });
+    // No bare null arm anywhere: the two facts are told apart by the isSet arms, and a
+    // { field: null } arm is the same filter only by accident of this client's compiling.
+    expect(bareNullArms(disputeWritesSweepWhere(cutoff))).toEqual([]);
+    expect(bareNullArms(disputeWritesInGraceWhere(cutoff))).toEqual([]);
   });
 });
