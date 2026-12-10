@@ -139,9 +139,14 @@ const Login = () => {
 
           <GoogleButton />
 
+          {/* The label between the dividers is a way in, not a caption: gray-400 measured
+              2.27:1 on the cream, which is the one thing on this screen someone looks for
+              when they cannot get in. It takes the page pairing (6.75:1) and stays smaller
+              and lighter than the LOGIN heading, so it still reads as secondary. The rule
+              lines keep their own grey: they are decoration, not text. */}
           <div className="flex items-center my-5 text-gray-400 text-sm">
             <div className="flex-1 border-t border-gray-300" />
-            <span className="px-3">or Sign in With Email</span>
+            <span className="px-3 text-ink-page">or Sign in With Email</span>
             <div className="flex-1 border-t border-gray-300" />
           </div>
 

@@ -149,9 +149,15 @@ const resendOtp = ()=>{
 
           <GoogleButton />
 
+          {/* Copy-paste twin of the login screen's row, not a shared component: the
+              label between the dividers is a way in, not a caption, and gray-400 measured
+              2.27:1 on the cream here too. It takes the page pairing (6.75:1) and stays
+              smaller and lighter than the REGISTER heading, so it still reads as
+              secondary. The rule lines keep their own grey: they are decoration, not
+              text. Change both files or the other screen keeps failing. */}
           <div className="flex items-center my-5 text-gray-400 text-sm">
             <div className="flex-1 border-t border-gray-300" />
-            <span className="px-3">or Sign up With Email</span>
+            <span className="px-3 text-ink-page">or Sign up With Email</span>
             <div className="flex-1 border-t border-gray-300" />
           </div>
           {!showOtp ? (
