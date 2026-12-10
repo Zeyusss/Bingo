@@ -79,7 +79,7 @@ it("prints the panel's own sentence, promises no day, and does not print the rou
   // The sentence that was there before is gone from the rendered page.
   expect(document.body.textContent).not.toMatch(/the day payouts open/i);
   // What is there is about what the figure means, not a day it turns on.
-  expect(document.body.textContent).toMatch(/refunds and chargebacks/i);
+  expect(document.body.textContent).toMatch(/what would be available to take out/i);
   // The refusal keeps its words for the refusal. This assertion is the one that stops the
   // panel quietly printing them again: "Nothing has been requested and nothing has been
   // held" is a claim about the whole account, and this screen cannot make it.
@@ -144,4 +144,111 @@ it("does not print the closed reason when the wallet says withdrawals are open",
   // The wallet has landed: the balance is drawn rather than the loading dash.
   await screen.findAllByText(formatEgp(45000 / 100));
   expect(screen.queryByText(WITHDRAWALS_CLOSED_REASON)).toBeNull();
+  // And the panel's own sentence is not drawn either. Mutation 3 on the review opened the
+  // guard and every case stayed green, which meant nothing pinned the sentence to the closed
+  // state at all: a sentence about not being able to withdraw, on a screen that can.
+  expect(screen.queryByText(CLOSED_PANEL_SENTENCE)).toBeNull();
+});
+
+// The sentence is a rule about the screen, so it is the same bytes in every money state a
+// seller can be in. Five of them, because the old sentence was true in three and false in two,
+// and no pair of states can tell you which of those it is.
+const walletFor =
+  (over: Record<string, any>) =>
+  (url: string) => {
+    if (url.includes("/seller/wallet")) {
+      return Promise.resolve({
+        data: {
+          success: true,
+          statement: [],
+          wallet: {
+            currency: "EGP",
+            withdrawalsOpen: false,
+            availableMinor: 45000,
+            owedMinor: 0,
+            heldMinor: 0,
+            refundReservedMinor: 0,
+            pendingRequestMinor: 0,
+            ...over,
+          },
+        },
+      });
+    }
+    if (url.includes("/payout-destinations")) {
+      return Promise.resolve({
+        data: { success: true, destinations: [], rails: [], coolingMinutes: 1440 },
+      });
+    }
+    return Promise.resolve({ data: { success: true, withdrawals: [] } });
+  };
+
+const FIVE_MONEY_STATES: Array<{ name: string; wallet: Record<string, number> }> = [
+  {
+    name: "healthy: the figure is everything available",
+    wallet: { availableMinor: 45000, owedMinor: 0, heldMinor: 0, refundReservedMinor: 0 },
+  },
+  {
+    name: "a case hold and no shortfall",
+    wallet: { availableMinor: 0, owedMinor: 0, heldMinor: 45000, refundReservedMinor: 0 },
+  },
+  {
+    name: "reserved refunds and no shortfall",
+    wallet: { availableMinor: 0, owedMinor: 0, heldMinor: 0, refundReservedMinor: 10000 },
+  },
+  {
+    name: "a shortfall the hold covers",
+    wallet: { availableMinor: 0, owedMinor: 45000, heldMinor: 45000, refundReservedMinor: 0 },
+  },
+  {
+    name: "a shortfall with reserved refunds and no hold",
+    wallet: { availableMinor: 0, owedMinor: 20000, heldMinor: 0, refundReservedMinor: 10000 },
+  },
+];
+
+it("renders the same panel sentence in every one of the five money states", async () => {
+  const seen: string[] = [];
+  for (const state of FIVE_MONEY_STATES) {
+    http.get.mockImplementation(walletFor({ ...state.wallet }));
+    renderPage();
+    const sentence = await screen.findByText(CLOSED_PANEL_SENTENCE);
+    seen.push(String(sentence.textContent));
+    cleanup();
+  }
+  expect(seen).toHaveLength(FIVE_MONEY_STATES.length);
+  expect(new Set(seen).size).toBe(1);
+});
+
+// The whole string, not two substrings. The review appended a sentence that contradicted the
+// rest - that the figure is everything the seller is owed and nothing sits outside it - and
+// every case stayed green, because both pinned substrings were still in there. A spec that
+// pins fragments a sentence can keep while saying the opposite of them pins nothing.
+it("is exactly this sentence, and claims nothing about the card above it", async () => {
+  expect(CLOSED_PANEL_SENTENCE).toBe(
+    "You can't request a withdrawal yet. The figure above is what would be available to take out. Money on hold for an open case, and refunds still going back to buyers, are not part of it.",
+  );
+  // No clause about what another element on the page does. A sentence that describes the card
+  // can disagree with the card, and did: the card's reserved-refund branch is the else of
+  // `owedMinor > 0`, so it never renders in a shortfall.
+  expect(CLOSED_PANEL_SENTENCE).not.toMatch(/card above/i);
+  expect(CLOSED_PANEL_SENTENCE).not.toMatch(/most you could be owed/i);
+  expect(CLOSED_PANEL_SENTENCE).not.toMatch(/nothing has been held/i);
+  expect(CLOSED_PANEL_SENTENCE).not.toMatch(/everything you.re owed/i);
+});
+
+// The state the old sentence broke in: owed 200.00 with 100.00 of reserved refunds and no
+// hold. The card says nothing about the reserved refunds here, which is why a sentence
+// promising "the card above names it when there is any" was false exactly where a seller needs
+// the explanation most.
+it("says the same sentence in the shortfall state, and promises nothing on the card's behalf", async () => {
+  http.get.mockImplementation(
+    walletFor({ availableMinor: 0, owedMinor: 20000, heldMinor: 0, refundReservedMinor: 10000 }),
+  );
+  renderPage();
+
+  const sentence = await screen.findByText(CLOSED_PANEL_SENTENCE);
+  expect(sentence.textContent).toBe(CLOSED_PANEL_SENTENCE);
+  // The shortfall is on the page and explained by the amber sentence, which is about the
+  // shortfall alone: the reserved-refund paragraph is suppressed while one is shown.
+  expect(document.body.textContent).toMatch(/200\.00/);
+  expect(document.body.textContent).not.toMatch(/card above/i);
 });

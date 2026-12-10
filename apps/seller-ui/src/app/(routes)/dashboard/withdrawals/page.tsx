@@ -497,15 +497,32 @@ export const shortfallSentenceOf = (input: { owedMinor: number; heldMinor: numbe
 
 // What the closed panel says, and why it is not the route's refusal.
 //
-// The panel used to print WITHDRAWALS_CLOSED_REASON verbatim. Its last sentence - "Nothing has
-// been requested and nothing has been held" - is true where the constant belongs, in a refusal
-// of one attempt. Printed as a standing panel it describes the whole account, and the balance
-// card directly above it can say the opposite: a case hold comes from the ledger, not from a
-// withdrawal request, so "450.00 EGP is on hold" and "nothing has been held" can be on one
-// screen at once. The constant keeps its sentence, because the refusal is the surface that has
-// to be exact about what a request did and did not do; this panel says only what it can see.
+// The panel used to print WITHDRAWALS_CLOSED_REASON verbatim. That constant ends "Nothing has
+// been requested and nothing has been held", which is true where it belongs - refusing one
+// attempt - and false as a standing panel: a case hold comes from a frozen order, not from a
+// withdrawal request, so the card directly above can name 450.00 on hold while the panel
+// promises nothing is held.
+//
+// Three replacements were false, each in a state a seller can be in. "The most you could be
+// owed" described a figure that is net of every hold, so the card had just named money that is
+// not in it. "Not everything you're owed" was false on the healthy account, where the figure is
+// exactly everything the seller can take out today - false on a new seller's best day. And
+// "the card above names it when there is any" was false in the shortfall state, where the
+// card's reserved-refund branch is the else of `owedMinor > 0` and so never renders, which is
+// the state where a seller most needs to be told what is outside the number.
+//
+// So the sentence states a rule about the screen rather than a fact about this account: what
+// the figure is, and which kinds of money are not part of it. A rule holds in every money
+// state, which is why the same bytes can render whether or not a hold exists - and it says
+// nothing about what the card above does or names, because a sentence that describes another
+// element is a sentence that can disagree with it.
+//
+// seller-withdrawals-closed-reason.spec.tsx drives all five money states and pins the whole
+// string with toEqual. Pinning two substrings is what let a contradicting sentence be appended
+// to this one and keep every case green: a string can say a thing and its opposite and still
+// contain both.
 export const CLOSED_PANEL_SENTENCE =
-  "The balance above is the most you could be owed, not money you can take out yet. The wallet still has to record refunds and chargebacks as they happen, so part of it may already be gone or held.";
+  "You can't request a withdrawal yet. The figure above is what would be available to take out. Money on hold for an open case, and refunds still going back to buyers, are not part of it.";
 
 const availableClauseOf = (
   bucket: AvailableBucket,
@@ -975,7 +992,10 @@ const WithdrawalsPage = () => {
           <h2 className="text-base font-semibold text-gray-900">Ask for money</h2>
         </div>
 
-        {!open ? (
+        {!open && wallet.isSuccess ? (
+          // Gated on the wallet having landed, not only on the gate: before it does, the figure
+          // above is drawn as an em dash, and a money panel should not state a rule beside a
+          // placeholder that is not a number yet.
           <div className="mt-4 flex items-start gap-3 rounded-xl bg-gray-50 p-4 text-sm text-gray-600 ring-1 ring-gray-200">
             <Lock className="mt-0.5 h-4 w-4 flex-none text-gray-400" />
             {/* This panel's own sentence, not the route's refusal. It said "the button below turns
