@@ -18,6 +18,9 @@ jest.mock("@packages/libs/prisma", () => ({
     },
     users: { findUnique: jest.fn(), findFirst: jest.fn() },
     notifications: { create: jest.fn() },
+    // Row 1455: the reinstatement notice is built from what the wallet holds, so the
+    // handler reads these rows back before it says the debit was reversed.
+    ledger_entries: { findMany: jest.fn() },
   },
 }));
 jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
@@ -89,6 +92,7 @@ beforeEach(() => {
   // than in the module mock: clearAllMocks drops the calls but not the implementation, so
   // a case that returned rows would otherwise hand them to every case after it.
   db.chargeback_disputes.findMany.mockResolvedValue([]);
+  db.ledger_entries.findMany.mockResolvedValue([]);
 });
 
 // An order already refunded on this payment keeps that state, and so does one
@@ -645,15 +649,105 @@ describe("the bank returns the money from a dispute", () => {
     expect(whereMatches(cleared.where, stampedRow("dp_9"))).toBe(false);
   });
 
+  // The two rows a reversal leaves: the debit the chargeback wrote and the credit a won
+  // dispute writes. Seeded together because the sentence below is a claim about the ledger,
+  // and the notice is now built from the ledger rather than from the fact that a sync was
+  // called.
+  const reversedRows = [
+    { orderId: "o1", entryType: "chargeback_loss", direction: "debit", amountMinor: 25000 },
+    { orderId: "o1", entryType: "chargeback_won", direction: "credit", amountMinor: 25000 },
+  ];
+  const noticeFor = (receiverId: string) =>
+    db.notifications.create.mock.calls
+      .map((call: any) => call[0].data)
+      .find((data: any) => data.receiverId === receiverId);
+
   it("says the funds came back rather than claiming the dispute was won", async () => {
     db.orders.findMany.mockResolvedValue([lostOrder]);
+    db.ledger_entries.findMany.mockResolvedValue(reversedRows);
 
     await reinstated();
 
     const notice = db.notifications.create.mock.calls[0][0].data;
     expect(notice.title).toBe("Chargeback funds returned");
-    // The seller's debit is the money this row is about, so the sentence names it.
+    // The seller's debit is the money this row is about, so the sentence names it - and the
+    // rows above are what makes that sentence true.
     expect(notice.message).toContain("seller's debit is reversed");
+  });
+
+  it("does not say the debit is reversed when the wallet write did not land", async () => {
+    db.orders.findMany.mockResolvedValue([lostOrder]);
+    // The debit is in the wallet and no credit covers it: the sync the handler ran was the
+    // quiet one, so its failure was logged and the handler carried on to build this notice.
+    db.ledger_entries.findMany.mockResolvedValue([
+      { orderId: "o1", entryType: "chargeback_loss", direction: "debit", amountMinor: 25000 },
+    ]);
+
+    await reinstated();
+
+    // The assertion that carries the behaviour: the seller is not told the record holds
+    // something it does not. "Nothing is needed from you" is pinned here too: it is true
+    // only because the rows were read and show the debit, and dropping it would leave the
+    // seller with a gap and no answer.
+    expect(noticeFor("seller-1").message).not.toContain("debit is reversed");
+    expect(noticeFor("seller-1").message).toContain("does not cover it");
+    expect(noticeFor("seller-1").message).toContain("still shows the debit");
+    expect(noticeFor("seller-1").message).toContain("Nothing is needed from you");
+    // And the admin is told which order needs a person, so the gap has an owner.
+    expect(noticeFor("admin-1").message).toContain("does not cover it");
+    expect(noticeFor("admin-1").message).toContain("a person has to settle it");
+  });
+
+  it("says what it can about a notice that covers no order it reversed", async () => {
+    // Every order of the payment is refunded or already owed, so the sync is skipped and
+    // the notice covers no order at all. The sentence may say that much and no more: the
+    // rows of those orders were never read, so a sentence about what the wallet holds
+    // would be a claim about a record nobody looked at - which is the shape this row is.
+    db.orders.findMany.mockResolvedValue([{ ...lostOrder, refundStatus: "refunded" }]);
+    db.ledger_entries.findMany.mockResolvedValue([]);
+
+    await reinstated();
+
+    expect(noticeFor("seller-1").message).toContain(
+      "No debit was reversed here for the orders this notice covers.",
+    );
+    expect(noticeFor("seller-1").message).not.toContain("chargeback debit is recorded");
+    expect(noticeFor("seller-1").message).not.toContain("debit is reversed");
+    // The admin's copy is built from the same empty list and says the same thing.
+    expect(noticeFor("admin-1").message).toContain(
+      "No debit was reversed here for the orders this notice covers.",
+    );
+  });
+
+  it("does not claim a reversal when no chargeback debit was ever recorded", async () => {
+    // An order that never earned has no money for the bank to take back, so there is no
+    // debit to reverse and the wallet shows no credit either. Saying the debit is reversed
+    // would describe a movement that never happened.
+    db.orders.findMany.mockResolvedValue([lostOrder]);
+    db.ledger_entries.findMany.mockResolvedValue([]);
+
+    await reinstated();
+
+    expect(noticeFor("seller-1").message).not.toContain("debit is reversed");
+    expect(noticeFor("seller-1").message).toContain("nothing to reverse");
+  });
+
+  it("claims no reversal when the wallet cannot be read back", async () => {
+    // The one state that is not a state: a read that failed. The notice must not say the
+    // debit is reversed on the strength of a sync whose outcome nobody saw - and it must
+    // not say the wallet still shows the debit either, because the write may have landed
+    // and only the confirmation failed. So it asks the seller to look, and it does not
+    // borrow the standing case's "nothing is needed from you".
+    db.orders.findMany.mockResolvedValue([lostOrder]);
+    db.ledger_entries.findMany.mockRejectedValue(new Error("ledger unavailable"));
+
+    await reinstated();
+
+    expect(noticeFor("seller-1").message).not.toContain("debit is reversed");
+    expect(noticeFor("seller-1").message).not.toContain("still shows the debit");
+    expect(noticeFor("seller-1").message).not.toContain("Nothing is needed from you");
+    expect(noticeFor("seller-1").message).toContain("could not be confirmed");
+    expect(noticeFor("seller-1").message).toContain("Check the wallet");
   });
 
   it("writes nothing when Stripe delivers the same event again", async () => {

@@ -76,6 +76,12 @@ import {
 } from "../../utils/buyer-refund-copy";
 import { writeAuditLog } from "@packages/libs/audit/audit-log";
 import { syncSellerLedgerInTransaction, syncSellerLedgerQuietly } from "../../utils/seller-ledger-write";
+import {
+  chargebackReinstatedDetail,
+  readReinstatedWallets,
+  type ReinstatedAudience,
+  type ReinstatedWallet,
+} from "../../utils/chargeback-reinstated-notice";
 import { LEDGER_DIRECTION, refundEventIdOf } from "@packages/utils/seller-ledger";
 
 // A charge's refunds, each with its own amount and the order it names.
@@ -1772,6 +1778,10 @@ export const createOrder = async (
       // standing, which is what a sync finds already written. The writer refuses on
       // its own when the order has no earning row, so an order disputed before
       // delivery is skipped by the rule and not by this loop.
+      //
+      // The orders this arm actually synced, and whose seller, so the notice can say what
+      // each wallet holds rather than what the handler hoped it would hold (row 1455).
+      const synced: Array<{ id: string; sellerId: string | null }> = [];
       for (const disputed of disputedOrders) {
         if (settledOrOwed.has(disputed.refundStatus ?? "")) continue;
         // The writer bounds one order's chargeback debits with a conditional write on a
@@ -1779,6 +1789,7 @@ export const createOrder = async (
         // order cannot debit the same earning twice: it is refused and recorded instead
         // (rows 1434, 1437).
         await syncSellerLedgerQuietly(disputed.id, logger);
+        synced.push({ id: disputed.id, sellerId: disputed.shop?.sellerId ?? null });
       }
       const total = disputedOrders
         .filter((order) => !settledOrOwed.has(order.refundStatus ?? ""))
@@ -1786,8 +1797,35 @@ export const createOrder = async (
       const headline = reinstated
         ? "Chargeback funds returned"
         : won ? "Chargeback won" : lost ? "Chargeback lost" : closed ? "Chargeback closed" : "Chargeback opened";
+      // Row 1455. The reinstatement sentence says the seller's debit is reversed, which is
+      // a statement about the ledger and not about the bank. The sync above is the quiet
+      // one: a write that cannot land is logged and this handler carries on, and nothing
+      // re-derives a chargeback credit - the repair sweep's arms are earnings and refund
+      // reversals - so a missing credit waits for the order's next transition or for a
+      // person. The wallet is therefore read back here, the way the cash remittance route
+      // reads its earning row back before it answers (controllers/order/wallet.ts:296), and
+      // each receiver's sentence is built from what the rows say. A read that fails is not
+      // a state: the copy then claims no reversal at all.
+      let wallets: Map<string, ReinstatedWallet> | null = null;
+      if (reinstated) {
+        try {
+          wallets = await readReinstatedWallets(synced.map((order) => order.id));
+        } catch (readError: any) {
+          logger.warning(
+            `[stripe] could not read the wallet rows back for payment ${intentId}, so the notice does not say the debit is reversed: ${readError?.message}`
+          );
+        }
+      }
+      const reinstatedDetailFor = (audience: ReinstatedAudience, orders: Array<{ id: string }>) =>
+        chargebackReinstatedDetail({
+          intentId,
+          unblocked: changed.count,
+          audience,
+          orders: orders.map((order) => ({ id: order.id, state: wallets?.get(order.id) ?? null })),
+        });
+
       const detail = reinstated
-        ? `The bank returned the money from the dispute on payment ${intentId}, so the loss recorded on it is cleared and the seller's debit is reversed. Shipping is unblocked for ${changed.count} order(s).`
+        ? reinstatedDetailFor("admin", synced)
         : won
         ? `The dispute on payment ${intentId} was won, so the money is back. Shipping is unblocked for ${changed.count} order(s).`
         : lost
@@ -1803,14 +1841,31 @@ export const createOrder = async (
           ...new Set(disputedOrders.map((order: any) => order.shop?.sellerId).filter(Boolean)),
         ] as string[];
         const adminUser = await adminRecipient(logger);
-        const receivers = [...sellerIds, ...(adminUser ? [adminUser.id] : [])];
-        for (const receiverId of receivers) {
+        // One message per receiver, because on a reinstatement the wallet fact is per order:
+        // a seller is told what their own orders hold, and the admin what the payment's do.
+        // Every other arm's sentence is the same for everyone, which is what it was before.
+        const notices = sellerIds.map((sellerId) => ({
+          receiverId: sellerId,
+          message: reinstated
+            ? reinstatedDetailFor(
+                "seller",
+                synced.filter((order) => order.sellerId === sellerId),
+              )
+            : detail,
+        }));
+        if (adminUser) {
+          notices.push({
+            receiverId: adminUser.id,
+            message: reinstated ? reinstatedDetailFor("admin", synced) : detail,
+          });
+        }
+        for (const notice of notices) {
           await prisma.notifications.create({
             data: {
               title: headline,
-              message: detail,
-              creatorId: adminUser?.id ?? receiverId,
-              receiverId,
+              message: notice.message,
+              creatorId: adminUser?.id ?? notice.receiverId,
+              receiverId: notice.receiverId,
               redirect_link: `/dashboard/orders`,
             },
           });
