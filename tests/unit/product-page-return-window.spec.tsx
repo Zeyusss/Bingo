@@ -43,6 +43,7 @@ jest.mock("packages/ui/components/safe-html", () => ({ __esModule: true, default
 
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { caseWindowClosesAt } from "../../apps/order-service/src/utils/case-rules";
 import ProductDetails from "../../apps/user-ui/src/shared/modules/product/product-details.page";
 
 const product = (overrides: Record<string, unknown> = {}) => ({
@@ -71,14 +72,49 @@ const html = (overrides: Record<string, unknown> = {}) =>
   renderToStaticMarkup(React.createElement(ProductDetails, { productDetails: product(overrides) }));
 
 describe("the product page's return promise", () => {
-  it("names the window the server resolved, and what the window is counted from", () => {
+  it("still describes what the case rule does, not just what the constants say", () => {
+    // The reviewer's point: a test that checks the numbers cannot see a max turned into a
+    // min or a cap dropped, because the numbers do not move. This checks each of the
+    // sentence's three claims against the function that decides the deadline, so a change
+    // in its shape fails here while the copy still stands - and a reworded page fails the
+    // text assertions below it.
     const page = html({ effectiveReturnWindowDays: 7 });
-    // The claim, not the wording. The number the server sent and the thing the
-    // window is counted from both have to survive any reword, because the order
-    // service enforces exactly that pair: a case may be opened within this many
-    // days of the estimated delivery date.
-    expect(page).toMatch(/\b7 days\b/i);
-    expect(page).toMatch(/estimated delivery date/i);
+    const placedAt = new Date("2026-01-01T00:00:00Z");
+    const estimate = new Date("2026-01-10T00:00:00Z");
+    // On time: the estimate's 30 days decide.
+    expect(
+      caseWindowClosesAt({ estimatedDeliveryAt: estimate, deliveredAt: estimate, returnWindowDays: 7, placedAt })?.toISOString(),
+    ).toBe("2026-02-09T00:00:00.000Z");
+    // Late by 25 days: the arrival plus the window still grants time past the estimate's 30.
+    expect(
+      caseWindowClosesAt({ estimatedDeliveryAt: estimate, deliveredAt: new Date("2026-02-04T00:00:00Z"), returnWindowDays: 7, placedAt })?.toISOString(),
+    ).toBe("2026-02-11T00:00:00.000Z");
+    // Nothing opens past the refund limit, however late the parcel was.
+    expect(
+      caseWindowClosesAt({ estimatedDeliveryAt: estimate, deliveredAt: new Date("2026-07-25T00:00:00Z"), returnWindowDays: 30, placedAt })?.toISOString(),
+    ).toBe("2026-06-30T00:00:00.000Z");
+    // And the page states those three things in the buyer's words.
+    expect(page).toMatch(/30 days after the estimated delivery date/i);
+    expect(page).toMatch(/7 days after arrival/i);
+    expect(page).toMatch(/180 days after you ordered/i);
+  });
+
+  it("counts returns from arrival and states the case deadline as the deadline", () => {
+    const page = html({ effectiveReturnWindowDays: 7 });
+    // The claims, not the wording: returns run from the day the item arrives, the case
+    // deadline is the later of the estimate + 30 days and arrival + the seller's window,
+    // and the refund limit caps it. Both numbers come from the constants the order
+    // service enforces, so the page cannot promise a day the gate refuses.
+    expect(page).toMatch(/ask the seller within 7 days of arrival/i);
+    expect(page).toMatch(/30 days after the estimated delivery date/i);
+    expect(page).toMatch(/7 days after arrival/i);
+    expect(page).toMatch(/180 days/i);
+  });
+
+  it("no longer presents the return window as the case deadline", () => {
+    const page = html({ effectiveReturnWindowDays: 7 });
+    expect(page).not.toMatch(/returns can be requested within/i);
+    expect(page).not.toMatch(/within 7 days of the estimated delivery date/i);
   });
 
   it("follows the field instead of a literal, so 30 prints 30", () => {

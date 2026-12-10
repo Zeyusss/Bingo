@@ -28,12 +28,17 @@ import { useRouter } from "next/navigation";
 import ProductReviews from "./ProductReviews";
 import { trackEvent } from "../../../utils/trackEvent";
 import SafeHtml from "packages/ui/components/safe-html";
+import { CASE_WINDOW_DAYS, REFUND_LIMIT_DAYS } from "@packages/utils/return-window";
 
 const ProductDetails = ({ productDetails }: { productDetails: any }) => {
   const { user} = useUser();
   const location = useLocationTracking();
   const deviceInfo = useDeviceTracking();
   const router = useRouter();
+  // The seller's window, read once. Both sentences below print it - the returns one and
+  // the case one - and one name is what stops a later edit from typing one of them, so a
+  // 14-day product cannot print "14 days ... and for 7 days".
+  const returnWindowDays = productDetails?.effectiveReturnWindowDays;
   const { addProduct, removeProduct, isProductInComparison, canAddMore } = useComparisonStore();
   const isInComparison = isProductInComparison(productDetails.id);
   const [isChatLoading, setIsChatLoading] = useState(false);
@@ -598,21 +603,25 @@ const ProductDetails = ({ productDetails }: { productDetails: any }) => {
                       Delivery to {location?.city}, {location?.country}
                     </span>
                   </div>
-                  <div className="flex items-center space-x-2">
-                    <Package size={16} />
-{/* Row 221, on the line #1007 left for it: #1007 removed the hardcoded
-                        number from this spot because a literal could not be trusted, and
-                        named row 221 as the owner of the real one. The product now carries
-                        the window the seller set, resolved on the server by the same
-                        function the order service enforces, so the number printed here is
-                        the number that decides when a case can be opened - and the sentence
-                        says what it is counted from, which is the estimated delivery date.
-                        The else arm cannot fire, because the resolver always answers a
-                        number (14 when nothing is set); it stays as the shape of the
-                        expression rather than as a claim. */}
+                  {/* items-start, not items-center: this row is a paragraph now, and a
+                      centred icon floats beside the middle of it rather than its first
+                      line. The 2px nudge lines the box up with the text's first line. */}
+                  <div className="flex items-start space-x-2">
+                    <Package size={16} className="shrink-0 mt-0.5" />
+{/* Row 990, the buyer's half of row 221. This spot used to print the return window as
+                    if it were the case deadline, counted from the estimated delivery date - so a
+                    buyer reading it was told their last day was earlier than it is, and told the
+                    wrong thing about when returns start. Returns run from the day the item
+                    arrives; the case deadline is the later of the estimate + 30 days and the
+                    arrival + the seller's window, and never past the refund limit.
+                    Both windows are granted in the sentence rather than weighed against each
+                    other: "up to 30 days, or the window if that is later" makes the reader do
+                    the comparison, and a reader who does not do it comes away with the shorter
+                    one. Both numbers come from where the order service enforces them, so the
+                    page cannot promise a day the gate refuses. */}
                     <span>
-                      {typeof productDetails?.effectiveReturnWindowDays === "number"
-                        ? `Returns can be requested within ${productDetails.effectiveReturnWindowDays} days of the estimated delivery date.`
+                      {typeof returnWindowDays === "number"
+                        ? `Returns: ask the seller within ${returnWindowDays} days of arrival. If that does not settle it, you can open a case up to ${CASE_WINDOW_DAYS} days after the estimated delivery date, and in any case for ${returnWindowDays} days after arrival, but never more than ${REFUND_LIMIT_DAYS} days after you ordered.`
                         : "See the shop's return policy"}
                     </span>
                   </div>
