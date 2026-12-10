@@ -85,13 +85,26 @@ const caseSentence = (
   status: string,
   outcome?: string | null,
   amountMinor?: number | null,
-  reasonCode?: string | null
+  reasonCode?: string | null,
+  sellerMessagedAt?: string | null
 ): string => {
   switch (status) {
     case "open":
       return "Your case is open. An admin will look at it before anything is decided.";
     case "awaiting_seller":
-      return "We have asked the seller for an answer. They have 48 hours to reply.";
+      // The seller may already have written, and a buyer reading "we asked the
+      // seller for an answer" while the seller is in the chat asking them a
+      // question reads it as being ignored. A message is not an answer, so the
+      // sentence that says they wrote says that too, and the one that does not
+      // know claims nothing either way: it is true whether or not they wrote.
+      //
+      // The stamp is written only when the message could name one waiting case
+      // (a conversation is per pair, not per order), so a buyer with two cases
+      // open at the same shop gets the second sentence rather than a claim about
+      // a case the message may not be about.
+      return sellerMessagedAt
+        ? "We have asked the seller for an answer. The seller has written to you in the conversation, and that is a question, not their answer. They have 48 hours to decide."
+        : "We have asked the seller for an answer. They have 48 hours to decide, and anything they say in the conversation is a question, not their answer.";
     case "decided":
       return decidedSentence(outcome, amountMinor, reasonCode);
     case "closed":
@@ -238,7 +251,7 @@ const page = () => {
       ) : orderCase ? (
         <div className="rounded-lg border border-gray-200 bg-white p-4">
           <p className="text-sm text-gray-800">
-            {caseSentence(String(orderCase.status), orderCase.decisionOutcome, orderCase.decisionAmountMinor, orderCase.reasonCode)}
+            {caseSentence(String(orderCase.status), orderCase.decisionOutcome, orderCase.decisionAmountMinor, orderCase.reasonCode, orderCase.sellerMessagedAt)}
             {orderCase.decisionOutcome === "no_refund" ? (
               // A refusal is the one decision that leaves the buyer with nothing to do
               // about it, so it carries the same offer, in the same words and to the

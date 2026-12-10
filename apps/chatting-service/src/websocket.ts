@@ -4,6 +4,7 @@ import prisma from "@packages/libs/prisma";
 import { verifyAccessTokenWithDb } from "@packages/middleware/verify-access-token";
 import { sessionsWereRevoked } from "@packages/libs/auth/session-revocation";
 import { isSessionAlive } from "./socket-session";
+import { stampCaseForSellerMessage } from "./seller-message-case";
 import { randomUUID } from "crypto";
 import { startHeartbeat } from "./heartbeat";
 import redisClient from "@packages/libs/redis";
@@ -789,6 +790,22 @@ export async function createWebSocketServer(server: HttpServer) {
           }
         } catch (error) {
           console.error("Message stored, but the live update failed:", error);
+        }
+
+        // The seller wrote, and the buyer's case can be told so without saying
+        // the seller answered. Here rather than only in the consumer because
+        // this is where the row is written on the live path: the consumer sees a
+        // copy, and with Kafka off it never sees one at all, so a case would go
+        // unstamped in every deployment that runs without a broker. Outside the
+        // block above on purpose - the message is already stored and delivered,
+        // and the stamp never throws, so it cannot turn a stored message into a
+        // "could not be sent" for the sender.
+        if (storedHere && senderType === "seller") {
+          await stampCaseForSellerMessage(prisma, {
+            conversationId,
+            sellerId: rawUserId,
+            now: new Date(createdAt),
+          });
         }
       } catch (error) {
         console.error("Error processing WebSocket message :", error);

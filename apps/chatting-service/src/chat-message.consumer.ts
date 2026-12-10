@@ -39,6 +39,7 @@ import {Consumer, EachBatchPayload, KafkaMessage} from "kafkajs";
 import { recordJobRun } from "@packages/libs/job-runs";
 import { incrementUnseenCount, unseenMessageKey } from "@packages/libs/redis/message.redis";
 import { readMessage } from "@packages/libs/message-read";
+import { stampCaseForSellerMessage } from "./seller-message-case";
 
 interface BufferedMessage {
     conversationId : string;
@@ -525,6 +526,22 @@ export async function startConsumer(){
                     }
 
                     resolveOffset(offset);
+
+                    // The seller wrote, and the buyer's case can be told so
+                    // without saying the seller answered. Only the row this
+                    // consumer wrote itself is stamped here: the socket stamps
+                    // the row it writes, so each message is stamped once by
+                    // whoever stored it, and a message that arrived from an
+                    // instance still on the old build is this consumer's to
+                    // stamp. The offset is already resolved, and the stamp never
+                    // throws - a case it could not name is not a lost message.
+                    if (storedHere && msg.senderType === "seller") {
+                        await stampCaseForSellerMessage(prisma, {
+                            conversationId: msg.conversationId,
+                            sellerId: msg.senderId,
+                            now: new Date(msg.createdAt),
+                        });
+                    }
 
                     // A row this consumer did not write was written by the
                     // socket that sent it, which counted the badge already -

@@ -1249,6 +1249,18 @@ model order_cases {
   // to, and left in place it would tell the admin who reopened the case that a
   // seller had just answered it.
   sellerAnsweredAt  DateTime?
+  // The seller wrote in the conversation, and it is not an answer. A message
+  // moves nothing: the case stays at awaiting_seller, the seller's clock keeps
+  // running and the sweep still escalates it, because a question is not a
+  // decision. The answer is the help-request route's, which writes
+  // help_requests.sellerFirstReplyAt, moves the case to open and stamps
+  // sellerAnsweredAt above - three different facts, and this is the only one
+  // that decides nothing.
+  //
+  // Written only when the message can name one case: a conversation is per pair,
+  // not per order, so with two cases waiting at the same shop neither is stamped
+  // and the buyer's page keeps the sentence that is true either way.
+  sellerMessagedAt  DateTime?
   sweepGaveUpReason String?
   updatedAt         DateTime  @updatedAt
 

@@ -99,13 +99,17 @@ it("offers the case once the seller's window has passed, and posts to the case r
 
 const caseState = (status: string) => ({ ...ASK, openCase: { id: "c1", status }, canOpenCase: false, reason: "case_already_open" });
 
-it("says the seller has 48 hours while the case waits on them", async () => {
+it("says the seller has 48 hours to decide while the case waits on them", async () => {
   serve(caseState("awaiting_seller"), { id: "c1", status: "awaiting_seller", openedAt: "2026-12-03T10:00:00Z" });
 
   render(<CasePage />);
 
   await waitFor(() =>
-    expect(screen.getByText("We have asked the seller for an answer. They have 48 hours to reply.")).toBeTruthy()
+    expect(
+      screen.getByText(
+        "We have asked the seller for an answer. They have 48 hours to decide, and anything they say in the conversation is a question, not their answer."
+      )
+    ).toBeTruthy()
   );
   expect(screen.queryByRole("button")).toBeNull();
 });

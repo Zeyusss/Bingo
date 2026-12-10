@@ -56,6 +56,10 @@ import {
   sessionSplitRowsWhere,
 } from "../../apps/order-service/src/utils/platform-fee-repair-filters";
 import { RESERVATION_REFUND_STATES } from "@packages/utils/seller-ledger";
+import {
+  sellerMessagedCaseWhere,
+  sellerMessagedClaimWhere,
+} from "../../apps/chatting-service/src/seller-message-case";
 
 // Every `{ field: null }` arm has to be paired with `{ field: { isSet: false } }`
 // in the same OR, which is the shape unset() emits. Walking the built where
@@ -550,5 +554,32 @@ describe("the claim a hand refund's notice is sent under", () => {
       refundStatus: "manual_pending",
       AND: [unset("refundNotifiedAt")],
     });
+  });
+});
+
+describe("the cases one seller message may be stamped on", () => {
+  // The stamp says "the seller wrote about this order", so the read has to be
+  // the buyer's case at that shop, still waiting, and not already stamped. A
+  // plain null on sellerMessagedAt would match nothing on Mongo, and the read
+  // would return every waiting case - which the rule reads as "more than one",
+  // so the feature would silently never stamp.
+  it("asks for the buyer's waiting case at that shop, with no bare null", () => {
+    const where = sellerMessagedCaseWhere("buyer-1", "shop-1");
+
+    expect(where).toEqual({
+      userId: "buyer-1",
+      shopId: "shop-1",
+      status: "awaiting_seller",
+      AND: [unset("sellerMessagedAt")],
+    });
+    expect(bareNullArms(where)).toEqual([]);
+  });
+
+  it("claims the stamp on the field it sets, and asks for nothing else", () => {
+    expect(sellerMessagedClaimWhere("case-1")).toEqual({
+      id: "case-1",
+      AND: [unset("sellerMessagedAt")],
+    });
+    expect(bareNullArms(sellerMessagedClaimWhere("case-1"))).toEqual([]);
   });
 });
