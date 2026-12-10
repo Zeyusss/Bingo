@@ -79,7 +79,7 @@ describe("what the row says", () => {
 
   it("says it was due and has not arrived, and that nothing has been taken away", () => {
     expect(promiseLine({ ...approved, decidedAt: "2026-12-02T09:00:00Z" }, "2026-12-10")).toEqual({
-      text: "It was due by 7 Dec 2026 and it has not arrived. It stays approved and the amount stays set aside.",
+      text: "Approved 2 Dec 2026. It was due by 7 Dec 2026 and it has not arrived. It stays approved and the amount stays set aside.",
       overdue: true,
     });
   });
@@ -113,7 +113,7 @@ describe("what the row says", () => {
     expect(
       promiseLine({ ...approved, decidedAt: "2026-12-02T23:30:00Z" }, "2026-12-09"),
     ).toEqual({
-      text: "It was due by 8 Dec 2026 and it has not arrived. It stays approved and the amount stays set aside.",
+      text: "Approved 3 Dec 2026. It was due by 8 Dec 2026 and it has not arrived. It stays approved and the amount stays set aside.",
       overdue: true,
     });
   });
@@ -173,5 +173,5 @@ it("stops the row printing a bare duration and gives it a day instead", async ()
   const text = container.textContent ?? "";
   // The bare duration is the defect: it never aged. A day on the line is the fix.
   expect(text).not.toContain("Arrives within 3 working days");
-  expect(text).toMatch(/Arrives by \d+ \w{3} \d{4}|It was due by \d+ \w{3} \d{4}/);
+  expect(text).toMatch(/Arrives by \d+ \w{3} \d{4}|Approved \d+ \w{3} \d{4}\. It was due by \d+ \w{3} \d{4}/);
 });

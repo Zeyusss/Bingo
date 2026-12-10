@@ -179,8 +179,14 @@ export const promiseLine = (
   }
   const dueLabel = dayLabelOf(due);
   if (today > due) {
+    // The approval day leads, because it is the fact the seller quotes to support: the
+    // deadline on its own is the app's arithmetic, and the day it was given is theirs. No
+    // "Promised" in this state - a promise in the past tense is still a promise, and the
+    // point of the line is that this one is late.
+    const approvedOn = civilDayOf(row.decidedAt);
+    const approvedLabel = approvedOn ? `Approved ${dayLabelOf(approvedOn)}. ` : "";
     return {
-      text: `It was due by ${dueLabel} and it has not arrived. It stays approved and the amount stays set aside.`,
+      text: `${approvedLabel}It was due by ${dueLabel} and it has not arrived. It stays approved and the amount stays set aside.`,
       overdue: true,
     };
   }
