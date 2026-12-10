@@ -68,6 +68,7 @@ import {
   ADMIN_CASE_ADDRESS_LIMIT,
   ADMIN_CASE_ADDRESS_MESSAGE,
   ADMIN_CASE_LIMIT,
+  CASE_ADMIN_READ_LIMIT,
   CASE_BUYER_LIMIT,
   CASE_SELLER_LIMIT,
   couponRateLimiter,
@@ -254,7 +255,43 @@ router.post(
   uploadCasePhotoHandler,
 );
 router.post("/cases", isAuthenticated, hasUserAccount, caseBuyerRateLimiter, userCsrf, openCase);
-router.get("/cases/:orderId", isAuthenticated, caseBuyerRateLimiter, getCase);
+// The admin's read of one case, and the buyer's, on one route.
+//
+// The order page asks for this on every view, so an admin triaging the queue spends one
+// read per order page. Spending the buyer's thirty an hour for that starved the screen the
+// queue exists to feed: the thirty-first order page in an hour came back 429, the panel's
+// catch could not tell it from a 404, and the page drew no case at all - the defect this
+// cut fixes, reachable by two pages of triage.
+//
+// So the caller picks the bucket: an admin spends the admin read allowance, everyone else
+// spends the buyer's, which is unchanged. Keyed per account on both, so one admin cannot
+// be starved by another admin's traffic.
+const isAdminCaller = (req: any) =>
+  (req as any).role === "admin" ||
+  Boolean((req as any).admin) ||
+  (req as any).user?.role === "admin";
+
+export const caseAdminReadRateLimiter = rateLimit({
+  windowMs: CASE_ADMIN_READ_LIMIT.windowMs,
+  max: CASE_ADMIN_READ_LIMIT.max,
+  store: new RedisRateLimitStore(CASE_ADMIN_READ_LIMIT.prefix),
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: CASE_ADMIN_READ_LIMIT.key,
+  message: {
+    status: "error",
+    message: CASE_ADMIN_READ_LIMIT.message,
+    code: "rate_limited",
+  },
+});
+
+// Named so the route's own guard check can see a limiter on the registration; the choice
+// of bucket is made here rather than by a second route, because two registrations of the
+// same path would be two places to keep in step.
+export const caseReadRateLimiter = (req: any, res: any, next: any) =>
+  (isAdminCaller(req) ? caseAdminReadRateLimiter : caseBuyerRateLimiter)(req, res, next);
+
+router.get("/cases/:orderId", isAuthenticated, caseReadRateLimiter, getCase);
 router.get("/cases", isAuthenticated, isAdmin, caseAdminRateLimiter, listCases);
 
 // The seller's side of a help request (row 484): the open ones addressed to their

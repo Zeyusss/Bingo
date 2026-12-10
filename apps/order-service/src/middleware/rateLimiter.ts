@@ -207,6 +207,26 @@ export const CASE_SELLER_LIMIT = {
   message: 'Too many help request actions. Please wait an hour before trying again.',
 };
 
+// The admin's read of one case, which is a different shape of traffic from every other
+// case route: the order page asks for it on every view, so a person triaging a queue of
+// orders spends one per order page rather than one per case action.
+//
+// It is its own bucket rather than the buyer's, because the two are not the same act and
+// must not share an allowance. The buyer's thirty an hour is sized for a person describing
+// a broken order; an admin working the queue reaches that in two pages of triage, and the
+// read then fails silently on every order page for the rest of the hour - the exact defect
+// the queue exists to fix. Keyed the same way the other two are, per signed-in account, so
+// one admin's traffic cannot starve another's, and sized so a full triage session never
+// reaches it: twenty rows a page, and this is an order of magnitude above a long session.
+export const CASE_ADMIN_READ_LIMIT = {
+  prefix: 'order-case-admin-read',
+  windowMs: 60 * 60 * 1000,
+  max: 600,
+  message: 'Too many case reads. Please wait an hour before trying again.',
+  key: (req: any) =>
+    `user-${(req as any).user?.id ?? ipKeyGenerator(String((req as any).ip ?? ''), 56)}`,
+};
+
 // The admin's refund queue, as a direct express-rate-limit instance.
 //
 // The admin refund queue's limiter lives in routes/order.routes.ts, beside the
