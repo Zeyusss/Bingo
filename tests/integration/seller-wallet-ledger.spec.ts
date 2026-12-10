@@ -13,6 +13,28 @@
  *
  * Needs a replica set:
  *   MONGO_TEST_URL='mongodb://localhost:27017/bingo_test?replicaSet=rs0&directConnection=true' npm run test:integration
+ *
+ * Run it in partitions on a small box. The whole file in one jest process did not finish
+ * on a 1 CPU / 1 GB lane - killed at 100s and again at 112s, with no summary either time -
+ * while the same cases finish in about two seconds when split by describe. That is a
+ * property of this box, not a failing case: every partition below was green. Until
+ * somebody establishes whether master behaves the same way, do not read the stall as a
+ * broken or slow suite, and do not delete cases to make it finish. Three partitions, each
+ * a -t pattern against this file:
+ *
+ *   1. "writing an order's earning|cash on delivery|a refund after the money matured|
+ *      the balance the seller reads|re-deriving the ledger from the orders|two syncs
+ *      racing on one settled refund|a dispute before the seller earned anything|a dispute
+ *      that is won|the same refund processed twice|a refund the ledger cannot compute"
+ *   2. "keying a reversal on the refund's own id|racing syncs on different refund totals|
+ *      the unattributed gap report|the coupon discount line|a partial refund on an order
+ *      that is not marked refunded|cash refund settled through a case|a hold that is
+ *      released|a manual refund through the dispute route|a refund that is committed but
+ *      has not settled"
+ *   3. "two withdrawal requests at once|a burst of withdrawal requests|twenty forced
+ *      contenders|two withdrawal requests that read before either writes"
+ *
+ * 20 + 22 + 4 cases, which is all of them.
  */
 // The route is driven for real: a real database, a real claim transaction, a real
 // ledger write. Only the provider is stubbed, because there is no Stripe here and
@@ -1412,7 +1434,7 @@ describe("a cash refund settled through a case", () => {
     const reversals = (await rowsFor(orderId)).filter((row) => row.entryType === "sale_reversal");
     expect(reversals).toHaveLength(1);
     expect(reversals[0].amountMinor).toBe(50000);
-    expect(reversals[0].idempotencyKey).toBe(`order:${orderId}:reversal:case-settled`);
+    expect(reversals[0].idempotencyKey).toBe(`order:${orderId}:reversal:case-settled:${caseId}:0`);
     const balance = walletBalanceOf(await readShopLedger(fresh.shopId), {
       now: new Date("2026-12-20T00:00:00Z"),
       heldMinor: 0,
@@ -1425,6 +1447,124 @@ describe("a cash refund settled through a case", () => {
     expect(again.ok).toBe(false);
     const after = (await rowsFor(orderId)).filter((row) => row.entryType === "sale_reversal");
     expect(after).toHaveLength(1);
+  });
+
+  it("takes both earnings back when a second case on the same order is settled by hand", async () => {
+    // Row 1790. The shop-side reversal used to be written under the constant "case-settled",
+    // and that key is per order. The second hand-settled refund on an order built the first
+    // one's key with a non-zero amount still owed, the writer answered "already", its retry
+    // re-read the rows, computed the same amount again and hit the same key, and after three
+    // attempts the movement was recorded as a reversal-unwritable refusal and dropped: the
+    // buyer was paid, the platform's cod_settlement row was written, and the shop kept money
+    // it no longer had.
+    //
+    // Two cases on one order is the shape a generation alone cannot tell apart, because both
+    // are on generation 0 and only the case id differs. A reopened case is the other shape,
+    // and the generation moves for that one.
+    const fresh = await makeShop();
+    const orderId = await makeOrder({
+      shopId: fresh.shopId,
+      paymentMethod: "Cash on Delivery",
+      platformFeeMinor: 0,
+      fundsHeldBy: null,
+      total: 500,
+      deliveredAt: "2026-11-25T10:00:00Z",
+    });
+    await setOrder(orderId, { cashRemittedAt: new Date("2026-11-26T09:00:00Z") });
+    await syncSellerLedgerForOrder(orderId);
+    const earned = (await rowsFor(orderId)).filter((row) => row.entryType === "sale_earning");
+    expect(earned).toHaveLength(1);
+    expect(earned[0].amountMinor).toBe(50000);
+
+    const hex = () => require("crypto").randomBytes(12).toString("hex");
+    const firstCase = hex();
+    await prisma.order_cases.create({
+      data: {
+        id: firstCase,
+        orderId,
+        helpRequestId: hex(),
+        userId: hex(),
+        shopId: fresh.shopId,
+        type: "not_received",
+        status: "decided",
+        decisionOutcome: "full_refund",
+        refundStatus: "manual_pending",
+        decisionAmountMinor: 20000,
+        openedAt: new Date("2026-12-01T09:00:00Z"),
+        decidedAt: new Date("2026-12-01T09:30:00Z"),
+      } as any,
+    });
+    await setOrder(orderId, {
+      refundStatus: "manual_pending",
+      refundedMinor: 20000,
+      refundSettledBaseMinor: 0,
+    });
+
+    const { settleManualRefund } = require("../../apps/order-service/src/utils/case-decision");
+    const first = await settleManualRefund({ caseId: firstCase, adminId: "admin_1", reference: "VC-1" });
+    expect(first.ok).toBe(true);
+
+    // The second case on the same order: opened after the first closed, decided at what the
+    // order had left, and priced against the money that had already settled when it was
+    // decided. The reservation is the order's running total, so the cap it holds is both
+    // refunds' worth and the payout is only this decision's.
+    const secondCase = hex();
+    await prisma.order_cases.create({
+      data: {
+        id: secondCase,
+        orderId,
+        helpRequestId: hex(),
+        userId: hex(),
+        shopId: fresh.shopId,
+        type: "not_received",
+        status: "decided",
+        decisionOutcome: "full_refund",
+        refundStatus: "manual_pending",
+        decisionAmountMinor: 10000,
+        openedAt: new Date("2026-12-02T09:00:00Z"),
+        decidedAt: new Date("2026-12-02T09:30:00Z"),
+      } as any,
+    });
+    await setOrder(orderId, {
+      refundStatus: "manual_pending",
+      refundedMinor: 30000,
+      refundSettledBaseMinor: 20000,
+    });
+
+    const second = await settleManualRefund({ caseId: secondCase, adminId: "admin_1", reference: "VC-2" });
+    expect(second.ok).toBe(true);
+
+    // The whole row set this order's ledger holds, on both accounts, not a total of one
+    // entry type. A debit written under another type fails here on its TYPE, which is the
+    // failure a sum over a filtered set cannot see, and there is no arithmetic in the
+    // assertion for a wrong figure to hide in. Five rows and no more: the shop's earning,
+    // the two reversals this case is about, and the platform's cod_settlement row for each
+    // settlement - the money that went out and the money taken back, in one list.
+    const rows = await rowsFor(orderId);
+    expect(rows.map((row) => [row.entryType, row.direction, row.amountMinor]).sort()).toEqual(
+      [
+        ["sale_earning", "credit", 50000],
+        ["sale_reversal", "debit", 10000],
+        ["sale_reversal", "debit", 20000],
+        ["cod_settlement", "debit", 10000],
+        ["cod_settlement", "debit", 20000],
+      ].sort(),
+    );
+    // And each row is the one its own decision is identifiable by.
+    expect(
+      rows
+        .filter((row) => row.entryType === "sale_reversal")
+        .map((row) => row.idempotencyKey)
+        .sort(),
+    ).toEqual(
+      [
+        `order:${orderId}:reversal:case-settled:${firstCase}:0`,
+        `order:${orderId}:reversal:case-settled:${secondCase}:0`,
+      ].sort(),
+    );
+    const refusals = await prisma.ledger_refusals.findMany({ where: { orderId } });
+    expect(refusals).toHaveLength(0);
+    expect((await walletFor(fresh.shopId)).grossEarnedMinor).toBe(20000);
   });
 
   it("refuses a case written before the base existed, and writes nothing", async () => {

@@ -372,7 +372,34 @@ export const syncSellerLedgerForOrder = async (
       : DEFAULT_RELEASE_DELAY_DAYS,
   });
   if (earning) {
-    if ((await writePlanned(shopId, order.id, earning, client)) === "written") {
+    // Read first only so a row that is already there is not offered again. The index is
+    // still the guard - the insert below is what refuses a second credit - but a duplicate
+    // key inside a Mongo transaction aborts the whole transaction server-side, even though
+    // the client catches it, and the caller's next statement then fails with
+    // "Transaction ... has been aborted". Outside a transaction that costs nothing; inside
+    // one, every later sync of an order that has already earned aborted its caller - which
+    // is what stopped a second hand-settled refund on a partly refunded order from being
+    // recorded at all (the settle's own sync, case-decision.ts).
+    //
+    // What this does NOT cover: it narrows that window and does not close it. A concurrent
+    // writer can still make the insert duplicate between this read and the write, and that
+    // aborts the caller's transaction exactly as it did before. A native upsert filtered on
+    // idempotencyKey with $setOnInsert would close it - it matches the existing row instead
+    // of inserting, so there is no duplicate-key error left to abort anything - and that is
+    // the shape this should eventually take. It is not this cut: it changes writePlanned's
+    // contract for every caller, which is a bigger change than a settlement key. Until then
+    // this is a guard against the replay that happens every time, not a promise about the
+    // race.
+    //
+    // And the hazard is not the earning credit's alone. The reversal loop below calls
+    // writePlanned directly, and a duplicate reversal insert inside a transaction aborts its
+    // caller the same way - which is why the paragraph over that loop says an event id has to
+    // identify the movement.
+    const already = await client.ledger_entries.findFirst({
+      where: { idempotencyKey: earning.idempotencyKey },
+      select: { id: true },
+    });
+    if (!already && (await writePlanned(shopId, order.id, earning, client)) === "written") {
       written.push(earning.idempotencyKey);
     }
   }
@@ -446,6 +473,13 @@ export const syncSellerLedgerForOrder = async (
   // shows the winner's row and, because the amount owed is the difference against
   // them, usually leaves nothing left to write. The loop is bounded because it can
   // only lose to a finite number of concurrent writers.
+  //
+  // That re-read leaves nothing only when the colliding row is the same movement. A
+  // caller that hands two different movements the same event id gets the loser's amount
+  // back unchanged on every pass, and the loop ends by recording it as a refusal - which
+  // is how a second hand-settled refund on one order lost its debit while the key was the
+  // constant "case-settled". So an event id has to identify the movement, not the kind of
+  // movement.
   for (let attempt = 0; attempt < 3; attempt += 1) {
     const rows = await recordedRowsOf();
     const totals = totalsOf(rows);
