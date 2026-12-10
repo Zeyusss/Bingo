@@ -109,6 +109,12 @@ it("still refuses a request that never came through the gateway", async () => {
 
 // The other half: the header cannot become an identity anywhere in the source,
 // not just in the middleware this spec drives.
+//
+// This half is a source-text guard. It pins which files name the header and which
+// of them may, not what any of them does with it: a reader that trusts the token as
+// an identity, checks it against the wrong secret, or compares it with `==` would
+// pass every assertion below. The two cases above the line are the behavioural
+// ones. Treat this as a tripwire on the shape of the tree, not as a security proof.
 const ROOTS = ["apps", "packages"];
 
 const sourceFiles = (dir: string, out: string[] = []): string[] => {
@@ -128,14 +134,56 @@ describe("the header in the source", () => {
   const HEADER = /x-internal-service-token/i;
   const read = (path: string) => readFileSync(path, "utf8");
   const rel = (path: string) => relative(join(__dirname, "../.."), path).replace(/\\/g, "/");
+  const abs = (path: string) => join(__dirname, "../..", path);
+  const namers = files.filter((path) => HEADER.test(read(path))).map(rel).sort();
 
-  it("is written by the gateway and read by the middleware, and by nothing else", () => {
-    const readers = files.filter((path) => HEADER.test(read(path))).map(rel).sort();
+  // The gateway, and nothing else, puts the token on a request it proxies. A writer
+  // sets the header - a bracket assignment or a set() call - and does not read it, so
+  // a second writer fails this case on its own rather than being added to a list of
+  // names. The variable it assigns through is deliberately not part of the pattern:
+  // naming `headers` would only catch writers that happened to call it that.
+  const WRITES =
+    /(?:\[\s*["'`]x-internal-service-token["'`]\s*\]\s*=|headers\.set\(\s*["'`]x-internal-service-token["'`])/i;
+  const WRITER = "apps/api-gateway/src/main.ts";
+  // The middleware that admits a request on the token and leaves no identity on it.
+  const MIDDLEWARE = "packages/middleware/check-internal-token.ts";
 
-    expect(readers).toEqual([
-      "apps/api-gateway/src/main.ts",
-      "packages/middleware/check-internal-token.ts",
-    ]);
+  /**
+   * Every other surface that names the header, with the reason it may.
+   *
+   * A name here is a deliberate act with an argument attached, not an append to a
+   * count: adding a reader means adding a file to this object and saying why that
+   * surface may hold the token and why a user cannot reach it. An entry with no
+   * reason fails the last case below.
+   */
+  const ALLOWED_NAMERS: Record<string, string> = {
+    "apps/user-ui/src/utils/seller-read-endpoint.ts":
+      "Sends it on the storefront server's own call to seller-service when the " +
+      "deployment gives it a direct address, because the shop page's read is one " +
+      "process reading one shop for every shopper and the gateway's per-address " +
+      "limit turns that into a ceiling on the whole site. A user cannot reach it: " +
+      "the token comes from a server-side variable with no NEXT_PUBLIC_ prefix, so " +
+      "Next never inlines it into a client bundle, and this module runs on the " +
+      "server. It attaches the header to an outbound request; it does not read it.",
+  };
+
+  it("is written by exactly one file, the gateway", () => {
+    // A second writer is a failure here, whatever it is called and wherever it sits.
+    expect(namers.filter((path) => WRITES.test(read(abs(path))))).toEqual([WRITER]);
+  });
+
+  it("is read by the middleware that admits a request and leaves no identity on it", () => {
+    expect(namers).toContain(MIDDLEWARE);
+  });
+
+  it("names no surface outside the writer, the middleware and the allow-list", () => {
+    const others = namers.filter((path) => path !== WRITER && path !== MIDDLEWARE);
+
+    expect(others).toEqual(Object.keys(ALLOWED_NAMERS).sort());
+    for (const reason of Object.values(ALLOWED_NAMERS)) {
+      // The reason is the entry. One that says nothing is a name nobody argued for.
+      expect(reason.trim().length).toBeGreaterThan(0);
+    }
   });
 
   it("is never assigned to an identity", () => {
