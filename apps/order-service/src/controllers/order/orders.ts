@@ -539,6 +539,32 @@ export const claimStartedAt = (
   return nowMs - Math.max(0, CLAIM_TTL_SECONDS - ttlSeconds) * 1000;
 };
 
+// Whether a closed dispute event may be written over what the dispute record already says.
+//
+// A dispute row is a money input, not a label. The seller ledger skips a dispute that
+// reads "won" in its debit loop and pays only a "won" one in its credit loop
+// (seller-ledger-write.ts), and the win arm of the handler below clears the order's loss
+// record, its stamp and its disputed refund state. So a closed event whose status
+// disagrees with the decision already on the row is not an update: it is a second,
+// contradicting decision, and applying it takes a loss the bank really did take off the
+// order, credits a debit the wallet already wrote, and lets the goods ship - all in one
+// write, with nothing comparing the two.
+//
+// The one event allowed to take a loss off a dispute is charge.dispute.funds_reinstated,
+// which is Stripe saying the money came back. A closed(won) is not that, so it may not
+// overwrite a row that says "lost"; and a closed(lost) may not overwrite the "won" a
+// reinstatement wrote, which would put the loss back on money the bank returned.
+//
+// A row that is still open, or one that does not exist yet, has no decision to
+// contradict: the close is the decision, and it is applied.
+const closedStateAgreesWithRecord = (
+  recorded: string | null | undefined,
+  incoming: string,
+): boolean => {
+  const current = String(recorded ?? "").trim();
+  return current === "" || current === "open" || current === incoming;
+};
+
 export const createOrder = async (
   req: Request,
   res: Response,
@@ -1514,6 +1540,41 @@ export const createOrder = async (
         reinstated ||
         (closed && (status === "won" || status === "warning_closed" || status === "prevented"));
       const lost = closed && status === "lost";
+      const disputeState = won ? "won" : lost ? "lost" : closed ? "closed_other" : "open";
+
+      // A closed event is a decision, and the row it lands on is a money input rather
+      // than a label (see closedStateAgreesWithRecord above): the ledger's debit loop
+      // skips a dispute that reads won, its credit loop pays only a won one, and the win
+      // arm below clears the order's loss record, its stamp and its disputed refund
+      // state. So a closed event that disagrees with the decision already recorded is
+      // refused here, before any of those writes, and only recorded. That is deliberate,
+      // not a missed update: applying it would clear a loss the bank took, credit a debit
+      // already written, and unblock shipping, on nothing but a stale or replayed
+      // delivery. charge.dispute.funds_reinstated is the only event that takes a loss off
+      // a dispute, and it does not come through this arm.
+      //
+      // One contradicting order refuses the event for every order of the payment: the
+      // writes below are per payment intent, not per order, and half a close is worse
+      // than none - the rows would then disagree about the same dispute.
+      if (closed) {
+        const recorded = await prisma.chargeback_disputes.findMany({
+          where: { disputeId: dispute.id, orderId: { in: disputedOrders.map((o) => o.id) } },
+          select: { orderId: true, state: true },
+        });
+        const contradicting = recorded.filter(
+          (row) => !closedStateAgreesWithRecord(row.state, disputeState),
+        );
+        if (contradicting.length > 0) {
+          const alreadyRecorded = contradicting
+            .map((row) => `order ${row.orderId} records "${row.state}"`)
+            .join(", ");
+          logger.error(
+            `Stripe ${event.type} ${dispute.id} on payment ${intentId} reports "${status}", but ${alreadyRecorded}, so it contradicts the decision already recorded and was not applied. Only charge.dispute.funds_reinstated takes a loss off a dispute. The dispute row, the orders' loss columns, the seller's wallet and the shipping gate are unchanged. Needs a person.`
+          );
+          await redis.set(`stripe-event:${event.id}`, "needs-reconciliation", "EX", 86400);
+          return res.status(200).json({ received: true });
+        }
+      }
 
       // The reconciliation stamp goes on every order of the payment, whatever
       // refund state it carries, and it carries the reason it was written for.
@@ -1640,7 +1701,6 @@ export const createOrder = async (
       // dispute the bank has already decided back to "open": the debit would be planned
       // again, and the credit a win owes would never be written because the row would no
       // longer say the dispute was won.
-      const disputeState = won ? "won" : lost ? "lost" : closed ? "closed_other" : "open";
       const providerAmountMinor = Number.isFinite(Number(dispute.amount))
         ? Math.max(0, Math.round(Number(dispute.amount)))
         : null;

@@ -11,7 +11,11 @@ jest.mock("@packages/libs/prisma", () => ({
     orders: { findMany: jest.fn(), findFirst: jest.fn(), updateMany: jest.fn() },
     // Rows 1434 and 1437: the dispute itself is recorded per order before the wallet is
     // synced, and both of the ledger's chargeback arms are planned from that record.
-    chargeback_disputes: { upsert: jest.fn().mockResolvedValue({}) },
+    chargeback_disputes: {
+      upsert: jest.fn().mockResolvedValue({}),
+      // The closed arm reads what the row already says before it writes over it.
+      findMany: jest.fn().mockResolvedValue([]),
+    },
     users: { findUnique: jest.fn(), findFirst: jest.fn() },
     notifications: { create: jest.fn() },
   },
@@ -25,10 +29,17 @@ jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
   OutOfStockError: class OutOfStockError extends Error {},
   CouponCapReachedError: class CouponCapReachedError extends Error { couponCode = ""; orderId = ""; reason = "cap"; },
 }));
+// The seller's wallet is the third thing a contradicting closed event must not touch.
+// Every other export of the writer stays real; only the sync is a spy.
+jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
+  ...jest.requireActual("../../apps/order-service/src/utils/seller-ledger-write"),
+  syncSellerLedgerQuietly: jest.fn(),
+}));
 
 import prisma from "@packages/libs/prisma";
 import redis from "@packages/libs/redis";
-import { stripe } from "../../apps/order-service/src/controllers/order/shared";
+import { stripe, logger } from "../../apps/order-service/src/controllers/order/shared";
+import { syncSellerLedgerQuietly } from "../../apps/order-service/src/utils/seller-ledger-write";
 import { createOrder } from "../../apps/order-service/src/controllers/order/orders";
 
 const db = prisma as any;
@@ -74,6 +85,10 @@ beforeEach(() => {
   db.orders.findMany.mockResolvedValue([order]);
   db.orders.updateMany.mockResolvedValue({ count: 1 });
   db.users.findFirst.mockResolvedValue({ id: "admin-1" });
+  // No dispute record yet, unless a case says what the row already holds. Set here rather
+  // than in the module mock: clearAllMocks drops the calls but not the implementation, so
+  // a case that returned rows would otherwise hand them to every case after it.
+  db.chargeback_disputes.findMany.mockResolvedValue([]);
 });
 
 // An order already refunded on this payment keeps that state, and so does one
@@ -807,5 +822,162 @@ describe("a win clears the dispute it is about, and no other", () => {
     // The update must not carry a state at all: a redelivery would otherwise undo a win
     // or a loss, and the ledger's credit for a won dispute would never be written.
     expect(upsert.update.state).toBeUndefined();
+  });
+});
+
+// The row's state is a money input, not a label: the seller ledger skips a "won" dispute
+// in its debit loop and pays only a "won" one in its credit loop, and the win arm clears
+// the order's loss record, its stamp and its disputed refund state. So a closed event that
+// disagrees with the decision already recorded used to be applied as the last word:
+// closed(won) over a lost row cleared the loss, credited a debit already written and
+// unblocked shipping, and closed(lost) over the row a reinstatement had won put the loss
+// back on money the bank had returned. Neither is an update; both are a second,
+// contradicting decision, and only charge.dispute.funds_reinstated may take a loss off a
+// dispute.
+describe("a closed event that contradicts the dispute record", () => {
+  // What the dispute row already says, one row per order.
+  const recorded = (...states: string[]) =>
+    db.chargeback_disputes.findMany.mockResolvedValue(
+      states.map((state, index) => ({ orderId: `o${index + 1}`, state })),
+    );
+
+  const closed = (status: string) =>
+    run("charge.dispute.closed", {
+      id: "dp_1",
+      payment_intent: "pi_1",
+      status,
+      amount: 25000,
+      currency: "egp",
+    });
+
+  it("does not apply a closed(won) over a row that records the loss", async () => {
+    recorded("lost");
+
+    const { res } = await closed("won");
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    // Nothing that moves money: no stamp, no refund-state clear, no dispute row, no
+    // wallet sync, and nothing told to the seller as if the dispute had been won.
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+    expect(db.chargeback_disputes.upsert).not.toHaveBeenCalled();
+    expect(syncSellerLedgerQuietly).not.toHaveBeenCalled();
+    expect(db.notifications.create).not.toHaveBeenCalled();
+    // Recorded where a person or a future alert can see it, naming both states.
+    expect(logger.error).toHaveBeenCalledWith(
+      expect.stringContaining('reports "won", but order o1 records "lost"'),
+    );
+    // And settled, so Stripe's retry of the same event is a no-op rather than a second
+    // refusal: the claim's value is what a redelivery is judged by.
+    expect(cache.set).toHaveBeenCalledWith("stripe-event:evt_d1", "needs-reconciliation", "EX", 86400);
+  });
+
+  it("does not put the loss back when a closed(lost) follows the reinstatement that won it", async () => {
+    // "won" is the state charge.dispute.funds_reinstated writes. Applying this event would
+    // stamp the order for reconciliation, clear its loss columns and mark it "disputed"
+    // again: the bank returned the money and the order would say it kept it.
+    recorded("won");
+
+    await closed("lost");
+
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+    expect(db.chargeback_disputes.upsert).not.toHaveBeenCalled();
+    expect(syncSellerLedgerQuietly).not.toHaveBeenCalled();
+    expect(logger.error).toHaveBeenCalledWith(
+      expect.stringContaining('reports "lost", but order o1 records "won"'),
+    );
+  });
+
+  it("does not overwrite a close that was neither a win nor a loss", async () => {
+    recorded("closed_other");
+
+    await closed("lost");
+
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+    expect(db.chargeback_disputes.upsert).not.toHaveBeenCalled();
+    expect(logger.error).toHaveBeenCalledWith(
+      expect.stringContaining('reports "lost", but order o1 records "closed_other"'),
+    );
+  });
+
+  it("refuses the whole event when one order of the payment contradicts it", async () => {
+    // The writes below are per payment intent, not per order, so half a close is worse
+    // than none: the rows would then disagree about the same dispute.
+    db.orders.findMany.mockResolvedValue([order, { ...order, id: "o2" }]);
+    recorded("open", "lost");
+
+    await closed("won");
+
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+    expect(db.chargeback_disputes.upsert).not.toHaveBeenCalled();
+    expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('order o2 records "lost"'));
+  });
+
+  it("reads the record for this dispute on the orders of this payment only", async () => {
+    await closed("won");
+
+    expect(db.chargeback_disputes.findMany).toHaveBeenCalledWith({
+      where: { disputeId: "dp_1", orderId: { in: ["o1"] } },
+      select: { orderId: true, state: true },
+    });
+  });
+
+  it("still applies a close over a dispute that is only open", async () => {
+    // The guard must not refuse the ordinary path: created writes "open", and the close
+    // is the decision that follows it.
+    recorded("open");
+
+    await closed("won");
+
+    expect(db.chargeback_disputes.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({ update: expect.objectContaining({ state: "won" }) }),
+    );
+    expect(stampWrite().data.needsReconciliationAt).toBeNull();
+  });
+
+  it("still applies a close to a dispute nothing has recorded yet", async () => {
+    // A closed event can arrive before any created one, and no row is no decision: the
+    // close is the decision and writes it.
+    await closed("lost");
+
+    expect(db.chargeback_disputes.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        create: expect.objectContaining({ state: "lost" }),
+        update: expect.objectContaining({ state: "lost" }),
+      }),
+    );
+  });
+
+  it("still applies a redelivered close that agrees with the record", async () => {
+    // A redelivery of the same status must stay safe and must not read as a contradiction:
+    // the row says lost, the event says lost, and the writes it repeats are the ones the
+    // loss stamp's where clause and the ledger's per-dispute keys already refuse.
+    recorded("lost");
+
+    await closed("lost");
+
+    expect(logger.error).not.toHaveBeenCalledWith(expect.stringContaining("contradicts"));
+    expect(db.chargeback_disputes.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({ update: expect.objectContaining({ state: "lost" }) }),
+    );
+    expect(stampWrite().data.needsReconciliationAt).toBeInstanceOf(Date);
+  });
+
+  it("does not consult the record for the reinstatement that is allowed to win", async () => {
+    // funds_reinstated is the one event that takes a loss off a dispute, and it writes
+    // over a row that says "lost" on purpose (orders.ts:1500-1511). A guard that ran for
+    // every dispute event would refuse exactly that one.
+    recorded("lost");
+
+    await run("charge.dispute.funds_reinstated", {
+      id: "dp_1",
+      payment_intent: "pi_1",
+      status: "lost",
+      amount: 25000,
+      currency: "egp",
+    });
+
+    expect(db.chargeback_disputes.findMany).not.toHaveBeenCalled();
+    expect(stampWrite().data.needsReconciliationAt).toBeNull();
+    expect(logger.error).not.toHaveBeenCalledWith(expect.stringContaining("contradicts"));
   });
 });
