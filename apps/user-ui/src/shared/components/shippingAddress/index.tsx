@@ -6,6 +6,18 @@ import { Plus, X, MapPin, Edit, Trash2 } from "lucide-react";
 import React, { useState } from "react";
 import { useForm } from "react-hook-form";
 
+// Row 1475. What a buyer reads when one of the address writes fails without an
+// answer to repeat: the request never reached the server, or the answer was lost on
+// the way back, so the screen cannot say whether the write happened. Each one says
+// that rather than claiming nothing changed. A refusal that did reach the server
+// carries its own sentence, and that is what is shown instead.
+const EDIT_NOT_SAVED =
+  "We could not reach the server. The address may not have been changed, so reload the page before trying again.";
+const DELETE_MAYBE_DELETED =
+  "We could not reach the server. The address may already be deleted, so reload the page before trying again.";
+const DEFAULT_MAYBE_UNCHANGED =
+  "We could not reach the server. The default address may not have changed, so reload the page before trying again.";
+
 interface ShippingAddressSectionProps {
   onSelectAddress?: (id: string) => void;
   selectedAddressId?: string;
@@ -63,16 +75,40 @@ const ShippingAddressSection: React.FC<ShippingAddressSectionProps> = ({
     },
   });
 
+  // Row 1475. Edit, delete and set-default had no error path at all, so a refusal
+  // from the server was a click that did nothing: the modal stayed as it was and the
+  // card said nothing. Add's surface arrives with the 1115 cut, so it is not touched
+  // here; this is written to sit beside it, one surface per write.
+  //
+  // The sentence shown is the server's own when it carries one - "Address not found
+  // or unauthorized", "Nothing to update.", the input refusals - and ours when there
+  // is nothing to repeat. A 429 is left to the interceptor's toast, which already says
+  // the request was not sent: a second sentence saying the same thing on a card that
+  // has nothing else to say is noise.
+  const refusalSentence = (error: any, fallback: string) => {
+    if (error?.response?.status === 429) return null;
+    const message = (error?.response?.data as { message?: unknown } | undefined)?.message;
+    return typeof message === "string" && message.trim() ? message.trim() : fallback;
+  };
+  // The modal, for an edit that was refused; and the card that was acted on, keyed by
+  // its id so one card's refusal cannot print on another.
+  const [editError, setEditError] = useState<string | null>(null);
+  const [cardError, setCardError] = useState<{ id: string; message: string } | null>(null);
+
   const { mutate: editAddressMutate } = useMutation({
     mutationFn: async ({ addressId, ...payload }: any) => {
       const res = await axiosInstance.put(`/api/edit-address/${addressId}`, payload);
       return res.data.address;
+    },
+    onError: (error: any) => {
+      setEditError(refusalSentence(error, EDIT_NOT_SAVED));
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["shipping-addresses"] });
       reset();
       setShowModal(false);
       setEditAddress(null);
+      setEditError(null);
     },
   });
 
@@ -80,8 +116,13 @@ const ShippingAddressSection: React.FC<ShippingAddressSectionProps> = ({
     mutationFn: async (id: string) => {
       await axiosInstance.delete(`/api/delete-address/${id}`);
     },
+    onError: (error: any, id: string) => {
+      const message = refusalSentence(error, DELETE_MAYBE_DELETED);
+      setCardError(message ? { id, message } : null);
+    },
     onSuccess: (_data, id) => {
       queryClient.invalidateQueries({ queryKey: ["shipping-addresses"] });
+      setCardError(null);
       // The caller may be holding this id as the delivery address for a
       // checkout; leaving it selected sent a dead id to the server.
       onAddressDeleted?.(id);
@@ -93,14 +134,19 @@ const ShippingAddressSection: React.FC<ShippingAddressSectionProps> = ({
       const res = await axiosInstance.put(`/api/set-default-address/${id}`);
       return res.data;
     },
+    onError: (error: any, id: string) => {
+      const message = refusalSentence(error, DEFAULT_MAYBE_UNCHANGED);
+      setCardError(message ? { id, message } : null);
+    },
     onSuccess: () => {
-
       queryClient.invalidateQueries({ queryKey: ["shipping-addresses"] });
+      setCardError(null);
     },
   });
 
   const onSubmit = async (data: any) => {
     if (editAddress) {
+      setEditError(null);
       editAddressMutate({ addressId: editAddress.id, ...data });
     } else {
       addAddress({
@@ -112,6 +158,7 @@ const ShippingAddressSection: React.FC<ShippingAddressSectionProps> = ({
 
 
   const handleEdit = (address: any) => {
+    setEditError(null);
     setEditAddress(address);
     setShowModal(true);
     Object.entries(address).forEach(([key, value]) => {
@@ -121,6 +168,7 @@ const ShippingAddressSection: React.FC<ShippingAddressSectionProps> = ({
 
 
   const handleAdd = () => {
+    setEditError(null);
     setEditAddress(null);
     reset();
     if (user?.phone) {
@@ -224,6 +272,17 @@ const ShippingAddressSection: React.FC<ShippingAddressSectionProps> = ({
                 </div>
               </div>
 
+              {/* Row 1475: a delete or set-default the server refused says so on the
+                  card it was pressed on, not in a toast that is gone before it is read. */}
+              {cardError && cardError.id === address.id && (
+                <p
+                  role="alert"
+                  className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700"
+                >
+                  {cardError.message}
+                </p>
+              )}
+
               <div className="mt-3">
                 <p className="font-medium text-gray-900">{address.name}</p>
                 {address.phone && (
@@ -248,7 +307,7 @@ const ShippingAddressSection: React.FC<ShippingAddressSectionProps> = ({
         <div className="fixed inset-0 bg-black bg-opacity-50 flex justify-center items-center z-50 p-4">
           <div className="bg-white w-full max-w-lg rounded-xl shadow-2xl relative max-h-[90vh] overflow-y-auto">
             <button
-              onClick={() => { setShowModal(false); setEditAddress(null); }}
+              onClick={() => { setShowModal(false); setEditAddress(null); setEditError(null); }}
               className="absolute top-4 right-4 text-gray-400 hover:text-gray-600 transition-colors"
             >
               <X className="h-6 w-6" />
@@ -409,10 +468,20 @@ const ShippingAddressSection: React.FC<ShippingAddressSectionProps> = ({
                   Set as default address
                 </label>
               </div>
+              {/* Row 1475: an edit the server refused leaves the modal open with the
+                  buyer's changes still in it, and says why above the button they pressed. */}
+              {editError && (
+                <p
+                  role="alert"
+                  className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700"
+                >
+                  {editError}
+                </p>
+              )}
               <div className="flex gap-3 pt-4">
                 <button
                   type="button"
-                  onClick={() => { setShowModal(false); setEditAddress(null); }}
+                  onClick={() => { setShowModal(false); setEditAddress(null); setEditError(null); }}
                   className="flex-1 border border-gray-300 text-gray-700 py-2 px-4 rounded-lg hover:bg-gray-50 transition-colors"
                 >
                   Cancel
