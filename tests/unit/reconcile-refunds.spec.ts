@@ -75,6 +75,7 @@ import {
 } from "../../apps/order-service/src/utils/settle-pending-refund";
 import { noCaseHoldsTheMoney } from "../../apps/order-service/src/utils/case-rules";
 import { chargebackLossAbsentWhere } from "@packages/utils/reconciliation-chargeback";
+import { formatEgp } from "@packages/utils/currency";
 import { unset } from "@packages/libs/mongo/unset";
 import cron from "node-cron";
 
@@ -988,6 +989,68 @@ describe("an unverified refund", () => {
         data: { refundNote: UNVERIFIED_REFUND_ESCALATED_NOTE },
       },
     ]);
+  });
+
+  it("reads the newest event's clock, and the sentence carries the one that was read", async () => {
+    // Two events with distinct seq and distinct clocks, and a double that answers the order it was
+    // asked for rather than the newest whatever it was told: a mock that returned the newest
+    // regardless would agree with the code it is testing and pin nothing. The clock reaches the
+    // sentence as a sweep count, so a flip of the direction changes the number a person reads
+    // rather than the argument the code passed.
+    const deps = makeDeps({ processRefund: jest.fn().mockResolvedValue(unreadAnswer()) });
+    const events = [
+      { orderId: "order-1", kind: "refund_unverified", seq: 1, at: new Date(Date.now() - 30 * HOUR) },
+      { orderId: "order-1", kind: "refund_unverified", seq: 2, at: new Date(Date.now() - 3 * HOUR) },
+    ];
+    deps.prisma.order_events.findFirst.mockImplementation(async (args: any) => {
+      const rows = events.filter(
+        (event) => event.orderId === args?.where?.orderId && event.kind === args?.where?.kind,
+      );
+      const direction = args?.orderBy?.seq === "desc" ? -1 : 1;
+      return [...rows].sort((left, right) => (left.seq - right.seq) * direction)[0] ?? null;
+    });
+    // 20,000 EGP is the two-hour band, so the newest event - three hours - escalates and the
+    // first one - thirty hours - would escalate too. The clock is what the two differ in.
+    const order = makeOrder({
+      total: 20_000,
+      refundStatus: "unverified",
+      refundNote: UNVERIFIED_REFUND_NOTE,
+      refundOwedMinor: 20_000 * 100,
+      refundedMinor: 20_000 * 100,
+    });
+
+    const result = await settlePendingRefund(order, deps);
+
+    expect(result.state).toBe("pending");
+    const body = deps.prisma.notifications.create.mock.calls
+      .map((call: any[]) => call[0]?.data?.message)
+      .join("\n");
+    // Three hours is six sweeps at one every thirty minutes; the first event would say sixty.
+    expect(body).toContain("6 sweeps since the last answer");
+    expect(body).not.toContain("60 sweeps since the last answer");
+  });
+
+  it("names what is still owed in the escalation, not the order's total", async () => {
+    // The only shape that separates the two figures is a partial refund: the sentence is built
+    // from the amount a person still has to send, and on a 20,000 order that owes 5,000 the total
+    // is the wrong sentence and a bigger number to read.
+    const deps = makeDeps({ processRefund: jest.fn().mockResolvedValue(unreadAnswer()) });
+    deps.prisma.order_events.findFirst.mockResolvedValue({ at: new Date(Date.now() - 3 * HOUR) });
+    const order = makeOrder({
+      total: 20_000,
+      refundStatus: "unverified",
+      refundNote: UNVERIFIED_REFUND_NOTE,
+      refundOwedMinor: 500_000,
+      refundedMinor: 500_000,
+    });
+
+    await settlePendingRefund(order, deps);
+
+    const body = deps.prisma.notifications.create.mock.calls
+      .map((call: any[]) => call[0]?.data?.message)
+      .join("\n");
+    expect(body).toContain(`has a refund of ${formatEgp(5_000)}`);
+    expect(body).not.toContain(formatEgp(20_000));
   });
 
   it("is asked again on every pass, without spending the row's attempts on an outage", async () => {
