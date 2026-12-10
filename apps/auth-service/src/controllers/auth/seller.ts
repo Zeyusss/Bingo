@@ -63,11 +63,61 @@ export const registerSeller = async (
       ? null
       : await prisma.sellers.findFirst({
           where: { phone_number: { in: phoneVariants(req.body.phone_number) } },
-          select: { id: true },
+          select: { id: true, email: true, name: true },
         });
-    if (existingSeller || phoneInUse) {
-      // Same response as a real registration; no OTP goes out for a taken
-      // email or phone.
+    // Neither duplicate sends its code to the address the caller typed, because for both
+    // of them the answer used to be "no code at all" - and that is a dead end the person
+    // cannot get out of (row 1751): the page says to check an inbox, and the inbox either
+    // stays empty or belongs to nobody who can read it.
+    if (existingSeller) {
+      // The address is the account's own and the caller typed it, so sending there is not
+      // a disclosure - it tells them nothing they cannot get by signing in - and it gives
+      // a person who has forgotten the account a code they can act on. The budget above
+      // already ran on this exact address: it is the one the caller typed, so the owner's
+      // own key is the one that was checked and counted, and it is not counted twice.
+      await sendOtp(existingSeller.email, existingSeller.name ?? "", "seller-activation-mail", "register", req.ip);
+      return res.status(200).json({
+        status: "success",
+        message: "OTP sent to your email. Please check your inbox.",
+      });
+    }
+    if (phoneInUse) {
+      // The number belongs to another account. Sending nothing told this seller to check
+      // an inbox that would stay empty forever: the address they typed is not the
+      // account's, so no code could reach the person who owns the number.
+      //
+      // The code goes to the address that owns it - the only inbox that can prove
+      // ownership of the number - and the answer is the fresh signup's, byte for byte, so
+      // an anonymous caller still learns nothing about which numbers are registered.
+      // Reading that code leads to verifySeller, which answers "A seller already uses this
+      // phone number": that sentence is reachable only by someone holding the owner's
+      // inbox, which is the point.
+      //
+      // The throttle below is not the owner's own budget. Every key in checkOtpRestrictions
+      // and trackOtpRequests carries the client address (auth.helper.ts:106-107), so these
+      // two calls spend the CALLER's bucket for the owner's address, not a budget the owner
+      // holds. What that bounds is one caller pushing more than its own allowance of codes
+      // into one inbox. What it does not bound: a caller who moves between addresses can
+      // spend each one's allowance into that same inbox, and sendOtp stores the code under
+      // otp:<scope>:<email> with no client address in the key, so every new code replaces
+      // the one the owner may be about to enter. The fresh-signup path has the same shape
+      // for the address the caller typed; this path only changes whose inbox receives it.
+      //
+      // A refused bucket answers exactly as a fresh signup does, and the code is simply not
+      // sent: letting that error out would tell the caller the number is registered, which
+      // is the one thing this endpoint must not say. A failed send is not caught here, so
+      // it reaches next() the same way it does on the fresh path.
+      let ownerCanBeMailed = true;
+      try {
+        await checkOtpRestrictions(phoneInUse.email, "register", req.ip);
+        await trackOtpRequests(phoneInUse.email, "register", req.ip);
+      } catch (budgetSpent) {
+        ownerCanBeMailed = false;
+        logger.error(`Seller signup: the code for a taken phone number was not sent: ${(budgetSpent as Error)?.message}`);
+      }
+      if (ownerCanBeMailed) {
+        await sendOtp(phoneInUse.email, phoneInUse.name ?? "", "seller-activation-mail", "register", req.ip);
+      }
       return res.status(200).json({
         status: "success",
         message: "OTP sent to your email. Please check your inbox.",
