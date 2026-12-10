@@ -131,10 +131,15 @@ describe("the admin detail carries the bank's loss record", () => {
 });
 
 describe("the other audiences are unchanged", () => {
-  it("leaves the buyer's payload without it", async () => {
+  it("leaves the buyer's payload without it, though the buyer's query now reads it", async () => {
+    // The buyer's read grew the loss column when the refund sweep's guards became the
+    // buyer's business: the row has to know a loss stopped the sweep. The payload did not
+    // grow with it - the bank's loss and its figure stay off the buyer's page, which reads
+    // the token the guard produces instead.
     const { res } = await run("user");
-    expect(selectOf().chargebackLostAt).toBeUndefined();
+    expect(selectOf().chargebackLostAt).toBe(true);
     expect(res.json.mock.calls[0][0].order).not.toHaveProperty("chargebackLostAt");
+    expect(res.json.mock.calls[0][0].order).not.toHaveProperty("chargebackLostMinor");
   });
 
   it("leaves the seller's payload carrying it, as it did before", async () => {

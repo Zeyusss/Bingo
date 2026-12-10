@@ -473,6 +473,10 @@ const page = () => {
         cancelledBy: order.cancelledBy ?? null,
         totalMajor: order.total ?? null,
         refundMethod: order.refundMethod ?? null,
+        // Which refund-sweep guard has stopped this row being asked again. The state cannot
+        // carry it - the guards are columns the log never sees - so the sentence that says
+        // "we will try again" is chosen from it in the state module.
+        refundSweepStopped: order.refundSweepStopped ?? null,
       })
     : null;
   const terminalState = order?.state ? isTerminalHeadline(order.state.headline) : false;

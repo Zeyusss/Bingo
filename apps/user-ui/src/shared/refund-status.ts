@@ -11,11 +11,16 @@
 
 import { isCashOnDelivery } from "@packages/utils/payment-method";
 import {
+  HELD_FOR_YOUR_CASE_LABEL,
+  UNVERIFIED_CASE_HOLD,
+  UNVERIFIED_DISPUTE_STAMP,
+  WITH_OUR_TEAM_LABEL,
   noRefundSentence,
   refundLabelFor,
   refundLineFor,
   type RefundState,
 } from "@packages/utils/refund-copy";
+import { refundSweepStopNamed } from "@packages/utils/refund-sweep";
 
 export type RefundStatus = RefundState;
 
@@ -44,6 +49,13 @@ type OrderRefund = {
    * that can carry the line - it is not a fourth refund status.
    */
   refundFailed?: boolean | null;
+  /**
+   * Which refund-sweep guard has stopped the row being asked again, when one has. Read
+   * from @packages/utils/refund-sweep on the server and sent to the buyer's page because
+   * the three guards are columns the fold never sees: without it the page keeps promising
+   * a retry on a row nobody asks about any more.
+   */
+  refundSweepStopped?: string | null;
   /**
    * The decision the order's case reached, when it reached one. A case decided
    * with no refund writes nothing on the order, so this is the only thing on the
@@ -436,6 +448,52 @@ export const refundViewOf = (order: OrderRefund): RefundView => {
     return settledView(order);
   }
   if (status) {
+    // A row the sweep will not ask again, still reading unverified. The retry sentence is a
+    // promise nobody keeps on it, and every existing sentence is false there: "pending"
+    // promises we are still watching, "manual" promises a hand payout that on an unread
+    // provider is the double pay this state exists to prevent. So the sentence is chosen by
+    // the guard that stopped the sweep, from the same module the sweep reads.
+    // Both statuses the sweep asks about, because its where is
+    // refundStatus in ["pending", "unverified"] under the same three guards: a pending row
+    // stopped by a stamp, a case hold or a loss is skipped exactly like an unverified one,
+    // and its sentence says "we are still watching it", which the guard falsifies.
+    if (status === "unverified" || status === "pending") {
+      // The page is given the stop itself, computed on the server by the same module the
+      // sweep's guards are pinned to, rather than the four columns behind it.
+      const stoppedBy = refundSweepStopNamed(order.refundSweepStopped);
+      // The provider answered on a loss row: the bank took the money back, and the disputed
+      // sentence already says exactly that. No new words for a fact we have a sentence for.
+      if (stoppedBy === "chargebackLoss") {
+        return {
+          kind: "status",
+          status: "disputed",
+          label: refundLabelFor("disputed"),
+          line: refundLineFor("disputed"),
+          caveat: failureCaveat(order, "disputed"),
+        };
+      }
+      // One sentence per cause, because the token names the cause. A case hold is the
+      // buyer's own case and says nothing about the provider; the stamp is the row where
+      // nobody knows yet, so its sentence claims no cause at all.
+      if (stoppedBy === "caseHold") {
+        return {
+          kind: "status",
+          status,
+          label: HELD_FOR_YOUR_CASE_LABEL,
+          line: UNVERIFIED_CASE_HOLD,
+          caveat: failureCaveat(order, status),
+        };
+      }
+      if (stoppedBy === "disputeStamp") {
+        return {
+          kind: "status",
+          status,
+          label: WITH_OUR_TEAM_LABEL,
+          line: UNVERIFIED_DISPUTE_STAMP,
+          caveat: failureCaveat(order, status),
+        };
+      }
+    }
     return {
       kind: "status",
       status,

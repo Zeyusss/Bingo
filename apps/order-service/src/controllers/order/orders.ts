@@ -13,6 +13,7 @@ import {
 } from "@packages/utils/reconciliation-reason";
 import { DELIVERY_STATUSES, isDeliveryStatus } from "@packages/utils/delivery-status";
 import { NET_MONEY_SELECT, ORDER_STATUSES, countsAsSale, isOrderStatus, refundStillOwedMinor } from "@packages/utils/order-status";
+import { refundSweepStoppedBy } from "@packages/utils/refund-sweep";
 import { orderMoneyOf } from "@packages/utils/order-money";
 import { deriveOrderState } from "@packages/utils/order-state";
 import { orderIdSearchClause, sellerDeliveryWhere, stampedOrderWhere } from "../../utils/order-list-filters";
@@ -3568,6 +3569,13 @@ const ORDER_INTERNAL_FIELDS = {
   // vocabulary - the reason names a case decision and the timestamp names an internal
   // queue - and a buyer reading a payload should learn neither.
   needsReconciliationAt: true,
+  // The other three guards the refund sweep applies. Select-only: the response carries the
+  // stop, not the columns, because the stamp's name and the bank's figure are not a buyer's
+  // business. See ORDER_BUYER_REFUND_GUARD_VIEW.
+  fundsFrozenAt: true,
+  openCaseId: true,
+  chargebackLostAt: true,
+  chargebackLostMinor: true,
 } as const;
 
 // Who promised the delivery date. `String?` on Mongo enforces null versus string
@@ -3724,6 +3732,24 @@ const ORDER_ADMIN_REFUND_VIEW = { refundedMinor: true } as const;
 const ORDER_BUYER_REFUND_VIEW = { refundSettledMinor: true } as const;
 
 /**
+ * The refund sweep's three guards, for the buyer's own detail and list rows.
+ *
+ * Select-only, and it exists because both of those screens print a sentence the guards
+ * falsify: the detail says "we will try again" on an unverified row and the list labels it
+ * "Checking your refund", and a row a guard has stopped is a row the sweep will not ask
+ * again. Neither screen can derive this - the guards are columns, and the fold reads
+ * order_events only - so the row is read here and the answer travels as one field. The
+ * columns themselves are never sent. See @packages/utils/refund-sweep.
+ */
+const ORDER_BUYER_REFUND_GUARD_VIEW = {
+  needsReconciliationAt: true,
+  fundsFrozenAt: true,
+  openCaseId: true,
+  chargebackLostAt: true,
+  chargebackLostMinor: true,
+} as const;
+
+/**
  * The line view the order DETAIL answers with: the audience's own fields, plus
  * the refund figures the seller's page prints, and the bank's loss record and the
  * committed figure the admin's page reads. The select and the response both use this, so the two
@@ -3758,6 +3784,19 @@ export const orderDetailSelect = <A extends OrderAudience>(audience: A) => ({
  * caller must now say "seller" or "admin" and get nothing buyer-only, instead of
  * inheriting it because it happened to call a function with no argument.
  */
+/**
+ * The list query: the row the response is picked from, plus the refund-sweep guards the
+ * label needs and the response must not carry.
+ *
+ * The response is a pick over orderListSelect, so anything added there is sent. The guards
+ * are read to choose the label and never leave the server, which is why they are here and
+ * not on that view.
+ */
+export const orderListQuerySelect = (audience: OrderAudience) => ({
+  ...orderListSelect(audience),
+  ...(audience === "buyer" ? ORDER_BUYER_REFUND_GUARD_VIEW : {}),
+});
+
 export const orderListSelect = (audience: OrderAudience) => ({
   ...ORDER_LINE_VIEW,
   ...ORDER_SESSION_VIEW,
@@ -3990,6 +4029,13 @@ export const getOrderDetails = async (
               // cannot see the stamp - it is operator vocabulary, and it is not in this
               // response - so it is told the one fact it needs, in the buyer's terms.
               underReview: Boolean(order.needsReconciliationAt),
+              // Which of the refund sweep's three guards has stopped this row being asked
+              // again, or null while it is still being asked. The page prints the retry
+              // sentence on an unverified row, and that sentence is false the moment one
+              // of the guards lands: the sweep skips the row and nobody asks the provider
+              // again. The guards are columns the fold never sees, so the page cannot
+              // derive this and is told it, from the one module the guards are named in.
+              refundSweepStopped: refundSweepStoppedBy(order),
               refundMethod: refundLedgerRow ? "cash" : "card",
               refundFailed: refundCase?.refundStatus === "failed",
               // The decision this order's case reached, when it reached one. Null
@@ -4896,7 +4942,7 @@ export const getUserOrders = async (
         // not see them in their order history.
         isDeleted: false,
       },
-      select: orderListSelect("buyer"),
+      select: orderListQuerySelect("buyer"),
       orderBy: {
         createdAt: "desc",
       },
@@ -4950,6 +4996,10 @@ export const getUserOrders = async (
         // refundStatusOf maps an unknown status to null, so a new value there
         // would render nothing, which is the bug this closes.
         refundFailed: latestCaseRefund.get(order.id) === "failed",
+        // Which of the sweep's three guards has stopped this row being asked again, or
+        // null while it is still being asked. The list label is the same promise the
+        // detail sentence makes, so it is chosen from the same fact.
+        refundSweepStopped: refundSweepStoppedBy(order),
         // Only when there is one: a row with no decision keeps the list's own
         // shape, and the absence of the key reads as "no decision" rather than as
         // a field every list row has to carry.

@@ -59,6 +59,7 @@ import {
 } from "../../apps/order-service/src/controllers/order";
 import {
   orderDetailSelect,
+  orderListQuerySelect,
   orderListSelect,
 } from "../../apps/order-service/src/controllers/order/orders";
 
@@ -195,6 +196,9 @@ const BUYER_KEYS = [
   "refundFailed",
   "refundMethod",
   "refundStatus",
+  // Which refund-sweep guard has stopped this row being asked again. The page needs it to
+  // stop printing the retry sentence; the four columns behind it stay on the row.
+  "refundSweepStopped",
   "sessionId",
   "shippingAddress",
   "shippingAddressId",
@@ -225,7 +229,10 @@ const STAFF_KEYS = BUYER_KEYS.filter(
     key !== "refundMethod" &&
     key !== "refundFailed" &&
     // The decision is the buyer's own page too, for the same reason.
-    key !== "caseDecision",
+    key !== "caseDecision" &&
+    // And so is the refund sweep's stop: it decides one sentence on the buyer's page, and
+    // staff screens read the stamp and the loss record themselves.
+    key !== "refundSweepStopped",
 );
 
 // Row 1222: the refund figures the seller's order page prints, and the only place
@@ -307,6 +314,35 @@ describe("the order a buyer gets", () => {
     const order = await runDetail("user");
 
     expect(Object.keys(order).sort()).toEqual([...BUYER_KEYS, ...BUYER_REFUND_KEYS].sort());
+  });
+
+  it("selects the columns the refund-sweep stop is computed from, on the detail and the list", () => {
+    // The stop is computed from four columns. Dropping them from the select leaves the
+    // response with null and every other case green, because the prisma fake ignores the
+    // select and returns the whole fixture - so the select itself is pinned here.
+    const guards = ["needsReconciliationAt", "fundsFrozenAt", "openCaseId", "chargebackLostAt", "chargebackLostMinor"];
+    const detail = orderDetailSelect("buyer") as Record<string, unknown>;
+    const listQuery = orderListQuerySelect("buyer") as Record<string, unknown>;
+
+    for (const field of guards) {
+      expect(detail[field]).toBe(true);
+      // The list labels the row from the same fact, so its query has to read it.
+      expect(listQuery[field]).toBe(true);
+      // And the response view must not: the list sends a pick over orderListSelect.
+      expect(orderListSelect("buyer") as Record<string, unknown>).not.toHaveProperty(field);
+    }
+    expect(orderListQuerySelect("seller")).not.toHaveProperty("fundsFrozenAt");
+    expect(orderListQuerySelect("admin")).not.toHaveProperty("fundsFrozenAt");
+  });
+
+  it("tells the buyer's page which refund-sweep guard has stopped the row", async () => {
+    // The page prints "we will try again" on an unverified row, and that sentence is false
+    // the moment one of the sweep's three guards lands. The guards are columns the fold
+    // never sees, so the page is told the answer rather than deriving it; this is the half
+    // that proves the answer is computed from the row. The fixture carries a dispute stamp.
+    const order = await runDetail("user");
+
+    expect(order.refundSweepStopped).toBe("disputeStamp");
   });
 
   it("says the refund was cash when the settlement row exists, and that it failed when the case says so", async () => {
@@ -540,7 +576,9 @@ describe("the buyer's order list", () => {
     expect(select).not.toHaveProperty("items");
     expect(select).not.toHaveProperty("shippingAddressSnapshot");
     expect(select).not.toHaveProperty("paymentIntentId");
-    expect(select).not.toHaveProperty("needsReconciliationAt");
+    // The refund-sweep guards are the exception: the list label is chosen from them, so
+    // the query reads them and the response does not send them (pinned below).
+    expect(select).toHaveProperty("fundsFrozenAt", true);
   });
 
   it("carries the source of the promise, and null when nobody recorded one", async () => {
@@ -642,8 +680,28 @@ describe("the buyer's order list", () => {
     // the list label needs the figure to know which order that is. No other refund
     // figure travels on a list.
     expect(Object.keys(orders[0]).sort()).toEqual(
-      ["createdAt", "deliveryStatus", "discountAmount", "estimatedDeliveryAt", "estimatedDeliverySource", "id", "paymentMethod", "refundFailed", "refundSettledMinor", "refundStatus", "sessionId", "status", "total"].sort(),
+      ["createdAt", "deliveryStatus", "discountAmount", "estimatedDeliveryAt", "estimatedDeliverySource", "id", "paymentMethod", "refundFailed", "refundSettledMinor", "refundStatus", "refundSweepStopped", "sessionId", "status", "total"].sort(),
     );
+  });
+
+  it("labels a stopped row on the list, and says nothing on a row nobody stopped", async () => {
+    // The row the list renders gets the same token the page gets, and the columns it came
+    // from stay on the server: the label is the surface, the stamp's name is not.
+    db.orders.findMany.mockResolvedValue([
+      { ...fullOrderRow(), status: "Cancelled", refundStatus: "pending", needsReconciliationAt: null, fundsFrozenAt: new Date("2026-12-02T09:00:00.000Z") },
+    ]);
+    let orders = await runList();
+    expect(orders[0].refundSweepStopped).toBe("caseHold");
+    expect(orders[0]).not.toHaveProperty("fundsFrozenAt");
+    expect(orders[0]).not.toHaveProperty("chargebackLostAt");
+
+    db.orders.findMany.mockResolvedValue([
+      { ...fullOrderRow(), status: "Cancelled", refundStatus: "pending", needsReconciliationAt: null },
+    ]);
+    orders = await runList();
+    // Null, not absent: the list's shape is fixed, and null is the absence every screen
+    // here is told to expect.
+    expect(orders[0].refundSweepStopped).toBeNull();
   });
 });
 

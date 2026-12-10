@@ -1,4 +1,11 @@
-import { partialRefundNote, partialRefundSentence, refundLineFor } from "./refund-copy";
+import {
+  UNVERIFIED_CASE_HOLD,
+  UNVERIFIED_DISPUTE_STAMP,
+  partialRefundNote,
+  partialRefundSentence,
+  refundLineFor,
+} from "./refund-copy";
+import { refundSweepStopNamed } from "./refund-sweep";
 import { formatEgp, toMinorUnits } from "./currency";
 
 // What an order's events add up to, as one pure function.
@@ -438,6 +445,16 @@ export type OrderStatusContext = {
    */
   totalMajor?: number | null;
   refundMethod?: "card" | "cash" | null;
+  /**
+   * Which of the refund sweep's three guards has stopped this row being asked again.
+   *
+   * It is here for the same reason `cancelledBy` is: the fact is not in the fold, and the
+   * sentence that needs it is chosen in this module. The three guards are columns the log
+   * never sees, so a row in "unverified" that picks up a dispute stamp, a case hold or a
+   * chargeback loss goes on reading "we will try again" - a promise nobody keeps - unless
+   * the caller passes the stop. See @packages/utils/refund-sweep.
+   */
+  refundSweepStopped?: string | null;
 };
 
 export type OrderStatusView = {
@@ -475,18 +492,38 @@ const moneyLineOf = (
     case "unpaid":
     case "paid":
       return [];
-    case "refund_pending":
+    case "refund_pending": {
+      // The same three guards stop a pending row being asked again, and the pending
+      // sentence promises the sweep is still watching it. One sentence per cause, from the
+      // token the caller passes.
+      const stoppedBy = refundSweepStopNamed(ctx.refundSweepStopped);
+      if (stoppedBy === "chargebackLoss") return [refundLineFor("disputed")];
+      if (stoppedBy === "caseHold") return [UNVERIFIED_CASE_HOLD];
+      if (stoppedBy === "disputeStamp") return [UNVERIFIED_DISPUTE_STAMP];
       return [refundLineFor("pending")];
+    }
     case "refund_manual":
       return [refundLineFor("manual")];
     case "disputed":
       return [refundLineFor("disputed")];
-    case "refund_unverified":
+    case "refund_unverified": {
       // The provider could not be read, so the money may already be back and nobody
       // has confirmed it. Its own sentence, and its own arm: without this the state
       // carries a money fact, the page suppresses the column line, and the buyer reads
       // silence - which is cut 2's defect on the state this cut adds.
+      //
+      // Unless the sweep has stopped asking. The retry sentence promises a retry, and the
+      // three guards that take a row out of the sweep are columns the fold never sees, so
+      // the caller passes which one it was. One sentence per cause: a case hold is the
+      // buyer's own case and must not mention the provider, a stamp is the row nobody has
+      // answered on and claims no cause, and a loss is a row the bank has answered on, which
+      // the disputed sentence already describes.
+      const stoppedBy = refundSweepStopNamed(ctx.refundSweepStopped);
+      if (stoppedBy === "chargebackLoss") return [refundLineFor("disputed")];
+      if (stoppedBy === "caseHold") return [UNVERIFIED_CASE_HOLD];
+      if (stoppedBy === "disputeStamp") return [UNVERIFIED_DISPUTE_STAMP];
       return [refundLineFor("unverified")];
+    }
     case "partly_refunded": {
       // #1328's pair, not a second sentence: the settled figure and the total, then
       // the line under it saying when the money shows up. The comparison needs both

@@ -107,6 +107,31 @@ export const refundLineFor = (state: RefundState, method?: "card" | "cash" | nul
   return "There is no refund from us to wait for, because your bank has taken this payment back through a chargeback.";
 };
 
+// The sentences for a refund the sweep will not ask again.
+//
+// A row in "unverified" stops being asked when a dispute stamp, a case hold or a chargeback
+// loss lands on it, and the retry sentence then promises something nobody keeps. The state
+// cannot carry the fact - all three guards are columns the fold never sees - so the sentence
+// has to, and the sentence is selected by the guard that stopped the row.
+//
+// The rule, and it is the reason there are two sentences here and not one: a sentence
+// selected by a token that names the cause has to use the cause. One sentence serving two
+// tokens either names one of them falsely or names none of them usefully, and a buyer's money
+// page is the worst place to do either. A case hold is the buyer's own case and must not
+// mention the provider at all; a dispute stamp is the row where nobody knows yet, so its
+// sentence claims no cause. The third token, a lost chargeback, reads the disputed sentence
+// the vocabulary already has: the provider answered, and that sentence says what happened.
+export const UNVERIFIED_DISPUTE_STAMP =
+  "We cannot finish this refund on our own yet. Our team has it now, and we will not pay it back by hand while they are still checking it.";
+
+export const UNVERIFIED_CASE_HOLD =
+  "Your case is open, so we are holding this refund until it closes.";
+
+// The labels for the list, one per cause. "With our team" is accurate for the row nobody has
+// answered on; it is not accurate for a row the buyer's own case is holding.
+export const WITH_OUR_TEAM_LABEL = "With our team";
+export const HELD_FOR_YOUR_CASE_LABEL = "Held for your case";
+
 /** A short label, for the order list. */
 export const refundLabelFor = (state: RefundState): string => {
   if (state === "refunded") return "Refund issued";
