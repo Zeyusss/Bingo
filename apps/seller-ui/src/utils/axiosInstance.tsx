@@ -3,6 +3,7 @@ import { requestManager, RequestOptions } from './requestManager';
 import { refreshRecoveryMessage, refreshWasRefused } from '@packages/utils/http/refresh-outcome';
 import { clearSessionRecoveryNotice, setSessionRecoveryNotice } from './session-recovery';
 import { CSRF_HEADER, csrfHeadersFor, isCsrfFailure, withCsrfRetry } from '@packages/libs/auth/csrf-client';
+import { claimReauthReplay, reauthReasonOf, requestReauth } from './reauth-prompt';
 
 
 declare module 'axios' {
@@ -141,6 +142,15 @@ axiosInstance.interceptors.response.use(
         ...csrfHeadersFor('seller', originalRequest.method),
       };
       return axiosInstance(originalRequest);
+    }
+
+    // A money route refused for want of a recent password: ask once, then replay the
+    // request once. claimReauthReplay marks the request before the prompt opens, so a
+    // second 403 on the replay - a different rule, or a marker that did not stick - is a
+    // real refusal that reaches the caller instead of prompting again.
+    if (claimReauthReplay(error, originalRequest)) {
+      const confirmed = await requestReauth(reauthReasonOf(error));
+      if (confirmed) return axiosInstance(originalRequest);
     }
 
     const is401 = error.response?.status === 401;

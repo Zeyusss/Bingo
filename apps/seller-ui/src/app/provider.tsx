@@ -7,6 +7,7 @@ import { createQueryClient } from "../utils/queryConfig";
 import { ToastProvider } from "../shared/components/providers/ToastProvider";
 import useSeller from "../hooks/useSeller";
 import { WebSocketProvider } from "../context/web-socket-context";
+import ReauthPrompt from "../shared/components/ReauthPrompt";
 
 const Providers = ({ children }: { children: React.ReactNode }) => {
   const [queryClient] = React.useState(() => createQueryClient());
@@ -17,6 +18,10 @@ const Providers = ({ children }: { children: React.ReactNode }) => {
         <ProvidersWithWebSocket>
         {children}
         </ProvidersWithWebSocket>
+        {/* One prompt for every money route: it renders nothing until a write is refused
+            for want of a recent password, and the interceptor that opens it replays the
+            request afterwards. */}
+        <ReauthPrompt />
         {process.env.NODE_ENV === "development" && <ReactQueryDevtools initialIsOpen={false} />}
       </ToastProvider>
     </QueryClientProvider>

@@ -888,9 +888,15 @@ export const REAUTH_WINDOW_MINUTES = 15;
 /**
  * Whether the caller re-authenticated recently enough to change a destination.
  *
- * The app has no re-authentication step of its own yet (no password re-entry route, no
- * recent-auth middleware), so this states the rule the route has to meet rather than
- * pretending a weaker check is one: a caller with no recorded re-authentication is refused.
+ * The step this rule needs exists, and this comment used to say it did not. The seller
+ * confirms the password at POST /re-auth-seller (reAuthSeller in
+ * apps/auth-service/src/controllers/auth/password.ts: it compares against the stored hash
+ * and writes the marker), the marker lives in Redis per session for fifteen minutes
+ * (packages/libs/auth/recent-reauth.ts), requireRecentReauth
+ * (packages/middleware/requireRecentReauth.ts) reads it on every money route, and
+ * seller-ui answers its 403 with one password prompt and replays the request. So a caller
+ * with no marker is refused because the seller has not confirmed - not because there is no
+ * way to.
  */
 export const reauthRefusal = (input: { lastAuthAt?: Date | string | null; now?: Date }): string | null => {
   if (!input.lastAuthAt) return "Confirm your password before changing where your money is sent.";
