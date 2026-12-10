@@ -3,7 +3,7 @@
 jest.mock("stripe", () => class StripeMock {}, { virtual: true });
 jest.mock("@packages/libs/redis", () => ({
   __esModule: true,
-  default: { get: jest.fn(), del: jest.fn(), set: jest.fn() },
+  default: { get: jest.fn(), del: jest.fn(), set: jest.fn(), hget: jest.fn(), hset: jest.fn() },
 }));
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
@@ -919,6 +919,27 @@ describe("a closed event that contradicts the dispute record", () => {
       where: { disputeId: "dp_1", orderId: { in: ["o1"] } },
       select: { orderId: true, state: true },
     });
+  });
+
+
+  it("puts the refused close on the reconciliation queue, not only in the marker and the log", async () => {
+    // The Redis marker makes Stripe's retry a no-op, and the log line is not something a
+    // person reads. The queue is the hash an admin looks at, and every other
+    // needs-reconciliation branch in this file writes to it.
+    recorded("lost");
+
+    await closed("won");
+
+    expect(cache.hset).toHaveBeenCalledWith(
+      expect.any(String),
+      "evt_d1",
+      expect.stringContaining("dispute-closed-contradiction"),
+    );
+    expect(cache.hset).toHaveBeenCalledWith(
+      expect.any(String),
+      "evt_d1",
+      expect.stringContaining("o1"),
+    );
   });
 
   it("still applies a close over a dispute that is only open", async () => {

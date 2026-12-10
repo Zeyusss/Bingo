@@ -1572,6 +1572,17 @@ export const createOrder = async (
             `Stripe ${event.type} ${dispute.id} on payment ${intentId} reports "${status}", but ${alreadyRecorded}, so it contradicts the decision already recorded and was not applied. Only charge.dispute.funds_reinstated takes a loss off a dispute. The dispute row, the orders' loss columns, the seller's wallet and the shipping gate are unchanged. Needs a person.`
           );
           await redis.set(`stripe-event:${event.id}`, "needs-reconciliation", "EX", 86400);
+          // The Redis marker only makes Stripe's retry a no-op; it is not a record a
+          // person reads. Every other needs-reconciliation branch in this file also puts
+          // the event on the reconciliation queue, which is the hash an admin actually
+          // looks at - without this the order sits in the wrong state, the retry is
+          // swallowed, and the only trace of why is a log line.
+          await recordReconciliation({
+            eventId: event.id,
+            intentId,
+            kind: "dispute-closed-contradiction",
+            orderIds: contradicting.map((row) => row.orderId),
+          });
           return res.status(200).json({ received: true });
         }
       }
