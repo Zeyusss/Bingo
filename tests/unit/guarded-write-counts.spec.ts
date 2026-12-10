@@ -207,8 +207,14 @@ const settleDeps = (overrides: any = {}) => {
     notifications: { create: jest.fn().mockResolvedValue({}) },
   };
   // The status write and the seller's reversal are one commit now, so the injected client
-  // must be able to open a transaction and hand its own tables back to it.
-  prisma.$transaction = jest.fn(async (fn: any) => fn(prisma));
+  // must be able to open a transaction - and the callback is handed a client of its own,
+  // through the shared double, so a write that reaches this fixture while its transaction
+  // is open is recorded rather than reading as a write inside it.
+  const double = transactionDouble(prisma, { mode: "record" });
+  prisma.$transaction = jest.fn(double.$transaction);
+  // The client the callback is handed, for the identity assertion below: the double
+  // proxies the fixture, so the writer receives a proxy rather than the fixture itself.
+  prisma.__tx = double.tx;
   return {
     prisma,
     refundAlreadyIssued: jest.fn().mockResolvedValue("not-issued"),
@@ -287,7 +293,11 @@ describe("row 596, second half: the reconciled-refund log follows the same count
     // transaction rather than the plain client.
     const writer = require("../../apps/order-service/src/utils/seller-ledger-write");
     expect(writer.syncSellerLedgerInTransaction).toHaveBeenCalled();
-    expect(writer.syncSellerLedgerInTransaction.mock.calls[0][1]).toBe(deps.prisma);
+    // The client the writer was handed is the transaction's, not the fixture: the double
+    // proxies the fixture so a write escaping the transaction can be told apart from one
+    // inside it. Asserting object identity with the fixture tested the proxy rather than
+    // the intent, which is that the writer runs on the transaction.
+    expect(writer.syncSellerLedgerInTransaction.mock.calls[0][1]).toBe(deps.prisma.__tx);
     expect(deps.prisma.notifications.create).toHaveBeenCalledTimes(1);
   });
 });
