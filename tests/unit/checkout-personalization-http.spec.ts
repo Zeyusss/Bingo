@@ -81,6 +81,11 @@ jest.mock("apps/order-service/src/middleware/rateLimiter", () => {
     // module has to hand them is the constants, not the instances.
     CASE_BUYER_LIMIT: { prefix: "order-case-buyer", windowMs: 3_600_000, max: 30, message: "Too many case requests." },
     CASE_SELLER_LIMIT: { prefix: "order-case-seller", windowMs: 3_600_000, max: 60, message: "Too many help request actions." },
+    // The admin's read bucket, added when the case read got one of its own. This factory
+    // lists every constant the routes file reads at import time, so a new export that is
+    // missing here does not fail an assertion - it fails the import, and the whole suite
+    // does not run.
+    CASE_ADMIN_READ_LIMIT: { prefix: "order-case-admin-read", windowMs: 3_600_000, max: 600, message: "Too many case reads from this account." },
     createRateLimiter: () => passthrough,
     couponRateLimiter: passthrough,
     caseAdminRateLimiter: passthrough,
