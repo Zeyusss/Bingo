@@ -429,9 +429,12 @@ it("gives the coupon use back to the buyer's allowance when the team cancels", a
   const res = await cancel();
 
   expect(res.status).toBe(200);
+  // The read carries the row's own id and key, not just the coupon: the undo
+  // restores the rows this cancel released, and it can only do that from what
+  // was read here.
   expect(tx.coupon_redemptions.findMany).toHaveBeenCalledWith({
     where: { orderId: oid, userId: "buyer-1" },
-    select: { id: true, couponId: true, createdAt: true },
+    select: { id: true, couponId: true, createdAt: true, dedupeKey: true },
   });
   expect(tx.coupon_user_usage.updateMany).toHaveBeenCalledWith({
     where: { couponId: "code-1", userId: "buyer-1", count: { gt: 0 } },
