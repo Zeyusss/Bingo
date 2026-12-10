@@ -149,8 +149,23 @@ export const disputeStampSweepWhere = () => ({
 });
 
 /**
+ * How far back the second pass asks about orders.
+ *
+ * Card-network policy rather than a fact this repo knows: most chargeback reason codes run
+ * about 120 days from the transaction, and this takes that with sixty days of margin, because
+ * a window is not a promise that no dispute arrives after it and the cost of missing one is a
+ * payment a person pays by hand with no stamp on it. It is not a guarantee either way; it is
+ * the bound that makes the pass's class finite, and a finite class is what lets a cycle
+ * finish. Raising it is one edit: a row it newly covers simply becomes eligible on the next
+ * run, and nothing has to be backfilled.
+ */
+export const DISPUTE_STAMP_WINDOW_DAYS = 180;
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
  * The second pass: every order whose refund status is outside the queue the first pass asks
- * about, and no stamp or loss on the order.
+ * about, inside the window a dispute can still arrive in, and no stamp or loss on the order.
  *
  * The loss is booked where a person closes the row, not by the dispute handler: the handler
  * never writes `chargebackLostAt` at all - it only clears it on a win - and the one writer in
@@ -168,7 +183,7 @@ export const disputeStampSweepWhere = () => ({
  * number of rows this where matches in total, not only the number taken - so a queue that is
  * falling behind says so instead of just taking a week to come round.
  */
-export const disputeStampSweepOutsideQueueWhere = () => {
+export const disputeStampSweepOutsideQueueWhere = (now: Date) => {
   const { refundStatus: _queued, AND, ...rest } = disputeStampSweepWhere();
   return {
     ...rest,
@@ -199,6 +214,11 @@ export const disputeStampSweepOutsideQueueWhere = () => {
           ...unset("refundStatus").OR,
         ],
       },
+      // The window, in the same AND array. Without it the class is every paid order ever, the
+      // cycle never completes, and the older half of the history is never asked about again -
+      // which nobody would notice, because the pass would keep reporting work it did.
+      // `@@index([status, createdAt])` is what makes this a range read.
+      { createdAt: { gte: new Date(now.getTime() - DISPUTE_STAMP_WINDOW_DAYS * DAY_MS) } },
     ],
   };
 };
@@ -296,8 +316,11 @@ const disputeReader = (deps: DisputeStampSweepDeps): DisputeStampSweepDeps["disp
  */
 export type DisputeStampSweepPass = {
   page?: number;
-  /** The rows this pass asks about. Defaults to the queued refund class. */
-  where?: () => Record<string, any>;
+  /**
+   * The rows this pass asks about, built from the clock the pass reads. Defaults to the queued
+   * refund class, which has no window: a queued refund is a queue, not a history.
+   */
+  where?: (now: Date) => Record<string, any>;
   /** What the pass is, in its own log line. The two passes are read side by side. */
   label?: string;
 };
@@ -318,14 +341,17 @@ export const stampDisputesTheWebhookMissed = async (
   const label = options.label ?? "queued refund rows";
   const now = deps.now ? deps.now() : new Date();
   const disputes = disputeReader(deps);
+  // One clock for the bound and for the stamps, so a run's window and its writes cannot be
+  // computed from two different moments.
+  const whereAt = () => where(now);
 
   // How deep this pass's own queue is, every run, whether or not the page is full. The page
   // size is a bound chosen without data; this number is what turns it into something a week
   // of runs can revise, because a pass that takes its page out of a queue growing faster than
   // it drains shows up here as a number going up rather than as rows that quietly age.
-  const depth = await deps.orders.count({ where: where() });
+  const depth = await deps.orders.count({ where: whereAt() });
 
-  const queued = await disputeStampSweepPage(deps, page, where);
+  const queued = await disputeStampSweepPage(deps, page, whereAt);
   if (queued.length === 0) {
     deps.logger.info(
       `[dispute-stamp-sweep] ${label}: ${depth} candidate row(s) in total, none on this page; nothing to ask.`
@@ -462,6 +488,6 @@ export const stampDisputesOutsideTheRefundQueue = (
 ) =>
   stampDisputesTheWebhookMissed(deps, {
     ...options,
-    where: disputeStampSweepOutsideQueueWhere,
+    where: (now: Date) => disputeStampSweepOutsideQueueWhere(now),
     label: "rows outside the refund queue",
   });

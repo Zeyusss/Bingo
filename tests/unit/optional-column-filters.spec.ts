@@ -564,7 +564,7 @@ describe("the second dispute-stamp pass's status class", () => {
   // rows its own where matched. That is the whole reason the two can share
   // `sweepAttemptedAt` without pushing each other's rows back.
   it("asks for every status outside the queued class, and for an absent column as well", () => {
-    const outside: any = disputeStampSweepOutsideQueueWhere();
+    const outside: any = disputeStampSweepOutsideQueueWhere(new Date("2026-12-10T00:00:00Z"));
     const queued: any = disputeStampSweepWhere();
 
     expect(queued.refundStatus).toEqual({
@@ -587,6 +587,9 @@ describe("the second dispute-stamp pass's status class", () => {
           { refundStatus: { isSet: false } },
         ],
       },
+      // The window arm, computed from the clock the pass is given rather than from a literal:
+      // 180 days before 2026-12-10.
+      { createdAt: { gte: new Date("2026-06-13T00:00:00Z") } },
     ]);
     expect(bareNullArms(outside)).toEqual([]);
     // `NOT: { refundStatus: { in: [...] } }` matches no row when the field is absent, which is

@@ -2,6 +2,7 @@ import {
   DISPUTE_STAMP_SWEEP_DISPUTES,
   DISPUTE_STAMP_SWEEP_PAGE,
   disputeStatusIsWin,
+  DISPUTE_STAMP_WINDOW_DAYS,
   stampDisputesOutsideTheRefundQueue,
   stampDisputesTheWebhookMissed,
 } from "../../apps/order-service/src/utils/dispute-stamp-sweep";
@@ -430,5 +431,38 @@ describe("the second pass over the rows outside the refund queue", () => {
       expect(where.refundStatus).toBeUndefined();
       expect(where.OR).toBeUndefined();
     }
+  });
+});
+
+describe("the second pass's window", () => {
+  // The class outside the refund queue is every paid order ever, so without a bound its cycle
+  // never completes and the older half of the history is never asked about again. The bound is
+  // read off the pass's own clock, and the two sides are asserted by applying the clause the
+  // pass passes rather than by a literal date: a case that would pass with the arm removed is
+  // not a case for the arm.
+  const DAY = 24 * 60 * 60 * 1000;
+  const boundOf = (where: any): Date | undefined =>
+    (where?.AND ?? []).map((arm: any) => arm?.createdAt?.gte).find((value: any) => value instanceof Date);
+
+  it("asks about a row inside the window and not about one outside it", async () => {
+    const { deps, findMany } = makeDeps([]);
+
+    await stampDisputesOutsideTheRefundQueue(deps);
+
+    const where = findMany.mock.calls[0][0].where;
+    const bound = boundOf(where);
+    expect(bound).toBeInstanceOf(Date);
+    expect(bound).toEqual(new Date(now.getTime() - DISPUTE_STAMP_WINDOW_DAYS * DAY));
+    // Two rows, the same order otherwise: the one inside the window is eligible, the one a day
+    // past it is not.
+    const inside = { createdAt: new Date(now.getTime() - (DISPUTE_STAMP_WINDOW_DAYS - 1) * DAY) };
+    const outside = { createdAt: new Date(now.getTime() - (DISPUTE_STAMP_WINDOW_DAYS + 1) * DAY) };
+    expect(inside.createdAt >= bound!).toBe(true);
+    expect(outside.createdAt >= bound!).toBe(false);
+  });
+
+  it("names the window in days, because it is a policy number and not a fact this repo knows", () => {
+    // Raised, it is one edit: the rows it newly covers become eligible on the next run.
+    expect(DISPUTE_STAMP_WINDOW_DAYS).toBe(180);
   });
 });
