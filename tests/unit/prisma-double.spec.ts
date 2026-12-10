@@ -229,3 +229,89 @@ describe("the two forms, and the branch a case asserts", () => {
     ).toThrow();
   });
 });
+
+describe("query arguments the double does not implement", () => {
+  // Measured on a three-row seed: `skip: 2` answered all three rows, `skip: 1, take: 1`
+  // answered o1, `cursor: { id: "o2" }` answered o1, and `distinct: ["status"]` answered
+  // three rows where two statuses exist. Each of those is a read the case never made, and
+  // a paging or de-duplicating spec written on top of one would be green on a lie.
+  const schema = { orders: ["id", "status"] };
+  const seed = {
+    orders: [
+      { id: "o1", status: "paid" },
+      { id: "o2", status: "paid" },
+      { id: "o3", status: "refunded" },
+    ],
+  };
+
+  it("refuses skip rather than answering the rows a real client would have skipped", async () => {
+    const db = prismaDouble(schema, seed);
+    await expect(db.client.orders.findMany({ skip: 2 })).rejects.toThrow(
+      /does not implement the `skip` query argument/,
+    );
+    // findFirst and count take the same argument, so they refuse it for the same reason.
+    await expect(db.client.orders.findFirst({ skip: 1 })).rejects.toThrow(
+      /does not implement the `skip` query argument/,
+    );
+    await expect(db.client.orders.count({ skip: 1 })).rejects.toThrow(
+      /does not implement the `skip` query argument/,
+    );
+  });
+
+  it("refuses cursor, because the answer depends on where the read starts", async () => {
+    const db = prismaDouble(schema, seed);
+    await expect(
+      db.client.orders.findMany({ cursor: { id: "o2" }, take: 1 }),
+    ).rejects.toThrow(/does not implement the `cursor` query argument/);
+    await expect(db.client.orders.findFirst({ cursor: { id: "o2" } })).rejects.toThrow(
+      /does not implement the `cursor` query argument/,
+    );
+    await expect(db.client.orders.count({ cursor: { id: "o2" } })).rejects.toThrow(
+      /does not implement the `cursor` query argument/,
+    );
+  });
+
+  it("refuses distinct, because it would have to de-duplicate rows it returns whole", async () => {
+    const db = prismaDouble(schema, seed);
+    await expect(db.client.orders.findMany({ distinct: ["status"] })).rejects.toThrow(
+      /does not implement the `distinct` query argument/,
+    );
+    await expect(db.client.orders.findFirst({ distinct: ["status"] })).rejects.toThrow(
+      /does not implement the `distinct` query argument/,
+    );
+    await expect(db.client.orders.count({ distinct: ["status"] })).rejects.toThrow(
+      /does not implement the `distinct` query argument/,
+    );
+  });
+});
+
+describe("a transaction that throws", () => {
+  // Measured before this case existed: a write inside a throwing $transaction stayed
+  // written, so the retry cases built on this double would have run on top of the failed
+  // attempt's rows and been green on a fake.
+  const schema = { orders: ["id", "status"] };
+  const seed = { orders: [{ id: "o1", status: "paid" }] };
+
+  it("discards the attempt's writes, so a retry starts from the rows the attempt found", async () => {
+    const db = prismaDouble(schema, seed);
+
+    await expect(
+      db.client.$transaction(async (tx: any) => {
+        await tx.orders.updateMany({ where: { id: "o1" }, data: { status: "refunded" } });
+        throw Object.assign(new Error("write conflict"), { code: "P2034" });
+      }),
+    ).rejects.toThrow("write conflict");
+
+    expect(db.rows.orders[0].status).toBe("paid");
+    // The attempt is still in the record: what was tried is not rolled back, only the rows.
+    expect(db.journal).toContain("orders.updateMany@tx");
+  });
+
+  it("keeps a committed transaction's writes, so the rollback is not a blanket undo", async () => {
+    const db = prismaDouble(schema, seed);
+    await db.client.$transaction(async (tx: any) => {
+      await tx.orders.updateMany({ where: { id: "o1" }, data: { status: "refunded" } });
+    });
+    expect(db.rows.orders[0].status).toBe("refunded");
+  });
+});

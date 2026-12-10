@@ -387,6 +387,13 @@ describe("row 596: settlePendingRefund reads the count of the write that records
     expect(deps.logger.error).toHaveBeenCalledWith(
       expect.stringContaining("refundedMinor was not written and the buyer was not told"),
     );
+    // The guard's real job, and the only line here that can see it: the ledger sync after
+    // the write does not run for a refund this run did not record. Without this assertion
+    // the case is green with the guard deleted - processRefund moved the row, so the
+    // updateMany matches nothing with or without the guard, the count reads 0 either way,
+    // and only the call that follows the count tells the two apart.
+    const writer = require("../../apps/order-service/src/utils/seller-ledger-write");
+    expect(writer.syncSellerLedgerInTransaction).not.toHaveBeenCalled();
   });
 
   it("still tells the buyer when the same write lands", async () => {
