@@ -68,6 +68,11 @@ import {
   alertRefundJobFailure,
   settlePendingRefund,
 } from "../../apps/order-service/src/jobs/order-lifecycle.job";
+import {
+  UNVERIFIED_REFUND_ESCALATED_NOTE,
+  UNVERIFIED_REFUND_NOTE,
+  refundVerifyPatienceMs,
+} from "../../apps/order-service/src/utils/settle-pending-refund";
 import { noCaseHoldsTheMoney } from "../../apps/order-service/src/utils/case-rules";
 import { chargebackLossAbsentWhere } from "@packages/utils/reconciliation-chargeback";
 import { unset } from "@packages/libs/mongo/unset";
@@ -101,6 +106,7 @@ const makeOrder = (overrides: any = {}) => ({
   updatedAt: cancelledAt,
   refundAttempts: null,
   refundLastAttemptAt: null,
+  stateVersion: 7,
   // A row that can actually exist: the cancel path committed the whole total as
   // a reservation, and recorded what a person still has to send. A fixture
   // without refundedMinor made the old subtraction look right.
@@ -125,7 +131,19 @@ jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
 
 const makeDeps = (overrides: any = {}) => {
   const prisma: any = {
-    orders: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+    orders: {
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      // The event writer reads the sequence it is about to write under.
+      findUnique: jest.fn().mockResolvedValue({ stateVersion: 2 }),
+    },
+    // The unverified transition appends an event in the same transaction as its
+    // column write, so the double has to carry the log - otherwise this file is
+    // asserting against a fake that could not run the real path.
+    order_events: {
+      findUnique: jest.fn().mockResolvedValue(null),
+      findFirst: jest.fn().mockResolvedValue(null),
+      create: jest.fn().mockResolvedValue({}),
+    },
     users: { findFirst: jest.fn().mockResolvedValue({ id: "admin-1" }) },
     notifications: { create: jest.fn().mockResolvedValue({}) },
   };
@@ -170,7 +188,7 @@ describe("settlePendingRefund", () => {
     await settlePendingRefund(makeOrder(), deps);
     expect(statusWrites(deps)).toEqual([
       {
-        where: { id: "order-1", refundStatus: "pending" },
+        where: { id: "order-1", refundStatus: { in: ["pending", "unverified"] } },
         data: {
           refundStatus: "refunded",
           refundedMinor: 100_00,
@@ -215,7 +233,7 @@ describe("settlePendingRefund", () => {
     // about a wait that is over.
     expect(statusWrites(deps)).toEqual([
       {
-        where: { id: "order-1", refundStatus: "pending" },
+        where: { id: "order-1", refundStatus: { in: ["pending", "unverified"] } },
         data: {
           refundStatus: "refunded",
           refundedMinor: 100_00,
@@ -386,6 +404,11 @@ describe("settlePendingRefund", () => {
     // is the same write that says why.
     expect(statusWrites(deps)).toEqual([
       {
+        // Keyed on "pending" alone, and that is the design: this write hands the row
+        // to a person to settle by hand, and an unverified row is one nobody could
+        // read. Accepting it here would turn "we could not ask" into "pay this by
+        // hand" after a day, on money that may already be back. Unverified has its
+        // own escalation and keeps being retried.
         where: { id: "order-1", refundStatus: "pending" },
         data: {
           refundStatus: "manual",
@@ -550,7 +573,7 @@ describe("settlePendingRefund", () => {
     // have been taken. "No paymentIntentId on record" is not evidence the buyer never
     // paid - it is evidence this build cannot find out.
     const [cardWrite] = statusWrites(deps);
-    expect(cardWrite.where).toEqual({ id: "order-1", refundStatus: "pending" });
+    expect(cardWrite.where).toEqual({ id: "order-1", refundStatus: { in: ["pending", "unverified"] } });
     expect(cardWrite.data).toMatchObject({
       refundStatus: "manual",
       refundNote:
@@ -561,8 +584,12 @@ describe("settlePendingRefund", () => {
     expect(cardWrite.data).not.toHaveProperty("refundedMinor");
     expect(cardWrite.data).not.toHaveProperty("refundOwedMinor");
     // The admin is told to check. The buyer is told nothing: a manual promise here would
-    // commit the platform to money nobody has established is owed.
-    expect(titles(deps)).toEqual(["Cancelled order refund needs manual settling"]);
+    // commit the platform to money nobody has established is owed. The title says
+    // "check", not "settle", because this branch does not establish that the buyer was
+    // charged and a settlement here pays money nobody can show is owed.
+    expect(titles(deps)).toEqual([
+      "Cancelled order: no refund at the provider - check before settling",
+    ]);
   });
 });
 
@@ -782,7 +809,11 @@ describe("the refund sweep's selection", () => {
 
     const where = findMany().mock.calls[0][0].where;
     expect(where.status).toBe("Cancelled");
-    expect(where.refundStatus).toBe("pending");
+    // "unverified" is in the list on purpose: a provider nobody could read is a
+    // question to ask again, and the only way the sweep asks it again is by
+    // selecting the row. It is still not the same as "pending" - the two are told
+    // apart inside the settle step, where the provider is actually asked.
+    expect(where.refundStatus).toEqual({ in: ["pending", "unverified"] });
     // Past the wait, so a refund the provider is still working on is not retried
     // every half hour.
     expect(where.updatedAt.lt).toBeInstanceOf(Date);
@@ -862,5 +893,287 @@ describe("a refund request the provider refuses", () => {
 
     expect(deps.logger.error.mock.calls.flat().join(" ")).toContain("a person has to send it");
     expect(deps.prisma.notifications.create).toHaveBeenCalled();
+  });
+});
+
+// A provider nobody could read is a question, not a settlement.
+//
+// Two orders in a live run carried the same columns and the same owed amount, and
+// the only difference was a sentence in refundNote that the sweep overwrites on the
+// next failed attempt: one had had its refund refused, the other had had its provider
+// read throw a 500. "The money is owed, send it" and "we do not know, ask again" are
+// different instructions, and one of them pays a buyer twice. These cases pin the
+// state that carries the second one.
+describe("an unverified refund", () => {
+  const unreadAnswer = () => ({
+    refunded: false,
+    pending: false,
+    manual: true,
+    manualReason: "provider-unreadable" as const,
+    message: "The payment provider could not be read, so no refund was sent.",
+  });
+
+  it("records the unread provider as its own state, not as a hand settlement", async () => {
+    const deps = makeDeps({ processRefund: jest.fn().mockResolvedValue(unreadAnswer()) });
+
+    const result = await settlePendingRefund(makeOrder(), deps);
+
+    expect(result.state).toBe("pending");
+    // The claim is the transition itself: "pending", not "pending or unverified".
+    // A claim that also matched an already-unverified row would append the event on
+    // every pass and move the clock the escalation reads.
+    expect(statusWrites(deps)).toEqual([
+      {
+        where: { id: "order-1", refundStatus: "pending" },
+        data: {
+          refundStatus: "unverified",
+          refundNote: UNVERIFIED_REFUND_NOTE,
+          // The writer's own two fields: the row moves under a stateVersion claim and
+          // records when its last event was.
+          stateVersion: { increment: 1 },
+          lastEventAt: expect.any(Date),
+        },
+      },
+    ]);
+    // And the fact is in the log, once, keyed on the transition.
+    expect(deps.prisma.order_events.create).toHaveBeenCalledTimes(1);
+    expect(deps.prisma.order_events.create.mock.calls[0][0].data).toEqual(
+      expect.objectContaining({
+        orderId: "order-1",
+        kind: "refund_unverified",
+        actorType: "system",
+        idempotencyKey: "refund_unverified:order-1:pending-to-unverified:7",
+      }),
+    );
+    // The write must not be a "manual" one: that is the state a person settles from.
+    expect(statusWrites(deps).some((w: any) => w.data.refundStatus === "manual")).toBe(false);
+  });
+
+  it("carries an operator sentence that names the action and never instructs a payment", async () => {
+    expect(UNVERIFIED_REFUND_NOTE).toContain("Ask the provider again");
+    expect(UNVERIFIED_REFUND_NOTE).not.toMatch(/settle it by hand|pay it|send the money/i);
+    // And it is not the refusal sentence, which is the whole reason the two orders
+    // in the live run were told apart by copy alone.
+    expect(UNVERIFIED_REFUND_NOTE).not.toContain("The provider refused this refund");
+  });
+
+  it("tells a person once the wait is past what the amount is worth, and keeps asking", async () => {
+    const deps = makeDeps({ processRefund: jest.fn().mockResolvedValue(unreadAnswer()) });
+    // A row an earlier pass already marked unverified, still unread, 20,000 EGP and
+    // three hours past that pass: past the two-hour band for this size.
+    const order = makeOrder({
+      total: 20_000,
+      refundStatus: "unverified",
+      updatedAt: new Date(Date.now() - 3 * HOUR),
+      refundNote: UNVERIFIED_REFUND_NOTE,
+    });
+    // The row has been unverified since the pass that marked it, three hours ago.
+    deps.prisma.order_events.findFirst.mockResolvedValue({ at: new Date(Date.now() - 3 * HOUR) });
+
+    const result = await settlePendingRefund(order, deps);
+
+    expect(result.state).toBe("pending");
+    // Its own title, and it is the point of the escalation: an operator reading only
+    // the list must not be told to settle money the provider may already have returned.
+    expect(titles(deps)).toEqual(["Refund could not be verified - do not settle by hand"]);
+    // The state does not move to "manual": that is the double pay.
+    expect(statusWrites(deps).every((w: any) => w.data.refundStatus !== "manual")).toBe(true);
+    // The escalation is a marker, so a second pass on the same row says nothing more.
+    const escalated = deps.prisma.orders.updateMany.mock.calls
+      .map((call: any[]) => call[0])
+      .filter((arg: any) => arg.data?.refundNote === UNVERIFIED_REFUND_ESCALATED_NOTE);
+    expect(escalated).toEqual([
+      {
+        where: { id: "order-1", refundStatus: "unverified", refundNote: UNVERIFIED_REFUND_NOTE },
+        data: { refundNote: UNVERIFIED_REFUND_ESCALATED_NOTE },
+      },
+    ]);
+  });
+
+  it("is asked again on every pass, without spending the row's attempts on an outage", async () => {
+    const deps = makeDeps({ processRefund: jest.fn().mockResolvedValue(unreadAnswer()) });
+    // Four attempts already spent and a backoff that has run out: a pending row would
+    // be left alone here for good, which is why an unverified one must not be.
+    const order = makeOrder({
+      refundStatus: "unverified",
+      refundAttempts: 4,
+      refundNote: UNVERIFIED_REFUND_NOTE,
+      refundLastAttemptAt: new Date(Date.now() - 30 * MINUTE),
+    });
+
+    const result = await settlePendingRefund(order, deps);
+
+    expect(result.state).toBe("pending");
+    expect(deps.processRefund).toHaveBeenCalledTimes(1);
+    // No attempt claimed: nothing that writes refundAttempts for this row.
+    const attemptWrites = deps.prisma.orders.updateMany.mock.calls
+      .map((call: any[]) => call[0])
+      .filter((arg: any) => arg.data && "refundAttempts" in arg.data);
+    expect(attemptWrites).toEqual([]);
+  });
+
+  it("dates the escalation off the event, not off the row's own last write", async () => {
+    const deps = makeDeps({ processRefund: jest.fn().mockResolvedValue(unreadAnswer()) });
+    // The row was written a moment ago - every pass writes it, and orders.updatedAt is
+    // @updatedAt - while the event that dates the state is three hours old. A clock
+    // read off the row would say "just marked" forever and nobody would ever be told.
+    const order = makeOrder({
+      total: 20_000,
+      refundStatus: "unverified",
+      refundNote: UNVERIFIED_REFUND_NOTE,
+      updatedAt: new Date(),
+      refundLastAttemptAt: new Date(),
+    });
+    deps.prisma.order_events.findFirst.mockResolvedValue({ at: new Date(Date.now() - 3 * HOUR) });
+
+    const result = await settlePendingRefund(order, deps);
+
+    expect(result.state).toBe("pending");
+    expect(titles(deps)).toEqual(["Refund could not be verified - do not settle by hand"]);
+  });
+
+  it("keeps waiting while the event is younger than the band, however old the last attempt", async () => {
+    const deps = makeDeps({ processRefund: jest.fn().mockResolvedValue(unreadAnswer()) });
+    // The mirror of the case above: an old attempt on a row marked ten minutes ago is
+    // not an escalation, and a clock that took the later of the two row timestamps
+    // would have read three hours and told a person about a row it had just marked.
+    const order = makeOrder({
+      total: 20_000,
+      refundStatus: "unverified",
+      refundNote: UNVERIFIED_REFUND_NOTE,
+      updatedAt: new Date(),
+      refundLastAttemptAt: new Date(Date.now() - 3 * HOUR),
+    });
+    deps.prisma.order_events.findFirst.mockResolvedValue({ at: new Date(Date.now() - 10 * MINUTE) });
+
+    const result = await settlePendingRefund(order, deps);
+
+    expect(result.state).toBe("pending");
+    expect(titles(deps)).toEqual([]);
+  });
+
+  it("appends no second event on a pass that finds the row already unverified", async () => {
+    const deps = makeDeps({ processRefund: jest.fn().mockResolvedValue(unreadAnswer()) });
+    const order = makeOrder({
+      total: 20_000,
+      refundStatus: "unverified",
+      refundNote: UNVERIFIED_REFUND_NOTE,
+      refundLastAttemptAt: new Date(Date.now() - 30 * MINUTE),
+    });
+    deps.prisma.order_events.findFirst.mockResolvedValue({ at: new Date(Date.now() - 30 * MINUTE) });
+
+    await settlePendingRefund(order, deps);
+
+    // One event per transition, so the clock cannot be moved by a later pass.
+    expect(deps.prisma.order_events.create).not.toHaveBeenCalled();
+  });
+
+  it("tells the person once and then keeps asking, so the buyer's retry stays true", async () => {
+    const deps = makeDeps({ processRefund: jest.fn().mockResolvedValue(unreadAnswer()) });
+    // A row already escalated: past the band, carrying the escalated marker.
+    const order = makeOrder({
+      total: 20_000,
+      refundStatus: "unverified",
+      refundNote: UNVERIFIED_REFUND_ESCALATED_NOTE,
+      updatedAt: new Date(Date.now() - 5 * HOUR),
+    });
+    deps.prisma.order_events.findFirst.mockResolvedValue({ at: new Date(Date.now() - 5 * HOUR) });
+
+    // The double answers the guard the way the database would: a write that matches
+    // on the plain note finds nothing on a row already carrying the marker.
+    deps.prisma.orders.updateMany.mockImplementation(async (arg: any) =>
+      arg?.where?.refundNote ? { count: 0 } : { count: 1 },
+    );
+
+    const result = await settlePendingRefund(order, deps);
+
+    expect(result.state).toBe("pending");
+    // Still asked: the sweep keeps its question to the provider after the escalation.
+    expect(deps.processRefund).toHaveBeenCalledTimes(1);
+    // Not told again, and the marker is not overwritten back to the plain note -
+    // that rewrite is what would make the escalation fire on every pass.
+    expect(titles(deps)).toEqual([]);
+    // The escalation is attempted again and matches nothing (that is the guard doing
+    // its job), and crucially the plain note is never written back over the marker.
+    const plainNoteWrites = deps.prisma.orders.updateMany.mock.calls
+      .map((call: any[]) => call[0])
+      .filter((arg: any) => arg.data?.refundNote === UNVERIFIED_REFUND_NOTE);
+    expect(plainNoteWrites).toEqual([]);
+  });
+
+  it("waits longer for money that is worth less waiting for", () => {
+    // The bands, at their edges: the sweep fires every 30 minutes, so each band is a
+    // multiple of the cadence rather than a number picked to look tidy.
+    expect(refundVerifyPatienceMs(200 * 100)).toBe(24 * 60 * 60 * 1000);
+    expect(refundVerifyPatienceMs(500 * 100)).toBe(24 * 60 * 60 * 1000);
+    expect(refundVerifyPatienceMs(501 * 100)).toBe(8 * 60 * 60 * 1000);
+    expect(refundVerifyPatienceMs(5_000 * 100)).toBe(8 * 60 * 60 * 1000);
+    expect(refundVerifyPatienceMs(20_000 * 100)).toBe(2 * 60 * 60 * 1000);
+    // No currency argument exists, and that is the ruling rather than an omission:
+    // orders store no currency, the platform is EGP-only, and a band keyed on a
+    // column that does not exist would have been a rule about nothing.
+    expect(refundVerifyPatienceMs(200 * 100)).toBe(24 * 60 * 60 * 1000);
+  });
+});
+
+// The transition is one commit or neither, and that is a property of the handle the
+// sweep passes, not of a comment: `recordOrderEventIn` opens a transaction when the
+// client has `$transaction` and joins one when it is a transaction client. Every double
+// in this file hands over a client with `$transaction`, so the branch is exercised here
+// on purpose, and the fallback is exercised beside it rather than assumed away.
+describe("the unverified transition commits as one unit", () => {
+  const unreadAnswer = () => ({
+    refunded: false,
+    pending: false,
+    manual: true,
+    manualReason: "provider-unreadable" as const,
+    message: "The payment provider could not be read, so no refund was sent.",
+  });
+
+  const recordingDeps = () => {
+    const deps = makeDeps({ processRefund: jest.fn().mockResolvedValue(unreadAnswer()) });
+    const events: string[] = [];
+    let inTransaction = false;
+    deps.prisma.$transaction = jest.fn(async (fn: any) => {
+      inTransaction = true;
+      events.push("begin");
+      try {
+        return await fn(deps.prisma);
+      } finally {
+        events.push("end");
+        inTransaction = false;
+      }
+    });
+    deps.prisma.orders.updateMany.mockImplementation(async (arg: any) => {
+      if (arg?.data?.refundStatus === "unverified") {
+        events.push(`claim:${inTransaction ? "in" : "out"}`);
+      }
+      return { count: 1 };
+    });
+    deps.prisma.order_events.create.mockImplementation(async () => {
+      events.push(`event:${inTransaction ? "in" : "out"}`);
+      return {};
+    });
+    return { deps, events };
+  };
+
+  it("writes the claim and the event inside one transaction", async () => {
+    const { deps, events } = recordingDeps();
+
+    await settlePendingRefund(makeOrder(), deps);
+
+    expect(events).toEqual(["begin", "claim:in", "event:in", "end"]);
+  });
+
+  it("writes both through a client that cannot open a transaction, and says so in the order", async () => {
+    // The fallback: no `$transaction` on the handle means no atomic unit, which is why
+    // every real caller passes Prisma. The writes still both happen - what is lost is
+    // the guarantee, and this case exists so that loss is visible rather than silent.
+    const { deps, events } = recordingDeps();
+    delete (deps.prisma as any).$transaction;
+
+    await settlePendingRefund(makeOrder(), deps);
+
+    expect(events).toEqual(["claim:out", "event:out"]);
   });
 });

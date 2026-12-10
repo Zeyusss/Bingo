@@ -92,6 +92,7 @@ const MONEY_STATE_TO_REFUND_STATE: Record<string, RefundStatus> = {
   refund_manual: "manual",
   refunded: "refunded",
   disputed: "disputed",
+  refund_unverified: "unverified",
 };
 
 export const refundStatusOf = (order: OrderRefund): RefundStatus | null => {
@@ -112,6 +113,11 @@ export const refundStatusOf = (order: OrderRefund): RefundStatus | null => {
   const known: readonly (string | null | undefined)[] = [
     "refunded",
     "pending",
+    // The provider could not be read. Listed here for the reason this whole file
+    // exists: a status outside this list falls through the page's refund chain and
+    // the buyer reads "Paid" with no refund line at all, which is worse than any
+    // wording. It is a state, so it gets a sentence.
+    "unverified",
     "manual",
     "manual_pending",
     "manual_settled",

@@ -142,6 +142,34 @@ describe("a cancelled order on the buyer's page", () => {
     expect(screen.queryByText(/It has been issued to your payment method/)).toBeNull();
   });
 
+  it("renders the refund sentence for an unverified refund, from the events the writers record", async () => {
+    // The fold of the four events this path actually records: placed, paid, cancelled,
+    // and the unverified transition. `refund_unverified` carries a money fact, so the
+    // page suppresses the column line - and until the view had an arm for it, it pushed
+    // nothing either, so the buyer read a cancelled order with no refund line at all.
+    const folded = deriveOrderState([
+      { seq: 1, kind: "order_placed", actorType: "buyer", data: {} },
+      { seq: 2, kind: "payment_settled", actorType: "provider", data: {} },
+      { seq: 3, kind: "cancelled", actorType: "buyer", data: {} },
+      { seq: 4, kind: "refund_unverified", actorType: "system", data: {} },
+    ]);
+
+    await renderPage({
+      order: order({
+        refundStatus: "unverified",
+        state: folded,
+        stateKnown: true,
+        cancelledBy: "buyer",
+      }),
+    });
+
+    expect(
+      screen.getByText(
+        "We could not reach your payment provider to check this refund. We will try again, and this page will show the answer once we have it."
+      )
+    ).toBeTruthy();
+  });
+
   it("stays impersonal when someone else cancelled", async () => {
     await renderPage({
       order: order({ state: state(), stateKnown: true, cancelledBy: "admin" }),

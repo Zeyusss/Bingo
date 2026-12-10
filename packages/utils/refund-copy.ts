@@ -35,6 +35,11 @@ export const REFUND_WAITING_TIME = "5 to 10 business days";
 export type RefundState =
   | "refunded"
   | "pending"
+  // The provider could not be read. Not "failed" and not "pending": nothing is
+  // known, so the sentence may not say the money is owed and may not say it is
+  // coming. It says what we did not manage and what happens next, and the second
+  // half is true because the refund sweep selects this state on every pass.
+  | "unverified"
   | "manual"
   | "manual_pending"
   | "manual_settled"
@@ -72,6 +77,12 @@ export const refundLineFor = (state: RefundState, method?: "card" | "cash" | nul
     // the third.
     return "We have not been able to confirm this refund yet. We are still watching it, and if we cannot confirm it, our team takes it over.";
   }
+  if (state === "unverified") {
+    // Two promises, both kept by the sweep: it asks the provider again every half
+    // hour, and this page shows the answer once it has one. It does not promise a
+    // message, because the page is the only channel that definitely carries it.
+    return "We could not reach your payment provider to check this refund. We will try again, and this page will show the answer once we have it.";
+  }
   if (state === "manual") {
     return "The automatic refund did not go through. It is still owed, and our team pays these back by hand.";
   }
@@ -100,6 +111,7 @@ export const refundLineFor = (state: RefundState, method?: "card" | "cash" | nul
 export const refundLabelFor = (state: RefundState): string => {
   if (state === "refunded") return "Refund issued";
   if (state === "pending") return "Refund pending";
+  if (state === "unverified") return "Checking your refund";
   if (state === "manual" || state === "manual_pending") return "Refund by hand";
   if (state === "manual_settled") return "Refund paid by hand";
   if (state === "failed") return "Refund failed";

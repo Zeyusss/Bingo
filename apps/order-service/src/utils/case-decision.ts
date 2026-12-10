@@ -2086,6 +2086,7 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
             db: prisma,
             logger,
             orderId: existing.orderId,
+            title: "Cancelled order refund needs manual settling",
             message: `Order ${existing.orderId} was decided with a refund a person has to pay by hand: the decision recorded the amount as owed and no refund was sent to the payment provider. Pay it, then record it against the order with the rail's reference.`,
             tag: "case-decision",
           });

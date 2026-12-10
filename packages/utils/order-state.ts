@@ -59,6 +59,10 @@ export const ORDER_EVENT_KINDS = [
   "refund_committed",
   "refund_settled",
   "refund_failed",
+  // The provider could not be read: not the same fact as a failed refund, and the
+  // reason it has its own kind rather than a flag on refund_failed is that a replay
+  // comparing two values against two facts cannot have one produce the other.
+  "refund_unverified",
   "chargeback_opened",
   "chargeback_won",
   "chargeback_lost",
@@ -95,6 +99,7 @@ const MONEY_FACT_STATE_LIST = [
   "partly_refunded",
   "refunded",
   "refund_manual",
+  "refund_unverified",
   "disputed",
 ] as const;
 
@@ -275,6 +280,13 @@ export const deriveOrderState = (events: StoredOrderEvent[]): DerivedOrderState 
       case "refund_failed":
         moneyState = "refund_manual";
         break;
+      case "refund_unverified":
+        // Deliberately its own state: "manual" tells a buyer the money is owed and a
+        // person will pay it, which is a claim about money nobody has been able to
+        // check. It is not terminal either - the sweep asks again - so it must not
+        // read as an outcome.
+        moneyState = "refund_unverified";
+        break;
       case "chargeback_opened":
       case "chargeback_lost":
         moneyState = "disputed";
@@ -450,6 +462,12 @@ const moneyLineOf = (
       return [refundLineFor("manual")];
     case "disputed":
       return [refundLineFor("disputed")];
+    case "refund_unverified":
+      // The provider could not be read, so the money may already be back and nobody
+      // has confirmed it. Its own sentence, and its own arm: without this the state
+      // carries a money fact, the page suppresses the column line, and the buyer reads
+      // silence - which is cut 2's defect on the state this cut adds.
+      return [refundLineFor("unverified")];
     case "partly_refunded": {
       // #1328's pair, not a second sentence: the settled figure and the total, then
       // the line under it saying when the money shows up. The comparison needs both

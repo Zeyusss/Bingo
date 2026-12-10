@@ -4,10 +4,12 @@
 import { unset } from "@packages/libs/mongo/unset";
 import { chargebackLossAbsentWhere } from '@packages/utils/reconciliation-chargeback';
 import { orderTotalMinor, settledMarkerFor } from './order-refund-record';
+import { formatEgp } from '@packages/utils/currency';
 import { refundStillOwedMinor } from '@packages/utils/order-status';
+import { recordOrderEventIn } from './order-events';
 import { buyerRefundCopy, refundMethodFor, type BuyerRefundState, type SettleState } from './buyer-refund-copy';
 import { notifyAdminRefundNeedsManual as notifyAdminRefundNeedsManualNotification } from './refund-notifications';
-import type { RefundIssuedAnswer, RefundProviderState } from './processRefund';
+import type { RefundIssuedAnswer, RefundManualReason, RefundProviderState } from './processRefund';
 
 const REFUND_MANUAL_AFTER_MS = 24 * 60 * 60 * 1000;
 // How long to wait after each attempt before the next one, counted from the
@@ -41,7 +43,7 @@ const recordSettledRefund = async (
   const { syncSellerLedgerInTransaction } = require("./seller-ledger-write");
   return db.$transaction(async (tx: any) => {
     const marked = await tx.orders.updateMany({
-      where: { id: orderId, refundStatus: "pending" },
+      where: { id: orderId, refundStatus: { in: ["pending", "unverified"] } },
       data,
     });
     if (marked?.count !== 1) return marked ?? { count: 0 };
@@ -58,15 +60,75 @@ const recordSettledRefund = async (
  * that figure, so a projection that drops it pays the buyer again for money the
  * provider already sent - silently, because every test hands over a whole object.
  */
+/**
+ * What an order records when the provider could not be read.
+ *
+ * Not the refusal sentence, and deliberately not a payment instruction: this row
+ * may already have its money back, and a note that reads "settle it by hand" is how
+ * a buyer gets paid twice for one order. It is the operator sentence, and a spec
+ * asserts it carries no instruction to pay.
+ */
+/**
+ * How long an unverified refund is asked about before a person is told.
+ *
+ * The refusal clock is a day for every amount, and it cannot be reused here: a
+ * refusal means the money is definitely still owed, so waiting costs the buyer
+ * time; an unverified row means we do not know, so waiting costs the operator a
+ * look and costs nobody the money twice - until somebody settles it by hand.
+ *
+ * So the window is set by what the wait is worth. Bands, not a formula, because
+ * the number has to be arguable out loud:
+ *   - up to 500 EGP: a day. The sweep asks again every 30 minutes anyway, and a
+ *     refund this size is not worth pulling a person in before the refusal clock
+ *     would have.
+ *   - up to 5,000 EGP: 8 hours. Enough passes for an outage to clear, short enough
+ *     that a stuck row is seen inside the working day it happened in.
+ *   - above 5,000 EGP: 2 hours. At this size a provider that has not answered for
+ *     two hours is an incident, and the exposure is the order, not the delay.
+ * The bounds are multiples of the sweep's 30-minute cadence so a band edge does not
+ * depend on when the job happens to fire.
+ */
+export const refundVerifyPatienceMs = (amountMinor: number): number => {
+  const minor = Math.max(0, Math.round(Number(amountMinor ?? 0)));
+  // Orders store no currency and the platform is EGP-only, so these bands are EGP by
+  // construction and there is no currency to branch on: a currency rule here would be
+  // a rule about a column that does not exist. Multi-currency is its own schema change
+  // and does not belong in a refund cut.
+  if (minor <= 500 * 100) return 24 * 60 * 60 * 1000;
+  if (minor <= 5000 * 100) return 8 * 60 * 60 * 1000;
+  return 2 * 60 * 60 * 1000;
+};
+
+/**
+ * The note an unverified row carries once a person has been told.
+ *
+ * It is the dedupe marker for the escalation, the same way "manual" is for the
+ * refusal: the escalation writes it, and only a row still carrying the plain note
+ * escalates, so one stuck refund tells an operator once and keeps being retried.
+ */
+export const UNVERIFIED_REFUND_ESCALATED_NOTE =
+  'The provider could not be read, so we do not know whether this refund went through. A person has been told and the sweep keeps asking the provider. Do not settle this by hand until the provider answers.';
+
+export const UNVERIFIED_REFUND_NOTE =
+  'The provider could not be read, so we do not know whether this refund went through. Ask the provider again before settling anything by hand.';
+
 export const PENDING_REFUND_SELECT = {
   id: true,
   userId: true,
   paymentMethod: true,
   paymentIntentId: true,
   total: true,
+  // The two states the sweep selects are not the same question, and the step below
+  // decides between them from this field. Left out of the projection, every row
+  // arrives looking like "pending" and an unverified row would be counted as an
+  // attempt against a provider nobody has managed to ask.
+  refundStatus: true,
   updatedAt: true,
   refundAttempts: true,
   refundLastAttemptAt: true,
+  // Read for one thing: naming the unverified transition's event so a second one
+  // cannot collide with the first.
+  stateVersion: true,
   refundedMinor: true,
   refundNote: true,
   refundOwedMinor: true,
@@ -84,6 +146,8 @@ export const PENDING_REFUND_SELECT = {
 
 export type PendingRefundOrder = {
   id: string;
+  /** "pending" or "unverified": which question this row is. */
+  refundStatus?: string | null;
   userId?: string | null;
   paymentMethod: string | null;
   paymentIntentId: string | null;
@@ -104,6 +168,9 @@ export type PendingRefundOrder = {
   // manual CLI, or from a caller not yet written.
   chargebackLostAt?: Date | string | null;
   chargebackLostMinor?: number | null;
+  // Read for one thing: naming the unverified transition's event so a second one
+  // cannot collide with the first.
+  stateVersion?: number | null;
 };
 
 export type SettleRefundDeps = {
@@ -132,7 +199,17 @@ export type SettleRefundDeps = {
     // must not list the same intent again in one pass. Declared here because the
     // send is injected: a caller that leaves it out gets the check.
     providerChecked?: boolean;
-  }) => Promise<{ refunded: boolean; pending?: boolean; message: string }>;
+    // `manual` and `manualReason` are declared because the sweep branches on them: an
+    // unread provider is its own state, and the type said the answer could not carry
+    // the fact that made it manual. The specs never saw it - the injected double
+    // answers whatever the test hands it - and the typecheck did.
+  }) => Promise<{
+    refunded: boolean;
+    pending?: boolean;
+    manual?: boolean;
+    manualReason?: RefundManualReason;
+    message: string;
+  }>;
   // warning is optional: a caller that passes a two-method logger keeps working,
   // and the line it would carry (an alert with no admin to send it to) is the
   // one this job must not lose.
@@ -216,11 +293,12 @@ export const settlePendingRefund = async (
   // an order that lands in "manual" sits in the queue with nobody told. Both
   // branches that put an order there call this, because the buyer's message
   // says the team has been told and that has to be true of every branch.
-  const notifyAdminRefundNeedsManual = async (message: string) =>
+  const notifyAdminRefundNeedsManual = async (message: string, title: string) =>
     notifyAdminRefundNeedsManualNotification({
       db,
       logger: deps.logger,
       orderId: order.id,
+      title,
       message,
       tag: 'order-lifecycle',
     });
@@ -370,6 +448,12 @@ export const settlePendingRefund = async (
 
   // 2. Over a day with no confirmed refund: this is a person-with-keys job now.
   // "manual" is the dedupe marker, so the admin and the buyer are told once.
+  //
+  // Deliberately still keyed on "pending" alone. An unverified row is a provider
+  // nobody could read, and "manual" is the state a person settles from - moving it
+  // here would turn "we could not ask" into "pay this by hand" after a day, which
+  // is the double pay this whole state exists to stop. Unverified has its own
+  // escalation above, and it keeps the row retryable.
   if (order.updatedAt.getTime() < now - REFUND_MANUAL_AFTER_MS) {
     const marked = await db.orders.updateMany({
       where: { id: order.id, refundStatus: 'pending' },
@@ -400,6 +484,8 @@ export const settlePendingRefund = async (
       cash
         ? `Order ${order.id} was cancelled more than a day ago and its cash refund has not been handed over. Nothing refunds it automatically: a person has to hand the cash back to the buyer and record it.`
         : `Order ${order.id} was cancelled more than a day ago, but no refund could be confirmed at the payment provider. Check Stripe and settle the refund manually.`,
+      // This one does ask for a hand settlement, so it keeps the title that says so.
+      'Cancelled order refund needs manual settling',
     );
     await notifyBuyer('manual');
     return { state: 'manual' };
@@ -462,10 +548,20 @@ export const settlePendingRefund = async (
     );
     return { state: 'pending' };
   }
+  // An unverified row is asked on every pass. The backoff exists so a provider that
+  // keeps failing is not hammered, and an attempt counter exists so a person is
+  // handed a row that has been tried. Neither applies to a question nobody managed
+  // to ask: counting it would spend the row's attempts on outages and stop asking
+  // after four passes, which is the opposite of "we will try again". The clock an
+  // unverified row runs on is its patience, above, and that escalates rather than
+  // stops.
+  const alreadyUnverified = String(order.refundStatus ?? '') === 'unverified';
   const backoff = REFUND_RETRY_BACKOFF_MS[attempts];
   const lastLook = Math.max(order.refundLastAttemptAt?.getTime() ?? 0, order.updatedAt.getTime());
-  if (backoff === undefined || now - lastLook < backoff) return { state: 'pending' };
-  if (!(await claimAttempt())) return { state: 'skipped' };
+  if (!alreadyUnverified) {
+    if (backoff === undefined || now - lastLook < backoff) return { state: 'pending' };
+    if (!(await claimAttempt())) return { state: 'skipped' };
+  }
 
   try {
     const result = await deps.processRefund({
@@ -552,6 +648,84 @@ export const settlePendingRefund = async (
       return { state: 'refunded' };
     }
 
+    // The provider could not be read. That is not the same answer as "the provider
+    // refused", and it must not be recorded as one: nothing was asked and nothing
+    // was answered, so the money may already be back, and "settle it by hand" on a
+    // payment that may already be refunded pays the buyer twice. It gets its own
+    // state, and the sweep selects that state so the question is asked again.
+    if (result.manualReason === 'provider-unreadable') {
+      // A row that has been unread for longer than its amount is worth waiting for
+      // gets a person told once. The state does not move: "manual" is the hand
+      // settlement marker, and settling by hand on a payment the provider may
+      // already have refunded is the double pay this state exists to prevent.
+      // The clock is the event's own timestamp, and it can be nothing on the row.
+      // `orders.updatedAt` is @updatedAt, so the write below moved it on every pass
+      // and a clock read off the row never aged: the band was never reached and no
+      // person was ever told. The event is written once, on the transition, and
+      // nothing rewrites it - which is the only version of this clock that ages.
+      const markedAt = alreadyUnverified
+        ? await db.order_events.findFirst({
+            where: { orderId: order.id, kind: 'refund_unverified' },
+            // The latest, not the first: if a second transition ever exists, the clock
+            // restarts with it rather than inheriting the first one's age.
+            orderBy: { seq: 'desc' },
+            select: { at: true },
+          })
+        : null;
+      // A row already unverified with no event behind it cannot be produced by this
+      // code - the status and its event commit together - so there is no clock to
+      // read and nothing is escalated on a timestamp invented here.
+      const unverifiedSince = markedAt?.at ? new Date(markedAt.at).getTime() : null;
+      if (unverifiedSince !== null && now - unverifiedSince >= refundVerifyPatienceMs(orderTotalMinor(order.total))) {
+        const escalated = await db.orders.updateMany({
+          where: { id: order.id, refundStatus: 'unverified', refundNote: UNVERIFIED_REFUND_NOTE },
+          data: { refundNote: UNVERIFIED_REFUND_ESCALATED_NOTE },
+        });
+        if (escalated.count === 1) {
+          await notifyAdminRefundNeedsManual(
+            `Order ${order.id} has a refund of ${formatEgp(owedMinor / 100)} that the payment provider could not be read for, ${String(Math.max(0, Math.round((now - unverifiedSince) / (30 * 60 * 1000))))} sweeps since the last answer. The provider has not said whether the money went back, so nothing may be settled by hand yet; the sweep keeps asking.`,
+            // Not the manual-settling title: this escalation exists to stop a hand
+            // settlement on money that may already have gone back, and an operator who
+            // reads only the list must not be told to do the one thing this forbids.
+            'Refund could not be verified - do not settle by hand',
+          );
+        }
+      }
+      if (!alreadyUnverified) {
+        // The transition, and only the transition. The claim is "pending", so a pass
+        // that finds the row already unverified appends nothing and cannot rewrite
+        // the clock; the column write and the event commit together, so a row that
+        // says "unverified" has the event that dates it. The note is written here
+        // once for the same reason: rewriting it would overwrite the escalated
+        // marker and make the escalation fire on every pass after the band - one
+        // stuck refund, an admin told every half hour.
+        const markedUnverified = await recordOrderEventIn(
+          db,
+          {
+            orderId: order.id,
+            kind: 'refund_unverified',
+            actorType: 'system',
+            // The transition, named so a second one is a different key: the
+            // stateVersion is monotonic per event, so a row that somehow left
+            // "unverified" and came back would append a second event instead of
+            // colliding with the first and being silently dropped as a duplicate.
+            discriminator: `pending-to-unverified:${order.stateVersion ?? 0}`,
+            at: new Date(now),
+            data: { amountMinor: owedMinor },
+          },
+          {
+            where: { id: order.id, refundStatus: 'pending' },
+            data: { refundStatus: 'unverified', refundNote: UNVERIFIED_REFUND_NOTE },
+          },
+        );
+        if (markedUnverified.count !== 1) return { state: 'skipped' };
+      }
+      deps.logger.error(
+        `[order-lifecycle] Order ${order.id}: the payment provider could not be read, so its refund is marked "unverified" and will be asked again on the next sweep.`,
+      );
+      return { state: 'pending' };
+    }
+
     // Nothing to refund at the provider (no payment intent on record): a person
     // settles it, and the buyer is not told a refund is coming.
     // What this branch may claim is narrower than it used to write. `processRefund`
@@ -569,7 +743,7 @@ export const settlePendingRefund = async (
     // on top of a refund the buyer already has. Cash is different and stays as it was:
     // that money was collected at the door, so it is certainly owed.
     const markedManual = await db.orders.updateMany({
-      where: { id: order.id, refundStatus: 'pending' },
+      where: { id: order.id, refundStatus: { in: ['pending', 'unverified'] } },
       data: {
         refundStatus: 'manual',
         ...(cash
@@ -599,6 +773,8 @@ export const settlePendingRefund = async (
       cash
         ? `Order ${order.id} was cancelled and its money was collected in cash, so there is nothing for the payment provider to refund. A person has to hand the cash back to the buyer and record it.`
         : `Order ${order.id} was cancelled and the payment provider has nothing to refund for it (${result.message}). That answer does not establish that the buyer was charged, so check before settling anything: the order records no refund and nothing as owed.`,
+      // "Check before settling" is not "settle this", and the title says which it is.
+      'Cancelled order: no refund at the provider - check before settling',
     );
     // A card order gets no buyer message here. The manual promise ("you will still be
     // refunded") commits the platform to money this branch cannot show is owed, and the

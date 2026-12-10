@@ -1068,7 +1068,11 @@ export const reconcileRefundsJob = scheduleJob('order-reconcile-refunds', '*/30 
     const pendingRefunds = await prisma.orders.findMany({
       where: {
         status: 'Cancelled',
-        refundStatus: 'pending',
+        // "unverified" is in the list on purpose: a provider nobody could read is a
+        // question to ask again, not a row to hand to a person. The two states the
+        // sweep must not act on the same way are told apart inside settlePendingRefund,
+        // which is where the provider is actually asked.
+        refundStatus: { in: ['pending', 'unverified'] },
         updatedAt: { lt: checkAfter },
         // A stamped order is one a person has to look at before it moves, and a
         // dispute stamps every order of its payment (orders.ts:1199-1231). Paying

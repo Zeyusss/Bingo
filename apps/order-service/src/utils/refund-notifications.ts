@@ -30,10 +30,21 @@ export const notifyAdminRefundNeedsManual = async (args: {
   db: NotifyClient;
   logger: NotifyLogger;
   orderId: string;
+  /**
+   * The escalation this notification is, named by its caller.
+   *
+   * It used to be one hard-coded title for every caller - "Cancelled order refund needs
+   * manual settling" - while one of the bodies said nothing may be settled by hand yet.
+   * An operator reads the title in a list and the body only if they open it, so the one
+   * notification whose whole point is "do not settle this by hand" arrived under a title
+   * telling them to. One function with a title is one place to change when wording moves;
+   * a second notifier for the exception would be two.
+   */
+  title: string;
   message: string;
   tag: string;
 }): Promise<void> => {
-  const { db, logger, orderId, message, tag } = args;
+  const { db, logger, orderId, title, message, tag } = args;
   try {
     // Through the injected client: the recipient has to be resolved against the same
     // one the caller writes with.
@@ -46,7 +57,7 @@ export const notifyAdminRefundNeedsManual = async (args: {
     }
     await db.notifications.create({
       data: {
-        title: "Cancelled order refund needs manual settling",
+        title,
         message,
         creatorId: adminUser.id,
         receiverId: adminUser.id,

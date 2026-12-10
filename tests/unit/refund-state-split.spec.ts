@@ -328,7 +328,12 @@ describe("settlePendingRefund only closes the order on money that is back", () =
     expect(statusWrites(deps)).toEqual([
       // Settled: the reservation and the claim's note do not outlive the refund.
       {
-        where: { id: orderId, refundStatus: "pending" },
+        // Widened with the state: a row whose provider could not be read is still a
+        // refund the sweep is asking about, and when the provider answers "settled"
+        // this write is the one that closes it. Keyed on "pending" alone it would
+        // have refused an unverified row and left it stuck in a state that no longer
+        // matched what the provider said.
+        where: { id: orderId, refundStatus: { in: ["pending", "unverified"] } },
         data: {
           refundStatus: "refunded",
           refundedMinor: 500_00,
