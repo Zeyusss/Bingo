@@ -16,6 +16,8 @@ jest.mock("@packages/libs/prisma", () => ({
       findUnique: jest.fn().mockResolvedValue({ stateVersion: 1 }),
     },
     products: { updateMany: jest.fn() },
+    // The give-back on the tracked path is one raw pipeline write on the product.
+    $runCommandRaw: jest.fn(),
     stock_reservations: {
       count: jest.fn().mockResolvedValue(0),
       findUnique: jest.fn().mockResolvedValue(null),
@@ -81,6 +83,9 @@ beforeEach(() => {
   jest.clearAllMocks();
   db.orders.updateMany.mockResolvedValue({ count: 1 });
   db.products.updateMany.mockResolvedValue({ count: 1 });
+  db.$runCommandRaw.mockImplementation(async (command: any) =>
+    command.update ? { n: 1, nModified: 1, ok: 1 } : { cursor: { firstBatch: [] } },
+  );
   completeOrders.mockResolvedValue([{ id: "o1" }]);
   process.env.ENABLE_COD = "true";
 });
@@ -97,6 +102,12 @@ describe("cash on delivery with a blocked or deleted seller", () => {
 
   it("cancels the pending orders and gives the stock back", async () => {
     db.orders.findMany.mockResolvedValue([orderWith({ isBlocked: false, isDeleted: true })]);
+    // The session's hold is a row: that row is what a release gives back from, and the
+    // quantity it carries is what goes back on the shelf.
+    db.stock_reservations.count.mockResolvedValue(1);
+    db.stock_reservations.findMany.mockResolvedValue([
+      { id: "row-1", productId: "p1", quantity: 2 },
+    ]);
 
     await run();
 
@@ -107,10 +118,17 @@ describe("cash on delivery with a blocked or deleted seller", () => {
         lastEventAt: expect.any(Date),
       },
     });
-    expect(db.products.updateMany).toHaveBeenCalledWith({
-      where: { id: "p1", reservedStock: { gte: 2 } },
-      data: { stock: { increment: 2 }, reservedStock: { decrement: 2 } },
+    expect(db.stock_reservations.updateMany).toHaveBeenCalledWith({
+      where: { id: "row-1", state: "held" },
+      data: { state: "released" },
     });
+    const giveBacks = db.$runCommandRaw.mock.calls
+      .filter((call: any[]) => call[0]?.update === "products")
+      .map((call: any[]) => call[0].updates[0]);
+    expect(giveBacks).toHaveLength(1);
+    expect(giveBacks[0].q._id.$oid).toBe("p1");
+    expect(giveBacks[0].u[0].$set.stock.$add).toEqual(["$stock", 2]);
+    expect(giveBacks[0].u[0].$set.reservedStock.$cond[2]).toEqual({ $subtract: ["$reservedStock", 2] });
   });
 
   it("places the order when the seller is fine", async () => {

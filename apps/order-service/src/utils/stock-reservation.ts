@@ -97,10 +97,11 @@ export async function transferHeldRows(
   cart: ReservationLine[],
 ): Promise<void> {
   // A session whose rows all moved must stay recognisably tracked: its release
-  // would otherwise find no rows and take the legacy aggregate path, giving
-  // back units a newer session now holds. Inferring that from this request's
-  // own read is not enough, because another tab can move the rows out first.
-  // So the move leaves a marker row behind.
+  // would otherwise find no rows, and a session with no rows releases nothing -
+  // the units it no longer holds would stay reserved under the newer session
+  // with no row to give them back. Inferring that from this request's own read
+  // is not enough, because another tab can move the rows out first. So the move
+  // leaves a marker row behind.
   let moved = false;
   let markerProductId: string | null = null;
   const wanted = sumByProduct(
@@ -781,13 +782,14 @@ export async function releaseReservation(details: {
   // `stuck` counts rows whose counter could not cover them and which stayed
   // held. A caller that can retry - the abandonment sweep - needs that number:
   // the row is the record, and a release that could not happen must not look
-  // like one that did. `released` counts rows too, not the legacy aggregate
-  // lines, which have no row that can be stuck. A row that is only partly
+  // like one that did. `released` counts rows: a session with nothing to
+  // release reports zero. A row that is only partly
   // released counts once, as released: what is left of its hold is the caller's
   // to keep, not a failure to report.
   //
-  // `items` is what to give back, per product, and the quantities in it are
-  // honoured on both paths. They were not on the tracked path: any product named
+  // `items` is what to give back, per product, and it is the only way to say
+  // how much: there is one path now, and it needs the per-product quantities.
+  // They were once ignored on it: any product named
   // had its whole row released, so a caller asking for one unit of a hold of
   // three got all three back while its order still needed one of them - the
   // surplus went on sale and another buyer took it, which is the oversell
@@ -800,9 +802,10 @@ export async function releaseReservation(details: {
   if (sessionId) {
     // Any row at all, in any state, means this session is tracked by the
     // table. Its held rows are then the only thing to release: once they are
-    // all released or committed, a second release must do nothing. Falling
-    // through to the aggregate path here would give back units that are no
-    // longer reserved, straight out of another buyer's hold.
+    // all released or committed, a second release must do nothing. Asking for
+    // held rows alone would make a session whose hold is spent indistinguishable
+    // from one that never reserved, and the second release would then log the
+    // no-rows error at a session that is behaving exactly as it should.
     const tracked = await prisma.stock_reservations.count({
       where: { sessionId },
     });
@@ -870,49 +873,30 @@ export async function releaseReservation(details: {
       return { released: releasedRows, stuck: stuckRows };
     }
 
-    // A session created before this table existed has no rows at all. One
-    // whose rows were transferred to a newer session is not in this case: the
-    // transfer leaves a marker row behind, so it never reaches here. Its
-    // units are still held in the counter, so they are released the old way
-    // and logged loudly: this path goes away once every live session predates
-    // the table.
-    //
-    // A release that runs while the same session's reserve transaction is
-    // still open would also see no rows and land here, and the reserve would
-    // then commit its increment on top. No caller does that today: session
-    // replacement only ever targets an older session that finished reserving,
-    // and every other release follows a claimed order, which exists only
-    // after the reserve committed. It would break if a caller ever released a
-    // session id it had minted but not yet finished reserving, for example a
-    // failure handler inside createPaymentSession.
-    logger.warning(
-      `No reservation rows for session ${sessionId} (${reason}); releasing ${items.length} line(s) by the aggregate counter.`,
-    );
   }
 
-  // Summed per product for the same reason as the reserve: two lines of one
-  // product are one hold, and releasing them line by line would give the
-  // second one back twice.
-  for (const [productId, quantity] of sumByProduct(items)) {
-    try {
-      const released = await prisma.products.updateMany({
-        where: { id: productId, reservedStock: { gte: quantity } },
-        data: {
-          stock: { increment: quantity },
-          reservedStock: { decrement: quantity },
-        },
-      });
-      if (released.count === 0) {
-        logger.warning(
-          `No reservation to release for product ${productId} (qty ${quantity}, ${reason}); leaving stock as is.`,
-        );
-      }
-    } catch (error) {
-      logger.error(
-        `Failed to release reservation for product ${productId} (${reason}): ${error}`,
-      );
-    }
-  }
+  // Nothing to work from, and nothing is given back.
+  //
+  // A session the table has no row for never took a hold through it: the row is
+  // written in the same transaction that moves the counter (reserveCartStock),
+  // rows are never deleted, and a transfer leaves a marker row behind, so a
+  // session that ever held units still has a row here. A session with no id at
+  // all cannot be tied to a hold in the first place.
+  //
+  // This used to release such a session by decrementing products.reservedStock
+  // by the aggregate quantity of `items`, for checkout sessions created before
+  // the table shipped. That path is gone (row 281): a clean database has no
+  // session that predates the table, and on any database the decrement gave
+  // back units no row could account for, straight out of whatever else the
+  // counter covered - another buyer's hold, when the guard let it through.
+  //
+  // It logs at error rather than warning because reaching here means a caller
+  // lost the session id or released a session it never reserved, and either one
+  // would otherwise leave units reserved for good behind a line nobody reads.
+  logger.error(
+    `No reservation rows for session ${sessionId ?? "(none)"} (${reason}); nothing was released. ` +
+      `A release has to name the session that took the hold: the ${items.length} line(s) it passed stay reserved.`,
+  );
 
   return { released: releasedRows, stuck: stuckRows };
 }

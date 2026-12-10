@@ -32,6 +32,10 @@ jest.mock("@packages/libs/prisma", () => {
     },
     order_cases: { findMany: jest.fn().mockResolvedValue([]) },
     notifications: { create: jest.fn() },
+    // The give-back on the tracked path is one raw pipeline write on the product,
+    // not a Prisma update: it has to treat an absent counter as zero and clear it
+    // in the same document write that puts the units back.
+    $runCommandRaw: jest.fn(),
   };
   client.$transaction = jest.fn(async (fn: any) => fn(client));
   return { __esModule: true, default: client };
@@ -68,6 +72,11 @@ beforeEach(() => {
   db.orders.updateMany.mockResolvedValue({ count: 1 });
   db.products.findUnique.mockResolvedValue({ title: "Blue kettle" });
   db.products.updateMany.mockResolvedValue({ count: 1 });
+  // An update reports how many documents its filter matched; the absence check is
+  // a find that returns the product only when its counter is absent.
+  db.$runCommandRaw.mockImplementation(async (command: any) =>
+    command.update ? { n: 1, nModified: 1, ok: 1 } : { cursor: { firstBatch: [] } },
+  );
   db.users.findUnique.mockResolvedValue({ name: "Zeyad", email: "z@example.com" });
   // No obligation unless a test writes one: an obligation is what makes a
   // redelivery ack instead of refunding.
@@ -618,16 +627,38 @@ describe("handlePaidOrderCannotComplete", () => {
 });
 
 it("gives the reserved stock back when the payment could not be filled", async () => {
+  // The hold these orders took is two rows of this session, which is the only shape
+  // a release gives anything back from: the row is the record, and a session with no
+  // row releases nothing. Modelling the fixture any other way tests a path that no
+  // longer exists.
+  db.stock_reservations.count.mockResolvedValue(2);
+  db.stock_reservations.findMany.mockResolvedValue([
+    { id: "row-1", productId: "p1", quantity: 2 },
+    { id: "row-2", productId: "p2", quantity: 1 },
+  ]);
+
   await handlePaidOrderCannotComplete({ ...details, statuses: ["pending_payment"] });
 
-  expect(db.products.updateMany).toHaveBeenCalledWith({
-    where: { id: "p1", reservedStock: { gte: 2 } },
-    data: { stock: { increment: 2 }, reservedStock: { decrement: 2 } },
+  // Each row is claimed by its own state, then its units go back in one document
+  // write on the product, by the quantity the row held.
+  expect(db.stock_reservations.updateMany).toHaveBeenCalledWith({
+    where: { id: "row-1", state: "held" },
+    data: { state: "released" },
   });
-  expect(db.products.updateMany).toHaveBeenCalledWith({
-    where: { id: "p2", reservedStock: { gte: 1 } },
-    data: { stock: { increment: 1 }, reservedStock: { decrement: 1 } },
+  expect(db.stock_reservations.updateMany).toHaveBeenCalledWith({
+    where: { id: "row-2", state: "held" },
+    data: { state: "released" },
   });
+  const giveBacks = db.$runCommandRaw.mock.calls
+    .filter((call: any[]) => call[0]?.update === "products")
+    .map((call: any[]) => call[0].updates[0]);
+  expect(giveBacks).toHaveLength(2);
+  expect(giveBacks[0].q._id.$oid).toBe("p1");
+  expect(giveBacks[0].u[0].$set.stock.$add).toEqual(["$stock", 2]);
+  expect(giveBacks[0].u[0].$set.reservedStock.$cond[2]).toEqual({ $subtract: ["$reservedStock", 2] });
+  expect(giveBacks[1].q._id.$oid).toBe("p2");
+  expect(giveBacks[1].u[0].$set.stock.$add).toEqual(["$stock", 1]);
+  expect(giveBacks[1].u[0].$set.reservedStock.$cond[2]).toEqual({ $subtract: ["$reservedStock", 1] });
 });
 
 it("does not release an abandoned order the cron already released", async () => {

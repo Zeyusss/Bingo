@@ -1092,9 +1092,9 @@ export const createPaymentSession = async (
             // commitReservation converted the counter, or a reconciliation
             // stamped it after taking them back - so a release here would be a
             // second one. For a session the reservation table tracks that is a
-            // no-op; for a session with no rows it lands on the product
-            // aggregate, where the reservedStock guard lets it through when
-            // another buyer's hold covers the quantity, and takes their units.
+            // no-op, and a session with no rows releases nothing at all: it logs
+            // at error and writes no product, so a second release here cannot
+            // take another buyer's units either.
             await releaseReservation({
               sessionId: existingSessionId,
               items: (session.cart ?? []).map((item: any) => ({
@@ -1678,8 +1678,9 @@ export const createPaymentSession = async (
           // suppressing the recovery email for a buyer who is still checking out.
           // The release this path would also make is a no-op for a tracked
           // session - releaseHeldRow claims the row out of "held" and a second
-          // caller finds nothing - but for a legacy session with no reservation
-          // rows it takes the units out of another buyer's hold.
+          // caller finds nothing - and a session with no reservation rows
+          // releases nothing at all, so neither shape can take another buyer's
+          // units.
           where: {
             id: stale.id,
             status: "pending_payment",

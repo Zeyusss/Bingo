@@ -660,7 +660,8 @@ describe("releaseReservation", () => {
 
   it("releases nothing when the session's rows are all committed or released", async () => {
     // The session is tracked by the table but holds nothing: a second release
-    // must not fall through to the aggregate counter.
+    // must not give anything back, and must not read as a session that never
+    // reserved.
     db.stock_reservations.count.mockResolvedValue(2);
     db.stock_reservations.findMany.mockResolvedValue([]);
 
@@ -673,41 +674,44 @@ describe("releaseReservation", () => {
     expect(db.products.updateMany).not.toHaveBeenCalled();
   });
 
-  it("falls back to the counter for a session that has no rows", async () => {
+  it("writes no product when the session has no rows, and says so at error", async () => {
+    // The legacy aggregate release is gone (row 281). A session the table has no
+    // row for never took a hold through it, so there is nothing to give back and
+    // the counter is not touched: the old path decremented reservedStock by the
+    // lines it was handed, which on a live database took another buyer's hold.
     db.stock_reservations.findMany.mockResolvedValue([]);
 
-    await releaseReservation({
+    const result = await releaseReservation({
       sessionId: "session-legacy",
       items: [{ productId: "product-1", quantity: 2 }],
       reason: "legacy",
     });
 
-    expect(db.products.updateMany).toHaveBeenCalledWith({
-      where: { id: "product-1", reservedStock: { gte: 2 } },
-      data: { stock: { increment: 2 }, reservedStock: { decrement: 2 } },
-    });
+    expect(db.products.updateMany).not.toHaveBeenCalled();
+    expect(result).toEqual({ released: 0, stuck: 0 });
+    const logger = (globalThis as any).__logger;
+    expect(logger.error).toHaveBeenCalledWith(
+      expect.stringContaining("No reservation rows for session session-legacy (legacy); nothing was released."),
+    );
+    expect(logger.warning).not.toHaveBeenCalled();
   });
 
-  it("gives a legacy hold back once when the cart held two lines of one product", async () => {
-    // No rows to work from, so the counter is the only record. Two lines of one
-    // product are one hold: releasing them line by line would give the second
-    // line's units back twice.
-    db.stock_reservations.findMany.mockResolvedValue([]);
-
-    await releaseReservation({
-      sessionId: "session-legacy",
-      items: [
-        { productId: "product-1", quantity: 2 },
-        { productId: "product-1", quantity: 3 },
-      ],
-      reason: "legacy",
+  it("writes no product when the release names no session at all", async () => {
+    // A release with no session id cannot be tied to a hold. It used to land in
+    // the same aggregate decrement, so a caller that lost the id gave units back
+    // it did not own; now it is an error line and no write.
+    const result = await releaseReservation({
+      sessionId: null,
+      items: [{ productId: "product-1", quantity: 2 }],
+      reason: "no session",
     });
 
-    expect(db.products.updateMany).toHaveBeenCalledTimes(1);
-    expect(db.products.updateMany).toHaveBeenCalledWith({
-      where: { id: "product-1", reservedStock: { gte: 5 } },
-      data: { stock: { increment: 5 }, reservedStock: { decrement: 5 } },
-    });
+    expect(db.products.updateMany).not.toHaveBeenCalled();
+    expect(db.stock_reservations.count).not.toHaveBeenCalled();
+    expect(result).toEqual({ released: 0, stuck: 0 });
+    expect((globalThis as any).__logger.error).toHaveBeenCalledWith(
+      expect.stringContaining("No reservation rows for session (none) (no session); nothing was released."),
+    );
   });
 
   it("only looks at the products it was given when a session is narrowed", async () => {
@@ -731,8 +735,8 @@ describe("releaseReservation", () => {
   it("skips a line whose reservation is not there instead of failing", async () => {
     db.products.updateMany.mockResolvedValue({ count: 0 });
 
-    // The legacy aggregate path has no row that can be stuck, so it reports no
-    // rows released and nothing stuck.
+    // Nothing to work from reports no rows released and nothing stuck, rather
+    // than throwing at the caller that is closing an order.
     await expect(
       releaseReservation({
         sessionId: "session-legacy",
@@ -742,22 +746,6 @@ describe("releaseReservation", () => {
     ).resolves.toEqual({ released: 0, stuck: 0 });
   });
 
-  it("keeps releasing the rest when one legacy line errors", async () => {
-    db.products.updateMany
-      .mockRejectedValueOnce(new Error("db hiccup"))
-      .mockResolvedValueOnce({ count: 1 });
-
-    await releaseReservation({
-      sessionId: "session-legacy",
-      items: [
-        { productId: "product-1", quantity: 2 },
-        { productId: "product-2", quantity: 1 },
-      ],
-      reason: "test",
-    });
-
-    expect(db.products.updateMany).toHaveBeenCalledTimes(2);
-  });
 });
 
 describe("commitReservation", () => {

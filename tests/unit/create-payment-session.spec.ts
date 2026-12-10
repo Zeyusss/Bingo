@@ -1606,7 +1606,7 @@ describe("createPaymentSession", () => {
       expect(second.res.status).toHaveBeenCalledWith(201);
 
       // A's units are still held: the marker row keeps the old session tracked,
-      // so B's cleanup cannot fall through to the aggregate counter.
+      // so B's cleanup finds A's rows instead of releasing nothing.
       expect(products["product-a"]).toEqual({ stock: 0, reservedStock: 2 });
     });
 
