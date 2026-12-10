@@ -38,8 +38,8 @@ export default function Home() {
     <div className="flex">
       
             
-    <nav className="fixed left-0 top-30 w-[21%] p-4 rounded-lg h-screen ">
-        <h3 className="font-bold mb-3 text-2xl text-gray-700">Contents</h3>
+    <nav aria-label="Contents" className="fixed left-0 top-30 w-[21%] p-4 rounded-lg h-screen ">
+        <p className="font-bold mb-3 text-2xl text-gray-700">Contents</p>
         <ul className="space-y-2">
          
           {sections.map((item) => (
