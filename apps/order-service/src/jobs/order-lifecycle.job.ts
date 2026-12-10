@@ -32,6 +32,7 @@ import {
   RECOVERY_EMAIL_MAX_ATTEMPTS,
 } from '../utils/recovery-email-filters';
 import { PENDING_REFUND_SELECT, settlePendingRefund, type PendingRefundOrder, type SettleRefundDeps } from '../utils/settle-pending-refund';
+import { stampDisputesTheWebhookMissed } from '../utils/dispute-stamp-sweep';
 export { settlePendingRefund };
 export type { PendingRefundOrder, SettleRefundDeps };
 import { syncSellerLedgerQuietly } from "../utils/seller-ledger-write";
@@ -1166,6 +1167,41 @@ export const cleanupAbandonedOrders = async () => {
 // The hour is a wall clock, so it says which one: the cart jobs pass "UTC" and
 // this one used to inherit the container's timezone, which nothing in the repo
 // pins (row 403).
+// ─── Job: stamp a dispute the webhook never delivered ───────────────────────
+// Row 1496. The dispute stamp is the only thing between a `manual` refund row and a
+// hand payout, and it is written only by the Stripe dispute handler. A delivery the
+// provider gave up on - an endpoint that was down, a signature it refused, a delivery
+// that matched no order - leaves the row unstamped and payable by hand, and nothing
+// downstream asks the provider again. This sweep does: the rows queued for a refund, the
+// ones no run has asked yet first and then the ones asked longest ago, one provider
+// question per payment, stamped with the handler's own where and its own reason when the
+// payment has a dispute the handler never recorded.
+export const disputeStampSweepJob = scheduleJob(
+  'order-dispute-stamp-sweep',
+  '*/20 * * * *',
+  trackedRun('order_dispute_stamp_sweep', async () => {
+    try {
+      if (!(await acquireCronLock('order-dispute-stamp-sweep', 15 * 60 * 1000))) {
+        return { skipped: true as const };
+      }
+      const swept = await stampDisputesTheWebhookMissed({
+        orders: prisma.orders as any,
+        disputes: (stripe as any).disputes,
+        logger,
+      });
+      return { details: { ...swept } };
+    } catch (error: any) {
+      // The sweep's own provider failures are handled per payment and logged there; this
+      // is the read or the write failing, which leaves every row where it was and the
+      // next run to try again.
+      logger.error(
+        `[order-lifecycle] dispute stamp sweep failed: ${String(error?.message ?? error)}`
+      );
+      return { details: { failed: true } };
+    }
+  })
+);
+
 const cleanupAbandonedOrdersJob = scheduleJob(
   'order-cleanup-abandoned',
   '0 3 * * *',

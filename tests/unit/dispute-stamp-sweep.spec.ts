@@ -1,0 +1,172 @@
+import {
+  DISPUTE_STAMP_SWEEP_PAGE,
+  disputeStampSweepWhere,
+  stampDisputesTheWebhookMissed,
+} from "../../apps/order-service/src/utils/dispute-stamp-sweep";
+import {
+  chargebackLossStampWhere,
+  handPayoutBlockedByDispute,
+} from "../../packages/utils/reconciliation-chargeback";
+import { DISPUTE_RECONCILIATION_REASON } from "../../packages/utils/reconciliation-reason";
+
+const now = new Date("2026-12-10T03:00:00.000Z");
+
+const NEEDS_RECONCILIATION_ABSENT = {
+  OR: [{ needsReconciliationAt: null }, { needsReconciliationAt: { isSet: false } }],
+};
+
+const SWEEP_SELECT = { id: true, paymentIntentId: true, refundStatus: true };
+
+// The write that makes the page advance: the rows a run asked about and left in the
+// queue are stamped as asked, and only the ones still unstamped.
+const askedMark = (ids: string[]) => ({
+  where: { id: { in: ids }, AND: [NEEDS_RECONCILIATION_ABSENT] },
+  data: { sweepAttemptedAt: now },
+});
+
+// The fake splits the two page reads by the arm that tells them apart, and returns what
+// each one is given.
+const makeDeps = (
+  neverAsked: any[],
+  found: Record<string, { id: string; status?: string } | undefined> = {},
+  askedBefore: any[] = []
+) => {
+  const findMany = jest.fn(async (args: any) =>
+    args?.where?.sweepAttemptedAt ? askedBefore : neverAsked
+  );
+  const updateMany = jest.fn().mockResolvedValue({ count: 1 });
+  const list = jest.fn(async (params: any) => {
+    const dispute = found[String(params.payment_intent)];
+    return { data: dispute ? [dispute] : [] };
+  });
+  const logger = { info: jest.fn(), warning: jest.fn(), error: jest.fn() };
+  return {
+    deps: { orders: { findMany, updateMany }, disputes: { list }, logger, now: () => now },
+    findMany,
+    updateMany,
+    list,
+    logger,
+  };
+};
+
+describe("the sweep that stamps a dispute the webhook missed", () => {
+  it("reads the queued refunds that carry no stamp and no loss, and the ones never asked first", async () => {
+    const { deps, findMany } = makeDeps([]);
+    await stampDisputesTheWebhookMissed(deps);
+
+    expect(findMany).toHaveBeenCalledWith({
+      where: {
+        ...disputeStampSweepWhere(),
+        AND: [
+          { OR: [{ sweepAttemptedAt: null }, { sweepAttemptedAt: { isSet: false } }] },
+          ...disputeStampSweepWhere().AND,
+        ],
+      },
+      select: SWEEP_SELECT,
+      orderBy: { updatedAt: "asc" },
+      take: DISPUTE_STAMP_SWEEP_PAGE,
+    });
+  });
+
+  it("reads the rows asked longest ago only after the ones nobody has asked, and only for the rest of the page", async () => {
+    const { deps, findMany } = makeDeps(
+      [{ id: "o1", paymentIntentId: "pi_1", refundStatus: "manual" }],
+      {},
+      [{ id: "o2", paymentIntentId: "pi_2", refundStatus: "manual" }]
+    );
+    await stampDisputesTheWebhookMissed(deps);
+
+    expect(findMany).toHaveBeenCalledTimes(2);
+    expect(findMany.mock.calls[1][0]).toEqual({
+      where: { ...disputeStampSweepWhere(), sweepAttemptedAt: { isSet: true } },
+      select: SWEEP_SELECT,
+      orderBy: [{ sweepAttemptedAt: "asc" }, { updatedAt: "asc" }],
+      take: DISPUTE_STAMP_SWEEP_PAGE - 1,
+    });
+  });
+
+  it("asks the provider once per payment, not once per order", async () => {
+    const { deps, list } = makeDeps([
+      { id: "o1", paymentIntentId: "pi_1", refundStatus: "manual" },
+      { id: "o2", paymentIntentId: "pi_1", refundStatus: "manual" },
+    ]);
+    await stampDisputesTheWebhookMissed(deps);
+    expect(list).toHaveBeenCalledTimes(1);
+    expect(list).toHaveBeenCalledWith({ payment_intent: "pi_1", limit: 1 });
+  });
+
+  it("writes the handler's own stamp, through the handler's own where", async () => {
+    const { deps, updateMany } = makeDeps(
+      [{ id: "o1", paymentIntentId: "pi_1", refundStatus: "manual" }],
+      { pi_1: { id: "dp_1", status: "lost" } }
+    );
+    const result = await stampDisputesTheWebhookMissed(deps);
+
+    expect(updateMany).toHaveBeenCalledWith({
+      where: chargebackLossStampWhere("pi_1", "dp_1"),
+      data: {
+        needsReconciliationAt: now,
+        reconciliationReason: DISPUTE_RECONCILIATION_REASON,
+        reconciliationKind: "dispute",
+        chargebackLostAt: null,
+        chargebackLostMinor: null,
+        chargebackDisputeId: "dp_1",
+        updatedAt: now,
+      },
+    });
+    expect(result).toEqual({ looked: 1, stamped: 1, asked: 1 });
+    // The stamp is the whole point: the guard the payout routes ask now refuses the row.
+    expect(
+      handPayoutBlockedByDispute({
+        needsReconciliationAt: now,
+        reconciliationReason: DISPUTE_RECONCILIATION_REASON,
+        reconciliationKind: "dispute",
+      })
+    ).toEqual({ blocked: true, lost: false, message: expect.any(String) });
+  });
+
+  it("marks a payment with no dispute as asked, so the next page starts past it", async () => {
+    const { deps, updateMany } = makeDeps([
+      { id: "o1", paymentIntentId: "pi_1", refundStatus: "manual" },
+    ]);
+    const result = await stampDisputesTheWebhookMissed(deps);
+
+    // Nothing is stamped, and the row is not left exactly as it was: the mark is what
+    // stops this row holding the head of every later page.
+    expect(updateMany).toHaveBeenCalledTimes(1);
+    expect(updateMany).toHaveBeenCalledWith(askedMark(["o1"]));
+    expect(result).toEqual({ looked: 1, stamped: 0, asked: 1 });
+  });
+
+  it("keeps going when the provider cannot be read for one payment, and marks that row asked", async () => {
+    const { deps, updateMany, list, logger } = makeDeps(
+      [
+        { id: "o1", paymentIntentId: "pi_1", refundStatus: "manual" },
+        { id: "o2", paymentIntentId: "pi_2", refundStatus: "pending" },
+      ],
+      { pi_2: { id: "dp_2", status: "lost" } }
+    );
+    list.mockImplementation(async (params: any) => {
+      if (params.payment_intent === "pi_1") throw new Error("provider down");
+      return { data: [{ id: "dp_2", status: "lost" }] };
+    });
+
+    const result = await stampDisputesTheWebhookMissed(deps);
+
+    expect(logger.warning).toHaveBeenCalledWith(expect.stringContaining("pi_1"));
+    // The stamp, then the mark for the payment that could not be read: the row keeps its
+    // place in the queue but not the head of the page.
+    expect(updateMany).toHaveBeenCalledTimes(2);
+    expect(updateMany.mock.calls[0][0].data.chargebackDisputeId).toBe("dp_2");
+    expect(updateMany).toHaveBeenCalledWith(askedMark(["o1"]));
+    expect(result).toEqual({ looked: 2, stamped: 1, asked: 2 });
+  });
+
+  it("asks nobody when no row is queued", async () => {
+    const { deps, list, updateMany } = makeDeps([]);
+    const result = await stampDisputesTheWebhookMissed(deps);
+    expect(list).not.toHaveBeenCalled();
+    expect(updateMany).not.toHaveBeenCalled();
+    expect(result).toEqual({ looked: 0, stamped: 0, asked: 0 });
+  });
+});
