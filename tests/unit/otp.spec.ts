@@ -79,7 +79,6 @@ jest.mock("@packages/mail", () => ({
 
 import { sendEmail } from "@packages/mail";
 import {
-  MAX_JUDGED_GUESSES_PER_CODE,
   checkOtpRestrictions,
   sendOtp,
   trackOtpRequests,
@@ -112,6 +111,7 @@ describe("OTP", () => {
 
   it("counts wrong tries and refuses at the cap without clearing the code", async () => {
     store.set(`otp:default:${email}`, "123456");
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
     // Two addresses, because one is now held to its own two wrong guesses and can no
     // longer walk the code's count to the cap on its own.
     await expect(verifyUserRegistrationOtp(email, "000000", "default", "1.2.3.4")).rejects.toThrow("2 attempts remaining");
@@ -121,12 +121,29 @@ describe("OTP", () => {
     // that crossed the cap; the old unscoped otp_lock:<email> write was dead and
     // nothing enforced it.
     expect(store.get(`otp_lock:default:${email}:7.7.7.7`)).toBe("locked");
+    // The alarm the removed ceiling used to carry: one line when the code's allowance is
+    // spent, naming the code, its owner and the address that spent it, and neither the
+    // code nor the guess.
+    expect(warn).toHaveBeenCalledTimes(1);
+    const line = String(warn.mock.calls[0][0]);
+    expect(line).toContain("scope=default");
+    expect(line).toContain("code_generation=");
+    expect(line).toContain(`owner=${email}`);
+    expect(line).toContain("address=7.7.7.7");
+    expect(line).not.toContain("123456");
+    expect(line).not.toContain("000002");
+    // A later guess at the same spent code is refused too, and does not log a second line.
+    await expect(
+      verifyUserRegistrationOtp(email, "000003", "default", "8.8.8.8"),
+    ).rejects.toThrow("still valid until it expires");
+    expect(warn).toHaveBeenCalledTimes(1);
     // The cap stops the guessing. The code its owner is holding is still in its slot,
     // and still opens the account.
     expect(store.get(`otp:default:${email}`)).toBe("123456");
     await expect(
       verifyUserRegistrationOtp(email, "123456", "default", "9.9.9.9"),
     ).resolves.toBeUndefined();
+    warn.mockRestore();
   });
 
   it("the verify lock blocks requesting a fresh code", async () => {
@@ -198,6 +215,47 @@ describe("OTP", () => {
       ).resolves.toBeUndefined();
     });
 
+    it("an address past its own allowance cannot mark a live code exhausted", async () => {
+      store.set(`otp:register:${email}`, "123456");
+      const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
+
+      // One address, well past its own two wrong guesses. Every guess after the second is
+      // refused before the code's count moves, so the code keeps the counted guess it has
+      // left - and nothing on this path may tell a send that the slot is spent, because
+      // that marker is what lets an unauthenticated caller replace a live code.
+      for (let i = 0; i < 24; i++) {
+        await expect(
+          verifyUserRegistrationOtp(email, "000000", "register", "1.2.3.4"),
+        ).rejects.toThrow();
+      }
+      // A loop that never runs would pass this case by doing nothing.
+      expect(store.get(`otp:register:${email}`)).toBe("123456");
+
+      // The send still refuses: the code is live, so nothing replaces it.
+      await expect(
+        sendOtp(email, "A", "tpl", "register", "5.6.7.8"),
+      ).resolves.toBe(false);
+      expect(store.get(`otp:register:${email}`)).toBe("123456");
+
+      // None of those guesses spent the code's allowance, so none of them is an exhausted
+      // code and none of them logs the alarm.
+      expect(warn).not.toHaveBeenCalled();
+
+      // The guess the code had left is still a guess: another address's first one is the
+      // code's third, and that is what spends it - and what logs the one line.
+      await expect(
+        verifyUserRegistrationOtp(email, "000009", "register", "9.9.9.9"),
+      ).rejects.toThrow("still valid until it expires");
+      expect(warn).toHaveBeenCalledTimes(1);
+
+      // The code the owner is holding is still there, and still opens the account.
+      expect(store.get(`otp:register:${email}`)).toBe("123456");
+      await expect(
+        verifyUserRegistrationOtp(email, "123456", "register", "9.9.9.8"),
+      ).resolves.toBeUndefined();
+      warn.mockRestore();
+    });
+
     it("a code that replaces a guessed-at one starts at zero attempts", async () => {
       // The counter hung off the address and the clock once, so the code that replaced
       // a guessed-at one inherited the count and died on its first wrong guess. It hangs
@@ -243,60 +301,6 @@ describe("OTP", () => {
       await expect(
         verifyUserRegistrationOtp(email, "654321", "register", "9.9.9.9"),
       ).resolves.toBeUndefined();
-    });
-
-    it("one code answers only so many guesses in total, however many addresses ask", async () => {
-      store.set(`otp:register:${email}`, "123456");
-      const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
-
-      // A fresh address each time, so neither the per-address allowance nor the shared
-      // count is what stops this: the total is. The bound on the loop is capped so that
-      // raising the constant out of reach fails this case quickly instead of running it
-      // for a million guesses.
-      const guesses = Math.min(MAX_JUDGED_GUESSES_PER_CODE + 1, 60);
-      // A loop that never runs would pass this case by doing nothing.
-      expect(guesses).toBeGreaterThan(0);
-      for (let i = 0; i < guesses; i++) {
-        await expect(
-          verifyUserRegistrationOtp(email, "000000", "register", `10.0.0.${i}`),
-        ).rejects.toThrow();
-      }
-
-      // Past the ceiling the code answers nobody, and it is still in its slot.
-      await expect(
-        verifyUserRegistrationOtp(email, "000001", "register", "10.9.9.9"),
-      ).rejects.toThrow("still valid until it expires");
-      expect(store.get(`otp:register:${email}`)).toBe("123456");
-
-      // One line, naming the scope and how wide the guessing got.
-      expect(warn).toHaveBeenCalledTimes(1);
-      const line = String(warn.mock.calls[0][0]);
-      expect(line).toContain("scope=register");
-      expect(line).toContain(`judged_guesses=${MAX_JUDGED_GUESSES_PER_CODE + 1}`);
-      expect(line).toContain(`addresses=${MAX_JUDGED_GUESSES_PER_CODE + 1}`);
-      warn.mockRestore();
-    });
-
-    it("the person holding the code still gets in at the ceiling", async () => {
-      store.set(`otp:register:${email}`, "123456");
-      const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
-
-      const guesses = Math.min(MAX_JUDGED_GUESSES_PER_CODE + 1, 60);
-      // A loop that never runs would pass this case by doing nothing.
-      expect(guesses).toBeGreaterThan(0);
-      for (let i = 0; i < guesses; i++) {
-        await expect(
-          verifyUserRegistrationOtp(email, "000000", "register", `10.0.0.${i}`),
-        ).rejects.toThrow();
-      }
-
-      // The ceiling refuses guesses; it does not delete the code and it does not take
-      // the owner's code away, because the comparison runs before every counter.
-      await expect(
-        verifyUserRegistrationOtp(email, "123456", "register", "10.9.9.9"),
-      ).resolves.toBeUndefined();
-      expect(store.has(`otp:register:${email}`)).toBe(false);
-      warn.mockRestore();
     });
 
     it("a correct code still works after this address mistyped twice", async () => {
