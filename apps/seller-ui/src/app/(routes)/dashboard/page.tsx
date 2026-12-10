@@ -296,10 +296,23 @@ function DashboardContent() {
                           <span className="font-medium">Submitted:</span>
                           <span>{seller?.verificationSubmittedAt ? formatDay(seller.verificationSubmittedAt) : "—"}</span>
                         </div>
-                        <div className="flex items-center space-x-1">
-                          <span className="font-medium">Reviewed:</span>
-                          <span>{seller?.verificationApprovedAt ? formatDay(seller.verificationApprovedAt) : "—"}</span>
-                        </div>
+                        {/* The date the review happened is `verificationReviewedAt`, the column
+                            the admin decision writes (verifications.ts:283) and the logged-in
+                            seller read already carries. This line asked for
+                            `verificationApprovedAt`, a name that exists nowhere, so every
+                            verified seller got a dash here while the verification card one
+                            component away printed the real date from the same payload.
+                            The column is nullable and nothing backfills it, so a seller whose
+                            approval predates the record has no review date to print. That case
+                            prints nothing rather than "Reviewed: —", which claims a review
+                            and then shows it missing; the card drops the same field on the same
+                            payload the same way (VerificationStatusCard.tsx:173). */}
+                        {seller?.verificationReviewedAt && (
+                          <div className="flex items-center space-x-1">
+                            <span className="font-medium">Reviewed:</span>
+                            <span>{formatDay(seller.verificationReviewedAt)}</span>
+                          </div>
+                        )}
                         <div className="flex items-center space-x-1">
                           <CheckCircle2 className="w-4 h-4 text-green-500" />
                           <span className="font-medium text-green-600">Verified</span>
