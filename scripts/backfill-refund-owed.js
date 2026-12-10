@@ -21,6 +21,10 @@
 //     (flipped to refunded) instead of priced. Settling only started writing the
 //     order recently, so those rows are still manual_pending with the money
 //     already paid; an amount beside them is one click from paying twice.
+//     The settled marker goes with that flip (see finishSettledOrder): without it the
+//     row lands in exactly the shape backfill-refund-settled.js repairs, and is only
+//     covered when that pass runs afterwards. Two scripts whose result depends on
+//     their order is not a repair.
 //
 // Usage:
 //   node scripts/backfill-refund-owed.js             # report only (the default)
@@ -71,6 +75,67 @@ const repairIsDeleted = async () => {
   return count;
 };
 
+// A marker that says nothing: absent, null, or the zero the old arithmetic left behind.
+const markerMissing = (value) =>
+  value === null || value === undefined || Math.round(Number(value)) === 0;
+
+/**
+ * The ledger row the hand payout wrote for a settled case.
+ *
+ * `settleManualRefund` records the payout as a `cod_settlement` row carrying the case's id
+ * and the amount that actually moved (case-decision.ts:748-766), so this row is the proof of
+ * both the figure and the moment. A case's decision amount is not: it is what the case
+ * decided, and it is larger than the payout wherever the provider had already settled part of
+ * the decision before a person paid the rest.
+ */
+const payoutFor = (caseId) => ({
+  where: { caseId, entryType: "cod_settlement" },
+  orderBy: { createdAt: "desc" },
+  select: { amountMinor: true, createdAt: true },
+});
+
+/**
+ * The settled marker to write on an order this pass finishes, or nothing.
+ *
+ * Written here because the flip knows the case settled and this is the only place that can
+ * say what moved: the settle route writes the marker in its own transaction
+ * (case-decision.ts:810), and a row this pass flips without it is left reading as a refunded
+ * order that has returned nothing - which is what revenue subtracts from. No payout row means
+ * no figure and no stamp: the row keeps the shape backfill-refund-settled.js covers rather
+ * than being given a number nothing proves.
+ */
+const settledMarkerData = (order, payout) => {
+  const paid = Math.round(Number(payout?.amountMinor ?? 0));
+  if (paid <= 0) return {};
+  if (!markerMissing(order?.refundSettledMinor)) return {};
+  return {
+    refundSettledMinor: paid,
+    // A stamp already on the order is the writer's fact, and this pass fills blanks.
+    ...(order?.refundSettledAt ? {} : { refundSettledAt: payout.createdAt }),
+  };
+};
+
+/**
+ * Finish an order whose case is already settled: flip it to refunded, clear what a queued row
+ * carries, and write the settled marker the payout proves.
+ */
+const finishSettledOrder = async ({ prisma, order, settled, dryRun, log = console.log }) => {
+  const payout = await prisma.ledger_entries.findFirst(payoutFor(settled.id));
+  const marker = settledMarkerData(order, payout);
+  log(
+    `  ${order.id} (manual_pending) -> refunded: case ${settled.id} is already settled` +
+      (marker.refundSettledMinor
+        ? `, settled marker ${marker.refundSettledMinor}`
+        : ", no payout row on the case so no settled marker"),
+  );
+  if (dryRun) return 0;
+  const closed = await prisma.orders.updateMany({
+    where: { id: order.id, refundStatus: "manual_pending" },
+    data: { refundStatus: "refunded", refundOwedMinor: null, refundNote: null, ...marker },
+  });
+  return closed.count;
+};
+
 const main = async () => {
   // Before the pricing read: a row nobody can see is a row nobody can price.
   await repairIsDeleted();
@@ -97,6 +162,8 @@ const main = async () => {
       total: true,
       refundStatus: true,
       openCaseId: true,
+      refundSettledMinor: true,
+      refundSettledAt: true,
     },
   });
 
@@ -123,14 +190,7 @@ const main = async () => {
               select: { id: true },
             });
       if (settled) {
-        console.log(`  ${order.id} (manual_pending) -> refunded: case ${settled.id} is already settled`);
-        if (!dryRun) {
-          const closed = await prisma.orders.updateMany({
-            where: { id: order.id, refundStatus: "manual_pending" },
-            data: { refundStatus: "refunded", refundOwedMinor: null, refundNote: null },
-          });
-          written += closed.count;
-        }
+        written += await finishSettledOrder({ prisma, order, settled, dryRun });
         continue;
       }
     }
@@ -198,9 +258,13 @@ const main = async () => {
   );
 };
 
-main()
-  .catch((error) => {
-    console.error("backfill-refund-owed failed:", error);
-    process.exitCode = 1;
-  })
-  .finally(() => prisma.$disconnect());
+if (require.main === module) {
+  main()
+    .catch((error) => {
+      console.error("backfill-refund-owed failed:", error);
+      process.exitCode = 1;
+    })
+    .finally(() => prisma.$disconnect());
+}
+
+module.exports = { markerMissing, payoutFor, settledMarkerData, finishSettledOrder };
