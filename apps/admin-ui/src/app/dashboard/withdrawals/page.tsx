@@ -130,6 +130,37 @@ export const settledLine = (row: QueueRow): string | null => {
   return `settled ${parts.figure}${parts.on ? ` ${parts.on}` : ""}${parts.ref ? ` \u00b7 ref ${parts.ref}` : ""}`;
 };
 
+/**
+ * What this queue calls each status.
+ *
+ * The words are the seller's own screen's (`apps/seller-ui/.../withdrawals/page.tsx`, `STATUS`),
+ * because one request has to read the same on both: an admin who sees "Declined" here and
+ * "Waiting" there has to work out which screen is lying about it.
+ *
+ * This table replaced a last arm that answered "Waiting" - the word for "nobody has decided
+ * yet" - for every status it did not name, so a declined request and a payout the rail had
+ * already refused both wore it. A table with no default cannot fall through that way: a status
+ * missing from it renders as the raw status word, which is ugly and true rather than a sentence
+ * that is wrong.
+ *
+ * Exported for the specs, like the seller's table: a case that pins what a pill says should name
+ * this table rather than retype its classes, or the two drift apart the next time one changes.
+ */
+export const QUEUE_STATUS: Record<string, { label: string; className: string }> = {
+  pending: { label: "Waiting", className: "bg-amber-50 text-amber-700 ring-amber-200" },
+  approved: { label: "Approved", className: "bg-blue-50 text-blue-700 ring-blue-200" },
+  paid: { label: "Paid", className: "bg-emerald-50 text-emerald-700 ring-emerald-200" },
+  declined: { label: "Declined", className: "bg-rose-50 text-rose-700 ring-rose-200" },
+  cancelled: { label: "Cancelled", className: "bg-gray-100 text-gray-600 ring-gray-200" },
+  failed: { label: "Payout failed", className: "bg-orange-50 text-orange-700 ring-orange-200" },
+};
+
+const statusPill = (row: QueueRow): { label: string; className: string } =>
+  QUEUE_STATUS[String(row.status ?? "")] ?? {
+    label: String(row.status ?? "Unknown"),
+    className: "bg-gray-100 text-gray-600 ring-gray-200",
+  };
+
 const when = (value?: string | null) =>
   value
     ? new Date(value).toLocaleString("en-GB", {
@@ -467,6 +498,7 @@ const WithdrawalsQueuePage = () => {
             ) : null}
             {tableRows.map((row) => {
               const settled = settledParts(row);
+              const pill = statusPill(row);
               return (
               <TableRow key={row.id}>
                 <TableCell className="text-gray-600">
@@ -566,8 +598,8 @@ const WithdrawalsQueuePage = () => {
                 <TableCell>
                   {/* A paid row answers a different question: what left, when, and under which
                       reference. The line replaces the pill rather than sitting under it, because
-                      the pill's last arm says "Waiting" for any status that is not approved - a
-                      paid row wearing one would read as the opposite of what happened. */}
+                      the pill can only say "Paid" - the figure, the day and the rail's reference
+                      are what the reader came for, and they do not fit in a chip. */}
                   {settled ? (
                     // The reference is one string an admin matches against a bank line, so it
                     // is unbreakable and selected in one piece: plain text in this narrow
@@ -601,19 +633,22 @@ const WithdrawalsQueuePage = () => {
                   <>
                   <span
                     className={`inline-flex items-center rounded-full px-2.5 py-1 text-xs font-medium ring-1 ring-inset ${
-                      row.status === "approved"
-                        ? row.payRefusedAt
-                          ? "bg-amber-50 text-amber-700 ring-amber-200"
-                          : "bg-blue-50 text-blue-700 ring-blue-200"
-                        : "bg-amber-50 text-amber-700 ring-amber-200"
+                      row.payRefusedAt ? "bg-amber-50 text-amber-700 ring-amber-200" : pill.className
                     }`}
                   >
-                    {row.payRefusedAt
-                      ? "Did not pay"
-                      : row.status === "approved"
-                        ? "Approved"
-                        : "Waiting"}
+                    {row.payRefusedAt ? "Did not pay" : pill.label}
                   </span>
+                  {row.status === "declined" || row.status === "failed" ? (
+                    // The decision is made on this screen, so the reason belongs on it. It was a
+                    // `title` on the pill: readable by a mouse that happens to hover, invisible
+                    // to a keyboard, a screenshot, and the admin reading the queue to decide the
+                    // next request. The seller's own row prints the same note under the same chip,
+                    // and being shown less than the person waiting is the wrong way round.
+                    <p className="mt-1 max-w-xs text-xs text-gray-500">
+                      {row.decisionNote ??
+                        (row.status === "failed" ? "The bank sent the transfer back." : null)}
+                    </p>
+                  ) : null}
                   {row.payRefusedAt ? (
                     <div className="mt-1 text-xs text-amber-700">
                       The wallet held{" "}
@@ -633,7 +668,12 @@ const WithdrawalsQueuePage = () => {
                 {showingPaid ? null : (
                 <TableCell className="text-right">
                   <div className="flex flex-wrap items-center justify-end gap-2">
-                    {row.status === "paid" ? null : row.status === "pending" ? (
+                    {/* The actions follow the status, not "has it settled yet": pay only leaves
+                        approved (`seller-withdrawal-decision.ts`), so "Mark paid" on a declined or
+                        failed row was a button the route answers with a refusal - and "Payout
+                        failed" on a declined one says the money moved when nobody sent it. A
+                        button that cannot work teaches an admin to distrust the whole screen. */}
+                    {row.status === "pending" ? (
                       <>
                         <Button size="sm" onClick={() => start(row, "approve")}>
                           <CheckCircle2 className="mr-1 h-3.5 w-3.5" />
@@ -644,7 +684,7 @@ const WithdrawalsQueuePage = () => {
                           Decline
                         </Button>
                       </>
-                    ) : (
+                    ) : row.status === "approved" ? (
                       <>
                         <Button size="sm" onClick={() => start(row, "pay")}>
                           <Send className="mr-1 h-3.5 w-3.5" />
@@ -654,7 +694,7 @@ const WithdrawalsQueuePage = () => {
                           Payout failed
                         </Button>
                       </>
-                    )}
+                    ) : null}
                   </div>
                 </TableCell>
                 )}
