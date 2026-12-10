@@ -1,0 +1,177 @@
+/**
+ * @jest-environment jsdom
+ */
+// The cases queue, rendered.
+//
+// The endpoint behind this page has existed all along and no screen called it, so the
+// things asserted here are the ones a person needs from the first list that does: the
+// two states the queue is for, whose turn each row is on, whether the seller answered,
+// and a link that reaches the order. The last case is the one that matters most: a
+// decided case is not this list's work, and a row that says "decided" in a list headed
+// "waiting on a decision" costs an admin a second look.
+import React from "react";
+import { render, screen, cleanup, waitFor } from "@testing-library/react";
+
+const getMock = jest.fn();
+jest.mock("apps/admin-ui/src/utils/axiosInstance", () => ({
+  __esModule: true,
+  default: {
+    get: (...args: any[]) => getMock(...args),
+    post: jest.fn(),
+    put: jest.fn(),
+  },
+}));
+
+import CasesQueuePage from "../../apps/admin-ui/src/app/dashboard/cases/page";
+import { isUndecidedCase, sellerAnsweredCell, sellerClockCell } from "../../apps/admin-ui/src/utils/case-words";
+
+afterEach(() => {
+  cleanup();
+  getMock.mockReset();
+});
+
+const hoursAgo = (hours: number) => new Date(Date.now() - hours * 3_600_000).toISOString();
+const hoursAhead = (hours: number) => new Date(Date.now() + hours * 3_600_000).toISOString();
+
+const awaitingSeller = {
+  id: "case-1",
+  orderId: "order-aaaaaa",
+  userId: "user-bbbbbb",
+  shopId: "shop-cccccc",
+  status: "awaiting_seller",
+  type: "damaged",
+  openedAt: hoursAgo(72),
+  adminRequestAt: hoursAgo(53),
+  adminRequestDueAt: hoursAgo(5),
+  sellerAnsweredAt: null,
+  sellerMessagedAt: null,
+  decidedAt: null,
+};
+
+const openCase = {
+  id: "case-2",
+  orderId: "order-dddddd",
+  userId: "user-eeeeee",
+  shopId: "shop-ffffff",
+  status: "open",
+  type: "not_received",
+  openedAt: hoursAgo(2),
+  adminRequestAt: hoursAgo(1),
+  adminRequestDueAt: hoursAhead(6),
+  sellerAnsweredAt: null,
+  sellerMessagedAt: hoursAgo(0.5),
+  decidedAt: null,
+};
+
+// A decided case, arriving in the same payload. The route asks for the two undecided
+// states only, and this row proves the screen does not trust the answer to be that.
+const decidedCase = {
+  id: "case-3",
+  orderId: "order-999999",
+  userId: "user-999999",
+  shopId: "shop-999999",
+  status: "decided",
+  type: "other",
+  openedAt: hoursAgo(90),
+  decidedAt: hoursAgo(10),
+  decisionOutcome: "full_refund",
+};
+
+const respondWith = (cases: any[], total = cases.length) =>
+  getMock.mockResolvedValue({
+    data: { cases, page: 1, total, totalPages: Math.max(1, Math.ceil(total / 20)) },
+  });
+
+const mount = async () => {
+  render(React.createElement(CasesQueuePage));
+  await waitFor(() => expect(screen.queryByText("Reading the queue...")).toBeNull());
+};
+
+describe("the cases queue", () => {
+  it("asks the route for the two undecided states and nothing else", async () => {
+    respondWith([awaitingSeller]);
+    await mount();
+    expect(getMock.mock.calls[0][0]).toBe(
+      "/order/api/cases?status=open,awaiting_seller&page=1&limit=20"
+    );
+  });
+
+  it("says whose turn each row is on", async () => {
+    respondWith([awaitingSeller, openCase]);
+    await mount();
+
+    // The state, in words rather than the database's spelling.
+    expect(screen.getByText("Waiting on the seller")).toBeTruthy();
+    expect(screen.getByText("Open, with the admin")).toBeTruthy();
+    expect(screen.getByText("Arrived damaged")).toBeTruthy();
+    expect(screen.getByText("Never arrived")).toBeTruthy();
+
+    // The seller's clock: one that ran out, one still running.
+    expect(screen.getByText("Ran out 5 hours ago")).toBeTruthy();
+    expect(screen.getByText(/^Seller has [56] h left$/)).toBeTruthy();
+
+    // And whether the seller answered. A message is not an answer.
+    expect(screen.getByText("No answer yet")).toBeTruthy();
+    expect(screen.getByText(/Wrote in .*, no answer/)).toBeTruthy();
+  });
+
+  it("links the row to the order, which is where a case is read and decided", async () => {
+    respondWith([awaitingSeller]);
+    await mount();
+
+    const links = screen
+      .getAllByRole("link")
+      .filter((link) => link.getAttribute("href") === "/order/order-aaaaaa");
+    // The id in the first column and the action at the end of the row: both reach the
+    // same order, and neither is the only way in.
+    expect(links.length).toBe(2);
+    expect(screen.getByText("Open the case")).toBeTruthy();
+  });
+
+  it("does not draw a decided case, even when one arrives", async () => {
+    respondWith([awaitingSeller, decidedCase]);
+    await mount();
+
+    expect(screen.queryByText("Decided")).toBeNull();
+    expect(
+      screen.getAllByRole("link").filter((link) => link.getAttribute("href") === "/order/order-999999")
+    ).toHaveLength(0);
+    // The row that is this list's work is still there.
+    expect(screen.getByText("Waiting on the seller")).toBeTruthy();
+  });
+
+  it("says the queue is empty rather than drawing a table with no rows", async () => {
+    respondWith([]);
+    await mount();
+    expect(screen.getByText("No case is waiting on a decision.")).toBeTruthy();
+  });
+
+  it("prints the route's own words when the read fails", async () => {
+    getMock.mockRejectedValue({ response: { data: { message: "The cases could not be listed." } } });
+    await mount();
+    expect(screen.getByText("The cases could not be listed.")).toBeTruthy();
+    expect(screen.queryByText("No case is waiting on a decision.")).toBeNull();
+  });
+});
+
+describe("the words a case is described in", () => {
+  it("does not call a seller's message an answer", () => {
+    expect(sellerAnsweredCell({ sellerMessagedAt: hoursAgo(2) })).toContain("no answer");
+    expect(sellerAnsweredCell({ sellerAnsweredAt: hoursAgo(2) })).toContain("Answered");
+    expect(sellerAnsweredCell({})).toBe("No answer yet");
+  });
+
+  it("says which clock is running", () => {
+    expect(sellerClockCell({ adminRequestDueAt: hoursAhead(3) })).toContain("left");
+    expect(sellerClockCell({ adminRequestDueAt: hoursAgo(3) })).toContain("Ran out");
+    expect(sellerClockCell({})).toBe("No request sent yet");
+  });
+
+  it("keeps a decided case out of the undecided list", () => {
+    expect(isUndecidedCase({ status: "open" })).toBe(true);
+    expect(isUndecidedCase({ status: "awaiting_seller" })).toBe(true);
+    expect(isUndecidedCase({ status: "decided" })).toBe(false);
+    // The row says open but carries a decision: the decision is the fact that decides.
+    expect(isUndecidedCase({ status: "open", decidedAt: hoursAgo(1) })).toBe(false);
+  });
+});

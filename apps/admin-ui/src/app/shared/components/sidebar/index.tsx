@@ -24,6 +24,7 @@ import {
   ShoppingCart,
   Users,
   FileText,
+  MessageSquareWarning,
   MessagesSquare,
   Wallet,
 } from "lucide-react";
@@ -140,6 +141,21 @@ const SidebarWrapper = () => {
             >
               <RotateCcw size={20} color={activeSidebar === "/dashboard/refunds" ? "#dc2626" : "#6b7280"} />
               <span className="font-medium font-Roboto">Refunds to settle</span>
+            </Link>
+
+            {/* The cases nobody has decided yet. Until this entry existed the only
+                record of one was the escalation notification, and its link went to the
+                orders list, which carries no case at all. */}
+            <Link
+              href="/dashboard/cases"
+              className={`flex items-center gap-3 px-4 py-3 rounded-xl transition-all duration-200 group ${
+                activeSidebar === "/dashboard/cases"
+                  ? "bg-red-50 text-red-600 shadow-sm"
+                  : "text-gray-700 hover:bg-gray-50 hover:text-gray-900"
+              }`}
+            >
+              <MessageSquareWarning size={20} color={activeSidebar === "/dashboard/cases" ? "#dc2626" : "#6b7280"} />
+              <span className="font-medium font-Roboto">Cases to decide</span>
             </Link>
 
             <Link

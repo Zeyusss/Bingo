@@ -68,6 +68,11 @@ it("takes the lease, tells one admin, then stamps the case", async () => {
   expect(notice.message).toContain("case-1");
   // It must not read as a refund that happened: nothing was decided.
   expect(notice.message).toContain("Nothing has been refunded");
+  // And it must reach a surface that can decide the case. The orders list cannot:
+  // it carries no case, so a person told to decide one arrived somewhere with
+  // nothing to decide. The order page draws the case, whatever the order's own
+  // refund state says.
+  expect(notice.redirect_link).toBe("/order/order-1");
 
   const event = db.case_events.create.mock.calls[0][0].data;
   expect(event).toMatchObject({

@@ -240,10 +240,15 @@ export const escalateCaseToAdmin = async (input: {
         message,
         creatorId: String(admin.id),
         receiverId: String(admin.id),
-        // There is no admin screen for a single case yet, so the link goes where an
-        // admin can look the order up. The ids are in the sentence because the link
-        // cannot carry them.
-        redirect_link: "/dashboard/orders",
+        // The order page, where the case is read and decided. This used to point at the
+        // orders list, on the grounds that "there is no admin screen for a single case
+        // yet" - and a list of orders cannot decide anything, so the notice told a
+        // person to go and decide a case and sent them somewhere that could not. The
+        // order page now draws the case whether or not the order's refund state says
+        // "manual_pending", so this is the surface the sentence is asking for. The ids
+        // stay in the message: the link carries the order, the sentence carries which
+        // case on it.
+        redirect_link: `/order/${orderCase.orderId}`,
       },
     });
 

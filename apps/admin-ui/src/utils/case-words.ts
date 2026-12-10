@@ -1,0 +1,187 @@
+// The words a case is described in, in one place.
+//
+// Two screens read the same case: the queue at /dashboard/cases and the panel on the
+// order page. A state, a type or a clock that reads "Waiting on the seller" on one
+// screen and "awaiting seller" on the other is the same fact spelled two ways, and an
+// admin who works both screens has to translate. So the maps live here, and neither
+// screen carries its own copy.
+
+/**
+ * The two states a case that is not decided yet can be in. A case that is decided or
+ * closed is not work, and the queue asks the route for exactly these.
+ */
+export const UNDECIDED_CASE_STATES = ["open", "awaiting_seller"] as const;
+
+/**
+ * Whether a row is a case the queue should draw.
+ *
+ * The route already answers only these two states, and the request asks for them by
+ * name. This is the second gate, because the request and the answer are two facts: a
+ * case decided between the page being served and being read would still arrive, and a
+ * row that says "decided" in a list headed "undecided" costs an admin a second look.
+ */
+export const isUndecidedCase = (row: {
+  status?: string | null;
+  decidedAt?: string | null;
+}): boolean =>
+  !row.decidedAt &&
+  (UNDECIDED_CASE_STATES as readonly string[]).includes(String(row.status ?? ""));
+
+/** The case state in words a person working the queue reads, not the database's. */
+export const caseStateWord = (status?: string | null): string => {
+  if (status === "open") return "Open, with the admin";
+  if (status === "awaiting_seller") return "Waiting on the seller";
+  if (status === "decided") return "Decided";
+  if (status === "closed") return "Closed";
+  if (!status) return "No state recorded";
+  return status.replace(/_/g, " ");
+};
+
+/** What the buyer says went wrong. */
+export const caseTypeWord = (type?: string | null): string => {
+  if (type === "not_received") return "Never arrived";
+  if (type === "damaged") return "Arrived damaged";
+  if (type === "not_as_described") return "Not as described";
+  if (type === "other") return "Something else";
+  return type ? type.replace(/_/g, " ") : "Not recorded";
+};
+
+/** A span in the words the queue uses, for a time that has not come yet. */
+export const dueIn = (stamp?: string | null): string => {
+  if (!stamp) return "none";
+  const at = new Date(stamp).getTime();
+  if (!Number.isFinite(at)) return "none";
+  const minutes = Math.max(1, Math.floor((at - Date.now()) / 60_000));
+  if (minutes < 60) return `${minutes} m`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours} h`;
+  // The same family the rest of the queue prints: "2 d 11 h", and "8 d" once the
+  // days are all that matter. "1 d" for a deadline 23 hours away drops the half of
+  // it a person is deciding whether to chase today.
+  const days = Math.floor(hours / 24);
+  if (days >= 7) return `${days} d`;
+  const rest = hours - days * 24;
+  return rest === 0 ? `${days} d` : `${days} d ${rest} h`;
+};
+
+/** "3 days ago", "just now": how long ago a stamp was. */
+export const ago = (stamp?: string | null): string => {
+  if (!stamp) return "not recorded";
+  const at = new Date(stamp).getTime();
+  if (!Number.isFinite(at)) return "not recorded";
+  const minutes = Math.max(0, Math.floor((Date.now() - at) / 60_000));
+  if (minutes < 1) return "just now";
+  if (minutes < 60) return `${minutes} min ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours} ${hours === 1 ? "hour" : "hours"} ago`;
+  const days = Math.floor(hours / 24);
+  return `${days} ${days === 1 ? "day" : "days"} ago`;
+};
+
+/**
+ * Whether the seller has answered, which is the fact that says whose turn it is.
+ *
+ * `sellerMessagedAt` is deliberately not an answer: a message moves nothing, so a row
+ * that said "answered" over it would tell an admin the seller's clock had stopped when
+ * it is still running (prisma/schema.prisma, order_cases).
+ */
+export const sellerAnsweredCell = (row: {
+  sellerAnsweredAt?: string | null;
+  sellerMessagedAt?: string | null;
+}): string => {
+  if (row.sellerAnsweredAt) return `Answered ${ago(row.sellerAnsweredAt)}`;
+  if (row.sellerMessagedAt) return `Wrote in ${ago(row.sellerMessagedAt)}, no answer`;
+  // Not "Not yet": under a column headed Seller that reads as "there is no seller".
+  // The cell answers one question, and it is whether the seller has answered.
+  return "No answer yet";
+};
+
+/**
+ * The seller's clock, in the words that say whose turn it is: a deadline still to
+ * come, one that has already run out, or no request sent at all.
+ */
+export const sellerClockCell = (row: {
+  adminRequestAt?: string | null;
+  adminRequestDueAt?: string | null;
+}): string => {
+  if (!row.adminRequestDueAt) {
+    return row.adminRequestAt ? "Requested, no deadline recorded" : "No request sent yet";
+  }
+  const due = new Date(row.adminRequestDueAt).getTime();
+  if (!Number.isFinite(due)) return "No deadline recorded";
+  return due > Date.now()
+    ? `Seller has ${dueIn(row.adminRequestDueAt)} left`
+    : `Ran out ${ago(row.adminRequestDueAt)}`;
+};
+
+/**
+ * One line of the case's own log, in words.
+ *
+ * The kinds are the ones prisma/schema.prisma lists for case_events. An unrecognised
+ * kind prints itself with its underscores opened out rather than as a blank: a log
+ * entry nobody has written copy for yet is still a thing that happened, and hiding it
+ * would leave a case with a gap in its history and no sign of one.
+ */
+export const eventWords = (kind?: string | null): string => {
+  switch (kind) {
+    case "opened":
+      return "Case opened";
+    case "admin_requested":
+      return "The admin asked the seller for an answer";
+    case "seller_answered":
+      return "The seller answered";
+    case "decision":
+      return "Decision recorded";
+    case "auto_decision":
+      return "Decided by the automatic sweep";
+    case "escalated":
+      return "Handed to an admin";
+    case "refund_issued":
+      return "Refund sent to the payment provider";
+    case "refund_failed":
+      return "The refund failed at the payment provider";
+    case "refund_attributed":
+      return "A refund was matched to this order";
+    case "refund_over_total":
+      return "A refund would have gone over the order total";
+    case "refund_settled":
+      return "Refund settled";
+    case "reservation_release_skipped":
+      return "The stock release was skipped";
+    case "reopened":
+      return "Case reopened";
+    case "closed":
+      return "Case closed";
+    case "reassigned":
+      return "Handed to another admin";
+    case "release_recorded":
+      return "The funds release was recorded";
+    case "completion_refused":
+      return "The order could not be completed";
+    default:
+      return kind ? kind.replace(/_/g, " ") : "An entry with no kind";
+  }
+};
+
+/** Who wrote the entry. */
+export const actorWords = (actorType?: string | null): string => {
+  if (actorType === "buyer") return "Buyer";
+  if (actorType === "seller") return "Seller";
+  if (actorType === "admin") return "Admin";
+  if (actorType === "system") return "System";
+  return "";
+};
+
+/** When it happened: a date and a time, because a case's log is read against the clock. */
+export const eventWhen = (at?: string | null): string => {
+  if (!at) return "";
+  const when = new Date(at);
+  if (Number.isNaN(when.getTime())) return "";
+  return when.toLocaleString("en-GB", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+};

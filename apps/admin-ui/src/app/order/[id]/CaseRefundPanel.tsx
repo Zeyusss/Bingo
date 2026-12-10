@@ -5,6 +5,16 @@ import axiosInstance from 'apps/admin-ui/src/utils/axiosInstance';
 import { formatEgp } from "@/utils/format-currency";
 import { noRefundConfirmation, REOPEN_SENTENCE, REPLACEMENT_SENTENCE } from "../../../utils/case-close-copy";
 import { caseHandRefundPrice, type CaseHandRefundPrice } from "@packages/utils/order-status";
+import {
+  actorWords,
+  ago,
+  caseStateWord,
+  caseTypeWord,
+  eventWhen,
+  eventWords,
+  sellerAnsweredCell,
+  sellerClockCell,
+} from "../../../utils/case-words";
 
 /**
  * The screen a hand refund was missing.
@@ -33,6 +43,18 @@ import { caseHandRefundPrice, type CaseHandRefundPrice } from "@packages/utils/o
 type CaseRow = {
   id: string;
   refundStatus?: string | null;
+  // The case's own facts, which the panel reads to say what it is looking at before
+  // it offers a control. A decided case and an undecided one are the same component
+  // and not the same screen: the gate on the order page used to keep the second out,
+  // so every sentence here described a decided case.
+  type?: string | null;
+  openedAt?: string | null;
+  adminRequestAt?: string | null;
+  adminRequestDueAt?: string | null;
+  sellerAnsweredAt?: string | null;
+  sellerMessagedAt?: string | null;
+  decisionOutcome?: string | null;
+  reasonCode?: string | null;
   /** Row 1302: a decided case is closed to further decisions; reopen is its control. */
   decidedAt?: string | null;
   // The decision's own amount, which is what the settle route prices from. The queue's
@@ -41,6 +63,21 @@ type CaseRow = {
   decisionAmountMinor?: number | null;
   refundOwedMinor?: number | null;
   status?: string | null;
+};
+
+/**
+ * One line of the case's own log, as the route returns it. The panel draws these so a
+ * person deciding a case can read what passed between the buyer and the seller instead
+ * of deciding it from a state word.
+ */
+type CaseEvent = {
+  id?: string;
+  at?: string | null;
+  actorType?: string | null;
+  kind?: string | null;
+  amountMinor?: number | null;
+  reasonCode?: string | null;
+  note?: string | null;
 };
 
 /** Row 1302: what the server says about reopening this case, from the route's own rule. */
@@ -81,6 +118,8 @@ const readMinor = (value: unknown): number | null | undefined => {
 
 export default function CaseRefundPanel({ orderId, orderRef, orderStatus }: { orderId: string; orderRef: string; orderStatus?: string | null }) {
   const [row, setRow] = useState<CaseRow | null>(null);
+  const [events, setEvents] = useState<CaseEvent[]>([]);
+  const [photos, setPhotos] = useState<{ url: string }[]>([]);
   const [settledMinor, setSettledMinor] = useState<number | null | undefined>(undefined);
   const [baseMinor, setBaseMinor] = useState<number | null | undefined>(undefined);
   const [settledAt, setSettledAt] = useState<string | null | undefined>(undefined);
@@ -128,6 +167,8 @@ export default function CaseRefundPanel({ orderId, orderRef, orderStatus }: { or
         const res = await axiosInstance.get(`/order/api/cases/${orderId}`);
         if (live) {
           setRow(res?.data?.case ?? null);
+          setEvents(Array.isArray(res?.data?.events) ? res.data.events : []);
+          setPhotos(Array.isArray(res?.data?.photos) ? res.data.photos : []);
           setBlocked(res?.data?.handPayoutBlocked ?? null);
           setReopen(res?.data?.reopen ?? null);
           setSettledMinor(readMinor(res?.data?.refundSettledMinor));
@@ -147,6 +188,12 @@ export default function CaseRefundPanel({ orderId, orderRef, orderStatus }: { or
   }, [orderId]);
 
   if (loading || !row) return null;
+
+  // No decision on this case yet. The two closes below are the outcomes that move no
+  // money and they are the route's own; a refund of the buyer's money is a different
+  // decision, with an amount and lines, and it is not recorded from this screen.
+  const undecided = !row.decidedAt;
+  const closedWithoutMoney = row.decisionOutcome === "no_refund" || row.decisionOutcome === "replacement";
 
   const decisionMinor = Math.max(0, Math.round(Number(row.decisionAmountMinor ?? 0)));
   // Priced by the same function the settle route prices with, so the figure on screen
@@ -342,6 +389,11 @@ export default function CaseRefundPanel({ orderId, orderRef, orderStatus }: { or
   const stateCell = (): string => {
     if (blocked && !recorded && !taken) return "not payable by hand";
     if (recorded || taken) return stateWords("refunded");
+    // An undecided case has no refund state to print, and printing the absence as
+    // "no refund" reads like a decision of no refund - the one thing this case has
+    // not had. What it does have is its own state, and that is what a person needs
+    // here: whose turn it is.
+    if (undecided) return caseStateWord(row.status);
     if (!waiting) return stateWords(row.refundStatus);
     if (noFigure === "covered") return "returned by the payment provider";
     if (noFigure === "no_decision") return "no refund agreed";
@@ -354,7 +406,11 @@ export default function CaseRefundPanel({ orderId, orderRef, orderStatus }: { or
     <section className="mb-10" aria-labelledby="case-refund-heading">
       <div className="bg-gray-800/80 rounded-xl shadow-lg p-6 border border-amber-700/40">
         <h2 id="case-refund-heading" className="text-lg font-bold text-gray-100 mb-1">
-          {blocked && !recorded && !taken ? "Refund, not payable by hand" : "Refund by hand"}
+          {blocked && !recorded && !taken
+            ? "Refund, not payable by hand"
+            : waiting || recorded || taken
+              ? "Refund by hand"
+              : "Case on this order"}
         </h2>
         {blocked ? (
           <p className="text-sm text-amber-300 mb-4" role="status">
@@ -382,8 +438,29 @@ export default function CaseRefundPanel({ orderId, orderRef, orderStatus }: { or
                             : "The case cannot be reopened either; the reason is below.")
                     : "This order's refund was decided by hand and has not been paid out yet. The money moves outside this dashboard: pay the buyer, then record it here."}
           </p>
-        ) : recorded ? null : (
+        ) : recorded ? null : taken ? (
+          // Someone else settled it while this page was open: the money is recorded,
+          // whatever the status word still says. The row's own status is stale by
+          // definition here, so it is not printed.
           <p className="text-sm text-gray-400 mb-4">This case's refund is already recorded as paid.</p>
+        ) : undecided ? (
+          <p className="text-sm text-gray-400 mb-4">
+            No decision has been made on this case yet: no refund amount is agreed, and nothing is
+            owed by hand. The two closes below decide it without paying the buyer. A refund of the
+            buyer&apos;s money is not recorded from this screen.
+          </p>
+        ) : closedWithoutMoney ? (
+          <p className="text-sm text-gray-400 mb-4">
+            {row.decisionOutcome === "no_refund"
+              ? "This case was closed with no refund: no money was agreed, and nothing is paid by hand."
+              : "This case was closed as a replacement: no money was agreed, and nothing is paid by hand."}
+          </p>
+        ) : (
+          <p className="text-sm text-gray-400 mb-4">
+            {row.refundStatus
+              ? `This case is decided, and the order's refund reads "${stateWords(row.refundStatus)}". Nothing is paid by hand from this screen.`
+              : "This case is decided and the order records no refund. Nothing is paid by hand from this screen."}
+          </p>
         )}
 
         <dl className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-5">
@@ -396,14 +473,16 @@ export default function CaseRefundPanel({ orderId, orderRef, orderStatus }: { or
               {waiting && payableMinor !== null ? "Amount to pay the buyer" : "Refund amount"}
             </dt>
             <dd className="text-2xl font-bold text-amber-300">
-              {amount ??
-                (noFigure === "covered"
-                  ? "No hand payout"
-                  : noFigure === "no_decision"
-                    ? "None agreed"
-                    : noFigure === "unprovable"
-                      ? "Unprovable"
-                      : "Unread")}
+              {undecided
+                ? "Not decided"
+                : amount ??
+                  (noFigure === "covered"
+                    ? "No hand payout"
+                    : noFigure === "no_decision"
+                      ? "None agreed"
+                      : noFigure === "unprovable"
+                        ? "Unprovable"
+                        : "Unread")}
             </dd>
           </div>
           <div>
@@ -415,6 +494,74 @@ export default function CaseRefundPanel({ orderId, orderRef, orderStatus }: { or
             <dd className="font-semibold text-gray-200">{stateCell()}</dd>
           </div>
         </dl>
+
+        {/* The case's own facts, so a person deciding it does not have to hold the queue
+            in their head: what the buyer says happened, when it opened, whose clock is
+            running and whether the seller answered. Read from the case's row, not
+            composed here. */}
+        <dl className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 mb-5 text-sm">
+          <div>
+            <dt className="text-xs uppercase tracking-wide text-gray-400">The buyer says</dt>
+            <dd className="font-semibold text-gray-200">{caseTypeWord(row.type)}</dd>
+          </div>
+          <div>
+            <dt className="text-xs uppercase tracking-wide text-gray-400">Opened</dt>
+            <dd className="font-semibold text-gray-200">{row.openedAt ? ago(row.openedAt) : "not recorded"}</dd>
+          </div>
+          <div>
+            <dt className="text-xs uppercase tracking-wide text-gray-400">Seller&apos;s clock</dt>
+            <dd className="font-semibold text-gray-200">{sellerClockCell(row)}</dd>
+          </div>
+          <div>
+            <dt className="text-xs uppercase tracking-wide text-gray-400">Seller</dt>
+            <dd className="font-semibold text-gray-200">{sellerAnsweredCell(row)}</dd>
+          </div>
+        </dl>
+
+        {/* What the buyer photographed. The links are signed and expire: a reader gets a
+            link, never a handle on the object. */}
+        {photos.length > 0 && (
+          <div className="mt-2 mb-5 border-t border-gray-700 pt-5">
+            <h3 className="text-sm font-semibold text-gray-200 mb-2">What the buyer photographed</h3>
+            <div className="flex flex-wrap gap-3">
+              {photos.map((photo) => (
+                <a key={photo.url} href={photo.url} target="_blank" rel="noreferrer" className="block">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={photo.url}
+                    alt="A photo attached to this case"
+                    className="h-24 w-24 rounded-md border border-gray-700 object-cover"
+                  />
+                </a>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* The case's own log. The route has always returned it and nothing drew it, so
+            an admin was told to "read what passed between the buyer and the seller" by a
+            notice, and handed a screen that showed neither. */}
+        {events.length > 0 && (
+          <div className="mt-2 mb-5 border-t border-gray-700 pt-5">
+            <h3 className="text-sm font-semibold text-gray-200 mb-2">What has happened on this case</h3>
+            <ol className="space-y-2">
+              {events.map((event, index) => (
+                <li key={event.id ?? `${event.at ?? ""}-${index}`} className="text-sm text-gray-300">
+                  <span className="text-xs text-gray-500">
+                    {eventWhen(event.at)}
+                    {actorWords(event.actorType) ? ` · ${actorWords(event.actorType)}` : ""}
+                  </span>
+                  <div className="font-medium text-gray-200">{eventWords(event.kind)}</div>
+                  {typeof event.amountMinor === "number" && event.amountMinor > 0 && (
+                    <div className="text-amber-300">{formatEgp(event.amountMinor / 100)}</div>
+                  )}
+                  {event.note && <p className="mt-0.5 text-gray-400">{event.note}</p>}
+                  {event.reasonCode && <p className="mt-0.5 text-xs text-gray-500">{event.reasonCode}</p>}
+                </li>
+              ))}
+            </ol>
+          </div>
+        )}
 
         {/* Row 1302: the closes that pay nobody. Offered only while the case is still
             open - a decided case has its own control, reopen, and offering a second
