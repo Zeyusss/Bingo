@@ -1,22 +1,23 @@
-// A demonstration, not a policy: deleting a code and creating it again with the
-// same text gives every buyer a fresh allowance for it.
+// Deleting a code and creating it again with the same text gives every buyer a
+// fresh allowance for it. That is the decision, not a defect: a re-created code
+// is a new campaign with its own allowance, which is what a seller means by
+// deleting one campaign and running another.
 //
 // The per-user limit lives on coupon_user_usage, keyed on the coupon row's id
-// (the couponId_userId unique key), and the seller's delete route removes the
-// coupon row and nothing else. The buyer's allowance row, their redemption rows
-// and any claim a checkout is still holding keep pointing at an id that no
-// longer exists, so a code created afterwards - same text, new id - starts with
-// no allowance for anybody.
+// (the couponId_userId unique key). The delete route keeps the old row when
+// anything points at it - deactivated, its text released - so the buyer's
+// allowance, their redemption rows and any claim a checkout is still holding
+// keep pointing at a row that still exists and still means the code they used.
+// The new row has its own id, so it starts with no allowance for anybody.
+//
+// Keeping the row is what makes the fresh allowance safe. While the old row was
+// deleted outright, the two ways of naming a coupon disagreed: counters were
+// written by id and the cancel path decremented by text, so a cancel for the old
+// code landed on whichever new row had taken its text. The text is now released
+// at the delete and every counter write is by id, so nothing crosses over.
 //
 // This walks the sequence through the real claim, cart, delete, revalidation and
-// reconcile code against a small in-memory store, so whoever decides the policy
-// starts from something that runs rather than from a paragraph. Nothing here
-// changes behaviour: the limit being keyed on couponId is a product decision,
-// and this spec records what it means, not what it should be.
-//
-// Two things it keeps verified while it does that: a session still holding the
-// deleted code is refused at revalidation, and the redemption rows that outlive
-// their coupon are counted and left alone rather than dropped.
+// reconcile code against a small in-memory store.
 const mockHolder: { prisma: any } = { prisma: null };
 
 jest.mock("@packages/libs/prisma", () => ({
@@ -111,6 +112,14 @@ const makeStore = () => {
         const hit = rows("discount_codes", where);
         for (const row of hit) Object.assign(row, data);
         return { count: hit.length };
+      },
+      // The deactivation the delete route writes instead of a delete. One row, by
+      // id, and a miss throws the way Prisma's P2025 does.
+      update: async ({ where, data }: any) => {
+        const row = rows("discount_codes", where)[0];
+        if (!row) throw Object.assign(new Error("not found"), { code: "P2025" });
+        Object.assign(row, data);
+        return row;
       },
     },
     coupon_redemptions: {
@@ -300,16 +309,24 @@ it("lets the same buyer use the same code text again after a delete and a re-cre
   const { res } = await deleteThroughTheRoute(code.id);
   expect(res.status).toHaveBeenCalledWith(200);
 
-  // What the delete left behind: the redemption row, and the buyer's allowance
-  // row, both pointing at an id that is no longer in discount_codes.
-  expect(store.tables.discount_codes.some((row) => row.id === code.id)).toBe(false);
+  // What the delete left: the row, marked and no longer holding the text, and
+  // the two rows that point at it, still pointing at something that exists.
+  const retired = store.tables.discount_codes.find((row) => row.id === code.id);
+  expect(retired).toBeDefined();
+  expect(retired?.deactivatedAt).toBeInstanceOf(Date);
+  expect(retired?.discountCode).toBe(`deleted:${code.id}`);
   expect(store.tables.coupon_redemptions.filter((row) => row.couponId === code.id)).toHaveLength(1);
   expect(store.tables.coupon_user_usage.find((row) => row.couponId === code.id)?.count).toBe(1);
+  // The text is free again, which is what lets the seller run the same campaign.
+  expect(store.tables.discount_codes.filter((row) => row.discountCode === "SAVE10")).toHaveLength(0);
 
   // The seller creates the code again: same text, new id, attached to the product.
+  // What the create route writes: the same text, a new row, no deactivation.
   const again = store.insert("discount_codes", {
     ...code,
     id: hex(104),
+    discountCode: "SAVE10",
+    deactivatedAt: null,
     usedCount: 0,
     createdAt: new Date(),
     updatedAt: new Date(),
@@ -349,7 +366,7 @@ it("refuses a session still holding the deleted code at revalidation", async () 
   ).rejects.toBeInstanceOf(PriceChangedError);
 });
 
-it("counts the redemption rows that outlive their coupon instead of dropping them", async () => {
+it("leaves nothing dangling: the rows a delete keeps point at a row that is still there", async () => {
   const { store, code } = setup();
 
   await seedAllowance(code.id);
@@ -368,9 +385,12 @@ it("counts the redemption rows that outlive their coupon instead of dropping the
     },
   });
 
-  expect(result.danglingRows).toBe(1);
+  // The redemption row outlives the code's life as a redeemable thing, and it
+  // still names a coupon row: nothing to report as dangling, and the counter the
+  // cancel path will decrement is the one that counted this use.
+  expect(result.danglingRows).toBe(0);
   expect(store.tables.coupon_redemptions).toHaveLength(1);
-  expect(logged.join("\n")).toContain("which no longer exists");
+  expect(logged.join("\n")).not.toContain("which no longer exists");
 });
 
 it("revalidates an old session against the re-created code, because a session holds the code text", async () => {
@@ -390,9 +410,12 @@ it("revalidates an old session against the re-created code, because a session ho
     revalidateSessionTotal(session, { userId: "buyer-2", sessionId: "sess-9" }),
   ).rejects.toBeInstanceOf(PriceChangedError);
 
+  // What the create route writes: the same text, a new row, no deactivation.
   const again = store.insert("discount_codes", {
     ...code,
     id: hex(105),
+    discountCode: "SAVE10",
+    deactivatedAt: null,
     usedCount: 0,
     createdAt: new Date(),
     updatedAt: new Date(),

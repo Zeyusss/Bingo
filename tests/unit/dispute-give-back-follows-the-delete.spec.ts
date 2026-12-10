@@ -120,7 +120,7 @@ describe("resolveDeliveryDispute gives the coupon use back for the rows it delet
     expect(giveBacks).toHaveLength(1);
     // The counter follows the same count: the code gave back one use.
     expect(db.discount_codes.updateMany).toHaveBeenCalledWith({
-      where: { discountCode: "SAVE10", usedCount: { gte: 1 } },
+      where: { id: "coupon-1", usedCount: { gte: 1 } },
       data: { usedCount: { decrement: 1 } },
     });
   });

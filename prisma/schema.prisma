@@ -233,6 +233,12 @@ model discount_codes {
   maxUses       Int?
   perUserLimit  Int?
   usedCount     Int      @default(0)
+  // Set when a seller deletes a code that has redemption, allowance or claim rows
+  // pointing at it. The row stays so those rows keep meaning something (a
+  // cancelled order gives its use back to this id, not to whatever code holds the
+  // text now), and the seller's list stops showing it. Null or absent means live,
+  // which is every row written before this field existed.
+  deactivatedAt DateTime?
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
 }

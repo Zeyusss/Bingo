@@ -313,7 +313,9 @@ it("puts the goods back on sale and returns the coupon when the buyer wins", asy
     where: { id: "redemption-1" },
   });
   expect(db.discount_codes.updateMany).toHaveBeenCalledWith({
-    where: { discountCode: "SAVE10", usedCount: { gte: 1 } },
+    // One row, one use, off the coupon row the released row names: the code text is not
+    // an identity, and the dispute path shares the cancel path's give-back.
+    where: { id: "coupon-1", usedCount: { gte: 1 } },
     data: { usedCount: { decrement: 1 } },
   });
   // The buyer's allowance gives the use back with the row: the row alone would
