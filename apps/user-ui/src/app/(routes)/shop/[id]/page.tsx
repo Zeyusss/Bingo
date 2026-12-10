@@ -165,8 +165,12 @@ const Page = async (props: { params: Promise<{ id: string }> }) => {
             The shop is still here. The page could not be fetched just now, so
             nothing has been removed. Try again in a moment.
           </p>
+          {/* The one place this pairing is defined: red-700 on red-50 measures 5.91:1
+              on the rendered panel at 14px (red-600 on the same tint was 4.41:1, under
+              AA's 4.5). Named here rather than eyeballed per component, the same rule
+              as --text-on-page in app/global.css. */}
           {data?.error && (
-            <div className="mt-4 p-3 bg-red-50 text-red-600 rounded text-sm">
+            <div className="mt-4 p-3 bg-red-50 text-red-700 rounded text-sm">
               {data.error}
             </div>
           )}
