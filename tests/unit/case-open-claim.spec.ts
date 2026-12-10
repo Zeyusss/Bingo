@@ -268,3 +268,44 @@ describe("one order, two asks", () => {
     });
   });
 });
+
+  // The order's one-open-case index is the claim the code cannot make for itself, and
+  // a refused create is not a failure: the case that won is open on this order and is
+  // this buyer's. The route answers with it, in the shape a first open gets, instead of
+  // an error over a case they already have. This is the refusal the index produces,
+  // raised here as Prisma raises it; the index itself is proved against a real server
+  // in tests/integration/open-case-index-live.spec.ts.
+  it("answers with the case that won when the order's open-case index refuses the create", async () => {
+    const won = { id: "case-won", orderId: "order-1", status: "awaiting_seller" };
+    tx.order_cases.create.mockRejectedValue(Object.assign(new Error("E11000 duplicate key"), { code: "P2002" }));
+    // The route reads this table for eligibility before it opens, and every one of those
+    // reads has to answer "no open case" or the route never reaches the create. Only the
+    // re-read after the refusal answers with the case that won, so the mock keys on the
+    // refused create rather than on the where.
+    prisma.order_cases.findFirst.mockImplementation(async () =>
+      tx.order_cases.create.mock.calls.length > 0 ? won : null,
+    );
+    const res = makeRes();
+
+    await openCase({ user: { id: "buyer-1" }, body: { orderId: "order-1" } } as any, res, next);
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(res.json.mock.calls[0][0].case).toEqual(won);
+    // The lookup is the order's open case, not the ask's: the ask's own uniqueness is
+    // the other constraint and it has no case to return.
+    expect(prisma.order_cases.findFirst.mock.calls.at(-1)[0].where).toEqual({
+      orderId: "order-1",
+      status: { in: ["open", "awaiting_seller"] },
+    });
+  });
+
+  it("still refuses with the sentence when the refused create left no open case to return", async () => {
+    tx.order_cases.create.mockRejectedValue(Object.assign(new Error("E11000 duplicate key"), { code: "P2002" }));
+    prisma.order_cases.findFirst.mockResolvedValue(null);
+    const res = makeRes();
+
+    await openCase({ user: { id: "buyer-1" }, body: { orderId: "order-1" } } as any, res, next);
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(res.json.mock.calls[0][0].message).toContain("already has a case open");
+  });

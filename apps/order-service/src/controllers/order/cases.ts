@@ -817,9 +817,21 @@ export const openCase = async (req: Request, res: Response, next: NextFunction) 
         }
         throw error;
       }
-      // helpRequestId is unique: a second open for the same ask is this, not a
-      // second case.
+      // Two unique constraints can refuse this create, and they are not the same
+      // answer. helpRequestId is unique per ask, so a second open for the same ask is
+      // a refusal with no case to hand back. The order's one-open-case index
+      // (order_cases_one_open_per_order, scripts/create-open-case-index.mjs) is the
+      // claim this code cannot make on its own: two opens that both read "no open
+      // case" can both reach the create, and the index refuses the second. That
+      // refusal is not a failure for the buyer - the case that won is open on their
+      // order and is theirs - so it answers with that case, in the shape a first open
+      // gets, rather than an error over a case they already have.
       if (String(error?.code) === "P2002") {
+        const existing = await prisma.order_cases.findFirst({
+          where: { orderId: order.id, status: { in: ["open", "awaiting_seller"] } },
+          orderBy: { openedAt: "asc" },
+        });
+        if (existing) return res.status(200).json({ case: existing });
         return sendApiError(res, 409, "This order already has a case open.");
       }
       // The freeze inside this transaction claims the order's mark, so this path
