@@ -600,6 +600,161 @@ const closedStateAgreesWithRecord = (
   return current === "" || current === "open" || current === incoming;
 };
 
+// The decision a closed dispute event writes, claimed before any order is touched.
+//
+// closedStateAgreesWithRecord answers what the record already says. It is not a lock: the
+// read that asks it is followed by four separate writes - the stamp and the loss on the
+// orders, their refund state, this row, and the wallet sync - and two closed events for the
+// same dispute with different ids (a lost and a won, which is what a late close and a
+// correction look like) both read the row while it still said "open", both pass the guard,
+// and both write. Each of the four then takes whichever event wrote last, independently: the
+// row can end "won" over an order still carrying the loss the other event stamped and the
+// reconciliation queue still showing it, or end "lost" over an order whose loss the win
+// cleared and whose refund state it unblocked. Nothing compares them afterwards, so the row
+// a person reads and the columns the hand-payout guard, the cancel route and the shipping
+// gate read disagree about the same money for good. The wallet does not carry a double debit
+// either way - its chargeback rows are keyed per order and dispute, and the cap is claimed,
+// not read - but it can end up debited for a loss no order records, with nothing in the
+// queue to name it.
+//
+// So the decision is written before the orders are touched, and the write carries the state
+// the read saw: a row that moved in between matches nothing, and the event is refused with
+// nothing written, the same way a contradiction found by the read is. A row that did not
+// exist yet is created, and the row's own unique key is that claim - the second event's
+// create fails and it is refused the same way. A close delivered twice is not affected: the
+// row already says what this event is writing, which is one of the states the read accepts.
+//
+// A payment with several orders is several documents, and Mongo gives no atomic write across
+// them, so the claim runs one row at a time and undoes what it had claimed before it answers:
+// this file's own rule is that half a close is worse than none. Each undo matches the row
+// only while it still carries this event's own state, so it cannot take a decision off a row
+// that arrived after it.
+//
+// What this does not cover, stated rather than implied. charge.dispute.funds_reinstated never
+// reads and still writes the row without a claim, on purpose - it is the one event allowed to
+// take a loss off a dispute, and when it races a close, a person decides. And the admin
+// close-lost route writes this same row to "lost" with no claim at all
+// (reconciliation.ts:804), so it can land between the claim below and the order writes that
+// claim orders. The claim is what orders this handler's own decisions; it is not an authority
+// over every writer of the row. That route writes the order's loss in the same breath, which
+// is why the end state stays consistent when it does - the two writers agree about the same
+// money, and the failure this row is about was two decisions disagreeing.
+const claimDisputeDecision = async (input: {
+  orderIds: string[];
+  recorded: Array<{
+    orderId: string;
+    state: string | null | undefined;
+    decidedAt?: Date | null;
+    providerAmountMinor?: number | null;
+  }>;
+  disputeId: string;
+  paymentIntentId: string;
+  state: string;
+  decidedAt: Date;
+  providerAmountMinor: number | null;
+}): Promise<Array<{ orderId: string; state: string | null }>> => {
+  const { orderIds, recorded, disputeId, paymentIntentId, state, decidedAt, providerAmountMinor } =
+    input;
+  // The states the read saw, and the only states this write will accept. The read already
+  // refused a row that disagrees with the incoming state, so every state here is "open" or
+  // the state being written.
+  //
+  // A row that carries no state at all cannot be matched by a where - Prisma drops an
+  // undefined filter, which would leave the arm as "this order, whatever it says" and claim
+  // a row that moved - so such a row is refused here rather than guessed at. The schema
+  // makes state required, so this is a document written before the column existed; there is
+  // no backfill for it and a person can settle it.
+  const stated = recorded.filter((row) => String(row.state ?? "").trim() !== "");
+  const unstated = recorded.filter((row) => String(row.state ?? "").trim() === "");
+  if (unstated.length > 0) {
+    return unstated.map((row) => ({ orderId: row.orderId, state: null }));
+  }
+  // What each row said when it was read, so a claim that has to be undone is put back to it
+  // rather than to a guess.
+  const seen = new Map(
+    stated.map((row) => [
+      row.orderId,
+      {
+        state: String(row.state),
+        decidedAt: row.decidedAt ?? null,
+        providerAmountMinor: row.providerAmountMinor ?? null,
+      },
+    ]),
+  );
+  const overtaken: Array<{ orderId: string; state: string | null }> = [];
+  const claimed: Array<{
+    orderId: string;
+    previous: { state: string; decidedAt: Date | null; providerAmountMinor: number | null } | null;
+  }> = [];
+
+  // Nothing is left half claimed. Each undo matches the row only while it still carries this
+  // event's own state, so it cannot take back a decision that landed after this one.
+  const undoClaims = async () => {
+    for (const claim of claimed) {
+      if (claim.previous === null) {
+        await prisma.chargeback_disputes.deleteMany({
+          where: { disputeId, orderId: claim.orderId, state },
+        });
+        continue;
+      }
+      await prisma.chargeback_disputes.updateMany({
+        where: { disputeId, orderId: claim.orderId, state },
+        data: {
+          state: claim.previous.state,
+          decidedAt: claim.previous.decidedAt,
+          providerAmountMinor: claim.previous.providerAmountMinor,
+        },
+      });
+    }
+  };
+
+  for (const orderId of orderIds) {
+    const previous = seen.get(orderId) ?? null;
+    if (previous) {
+      const moved = await prisma.chargeback_disputes.updateMany({
+        where: { disputeId, orderId, state: previous.state },
+        data: { state, decidedAt, providerAmountMinor },
+      });
+      if ((moved?.count ?? 0) === 1) {
+        claimed.push({ orderId, previous });
+        continue;
+      }
+      // Which row moved, and to what: the sentence a person reads has to name the decision
+      // that beat this one, not only that something did.
+      const current = await prisma.chargeback_disputes.findFirst({
+        where: { orderId, disputeId },
+        select: { state: true },
+      });
+      overtaken.push({ orderId, state: current?.state ?? null });
+      await undoClaims();
+      return overtaken;
+    }
+
+    try {
+      await prisma.chargeback_disputes.create({
+        data: { orderId, disputeId, paymentIntentId, state, decidedAt, providerAmountMinor },
+      });
+      claimed.push({ orderId, previous: null });
+    } catch (error: any) {
+      // P2002 is Prisma's unique-index hit; 11000 is the raw Mongo duplicate. Either one
+      // means another event created this row between the read and here, which is the same
+      // lost claim as a row that moved.
+      if (error?.code !== "P2002" && error?.code !== 11000) {
+        await undoClaims();
+        throw error;
+      }
+      const existing = await prisma.chargeback_disputes.findFirst({
+        where: { orderId, disputeId },
+        select: { state: true },
+      });
+      overtaken.push({ orderId, state: existing?.state ?? null });
+      await undoClaims();
+      return overtaken;
+    }
+  }
+  return overtaken;
+};
+
 export const createOrder = async (
   req: Request,
   res: Response,
@@ -609,6 +764,17 @@ export const createOrder = async (
   // Stripe retries a 500 within seconds, and a claim that outlives the attempt
   // would turn that retry into a 200: the paid event would never be handled.
   let claimedEventKey: string | null = null;
+  // Row 1523: a closed event's decision is committed before the order writes it decides, so
+  // a throw in between leaves a decided row over orders that were never touched. The queue
+  // reads the orders, and an order this arm never stamped is not in it, so a failure with no
+  // retry behind it would leave nothing for a person to see. This names the close that is
+  // decided but not yet applied; the catch below puts it on the queue before the error goes
+  // back to Stripe, and the write that completes it clears it.
+  let closedDecisionAwaitingWrites: {
+    eventId: string;
+    intentId: string | null;
+    orderIds: string[];
+  } | null = null;
   try {
     const stripeSignature = req.headers["stripe-signature"];
     if (!stripeSignature) {
@@ -1591,10 +1757,17 @@ export const createOrder = async (
       // One contradicting order refuses the event for every order of the payment: the
       // writes below are per payment intent, not per order, and half a close is worse
       // than none - the rows would then disagree about the same dispute.
+      const now = new Date();
+      const providerAmountMinor = Number.isFinite(Number(dispute.amount))
+        ? Math.max(0, Math.round(Number(dispute.amount)))
+        : null;
+
       if (closed) {
         const recorded = await prisma.chargeback_disputes.findMany({
           where: { disputeId: dispute.id, orderId: { in: disputedOrders.map((o) => o.id) } },
-          select: { orderId: true, state: true },
+          // The amount and the decision time ride along so a claim that has to be undone can
+          // put the row back to what it was, not to a guess.
+          select: { orderId: true, state: true, decidedAt: true, providerAmountMinor: true },
         });
         const contradicting = recorded.filter(
           (row) => !closedStateAgreesWithRecord(row.state, disputeState),
@@ -1620,6 +1793,50 @@ export const createOrder = async (
           });
           return res.status(200).json({ received: true });
         }
+
+        // Row 1523. The read above decides, and until this write it did not bind: two closed
+        // events with different ids both read the row while it said "open" and both wrote,
+        // so the record, the orders' loss columns, their refund state and the wallet each
+        // took the last writer. The claim writes the decision over exactly the states that
+        // were read, before anything on the order moves, so the loser of that race writes
+        // nothing at all.
+        const overtaken = await claimDisputeDecision({
+          orderIds: disputedOrders.map((order) => order.id),
+          recorded,
+          disputeId: dispute.id,
+          paymentIntentId: intentId,
+          state: disputeState,
+          decidedAt: now,
+          providerAmountMinor,
+        });
+        if (overtaken.length > 0) {
+          const nowRecords = overtaken
+            .map((row) => `order ${row.orderId} records ${row.state ? `"${row.state}"` : "nothing"}`)
+            .join(", ");
+          logger.error(
+            `Stripe ${event.type} ${dispute.id} on payment ${intentId} reports "${status}", but by the time its decision was written ${nowRecords}: another decision on this dispute landed between the read and the write, so this event was not applied. The dispute row, the orders' loss columns, the seller's wallet and the shipping gate keep the decision that did land. Needs a person.`
+          );
+          await redis.set(`stripe-event:${event.id}`, "needs-reconciliation", "EX", 86400);
+          await recordReconciliation({
+            eventId: event.id,
+            intentId,
+            // Row 1597: not the kind the read's own refusal uses. The queue prints a kind as
+            // "Why it is queued: <kind>.", so one label for both would tell whoever reads it
+            // that the record contradicted the event when the record was only overtaken - two
+            // different things to check, and the sentence is the only routing there is.
+            kind: "dispute-closed-overtaken",
+            orderIds: overtaken.map((row) => row.orderId),
+          });
+          return res.status(200).json({ received: true });
+        }
+
+        // The decision is committed and the order writes below are the only thing left that
+        // can fail between it and the event being done, so this is where the window opens.
+        closedDecisionAwaitingWrites = {
+          eventId: event.id,
+          intentId: intentId ?? null,
+          orderIds: disputedOrders.map((order) => order.id),
+        };
       }
 
       // The reconciliation stamp goes on every order of the payment, whatever
@@ -1631,7 +1848,6 @@ export const createOrder = async (
       // so an order whose refund was already queued stops being paid while the
       // bank is pulling the money back. That was the hole: the write below skips a
       // queued refund, so nothing marked such an order and the settle job paid it.
-      const now = new Date();
       await prisma.orders.updateMany({
         where: won
           ? // Scoped to the dispute this event is about (row 1434). By reason alone,
@@ -1747,24 +1963,23 @@ export const createOrder = async (
       // dispute the bank has already decided back to "open": the debit would be planned
       // again, and the credit a win owes would never be written because the row would no
       // longer say the dispute was won.
-      const providerAmountMinor = Number.isFinite(Number(dispute.amount))
-        ? Math.max(0, Math.round(Number(dispute.amount)))
-        : null;
-      for (const disputed of disputedOrders) {
-        await prisma.chargeback_disputes.upsert({
-          where: { orderId_disputeId: { orderId: disputed.id, disputeId: dispute.id } },
-          create: {
-            orderId: disputed.id,
-            disputeId: dispute.id,
-            paymentIntentId: intentId,
-            state: disputeState,
-            providerAmountMinor,
-            ...(closed ? { decidedAt: now } : {}),
-          },
-          update: closed
-            ? { state: disputeState, decidedAt: now, providerAmountMinor }
-            : { providerAmountMinor },
-        });
+      // The closed arm has written its rows already, in the claim above and before the order
+      // writes that claim gates. Writing them again here would put the decision back after
+      // the writes it was meant to decide, which is the shape this row is about.
+      if (!closed) {
+        for (const disputed of disputedOrders) {
+          await prisma.chargeback_disputes.upsert({
+            where: { orderId_disputeId: { orderId: disputed.id, disputeId: dispute.id } },
+            create: {
+              orderId: disputed.id,
+              disputeId: dispute.id,
+              paymentIntentId: intentId,
+              state: disputeState,
+              providerAmountMinor,
+            },
+            update: { providerAmountMinor },
+          });
+        }
       }
 
       // Only the orders this actually blocked: a refunded order, and one whose
@@ -1791,6 +2006,9 @@ export const createOrder = async (
         await syncSellerLedgerQuietly(disputed.id, logger);
         synced.push({ id: disputed.id, sellerId: disputed.shop?.sellerId ?? null });
       }
+      // Everything the decision gated has landed, so a throw from here on - the notices, the
+      // processed marker - is not a decided-but-unapplied close and must not be queued as one.
+      closedDecisionAwaitingWrites = null;
       const total = disputedOrders
         .filter((order) => !settledOrOwed.has(order.refundStatus ?? ""))
         .reduce((sum, order) => sum + Number(order.total ?? 0), 0);
@@ -2920,6 +3138,26 @@ export const createOrder = async (
         await redis.del(claimedEventKey);
       } catch (delError) {
         logger.error(`Could not release the claim on ${claimedEventKey}: ${(delError as Error)?.message}`);
+      }
+    }
+    // Row 1523: the decision landed and the writes it decides did not, so the order rows say
+    // nothing and the queue - which reads the orders - would show nothing either. The event is
+    // recorded here, under a kind of its own, so a retry that never comes still leaves a person
+    // something to act on. This must not replace the error that brought us here: if the queue
+    // itself is what is down, the original failure is still the one Stripe has to see.
+    if (closedDecisionAwaitingWrites) {
+      const pending = closedDecisionAwaitingWrites;
+      try {
+        await recordReconciliation({
+          eventId: pending.eventId,
+          intentId: pending.intentId,
+          kind: "dispute-closed-writes-failed",
+          orderIds: pending.orderIds,
+        });
+      } catch (queueError) {
+        logger.error(
+          `Stripe event ${pending.eventId} decided a closed dispute on payment ${pending.intentId} but its order writes failed, and the reconciliation queue would not take the record: ${(queueError as Error)?.message}`
+        );
       }
     }
     return next(error);

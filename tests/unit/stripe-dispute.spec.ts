@@ -15,6 +15,12 @@ jest.mock("@packages/libs/prisma", () => ({
       upsert: jest.fn().mockResolvedValue({}),
       // The closed arm reads what the row already says before it writes over it.
       findMany: jest.fn().mockResolvedValue([]),
+      // Row 1523: the decision is a conditional write carrying the state the read saw, and a
+      // row that does not exist yet is created, whose unique key is the same claim.
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      create: jest.fn().mockResolvedValue({}),
+      deleteMany: jest.fn().mockResolvedValue({ count: 1 }),
+      findFirst: jest.fn().mockResolvedValue(null),
     },
     users: { findUnique: jest.fn(), findFirst: jest.fn() },
     notifications: { create: jest.fn() },
@@ -57,9 +63,9 @@ const makeRes = () => {
   return res;
 };
 
-const run = async (type: string, dispute: Record<string, any>) => {
+const run = async (type: string, dispute: Record<string, any>, eventId = "evt_d1") => {
   webhooks.constructEvent.mockReturnValue({
-    id: "evt_d1",
+    id: eventId,
     type,
     data: { object: dispute },
   });
@@ -70,7 +76,9 @@ const run = async (type: string, dispute: Record<string, any>) => {
     res,
     next,
   );
-  return { res };
+  // `next` is what a handler that threw calls instead of answering, so a case about the
+  // failure path needs it as much as the response.
+  return { res, next };
 };
 
 const order = {
@@ -92,7 +100,18 @@ beforeEach(() => {
   // than in the module mock: clearAllMocks drops the calls but not the implementation, so
   // a case that returned rows would otherwise hand them to every case after it.
   db.chargeback_disputes.findMany.mockResolvedValue([]);
+  // Row 1455 (#1286): the reinstatement notice is built from what the wallet holds, so the
+  // handler reads those rows back. Kept beside the row-1523 defaults below rather than
+  // replacing them: the two changes add different doubles to the same setup.
   db.ledger_entries.findMany.mockResolvedValue([]);
+  db.chargeback_disputes.findFirst.mockResolvedValue(null);
+  db.chargeback_disputes.create.mockResolvedValue({});
+  // The claim's conditional write matches the one row it names, which is what the store
+  // answers when nothing moved in between; a write that names no order is not the claim and
+  // matches nothing here.
+  db.chargeback_disputes.updateMany.mockImplementation(async (args: any) => ({
+    count: args?.where?.orderId ? 1 : 0,
+  }));
 });
 
 // An order already refunded on this payment keeps that state, and so does one
@@ -893,13 +912,16 @@ describe("a win clears the dispute it is about, and no other", () => {
       currency: "egp",
     });
 
-    expect(db.chargeback_disputes.upsert).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: { orderId_disputeId: { orderId: "o1", disputeId: "dp_B" } },
-        create: expect.objectContaining({ state: "won", providerAmountMinor: 25000 }),
-        update: expect.objectContaining({ state: "won" }),
+    // Row 1523: the row is written by the claim, before the order writes, so this is a
+    // create on a payment nothing had recorded yet rather than an upsert after them.
+    expect(db.chargeback_disputes.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        orderId: "o1",
+        disputeId: "dp_B",
+        state: "won",
+        providerAmountMinor: 25000,
       }),
-    );
+    });
   });
 
   it("does not put a decided dispute back to open when the created event is redelivered", async () => {
@@ -1011,7 +1033,7 @@ describe("a closed event that contradicts the dispute record", () => {
 
     expect(db.chargeback_disputes.findMany).toHaveBeenCalledWith({
       where: { disputeId: "dp_1", orderId: { in: ["o1"] } },
-      select: { orderId: true, state: true },
+      select: { orderId: true, state: true, decidedAt: true, providerAmountMinor: true },
     });
   });
 
@@ -1043,23 +1065,30 @@ describe("a closed event that contradicts the dispute record", () => {
 
     await closed("won");
 
-    expect(db.chargeback_disputes.upsert).toHaveBeenCalledWith(
-      expect.objectContaining({ update: expect.objectContaining({ state: "won" }) }),
-    );
+    // Row 1523: the row is written by the claim, and the claim carries the state the read
+    // saw, so a row that moved in between matches nothing.
+    expect(db.chargeback_disputes.updateMany).toHaveBeenCalledWith({
+      where: { disputeId: "dp_1", orderId: "o1", state: "open" },
+      data: expect.objectContaining({ state: "won", decidedAt: expect.any(Date) }),
+    });
     expect(stampWrite().data.needsReconciliationAt).toBeNull();
   });
 
   it("still applies a close to a dispute nothing has recorded yet", async () => {
     // A closed event can arrive before any created one, and no row is no decision: the
-    // close is the decision and writes it.
+    // close is the decision and writes it. The create's unique key is the claim on this
+    // path, which is why the write is a create rather than an update.
     await closed("lost");
 
-    expect(db.chargeback_disputes.upsert).toHaveBeenCalledWith(
-      expect.objectContaining({
-        create: expect.objectContaining({ state: "lost" }),
-        update: expect.objectContaining({ state: "lost" }),
+    expect(db.chargeback_disputes.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        orderId: "o1",
+        disputeId: "dp_1",
+        state: "lost",
+        decidedAt: expect.any(Date),
       }),
-    );
+    });
+    expect(db.chargeback_disputes.updateMany).not.toHaveBeenCalled();
   });
 
   it("still applies a redelivered close that agrees with the record", async () => {
@@ -1071,9 +1100,10 @@ describe("a closed event that contradicts the dispute record", () => {
     await closed("lost");
 
     expect(logger.error).not.toHaveBeenCalledWith(expect.stringContaining("contradicts"));
-    expect(db.chargeback_disputes.upsert).toHaveBeenCalledWith(
-      expect.objectContaining({ update: expect.objectContaining({ state: "lost" }) }),
-    );
+    expect(db.chargeback_disputes.updateMany).toHaveBeenCalledWith({
+      where: { disputeId: "dp_1", orderId: "o1", state: "lost" },
+      data: expect.objectContaining({ state: "lost" }),
+    });
     expect(stampWrite().data.needsReconciliationAt).toBeInstanceOf(Date);
   });
 
@@ -1094,5 +1124,228 @@ describe("a closed event that contradicts the dispute record", () => {
     expect(db.chargeback_disputes.findMany).not.toHaveBeenCalled();
     expect(stampWrite().data.needsReconciliationAt).toBeNull();
     expect(logger.error).not.toHaveBeenCalledWith(expect.stringContaining("contradicts"));
+  });
+});
+
+// Row 1523. The closed arm's decision was a read that decided and a write that re-tested
+// nothing, so two closed events for one dispute with different ids - a late "lost" and a
+// correction to "won" is what that looks like - both read the row while it said "open",
+// both passed the guard, and both wrote. The record, the orders' loss columns, their refund
+// state and the wallet each then took whichever event wrote last: the row could end "won"
+// over an order still carrying the loss the other event stamped, or "lost" over an order
+// whose loss the win had already cleared and whose refund state it unblocked.
+//
+// These cases hold the dispute row in a small store that answers a where the way the
+// database does: an OR arm matches when all of its own keys equal the row, and `in` matches
+// a member. That is what makes the claim a claim rather than a call, and it is the only way
+// a case can tell "the write carried the state the read saw" from "the write happened".
+describe("two closed events on one dispute (row 1523)", () => {
+  type Row = {
+    orderId: string;
+    disputeId: string;
+    paymentIntentId?: string;
+    state: string | null;
+    decidedAt?: Date;
+    providerAmountMinor?: number | null;
+  };
+  let store: Row[];
+
+  const keyOf = (row: { orderId: string; disputeId: string }) => `${row.orderId}:${row.disputeId}`;
+
+  const armMatches = (arm: Record<string, any>, row: Record<string, any>) =>
+    Object.entries(arm).every(([key, value]) => {
+      if (value && typeof value === "object" && "in" in value) {
+        return (value.in as unknown[]).includes(row[key]);
+      }
+      if (value && typeof value === "object" && "isSet" in value) {
+        return value.isSet === (row[key] !== undefined && row[key] !== null);
+      }
+      return (row[key] ?? null) === value;
+    });
+
+  const whereMatches = (where: Record<string, any>, row: Record<string, any>): boolean =>
+    Object.entries(where ?? {}).every(([key, value]) => {
+      if (key === "AND") return (value as any[]).every((clause) => whereMatches(clause, row));
+      if (key === "OR") return (value as any[]).some((arm) => armMatches(arm, row));
+      if (value && typeof value === "object" && "in" in value) {
+        return (value.in as unknown[]).includes(row[key]);
+      }
+      return (row[key] ?? null) === value;
+    });
+
+  const answerFromStore = (args: any) =>
+    store
+      .filter((row) => whereMatches(args?.where, row))
+      .map((row) => ({ orderId: row.orderId, state: row.state }));
+
+  beforeEach(() => {
+    store = [];
+    db.chargeback_disputes.findMany.mockImplementation(async (args: any) => answerFromStore(args));
+    db.chargeback_disputes.updateMany.mockImplementation(async (args: any) => {
+      const matched = store.filter((row) => whereMatches(args?.where, row));
+      for (const row of matched) Object.assign(row, args.data);
+      return { count: matched.length };
+    });
+    db.chargeback_disputes.create.mockImplementation(async (args: any) => {
+      if (store.some((row) => keyOf(row) === keyOf(args.data))) {
+        throw Object.assign(new Error("Unique constraint failed"), { code: "P2002" });
+      }
+      store.push({ ...args.data });
+      return args.data;
+    });
+    db.chargeback_disputes.deleteMany.mockImplementation(async (args: any) => {
+      const doomed = store.filter((row) => whereMatches(args?.where, row));
+      store = store.filter((row) => !whereMatches(args?.where, row));
+      return { count: doomed.length };
+    });
+    db.chargeback_disputes.findFirst.mockImplementation(async (args: any) => {
+      const row = store.find((entry) => whereMatches(args?.where, entry));
+      return row ? { state: row.state } : null;
+    });
+  });
+
+  const closed = (status: string, eventId: string) =>
+    run(
+      "charge.dispute.closed",
+      { id: "dp_1", payment_intent: "pi_1", status, amount: 25000, currency: "egp" },
+      eventId,
+    );
+
+  it("applies one of them and refuses the other, whichever of the two lands first", async () => {
+    // Both reads answer the record as it was before either write: the interleaving that
+    // used to apply both decisions.
+    let reads = 0;
+    let openBoth: () => void = () => {};
+    const bothRead = new Promise<void>((resolve) => {
+      openBoth = resolve;
+    });
+    db.chargeback_disputes.findMany.mockImplementation(async (args: any) => {
+      const answer = answerFromStore(args);
+      reads += 1;
+      if (reads === 2) openBoth();
+      if (reads <= 2) await bothRead;
+      return answer;
+    });
+
+    await Promise.all([closed("lost", "evt_lost"), closed("won", "evt_won")]);
+
+    // One decision reached the orders - the stamp and the refund-state write of one event,
+    // not both - and one reached the record.
+    expect(db.orders.updateMany).toHaveBeenCalledTimes(2);
+    expect(store).toHaveLength(1);
+    expect(["lost", "won"]).toContain(store[0].state);
+    // The wallet was synced for the decision that landed, and only that one.
+    expect(syncSellerLedgerQuietly).toHaveBeenCalledTimes(1);
+    // The other event wrote nothing, said so where a person can find it, and is on the
+    // queue under its own id.
+    const refusals = (logger.error as jest.Mock).mock.calls
+      .map((call) => String(call[0]))
+      .filter((line) => line.includes("landed between the read and the write"));
+    expect(refusals).toHaveLength(1);
+    const loser = store[0].state === "won" ? "evt_lost" : "evt_won";
+    expect(cache.hset).toHaveBeenCalledWith(
+      expect.any(String),
+      loser,
+      expect.stringContaining("dispute-closed-overtaken"),
+    );
+  });
+
+  it("refuses a close whose row moved between the read and the write, and writes nothing", async () => {
+    // The read answers "open", which is what the record said when this event looked, and
+    // the row already says "lost" by the time the claim is written: the other decision
+    // landed in that window. The read alone could not see it.
+    store = [{ orderId: "o1", disputeId: "dp_1", state: "lost" }];
+    let reads = 0;
+    db.chargeback_disputes.findMany.mockImplementation(async (args: any) => {
+      reads += 1;
+      return reads === 1 ? [{ orderId: "o1", state: "open" }] : answerFromStore(args);
+    });
+
+    const { res } = await closed("won", "evt_won");
+
+    // The claim is the assertion that carries the fix: it asks for the state the read saw.
+    expect(db.chargeback_disputes.updateMany).toHaveBeenCalledWith({
+      where: { disputeId: "dp_1", orderId: "o1", state: "open" },
+      data: expect.objectContaining({ state: "won" }),
+    });
+    // Nothing on the order moved, and the decision that had already landed stands.
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+    expect(syncSellerLedgerQuietly).not.toHaveBeenCalled();
+    expect(store[0].state).toBe("lost");
+    expect(logger.error).toHaveBeenCalledWith(
+      expect.stringContaining("landed between the read and the write"),
+    );
+    expect(cache.set).toHaveBeenCalledWith("stripe-event:evt_won", "needs-reconciliation", "EX", 86400);
+    // Row 1597: its own kind, because the queue prints a kind as "Why it is queued:" and
+    // "overtaken" is a different thing to check than "the record contradicted the event".
+    expect(cache.hset).toHaveBeenCalledWith(
+      expect.any(String),
+      "evt_won",
+      expect.stringContaining("dispute-closed-overtaken"),
+    );
+    expect(cache.hset).not.toHaveBeenCalledWith(
+      expect.any(String),
+      "evt_won",
+      expect.stringContaining("dispute-closed-contradiction"),
+    );
+  });
+
+  it("puts back what it had claimed when a second order's row moved, so no half close is left", async () => {
+    // Two orders on the payment are two documents, and Mongo gives no atomic write across
+    // them: the claim lands on the first and loses on the second. This file's own rule is
+    // that half a close is worse than none, so the first row goes back to what the read saw
+    // and the orders are never touched.
+    db.orders.findMany.mockResolvedValue([order, { ...order, id: "o2" }]);
+    store = [
+      { orderId: "o1", disputeId: "dp_1", state: "open" },
+      { orderId: "o2", disputeId: "dp_1", state: "open" },
+    ];
+    let reads = 0;
+    db.chargeback_disputes.findMany.mockImplementation(async (args: any) => {
+      reads += 1;
+      const answer = answerFromStore(args);
+      // The other decision lands on the second order after this event has read both rows.
+      if (reads === 1) store[1].state = "lost";
+      return answer;
+    });
+
+    const { res } = await closed("won", "evt_won");
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+    expect(syncSellerLedgerQuietly).not.toHaveBeenCalled();
+    // The first row was claimed and put back; the second keeps the decision that landed.
+    expect(store.find((row) => row.orderId === "o1")?.state).toBe("open");
+    expect(store.find((row) => row.orderId === "o2")?.state).toBe("lost");
+    expect(logger.error).toHaveBeenCalledWith(
+      expect.stringContaining("landed between the read and the write"),
+    );
+  });
+
+  it("records the close on the queue when a write throws after the decision, so a retry that never comes is still visible", async () => {
+    // The decision is committed before the order writes it decides, and the queue reads the
+    // ORDERS: an order this arm never stamped is not in it. Stripe redelivers a 500 in most
+    // cases, but a close whose retry never came would otherwise leave a decided row, orders
+    // that were never touched, and nothing a person can see.
+    db.orders.updateMany.mockRejectedValueOnce(new Error("orders write failed"));
+
+    const { next } = await closed("lost", "evt_lost");
+
+    // The error still goes back untouched, so the handler answers 500 and Stripe retries.
+    expect(next).toHaveBeenCalledWith(
+      expect.objectContaining({ message: "orders write failed" }),
+    );
+    // The decision is the row that exists: a close that was decided and not applied, which is
+    // a different fact from a close that never happened.
+    expect(store).toHaveLength(1);
+    expect(store[0].state).toBe("lost");
+    // And the failure is on the queue under a kind of its own, not under either refusal's,
+    // because the thing to check is neither a contradiction nor a race.
+    expect(cache.hset).toHaveBeenCalledWith(
+      expect.any(String),
+      "evt_lost",
+      expect.stringContaining("dispute-closed-writes-failed"),
+    );
   });
 });
