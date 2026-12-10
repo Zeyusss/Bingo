@@ -14,7 +14,7 @@ import {
 } from "lucide-react";
 import axiosInstance from "../../../../utils/axiosInstance";
 import { formatEgp } from "@packages/utils/currency";
-import { coolingOpensIn, coolingRefusal, coolingSentence, destinationVerificationWait } from "@packages/utils/seller-payout-destinations";
+import { coolingSentence, destinationVerificationWait } from "@packages/utils/seller-payout-destinations";
 import { withdrawalCeiling } from "@packages/utils/seller-withdrawal-ceiling";
 import { SETTLEMENT_WINDOW_SOURCE_BY_TYPE } from "@packages/utils/seller-withdrawal";
 
@@ -538,6 +538,13 @@ const WithdrawalsPage = () => {
   // Only meaningful when there is something to ask for: at a ceiling of zero the sentence
   // below already says why, and "more than 0.00" would be a second, worse answer.
   const tooMuch = ceiling.ceilingMinor > 0 && amountMinor > ceiling.ceilingMinor;
+  // The channel's floor, which the request route refuses on and this screen never read: on
+  // instant_bank a 100.00 request was offered a live button and answered 400, because the
+  // smallest payout there is 112.00. The module that owns the rule hands the figure over and
+  // the sentence is in its words, so the field and the 400 cannot say two different things.
+  const belowMinimum =
+    ceiling.minimumMinor > 0 && amountMinor > 0 && amountMinor < ceiling.minimumMinor;
+  const minimumSentence = `The smallest payout on this channel is ${formatEgp(ceiling.minimumMinor / 100)}.`;
   // A destination inside its cooling period, in the words the request route answers with, and
   // the hour it opens: "cannot be paid yet" alone leaves the seller to guess when.
   const selectedCooling = coolingSentence({
@@ -669,7 +676,7 @@ const WithdrawalsPage = () => {
         <div>
           <div className="flex items-center gap-2 text-sm text-gray-500">
             <Wallet className="h-4 w-4" />
-            Available to withdraw
+            Available balance
           </div>
           <div className="mt-2 text-3xl font-semibold tracking-tight text-gray-900">
             {wallet.isLoading ? "—" : formatEgp((availableMinor) / 100)}
@@ -799,9 +806,6 @@ const WithdrawalsPage = () => {
                 <option key={row.id} value={row.id}>
                   {(row.type ?? "Destination").replace(/_/g, " ")} · {row.masked ?? row.identifierMasked ?? ""}
                   {cannotBePaidYet(row) ? " · cannot be paid yet" : ""}
-                  {coolingRefusal({ payableAfter: row.payableAfter }) && coolingOpensIn({ payableAfter: row.payableAfter })
-                    ? ` · opens in ${coolingOpensIn({ payableAfter: row.payableAfter })}`
-                    : ""}
                   {row.verifiedStatus && row.verifiedStatus !== "verified" ? " · not checked yet" : ""}
                 </option>
               ))}
@@ -870,7 +874,7 @@ const WithdrawalsPage = () => {
               />
               <span className="px-3 text-sm text-gray-500">{currency}</span>
             </div>
-            <span className={`mt-1 block text-xs ${tooMuch ? "text-rose-600" : "text-gray-500"}`}>
+            <span className={`mt-1 block text-xs ${tooMuch || belowMinimum ? "text-rose-600" : "text-gray-500"}`}>
               {!open
                 ? "Withdrawals are not open yet. This is the balance they will open on, and nothing is lost by waiting."
                 : ceiling.binding === "cooling"
@@ -881,9 +885,14 @@ const WithdrawalsPage = () => {
                     "Nothing can be asked for on this destination yet."
                   : ceiling.ceilingMinor <= 0
                     ? ceiling.sentence
+                    : belowMinimum
+                    ? minimumSentence
                     : tooMuch
                     ? ceiling.refusal
-                    : ceiling.sentence}
+                    : // The floor is said before it is refused: a seller who types 100.00 on a
+                      // channel whose smallest payout is 112.00 should have read that figure
+                      // somewhere on the screen rather than learning it from a dead button.
+                      `${ceiling.sentence} ${minimumSentence}`}
             </span>
           </label>
         </div>
@@ -892,7 +901,7 @@ const WithdrawalsPage = () => {
           <button
             type="button"
             className="inline-flex items-center gap-2 rounded-xl bg-gray-900 px-4 py-2.5 text-sm font-medium text-white shadow-sm transition hover:bg-gray-800 disabled:cursor-not-allowed disabled:opacity-40"
-            disabled={!open || !selected || selectedCannotBePaid || amountMinor <= 0 || tooMuch || ceiling.ceilingMinor <= 0 || ask.isPending}
+            disabled={!open || !selected || selectedCannotBePaid || amountMinor <= 0 || tooMuch || belowMinimum || ceiling.ceilingMinor <= 0 || ask.isPending}
             onClick={() => ask.mutate()}
           >
             <ArrowUpRight className="h-4 w-4" />

@@ -83,13 +83,15 @@ it("marks a destination that is still cooling, in the option and above the field
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(React.createElement(QueryClientProvider, { client }, React.createElement(WithdrawalsPage)));
 
-  // The option says it, so the choice is not dressed as payable.
-  await waitFor(() => expect(screen.getByRole("option", { name: /opens/i })).toBeTruthy());
-  const option = screen.getByRole("option", { name: /opens/i });
-  // The short form, because the full stamp did not fit the select: rendered in the page's own
-  // DOM at 1024 it read "opens 11 December 2026 at 09:2" with the minutes cut off.
-  expect(option.textContent).toMatch(/opens in \d{1,2} hours?/);
-  expect(option.textContent).not.toMatch(/opens in .*\d{4} at/);
+  // The option carries the destination and nothing after it. It used to carry "opens in 23
+  // hours" as well, which is 295px of text in a 289px control at 1024: a native select clips it
+  // with no ellipsis, so the hour arrived as "opens in 23 ho" and read as a typo. The hour is
+  // said below the field instead, in the sentence that can wrap.
+  await waitFor(() => expect(screen.getByRole("option", { name: /4321/ })).toBeTruthy());
+  const option = screen.getByRole("option", { name: /4321/ });
+  expect(option.textContent).toContain("bank card · •••• 4321");
+  expect(option.textContent).not.toMatch(/opens/i);
+  expect(option.textContent).not.toMatch(/hours?/);
 
   // And the field states the rule and the instant, neither of which repeats the option.
   const wait = screen.getByText(/cannot be paid on the same day it is added/);

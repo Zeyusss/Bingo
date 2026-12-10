@@ -167,7 +167,7 @@ it("keeps the figure and the waits in one card, with the two waits in two column
   // One card carries both: the available figure at the top, the two waits inline beneath it.
   // A figure in a box of its own is what left 165px of nothing under it at 1280 and 181px at
   // 1024, and what made the strip a 459x106 card beside a 221x256 one at 1024 (row 1220).
-  const card = screen.getByText("Available to withdraw").closest(".rounded-2xl");
+  const card = screen.getByText("Available balance").closest(".rounded-2xl");
   expect(card).not.toBeNull();
   expect(screen.getByText("To decide").closest(".rounded-2xl")).toBe(card);
   expect(screen.getByText("To pay").closest(".rounded-2xl")).toBe(card);
