@@ -1030,7 +1030,16 @@ describe("charge.refunded", () => {
   it("does not mark a replayed unnamed refund whose money is already recorded", async () => {
     // The order records exactly what the charge says moved: nothing to write and
     // nothing to hold, even though the plan can no longer place the pool.
-    db.orders.findMany.mockResolvedValue([{ ...order, id: "o1", total: 250, refundedMinor: 20000 }]);
+    //
+    // The settled marker is what makes this a replay rather than a reservation, and
+    // the row has to carry it: the webhook records the marker on the same guarded
+    // write as the figure (orders.ts:2528), so a refund it recorded always leaves
+    // one. A row carrying the figure with no marker is a case decision's reservation,
+    // or a row written before the column existed, and a pool only a reservation
+    // covers is held rather than priced as covered (refund-allocation.ts:274-287).
+    db.orders.findMany.mockResolvedValue([
+      { ...order, id: "o1", total: 250, refundedMinor: 20000, refundSettledMinor: 20000 },
+    ]);
     charges.retrieve.mockResolvedValue({
       id: "ch_1",
       refunds: { data: [{ id: "re_1", amount: 20000, status: "succeeded", metadata: {} }], has_more: false },
