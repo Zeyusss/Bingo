@@ -58,6 +58,23 @@ export const refundRecord = (refunded: boolean, total?: number | null) => ({
  * marker starts there. A row that also settled an earlier partial before the column
  * existed reads low until the one-off pass, which is stated in the change rather than
  * papered over with a total nothing on the row supports.
+ *
+ * The marker only goes up. Nothing in the tree lowers it as of this commit, and the reason
+ * that is true is not a type or a guard: it is that the one fact which would justify
+ * lowering it does not reach us. That fact is the provider saying a refund this row counted
+ * as moved did not move, and no event here reports it. The charge.refunded webhook
+ * classifies a failed or canceled refund as `not_moved` (reconciliation-queue.ts:174) only
+ * to withhold the full-refund gate (orders.ts:2253), and a refund that succeeded does not
+ * later read as failed or canceled. A chargeback is not that fact either: the buyer kept the
+ * money and the platform is out it, so the marker stands and chargebackLostMinor is the loss
+ * record. And a refund status of "unverified" is a question about the money rather than an
+ * answer about it: it may not lower the marker, and neither may the decision or the hand
+ * payout that supersedes such a row.
+ *
+ * So the site that lowers it, if one is ever added, has to be the site that learns from the
+ * provider that the money did not move - guarded on the value it read, floored at zero and
+ * idempotent, the way releaseRefundedMinor guards the committed figure it takes back. A
+ * decrement anywhere else subtracts money that was never added, and it looks like the fix.
  */
 export const settledMarkerFor = (input: {
   currentMarker: number | null | undefined;
