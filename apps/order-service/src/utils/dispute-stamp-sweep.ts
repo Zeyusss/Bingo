@@ -53,6 +53,18 @@ import { unset } from "@packages/libs/mongo/unset";
  */
 export const DISPUTE_STAMP_SWEEP_PAGE = 25;
 
+/**
+ * How many of a payment's disputes one question reads.
+ *
+ * The provider lists them newest first and the sweep takes the first that is not a win.
+ * One is not enough: a payment can carry a second chargeback after the first, and on a
+ * payment whose newer dispute was won an older lost one would never be seen - the row
+ * would then be marked as asked and rotate out of the head of the page, which is the
+ * invisibility this sweep exists to end. Five covers the case that matters and is still
+ * one provider call per payment.
+ */
+export const DISPUTE_STAMP_SWEEP_DISPUTES = 5;
+
 export type DisputeStampSweepOrder = {
   id: string;
   paymentIntentId: string | null;
@@ -148,10 +160,11 @@ const disputeStampSweepPage = async (
  * (controllers/order/orders.ts, `won`): won, warning_closed (an inquiry that closed
  * without a chargeback) and prevented (it never became one). The handler also reads
  * `charge.dispute.funds_reinstated` as a win, which the sweep cannot see from a status
- * alone - a reinstated dispute still reads whatever it read before - so a payment the
- * provider reports as won here is one the sweep leaves alone, and one whose money came
- * back through a reinstatement and still reads lost is stamped and left to the queue
- * the way the handler leaves it.
+ * alone - a reinstated dispute still reads whatever it read before - so a dispute the
+ * provider reports as won here is passed over, and a payment is left alone only when
+ * every dispute it lists is one of those. One whose money came back through a
+ * reinstatement and still reads lost is stamped and left to the queue the way the
+ * handler leaves it.
  *
  * Anything else - open, under review, a closed status that is not a clear outcome - is
  * not a win and keeps blocking, which is the handler's own default.
@@ -187,12 +200,12 @@ const disputeReader = (deps: DisputeStampSweepDeps): DisputeStampSweepDeps["disp
  * logged and skipped rather than failing the run: the other intents on the page are still
  * worth asking about, and the row keeps its place in the filter for a later run.
  *
- * Only a dispute the provider does not report as won is stamped. A won dispute is the
- * one case where the stamp is wrong rather than late: the money came back, the refund is
- * owed again, and a stamp would block the hand payout on a payment that is fine and send
- * a person to reconcile it. The handler's win arm clears exactly this stamp
- * (`chargebackWinClearData`), so a sweep that wrote it would be writing what the handler
- * takes off.
+ * The first dispute the provider does not report as won is the one stamped, and a payment
+ * whose disputes were all won is left alone. A win is the one case where the stamp is
+ * wrong rather than late: the money came back, the refund is owed again, and a stamp
+ * would block the hand payout on a payment that is fine and send a person to reconcile
+ * it. The handler's win arm clears exactly this stamp (`chargebackWinClearData`), so a
+ * sweep that wrote it would be writing what the handler takes off.
  */
 export const stampDisputesTheWebhookMissed = async (
   deps: DisputeStampSweepDeps,
@@ -223,11 +236,14 @@ export const stampDisputesTheWebhookMissed = async (
   const askedAndLeft: string[] = [];
 
   for (const [intentId, orderIds] of ordersByIntent) {
-    let dispute: { id: string; status?: string | null } | null;
+    let listed: Array<{ id: string; status?: string | null }>;
     try {
       asked += 1;
-      const found = await disputes.list({ payment_intent: intentId, limit: 1 });
-      dispute = found?.data?.[0] ?? null;
+      const found = await disputes.list({
+        payment_intent: intentId,
+        limit: DISPUTE_STAMP_SWEEP_DISPUTES,
+      });
+      listed = Array.isArray(found?.data) ? found.data : [];
     } catch (error: any) {
       // Not a failure of the run: the row keeps its place in the filter and the next run
       // asks again. Said as a warning because a provider that stays unreadable is how a
@@ -238,16 +254,23 @@ export const stampDisputesTheWebhookMissed = async (
       askedAndLeft.push(...orderIds);
       continue;
     }
-    if (!dispute?.id) {
+    if (listed.length === 0) {
       askedAndLeft.push(...orderIds);
       continue;
     }
-    if (disputeStatusIsWin(dispute.status)) {
-      // The bank gave the money back: there is no loss to record and the refund is owed
-      // again, so the row is left exactly as it is and only marked as asked.
+    // Newest first, and the first one the provider does not report as won is the one this
+    // payment is stamped for: a win on the newer dispute says the money came back on that
+    // one, not on the older chargeback the bank kept.
+    const dispute = listed.find(
+      (candidate) => Boolean(candidate?.id) && !disputeStatusIsWin(candidate.status)
+    );
+    if (!dispute) {
+      // Every dispute on the payment was won, so the bank gave the money back on all of
+      // them: there is no loss to record and the refund is owed again. The row is left
+      // exactly as it is and only marked as asked.
       won += 1;
       deps.logger.info(
-        `[dispute-stamp-sweep] payment ${intentId} carries dispute ${String(dispute.id)}, which the provider reports as won; nothing is stamped on it.`
+        `[dispute-stamp-sweep] every dispute on payment ${intentId} reads as won (${listed.length} listed); nothing is stamped on it.`
       );
       askedAndLeft.push(...orderIds);
       continue;
