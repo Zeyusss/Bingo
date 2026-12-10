@@ -239,7 +239,7 @@ export const sweepDisputeOrderWrites = async (
         intentId: group.intentId,
         dispute: { id: group.disputeId },
         // The row's own state is the decision: `won` clears, everything else stamps.
-        won: group.state === "won",
+        decision: group.state === "won" ? "won" : "lost",
         now,
         disputedOrders: orders,
       });

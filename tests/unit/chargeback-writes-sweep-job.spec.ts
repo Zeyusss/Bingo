@@ -33,7 +33,15 @@ jest.mock("@packages/libs/job-runs", () => ({
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
-    orders: { findMany: jest.fn(), updateMany: jest.fn(), count: jest.fn() },
+    orders: {
+      findMany: jest.fn(),
+      updateMany: jest.fn(),
+      count: jest.fn(),
+      // The decision write goes through the event writer, which reads the row to fold its
+      // snapshot and reads it back for the sequence number.
+      findUnique: jest.fn().mockResolvedValue({ stateVersion: 0, stateProjection: null }),
+    },
+    order_events: { findUnique: jest.fn().mockResolvedValue(null), create: jest.fn() },
     chargeback_disputes: { findMany: jest.fn(), count: jest.fn(), updateMany: jest.fn() },
     reconciliation_work_items: { findUnique: jest.fn(), create: jest.fn() },
     $transaction: jest.fn(),
@@ -101,6 +109,10 @@ beforeEach(() => {
   db.chargeback_disputes.updateMany.mockResolvedValue({ count: 1 });
   db.orders.findMany.mockResolvedValue([ORDER]);
   db.orders.updateMany.mockResolvedValue({ count: 1 });
+  // The decision write runs in a transaction when the handle has one, and this double does:
+  // hand the callback the same object so the writes land in the mocks the cases read.
+  db.$transaction.mockImplementation(async (fn: any) => fn(db));
+  db.order_events.create.mockImplementation(async (args: any) => args?.data ?? {});
 });
 
 describe("the dispute writes sweep job", () => {

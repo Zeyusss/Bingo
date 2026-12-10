@@ -28,6 +28,15 @@ jest.mock("@packages/libs/prisma", () => ({
     orders: {
       findMany: jest.fn(),
       updateMany: jest.fn(),
+      // The decision write goes through the event writer, which reads the row before it
+      // claims it to fold the state snapshot and reads it back for the sequence number.
+      findUnique: jest.fn().mockResolvedValue({ stateVersion: 0, stateProjection: null }),
+    },
+    // The decision is a fact on the order's own log now, so the double needs the model the
+    // writer reaches for.
+    order_events: {
+      findUnique: jest.fn().mockResolvedValue(null),
+      create: jest.fn(async (args: any) => args?.data ?? {}),
     },
   },
 }));
@@ -72,6 +81,13 @@ const ordersUpdate = (predicate: (args: any) => boolean) =>
 
 const stampWrite = () => ordersUpdate((args) => args?.data && "needsReconciliationAt" in args.data);
 const refundWrite = () => ordersUpdate((args) => args?.data && "refundStatus" in args.data);
+// The decision write carries the order's folded snapshot and its version stamp as well as the
+// refund state, so a case reads the refund fields off it rather than comparing the whole data
+// object. What the snapshot holds is pinned where it is folded (order-projection.spec.ts).
+const refundData = (args: any) => ({
+  refundStatus: args?.data?.refundStatus,
+  updatedAt: args?.data?.updatedAt,
+});
 const markerWrite = () =>
   db.chargeback_disputes.updateMany.mock.calls
     .map((call: any[]) => call[0])
@@ -165,7 +181,16 @@ describe("applying a decision the crash left unapplied", () => {
     expect(stamp.data.needsReconciliationAt).toEqual(NOW);
     expect(stamp.data.chargebackDisputeId).toBe("dp_1");
     // The refund state, and the wallet sync the order columns feed.
-    expect(refundWrite().data).toEqual({ refundStatus: "disputed", updatedAt: NOW });
+    expect(refundData(refundWrite())).toEqual({ refundStatus: "disputed", updatedAt: NOW });
+    // And the fact it recorded, keyed on the order and the dispute: a close re-run by this
+    // sweep has to leave the same event the handler would have.
+    expect(db.order_events.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        orderId: "o1",
+        kind: "chargeback_lost",
+        idempotencyKey: "chargeback_lost:o1:dispute:dp_1",
+      }),
+    });
     expect(syncSellerLedgerQuietly).toHaveBeenCalledWith("o1", expect.anything());
     // And the marker, conditional on it still being pending, so the count says who finished.
     expect(markerWrite()).toEqual({
@@ -217,7 +242,7 @@ describe("applying a decision the crash left unapplied", () => {
     expect(refundWrite().data.refundStatus).toBe("disputed");
   });
 
-  it("does one payment's writes once, for every order of it on the page", async () => {
+  it("claims each order of the payment on its own, and records one event per claim", async () => {
     db.chargeback_disputes.findMany.mockResolvedValue([
       pendingRow({ orderId: "o1" }),
       pendingRow({ orderId: "o2" }),
@@ -226,10 +251,32 @@ describe("applying a decision the crash left unapplied", () => {
 
     const result = await sweepDisputeOrderWrites({ now: NOW });
 
-    // One stamp and one refund write per payment, not per row: they are written by the
-    // payment intent, so a second call would write the same rows twice.
-    expect(db.orders.updateMany).toHaveBeenCalledTimes(2);
-    // The marker names every row of the decision in one write.
+    // The guarantee changed shape here and this case is what says so. It used to be "one
+    // write per payment": a single updateMany named the payment intent and the same rows were
+    // written once however many orders it carried. A decision is now one claim per order,
+    // because the event it records is per order - an event written for an order the claim did
+    // not match would say the dispute was lost over a row that still says nothing about it.
+    // So: two orders, two claims, two events, and no claim that covers both.
+    const claims = db.orders.updateMany.mock.calls
+      .map((call: any[]) => call[0])
+      .filter((args: any) => args?.data && "refundStatus" in args.data);
+    expect(claims).toHaveLength(2);
+    expect(claims.map((args: any) => args.where.id).sort()).toEqual(["o1", "o2"]);
+    // Named by the order and nothing else: a claim that still named the payment would be the
+    // old shape wearing an id, and it would match the other order's row.
+    for (const claim of claims) {
+      expect(claim.where).not.toHaveProperty("paymentIntentId");
+    }
+    const events = db.order_events.create.mock.calls.map((call: any[]) => call[0].data);
+    expect(events.map((event: any) => event.orderId).sort()).toEqual(["o1", "o2"]);
+    for (const event of events) {
+      expect(event.kind).toBe("chargeback_lost");
+      // The dispute is what makes the fact the same fact, the order is what makes it a
+      // different row: one dispute on two orders of a payment is two events, not one twice.
+      expect(event.idempotencyKey).toBe(`chargeback_lost:${event.orderId}:dispute:dp_1`);
+    }
+    // The marker still names every row of the decision in one write, because it is the
+    // decision row's own record of what it wrote, not a per-order fact.
     expect(markerWrite().where.orderId).toEqual({ in: ["o1", "o2"] });
     expect(result.completed).toBe(2);
   });
