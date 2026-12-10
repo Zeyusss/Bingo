@@ -206,24 +206,65 @@ jobs:
       # can be read off the run rather than inferred later.
       - name: Install redis-server for the unit suites that start their own Redis
         run: |
-          # This step failed at 20:34 on 2026-12-09 (run 48399030974, job "main")
-          # with "Package 'redis-server' has no installation candidate" after the
-          # refresh below, and the unit suites never started. The same step passed
-          # on the same image at 19:51, and the E2E flow's copy of it failed the
-          # same way at 20:03 (run 48393132810), so what varies between a green and
-          # a red attempt is the refresh, not the package: apt-get update can exit 0
-          # having left apt with no usable candidate.
-          # So the refresh is best-effort here, the install is retried, and the
-          # version check below is still the gate: an install that never works
-          # still fails the step, so the retry cannot turn a broken image green.
+          set -o pipefail
+          # Four suites start their own Redis on a free port and FAIL HARD, naming
+          # REDIS_TEST_BIN, when there is no binary: a quiet skip is how the guarantee stops
+          # being tested. So this step failing means 19 tests do not run.
+          #
+          # It has gone red with "Package 'redis-server' has no installation candidate" (run
+          # 48399030974 on 2026-12-09, and the E2E flow's copy of it in 48606535790 on
+          # 2026-12-10). Measured against a green run on the same image (48603151743, 17:22Z),
+          # the red run refreshed from packages.microsoft.com alone and exited 0, so its
+          # index carried no universe entries and every retry re-read that same empty index.
+          #
+          # So this asks the index for a candidate, and when there is none it names the
+          # Ubuntu archive itself rather than trusting whatever sources the image shipped,
+          # then refreshes again. If there is still no candidate it prints apt's own output
+          # and fails, so the next red run says why instead of exiting 127 on a missing
+          # command. The version is echoed so a failure that turns on a Lua or TIME semantic
+          # can be read off the run rather than inferred later.
+          apt_out="$(mktemp)"
+          # No pipeline here on purpose: under `set -o pipefail`, `grep -q` closes the pipe
+          # as soon as it matches, apt-cache dies of SIGPIPE, and the pipeline reports
+          # failure for a search that succeeded. That is how this step first went red with
+          # a candidate installed and available: every attempt read "no candidate".
+          have_candidate() {
+            local out
+            out="$(apt-cache policy redis-server 2>/dev/null || true)"
+            case "$out" in *"Candidate: "[0-9]*) return 0;; *) return 1;; esac
+          }
+          refresh() { sudo apt-get update -q 2>&1 | tee -a "$apt_out" || true; }
+          add_archive_source() {
+            . /etc/os-release
+            sudo tee /etc/apt/sources.list.d/unit-redis-archive.list >/dev/null <<EOF
+          deb http://archive.ubuntu.com/ubuntu ${VERSION_CODENAME} main universe
+          deb http://archive.ubuntu.com/ubuntu ${VERSION_CODENAME}-updates main universe
+          deb http://archive.ubuntu.com/ubuntu ${VERSION_CODENAME}-security main universe
+          EOF
+          }
           for attempt in 1 2 3; do
-            sudo apt-get update -q || echo "::warning::the apt index refresh failed on attempt ${attempt} of 3"
-            if sudo apt-get install -y -qq --no-install-recommends redis-server; then
+            # Refresh on every attempt after the first. A stale index can list a candidate
+            # and then 404 on the download, and a refresh keyed only on "no candidate" would
+            # never recover that: the first attempt asks before refreshing, every later one
+            # refreshes and asks again.
+            { have_candidate && [ "$attempt" = 1 ]; } || refresh
+            if ! have_candidate; then
+              echo "::warning::the runner's own sources offer no redis-server candidate; naming the Ubuntu archive and refreshing again"
+              add_archive_source
+              refresh
+            fi
+            if have_candidate && sudo apt-get install -y -qq --no-install-recommends redis-server 2>&1 | tee -a "$apt_out"; then
               break
             fi
-            echo "::warning::redis-server install failed on attempt ${attempt} of 3; retrying in 10s"
-            sleep 10
+            echo "::warning::redis-server is still not installable on attempt ${attempt} of 3; retrying in 15s"
+            sleep 15
           done
+          if ! command -v redis-server >/dev/null; then
+            echo "::error::redis-server could not be installed, so the four suites that start their own Redis cannot run. apt's own output follows."
+            sed 's/^/  /' "$apt_out"
+            apt-cache policy redis-server || true
+            exit 1
+          fi
           redis-server --version
 
       - run: npm run test:unit
