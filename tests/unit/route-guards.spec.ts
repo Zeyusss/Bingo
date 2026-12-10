@@ -547,11 +547,17 @@ describe("every route carries its guard", () => {
         expect(entryProblems(LINK, writes).join("\n")).toMatch(/only reads, but that handler calls/);
       });
 
+      // The anchor is the handler's own opening, not the shape of its guard. The guard was
+      // rewritten by row 1691's second half - the token verdict is a named const now, and the
+      // invalid page takes a state argument - and an anchor written against the old text
+      // stopped finding anything, so this case failed on its own scaffolding while the
+      // checker it guards was still working. What the case needs is a write before the check;
+      // where the write is inserted does not matter to that.
       it("fails when the confirm POST writes before it checks the token", () => {
         const late = tree({
           [LINK_CTRL]: replaceOnce(
-            /if \(!\/\^\[0-9a-fA-F\]\{24\}\$\/\.test\(userId\) \|\| !isValidUnsubscribeToken\(userId, token\)\) \{\s*return sendInvalidLinkPage\(res\);\s*\}\s*await optOutOfCartEmails\(userId\);/,
-            "await optOutOfCartEmails(userId); if (!isValidUnsubscribeToken(userId, token)) { return sendInvalidLinkPage(res); }",
+            "export const confirmUnsubscribeByLinkController = async (req: any, res: Response) => {\n  const { userId, token } = readUnsubscribeLinkFields(req);",
+            "export const confirmUnsubscribeByLinkController = async (req: any, res: Response) => {\n  const { userId, token } = readUnsubscribeLinkFields(req);\n  await optOutOfCartEmails(userId);",
           ),
         });
         expect(entryProblems(LINK_WRITE, late).join("\n")).toMatch(/before it runs the check/);
