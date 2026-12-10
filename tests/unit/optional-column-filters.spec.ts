@@ -3,6 +3,11 @@
 // asserted without either, the same way tests/unit/case-sweep.spec.ts does.
 jest.mock('node-cron', () => ({ __esModule: true, default: { schedule: jest.fn(() => ({ stop: jest.fn() })) } }));
 jest.mock('@packages/libs/prisma', () => ({ __esModule: true, default: {} }));
+// The claim is what is under test here; the drain it hands the row to is proved elsewhere.
+jest.mock("../../apps/order-service/src/utils/refund-obligations", () => ({
+  ...jest.requireActual("../../apps/order-service/src/utils/refund-obligations"),
+  drainRefundObligationBySession: jest.fn(async () => ({ outcome: "drained" })),
+}));
 jest.mock('@packages/libs/cron-lock', () => ({ acquireCronLock: jest.fn(async () => false) }));
 jest.mock('@packages/libs/job-runs', () => ({ recordJobRun: jest.fn() }));
 jest.mock('@packages/libs/logs/structured-logger', () => ({
@@ -26,7 +31,10 @@ import { receiptSweepQuery, receiptSweepWhere } from '../../apps/order-service/s
 // So the wheres are pure exported functions and this file asserts their clause
 // shape without a database. A mocked prisma can never prove what a filter means.
 import { notDeletedOptional, unset } from "../../packages/libs/mongo/unset";
-import { notReopenedFor } from "../../apps/order-service/src/utils/refund-obligation-reopen";
+import {
+  notReopenedFor,
+  reopenRefundObligationForClearedLoss,
+} from "../../apps/order-service/src/utils/refund-obligation-reopen";
 import {
   recoveryEmailBackoffMs,
   recoveryEmailClaimWhere,
@@ -736,13 +744,137 @@ describe("the arms a cancellation carries when it prices a refund", () => {
 // default, so a row written before the field existed has it absent - and on Mongo a bare
 // negation matches nothing there. That is the silent shape this file exists for: the claim
 // would match no existing row, the re-open would do nothing, and nothing would say so.
+
+/**
+ * A client that validates the filter the way Prisma does, then applies it.
+ *
+ * The validation is the point: an array field accepts has / hasSome / hasEvery / isEmpty, and
+ * anything else - isSet above all - is rejected before a document is touched, which is exactly
+ * what the real client does and what a hand-written double never did.
+ */
+const validatingObligationClient = (rows: any[]) => {
+  const db: any = { docs: rows.map((row) => ({ ...row })) };
+  const ARRAY_FILTERS = new Set(["has", "hasSome", "hasEvery", "isEmpty", "equals", "in", "notIn", "not"]);
+  const validate = (where: any) => {
+    for (const [key, value] of Object.entries(where ?? {})) {
+      if (key === "OR" || key === "AND" || key === "NOT") {
+        const list = Array.isArray(value) ? value : [value];
+        list.forEach(validate);
+        continue;
+      }
+      if (value && typeof value === "object" && !Array.isArray(value)) {
+        for (const filter of Object.keys(value as any)) {
+          if (!ARRAY_FILTERS.has(filter)) {
+            throw new Error(`Unknown argument \`${filter}\`. Available options are marked with ?.`);
+          }
+        }
+      }
+    }
+  };
+  const matches = (doc: any, where: any): boolean => {
+    for (const [key, value] of Object.entries(where ?? {})) {
+      if (key === "OR") return (value as any[]).some((arm) => matches(doc, arm));
+      if (key === "AND") return (value as any[]).every((arm) => matches(doc, arm));
+      if (key === "NOT") return !matches(doc, value);
+      if (value && typeof value === "object" && !Array.isArray(value)) {
+        const filter: any = value;
+        // Absent is not empty. The real client's `isEmpty: true` matches a list that is present
+        // and empty, and does not match a document where the field is absent at all
+        // (prisma/prisma#24604), so the double has to keep the two apart or a case built on it
+        // proves nothing about a legacy row.
+        const absent = doc[key] === undefined;
+        const held: any[] = Array.isArray(doc[key]) ? doc[key] : [];
+        if ("isEmpty" in filter) {
+          const isEmptyForTheClient = !absent && held.length === 0;
+          if ((filter.isEmpty === true) !== isEmptyForTheClient) return false;
+        }
+        if ("has" in filter && !held.includes(filter.has)) return false;
+        continue;
+      }
+      if (doc[key] !== value) return false;
+    }
+    return true;
+  };
+  db.orders = { findMany: async () => [{ id: "order-1", sessionId: "s1" }] };
+  db.order_cases = { findMany: async () => [] };
+  db.refund_obligations = {
+    updateMany: async ({ where, data }: any) => {
+      validate(where);
+      let count = 0;
+      for (const doc of db.docs) {
+        if (!matches(doc, where)) continue;
+        doc.status = data.status;
+        if (data.reopenedByDisputeIds?.push) {
+          doc.reopenedByDisputeIds = [...(doc.reopenedByDisputeIds ?? []), data.reopenedByDisputeIds.push];
+        }
+        count += 1;
+      }
+      return { count };
+    },
+  };
+  return db;
+};
+
 describe("the re-open claim's already-reopened filter", () => {
-  it("keeps both the absent arm and the not-contains arm", () => {
-    expect(notReopenedFor("dp_1")).toEqual({
-      OR: [
-        { reopenedByDisputeIds: { isSet: false } },
-        { NOT: { reopenedByDisputeIds: { has: "dp_1" } } },
-      ],
+  // This case used to assert the shape of the where with toEqual, including
+  // { reopenedByDisputeIds: { isSet: false } } - and that is how the bug shipped. A spec that
+  // asserts the shape of a filter can never see a filter the database rejects: isSet is a
+  // scalar filter and the field is String[] @default([]), so Prisma threw "Unknown argument
+  // isSet" on every reinstatement, the handler caught it, and the spec stayed green.
+  //
+  // So the claim is driven through a client that validates the where the way Prisma does, and
+  // the assertion is about what happened to the row. Reverting isEmpty to isSet makes this
+  // throw rather than pass.
+  it("re-opens a drained obligation written before the field existed", async () => {
+    const db = validatingObligationClient([{ sessionId: "s1", status: "drained" }]);
+
+    const result = await reopenRefundObligationForClearedLoss(db, {
+      orderIds: ["order-1"],
+      disputeId: "dp_1",
+    });
+
+    expect(result.reopened).toEqual([{ sessionId: "s1", outcome: "drained" }]);
+    expect(db.docs).toEqual([
+      { sessionId: "s1", status: "held", reopenedByDisputeIds: ["dp_1"] },
+    ]);
+  });
+
+  it("re-opens a drained obligation whose list is present and empty", async () => {
+    // The other population: rows written since the field existed carry `[]`. An empty list is
+    // matched by the negation too, so this case pins the population rather than the arm.
+    const db = validatingObligationClient([
+      { sessionId: "s1", status: "drained", reopenedByDisputeIds: [] },
+    ]);
+
+    const result = await reopenRefundObligationForClearedLoss(db, {
+      orderIds: ["order-1"],
+      disputeId: "dp_1",
+    });
+
+    expect(result.reopened).toEqual([{ sessionId: "s1", outcome: "drained" }]);
+    expect(db.docs[0]).toEqual({
+      sessionId: "s1",
+      status: "held",
+      reopenedByDisputeIds: ["dp_1"],
+    });
+  });
+
+  it("leaves a row this dispute already re-opened alone, and says why", async () => {
+    const db = validatingObligationClient([
+      { sessionId: "s1", status: "drained", reopenedByDisputeIds: ["dp_1"] },
+    ]);
+
+    const result = await reopenRefundObligationForClearedLoss(db, {
+      orderIds: ["order-1"],
+      disputeId: "dp_1",
+    });
+
+    expect(result.reopened).toEqual([]);
+    expect(result.skipped).toHaveLength(1);
+    expect(db.docs[0]).toEqual({
+      sessionId: "s1",
+      status: "drained",
+      reopenedByDisputeIds: ["dp_1"],
     });
   });
 

@@ -76,14 +76,23 @@ describe("re-opening a refund obligation a reversed loss stranded", () => {
 
     // One re-open, then exactly one drain of that session.
     expect(reopenClaims(db)).toHaveLength(1);
-    // Both arms, because an obligation written before the field existed has no
-    // reopenedByDisputeIds at all and a bare negation would match nothing - which would make
-    // this cut do nothing on every row it exists to rescue.
+    // Both arms. `isEmpty: true` is the rows whose list is present and empty (everything written
+    // since the field existed) and it does not match an absent field (prisma/prisma#24604); the
+    // negation is the rows where the field is absent, and it also matches an empty list. So the
+    // negation is the arm that matches, and isEmpty is the arm that states the new rows' shape -
+    // see the mutation note in the source: dropping the negation reddens a behaviour case, and
+    // dropping isEmpty reddens only the shape witness below, no behaviour case.
+    //
+    // `isEmpty`, not `isSet: false`: the field is `String[] @default([])`, and isSet is a scalar
+    // filter that Prisma refuses on an array before it reads a document, so isSet here threw on
+    // every reinstatement. This assertion is a witness to which clause is written; it cannot
+    // tell you whether the client accepts it, which is why the clause is also driven through a
+    // validating client in optional-column-filters.spec.ts.
     expect(reopenClaims(db)[0].where).toEqual({
       sessionId: "sess-1",
       status: "drained",
       OR: [
-        { reopenedByDisputeIds: { isSet: false } },
+        { reopenedByDisputeIds: { isEmpty: true } },
         { NOT: { reopenedByDisputeIds: { has: DISPUTE } } },
       ],
     });

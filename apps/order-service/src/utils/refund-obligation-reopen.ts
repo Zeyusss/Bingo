@@ -38,17 +38,39 @@ import { noCaseHoldsTheMoney } from "./case-rules";
 /**
  * "This session's obligation has not already been re-opened for this dispute."
  *
- * Two arms, because on Mongo a field that was never written is absent rather than empty and
- * Prisma does not match a negation against an absent field (packages/libs/mongo/unset.ts).
- * `reopenedByDisputeIds` is defaulted on new writes, so the absent rows are exactly the ones
- * written before the field existed - and a drained row from before tonight is precisely what a
- * reinstatement is here to rescue. One arm alone would make this cut a no-op on every
- * obligation that already exists, which is the failure mode that file is written about: the
- * query runs, matches nothing, and the feature silently does nothing.
+ * Two arms, and each one covers a row shape the other misses. Read them by what the client
+ * does, not by what they look like they should do:
+ *
+ * - `isEmpty: true` matches a row whose list is PRESENT and empty. That is every row written
+ *   since the field existed, because it is `String[] @default([])` (schema.prisma:1737). It
+ *   does not match a row where the field is absent at all: Prisma's own confirmed bug on a
+ *   scalar list over MongoDB (prisma/prisma#24604). An earlier version of this comment claimed
+ *   the opposite - that absent and empty were one state - and it was wrong in the direction
+ *   that reads as reassurance.
+ * - `NOT: { has: disputeId }` matches any row whose list does not carry this dispute, and a
+ *   Mongo negation matches documents that do not contain the field at all ($ne includes them).
+ *   So this is the arm that reaches the ABSENT rows - written before the field existed, which
+ *   are exactly the drained obligations a reinstatement is here to rescue - and it also matches
+ *   a list that is present and empty.
+ *
+ * Which arm does the work, measured rather than reasoned: dropping the negation reddens the
+ * legacy-row case; dropping `isEmpty` reddens only the shape witness in
+ * refund-obligation-reopen.spec.ts, so no behaviour case depends on it and the negation is the
+ * arm that does the work. `isEmpty` is the arm that states, in the query, which
+ * shape the new rows have. Both are kept
+ * - the explicit arm costs nothing and keeps the pair from depending on how a client compiles a
+ * negation against an absent field - but nobody should read `isEmpty` as the arm that rescues
+ * anything.
+ *
+ * `isEmpty`, not `isSet: false`: `isSet` is a filter for an optional SCALAR, and Prisma
+ * validates the whole where before it touches a document, so `isSet` on an array throws
+ * "Unknown argument isSet" on every call, not only on the rows it was meant to describe. That
+ * threw on every reinstatement, and the handler's catch turned it into a reconciliation-queue
+ * entry rather than an error anyone saw.
  */
 export const notReopenedFor = (disputeId: string) => ({
   OR: [
-    { reopenedByDisputeIds: { isSet: false } },
+    { reopenedByDisputeIds: { isEmpty: true } },
     { NOT: { reopenedByDisputeIds: { has: disputeId } } },
   ],
 });
