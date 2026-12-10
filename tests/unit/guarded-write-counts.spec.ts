@@ -43,10 +43,18 @@ jest.mock("@packages/libs/prisma", () => {
     coupon_user_usage: { updateMany: jest.fn() },
     discount_codes: { updateMany: jest.fn(), findUnique: jest.fn() },
   };
-  // The cancel path claims the order and restocks in one transaction; the mock
-  // runs the callback against the same client so the calls stay inspectable.
-  client.$transaction = (fn: any) => fn(client);
-  return { __esModule: true, default: client };
+  // The cancel path claims the order and restocks in one transaction. The callback is
+  // handed a client of its own, so a write the product code makes on the module's client
+  // while that transaction is open is recorded instead of landing in the same fake and
+  // reading like a write inside the transaction.
+  //
+  // Record mode, and no `models` list, on purpose: this cut is wiring and its deliverable
+  // is the census. The declarations come next, from what this records - an empty
+  // `unmodelled` produced by an empty declaration would make the next cut a decoration.
+  const double = require("../helpers/transaction-double").transactionDouble(client, { mode: "record" });
+  client.$transaction = jest.fn(double.$transaction);
+  (globalThis as any).__double = double;
+  return { __esModule: true, default: double.root };
 });
 
 jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
@@ -120,6 +128,7 @@ import redis from "@packages/libs/redis";
 import { acquireCronLock } from "@packages/libs/cron-lock";
 import { sendEmail } from "@packages/mail";
 import { stripe, logger as sharedLogger } from "../../apps/order-service/src/controllers/order/shared";
+import { transactionDouble } from "../helpers/transaction-double";
 import { settlePendingRefund } from "../../apps/order-service/src/jobs/order-lifecycle.job";
 import { runOrderNotifications } from "../../apps/order-service/src/jobs/order-notifications.job";
 import {
