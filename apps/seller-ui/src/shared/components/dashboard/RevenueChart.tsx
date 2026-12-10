@@ -12,6 +12,7 @@ import { useRevenueData } from "../../../hooks/useDashboardData";
 import { TrendingUp, DollarSign } from "lucide-react";
 import { formatEgp, formatEgpCompact } from "@packages/utils/currency";
 import { formatDayShort } from "@packages/utils/date";
+import { yAxisGeometry } from "./revenue-axis";
 
 // The label and the request read the same constant, so the card cannot name a
 // window it did not fetch. It said "Last 6 months" over a 30-day series; the
@@ -80,6 +81,15 @@ const RevenueChart: React.FC = () => {
     .filter((_: any, index: number) => index % tickStep === 0)
     .map((point: any) => point.x);
 
+  // The widest y label is what the axis title has to clear, and it grows with the shop's
+  // revenue: "1,000 EGP" is 64px and "10,000 EGP" is 70.8px at 13px. The margin and the
+  // title offset are derived from it together, so the title cannot land inside a label.
+  const maxY = points.reduce((max: number, point: any) => {
+    const value = Number(point?.y);
+    return Number.isFinite(value) && value > max ? value : max;
+  }, 0);
+  const yAxis = yAxisGeometry(maxY);
+
   return (
     <Card className="h-full hover:shadow-lg transition-shadow duration-200">
       <CardHeader>
@@ -103,7 +113,7 @@ const RevenueChart: React.FC = () => {
         <div className="h-80">
           <ResponsiveLine
             data={data || []}
-            margin={{ top: 30, right: 30, bottom: 60, left: 104 }}
+            margin={{ top: 30, right: 30, bottom: 60, left: yAxis.marginLeft }}
             xScale={{ type: "point" }}
             yScale={{
               type: "linear",
@@ -135,11 +145,10 @@ const RevenueChart: React.FC = () => {
               tickPadding: 12,
               tickRotation: 0,
               legend: "Revenue",
-              // The rotated title sat on top of the 500-800 EGP labels: at left:80 and
-              // -60 the title's strip overlapped 13px of the widest tick, which is the
-              // band the seller reads most often. The margin and the offset move together
-              // so the title clears the widest label ("1,000 EGP", 64px).
-              legendOffset: -88,
+              // Derived from the widest label the axis will print, not pinned: the fixed
+              // -88 cleared "1,000 EGP" and sat inside "10,000 EGP". revenue-axis.ts holds
+              // the arithmetic and its measurement.
+              legendOffset: yAxis.legendOffset,
               legendPosition: "middle",
               format: (value: number) => formatEgpCompact(value),
             }}
