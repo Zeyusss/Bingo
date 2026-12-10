@@ -1,5 +1,6 @@
 'use client'
 import React, { useEffect, useState } from 'react';
+import Image from "next/image";
 import { CheckCircle2, Loader2 } from "lucide-react";
 import axiosInstance from 'apps/admin-ui/src/utils/axiosInstance';
 import { formatEgp } from "@/utils/format-currency";
@@ -549,10 +550,17 @@ export default function CaseRefundPanel({ orderId, orderRef, orderStatus }: { or
             <div className="flex flex-wrap gap-3">
               {photos.map((photo, index) => (
                 <a key={photo.url} href={photo.url} target="_blank" rel="noreferrer" className="block">
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img
+                  {/* next/image, unoptimized: the URL is a signed link that expires, so there is
+                      no host to add to next.config's remote patterns and nothing to optimise -
+                      the optimizer would have to fetch a link that dies with the page. The
+                      96px width/height is the box h-24 w-24 already gave it, so the photo
+                      renders at exactly the size it did as a bare img element. */}
+                  <Image
                     src={photo.url}
                     alt={`Photo ${index + 1} of ${photos.length}, attached to this case`}
+                    width={96}
+                    height={96}
+                    unoptimized
                     className="h-24 w-24 rounded-md border border-gray-700 object-cover"
                   />
                 </a>
