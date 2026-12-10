@@ -14,7 +14,10 @@ type Coupon = { id: string; discountCode: string; usedCount?: number | null };
 const makePrisma = (
   coupons: Coupon[],
   rowsByCoupon: Record<string, number>,
-  { counterAbsent = false }: { counterAbsent?: boolean | string[] } = {},
+  {
+    counterAbsent = false,
+    seedFails = [],
+  }: { counterAbsent?: boolean | string[]; seedFails?: string[] } = {},
 ) => {
   const writes: any[] = [];
   const prisma = {
@@ -48,6 +51,21 @@ const makePrisma = (
           : Boolean(counterAbsent);
         return { n: absent ? 1 : 0 };
       }
+      if (command?.update === "discount_codes") {
+        const filter = command?.updates?.[0]?.q ?? {};
+        const set = command?.updates?.[0]?.u?.$set ?? {};
+        const id = filter?._id?.$oid;
+        const target = coupons.find((coupon) => coupon.id === id);
+        // `usedCount: null` selects a field that was never written, and a filter on
+        // a value does not. That is the server's rule, and the seeding write is
+        // built on it, so the fake keeps it.
+        if (!target || filter.usedCount !== null || target.usedCount != null) {
+          return { n: 1, nModified: 0 };
+        }
+        if (seedFails.includes(id)) return { n: 1, nModified: 0 };
+        target.usedCount = Number(set.usedCount);
+        return { n: 1, nModified: 1 };
+      }
       throw new Error(`raw command not expected: ${JSON.stringify(command).slice(0, 120)}`);
     }),
   };
@@ -78,11 +96,11 @@ describe("reconcileCouponUsage", () => {
     expect(logger.info).toHaveBeenCalledWith(expect.stringContaining("would be fixed"));
   });
 
-  it("does not call a coupon fixable on a dry run when its row has no counter", async () => {
-    // The dry run used to count every differing coupon as "would be fixed",
-    // including the one whose row has no usedCount and can never be written, so
-    // it reported 0 for two coupons it would really have fixed. The number has
-    // to match what the apply run does.
+  it("counts a row with no counter as one the dry run would seed", async () => {
+    // A dry run has to say what an apply run would do, and an apply run seeds this
+    // row now rather than naming a script for it. So it is inside wouldFix, the
+    // line says which write it would take, and nothing is reported as unwritable
+    // before a write has been tried.
     const coupons: Coupon[] = [
       { id: "code-1", discountCode: "SAVE10", usedCount: 1 },
       { id: "code-2", discountCode: "ABSENT", usedCount: null },
@@ -92,13 +110,13 @@ describe("reconcileCouponUsage", () => {
 
     const result = await reconcileCouponUsage({ prisma, logger, apply: false });
 
-    expect(result).toMatchObject({ differing: 2, wouldFix: 1, fixed: 0, unwritable: 1 });
+    expect(result).toMatchObject({ differing: 2, wouldFix: 2, fixed: 0, unwritable: 0 });
     expect(writes).toHaveLength(0);
-    expect(logger.info).toHaveBeenCalledWith(expect.stringContaining("1 would be fixed"));
-    expect(logger.info).not.toHaveBeenCalledWith(expect.stringContaining("2 would be fixed"));
-    expect(logger.error).toHaveBeenCalledWith(
-      expect.stringContaining("scripts/backfill-legacy-defaults.mjs"),
+    expect(logger.info).toHaveBeenCalledWith(expect.stringContaining("2 would be fixed"));
+    expect(logger.info).toHaveBeenCalledWith(
+      expect.stringContaining("has no usedCount, rows say 1; would seed it to 1"),
     );
+    expect(logger.error).not.toHaveBeenCalled();
   });
 
   it("counts the rows through groupBy, not a raw aggregation", async () => {
@@ -144,7 +162,7 @@ describe("reconcileCouponUsage", () => {
     expect(writes).toHaveLength(1);
   });
 
-  it("says the unwritable count is a lower bound on a run that stopped", async () => {
+  it("says a stopped run's seed failures are a lower bound, not the whole backlog", async () => {
     // The absent-counter check stops at the ceiling, so a run that stopped only
     // examined the coupons it looked at: printing the count unqualified would
     // claim it had counted the whole backlog.
@@ -154,13 +172,14 @@ describe("reconcileCouponUsage", () => {
       usedCount: index === 0 ? null : 0,
     }));
     const rows = Object.fromEntries(coupons.map((coupon) => [coupon.id, 1]));
-    const { prisma } = makePrisma(coupons, rows, { counterAbsent: ["code-0"] });
+    const { prisma } = makePrisma(coupons, rows, { counterAbsent: ["code-0"], seedFails: ["code-0"] });
     const logger = makeLogger();
 
-    const result = await reconcileCouponUsage({ prisma, logger, apply: false });
+    const result = await reconcileCouponUsage({ prisma, logger, apply: true });
 
     expect(result.stopped).toBeDefined();
-    expect(logger.info).toHaveBeenCalledWith(expect.stringContaining("at least 1 cannot be written"));
+    expect(result.unwritable).toBe(1);
+    expect(logger.info).toHaveBeenCalledWith(expect.stringContaining("at least 1 could not be seeded"));
   });
 
   it("reports a row whose coupon is gone and counts it into nothing", async () => {
@@ -320,29 +339,33 @@ describe("reconcileCouponUsage", () => {
     expect(logger.info).not.toHaveBeenCalledWith(expect.stringContaining("implausible"));
   });
 
-  it("names the backfill script when a row has no counter at all", async () => {
+  it("seeds a row that has no counter at all, instead of naming a script", async () => {
     // Prisma reads an absent usedCount as 0, and a filter on 0 cannot match an
-    // absent field, so this row can never be written from here.
+    // absent field, so the conditional write cannot touch this row however many
+    // runs it gets. The seeding write can, and it is the same shape the completion
+    // path uses for a coupon's first use.
     const coupons: Coupon[] = [{ id: "code-1", discountCode: "SAVE10", usedCount: null }];
     const { prisma, writes } = makePrisma(coupons, { "code-1": 2 }, { counterAbsent: true });
     const logger = makeLogger();
 
     const result = await reconcileCouponUsage({ prisma, logger, apply: true });
 
-    expect(result.fixed).toBe(0);
-    expect(result.unwritable).toBe(1);
-    // Kept out of the write path entirely: a write that cannot match would only
-    // spend the ceiling on a coupon the job can never fix.
+    expect(result.fixed).toBe(1);
+    expect(result.unwritable).toBe(0);
+    // The conditional write is not used on this row: it could not have matched it.
     expect(writes).toHaveLength(0);
-    expect(logger.error).toHaveBeenCalledWith(
-      expect.stringContaining("scripts/backfill-legacy-defaults.mjs"),
+    expect(coupons[0].usedCount).toBe(2);
+    expect(logger.warning).toHaveBeenCalledWith(
+      expect.stringContaining("had no usedCount, rows said 2. Seeded it to 2"),
     );
+    expect(logger.error).not.toHaveBeenCalled();
   });
 
-  it("does not let coupons it cannot write spend the ceiling", async () => {
+  it("works a counter-less backlog off instead of leaving it forever", async () => {
     // Two coupons with no usedCount come first in findMany's order, then two the
-    // job can fix, and a run may rewrite one. Before, the slice took the two
-    // unwritable ones and fixed nothing, every run, forever.
+    // job writes as ordinary rows, and a run may rewrite one. Before, the slice
+    // took the two absent ones, skipped both as unwritable and fixed nothing, every
+    // run, so the backlog never shrank and the coupons behind it never got a turn.
     const coupons: Coupon[] = [
       { id: "absent-1", discountCode: "ABSENT1", usedCount: null },
       { id: "absent-2", discountCode: "ABSENT2", usedCount: null },
@@ -357,16 +380,17 @@ describe("reconcileCouponUsage", () => {
     const second = await reconcileCouponUsage({ prisma, logger, apply: true, maxFixes: 1 });
     const third = await reconcileCouponUsage({ prisma, logger, apply: true, maxFixes: 1 });
 
-    expect([first.fixed, second.fixed, third.fixed]).toEqual([1, 1, 0]);
-    expect(first.unwritable).toBe(2);
-    expect(writes.map((write) => write.where.id)).toEqual(["code-1", "code-2"]);
-    expect(coupons.find((coupon) => coupon.id === "code-1")?.usedCount).toBe(1);
-    expect(coupons.find((coupon) => coupon.id === "code-2")?.usedCount).toBe(1);
+    expect([first.fixed, second.fixed, third.fixed]).toEqual([1, 1, 1]);
+    expect(first.unwritable).toBe(0);
+    // The two absent rows are seeded, and only the third coupon takes the
+    // conditional write, because that is the only one with a counter to match.
+    expect(coupons.map((coupon) => coupon.usedCount)).toEqual([1, 1, 1, 0]);
+    expect(writes.map((write) => write.where.id)).toEqual(["code-1"]);
     // The figure it reports is the total that differs, which is known without
     // checking each one; the slice is what the run writes.
     expect(first.stopped).toContain("4 coupons differ in total");
     expect(first.stopped).toContain("this run rewrites the first 1 it can");
-    expect(third.stopped).toBeUndefined();
+    expect(third.stopped).toContain("2 coupons differ in total");
   });
 
   it("sets a counter that is stored as zero", async () => {
@@ -377,5 +401,27 @@ describe("reconcileCouponUsage", () => {
 
     expect(result.fixed).toBe(1);
     expect(coupons[0].usedCount).toBe(2);
+  });
+
+  it("seeds a counter the row does not have, from the redemption rows it counted", async () => {
+    // The row this job exists for: three redemption rows and no counter at all.
+    // Prisma cannot match an absent field, so the conditional write every other
+    // row goes through cannot touch this one - which is why the row was named and
+    // left, every hour, with a script to run by hand. The seeding write is the one
+    // that can: filtered on the absent field, it sets the counter to the rows the
+    // same run counted.
+    const coupons: Coupon[] = [{ id: "code-1", discountCode: "SAVE10", usedCount: null }];
+    const { prisma } = makePrisma(coupons, { "code-1": 3 }, { counterAbsent: true });
+
+    const result = await reconcileCouponUsage({ prisma, logger: makeLogger(), apply: true });
+
+    expect(result.fixed).toBe(1);
+    expect(result.unwritable).toBe(0);
+    expect(coupons[0].usedCount).toBe(3);
+    // And the run after it has nothing left to do, which is the property that
+    // makes this a repair rather than a report.
+    const again = await reconcileCouponUsage({ prisma, logger: makeLogger(), apply: true });
+    expect(again.differing).toBe(0);
+    expect(again.fixed).toBe(0);
   });
 });
