@@ -193,6 +193,14 @@ const orderWriteCount = (statusCount: number) => async (args: any) =>
 
 beforeEach(() => {
   jest.clearAllMocks();
+  // The Stripe-label case below installs the real resolver with mockImplementation, and
+  // clearAllMocks clears calls, not implementations. This reset is a no-op today: the
+  // provider(...) call at the end of this block installs the file's default with
+  // mockReturnValue, which replaces whatever is in the slot, so every case starts from the
+  // default whether or not this line exists. It is here to state the invariant - a case
+  // starts from the default and from nothing else - so that if that install is ever made
+  // conditional, the reset is already holding the slot.
+  resolveProvider.mockReset();
   mockStripeRefundList.mockReset();
   mockStripeRefundCreate.mockReset();
   // The default transaction runs its callback against the shared double. The
