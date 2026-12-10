@@ -436,6 +436,32 @@ export const ORDER_REFUND_UNATTRIBUTED_MESSAGE =
   "This order's payment has a refund on it that could not be attributed to an order, so the amount still owed cannot be worked out. A refund has been issued and nothing on this order says how much of it belongs here. Nothing was written. Clear the unattributed refund on the order first, or settle it at the payment provider.";
 
 /**
+ * The event id a hand-settled refund's shop-side reversal is written under.
+ *
+ * One per decision, because an order can carry more than one hand-settled refund: a second
+ * case on it, or this case reopened, decided again and settled again. Under one constant
+ * for the order, the second settlement's reversal is offered under the first one's key,
+ * the writer answers "already", its retry re-reads the rows, computes the same amount again
+ * and hits the same key, and after three attempts the movement is recorded as a
+ * reversal-unwritable refusal and dropped: the buyer is paid, the platform's cod_settlement
+ * row is written, and the shop keeps money it no longer has.
+ *
+ * The case id is part of the key and not only the generation, because the reversal's key is
+ * per order: a second case on the same order is still on generation 0, so a key of
+ * `case-settled:0` would collide with the first case's row exactly as the constant did.
+ *
+ * Deliberately the same family as the decision path's own event id (:1951 and :2179), with
+ * one difference said out loud: that one drops the suffix at generation 0
+ * (`case-decision:<caseId>`) and appends only above it, while this one always writes `:0`.
+ * Both are stable and distinct within their own family, so neither collides with the other;
+ * the always-present suffix is kept here because it survives a future generation 0 that
+ * means something, and because a key a reader can parse without a special case is worth
+ * more than matching a shape that predates it.
+ */
+const caseSettledRefundEventId = (caseId: string, generation: number): string =>
+  `case-settled:${caseId}:${generation}`;
+
+/**
  * An admin confirms a cash payout actually happened. This is where the ledger row
  * for a manual refund is written, not at decision time: the decision recorded an
  * obligation, and this records the money leaving.
@@ -497,9 +523,10 @@ export const settleManualRefund = async (input: {
   }
   // The key of the decision that created this obligation, not the case's current
   // generation: a case decided, reopened and then settled must write under the
-  // decision's key, or a later legitimate settlement collides with it.
-  const key =
-    orderCase.refundKey || caseRefundKey(input.caseId, caseGeneration(orderCase.reopenedAt));
+  // decision's key, or a later legitimate settlement collides with it. The generation is
+  // named once here because the seller's reversal below is keyed on it too.
+  const generation = caseGeneration(orderCase.reopenedAt);
+  const key = orderCase.refundKey || caseRefundKey(input.caseId, generation);
 
   // The decision recorded this amount as a reservation before the payout, so the
   // cap was already applied there and the money is already on the order. Settling
@@ -948,7 +975,9 @@ export const settleManualRefund = async (input: {
     // and the debit that replaces it lands at the same one. Outside it, the shop reads the
     // seller's share as available for as long as the writer takes - and forever if the
     // writer never runs, because a settled order transitions again for nobody.
-    await syncSellerLedgerInTransaction(orderCase.orderId, tx, { refundEventId: "case-settled" });
+    await syncSellerLedgerInTransaction(orderCase.orderId, tx, {
+      refundEventId: caseSettledRefundEventId(input.caseId, generation),
+    });
     await tx.case_events.create({
       data: {
         caseId: input.caseId,
@@ -1011,9 +1040,12 @@ export const settleManualRefund = async (input: {
   // courier's remittance, so an order that earned, was decided through a case and
   // then settled here keeps its earning unless the wallet is told: the platform's
   // debit is written above, and this is the row that takes the same money out of
-  // the seller's balance. Its own key, so a repeat settles instead of writing a
-  // second reversal.
-  await syncSellerLedgerQuietly(orderCase.orderId, logger, { refundEventId: "case-settled" });
+  // the seller's balance. Keyed on this decision, so a repeat of it settles instead
+  // of writing a second reversal, and a second settlement on the same order writes
+  // its own row instead of being mistaken for this one.
+  await syncSellerLedgerQuietly(orderCase.orderId, logger, {
+    refundEventId: caseSettledRefundEventId(input.caseId, generation),
+  });
   return { ok: true, ...(closedWithoutPayout ? { closedWithoutPayout } : {}) };
 };
 
