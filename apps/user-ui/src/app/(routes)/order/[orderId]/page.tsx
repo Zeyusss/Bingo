@@ -13,6 +13,7 @@ import {
   REFUSAL_FOLLOW_UP_LINK,
   caseCashRefundLineFor,
   orderCashRefundLineFor,
+  partialRefundNote,
   partialRefundSentence,
 } from "@packages/utils/refund-copy";
 import { isCashOnDelivery } from "@packages/utils/payment-method";
@@ -754,12 +755,17 @@ const page = () => {
           // The gap the states leave: a partial refund, which reads as a paid order.
           // The sentence carries both figures so the buyer does not have to subtract,
           // and says nothing about the order's fate - the rest of it still stands.
-          <p>
-            <span className="font-semibold">Refund:</span>{" "}
-            <span className="font-medium">
-              {partialRefundSentence(formatEgp(partialRefund), formatEgp(order.total))}
-            </span>
-          </p>
+          // The smaller line under it says when the money lands: the figure behind the
+          // sentence is the provider's settlement, not a balance the buyer can see.
+          <>
+            <p>
+              <span className="font-semibold">Refund:</span>{" "}
+              <span className="font-medium">
+                {partialRefundSentence(formatEgp(partialRefund), formatEgp(order.total))}
+              </span>
+            </p>
+            <p className="text-xs text-gray-500">{partialRefundNote}</p>
+          </>
         ) : null}
         {showRefundFailure && (
           <p>

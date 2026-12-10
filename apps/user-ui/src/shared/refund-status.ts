@@ -253,7 +253,7 @@ export const partialRefundOf = (order: OrderRefund): number | null => {
   // a stray float off a money line, the rule order-payment-summary's toEgp uses.
   const amount = Math.round(settled) / 100;
   // A settled figure at the order's total is not part of it: "500.00 EGP of 500.00 EGP
-  // returned to you" is arithmetic on a money line. The allocation path that splits one
+  // has been refunded" is arithmetic on a money line. The allocation path that splits one
   // provider refund across orders promotes such an order to "refunded" itself
   // (orders.ts:2559-2582, gated on addedMinor > 0 and every refund id settled), so the
   // shape that reaches here is the marker-only allocation, whose figure is a case's
@@ -261,7 +261,7 @@ export const partialRefundOf = (order: OrderRefund): number | null => {
   // (orders.ts:2553-2558). That row needs a whole-order sentence this page does not
   // have; until it does, silence is better than a fraction that adds up to one.
   // A total that is missing or zero cannot support "X of Y": the sentence would read
-  // "X of 0 returned to you". Unreachable through ORDER_LINE_VIEW today, because total is
+  // "X of 0 has been refunded". Unreachable through ORDER_LINE_VIEW today, because total is
   // in the buyer's projection, but a payload without it must not become arithmetic.
   const total = Number(order.total ?? 0);
   if (!Number.isFinite(total) || total <= 0) return null;

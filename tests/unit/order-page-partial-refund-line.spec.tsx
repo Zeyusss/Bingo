@@ -53,7 +53,10 @@ const partlyRefunded = {
   createdAt: new Date("2026-12-01T10:00:00Z").toISOString(),
 };
 
-const PARTIAL = "150 EGP of 500 EGP returned to you.";
+const PARTIAL = "150 EGP of 500 EGP has been refunded.";
+// The line under it. "Can take" is a possibility, so it holds whether the money lands
+// in an hour or in a week - the sentence above it must not claim the money is visible.
+const NOTE = "It can take a few days to appear in your bank or wallet.";
 
 const route = (order: any, caseRow: any | "missing" = "missing") =>
   getMock.mockImplementation(async (url: string) => {
@@ -77,13 +80,20 @@ it("tells the buyer how much of a paid order came back, and how much they paid",
   render(<OrderPage />);
 
   await waitFor(() => expect(screen.getByText(PARTIAL)).toBeTruthy());
+  // The line under it, in the same words: the settled figure is the provider's
+  // settlement, and a card refund takes days to show in an account.
+  expect(screen.getByText(NOTE)).toBeTruthy();
+  // The sentence does not say the money is already in the buyer's account: it says the
+  // refund was made. A buyer told "returned to you" checks a balance that has not moved.
+  expect(screen.queryByText(/returned to you/i)).toBeNull();
+  expect(screen.queryByText(/is back in your account/i)).toBeNull();
   // The total is what they paid, not what is left: the two figures together are the
   // answer, and rewriting the total would hide the payment.
   expect(screen.getByText("Total Paid")).toBeTruthy();
   expect(screen.getByText("500 EGP")).toBeTruthy();
   // It does not claim the order ended: the rest of it still stands.
   expect(screen.queryByText(/cancelled/i)).toBeNull();
-  // "returned" is about the money, never about goods going back to the shop.
+  // Nothing about goods going back to the shop.
   expect(screen.queryByText(/return your|send .*back|shipped back/i)).toBeNull();
 });
 
@@ -91,14 +101,14 @@ it("tells the buyer how much of a paid order came back, and how much they paid",
 // "refunded" itself when it recorded the figure (orders.ts:2559-2582), so the row that
 // reaches here is the marker-only allocation, whose figure belongs to a case and whose
 // status the writer leaves to it. Until that row has a sentence of its own, it gets
-// nothing rather than "500 EGP of 500 EGP returned to you".
+// nothing rather than "500 EGP of 500 EGP has been refunded".
 it("says nothing when the settled figure is the whole order", async () => {
   route({ ...partlyRefunded, refundSettledMinor: 50000 });
 
   render(<OrderPage />);
 
   await waitFor(() => expect(screen.getByText("Total Paid")).toBeTruthy());
-  expect(screen.queryByText(/returned to you/)).toBeNull();
+  expect(screen.queryByText(/has been refunded/)).toBeNull();
 });
 
 it("keeps the state's own sentence when the order carries a refund status", async () => {
@@ -131,7 +141,7 @@ it("says nothing when no money has moved", async () => {
 });
 
 // A payload with no total cannot support "X of Y": the sentence would read "150 EGP of
-// 0 EGP returned to you". total is in the buyer's projection today, so this is a guard,
+// 0 EGP has been refunded". total is in the buyer's projection today, so this is a guard,
 // not a live shape.
 it("says nothing when the order has no total to quote", async () => {
   route({ ...partlyRefunded, total: 0 });
@@ -139,7 +149,7 @@ it("says nothing when the order has no total to quote", async () => {
   render(<OrderPage />);
 
   await waitFor(() => expect(screen.getByText("Total Paid")).toBeTruthy());
-  expect(screen.queryByText(/returned to you/)).toBeNull();
+  expect(screen.queryByText(/has been refunded/)).toBeNull();
 });
 
 it("says nothing about a cash order, whose money never went online", async () => {

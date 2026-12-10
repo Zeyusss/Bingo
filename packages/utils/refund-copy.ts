@@ -264,12 +264,30 @@ export const noRefundSentence = (reason?: string | null): string => {
  * the order's fate - not cancelled, not returned - because a partial refund decides
  * neither, and a buyer who reads "cancelled" here stops waiting for the rest.
  *
+ * "Has been refunded", not "returned to you": the figure behind it is the settled
+ * amount, which says the provider completed the refund, not that the money is in the
+ * buyer's account. A card refund takes days to appear, so a sentence that says the
+ * money is back sends a buyer to check a balance that has not moved yet and then to
+ * support. The line under this one says that without promising a date.
+ *
  * Short on purpose. The line above it already says "Total Paid", so "you paid for
- * this order" repeats it, and the label already says "Refund:", so "has been
- * refunded" repeats that; on a money line a buyer reads once, every word they have
- * to parse is a word that can mislead. "Returned" puts the tense where it belongs:
- * the money has already gone back, not on its way. Both arguments arrive formatted
- * by the screen's currency helper, so this module stays out of money formatting.
+ * this order" repeats it, and the label already says "Refund:", so the sentence does
+ * not open by saying it again; on a money line a buyer reads once, every word they
+ * have to parse is a word that can mislead. Both arguments arrive formatted by the
+ * screen's currency helper, so this module stays out of money formatting.
  */
 export const partialRefundSentence = (settled: string, total: string): string =>
-  `${settled} of ${total} returned to you.`;
+  `${settled} of ${total} has been refunded.`;
+
+/**
+ * The line under a partial refund's sentence: when the money shows up.
+ *
+ * The settled figure says the provider completed the refund. It does not say the
+ * buyer can see the money, and a card refund takes days to appear at the acquirers
+ * this shop runs on. "Can take" is a possibility rather than a promise, so the line
+ * holds whether the buyer sees it in an hour or in a week, and it answers the
+ * question the sentence above raises - which is the only reason a buyer would
+ * contact anyone about a refund they have already been told about. No figure and no
+ * date: both would be guesses.
+ */
+export const partialRefundNote = "It can take a few days to appear in your bank or wallet.";
