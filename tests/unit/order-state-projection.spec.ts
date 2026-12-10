@@ -14,7 +14,6 @@ import {
   deriveOrderStateFromProjection,
   projectOrderState,
   projectionIsCurrent,
-  readOrderStateProjection,
   type OrderStateProjection,
 } from "../../packages/utils/order-state";
 import { recordOrderEvent } from "../../apps/order-service/src/utils/order-events";
