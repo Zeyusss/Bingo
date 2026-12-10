@@ -256,10 +256,36 @@ jobs:
           done
           if [ "$down" = 1 ]; then tail -n 50 /tmp/e2e/user-ui.log /tmp/e2e/seller-ui.log /tmp/e2e/admin-ui.log; exit 1; fi
 
+      # `--with-deps` also asks apt for the fonts Playwright renders with, and on this
+      # runner image four of them have no installation candidate: fonts-ipafont-gothic,
+      # fonts-wqy-zenhei, fonts-tlwg-loma-otf and fonts-freefont-ttf. apt exits 100, the
+      # browser is never downloaded, and every step after it fails with "Executable
+      # doesn't exist at .../chromium_headless_shell-1148/..." - a check that reads as a
+      # red build while never launching a browser (run 48582609011 on ef223a55). A font
+      # missing from the image must not cost the whole check, so the packages are
+      # best-effort and the browsers are installed on their own and then verified.
       - name: Install the browser
         run: |
           npm install --no-save --legacy-peer-deps playwright@1.49.1
-          npx playwright install --with-deps chromium
+          sudo apt-get update -q || echo "::warning::the apt index refresh failed; installing the browser without the optional fonts"
+          sudo apt-get install -y -qq --no-install-recommends fonts-liberation \
+            || echo "::warning::fonts-liberation is unavailable on this image; screenshots will use a fallback face"
+          npx playwright install chromium chromium-headless-shell
+          # executablePath() answers the path the package EXPECTS, whether or not anything
+          # is there - it printed a path to a missing file on the run this step was written
+          # for, and the run stayed green until a later step launched and failed. So the path
+          # is resolved and checked, and a miss fails here, where the reason is obvious.
+          node -e '
+            const fs = require("fs");
+            const { chromium } = require("playwright");
+            const path = chromium.executablePath();
+            console.log("chromium executable:", path);
+            if (!fs.existsSync(path)) {
+              console.error("::error::the browser Playwright expects is not on disk at " + path);
+              process.exit(1);
+            }
+            console.log("the browser Playwright expects is on disk");
+          '
 
       - name: Run browser click flows (fails the job when a flow breaks)
         run: node tests/ui/click-flows.mjs
