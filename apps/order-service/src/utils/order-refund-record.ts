@@ -543,3 +543,55 @@ export const settledMarkerMinor = async (
   const row = await db.orders.findUnique({ where: { id: orderId }, select: { refundSettledMinor: true } });
   return Math.max(0, Math.round(Number(row?.refundSettledMinor ?? 0)));
 };
+
+/**
+ * The refund fields for a provider-confirmed refund of the order's whole share.
+ *
+ * `refundRecord(true, total)` records the outcome and the committed figure and no
+ * settled marker, and `caseHandRefundPrice` refuses exactly that shape as unprovable:
+ * a row whose status says the refund settled and whose marker is absent cannot say how
+ * much of it moved, so a hand payout on it is refused rather than priced. Four
+ * provider-close sites wrote that shape - the replaced-session webhook's claim and its
+ * reclaim, the seller-unavailable webhook, and the refused-completion close.
+ *
+ * The figure is the order's own share less what has already settled on it, which is
+ * what an amount-less provider refund moves for this order. That is the rule
+ * settle-pending-refund.ts already writes with, so this is not a second definition of
+ * "settled": on a row nothing else has settled it lands the marker exactly at the
+ * order's total, which is the condition the buyer's page reads (the settled arm of
+ * refundViewOf in the buyer app: the settled figure reaching the order's total).
+ *
+ * The base is 0 rather than null, for the reason that sweep's write states: to
+ * caseHandRefundPrice a null base means the row was written before the column existed,
+ * and it then reads the whole marker as money that settled before the decision and
+ * prices the entire decision as still owed. 0 says what is true of this write - the
+ * money arrived here - and the cap it clears goes in the same data.
+ *
+ * Only for a provider answer that the refund settled. A refund the provider accepted
+ * and has not settled writes `refundRecord(false, total)` and no marker, because no
+ * money has moved yet and a marker would claim it had.
+ */
+export const settledRefundRecord = (
+  order: {
+    total?: number | null;
+    refundStatus?: string | null;
+    refundSettledMinor?: number | null;
+  },
+  now: Date = new Date(),
+) => {
+  const committedMinor = orderTotalMinor(order.total);
+  const settledBeforeMinor = Math.max(0, Math.round(Number(order.refundSettledMinor ?? 0)));
+  return {
+    ...refundRecord(true, order.total),
+    ...settledMarkerFor({
+      currentMarker: order.refundSettledMinor ?? null,
+      statusBefore: order.refundStatus ?? null,
+      // An increment of what is left, never the total: a row that already settled part
+      // of its money adds the rest, and one that settled all of it adds nothing.
+      amountMovedMinor: Math.max(0, committedMinor - settledBeforeMinor),
+      committedTotalAfterMinor: committedMinor,
+      now,
+    }),
+    refundSettledBaseMinor: 0,
+  };
+};

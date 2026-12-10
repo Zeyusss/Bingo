@@ -58,6 +58,7 @@ import {
   orderTotalMinor,
   raiseRefundedMinorToTotal,
   refundRecord,
+  settledRefundRecord,
 } from "../../utils/order-refund-record";
 import {
   planRefundAllocation,
@@ -1263,7 +1264,11 @@ export const createOrder = async (
                 where: { id: order.id, status: order.status },
                 data: {
                   status: "Cancelled",
-                  ...refundRecord(refunded, order.total),
+                  // The provider answered for this order's money, so the marker goes
+                  // with the status it settles: without it the row says the refund
+                  // settled and cannot say how much moved, and a hand payout on it is
+                  // refused as unprovable rather than priced.
+                  ...(refunded ? settledRefundRecord(order) : refundRecord(refunded, order.total)),
                   paymentIntentId: paymentIntent.id,
                 },
               },
@@ -1312,7 +1317,9 @@ export const createOrder = async (
               },
               data: {
                 status: "Cancelled",
-                ...refundRecord(refunded, order.total),
+                // Same pair as the claim above, for the order the cron abandoned
+                // between the read and that claim.
+                ...(refunded ? settledRefundRecord(order) : refundRecord(refunded, order.total)),
                 paymentIntentId: paymentIntent.id,
               },
             });
@@ -1421,7 +1428,10 @@ export const createOrder = async (
               where: { id: order.id, status: order.status },
               data: {
                 status: "Cancelled",
-                ...refundRecord(refunded, order.total),
+                // The seller cannot fulfil and the provider has taken the money back:
+                // the marker rides the status, for the reason the replaced-session
+                // claim states above.
+                ...(refunded ? settledRefundRecord(order) : refundRecord(refunded, order.total)),
                 paymentIntentId: paymentIntent.id,
               },
             },

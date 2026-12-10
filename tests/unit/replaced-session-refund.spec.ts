@@ -319,3 +319,62 @@ describe("payment succeeded on a replaced session", () => {
     expect(processRefund).not.toHaveBeenCalled();
   });
 });
+
+// The marker, at both closes this path writes. refundRecord(true, total) records the
+// outcome and the committed figure and no settled marker, and caseHandRefundPrice
+// refuses that shape as unprovable - so a hand payout on one of these orders was
+// refused rather than priced, and the buyer's page had no settled figure to read.
+describe("what the replaced-session close writes about the money", () => {
+  const closedWrites = () =>
+    db.orders.updateMany.mock.calls
+      .map((c: any) => c[0])
+      .filter((call: any) => call?.data?.status === "Cancelled");
+
+  it("writes the settled figure with the status, on the claim and on the reclaim", async () => {
+    // Stated here rather than inherited: a case above leaves the provider answering
+    // "pending", and this one is about the arm where it answered that the money moved.
+    (processRefund as jest.Mock).mockResolvedValue({ refunded: true, message: "refunded" });
+    db.orders.findMany.mockResolvedValue([pending, abandoned]);
+    activeSession("session-2");
+    db.orders.findFirst.mockResolvedValue({ id: "order-new" });
+
+    await run();
+
+    // Two orders, two closes each: the claim and the sweep for an order the cron
+    // abandoned between the read and that claim.
+    expect(
+      closedWrites().map((w: any) => [
+        w.where.id,
+        w.data.refundStatus,
+        w.data.refundedMinor,
+        w.data.refundSettledMinor,
+        w.data.refundSettledBaseMinor,
+      ]),
+    ).toEqual([
+      ["order-p", "refunded", 200_00, 200_00, 0],
+      ["order-a", "refunded", 50_00, 50_00, 0],
+      ["order-p", "refunded", 200_00, 200_00, 0],
+      ["order-a", "refunded", 50_00, 50_00, 0],
+    ]);
+    closedWrites().forEach((w: any) => expect(w.data.refundSettledAt).toBeInstanceOf(Date));
+  });
+
+  it("writes no settled figure when the provider has not settled the refund", async () => {
+    // Pending is money the provider accepted and has not paid out. A marker here would
+    // claim money moved, which is the sentence this whole column exists to keep true.
+    (processRefund as jest.Mock).mockResolvedValue({ refunded: false, pending: true, message: "pending" });
+    db.orders.findMany.mockResolvedValue([pending, abandoned]);
+    activeSession("session-2");
+    db.orders.findFirst.mockResolvedValue({ id: "order-new" });
+
+    await run();
+
+    const writes = closedWrites();
+    expect(writes.length).toBeGreaterThan(0);
+    writes.forEach((w: any) => {
+      expect(w.data.refundStatus).toBe("pending");
+      expect(w.data).not.toHaveProperty("refundSettledMinor");
+      expect(w.data).not.toHaveProperty("refundSettledAt");
+    });
+  });
+});

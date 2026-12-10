@@ -107,6 +107,8 @@ describe("handlePaidOrderCannotComplete", () => {
         openCaseId: true,
         refundStatus: true,
         refundedMinor: true,
+        // The marker the settled write increments from.
+        refundSettledMinor: true,
         refundOwedMinor: true,
         items: { select: { productId: true, quantity: true } },
       },
@@ -120,10 +122,13 @@ describe("handlePaidOrderCannotComplete", () => {
         refundStatus: "refunded",
         refundedMinor: 120_00,
         // Settled: the reservation and its note do not outlive the refund.
-        refundOwedMinor: null, refundSettledBaseMinor: null,
+        refundOwedMinor: null, refundSettledBaseMinor: 0,
         refundNote: null,
         paymentIntentId: "pi_1",
-      
+        // The provider answered for this order's money, so the marker lands at the
+        // order's total with the status. Nothing had settled on the row before.
+        refundSettledMinor: 120_00,
+        refundSettledAt: expect.any(Date),
         stateVersion: { increment: 1 },
         lastEventAt: expect.any(Date),     },
     });
@@ -134,10 +139,11 @@ describe("handlePaidOrderCannotComplete", () => {
         refundStatus: "refunded",
         refundedMinor: 80_00,
         // Settled: the reservation and its note do not outlive the refund.
-        refundOwedMinor: null, refundSettledBaseMinor: null,
+        refundOwedMinor: null, refundSettledBaseMinor: 0,
         refundNote: null,
         paymentIntentId: "pi_1",
-      
+        refundSettledMinor: 80_00,
+        refundSettledAt: expect.any(Date),
         stateVersion: { increment: 1 },
         lastEventAt: expect.any(Date),     },
     });

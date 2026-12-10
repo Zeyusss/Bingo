@@ -10,6 +10,7 @@ import {
   refundRecord,
   releaseRefundedMinor,
   settledMinorOf,
+  settledRefundRecord,
 } from "../../apps/order-service/src/utils/order-refund-record";
 
 describe("orderTotalMinor", () => {
@@ -114,5 +115,50 @@ describe("settledMinorOf", () => {
   it("never answers a negative figure", () => {
     expect(settledMinorOf({ refundSettledMinor: -500, refundStatus: "refunded", refundedMinor: 20000 })).toBe(0);
     expect(settledMinorOf({ refundSettledMinor: null, refundStatus: "refunded", refundedMinor: null })).toBe(0);
+  });
+});
+
+describe("settledRefundRecord", () => {
+  const NOW = new Date("2026-12-10T12:00:00.000Z");
+
+  it("writes the figure the row needs to be priced at all", () => {
+    // The four provider-close sites wrote refundRecord(true, total): the outcome and the
+    // committed figure, no marker. caseHandRefundPrice refuses that shape as unprovable,
+    // so a hand payout on those orders was refused rather than priced. The marker lands
+    // at the order's total, which is the condition the buyer's page reads as settled.
+    expect(settledRefundRecord({ total: 120 }, NOW)).toEqual({
+      refundStatus: "refunded",
+      refundedMinor: 120_00,
+      refundOwedMinor: null,
+      refundSettledBaseMinor: 0,
+      refundNote: null,
+      refundSettledMinor: 120_00,
+      refundSettledAt: NOW,
+    });
+  });
+
+  it("adds what is left rather than re-stating the total", () => {
+    // A row that already settled part of its money must not end up with the total on
+    // top of it: the increment is what this write moved, and the marker stops at the
+    // order.
+    expect(settledRefundRecord({ total: 120, refundSettledMinor: 50_00 }, NOW)).toMatchObject({
+      refundSettledMinor: { increment: 70_00 },
+      refundSettledAt: NOW,
+    });
+  });
+
+  it("adds nothing to a row that had already settled all of it", () => {
+    expect(settledRefundRecord({ total: 120, refundSettledMinor: 120_00 }, NOW)).toMatchObject({
+      refundSettledMinor: { increment: 0 },
+    });
+  });
+
+  it("starts a markerless row at the total even when its status already said settled", () => {
+    // The rule settledMarkerFor already writes with: a row whose status says the refund
+    // settled has moved everything committed on it, and this write is the one that makes
+    // that true of a row with no marker at all.
+    expect(settledRefundRecord({ total: 120, refundStatus: "refunded" }, NOW)).toMatchObject({
+      refundSettledMinor: 120_00,
+    });
   });
 });

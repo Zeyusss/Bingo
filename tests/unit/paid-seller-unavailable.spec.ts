@@ -210,3 +210,25 @@ describe("a seller who is blocked or deleted by the time the payment lands", () 
     expect(completeOrders).toHaveBeenCalledTimes(1);
   });
 });
+
+// The same pair as the replaced-session close: this path also refunds the whole intent
+// and also wrote refundRecord(true, total) with no marker, so the row said the refund
+// settled and could not say how much moved.
+describe("what the seller-unavailable close writes about the money", () => {
+  it("writes the settled figure with the status", async () => {
+    db.orders.findMany.mockResolvedValue([orderWith({ isBlocked: true, isDeleted: false })]);
+
+    await run();
+
+    const write = db.orders.updateMany.mock.calls
+      .map((c: any) => c[0])
+      .find((call: any) => call?.data?.status === "Cancelled");
+    expect(write.data).toMatchObject({
+      refundStatus: "refunded",
+      refundedMinor: 300_00,
+      refundSettledMinor: 300_00,
+      refundSettledBaseMinor: 0,
+    });
+    expect(write.data.refundSettledAt).toBeInstanceOf(Date);
+  });
+});

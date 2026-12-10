@@ -14,7 +14,7 @@ import { countHeldCouponUses, couponLimitRefusal, releaseCouponClaim, retakeCoup
 import { redemptionAlreadyRecorded, redemptionDedupeKey } from "../../utils/coupon-redemption";
 import { caseHoldsTheMoney } from "../../utils/case-rules";
 import { drainRefundObligationBySession } from "../../utils/refund-obligations";
-import { refundRecord } from "../../utils/order-refund-record";
+import { refundRecord, settledRefundRecord } from "../../utils/order-refund-record";
 import { syncSellerLedgerQuietly } from "../../utils/seller-ledger-write";
 import { claimableOrderWhere } from "../../utils/order-claim-filters";
 import { mergeUserAnalyticsAction } from "@packages/utils/user-analytics-actions";
@@ -128,6 +128,9 @@ export const handlePaidOrderCannotComplete = async (details: {
         // refund of the whole payment is not sent over money that is dealt with.
         refundStatus: true,
         refundedMinor: true,
+        // The marker the settled write increments from, read here so the write adds
+        // what is left rather than re-stating the total.
+        refundSettledMinor: true,
         refundOwedMinor: true,
         items: { select: { productId: true, quantity: true } },
       },
@@ -451,7 +454,11 @@ export const handlePaidOrderCannotComplete = async (details: {
       where: { id: order.id, status: order.status },
       data: {
         status: "Cancelled",
-        ...refundRecord(refunded, order.total),
+        // The commit was refused and the provider has taken the money back, so the
+        // marker goes with the status: a row that says the refund settled and cannot
+        // say how much moved is refused as unprovable by a hand payout rather than
+        // priced. See settledRefundRecord.
+        ...(refunded ? settledRefundRecord(order) : refundRecord(refunded, order.total)),
         paymentIntentId: details.paymentReference,
       },
     });
