@@ -94,18 +94,53 @@ if (!report) {
   process.exit(run.status || 1);
 }
 
-const executed = new Map(report.testResults.map((t) => [resolve(t.name), t.status]));
-const missing = requested.filter((p) => !executed.has(p));
-for (const p of requested) {
-  const status = executed.get(p);
-  console.log(`  ${status ? status.padEnd(7) : "MISSING"} ${p.replace(process.cwd() + "/", "")}`);
+// Whether a file ran is a question about its tests, not about the word jest puts on the
+// suite. A file holding one ordinary describe and one describe.skip is reported with suite
+// status "focused" and assertions "passed,pending" - not "passed", and not "skipped" - so a
+// rule that reads the suite status alone calls a file that plainly ran a file that did not.
+// Jest can also emit more than one entry for one file, so the map is keyed by file and a
+// file counts as run when any of its suites ran a test.
+const byFile = new Map();
+for (const suite of report.testResults) {
+  const abs = resolve(suite.name);
+  const entry = byFile.get(abs) ?? { ran: false, failed: false, suites: 0 };
+  entry.suites += 1;
+  if (suite.status === "failed") entry.failed = true;
+  if (suite.status === "passed" || suite.status === "failed") entry.ran = true;
+  if (suite.assertionResults.some((a) => a.status === "passed" || a.status === "failed")) entry.ran = true;
+  byFile.set(abs, entry);
 }
+const ranFiles = requested.filter((p) => byFile.get(p)?.ran);
+const skipped = requested.filter((p) => byFile.has(p) && !byFile.get(p)?.ran);
+const missing = requested.filter((p) => !byFile.has(p));
+for (const p of requested) {
+  const shown = p.replace(process.cwd() + "/", "");
+  const entry = byFile.get(p);
+  if (entry?.ran) console.log(`  ${(entry.failed ? "failed" : "ran").padEnd(7)} ${shown}`);
+  else if (entry) console.log(`  SKIPPED ${shown} (no test in it ran)`);
+  else console.log(`  MISSING ${shown}`);
+}
+// Files, not suites: jest's own counters below count suites, and a file can hold several.
+// Two different numbers under one word is how a guard's output stops being believed.
 console.log(
-  `\n${executed.size} suite(s) ran of ${requested.length} requested; ${report.numPassedTestSuites} passed, ${report.numFailedTestSuites} failed.`
+  `\n${ranFiles.length} file(s) ran of ${requested.length} requested; ` +
+    `${report.numPassedTestSuites} suite(s) passed, ${report.numFailedTestSuites} failed, ` +
+    `${report.numPendingTestSuites} skipped.`
 );
+// A missing path is never legitimate: it was given, it exists, this config collects it,
+// and jest did not report it. That always fails.
 if (missing.length) {
   console.error(`\n${missing.length} requested path(s) did not run:`);
   for (const p of missing) console.error(`  ${p}`);
+  process.exit(1);
+}
+// A skipped file is different. One `it.skip` file beside a file that ran is a legitimate
+// shape, and failing it would teach people to route around a guard that sits in the unit
+// chain. So a skip fails the run only when nothing ran at all - the run proved nothing and
+// should say so - and otherwise it is named in its own line and the exit code is left to
+// the files that did run.
+if (ranFiles.length === 0) {
+  console.error(`\nNothing ran: every requested path was skipped (${skipped.length}).`);
   process.exit(1);
 }
 process.exit(report.success ? 0 : 1);
