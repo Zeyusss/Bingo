@@ -17,7 +17,7 @@ import { couponClaimRaceChecks } from "./coupon-claim-races.mjs";
 import { reconcileJobChecks } from "./jobs.mjs";
 
 const GATEWAY = process.env.E2E_GATEWAY || "http://localhost:8080";
-const CHATTING_WS = process.env.E2E_CHATTING_WS || "http://localhost:6006";
+const CHATTING_WS = process.env.E2E_CHATTING_WS || GATEWAY.replace("8080", "6006");
 const MAIL = process.env.E2E_MAIL || "http://localhost:8025";
 const prisma = new PrismaClient();
 const redis = new Redis(process.env.REDIS_DATABASE_URL);
@@ -1318,17 +1318,29 @@ const readRefundQueue = async (jar) => {
   const first = await call("GET", "/order/api/admin-refunds-needing-attention?limit=50", { jar });
   expectStatus(first, [200], "refund queue read");
   const total = Number(first.json?.total);
+  // No fallback. A fallback to page one is the defect this walk removes, and a check
+  // that silently degrades to it when the route stops reporting a total is worse than
+  // no check: it would read one page and pass.
+  expect(
+    Number.isFinite(total),
+    `the queue reported no numeric total (${JSON.stringify(first.json?.total)}), so one page cannot be told from a complete read`,
+  );
+  // The route's read limiter is 20 a minute for the account, so the walk keeps its own
+  // bound below that: a queue past this many pages reds for a limiter reason and says so,
+  // rather than spending the budget and turning the last page into a 429.
+  const MAX_QUEUE_PAGES = 8;
+  const pages = Math.max(1, Math.ceil(total / 50));
+  expect(
+    pages <= MAX_QUEUE_PAGES,
+    `the queue holds ${total} rows, past the ${MAX_QUEUE_PAGES}-page bound this walk keeps inside the route's 20-a-minute read limiter`,
+  );
   const orders = [...(first.json?.orders ?? [])];
-  const pages = Math.min(20, Math.ceil((Number.isFinite(total) ? total : orders.length) / 50));
   for (let page = 2; page <= pages; page++) {
     const more = await call("GET", `/order/api/admin-refunds-needing-attention?limit=50&page=${page}`, { jar });
     expectStatus(more, [200], `refund queue page ${page}`);
     orders.push(...(more.json?.orders ?? []));
   }
-  expect(
-    !Number.isFinite(total) || orders.length >= total,
-    `read ${orders.length} queue rows and the queue reported ${total}`,
-  );
+  expect(orders.length >= total, `read ${orders.length} queue rows and the queue reported ${total}`);
   return { orders, total, first };
 };
 

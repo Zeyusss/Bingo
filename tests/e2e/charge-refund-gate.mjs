@@ -139,6 +139,13 @@ export const chargeRefundGateChecks = async ({ check, expect, prisma, stripeStub
       String(after.refundNote ?? "").includes(UNSETTLED),
       `refundNote is ${JSON.stringify(after.refundNote)}, expected the unsettled sentence`,
     );
+    // The money column, not just the status. This arm deliberately does not record the
+    // amount as back, so a change that starts writing it is a change in what the row
+    // claims about the buyer's money and has to red here.
+    expect(
+      after.refundedMinor == null,
+      `refundedMinor is ${after.refundedMinor}: a refund that has not settled was recorded as money back`,
+    );
   });
 
   await check("gate: a pending refund on a paid order goes to a person rather than to a job that never looks at it", async () => {
@@ -154,6 +161,10 @@ export const chargeRefundGateChecks = async ({ check, expect, prisma, stripeStub
       String(after.refundNote ?? "").includes(TO_A_PERSON),
       `refundNote is ${JSON.stringify(after.refundNote)}, expected the sentence that hands it to a person`,
     );
+    expect(
+      after.refundedMinor == null,
+      `refundedMinor is ${after.refundedMinor}: a refund handed to a person was recorded as money back`,
+    );
   });
 
   await check("gate: a refund that has settled marks the order refunded and clears the note", async () => {
@@ -166,6 +177,13 @@ export const chargeRefundGateChecks = async ({ check, expect, prisma, stripeStub
     const after = await row(order.id);
     expect(after.refundStatus === "refunded", `refundStatus is ${after.refundStatus}, expected refunded`);
     expect(after.refundNote === null, `refundNote is ${JSON.stringify(after.refundNote)}, expected null on a settled refund`);
+    // The figure the file is named for. A settled refund has to record the money it
+    // moved, in minor units, equal to the order's own total - status and sentence can
+    // both be right on a row that recorded nothing.
+    expect(
+      after.refundedMinor === minor,
+      `refundedMinor is ${after.refundedMinor}, expected the order's ${minor}: a settled refund recorded no money, or the wrong amount`,
+    );
   });
 
   await check("gate: an empty inline list is not evidence, so the provider is still asked", async () => {
@@ -184,6 +202,10 @@ export const chargeRefundGateChecks = async ({ check, expect, prisma, stripeStub
     expect(
       String(after.refundNote ?? "").includes(UNSETTLED),
       `refundNote is ${JSON.stringify(after.refundNote)}, expected the unsettled sentence read from the provider`,
+    );
+    expect(
+      after.refundedMinor == null,
+      `refundedMinor is ${after.refundedMinor}: an unread inline list still ended with the money recorded as back`,
     );
   });
 
@@ -212,6 +234,10 @@ export const chargeRefundGateChecks = async ({ check, expect, prisma, stripeStub
     expect(
       !String(after.refundNote ?? "").includes(UNSETTLED),
       `refundNote is ${JSON.stringify(after.refundNote)}: the unreadable arm wrote the unsettled sentence, so the two arms cannot be told apart`,
+    );
+    expect(
+      after.refundedMinor == null,
+      `refundedMinor is ${after.refundedMinor}: a provider read that answered 404 still recorded money as back`,
     );
   });
 };
