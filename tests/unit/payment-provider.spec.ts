@@ -100,6 +100,24 @@ describe("which provider owns an order's money", () => {
     });
   });
 
+  // The card arm is exact equality on the label the product writes, and these pin how wide
+  // it is. Neither of these is a label this repo writes, and neither may reach Stripe: an arm
+  // that matched on a substring would send a Paymob order to Stripe, which is money moving at
+  // the wrong provider. The check that found the original bug widened the arm to
+  // `method.includes("credit")` and every case stayed green, so this is the case that
+  // constrains it.
+  it.each(["credit note", "Credit Card (Paymob)"])(
+    "refuses a label that contains the word but is not the label (%s)",
+    (method) => {
+      const lookup = resolveProvider(method);
+      expect(lookup.ok).toBe(false);
+      if (!lookup.ok) {
+        expect(lookup.reason).toBe("unknown_method");
+        expect(lookup.message).toContain(method);
+      }
+    },
+  );
+
   it("refuses a method no provider handles, and says which one", () => {
     const lookup = resolveProvider("bank-transfer");
     expect(lookup.ok).toBe(false);
