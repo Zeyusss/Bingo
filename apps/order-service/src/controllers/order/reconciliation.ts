@@ -812,6 +812,9 @@ export const closeLostChargeback = async (
         // The provider says the bank kept the money and the record has not caught up:
         // write the decision down, so the money record and the order agree and a later
         // win has a row to clear.
+        // Also no `chargeback_opened` event: this is a person recording what the bank decided,
+        // and the open (if the webhook saw one) is already on the log under the dispute's own
+        // key. A second open from here would be the same dispute counted twice.
         await prisma.chargeback_disputes.upsert({
           where: { orderId_disputeId: { orderId: order.id, disputeId } },
           create: {
