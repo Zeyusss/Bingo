@@ -43,6 +43,7 @@ import {
   getHelpRequest,
   listSellerHelpRequests,
   answerHelpRequest,
+  messageAboutHelpRequest,
   openCase,
   listCases,
   getCase,
@@ -199,6 +200,9 @@ router.get("/cases", isAuthenticated, isAdmin, caseAdminRateLimiter, listCases);
 // shop, and the answer that lands in the buyer's chat.
 router.get("/seller/help-requests", isAuthenticated, isSeller, caseSellerRateLimiter, listSellerHelpRequests);
 router.post("/seller/help-requests/:id/answer", isAuthenticatedFresh, isSeller, caseSellerRateLimiter, sellerCsrf, answerHelpRequest);
+// A message is not a decision, so it does not need a fresh session: it stamps nothing
+// and moves no case. The answer route above keeps its fresh-session requirement.
+router.post("/seller/help-requests/:id/message", isAuthenticated, isSeller, caseSellerRateLimiter, sellerCsrf, messageAboutHelpRequest);
 // Every case action is an admin write, and an admin write takes a fresh session:
 // a token issued before a password change must not keep deciding cases or
 // settling payouts. These carried isAuthenticated alone.

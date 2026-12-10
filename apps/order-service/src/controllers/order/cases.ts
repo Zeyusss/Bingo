@@ -24,6 +24,23 @@ import { RETURN_WINDOW_MAX_DAYS, returnWindowDaysOf } from "@packages/utils/retu
 import { createLogger } from "@packages/libs/logs/structured-logger";
 import { unset } from "@packages/libs/mongo/unset";
 import { findOrCreatePairConversation } from "@packages/utils/pair-conversation";
+/** How long a message in the thread may be, refused rather than cut. */
+export const MESSAGE_MAX_CHARS = 4000;
+
+import {
+  announceSellerMessage,
+  announceSystemLine,
+  caseAnsweredLine,
+  caseAwaitingSellerLine,
+  caseOpenedLine,
+  caseReopenedLine,
+  helpRequestLabel,
+  pairConversationFor,
+  pairConversationForStrict,
+  writeBuyerAsk,
+  writeSellerMessage,
+  writeSystemLine,
+} from "../../utils/case-chat";
 import { notifySellerOfHelpRequest } from "../../utils/help-request-notify";
 import {
   isHelpAnswer,
@@ -170,6 +187,86 @@ export const createHelpRequest = async (req: Request, res: Response, next: NextF
     // told. Neither failure costs the buyer their request - it is already
     // created, and it is their record of asking - and a request left unstamped is
     // what the retry sweep in case-sweep.job.ts picks up.
+    // The thread, before the notice. The seller's inbox is empty until a conversation
+    // exists, and the only writer used to be the seller's own answer - so a buyer
+    // asking for help left the seller with nothing to read and nowhere to reply.
+    // Best effort in the same sense as the notice (the request is the record), but a
+    // failure here is an error rather than a warning: the seller then has no thread.
+    let conversationId: string | null = null;
+    // The strict lookup, with its own catch. The lenient variant turned a throw into a
+    // null, and the null branch below names a fact about the shop - "no seller row" -
+    // that a failed query never established. Two lines were logged for one throw, and
+    // the second one sent a reader to the shops table.
+    let pair: { conversation: { id: string }; sellerId: string } | null = null;
+    let lookupThrew = false;
+    try {
+      pair = await pairConversationForStrict(prisma, {
+        userId: String(userId),
+        shopId: String(order.shopId),
+      });
+    } catch (lookupError: any) {
+      lookupThrew = true;
+      logger.error(
+        `Help request ${helpRequest.id} on order ${order.id}: the conversation lookup threw (${lookupError?.message || lookupError}), so no thread was opened.`,
+      );
+    }
+    if (pair) {
+      // Bound once so the narrowing survives into the transaction closure.
+      const thread = pair;
+      try {
+        // Two rows, in the order a thread reads: the buyer's own words as their own
+        // message, then the label that names the reason. One transaction, so a label
+        // cannot land without the sentence it labels, and the label's timestamp is a
+        // millisecond later so the order survives a sort.
+        const label = helpRequestLabel({ orderId: String(order.id), type: String(type) });
+        const labelAt = new Date(now.getTime() + 1);
+        const written = await prisma.$transaction(async (tx: any) => {
+          const ask = await writeBuyerAsk(tx, {
+            conversationId: thread.conversation.id,
+            buyerId: String(userId),
+            content: text,
+            now,
+          });
+          const labelLine = await writeSystemLine(tx, {
+            conversationId: thread.conversation.id,
+            content: label,
+            now: labelAt,
+          });
+          return { ask, labelLine };
+        });
+        conversationId = thread.conversation.id;
+        // The buyer authored both rows, so the buyer's own badge is not touched: an
+        // unread entry for words they just wrote is a count that never clears by
+        // reading the thread it points at. The seller hears both.
+        await announceSystemLine({
+          userId: String(userId),
+          sellerId: thread.sellerId,
+          conversationId: thread.conversation.id,
+          messageId: written.ask?.id ?? "",
+          content: text,
+          createdAt: now,
+          author: "user",
+        });
+        await announceSystemLine({
+          userId: String(userId),
+          sellerId: thread.sellerId,
+          conversationId: thread.conversation.id,
+          messageId: written.labelLine?.id ?? "",
+          content: label,
+          createdAt: labelAt,
+          author: "user",
+        });
+      } catch (threadError: any) {
+        logger.error(
+          `Help request ${helpRequest.id} on order ${order.id}: the thread line could not be written (${threadError?.message || threadError}), so the seller has no conversation to answer in.`,
+        );
+      }
+    } else if (!lookupThrew) {
+      logger.warning(
+        `Help request ${helpRequest.id} on order ${order.id}: shop ${order.shopId} has no seller row, so there is no thread to open.`,
+      );
+    }
+
     let notifiedHelpRequest: any = null;
     try {
       notifiedHelpRequest = await notifySellerOfHelpRequest(prisma, {
@@ -191,7 +288,11 @@ export const createHelpRequest = async (req: Request, res: Response, next: NextF
       );
     }
 
-    return res.status(201).json({ helpRequest: notifiedHelpRequest ?? helpRequest });
+    return res.status(201).json({
+      helpRequest: notifiedHelpRequest ?? helpRequest,
+      // The thread the ask opened, so the buyer's own screen can link to it.
+      conversationId,
+    });
   } catch (error: any) {
     return next(error);
   }
@@ -340,13 +441,20 @@ export const listSellerHelpRequests = async (req: any, res: Response, next: Next
  */
 const handCaseBackAfterAnswer = async (
   tx: any,
-  input: { helpRequestId: string; sellerId: string; answer: string; now: Date },
-) => {
+  input: {
+    helpRequestId: string;
+    orderId: string;
+    sellerId: string;
+    answer: string;
+    now: Date;
+    conversation: { id: string };
+  },
+): Promise<string> => {
   const openCase = await tx.order_cases.findFirst({
     where: { helpRequestId: input.helpRequestId, status: "awaiting_seller", AND: [unset("decidedAt")] },
     select: { id: true },
   });
-  if (!openCase) return;
+  if (!openCase) return "";
   const moved = await tx.order_cases.updateMany({
     where: { id: openCase.id, status: "awaiting_seller", AND: [unset("decidedAt")] },
     // sellerAnsweredAt is what the sweep's second pass reads: open is a status its
@@ -360,7 +468,7 @@ const handCaseBackAfterAnswer = async (
     // sweep's second pass both test that the stamp is unset.
     data: { status: "open", sellerAnsweredAt: input.now, escalatedAt: null, escalatedReason: null },
   });
-  if (moved.count !== 1) return;
+  if (moved.count !== 1) return "";
   await tx.case_events.create({
     data: {
       caseId: openCase.id,
@@ -374,6 +482,15 @@ const handCaseBackAfterAnswer = async (
       note: `the seller answered "${input.answer}" on the request; the case waits for an admin`,
     },
   });
+  // The case leaving awaiting_seller is a state both sides should see in the thread
+  // they are already reading. Written in this transaction with the status write, so
+  // the line and the move cannot disagree about whether the seller answered.
+  const line = await writeSystemLine(tx, {
+    conversationId: input.conversation.id,
+    content: caseAnsweredLine({ orderId: input.orderId }),
+    now: input.now,
+  });
+  return line?.id ?? "";
 };
 
 /**
@@ -442,7 +559,7 @@ export const answerHelpRequest = async (req: any, res: Response, next: NextFunct
     // transactions cannot both match it, because the second is writing the
     // document the first one holds, and Mongo aborts it as a write conflict.
     // That is the same loss as a count of 0 and is answered the same way.
-    let written: { conversationId: string; messageId: string } | null = null;
+    let written: { conversationId: string; messageId: string; caseLineId?: string } | null = null;
     let writeError: any = null;
     try {
       written = await prisma.$transaction(async (tx: any) => {
@@ -473,13 +590,15 @@ export const answerHelpRequest = async (req: any, res: Response, next: NextFunct
         // awaiting_seller in the same transaction. A case still sitting there
         // would be escalated for a seller who answered, and the escalation is for
         // one who did not.
-        await handCaseBackAfterAnswer(tx, {
+        const caseLineId = await handCaseBackAfterAnswer(tx, {
           helpRequestId: helpRequest.id,
+          orderId: String(helpRequest.orderId),
           sellerId: String(sellerId),
           answer,
           now,
+          conversation,
         });
-        return answered;
+        return { ...answered, caseLineId };
       });
     } catch (error: any) {
       // A write conflict is a lost claim, not a failure. Everything else is a
@@ -536,6 +655,19 @@ export const answerHelpRequest = async (req: any, res: Response, next: NextFunct
       createdAt: now,
     });
 
+    // The case line is committed too, so both sides are told after the commit for the
+    // same reason: a publish that fails must not roll back an answer the seller gave.
+    if (written.caseLineId) {
+      await announceSystemLine({
+        userId: String(helpRequest.userId),
+        sellerId: String(sellerId),
+        conversationId: written.conversationId,
+        messageId: written.caseLineId,
+        content: caseAnsweredLine({ orderId: String(helpRequest.orderId) }),
+        createdAt: now,
+      });
+    }
+
     // The case left awaiting_seller, so somebody has to be told it needs them.
     // After the commit, deliberately: a notice that cannot be written must not
     // roll back an answer the seller gave. The lease makes the retry safe, and the
@@ -573,6 +705,80 @@ export const answerHelpRequest = async (req: any, res: Response, next: NextFunct
       conversationId: written.conversationId,
       messageId: written.messageId,
     });
+  } catch (error: any) {
+    return next(error);
+  }
+};
+
+/**
+ * The seller's message on a help request, written into the pair's conversation.
+ *
+ * Conversation, not a decision, and the two are separate on purpose. This writes no
+ * stamp, moves no case and hands nothing back: a seller who asks "can you send a
+ * photo?" leaves `sellerFirstReplyAt` null and the case at awaiting_seller, because
+ * asking a question is not answering one. `answerHelpRequest` stays the only writer
+ * of that stamp, and `handCaseBackAfterAnswer` the only thing that moves a case on an
+ * answer.
+ *
+ * The message goes into the same thread the ask opened, which is the one the seller's
+ * inbox shows, so the two ends of this feature agree on what a thread is.
+ */
+export const messageAboutHelpRequest = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const sellerId = String((req as any).seller?.id);
+    const shop = await prisma.shops.findUnique({ where: { sellerId } });
+    if (!shop) return sendApiError(res, 404, "Shop not found.");
+    const helpRequest = await prisma.help_requests.findFirst({
+      where: { id: String(req.params.id), shopId: shop.id },
+    });
+    // Someone else's request answers as missing, not as forbidden, the same way the
+    // answer route treats it: the id is not a secret, but a seller has no reason to
+    // learn which ids are real.
+    if (!helpRequest) return sendApiError(res, 404, "Help request not found.");
+
+    const text = String(req.body?.message ?? "").trim();
+    if (!text) return sendApiError(res, 400, "Write a message before sending it.");
+    // A refusal rather than a cut: a message someone typed is not ours to shorten.
+    if (text.length > MESSAGE_MAX_CHARS) {
+      return sendApiError(res, 400, `A message can be up to ${MESSAGE_MAX_CHARS} characters.`);
+    }
+
+    let pair: { conversation: { id: string }; sellerId: string } | null = null;
+    try {
+      pair = await pairConversationForStrict(prisma, {
+        userId: String(helpRequest.userId),
+        shopId: String(helpRequest.shopId),
+      });
+    } catch (lookupError: any) {
+      // A lookup that threw is a server condition, not a missing seller. The 409 below
+      // would tell this seller a fact about their own shop that the database never
+      // said, and drop the message they had already typed behind it.
+      logger.error(
+        `Help request ${helpRequest.id}: the conversation lookup threw (${lookupError?.message || lookupError}), so the message was not written.`,
+      );
+      return next(lookupError);
+    }
+    if (!pair) return sendApiError(res, 409, "This order has no seller to talk to.");
+
+    const now = new Date();
+    const line = await writeSellerMessage(prisma, {
+      conversationId: pair.conversation.id,
+      sellerId,
+      content: text,
+      now,
+    });
+    await announceSellerMessage({
+      userId: String(helpRequest.userId),
+      sellerId,
+      conversationId: pair.conversation.id,
+      messageId: line?.id ?? "",
+      content: text,
+      createdAt: now,
+    });
+    logger.info(
+      `Help request ${helpRequest.id}: seller ${sellerId} messaged the buyer in conversation ${pair.conversation.id}. No answer was recorded.`,
+    );
+    return res.status(201).json({ conversationId: pair.conversation.id, messageId: line?.id ?? "" });
   } catch (error: any) {
     return next(error);
   }
@@ -637,6 +843,14 @@ export const openCase = async (req: Request, res: Response, next: NextFunction) 
     }
 
     const now = new Date();
+    // The thread the case's lines go in. Resolved before the transaction, because the
+    // lookup creates the pair's conversation when there is none, and a create inside a
+    // transaction that is already holding the order's mark is a second document to lock.
+    const casePair = await pairConversationFor(prisma, {
+      userId: String(userId),
+      shopId: String(order.shopId),
+    });
+    const openedLine = caseOpenedLine({ orderId: String(order.id), type: String(helpRequest!.type) });
     const openOnce = () =>
       prisma.$transaction(async (tx: any) => {
         // The flag is the claim on the request, and it is taken before anything
@@ -713,7 +927,19 @@ export const openCase = async (req: Request, res: Response, next: NextFunction) 
         // The freeze is written by its one writer, inside this transaction, so an
         // open case can never exist without its order marked.
         await setFundsFrozen({ orderId: order.id, caseId: orderCase.id, frozen: true, now, tx });
-        return orderCase;
+        // The case is open and both sides should see it in the thread they are already
+        // reading. Same transaction as the case row, so a case cannot exist with the
+        // thread saying nothing happened.
+        let messageId = "";
+        if (casePair) {
+          const line = await writeSystemLine(tx, {
+            conversationId: casePair.conversation.id,
+            content: openedLine,
+            now,
+          });
+          messageId = line?.id ?? "";
+        }
+        return { orderCase, messageId };
       });
 
     let created: any;
@@ -759,7 +985,17 @@ export const openCase = async (req: Request, res: Response, next: NextFunction) 
       }
       throw error;
     }
-    return res.status(201).json({ case: created });
+    if (casePair && created?.messageId) {
+      await announceSystemLine({
+        userId: String(userId),
+        sellerId: casePair.sellerId,
+        conversationId: casePair.conversation.id,
+        messageId: created.messageId,
+        content: openedLine,
+        createdAt: now,
+      });
+    }
+    return res.status(201).json({ case: created?.orderCase ?? created });
   } catch (error: any) {
     return next(error);
   }
@@ -939,7 +1175,14 @@ export const requestSellerAnswer = async (req: Request, res: Response, next: Nex
     // nobody told. The case's own record keeps the earlier escalation as an event.
     const now = new Date();
     const dueAt = adminRequestDueAt(now);
-    await prisma.$transaction(async (tx: any) => {
+    // The thread this case's lines live in, resolved before the transaction: the lookup
+    // creates the pair's conversation when the pair has none.
+    const chasePair = await pairConversationFor(prisma, {
+      userId: String(orderCase.userId),
+      shopId: String(orderCase.shopId),
+    });
+    const chaseLine = caseAwaitingSellerLine({ orderId: String(orderCase.orderId) });
+    const chaseMessageId = await prisma.$transaction(async (tx: any) => {
       await tx.order_cases.update({
         where: { id: orderCase.id },
         data: {
@@ -962,7 +1205,26 @@ export const requestSellerAnswer = async (req: Request, res: Response, next: Nex
           note: note ? String(note).slice(0, 1000) : null,
         },
       });
+      // The seller is being asked again and the buyer is watching the same thread, so the
+      // new clock is said there rather than only on the case row.
+      if (!chasePair) return "";
+      const line = await writeSystemLine(tx, {
+        conversationId: chasePair.conversation.id,
+        content: chaseLine,
+        now,
+      });
+      return line?.id ?? "";
     });
+    if (chasePair && chaseMessageId) {
+      await announceSystemLine({
+        userId: String(orderCase.userId),
+        sellerId: chasePair.sellerId,
+        conversationId: chasePair.conversation.id,
+        messageId: chaseMessageId,
+        content: chaseLine,
+        createdAt: now,
+      });
+    }
     return res.status(200).json({ dueAt });
   } catch (error: any) {
     return next(error);
@@ -1180,7 +1442,14 @@ export const reopenCase = async (req: Request, res: Response, next: NextFunction
     // The client type, not any. The two refund reads inside this transaction decide
     // whether a reopen is refused, and under `tx: any` a mistyped field name
     // compiled and read undefined at runtime.
-    await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+    // The thread this reopen's line goes in, resolved before the transaction: the lookup
+    // creates the pair's conversation when the pair has none.
+    const reopenPair = await pairConversationFor(prisma, {
+      userId: String(orderCase.userId),
+      shopId: String(orderCase.shopId),
+    });
+    const reopenLine = caseReopenedLine({ orderId: String(orderCase.orderId) });
+    const reopenedMessageId = await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
       const refusal = await reopenRefusalOf(tx, orderCase, now);
       if (refusal) {
         throw Object.assign(new Error(refusal.detail), refusal);
@@ -1335,7 +1604,25 @@ export const reopenCase = async (req: Request, res: Response, next: NextFunction
       // noticed. If the freeze throws now, the reopen rolls back with it and the
       // case stays the decided case the admin read.
       await setFundsFrozen({ orderId: orderCase.orderId, caseId: orderCase.id, frozen: true, now, tx });
+      // A reopened case is a decision undone, and both sides read that in the thread.
+      if (!reopenPair) return "";
+      const line = await writeSystemLine(tx, {
+        conversationId: reopenPair.conversation.id,
+        content: reopenLine,
+        now,
+      });
+      return line?.id ?? "";
     });
+    if (reopenPair && reopenedMessageId) {
+      await announceSystemLine({
+        userId: String(orderCase.userId),
+        sellerId: reopenPair.sellerId,
+        conversationId: reopenPair.conversation.id,
+        messageId: reopenedMessageId,
+        content: reopenLine,
+        createdAt: now,
+      });
+    }
     return res.status(200).json({ reopened: true, reservationReleased: releaseRefused === null });
   } catch (error: any) {
     if (

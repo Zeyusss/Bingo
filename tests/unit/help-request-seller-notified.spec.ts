@@ -153,7 +153,13 @@ describe("a help request tells the seller", () => {
     // seller who was told.
     await run();
 
-    expect(db.$transaction).toHaveBeenCalledTimes(1);
+    // Two transactions on this path now: the ask's own rows (the buyer's message and
+    // the label, one commit so a label cannot land without the sentence it labels),
+    // and this one, which writes the notice and the stamp. What this case pins is the
+    // second: both of its writes go through the transaction client, so a failure in
+    // either leaves neither, and "the seller was not told" is never recorded about a
+    // seller who was.
+    expect(db.$transaction).toHaveBeenCalledTimes(2);
     expect(tx.notifications.create).toHaveBeenCalledTimes(1);
     expect(tx.help_requests.update).toHaveBeenCalledTimes(1);
     expect(db.notifications.create).not.toHaveBeenCalled();

@@ -56,6 +56,8 @@ jest.mock("@packages/libs/prisma", () => {
     withdrawal_requests: { findFirst: jest.fn(async () => null), findMany: jest.fn(async () => []) },
   });
   const prisma: any = {
+  conversationGroup: { findFirst: jest.fn(async () => ({ id: "conv-1" })), create: jest.fn() },
+  participant: { createMany: jest.fn(), deleteMany: jest.fn() },
     order_cases: { findUnique: jest.fn(async () => ({ ...g.__store.case })) },
     $transaction: jest.fn(async (fn: any) => {
       const staged = { case: { ...g.__store.case }, order: { ...g.__store.order } };

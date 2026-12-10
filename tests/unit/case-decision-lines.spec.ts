@@ -7,6 +7,7 @@
 // record underneath it.
 jest.mock("@packages/libs/prisma", () => {
   const tx = {
+  message: { create: jest.fn(async () => ({ id: "msg-1" })) },
     // Row 693's release reads the order's remaining open cases inside the same
     // transaction. Zero here means this was the last one; the release then finds
     // no recorded fee on the doubles below and writes nothing, which keeps these
@@ -18,6 +19,8 @@ jest.mock("@packages/libs/prisma", () => {
     ledger_entries: { create: jest.fn() },
   };
   const prisma: any = {
+  conversationGroup: { findFirst: jest.fn(async () => ({ id: "conv-1" })), create: jest.fn() },
+  participant: { createMany: jest.fn(), deleteMany: jest.fn() },
     order_cases: { findUnique: jest.fn(), findMany: jest.fn(), update: jest.fn() },
     orders: { findUnique: jest.fn() },
     order_items: { findMany: jest.fn() },

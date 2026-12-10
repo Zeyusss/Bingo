@@ -33,6 +33,12 @@ import redis from "@packages/libs/redis";
 import { createLogger } from "@packages/libs/logs/structured-logger";
 import { claimLease } from "@packages/libs/cron-lock";
 import { unset } from "@packages/libs/mongo/unset";
+import {
+  announceSystemLine,
+  caseDecidedLine,
+  pairConversationFor,
+  writeSystemLine,
+} from "./case-chat";
 import { stampedOrderStatuses } from "./reconciliation-statuses";
 import { resolveProvider } from "./payment-provider";
 import {
@@ -1588,6 +1594,22 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
     let leftManualPendingRefund = false;
     for (let attempt = 1; attempt <= 3; attempt++) {
       let outcome: any = null;
+      // The thread the decision's line goes in, resolved before the transaction: the lookup
+      // creates the pair's conversation when the pair has none. Declared outside the try so
+      // the announce after the commit can see it, and announced only after a commit so a
+      // line that cannot be written never rolls back a decision.
+      const decisionPair = await pairConversationFor(prisma, {
+        userId: String(existing.userId),
+        shopId: String(existing.shopId),
+      });
+      const decisionLine = caseDecidedLine({
+        orderId: String(existing.orderId),
+        outcome: input.outcome,
+        amountMinor: check.amountMinor,
+        // The same test the ledger writes read, not a second opinion about the money.
+        refundIssued: Boolean(check.refunds) && !lostChargeback && moneyMovedByRefundStatus(refundStatus),
+      });
+      let decidedMessageId = "";
       try {
         outcome = await prisma.$transaction(async (tx: any) => {
           if (lostChargeback) {
@@ -1807,6 +1829,10 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
             : input.note ?? null,
         },
       });
+      // The decision's line is written after the commit, below: a chat insert that
+      // throws must not abort a decision, and the retry loop must not burn one of its
+      // three attempts on a message row. The decision is the fact; the line is the
+      // notification of it.
       // The ledger records money that moved. A provider refund moved it now; a
       // cash payout has not happened yet, so its row is written when an admin
       // settles it, not here - and a lost chargeback moved nothing at all.
@@ -1970,6 +1996,32 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
           continue;
         }
         throw error;
+      }
+      // Committed, so both sides are told. Best effort: the case is decided and the line
+      // is stored either way.
+      if (decisionPair) {
+        try {
+          const line = await writeSystemLine(prisma, {
+            conversationId: decisionPair.conversation.id,
+            content: decisionLine,
+            now,
+          });
+          decidedMessageId = line?.id ?? "";
+        } catch (lineError: any) {
+          logger.warning(
+            `Case ${input.caseId} was decided but its thread line was not written: ${lineError?.message || lineError}`,
+          );
+        }
+      }
+      if (decisionPair && decidedMessageId) {
+        await announceSystemLine({
+          userId: String(existing.userId),
+          sellerId: decisionPair.sellerId,
+          conversationId: decisionPair.conversation.id,
+          messageId: decidedMessageId,
+          content: decisionLine,
+          createdAt: now,
+        });
       }
       if (outcome?.capRefusal) {
         await release();

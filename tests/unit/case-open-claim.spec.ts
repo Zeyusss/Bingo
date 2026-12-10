@@ -21,6 +21,8 @@ const tx = {
   // unset, so two opens on two asks of one order cannot both create a case.
   orders: { updateMany: jest.fn() },
   case_events: { create: jest.fn() },
+  // The case's line in the pair's conversation, written in this transaction.
+  message: { create: jest.fn() },
 };
 const prisma: any = {
   orders: { findUnique: jest.fn() },
@@ -34,7 +36,11 @@ const prisma: any = {
   // sets it in its own fixture.
   order_items: { findMany: jest.fn(async () => []) },
   products: { findMany: jest.fn(async () => []) },
-
+  // The thread the case line goes in: the open resolves the pair's conversation
+  // before its transaction, so this client needs the models that lookup reads.
+  shops: { findUnique: jest.fn() },
+  conversationGroup: { findFirst: jest.fn(), create: jest.fn() },
+  participant: { createMany: jest.fn(), deleteMany: jest.fn() },
   // A working users.findMany on the outer client, answering with a different admin
   // than the transaction's pool does. The owner assertions below then fail on two
   // counts if the pick is moved out of the transaction, instead of passing because

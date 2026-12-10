@@ -9,12 +9,15 @@
 // false refusal a "was there a payout" test would have produced.
 jest.mock("@packages/libs/prisma", () => {
   const tx = {
+  message: { create: jest.fn(async () => ({ id: "msg-1" })) },
     order_cases: { update: jest.fn(), updateMany: jest.fn() },
     orders: { findUnique: jest.fn(), updateMany: jest.fn() },
     case_events: { create: jest.fn() },
     withdrawal_requests: { findMany: jest.fn() },
   };
   const prisma: any = {
+  conversationGroup: { findFirst: jest.fn(async () => ({ id: "conv-1" })), create: jest.fn() },
+  participant: { createMany: jest.fn(), deleteMany: jest.fn() },
     order_cases: { findUnique: jest.fn() },
     $transaction: jest.fn(async (fn: any) => fn(tx)),
   };

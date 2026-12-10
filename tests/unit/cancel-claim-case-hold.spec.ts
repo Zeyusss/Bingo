@@ -37,6 +37,7 @@ jest.mock("@packages/libs/logs/structured-logger", () => ({
 jest.mock("@packages/mail", () => ({ sendEmail: jest.fn() }));
 
 const tx = {
+  message: { create: jest.fn(async () => ({ id: "msg-1" })) },
   orders: { updateMany: jest.fn() },
   help_requests: { updateMany: jest.fn() },
   order_cases: { create: jest.fn(), update: jest.fn(), updateMany: jest.fn() },

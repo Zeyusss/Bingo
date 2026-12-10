@@ -38,6 +38,7 @@ export {
   getHelpRequest,
   listSellerHelpRequests,
   answerHelpRequest,
+  messageAboutHelpRequest,
   openCase,
   listCases,
   getCase,

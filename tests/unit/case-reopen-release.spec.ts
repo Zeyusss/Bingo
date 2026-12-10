@@ -13,6 +13,7 @@ jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
 
 jest.mock("@packages/libs/prisma", () => {
   const tx = {
+  message: { create: jest.fn(async () => ({ id: "msg-1" })) },
     order_cases: { update: jest.fn(), updateMany: jest.fn() },
     orders: { findUnique: jest.fn(), updateMany: jest.fn() },
     case_events: { create: jest.fn() },
@@ -22,6 +23,8 @@ jest.mock("@packages/libs/prisma", () => {
     withdrawal_requests: { findFirst: jest.fn(async () => null), findMany: jest.fn(async () => []) },
   };
   const prisma: any = {
+  conversationGroup: { findFirst: jest.fn(async () => ({ id: "conv-1" })), create: jest.fn() },
+  participant: { createMany: jest.fn(), deleteMany: jest.fn() },
     order_cases: { findUnique: jest.fn(), update: jest.fn() },
     $transaction: jest.fn(async (fn: any) => fn(tx)),
   };

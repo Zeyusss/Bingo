@@ -202,7 +202,14 @@ it("answers a request whose buyer has opened a case, and hands the case back to 
 
   expect(next).not.toHaveBeenCalled();
   expect(res.status).toHaveBeenCalledWith(200);
-  expect(prisma.message.create).toHaveBeenCalledTimes(1);
+  // Two lines now, and they are different facts: the seller's answer, and the case
+  // leaving awaiting_seller in the same transaction. The answer is written first.
+  expect(prisma.message.create).toHaveBeenCalledTimes(2);
+  expect(prisma.message.create.mock.calls[1][0].data).toMatchObject({
+    kind: "system",
+    senderType: "system",
+  });
+  expect(prisma.message.create.mock.calls[1][0].data.content).toContain("The seller answered the case");
 
   // The claim no longer excludes a request with a case on it.
   const claimWhere = prisma.help_requests.updateMany.mock.calls[0][0].where;

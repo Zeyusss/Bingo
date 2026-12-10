@@ -126,6 +126,15 @@ export default function HelpRequestsPage() {
     }
   };
 
+  /**
+   * One reply surface, and it is the thread.
+   *
+   * This row used to carry a textarea and a Send button of its own. Two places to
+   * write on one conversation means the seller cannot see the history where they are
+   * typing, and the buyer's words they are answering sit above a box that scrolls
+   * them away. The link is the only interactive thing on the row now: it opens the
+   * thread, which is where the ask and every answer already live.
+   */
   return (
     <div className="min-h-screen p-6">
       <div className="bg-white border-b border-gray-200 mb-6 shadow-sm rounded-md">
