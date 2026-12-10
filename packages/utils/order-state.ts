@@ -81,14 +81,26 @@ export type StoredOrderEvent = {
 };
 
 /** The money question, answered apart from the delivery question. */
-export type OrderMoneyState =
-  | "unpaid"
-  | "paid"
-  | "refund_pending"
-  | "partly_refunded"
-  | "refunded"
-  | "refund_manual"
-  | "disputed";
+/**
+ * The money states that carry a fact about money having moved.
+ *
+ * One tuple, because the union is built from it: a state added here is in the union,
+ * and a state in the union can only come from here. The list and the union used to be
+ * written twice, which protected one direction only - a list entry that was not a
+ * member was a compile error, while a member missing from the list was silent and
+ * re-opened the very bug this list exists to prevent, for that state alone.
+ */
+const MONEY_FACT_STATE_LIST = [
+  "refund_pending",
+  "partly_refunded",
+  "refunded",
+  "refund_manual",
+  "disputed",
+] as const;
+
+export type MoneyFactState = (typeof MONEY_FACT_STATE_LIST)[number];
+
+export type OrderMoneyState = "unpaid" | "paid" | MoneyFactState;
 
 /**
  * The one status a buyer should read: the order's own answer, in the order the
@@ -350,20 +362,12 @@ export const REFUNDED_BEFORE_DELIVERY_LINE =
  * This is what a caller may suppress a column-derived line for. Suppressing on the
  * state merely existing is how a paid order cancelled today lost its refund line:
  * `order.state` is non-null for any order with one event row, and the fold can only
- * reach these states when a refund or dispute event exists. So a page that gates on
- * `state` says nothing about a refund that is genuinely owed.
+ * reach these five when a refund or dispute event exists - which nothing writes yet.
+ * So a page that gates on `state` says nothing about a refund that is genuinely owed.
  */
-const MONEY_FACT_STATES: readonly OrderMoneyState[] = [
-  "refund_pending",
-  "partly_refunded",
-  "refunded",
-  "refund_manual",
-  "disputed",
-];
-
 /** Whether the fold has a money fact to speak with, and so may replace the columns. */
 export const stateCarriesMoneyFact = (state: DerivedOrderState | null | undefined): boolean =>
-  !!state && MONEY_FACT_STATES.includes(state.moneyState);
+  !!state && (MONEY_FACT_STATE_LIST as readonly string[]).includes(state.moneyState);
 
 /** Said when the log holds a kind this build cannot read. */
 export const STATE_MAY_BE_BEHIND_LINE =
@@ -382,11 +386,12 @@ export type OrderStatusContext = {
    */
   cancelledBy?: OrderEventActor | null;
   /**
-   * The order's total in the units `orders.total` stores - EGP, major, not piastres.
+   * The order's total in the units `orders.total` stores - major, not piastres.
    *
-   * The name says which: passing piastres here made a 150.00 EGP refund of a 500.00
-   * EGP order satisfy the full-refund guard (15000 >= 500), so the buyer was told the
-   * whole payment had come back. The conversion happens once, in orderStatusView.
+   * The caller passes the row's own field, and this module converts once, because a
+   * caller that has to remember to multiply is the same shape as a caller that has to
+   * remember to select a currency. `refundedMinor` comes from the log in piastres; the
+   * two are compared below in piastres.
    */
   totalMajor?: number | null;
   refundMethod?: "card" | "cash" | null;
@@ -410,6 +415,62 @@ export type OrderStatusView = {
  * choice - the fold decides which axis leads, and this function decides only what
  * the demoted one is allowed to say.
  */
+/**
+ * The money line for a state, or null when the state has no money fact to speak with.
+ *
+ * The `never` at the end is the point: `OrderMoneyState` is a closed union built from
+ * `MONEY_FACT_STATE_LIST`, so a state in the gate with no arm here fails to compile
+ * rather than rendering silence. That is the failure this file has produced twice -
+ * `stateCarriesMoneyFact` true, the column line suppressed, and no sentence under it.
+ */
+const moneyLineOf = (
+  state: DerivedOrderState,
+  ctx: OrderStatusContext,
+  totalMinor: number | null
+): string[] => {
+  switch (state.moneyState) {
+    case "unpaid":
+    case "paid":
+      return [];
+    case "refund_pending":
+      return [refundLineFor("pending")];
+    case "refund_manual":
+      return [refundLineFor("manual")];
+    case "disputed":
+      return [refundLineFor("disputed")];
+    case "partly_refunded": {
+      // #1328's pair, not a second sentence: the settled figure and the total, then
+      // the line under it saying when the money shows up. The comparison needs both
+      // figures, so a total we do not have is a sentence we do not print - the rule
+      // partialRefundOf applies to the column path (refund-status.ts:253-268).
+      if (totalMinor === null || !Number.isFinite(totalMinor) || totalMinor <= 0) return [];
+      const refundedMinor = Number(state.refundedMinor || 0);
+      if (refundedMinor >= totalMinor) {
+        // Every piastre came back and the log still calls the refund partial: the
+        // whole-order sentence is the true one, and "500.00 EGP of 500.00 EGP has been
+        // refunded" is arithmetic on a money line.
+        return [refundLineFor("refunded", ctx.refundMethod ?? "card")];
+      }
+      return [
+        partialRefundSentence(formatEgp(refundedMinor / 100), formatEgp(totalMinor / 100)),
+        partialRefundNote,
+      ];
+    }
+    case "refunded":
+      return state.headline === "refunded"
+        ? []
+        : [refundLineFor("refunded", ctx.refundMethod ?? "card")];
+  }
+  // The assignment is the compile-time guarantee: a money state with no arm fails to
+  // typecheck here. The return is the runtime answer, because `order.state` arrives as
+  // JSON and nothing validates it - during a rolling deploy the service can send a
+  // money state this bundle does not know, and a page missing one money line is better
+  // than a page that throws on a buyer.
+  const unhandled: never = state.moneyState;
+  void unhandled;
+  return [];
+};
+
 export const orderStatusView = (
   state: DerivedOrderState,
   ctx: OrderStatusContext = {}
@@ -444,7 +505,14 @@ export const orderStatusView = (
         // Cash, and the log does not say paid: the sentence says when the money moves.
         sentence = "You pay when it arrives.";
       } else {
-        sentence = "The shop has your payment and is getting the order ready.";
+        // No paid state in the log, and the caller's flag does not make one. The flag
+        // may narrow the choice, never widen it: a sentence asserting the shop has the
+        // money cannot be selected because a boolean was false. This arm used to print
+        // the paid sentence, which is reachable whenever the cash helper disagrees with
+        // the fold's `cod_placed` - the buyer told the shop has their money on an order
+        // the log says is unpaid. An unpaid placed order gets the unpaid sentence.
+        sentence =
+          "We will start on this order when the payment goes through. Nothing has been charged yet.";
       }
       break;
     case "packed":
@@ -481,30 +549,13 @@ export const orderStatusView = (
   // shown, but it is not presented as the whole truth.
   if (state.unknownKinds.length > 0) push(STATE_MAY_BE_BEHIND_LINE);
 
-  // The money, when the fold did not already make it the status line.
-  if (state.moneyState === "refund_pending") push(refundLineFor("pending"));
-  else if (state.moneyState === "refund_manual") push(refundLineFor("manual"));
-  else if (state.moneyState === "disputed") push(refundLineFor("disputed"));
-  else if (state.moneyState === "partly_refunded") {
-    // #1328's pair, not a second sentence: the settled figure and the total, then the
-    // line under it saying when the money shows up. The comparison needs both figures,
-    // so a total we do not have is a sentence we do not print - the rule partialRefundOf
-    // applies to the column path (refund-status.ts:253-268).
-    if (totalMinor !== null && Number.isFinite(totalMinor) && totalMinor > 0) {
-      const refundedMinor = Number(state.refundedMinor || 0);
-      if (refundedMinor < totalMinor) {
-        push(partialRefundSentence(formatEgp(refundedMinor / 100), formatEgp(totalMinor / 100)));
-        push(partialRefundNote);
-      } else {
-        // Every piastre came back and the log still calls the refund partial: the
-        // whole-order sentence is the true one, and "500.00 EGP of 500.00 EGP has been
-        // refunded" is arithmetic on a money line.
-        push(refundLineFor("refunded", ctx.refundMethod ?? "card"));
-      }
-    }
-  } else if (state.moneyState === "refunded" && state.headline !== "refunded") {
-    push(refundLineFor("refunded", ctx.refundMethod ?? "card"));
-  }
+  // The money, when the fold did not already make it the status line. One arm per
+  // money state, and the switch is exhaustive by construction: a state added to the
+  // union without an arm here is a compile error, not a gate that suppresses the
+  // column line while the view pushes nothing.
+  // The partial state's pair comes back as two lines - the sentence and the line
+  // under it - so the shape is a list rather than one string.
+  for (const line of moneyLineOf(state, ctx, totalMinor)) push(line);
 
   // The step under a problem: the problem first, then where the parcel is.
   //

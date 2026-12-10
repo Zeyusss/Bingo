@@ -59,6 +59,52 @@ describe("the sentence under the status line", () => {
     expect(view.lines).toEqual([]);
   });
 
+  it("V3b a cash order whose problem was answered says so, not the payment line", () => {
+    // cod_placed, a problem, and the decision that answered it. The problem sentence
+    // has to win: the buyer already knows how they are paying, and the thing they are
+    // waiting on is an answer about the problem. Before the reorder this case rendered
+    // "You pay when it arrives." - the payment instruction repeated over the answer.
+    const view = orderStatusView(
+      fold([
+        ev(1, "cod_placed"),
+        ev(2, "problem_reported"),
+        ev(3, "dispute_resolved", { data: { outcome: "delivered" } }),
+      ]),
+      { cashOnDelivery: true }
+    );
+    expect(view.label).toBe("Order placed");
+    expect(view.sentence).toBe(
+      "The problem you reported was looked at, and the order is moving again."
+    );
+  });
+
+  it("V3c a cash order the log says is paid does not tell the buyer to pay on arrival", () => {
+    // The row the reorder exists for. The caller's flag says cash, the log says the
+    // money settled - and a sentence stating a money fact has to be true because of
+    // the log. Before the reorder this rendered "You pay when it arrives." on an
+    // order the fold says was paid.
+    const view = orderStatusView(
+      fold([ev(1, "cod_placed"), ev(2, "payment_settled")]),
+      { cashOnDelivery: true }
+    );
+    expect(view.label).toBe("Order placed");
+    expect(view.sentence).toBe(
+      "The shop has your payment and is getting the order ready."
+    );
+  });
+
+  it("V3d a placed order the fold says is unpaid does not claim the shop has the money", () => {
+    // The row the arm's comment is about: the fold says cod_placed and unpaid, and the
+    // caller's flag says not cash. A flag may narrow the choice, never widen it, so the
+    // paid sentence cannot be selected here. It used to be, and this case is what makes
+    // the comment above the arm true of the code.
+    const view = orderStatusView(fold([ev(1, "cod_placed")]), { cashOnDelivery: false });
+    expect(view.label).toBe("Order placed");
+    expect(view.sentence).toBe(
+      "We will start on this order when the payment goes through. Nothing has been charged yet."
+    );
+  });
+
   it("V4 placed after a problem was closed without cancelling says so", () => {
     const view = orderStatusView(
       fold([

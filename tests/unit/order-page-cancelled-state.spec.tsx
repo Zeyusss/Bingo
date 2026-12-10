@@ -107,6 +107,41 @@ describe("a cancelled order on the buyer's page", () => {
     expect(screen.queryByText(/Estimated delivery/)).toBeNull();
   });
 
+  it("reads a partial refund in the order's own units, not as a full refund", async () => {
+    // The state here is HAND-BUILT: no writer records a refund order event yet, so
+    // `partly_refunded` cannot be reached from a real payload. What this case pins is
+    // the renderer's boundary - that a settled figure is compared to the total in the
+    // same unit - not that production can produce the state.
+    // The page hands the view `order.total`, which orders.ts:276 writes in major
+    // units, while `refund_settled` records `amountMinor` in piastres. Comparing the
+    // two directly made a 1,500.00 EGP refund of a 5,000.00 EGP order satisfy the
+    // full-refund guard, and the buyer was told the whole refund had been issued.
+    await renderPage({
+      order: order({
+        total: 5000,
+        refundStatus: "refunded",
+        state: state({
+          status: "Paid",
+          deliveryStatus: "Delivered",
+          moneyState: "partly_refunded",
+          headline: "delivered",
+          refundedMinor: 150000,
+        }),
+        stateKnown: true,
+      }),
+    });
+
+    // #1328's pair, not a second sentence: the refunded figure against the total, then
+    // the line under it that says when the money shows up.
+    expect(screen.getByText("1,500.00 EGP of 5,000.00 EGP has been refunded.")).toBeTruthy();
+    expect(
+      screen.getByText(
+        "It can take 5 to 10 business days to appear in your bank or wallet, depending on your provider."
+      )
+    ).toBeTruthy();
+    expect(screen.queryByText(/It has been issued to your payment method/)).toBeNull();
+  });
+
   it("stays impersonal when someone else cancelled", async () => {
     await renderPage({
       order: order({ state: state(), stateKnown: true, cancelledBy: "admin" }),
