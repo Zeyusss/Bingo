@@ -19,7 +19,7 @@ jest.mock("@packages/libs/prisma", () => {
     help_requests: { update: jest.fn(), updateMany: jest.fn() },
     message: { create: jest.fn() },
     // The answer can move an open case back to a person, in the same transaction.
-    order_cases: { findFirst: jest.fn(), updateMany: jest.fn() },
+    order_cases: { findFirst: jest.fn(), findMany: jest.fn(), updateMany: jest.fn() },
     case_events: { create: jest.fn() },
   };
   const prisma: any = {
@@ -126,6 +126,7 @@ beforeEach(() => {
   tx.notifications.create.mockResolvedValue({ id: "notification-1" });
   tx.help_requests.update.mockResolvedValue(helpRow);
   tx.help_requests.updateMany.mockResolvedValue({ count: 1 });
+  tx.order_cases.findMany.mockResolvedValue([]);
   tx.message.create.mockResolvedValue({ id: "msg-1" });
 });
 

@@ -337,16 +337,36 @@ export const listSellerHelpRequests = async (req: any, res: Response, next: Next
  * The condition is the field it sets, the same way every other claim in this file
  * works: a case decided in the meantime is not moved back to open, and a second
  * answer from the same seller finds nothing at awaiting_seller and writes nothing.
+ *
+ * The case is found by the order, not by the request. A buyer can ask twice - only
+ * an open or awaiting_seller case refuses a second ask (createHelpRequest) - and the
+ * case hangs off the newest ask, so matching on helpRequestId left the case at
+ * awaiting_seller when the seller answered the older ask. The answer landed, the
+ * case did not move, and the buyer's page went on saying the seller had written and
+ * not decided. The case belongs to the order's conversation rather than to one
+ * request, and linking it to the newest request was only ever a convenience.
  */
 const handCaseBackAfterAnswer = async (
   tx: any,
-  input: { helpRequestId: string; sellerId: string; answer: string; now: Date },
+  input: { orderId: string; shopId: string; sellerId: string; answer: string; now: Date },
 ) => {
-  const openCase = await tx.order_cases.findFirst({
-    where: { helpRequestId: input.helpRequestId, status: "awaiting_seller", AND: [unset("decidedAt")] },
+  const waiting = await tx.order_cases.findMany({
+    where: {
+      orderId: input.orderId,
+      shopId: input.shopId,
+      status: "awaiting_seller",
+      AND: [unset("decidedAt")],
+    },
     select: { id: true },
+    // Two is enough: the question is whether this is the only one.
+    take: 2,
   });
-  if (!openCase) return;
+  // At most one case on an order is open or awaiting_seller, which is what makes a
+  // second ask impossible while one is. More than one here is a broken invariant,
+  // and taking the first would hand an admin a case the seller may not have
+  // answered: this fails closed and leaves the case where it is instead.
+  if (!Array.isArray(waiting) || waiting.length !== 1) return;
+  const openCase = waiting[0];
   const moved = await tx.order_cases.updateMany({
     where: { id: openCase.id, status: "awaiting_seller", AND: [unset("decidedAt")] },
     // sellerAnsweredAt is what the sweep's second pass reads: open is a status its
@@ -474,7 +494,8 @@ export const answerHelpRequest = async (req: any, res: Response, next: NextFunct
         // would be escalated for a seller who answered, and the escalation is for
         // one who did not.
         await handCaseBackAfterAnswer(tx, {
-          helpRequestId: helpRequest.id,
+          orderId: helpRequest.orderId,
+          shopId: shop.id,
           sellerId: String(sellerId),
           answer,
           now,

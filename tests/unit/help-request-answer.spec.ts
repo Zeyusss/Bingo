@@ -27,7 +27,7 @@ const prisma: any = {
   notifications: { create: jest.fn() },
   // The answer can move an open case back to a person, so the case tables are
   // part of this transaction too.
-  order_cases: { findFirst: jest.fn(), updateMany: jest.fn() },
+  order_cases: { findFirst: jest.fn(), findMany: jest.fn(), updateMany: jest.fn() },
   case_events: { create: jest.fn() },
 };
 
@@ -107,6 +107,7 @@ beforeEach(() => {
   prisma.notifications.create.mockResolvedValue({ id: "note-1" });
   // No case unless a test asks for one.
   prisma.order_cases.findFirst.mockResolvedValue(null);
+  prisma.order_cases.findMany.mockResolvedValue([]);
   prisma.order_cases.updateMany.mockResolvedValue({ count: 1 });
   prisma.case_events.create.mockResolvedValue({ id: "event-1" });
   prisma.$transaction.mockImplementation(async (fn: any) => fn(prisma));
@@ -195,7 +196,7 @@ it("answers a request whose buyer has opened a case, and hands the case back to 
   // could end the wait the one person who could not answer - and the sweep then
   // called them silent 48 hours later.
   prisma.help_requests.findUnique.mockResolvedValue({ ...helpRequest, caseOpenedAt: new Date() });
-  prisma.order_cases.findFirst.mockResolvedValue({ id: "case-1" });
+  prisma.order_cases.findMany.mockResolvedValue([{ id: "case-1" }]);
 
   const res = makeRes();
   await answerHelpRequest(sellerReq(), res, next);
@@ -233,6 +234,49 @@ it("answers a request whose buyer has opened a case, and hands the case back to 
   });
 });
 
+it("hands back the order's case when the seller answers a request the case does not hang off", async () => {
+  // A buyer can ask twice, and the case hangs off the newest ask. Matching on
+  // helpRequestId found nothing here, so the answer landed and the case stayed at
+  // awaiting_seller - the page went on telling the buyer the seller had written and
+  // not decided, while the seller had answered. The case belongs to the order's
+  // conversation, not to one request.
+  prisma.help_requests.findUnique.mockResolvedValue({ ...helpRequest, id: "req-older", caseOpenedAt: new Date() });
+  prisma.order_cases.findFirst.mockResolvedValue(null);
+  prisma.order_cases.findMany.mockResolvedValue([{ id: "case-1" }]);
+
+  const res = makeRes();
+  await answerHelpRequest(sellerReq({ params: { id: "req-older" } }), res, next);
+
+  expect(next).not.toHaveBeenCalled();
+  expect(res.status).toHaveBeenCalledWith(200);
+  expect(prisma.order_cases.findMany.mock.calls[0][0].where).toMatchObject({
+    orderId: helpRequest.orderId,
+    shopId: "shop-1",
+    status: "awaiting_seller",
+  });
+  expect(prisma.order_cases.updateMany.mock.calls[0][0].where.id).toBe("case-1");
+  expect(prisma.order_cases.updateMany.mock.calls[0][0].data).toMatchObject({
+    status: "open",
+    sellerAnsweredAt: expect.any(Date),
+  });
+});
+
+it("fails closed when the order somehow has more than one waiting case", async () => {
+  // At most one case on an order is open or awaiting_seller, which is what makes a
+  // second ask impossible while one is. If that ever breaks, taking the first case
+  // would hand an admin a case the seller may not have answered.
+  prisma.help_requests.findUnique.mockResolvedValue({ ...helpRequest, caseOpenedAt: new Date() });
+  prisma.order_cases.findFirst.mockResolvedValue(null);
+  prisma.order_cases.findMany.mockResolvedValue([{ id: "case-1" }, { id: "case-2" }]);
+
+  const res = makeRes();
+  await answerHelpRequest(sellerReq(), res, next);
+
+  expect(res.status).toHaveBeenCalledWith(200);
+  expect(prisma.order_cases.updateMany).not.toHaveBeenCalled();
+  expect(prisma.case_events.create).not.toHaveBeenCalled();
+});
+
 it("writes nothing about a case when the request has none", async () => {
   const res = makeRes();
   await answerHelpRequest(sellerReq(), res, next);
@@ -246,7 +290,7 @@ it("leaves a case alone when another writer decided it first", async () => {
   // The move is conditioned on awaiting_seller and an undecided case, so a case
   // decided between the read and the write is not dragged back to open.
   prisma.help_requests.findUnique.mockResolvedValue({ ...helpRequest, caseOpenedAt: new Date() });
-  prisma.order_cases.findFirst.mockResolvedValue({ id: "case-1" });
+  prisma.order_cases.findMany.mockResolvedValue([{ id: "case-1" }]);
   prisma.order_cases.updateMany.mockResolvedValue({ count: 0 });
 
   const res = makeRes();
