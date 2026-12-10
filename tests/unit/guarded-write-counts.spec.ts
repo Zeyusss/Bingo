@@ -596,6 +596,22 @@ const runDispute = async (options: { failRecord?: boolean; overrides?: any } = {
   return { res, next, double };
 };
 
+// A notice that was not written is the finding, not an absent assertion: `find()` returns
+// undefined and every `expect(undefined.message)` below would either throw a TypeError naming
+// the wrong thing or, worse, pass a negation. This throws with the receiver in the sentence.
+const noticeFor = (double: any, receiverId: string) => {
+  const row = double.rows.notifications.find((candidate: any) => candidate.receiverId === receiverId);
+  if (!row) {
+    throw new Error(`no notice was written to ${receiverId}, so there is nothing to read the words from`);
+  }
+  return row;
+};
+
+const noticesTo = (double: any) => ({
+  buyer: noticeFor(double, "buyer-1"),
+  seller: noticeFor(double, "seller-1"),
+});
+
 const adminRecordNotice = (double: any) =>
   double.rows.notifications.find((row: any) => row.title === "Order refund could not be recorded");
 
@@ -618,18 +634,116 @@ describe("row 598: resolveDeliveryDispute acts when the refund record cannot be 
     const receivers = double.rows.notifications.map((row: any) => row.receiverId);
     expect(receivers).toContain("buyer-1");
     expect(receivers).toContain("seller-1");
+    // Told, and told what happened: the sentence is chosen by the state this path
+    // passes to disputeRefundClause, and nothing here read it before - the receivers
+    // were checked and the words were not, so a state that said "refunded" about a
+    // record that does not carry it stayed green. Both voices read the unrecorded
+    // clause, and neither reads the refunded one.
+    const { buyer: buyerNotice, seller: sellerNotice } = noticesTo(double);
+    for (const notice of [buyerNotice, sellerNotice]) {
+      expect(notice.message).toContain(
+        "the refund has not been recorded on the order yet, so a person has to check it and record it",
+      );
+      expect(notice.message).not.toContain("the payment was refunded");
+    }
+    // The lead is the same sentence on both, and the buyer's own money is the subject
+    // of theirs: the clause is spliced after it, so a notice that lost the lead would
+    // still carry the clause and read as a fragment.
+    expect(buyerNotice.message).toContain("the delivery dispute was resolved for the buyer");
   });
 
   it("raises nothing when the write lands", async () => {
     const { double } = await runDispute({ failRecord: false });
 
     expect(adminRecordNotice(double)).toBeUndefined();
+    // The other arm of the same decision: the record landed, so the buyer reads the
+    // refunded clause and not the unrecorded one. Without this the state could be
+    // hard-coded and the case above would still pass.
+    const { buyer: buyerNotice, seller: sellerNotice } = noticesTo(double);
+    expect(buyerNotice.message).toContain("the payment was refunded; it");
+    expect(buyerNotice.message).not.toContain("has not been recorded");
+    // The voice, not just the phrase. Both voices share the words "the payment was refunded",
+    // so a spec that stopped there could not tell them apart: the reviewer made the refunded
+    // clause always take the buyer voice and every case here stayed green, with the seller
+    // reading "appear on your statement". These two lines are what fails when that happens.
+    expect(buyerNotice.message).toContain("to appear on your statement");
+    expect(sellerNotice.message).toContain("to appear on the buyer's statement");
+    expect(sellerNotice.message).not.toContain("to appear on your statement");
+    expect(buyerNotice.message).not.toContain("the buyer's statement");
+    // And the seller's sentence still has its lead. Dropping it leaves a message that starts
+    // mid-clause and reads as a fragment, which is a mutation the shared-phrase assertions
+    // above cannot see: the clause is still there, only the sentence it belonged to is gone.
+    expect(sellerNotice.message).toContain("the delivery dispute was resolved for the buyer");
+    expect(sellerNotice.message).toContain("The order is cancelled");
     // The row says what the notice would have said: the refund is recorded.
     expect(double.rows.orders[0].refundStatus).toBeTruthy();
     // And the append-only log has the event: the status is a projection of it, so a
     // case that only read the row would not notice a write that moved the column
     // without recording why.
     expect((double.rows.order_events ?? []).length).toBeGreaterThan(0);
+  });
+
+  // The other three states of the same decision. Each has its own fixture because
+  // the state is the refund's answer, not a flag a case can set: a cash order never
+  // reaches a provider, a pending refund carries the provider's acceptance, and a
+  // refund the provider refused is the manual one. The words are the only place any
+  // of that reaches a person, and no case read them before.
+  it("tells both sides a cash refund is settled by hand, not that it was refunded", async () => {
+    const { double } = await runDispute({
+      failRecord: false,
+      overrides: { paymentMethod: "Cash on Delivery", paymentIntentId: null },
+    });
+    const { buyer, seller } = noticesTo(double);
+    for (const notice of [buyer, seller]) {
+      expect(notice.message).toContain("the cash refund is settled by hand");
+      // A buyer who paid at the door is not waiting on a card refund, and the
+      // refunded arm would tell them a statement is coming.
+      expect(notice.message).not.toContain("the payment was refunded");
+    }
+  });
+
+  it("tells both sides a refund the provider accepted is settling, not failed", async () => {
+    // "pending" with the provider's acceptance behind it. The owed arm here would
+    // tell the seller the refund did not go through, which invites them to pay the
+    // buyer again out of pocket on top of a refund that is already on its way.
+    mockProcessRefund.mockResolvedValue({ refunded: false, pending: true, message: "settling" });
+    const { double } = await runDispute({ failRecord: false });
+    const { buyer, seller } = noticesTo(double);
+    for (const notice of [buyer, seller]) {
+      expect(notice.message).toContain(
+        "the refund was accepted and is still settling with the payment provider",
+      );
+      expect(notice.message).not.toContain("the automatic refund did not go through");
+    }
+    // Same reason as the refunded arm: the sentence both voices share is not the sentence
+    // that tells them apart.
+    expect(buyer.message).toContain("to appear on your statement");
+    expect(seller.message).toContain("to appear on the buyer's statement");
+    expect(seller.message).not.toContain("to appear on your statement");
+  });
+
+  it("tells both sides a refund that did not go through is with a person", async () => {
+    // The provider answered with neither a refund nor an acceptance: the manual
+    // state, and the one where a person settles it. The buyer is told a person has
+    // it; the seller is not told the payment was refunded.
+    mockProcessRefund.mockResolvedValue({ refunded: false, message: "declined" });
+    const { double } = await runDispute({ failRecord: false });
+    const { buyer, seller } = noticesTo(double);
+    for (const notice of [buyer, seller]) {
+      expect(notice.message).toContain("the automatic refund did not go through");
+      expect(notice.message).not.toContain("the payment was refunded");
+    }
+    // The promise is the one sentence written twice on purpose: the buyer's is its own
+    // capitalised sentence, the seller's is a clause spliced after a "so". Swapping the two
+    // branches of that arm is a mutation that every shared-phrase assertion above survives,
+    // and these two lines are what catch it.
+    expect(buyer.message).toContain(
+      "You will still be refunded; our team has been told and will review it.",
+    );
+    expect(seller.message).toContain("its refund is still owed; our team has been told and will settle it");
+    expect(seller.message).toContain("the delivery dispute was resolved for the buyer");
+    expect(seller.message).not.toContain("You will still be refunded");
+    expect(buyer.message).not.toContain("its refund is still owed");
   });
 });
 
