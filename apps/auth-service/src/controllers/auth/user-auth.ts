@@ -85,22 +85,40 @@ export const userRegistration = async (
     }
 
     const otpStartTime = Date.now();
-    await sendOtp(email, name, "user-activation-mail", "register", req.ip);
+    const otpSent = await sendOtp(
+      email,
+      name,
+      "user-activation-mail",
+      "register",
+      req.ip,
+    );
     const otpDuration = Date.now() - otpStartTime;
 
-    await requestLogger.externalApiCall(
-      "email-service",
-      "/send-otp",
-      otpDuration,
-      200,
-      {
-        metadata: { email, otpType: "user-activation-mail" },
-      },
-    );
+    if (otpSent) {
+      await requestLogger.externalApiCall(
+        "email-service",
+        "/send-otp",
+        otpDuration,
+        200,
+        {
+          metadata: { email, otpType: "user-activation-mail" },
+        },
+      );
 
-    await requestLogger.success("User registration OTP sent successfully", {
-      metadata: { email, name },
-    });
+      await requestLogger.success("User registration OTP sent successfully", {
+        metadata: { email, name },
+      });
+    } else {
+      // The address already holds a live code, so this request made no call to the
+      // mail service and mailed nothing. Recording the external call would put a
+      // mail nobody received into the log, and the success line would claim it in
+      // words; the refusal gets its own line instead, because it is the one event
+      // on this route that an abuse read needs to see.
+      await requestLogger.info(
+        "User registration OTP refused: the address already holds a live code",
+        { metadata: { email, otpType: "user-activation-mail" } },
+      );
+    }
 
     return res.status(200).json({
       status: "success",

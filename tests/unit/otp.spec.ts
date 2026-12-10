@@ -79,7 +79,7 @@ beforeEach(() => {
 
 describe("OTP", () => {
   it("sends a 6 digit code and stores it", async () => {
-    await sendOtp(email, "A", "tpl");
+    await expect(sendOtp(email, "A", "tpl")).resolves.toBe(true);
     const sentOtp = (sendEmail as jest.Mock).mock.calls[0][3].otp;
     expect(sentOtp).toMatch(/^\d{6}$/);
     expect(store.get(`otp:default:${email}`)).toBe(sentOtp);
@@ -168,13 +168,15 @@ describe("OTP", () => {
       // A second caller: its own bucket, so the throttle lets it through.
       await expect(
         sendOtp(email, "A", "tpl", "register", "5.6.7.8"),
-      ).resolves.toBeUndefined();
+      ).resolves.toBe(false);
 
       // The code the owner is holding still opens the account.
       await expect(
         verifyUserRegistrationOtp(email, firstCode, "register", "9.9.9.9"),
       ).resolves.toBeUndefined();
-      // The refusal is silent: the caller is answered exactly as a send answers.
+      // The refusal is silent to the caller: the same answer, and no second mail.
+      // What it tells the code that called it is false rather than true, so the
+      // routes can log a refusal as a refusal instead of as a send.
       expect(sendEmail).toHaveBeenCalledTimes(1);
     });
 

@@ -213,13 +213,17 @@ export const verifyUserRegistrationOtp = async (
   }
 };
 
+// Returns whether a mail actually went out. A refusal (the address already holds a
+// live code) and a send that failed both answer false, and neither may change the
+// caller's answer: the routes in front of this answer a refused send exactly as a
+// sent one, so what is left of the difference is what the log records.
 export const sendOtp = async (
   email: string,
   name: string,
   template: string,
   scope = "default",
   ip = "",
-) => {
+): Promise<boolean> => {
   const otp = crypto.randomInt(100000, 1000000).toString();
   const otpStoreKey = otpCodeKey(scope, email);
   // Claim the slot before the mail goes out, and only while it is empty. Every
@@ -241,7 +245,7 @@ export const sendOtp = async (
     // differently would say which addresses are holding one, so the caller is
     // answered exactly as a send answers and no second mail goes out. The live
     // code keeps the expiry it was written with: the refusal does not extend it.
-    return;
+    return false;
   }
   let sent = false;
   try {
@@ -264,6 +268,7 @@ export const sendOtp = async (
   // spending the caller's cooldown for it would slow its next real attempt without
   // a mail behind it.
   await redis.set(otpKey("cooldown", scope, email, ip), "true", "EX", 60);
+  return true;
 };
 
 // A password change is the moment an account takeover becomes visible, so the
