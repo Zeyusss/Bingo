@@ -222,6 +222,14 @@ const otpJudgedGuessesKey = (scope: string, email: string, generation: string) =
 const otpGuessersKey = (scope: string, email: string, generation: string) =>
   `otp_guessers:${scope}:${email}:${generation}`;
 
+// A code that has answered its whole allowance is exhausted, not gone. It stays in its
+// slot for whoever holds it, and this marker is what tells a send that the slot may be
+// replaced: without it the slot reads as live and the send is refused, which is the
+// lockout an unauthenticated caller could re-arm every cycle. Its life is the code's own
+// remaining life, so it cannot outlive the code it describes.
+const otpExhaustedKey = (scope: string, email: string, generation: string) =>
+  `otp_exhausted:${scope}:${email}:${generation}`;
+
 // How long one address's wrong guesses are remembered. Longer than a code lives, so a
 // resend does not hand the same address a new allowance.
 const CALLER_GUESS_WINDOW_SECONDS = 900;
@@ -295,6 +303,8 @@ export const verifyUserRegistrationOtp = async (
         `[auth-service] OTP guess ceiling reached: scope=${scope} code_generation=${generation} judged_guesses=${judged} addresses=${addresses}`,
       );
     }
+    // Nobody may answer this code any more, so its owner has to be able to replace it.
+    await redis.set(otpExhaustedKey(scope, email, generation), "1", "EX", counterTtl);
     throw new ValidationError(
       "Too many incorrect attempts at this code. The code that was sent to you is still valid until it expires.",
     );
@@ -332,6 +342,10 @@ export const verifyUserRegistrationOtp = async (
     // The lock is still written, and it is keyed by the guesser's own address, so it
     // throttles that caller's own requests and never the owner's.
     await redis.set(otpKey("lock", scope, email, ip), "locked", "EX", 1800);
+    // Exhausted, not deleted. The marker is what lets the owner's next send replace this
+    // code: without it the slot would read as live and the send would be refused, which
+    // is the lockout this is fixing.
+    await redis.set(otpExhaustedKey(scope, email, generation), "1", "EX", counterTtl);
     throw new ValidationError(
       "Too many incorrect attempts at this code. The code that was sent to you is still valid until it expires.",
     );
@@ -370,11 +384,26 @@ export const sendOtp = async (
     "NX",
   );
   if (!claimed) {
-    // The owner already holds a live code, and it is not this one. Answering
-    // differently would say which addresses are holding one, so the caller is
-    // answered exactly as a send answers and no second mail goes out. The live
-    // code keeps the expiry it was written with: the refusal does not extend it.
-    return false;
+    // The slot holds a code. If that code has answered its whole allowance it is
+    // exhausted and this send replaces it, because the owner must never be stranded on a
+    // code an unauthenticated caller spent. A live code is still refused, and answering
+    // differently would say which addresses are holding one, so the caller is answered
+    // exactly as a send answers and no second mail goes out.
+    //
+    // The marker goes first and its delete is the claim: only one caller can take it, so
+    // only one of two racing sends replaces the code. Between that delete and the write
+    // below the slot holds the old code with no marker, which reads as live - and that
+    // window is safe rather than absent: the old code's count is already at its ceiling,
+    // so the next wrong guess re-marks it exhausted instead of moving anything, and a
+    // correct guess in it is the owner using the code they were sent. Marker-last would
+    // be the trap, because a write that lands and a delete that fails leaves a fresh live
+    // code marked exhausted, which is the lockout itself.
+    const held = await redis.get(otpStoreKey);
+    const replaced = held
+      ? await redis.del(otpExhaustedKey(scope, email, otpGeneration(held)))
+      : 0;
+    if (!replaced) return false;
+    await redis.set(otpStoreKey, otp, "EX", OTP_TTL_SECONDS);
   }
   let sent = false;
   try {

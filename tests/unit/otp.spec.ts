@@ -354,6 +354,97 @@ describe("OTP", () => {
     ).rejects.toThrow("wait for 1 minute");
   });
 
+  describe("a code that has answered its allowance", () => {
+    // Live ones only: the double reaps an expired key when something asks about it, so a
+    // raw key listing would still show a marker whose life has run out.
+    const exhaustedKeys = () =>
+      [...store.keys()].filter(
+        (key) => key.startsWith("otp_exhausted:register:") && isLive(key),
+      );
+
+    // Two addresses, because one cannot walk the shared count to its cap on its own.
+    const exhaust = async () => {
+      store.set(`otp:register:${email}`, "123456");
+      await expect(
+        verifyUserRegistrationOtp(email, "000000", "register", "1.2.3.4"),
+      ).rejects.toThrow("2 attempts remaining");
+      await expect(
+        verifyUserRegistrationOtp(email, "000001", "register", "1.2.3.4"),
+      ).rejects.toThrow("1 attempts remaining");
+      await expect(
+        verifyUserRegistrationOtp(email, "000002", "register", "5.6.7.8"),
+      ).rejects.toThrow("still valid until it expires");
+    };
+
+    it("is marked exhausted instead of deleted, and the marker names the state", async () => {
+      await exhaust();
+
+      // The code is still in its slot: nothing was destroyed.
+      expect(store.get(`otp:register:${email}`)).toBe("123456");
+      expect(exhaustedKeys()).toHaveLength(1);
+      expect(store.get(exhaustedKeys()[0])).toBe("1");
+    });
+
+    it("is replaced by the next send, so the owner is never stranded", async () => {
+      await exhaust();
+
+      await expect(
+        sendOtp(email, "A", "tpl", "register", "9.9.9.9"),
+      ).resolves.toBe(true);
+
+      const fresh = store.get(`otp:register:${email}`);
+      expect(fresh).toMatch(/^\d{6}$/);
+      expect(fresh).not.toBe("123456");
+      // The marker described the old code, and it went with it.
+      expect(exhaustedKeys()).toHaveLength(0);
+
+      // The replacement starts the count at zero, because the generation moved.
+      await expect(
+        verifyUserRegistrationOtp(email, "000000", "register", "7.7.7.7"),
+      ).rejects.toThrow("2 attempts remaining");
+
+      // And the code the owner was sent opens the account.
+      await expect(
+        verifyUserRegistrationOtp(email, String(fresh), "register", "7.7.7.7"),
+      ).resolves.toBeUndefined();
+    });
+
+    it("is replaced once, so a second send is refused exactly as it always was", async () => {
+      await exhaust();
+
+      await expect(
+        sendOtp(email, "A", "tpl", "register", "9.9.9.9"),
+      ).resolves.toBe(true);
+      await expect(
+        sendOtp(email, "A", "tpl", "register", "9.9.9.8"),
+      ).resolves.toBe(false);
+    });
+
+    it("keeps the marker no longer than the code it describes", async () => {
+      // The code with the life a real send gives it, so the marker's expiry has something
+      // to be measured against.
+      store.set(`otp:register:${email}`, "123456");
+      expiresAt.set(`otp:register:${email}`, nowMs + 300 * 1000);
+      await expect(
+        verifyUserRegistrationOtp(email, "000000", "register", "1.2.3.4"),
+      ).rejects.toThrow("2 attempts remaining");
+      await expect(
+        verifyUserRegistrationOtp(email, "000001", "register", "1.2.3.4"),
+      ).rejects.toThrow("1 attempts remaining");
+      await expect(
+        verifyUserRegistrationOtp(email, "000002", "register", "5.6.7.8"),
+      ).rejects.toThrow("still valid until it expires");
+      expect(exhaustedKeys()).toHaveLength(1);
+      // The marker took the code's remaining life, not a window of its own.
+      expect(expiresAt.get(exhaustedKeys()[0])).toBe(expiresAt.get(`otp:register:${email}`));
+
+      // Past the code's own life, both are gone.
+      nowMs += 301 * 1000;
+      expect(isLive(`otp:register:${email}`)).toBe(false);
+      expect(exhaustedKeys()).toHaveLength(0);
+    });
+  });
+
   describe("a code that is already live", () => {
     // The send routes are unauthenticated, and the budget in front of them is
     // keyed by the caller's address (otpKey), so a caller who knows an address
