@@ -1205,15 +1205,27 @@ export const runDisputeStampSweepJob = async (
       disputes: deps.disputes as DisputeStampSweepDeps['disputes'],
       logger: deps.logger,
     });
+    // A page whose every ask the provider refused read nothing and stamped nothing. The
+    // rows keep their place and the next run asks again, so the sweep keeps its schedule,
+    // but the run is not a success: recorded as one, a provider that has stopped answering
+    // reads on the dashboard exactly like a sweep with nothing to stamp. The throw is what
+    // records it, because the run's status is the only thing the dashboard reads - a
+    // `failed` field in the details is a number nothing looks at.
+    if (swept.asked > 0 && swept.failed === swept.asked) {
+      throw new Error(
+        `[order-lifecycle] every one of the ${swept.asked} payment(s) on this page could not be read, so nothing was stamped and none of the ${swept.looked} queued refund row(s) was answered for. The rows keep their place and the next run asks again.`
+      );
+    }
     return { details: { ...swept } };
   } catch (error: any) {
     // The read or the write failing leaves every row where it was and the next run to try
-    // again; a provider client that cannot be asked at all is recorded as a failed run so
-    // the dashboard can tell a sweep that stamps nothing from one that is not running.
+    // again. It is thrown on rather than turned into details, because `trackedRun` records
+    // the run's status from what this returns and a run that read nothing is not a
+    // success: details saying `failed` is a field nothing on the dashboard reads.
     deps.logger.error(
       `[order-lifecycle] dispute stamp sweep failed: ${String(error?.message ?? error)}`
     );
-    return { details: { failed: true } };
+    throw error;
   }
 };
 

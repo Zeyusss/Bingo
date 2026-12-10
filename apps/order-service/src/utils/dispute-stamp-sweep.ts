@@ -210,13 +210,13 @@ const disputeReader = (deps: DisputeStampSweepDeps): DisputeStampSweepDeps["disp
 export const stampDisputesTheWebhookMissed = async (
   deps: DisputeStampSweepDeps,
   options: { page?: number } = {}
-): Promise<{ looked: number; stamped: number; asked: number; won: number }> => {
+): Promise<{ looked: number; stamped: number; asked: number; won: number; failed: number }> => {
   const page = options.page ?? DISPUTE_STAMP_SWEEP_PAGE;
   const now = deps.now ? deps.now() : new Date();
   const disputes = disputeReader(deps);
 
   const queued = await disputeStampSweepPage(deps, page);
-  if (queued.length === 0) return { looked: 0, stamped: 0, asked: 0, won: 0 };
+  if (queued.length === 0) return { looked: 0, stamped: 0, asked: 0, won: 0, failed: 0 };
 
   // The provider is asked once per payment: orders of one intent share their disputes,
   // and a stamp is written by the payment, so one answer covers every order on it.
@@ -231,6 +231,10 @@ export const stampDisputesTheWebhookMissed = async (
   let stamped = 0;
   let asked = 0;
   let won = 0;
+  // The asks the provider refused. Counted because a page where every ask failed read
+  // nothing and stamped nothing: the caller has to be able to tell that run from one that
+  // asked and found nothing to stamp, and the counts are the only thing that can.
+  let failed = 0;
   // The rows a run asked about and left in the filter. They are marked as asked in one
   // write at the end, which is what makes the next page start past them.
   const askedAndLeft: string[] = [];
@@ -251,6 +255,7 @@ export const stampDisputesTheWebhookMissed = async (
       deps.logger.warning(
         `[dispute-stamp-sweep] could not read disputes for payment ${intentId}: ${String(error?.message ?? error)}. The orders on it keep their place in the queue.`
       );
+      failed += 1;
       askedAndLeft.push(...orderIds);
       continue;
     }
@@ -323,7 +328,7 @@ export const stampDisputesTheWebhookMissed = async (
   }
 
   deps.logger.info(
-    `[dispute-stamp-sweep] ${queued.length} queued refund row(s), ${asked} payment(s) asked, ${stamped} order(s) stamped, ${won} payment(s) whose dispute was won.`
+    `[dispute-stamp-sweep] ${queued.length} queued refund row(s), ${asked} payment(s) asked (${failed} unreadable), ${stamped} order(s) stamped, ${won} payment(s) whose dispute was won.`
   );
-  return { looked: queued.length, stamped, asked, won };
+  return { looked: queued.length, stamped, asked, won, failed };
 };
