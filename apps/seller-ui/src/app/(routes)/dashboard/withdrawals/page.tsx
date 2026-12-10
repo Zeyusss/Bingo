@@ -18,6 +18,7 @@ import { formatEgp } from "@packages/utils/currency";
 import { coolingSentence, destinationVerificationWait } from "@packages/utils/seller-payout-destinations";
 import { withdrawalCeiling } from "@packages/utils/seller-withdrawal-ceiling";
 import { SETTLEMENT_WINDOW_SOURCE_BY_TYPE } from "@packages/utils/seller-withdrawal";
+import { storedDirectionOf } from "@packages/utils/withdrawal-direction";
 
 /**
  * The rows behind the figures. `getSellerWallet` already sends the last page of the same
@@ -92,11 +93,8 @@ export const statementLabelOf = (type?: string | null): string => {
  */
 export type StatementDirection = "credit" | "debit" | "unknown";
 
-export const statementDirectionOf = (value?: string | null): StatementDirection => {
-  if (value === "credit") return "credit";
-  if (value === "debit") return "debit";
-  return "unknown";
-};
+export const statementDirectionOf = (value?: string | null): StatementDirection =>
+  storedDirectionOf(value) ?? "unknown";
 
 /** The sign each direction takes. An unknown one takes none: it is not a claim either way. */
 const STATEMENT_SIGN: Record<StatementDirection, string> = {

@@ -4,7 +4,9 @@ import {
   statementAmountOf,
   statementLabelOf,
   statementNoteOf,
+  statementToneOf,
 } from "../../apps/seller-ui/src/app/(routes)/dashboard/withdrawals/page";
+import { STATEMENT_DIRECTIONS } from "../../packages/utils/withdrawal-direction";
 
 // The list under the figures is only honest if every movement the ledger can write has a
 // readable name here. The app cannot import SELLER_ENTRY (that file reaches Prisma), so the
@@ -55,6 +57,20 @@ describe("statementAmountOf", () => {
     expect(statementAmountOf({ direction: "debit", amountMinor: 18000 }, "EGP")).toBe(
       "-180.00 EGP",
     );
+  });
+
+  // The row that matters: a direction the set does not contain. A third word must not be
+  // signed as a credit - the seller reads the sign as "money came in" - and it must not wear
+  // a credit's ink either, which is the same claim in a second channel.
+  it("prints no sign and wears neutral ink for a direction the set does not contain", () => {
+    for (const direction of ["transfer", "", "DEBIT", "Credit", undefined]) {
+      expect(statementAmountOf({ direction, amountMinor: 18000 }, "EGP")).toBe("180.00 EGP");
+      expect(statementToneOf({ direction })).toBe("text-gray-500");
+    }
+  });
+
+  it("keeps the set closed to the two words the ledger writes", () => {
+    expect([...STATEMENT_DIRECTIONS]).toEqual(["credit", "debit"]);
   });
 
   it("never prints a minus twice when the stored amount is negative", () => {
