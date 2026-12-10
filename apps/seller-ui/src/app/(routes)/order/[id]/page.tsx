@@ -8,6 +8,7 @@ import { updateStatusMessage } from "apps/seller-ui/src/shared/utils/update-stat
 import { shortOrderId } from "apps/seller-ui/src/shared/utils/short-order-id";
 import { orderPaymentSummary } from "apps/seller-ui/src/shared/utils/order-payment-summary";
 import { DELIVERY_STEPS, deliveryProgressOf } from "@packages/utils/delivery-status";
+import type { DerivedOrderState } from "@packages/utils/order-state";
 import DeliveryProgress from "packages/ui/components/delivery-progress";
 
 interface OrderItem {
@@ -44,18 +45,11 @@ interface Order {
   // audience. The money block answers "is this paid" and "what state is it in" from here
   // rather than from the columns: apps/seller-service reads no events at all, so this is
   // the only way the seller's page can see the same answer the buyer's page sees.
-  state?: {
-    status: string | null;
-    deliveryStatus: string | null;
-    moneyState: string;
-    headline: string;
-    paymentTerms: "cod" | "prepaid" | null;
-    refundedMinor: number;
-    problemOpen: boolean;
-    problemResolved: boolean;
-    caseOpen: boolean;
-    unknownKinds: string[];
-  } | null;
+  //
+  // Typed as the fold's own answer, not as a copy of it: a hand-written copy drifted the
+  // moment the fold grew a money state the copy did not know, and the page went on
+  // compiling against a shape nothing produces.
+  state?: DerivedOrderState | null;
   stateKnown?: boolean;
   total: number;
   discountAmount: number;
