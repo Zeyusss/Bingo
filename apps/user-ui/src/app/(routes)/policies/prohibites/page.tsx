@@ -40,8 +40,8 @@ export default function Home() {
   return (
     <div className="flex">
       
-      <nav className="fixed left-0 top-30 w-[21%] p-4 rounded-lg  h-screen ">
-        <h3 className="font-bold mb-3 text-2xl text-gray-700">Contents</h3>
+      <nav aria-label="Contents" className="fixed left-0 top-30 w-[21%] p-4 rounded-lg  h-screen ">
+        <p className="font-bold mb-3 text-2xl text-gray-700">Contents</p>
         <ul className="space-y-2">
        
           {sections.map((item) => (
@@ -73,7 +73,7 @@ export default function Home() {
       <main className="ml-[22%] space-y-12 scroll-smooth">
         <img src="/assets/prohibites-612x612.jpg" alt="" className="w-[100%] h-[5%] rounded-lg " />
      {/* <div className="bg-[url('/assets/prohibites-612x612.jpg')] bg-cover bg-center w-[100%] h-96 rounded-lg shadow-lg mb-8 flex flex-col items-start justify-center gap-10"> */}
-  <h1 className="text-[80px] text-white font-bold drop-shadow-lg ml-20"></h1> 
+  <p className="text-[80px] text-white font-bold drop-shadow-lg ml-20"></p>
  <div> <p className="text-gray-400 ml-20 "><span className="text-white"></span></p>
  {/* </div> */}
 </div>
