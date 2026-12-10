@@ -111,6 +111,10 @@ export default function CaseRefundPanel({ orderId, orderRef, orderStatus }: { or
   const [reopen, setReopen] = useState<ReopenState>(null);
   const [reopening, setReopening] = useState(false);
   const [reopenNote, setReopenNote] = useState<string | null>(null);
+  // Set when the re-read after a payout fails. The payout landed, so the note below is
+  // certainly true, but the reopen block above it is the answer the server gave before
+  // the write - and a screen that does not know the state must not state it.
+  const [refreshFailed, setRefreshFailed] = useState(false);
   const [orderStamp, setOrderStamp] = useState<{
     status?: string | null;
     reconciliationKind?: string | null;
@@ -244,6 +248,7 @@ export default function CaseRefundPanel({ orderId, orderRef, orderStatus }: { or
         setOrderRefundStatus(fresh?.data?.orderRefundStatus ?? null);
       } catch {
         // The payout is recorded either way; this only refreshes what the screen reads next.
+        setRefreshFailed(true);
       }
     } catch (err: any) {
       const status = err?.response?.status;
@@ -491,7 +496,14 @@ export default function CaseRefundPanel({ orderId, orderRef, orderStatus }: { or
             click, from the server's own rule: a button that fails after it is pressed
             is the thing this control must not be. Not drawn when the server sent no answer:
             a heading with no sentence under it says nothing. */}
-        {row.decidedAt && reopen && (
+        {refreshFailed ? (
+          <div className="mt-2 mb-5 border-t border-gray-700 pt-5">
+            <p className="text-sm text-amber-300" role="status">
+              The case could not be re-read after the payout was recorded, so the figures above may be
+              out of date until the page is reloaded.
+            </p>
+          </div>
+        ) : row.decidedAt && reopen && (
           <div className="mt-2 mb-5 border-t border-gray-700 pt-5">
             <h3 className="text-sm font-semibold text-gray-200 mb-2">This case is decided</h3>
             {reopen && !reopen.available ? (

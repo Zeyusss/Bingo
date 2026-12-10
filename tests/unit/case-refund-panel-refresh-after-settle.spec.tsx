@@ -84,18 +84,35 @@ it("re-reads the case after the payout lands, so the controls that depend on its
   expect(screen.queryByText(/Cannot be reopened/)).toBeNull();
 });
 
-it("still reports the payout as recorded when the re-read itself fails", async () => {
+it("still reports the payout as recorded when the re-read itself fails, and stops stating what it no longer knows", async () => {
   getMock
-    .mockResolvedValueOnce(body(handCase(), { reopen: { available: false, refusal: null } }))
+    .mockResolvedValueOnce(
+      body(handCase(), {
+        reopen: {
+          available: false,
+          refusal: { code: "CASE_NOT_REOPENABLE", message: "A case that is manual_pending cannot be reopened." },
+        },
+      })
+    )
     .mockRejectedValueOnce(new Error("read failed"));
   postMock.mockResolvedValue({ data: {} });
 
   render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
-  await waitFor(() => expect(screen.getByText("I paid this by hand")).toBeTruthy());
+  await waitFor(() => expect(screen.getByText(/Cannot be reopened/)).toBeTruthy());
   await payByHand();
 
+  // The payout landed, so its note stays.
   await waitFor(() => expect(screen.getByText(/Recorded\./)).toBeTruthy());
   expect(screen.queryByText(/The payout was not recorded/)).toBeNull();
+  // The refusal was the answer before the write. With the re-read failed the panel no
+  // longer knows it, so it must not say it: one line takes its place instead.
+  const warning = await screen.findByText(/could not be re-read after the payout was recorded/);
+  // The stale thing is the amount cell above this line, so the line has to point at it:
+  // a warning that points away from the figure it warns about is worse than none on a
+  // money screen. Asserting the direction is the whole point of the sentence.
+  expect(warning.textContent).toMatch(/figures above may be out of date/);
+  expect(warning.textContent).not.toMatch(/below/);
+  expect(screen.queryByText(/Cannot be reopened/)).toBeNull();
 });
 
 it("takes the settled figures from the re-read, not the ones the panel priced before the write", async () => {
