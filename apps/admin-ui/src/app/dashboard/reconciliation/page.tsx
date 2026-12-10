@@ -36,6 +36,7 @@ import {
 } from "@packages/utils/reconciliation-chargeback";
 import { AlertTriangle, ChevronLeft, ChevronRight, Copy, RefreshCw } from "lucide-react";
 import axiosInstance from "apps/admin-ui/src/utils/axiosInstance";
+import { useIsNarrowQueue } from "apps/admin-ui/src/hooks/useIsNarrowQueue";
 
 const PAGE_SIZE = 20;
 
@@ -243,6 +244,8 @@ const orderDate = (stamp: string) => {
 
 const ReconciliationQueuePage = () => {
   const [rows, setRows] = useState<ReconciliationQueueRow[]>([]);
+  // Below the breakpoint the queue is a stack of blocks, not a table with a pinned column.
+  const narrow = useIsNarrowQueue();
   const [page, setPage] = useState(1);
   const [total, setTotal] = useState(0);
   const [totalPages, setTotalPages] = useState(1);
@@ -430,6 +433,289 @@ const ReconciliationQueuePage = () => {
     }
   };
 
+  // The order reference, its date and its own reason sentence. One copy, rendered by the
+  // table's first cell and by the narrow block, so the two cannot drift apart.
+  const orderRef = (row: ReconciliationQueueRow, stacked = false) => (
+    <>
+      {/* The order id is the way to see what happened to the money,
+          and the 409s name the provider and the amount, so the order
+          has to be one click away. The tail is what a person reads;
+          the full id is on hover and one click away for pasting. */}
+      <div className="flex items-center gap-2">
+        <Link
+          href={`/order/${row.id}`}
+          title={row.id}
+          className="font-mono text-xs text-blue-700 hover:underline"
+        >
+          {row.id.slice(-6)}
+        </Link>
+        <button
+          onClick={() => void copyId(row.id)}
+          title={`Copy the full order id (${row.id})`}
+          aria-label={`Copy the full order id (${row.id})`}
+          className="rounded border border-gray-200 p-0.5 text-gray-400 hover:border-gray-300 hover:text-gray-700"
+        >
+          <Copy size={12} />
+        </button>
+        {copied === row.id && (
+          <span className="text-xs text-green-700">Copied</span>
+        )}
+      </div>
+      <div className="mt-0.5 whitespace-nowrap text-xs text-gray-500">
+        {orderDate(row.createdAt)}
+      </div>
+      {/* A lost-chargeback row says the same thing in the action cell,
+          in a column wide enough to read. Printing it here too put a
+          13-line sliver beside the sentence that repeats it. */}
+      {ownReason(row) && !offersChargebackClose(row) && (
+        <div className={stacked ? "mt-2 text-sm text-gray-600" : "mt-1 max-w-xs text-xs text-gray-500"}>
+          {ownReason(row)}
+        </div>
+      )}
+    </>
+  );
+
+  // The five facts before the decision, one renderer each, the way the decision cell already
+  // works: `stacked` picks the narrow anatomy (a labelled pair inside the block) and the default
+  // picks the table's cell. One function per fact is what stops the two widths disagreeing about
+  // the same number - this cut had the table printing the wait as bare coloured text and the block
+  // printing it as a pill, which is two meanings for one figure in the change whose whole point is
+  // the narrow width.
+  const buyerCell = (row: ReconciliationQueueRow, stacked = false) =>
+    stacked ? (
+      <div>
+        <dt className="text-xs uppercase tracking-wide text-gray-500">Buyer</dt>
+        <dd className="text-sm text-gray-900">{row.user?.name ?? "No buyer"}</dd>
+      </div>
+    ) : (
+      <td className="max-w-[8rem] truncate px-4 py-3" title={row.user?.name ?? "No buyer"}>
+        {row.user?.name ?? "No buyer"}
+      </td>
+    );
+
+  const shopCell = (row: ReconciliationQueueRow, stacked = false) =>
+    stacked ? (
+      <div>
+        <dt className="text-xs uppercase tracking-wide text-gray-500">Shop</dt>
+        <dd className="text-sm text-gray-900">{row.shop?.name ?? "-"}</dd>
+      </div>
+    ) : (
+      <td className="max-w-[8rem] truncate px-4 py-3" title={row.shop?.name ?? ""}>
+        {row.shop?.name ?? "-"}
+      </td>
+    );
+
+  const totalCell = (row: ReconciliationQueueRow, stacked = false) =>
+    stacked ? (
+      <div>
+        <dt className="text-xs uppercase tracking-wide text-gray-500">Total</dt>
+        <dd className="whitespace-nowrap text-base font-semibold tabular-nums text-gray-900">
+          {money(row.total)}
+        </dd>
+      </div>
+    ) : (
+      <td className="whitespace-nowrap px-4 py-3">{money(row.total)}</td>
+    );
+
+  const methodCell = (row: ReconciliationQueueRow, stacked = false) =>
+    stacked ? (
+      <div>
+        <dt className="text-xs uppercase tracking-wide text-gray-500">Method</dt>
+        <dd className="text-sm text-gray-900">{methodLabel(row.paymentMethod)}</dd>
+      </div>
+    ) : (
+      <td className="whitespace-nowrap px-4 py-3">{methodLabel(row.paymentMethod)}</td>
+    );
+
+  // The wait is the one fact that changes shape rather than only wrapping: a pill needs room
+  // beside it, so the block gets the pill and the table keeps the bare figure. The number, the
+  // colour rule and the unit are the same call in both.
+  const waitingCell = (row: ReconciliationQueueRow, stacked = false) =>
+    stacked ? (
+      <div>
+        <dt className="text-xs uppercase tracking-wide text-gray-500">Waiting</dt>
+        <dd className="mt-0.5">
+          <span
+            className={`inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium tabular-nums ${
+              isOldest(row.needsReconciliationAt)
+                ? "bg-amber-50 text-amber-800"
+                : "bg-gray-100 text-gray-700"
+            }`}
+          >
+            {waitingFor(row.needsReconciliationAt)}
+          </span>
+        </dd>
+      </div>
+    ) : (
+      <td
+        className={`whitespace-nowrap px-4 py-3 font-medium tabular-nums ${
+          isOldest(row.needsReconciliationAt) ? "text-gray-900" : "text-gray-600"
+        }`}
+      >
+        {waitingFor(row.needsReconciliationAt)}
+      </td>
+    );
+
+  // Everything the row's decision cell says, and the control it carries. `stacked` is the
+  // narrow anatomy: the sentences run the full width of the block instead of being capped at
+  // the column's 18rem, and the control sits at the block's left edge because there is no
+  // column edge to line up with any more.
+  const rowAction = (row: ReconciliationQueueRow, stacked = false) => {
+    const align = stacked ? "items-start" : "items-end";
+    const note = stacked ? "max-w-none" : "max-w-[18rem]";
+    const noteText = stacked ? "text-xs" : "text-[11px]";
+    return (
+      <>
+      {/* Rows 482 and 483. The lost-claim sentence is too long for the
+          Order column - but a title attribute puts it out of reach of a
+          touch screen and a keyboard, which is the fault row 1059 named
+          for the actions. So the row says the state in a line and the
+          sentence as visible text under it, the same way each action
+          carries its reason, and on this row it carries the action's
+          reason too rather than repeating it in a second paragraph. The
+          Order column keeps the id and the date, and nothing else. */}
+      {/* Row 1184. The stamped sentence, in the cell where the action is,
+          because it is the reason the action exists: the order did not
+          complete, the money was kept, and a person decides. It is the
+          shared constant rather than a second wording, so the row and the
+          order cannot disagree. The generic note under the button stays on
+          these rows too - that is about what pressing it does - and the
+          button names both blocks. */}
+      {isCompletionRefusedReconciliation(row) && (
+        <div
+          id={`completion-refused-why-${row.id}`}
+          className={`mb-1 ${note} ${noteText} leading-snug text-gray-500`}
+        >
+          <span className="block font-medium text-gray-700">
+            The order did not complete
+          </span>
+          {COMPLETION_REFUSED_RECONCILIATION_REASON}
+        </div>
+      )}
+      {isLostClaimReconciliation(row) && (
+        <div
+          id={`lost-claim-why-${row.id}`}
+          className={`mb-1 ${note} ${noteText} leading-snug text-gray-500`}
+        >
+          <span className="block font-medium text-gray-700">
+            Completion did not go through
+          </span>
+          {LOST_CLAIM_ROW_SENTENCE}
+        </div>
+      )}
+      {offersChargebackClose(row) ? (
+        <div className={`flex flex-col ${align} gap-1`}>
+          <button
+            onClick={() => openChargeback(row)}
+            disabled={clearing === row.id}
+            aria-describedby={`action-why-${row.id}`}
+            className="inline-flex items-center gap-2 whitespace-nowrap rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700 focus:bg-red-700 disabled:opacity-50"
+          >
+            <AlertTriangle size={14} />
+            {clearing === row.id
+              ? "Recording..."
+              : chargebackCloseLabel(chargebackCloseAsksProvider(row))}
+          </button>
+          <p
+            id={`action-why-${row.id}`}
+            className={`${note} ${noteText} leading-snug text-gray-500`}
+          >
+            {chargebackCloseNote(chargebackCloseAsksProvider(row))}
+          </p>
+        </div>
+      ) : rowMoney(row) === "full" ? (
+        <div className={`flex flex-col ${align} gap-1`}>
+          <button
+            onClick={() => void clear(row, "close")}
+            disabled={clearing === row.id}
+            aria-describedby={`action-why-${row.id}`}
+            className="inline-flex items-center gap-2 whitespace-nowrap rounded-lg border border-gray-300 px-3 py-1.5 text-xs font-medium text-gray-700 hover:border-gray-900 hover:bg-gray-900 hover:text-white focus:border-gray-900 focus:bg-gray-900 focus:text-white disabled:opacity-50"
+          >
+            {clearing === row.id ? "Closing..." : "Close as refunded"}
+          </button>
+          <p
+            id={`action-why-${row.id}`}
+            className={`${note} ${noteText} leading-snug text-gray-500`}
+          >
+            The money has already gone back in full, so this closes the order as
+            Cancelled. Nothing is completed and no money is moved.
+          </p>
+        </div>
+      ) : rowMoney(row) === "partial" ? (
+        <div className={`flex flex-col ${align} gap-1`}>
+          <span className="whitespace-nowrap text-xs font-semibold text-gray-900">Refunded in part</span>
+          <p className={`${note} ${noteText} leading-snug text-gray-500`}>
+            The money came back in part, so the order is still open: closing it
+            would say the buyer got all of it back.
+          </p>
+        </div>
+      ) : rowMoney(row) === "onRecord" ? (
+        <div className={`flex flex-col ${align} gap-1`}>
+          <span className="whitespace-nowrap text-xs font-semibold text-gray-900">
+            {onRecordLabel(row)}
+          </span>
+          <p className={`${note} ${noteText} leading-snug text-gray-500`}>
+            {onRecordRefusal(row)}
+          </p>
+        </div>
+      ) : decisionOwedOnExpiryQueue(row) ? (
+        <div className={`flex flex-col ${align} gap-1`}>
+          <span className="whitespace-nowrap text-xs font-semibold text-gray-900">
+            Decision owed
+          </span>
+          <p
+            id={`expiry-decision-owed-${row.id}`}
+            className={`${note} ${noteText} leading-snug text-gray-500`}
+          >
+            {decisionOwedSentence(row)}{" "}
+            {/* The path used to be prose in this note. At 166px wide the path
+                alone measured 170px, so it always broke mid-word as
+                "/dashboard/reconciliation-" then "work:" - unreadable,
+                uncopyable and unclickable. A link is all three. */}
+            <Link
+              href="/dashboard/reconciliation-work"
+              className="font-medium text-gray-900 underline underline-offset-2 hover:text-black focus:text-black"
+            >
+              Open the expiry queue
+            </Link>
+          </p>
+        </div>
+      ) : (
+        <div className={`flex flex-col ${align} gap-1`}>
+          <button
+            onClick={() => void clear(row)}
+            disabled={clearing === row.id}
+            // On a lost-claim row the paragraph above already carries what
+            // this button does, so the button names it instead of printing a
+            // second block under itself.
+            aria-describedby={
+              isCompletionRefusedReconciliation(row)
+                ? `completion-refused-why-${row.id} action-why-${row.id}`
+                : isLostClaimReconciliation(row)
+                  ? `lost-claim-why-${row.id}`
+                  : `action-why-${row.id}`
+            }
+            className="inline-flex items-center gap-2 whitespace-nowrap rounded-lg border border-gray-300 px-3 py-1.5 text-xs font-medium text-gray-700 hover:border-gray-900 hover:bg-gray-900 hover:text-white focus:border-gray-900 focus:bg-gray-900 focus:text-white disabled:opacity-50"
+          >
+            {clearing === row.id ? "Completing..." : "Complete order"}
+          </button>
+          {!isLostClaimReconciliation(row) && (
+            <p
+              id={`action-why-${row.id}`}
+              className={`${note} ${noteText} leading-snug text-gray-500`}
+            >
+              This asks the payment provider first. If the buyer has already been
+              paid back in full, the order is closed as Cancelled, not completed.
+              Otherwise it checks the units again and, if they are back, completes
+              the order and clears the stamp.
+            </p>
+          )}
+        </div>
+      )}
+      </>
+    );
+  };
+
   return (
     <div className="p-6">
       <div className="flex items-start justify-between gap-4">
@@ -474,6 +760,52 @@ const ReconciliationQueuePage = () => {
         </div>
       ) : (
         <>
+          {/* The narrow anatomy: one block per row, every fact at the card's full width and
+              the decision inside the block. The table below is the wide anatomy and is not
+              rendered at all here - two copies of these controls in one document would be two
+              tab stops and two ids for the same aria-describedby. */}
+          {narrow && (
+            <div className="mt-6 space-y-3">
+              {loading && (
+                <div className="rounded-xl border border-gray-200 bg-white px-6 py-8 text-center text-sm text-gray-500">
+                  Reading the queue...
+                </div>
+              )}
+              {!loading && error && (
+                <div className="rounded-xl border border-gray-200 bg-white px-6 py-8 text-center text-sm text-red-600">
+                  {error}
+                </div>
+              )}
+              {!loading &&
+                !error &&
+                rows.map((row) => (
+                  <div
+                    key={row.id}
+                    data-testid={`reconciliation-block-${row.id}`}
+                    className="rounded-xl border border-gray-200 bg-white p-4"
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      {/* The label the table gets from its header. It is the one fact on the row
+                          a person reads out loud, and the block was the only place it had none. */}
+                      <div className="min-w-0">
+                        <div className="text-xs uppercase tracking-wide text-gray-500">Order</div>
+                        {orderRef(row, true)}
+                      </div>
+                      <dl className="shrink-0 text-right">{totalCell(row, true)}</dl>
+                    </div>
+                    <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2">
+                      {buyerCell(row, true)}
+                      {shopCell(row, true)}
+                      {methodCell(row, true)}
+                      {waitingCell(row, true)}
+                    </dl>
+                    <div className="mt-3 border-t border-gray-100 pt-3">{rowAction(row, true)}</div>
+                  </div>
+                ))}
+            </div>
+          )}
+
+          {!narrow && (
           <div className="mt-6 overflow-x-auto rounded-xl border border-gray-200 bg-white">
             <table className="min-w-full text-sm">
               <thead className="bg-gray-50 text-left text-gray-600">
@@ -504,7 +836,7 @@ const ReconciliationQueuePage = () => {
                       is the width the sentence was already capped at, so the floor states
                       what the cell needed rather than inventing a number. The header cell is
                       pinned with it, or the columns would scroll under a gap in the header. */}
-                  <th className="sticky right-0 z-10 min-w-[18rem] border-l border-gray-100 bg-gray-50 px-4 py-3 font-medium">Action</th>
+                  <th className="sticky right-0 z-10 min-w-[18rem] border-l border-gray-100 bg-gray-50 px-4 py-3 font-medium">Decision</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100">
@@ -527,83 +859,13 @@ const ReconciliationQueuePage = () => {
                   rows.map((row) => (
                     <tr key={row.id}>
                       <td className="px-4 py-3">
-                        {/* The order id is the way to see what happened to the money,
-                            and the 409s name the provider and the amount, so the order
-                            has to be one click away. The tail is what a person reads;
-                            the full id is on hover and one click away for pasting. */}
-                        <div className="flex items-center gap-2">
-                          <Link
-                            href={`/order/${row.id}`}
-                            title={row.id}
-                            className="font-mono text-xs text-blue-700 hover:underline"
-                          >
-                            {row.id.slice(-6)}
-                          </Link>
-                          <button
-                            onClick={() => void copyId(row.id)}
-                            title={`Copy the full order id (${row.id})`}
-                            aria-label={`Copy the full order id (${row.id})`}
-                            className="rounded border border-gray-200 p-0.5 text-gray-400 hover:border-gray-300 hover:text-gray-700"
-                          >
-                            <Copy size={12} />
-                          </button>
-                          {copied === row.id && (
-                            <span className="text-xs text-green-700">Copied</span>
-                          )}
-                        </div>
-                        <div className="mt-0.5 whitespace-nowrap text-xs text-gray-500">
-                          {orderDate(row.createdAt)}
-                        </div>
-                        {/* A lost-chargeback row says the same thing in the action cell,
-                            in a column wide enough to read. Printing it here too put a
-                            13-line sliver beside the sentence that repeats it. */}
-                        {ownReason(row) && !offersChargebackClose(row) && (
-                          <div className="mt-1 max-w-xs text-xs text-gray-500">
-                            {ownReason(row)}
-                          </div>
-                        )}
+                        {orderRef(row)}
                       </td>
-                      {/* Same treatment as the shop: one line, cut off, whole name on
-                          hover. "No buyer recorded" said the same thing as "No buyer"
-                          and wrapped doing it.
-                          Capped at 8rem, not 12rem: two 12rem columns took 384px of a
-                          1046px table and squeezed the reason column into five lines on
-                          the long-buyer-and-long-shop fixture, which is the realistic
-                          one. 8rem truncates the same values and the rows stay one line. */}
-                      <td
-                        className="max-w-[8rem] truncate px-4 py-3"
-                        title={row.user?.name ?? "No buyer"}
-                      >
-                        {row.user?.name ?? "No buyer"}
-                      </td>
-                      {/* A long shop name cuts off with the whole of it on hover:
-                          overflowing is worse, and wrapping makes the row taller. */}
-                      <td
-                        className="max-w-[8rem] truncate px-4 py-3"
-                        title={row.shop?.name ?? ""}
-                      >
-                        {row.shop?.name ?? "-"}
-                      </td>
-                      {/* The figure is one amount, so it must not break across
-                          lines: at 1280 with long buyer and shop names beside it this
-                          cell had room for "12,345.67" and put "EGP" on the next line,
-                          on the screen whose whole job is comparing amounts. No fixed
-                          width - the cell takes what the figure needs and the columns
-                          that already truncate give up the difference. */}
-                      <td className="whitespace-nowrap px-4 py-3">{money(row.total)}</td>
-                      <td className="whitespace-nowrap px-4 py-3">
-                        {methodLabel(row.paymentMethod)}
-                      </td>
-                      {/* One line per value, digits lined up down the column: "5 d
-                          20 h" wrapped and left a lone "h" on three rows when the
-                          column kept its old width. */}
-                      <td
-                        className={`whitespace-nowrap px-4 py-3 font-medium tabular-nums ${
-                          isOldest(row.needsReconciliationAt) ? "text-gray-900" : "text-gray-600"
-                        }`}
-                      >
-                        {waitingFor(row.needsReconciliationAt)}
-                      </td>
+                      {buyerCell(row)}
+                      {shopCell(row)}
+                      {totalCell(row)}
+                      {methodCell(row)}
+                      {waitingCell(row)}
                       {/* Rows 1058 and 1059. Three actions used to be drawn
                           identically - same outline, same AlertTriangle - so the one
                           that writes money off to the bank looked exactly like the
@@ -619,158 +881,14 @@ const ReconciliationQueuePage = () => {
                           to the card's right edge so it is on screen at 1024, where the
                           six cells before it are wider than the card. */}
                       <td className="sticky right-0 z-10 min-w-[18rem] border-l border-gray-100 bg-white px-4 py-3 text-right">
-                        {/* Rows 482 and 483. The lost-claim sentence is too long for the
-                            Order column - but a title attribute puts it out of reach of a
-                            touch screen and a keyboard, which is the fault row 1059 named
-                            for the actions. So the row says the state in a line and the
-                            sentence as visible text under it, the same way each action
-                            carries its reason, and on this row it carries the action's
-                            reason too rather than repeating it in a second paragraph. The
-                            Order column keeps the id and the date, and nothing else. */}
-                        {/* Row 1184. The stamped sentence, in the cell where the action is,
-                            because it is the reason the action exists: the order did not
-                            complete, the money was kept, and a person decides. It is the
-                            shared constant rather than a second wording, so the row and the
-                            order cannot disagree. The generic note under the button stays on
-                            these rows too - that is about what pressing it does - and the
-                            button names both blocks. */}
-                        {isCompletionRefusedReconciliation(row) && (
-                          <div
-                            id={`completion-refused-why-${row.id}`}
-                            className="mb-1 max-w-[18rem] text-[11px] leading-snug text-gray-500"
-                          >
-                            <span className="block font-medium text-gray-700">
-                              The order did not complete
-                            </span>
-                            {COMPLETION_REFUSED_RECONCILIATION_REASON}
-                          </div>
-                        )}
-                        {isLostClaimReconciliation(row) && (
-                          <div
-                            id={`lost-claim-why-${row.id}`}
-                            className="mb-1 max-w-[18rem] text-[11px] leading-snug text-gray-500"
-                          >
-                            <span className="block font-medium text-gray-700">
-                              Completion did not go through
-                            </span>
-                            {LOST_CLAIM_ROW_SENTENCE}
-                          </div>
-                        )}
-                        {offersChargebackClose(row) ? (
-                          <div className="flex flex-col items-end gap-1">
-                            <button
-                              onClick={() => openChargeback(row)}
-                              disabled={clearing === row.id}
-                              aria-describedby={`action-why-${row.id}`}
-                              className="inline-flex items-center gap-2 whitespace-nowrap rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700 focus:bg-red-700 disabled:opacity-50"
-                            >
-                              <AlertTriangle size={14} />
-                              {clearing === row.id
-                                ? "Recording..."
-                                : chargebackCloseLabel(chargebackCloseAsksProvider(row))}
-                            </button>
-                            <p
-                              id={`action-why-${row.id}`}
-                              className="max-w-[18rem] text-[11px] leading-snug text-gray-500"
-                            >
-                              {chargebackCloseNote(chargebackCloseAsksProvider(row))}
-                            </p>
-                          </div>
-                        ) : rowMoney(row) === "full" ? (
-                          <div className="flex flex-col items-end gap-1">
-                            <button
-                              onClick={() => void clear(row, "close")}
-                              disabled={clearing === row.id}
-                              aria-describedby={`action-why-${row.id}`}
-                              className="inline-flex items-center gap-2 whitespace-nowrap rounded-lg border border-gray-300 px-3 py-1.5 text-xs font-medium text-gray-700 hover:border-gray-900 hover:bg-gray-900 hover:text-white focus:border-gray-900 focus:bg-gray-900 focus:text-white disabled:opacity-50"
-                            >
-                              {clearing === row.id ? "Closing..." : "Close as refunded"}
-                            </button>
-                            <p
-                              id={`action-why-${row.id}`}
-                              className="max-w-[18rem] text-[11px] leading-snug text-gray-500"
-                            >
-                              The money has already gone back in full, so this closes the order as
-                              Cancelled. Nothing is completed and no money is moved.
-                            </p>
-                          </div>
-                        ) : rowMoney(row) === "partial" ? (
-                          <div className="flex flex-col items-end gap-1">
-                            <span className="whitespace-nowrap text-xs font-semibold text-gray-900">Refunded in part</span>
-                            <p className="max-w-[18rem] text-[11px] leading-snug text-gray-500">
-                              The money came back in part, so the order is still open: closing it
-                              would say the buyer got all of it back.
-                            </p>
-                          </div>
-                        ) : rowMoney(row) === "onRecord" ? (
-                          <div className="flex flex-col items-end gap-1">
-                            <span className="whitespace-nowrap text-xs font-semibold text-gray-900">
-                              {onRecordLabel(row)}
-                            </span>
-                            <p className="max-w-[18rem] text-[11px] leading-snug text-gray-500">
-                              {onRecordRefusal(row)}
-                            </p>
-                          </div>
-                        ) : decisionOwedOnExpiryQueue(row) ? (
-                          <div className="flex flex-col items-end gap-1">
-                            <span className="whitespace-nowrap text-xs font-semibold text-gray-900">
-                              Decision owed
-                            </span>
-                            <p
-                              id={`expiry-decision-owed-${row.id}`}
-                              className="max-w-[18rem] text-[11px] leading-snug text-gray-500"
-                            >
-                              {decisionOwedSentence(row)}{" "}
-                              {/* The path used to be prose in this note. At 166px wide the path
-                                  alone measured 170px, so it always broke mid-word as
-                                  "/dashboard/reconciliation-" then "work:" - unreadable,
-                                  uncopyable and unclickable. A link is all three. */}
-                              <Link
-                                href="/dashboard/reconciliation-work"
-                                className="font-medium text-gray-900 underline underline-offset-2 hover:text-black focus:text-black"
-                              >
-                                Open the expiry queue
-                              </Link>
-                            </p>
-                          </div>
-                        ) : (
-                          <div className="flex flex-col items-end gap-1">
-                            <button
-                              onClick={() => void clear(row)}
-                              disabled={clearing === row.id}
-                              // On a lost-claim row the paragraph above already carries what
-                              // this button does, so the button names it instead of printing a
-                              // second block under itself.
-                              aria-describedby={
-                                isCompletionRefusedReconciliation(row)
-                                  ? `completion-refused-why-${row.id} action-why-${row.id}`
-                                  : isLostClaimReconciliation(row)
-                                    ? `lost-claim-why-${row.id}`
-                                    : `action-why-${row.id}`
-                              }
-                              className="inline-flex items-center gap-2 whitespace-nowrap rounded-lg border border-gray-300 px-3 py-1.5 text-xs font-medium text-gray-700 hover:border-gray-900 hover:bg-gray-900 hover:text-white focus:border-gray-900 focus:bg-gray-900 focus:text-white disabled:opacity-50"
-                            >
-                              {clearing === row.id ? "Completing..." : "Complete order"}
-                            </button>
-                            {!isLostClaimReconciliation(row) && (
-                              <p
-                                id={`action-why-${row.id}`}
-                                className="max-w-[18rem] text-[11px] leading-snug text-gray-500"
-                              >
-                                This asks the payment provider first. If the buyer has already been
-                                paid back in full, the order is closed as Cancelled, not completed.
-                                Otherwise it checks the units again and, if they are back, completes
-                                the order and clears the stamp.
-                              </p>
-                            )}
-                          </div>
-                        )}
+                        {rowAction(row)}
                       </td>
                     </tr>
                   ))}
               </tbody>
             </table>
           </div>
+          )}
 
           <div className="mt-4 flex items-center justify-between text-sm text-gray-600">
             <span>

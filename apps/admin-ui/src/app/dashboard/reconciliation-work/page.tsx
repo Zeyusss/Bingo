@@ -28,6 +28,7 @@ import {
 } from "@packages/utils/reconciliation-work-decisions";
 import { AlertTriangle, ChevronLeft, ChevronRight, RefreshCw } from "lucide-react";
 import axiosInstance from "apps/admin-ui/src/utils/axiosInstance";
+import { useIsNarrowQueue } from "apps/admin-ui/src/hooks/useIsNarrowQueue";
 
 const PAGE_SIZE = 20;
 // The same floor the route enforces. Stated here as well so the button is disabled before the
@@ -176,6 +177,8 @@ export const ReconciliationWorkQueue: React.FC<WorkQueueProps> = ({
   // inside the click handler that opened a row. Keyed here, a note cannot exist without the row
   // it is about, and a draft for a row that has left the queue is never read by anything.
   const [draft, setDraft] = useState<WorkDraft | null>(null);
+  // Below the breakpoint the queue is a stack of blocks, not a table squeezed into the card.
+  const narrow = useIsNarrowQueue();
   const noteTooShort = (draft?.note ?? "").trim().length < MIN_NOTE_LENGTH;
   // No initial selection, on purpose. payment_taken used to be the default, and it is the one
   // value of the four that asserts money was taken: a person could open a row, type a note and
@@ -198,6 +201,176 @@ export const ReconciliationWorkQueue: React.FC<WorkQueueProps> = ({
     );
   }
 
+  // One renderer per fact, so the table's cell and the narrow block show the same words and
+  // carry the same control. Two copies of a decision control would be two ids for the same
+  // label and two ways for the two anatomies to disagree about what this screen does.
+  const orderCell = (item: WorkItemRow) => (
+    <>
+      <div className="font-medium text-gray-900">{item.subjectId}</div>
+      <div className="text-xs text-gray-500">
+        {item.order
+          ? `${item.order.status} · ${item.order.total != null ? formatEgp(item.order.total) : "no total"} · ${item.order.user?.name ?? "unknown buyer"}`
+          : "the order row is gone; the queue row is the only record"}
+      </div>
+    </>
+  );
+
+  const reasonCell = (item: WorkItemRow) => (
+    <>
+      <div>{item.whyItIsHere ?? reasonSentence(item.reasonCode)}</div>
+      {item.held ? (
+        <div className="mt-1 rounded bg-amber-50 px-2 py-1 text-xs text-amber-800">
+          Held open {item.held.by ? `by ${item.held.by} ` : ""}because the money could not be
+          read. {item.held.reason ?? ""}
+        </div>
+      ) : null}
+    </>
+  );
+
+  const dueChip = (due: { overdue: boolean; label: string }) => (
+    <span
+      className={
+        due.overdue
+          ? "inline-flex items-center gap-1 rounded bg-red-50 px-2 py-0.5 text-xs font-medium text-red-700"
+          : "text-gray-700"
+      }
+    >
+      {due.overdue ? <AlertTriangle size={12} /> : null}
+      {due.label}
+    </span>
+  );
+
+  const ownerCell = (item: WorkItemRow) => (
+    <>
+      {item.ownerId ? (
+        <span title={item.ownerId}>Taken</span>
+      ) : (
+        <button
+          type="button"
+          className="rounded border border-gray-300 px-2 py-1 text-xs font-medium hover:bg-gray-50"
+          disabled={busyId === item.id}
+          onClick={() => onTake(item.id)}
+        >
+          Take it
+        </button>
+      )}
+    </>
+  );
+
+  // The decision, with its draft panel while the row is open. The panel is the same four
+  // controls in both anatomies; the width is the whole difference, and it is what turns three
+  // three-line options and a two-line button into three one-line options and a 550px note box.
+  const decisionCell = (item: WorkItemRow) => {
+    const isOpen = draft?.id === item.id;
+    return (
+          <>
+      {isOpen ? (
+        <div className="space-y-2">
+          {/* The options arrive from the route with the order state each produces, so a
+              person choosing between them sees what will happen rather than a label.
+              There is no "Choose one" option on purpose: with no empty choice a picked
+              radio cannot be un-picked, and moving between them is how the answer
+              changes. */}
+          <div className="space-y-1" role="radiogroup" aria-label="What the payment did">
+            {(item.options ?? fallbackOptions()).map((option) => {
+              const chosen = draft?.decision === option.decision;
+              return (
+                <label
+                  key={option.decision}
+                  className={
+                    option.enabled
+                      ? "flex cursor-pointer items-start gap-2 text-xs text-gray-800"
+                      : "flex cursor-not-allowed items-start gap-2 text-xs text-gray-400"
+                  }
+                >
+                  <input
+                    type="radio"
+                    className="mt-0.5"
+                    name={`decision-${item.id}`}
+                    checked={chosen}
+                    disabled={!option.enabled || busyId === item.id}
+                    onChange={() =>
+                      setDraft((current) =>
+                        current && current.id === item.id
+                          ? { ...current, decision: option.decision }
+                          : current,
+                      )
+                    }
+                  />
+                  <span>
+                    {option.label}
+                    {option.refundAmountMinor != null
+                      ? ` (${formatEgp(option.refundAmountMinor / 100)})`
+                      : ""}
+                    {option.enabled ? null : (
+                      <span className="block text-gray-500">{option.disabledReason}</span>
+                    )}
+                  </span>
+                </label>
+              );
+            })}
+          </div>
+          {chosenSentence ? <p className="text-xs text-gray-600">{chosenSentence}</p> : null}
+          <textarea
+            aria-label="What you found"
+            // resize-none because the box grows by itself and a drag handle beside a
+            // growing box is a second, conflicting way to size it. py-2 rather than
+            // py-1 so a line straddling the cap hides in the padding instead of landing
+            // on the border: the cap is 130 and a 20px line does not divide into it.
+            className="w-full resize-none overflow-y-auto rounded border border-gray-300 px-2 py-2 text-sm"
+            rows={2}
+            placeholder="What you found"
+            value={draft?.note ?? ""}
+            onChange={(event) => {
+              const value = event.target.value;
+              growNoteBox(event.currentTarget);
+              setDraft((current) =>
+                current && current.id === item.id
+                  ? { ...current, note: value }
+                  : current,
+              );
+            }}
+          />
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              className="rounded bg-gray-900 px-3 py-1 text-xs font-medium text-white disabled:opacity-50"
+              disabled={noDecision || noteTooShort || busyId === item.id}
+              onClick={() => recordDraft(draft, item.id, onDecide)}
+            >
+              Record decision
+            </button>
+            <button
+              type="button"
+              className="text-xs text-gray-600 underline"
+              onClick={() => setDraft(null)}
+            >
+              Cancel
+            </button>
+          </div>
+          {noDecision ? (
+            <p className="text-xs text-gray-500">
+              Nothing is chosen for you. Pick one before recording this row.
+            </p>
+          ) : noteTooShort ? (
+            <p className="text-xs text-gray-500">
+              The note is the record of why this row left the queue.
+            </p>
+          ) : null}
+        </div>
+      ) : (
+        <button
+          type="button"
+          className="rounded border border-gray-300 px-2 py-1 text-xs font-medium hover:bg-gray-50"
+          onClick={() => setDraft({ id: item.id, decision: "", note: "" })}
+        >
+          Record what the payment did
+        </button>
+      )}
+    </>
+    );
+  };
+
   return (
     <div className="space-y-3">
       <p className="text-sm text-gray-600">
@@ -206,6 +379,65 @@ export const ReconciliationWorkQueue: React.FC<WorkQueueProps> = ({
         it, no payment cancels it, and a refund cancels it with the money its record already shows.
         An option this order cannot take is shown with the reason rather than hidden.
       </p>
+      {/* The narrow anatomy: one block per row, the reason at the card's full width, the due
+          chip and the owner on their own line, and the decision - with its draft panel - inside
+          the block. The table below is the wide anatomy and is not rendered here at all: two
+          copies of a radio group would be two ids for one label and two ways for the two
+          anatomies to disagree about what this screen does. */}
+      {narrow && (
+        <div className="space-y-3">
+          {items.map((item) => {
+            const due = dueState(item.dueAt, now);
+            const isOpen = draft?.id === item.id;
+            return (
+              <div
+                key={item.id}
+                data-testid={`work-item-block-${item.id}`}
+                className="rounded-lg border border-gray-200 bg-white p-4"
+              >
+                <div className="text-sm text-gray-900">{orderCell(item)}</div>
+                <div className="mt-2 text-sm text-gray-700">{reasonCell(item)}</div>
+                <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2">
+                  <div>
+                    <dt className="text-xs uppercase tracking-wide text-gray-500">Due</dt>
+                    <dd className="mt-0.5">{dueChip(due)}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-xs uppercase tracking-wide text-gray-500">Owner</dt>
+                    <dd className="mt-0.5 text-sm text-gray-700">{ownerCell(item)}</dd>
+                  </div>
+                </dl>
+                <div className="mt-3 border-t border-gray-100 pt-3">
+                  {/* The open row is marked in its own header, not only by the panel under it:
+                      without this the header reads the same on a row being edited and on a row
+                      that is not, so a reader who did not click sees a capability difference
+                      where there is none. It names the state, not the act: "Choosing" is what
+                      the panel underneath says ("Pick one before recording this row"), so the
+                      header and the hint cannot contradict each other. And it does not wear the
+                      action's treatment: as a dark fill on white it was the same chip as the
+                      Record decision button, so once a decision and a long enough note enabled
+                      that button the block showed two dark chips and only one was pressable.
+                      Light fill, hairline border, and it stays the quieter object in every
+                      state of the draft, including the one where the button is live. */}
+                  <div className="mb-2 flex items-center gap-2 text-xs uppercase tracking-wide">
+                    <span className={isOpen ? "font-semibold text-gray-900" : "text-gray-500"}>
+                      Decision
+                    </span>
+                    {isOpen ? (
+                      <span className="rounded border border-gray-300 bg-gray-50 px-1.5 py-0.5 text-[10px] font-medium normal-case tracking-normal text-gray-900">
+                        Choosing
+                      </span>
+                    ) : null}
+                  </div>
+                  {decisionCell(item)}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {!narrow && (
       <div className="overflow-x-auto rounded-lg border border-gray-200 bg-white">
         <table className="min-w-full text-sm">
           <thead className="bg-gray-50 text-left text-xs uppercase tracking-wide text-gray-500">
@@ -220,163 +452,20 @@ export const ReconciliationWorkQueue: React.FC<WorkQueueProps> = ({
           <tbody className="divide-y divide-gray-100">
             {items.map((item) => {
               const due = dueState(item.dueAt, now);
-              const isOpen = draft?.id === item.id;
               return (
                 <tr key={item.id} data-testid={`work-item-${item.id}`}>
-                  <td className="px-4 py-3 align-top">
-                    <div className="font-medium text-gray-900">{item.subjectId}</div>
-                    <div className="text-xs text-gray-500">
-                      {item.order
-                        ? `${item.order.status} · ${item.order.total != null ? formatEgp(item.order.total) : "no total"} · ${item.order.user?.name ?? "unknown buyer"}`
-                        : "the order row is gone; the queue row is the only record"}
-                    </div>
-                  </td>
-                  <td className="px-4 py-3 align-top text-gray-700">
-                    <div>{item.whyItIsHere ?? reasonSentence(item.reasonCode)}</div>
-                    {item.held ? (
-                      <div className="mt-1 rounded bg-amber-50 px-2 py-1 text-xs text-amber-800">
-                        Held open {item.held.by ? `by ${item.held.by} ` : ""}because the money could not be
-                        read. {item.held.reason ?? ""}
-                      </div>
-                    ) : null}
-                  </td>
-                  <td className="px-4 py-3 align-top">
-                    <span
-                      className={
-                        due.overdue
-                          ? "inline-flex items-center gap-1 rounded bg-red-50 px-2 py-0.5 text-xs font-medium text-red-700"
-                          : "text-gray-700"
-                      }
-                    >
-                      {due.overdue ? <AlertTriangle size={12} /> : null}
-                      {due.label}
-                    </span>
-                  </td>
-                  <td className="px-4 py-3 align-top text-gray-700">
-                    {item.ownerId ? (
-                      <span title={item.ownerId}>Taken</span>
-                    ) : (
-                      <button
-                        type="button"
-                        className="rounded border border-gray-300 px-2 py-1 text-xs font-medium hover:bg-gray-50"
-                        disabled={busyId === item.id}
-                        onClick={() => onTake(item.id)}
-                      >
-                        Take it
-                      </button>
-                    )}
-                  </td>
-                  <td className="px-4 py-3 align-top">
-                    {isOpen ? (
-                      <div className="space-y-2">
-                        {/* The options arrive from the route with the order state each produces, so a
-                            person choosing between them sees what will happen rather than a label.
-                            There is no "Choose one" option on purpose: with no empty choice a picked
-                            radio cannot be un-picked, and moving between them is how the answer
-                            changes. */}
-                        <div className="space-y-1" role="radiogroup" aria-label="What the payment did">
-                          {(item.options ?? fallbackOptions()).map((option) => {
-                            const chosen = draft?.decision === option.decision;
-                            return (
-                              <label
-                                key={option.decision}
-                                className={
-                                  option.enabled
-                                    ? "flex cursor-pointer items-start gap-2 text-xs text-gray-800"
-                                    : "flex cursor-not-allowed items-start gap-2 text-xs text-gray-400"
-                                }
-                              >
-                                <input
-                                  type="radio"
-                                  className="mt-0.5"
-                                  name={`decision-${item.id}`}
-                                  checked={chosen}
-                                  disabled={!option.enabled || busyId === item.id}
-                                  onChange={() =>
-                                    setDraft((current) =>
-                                      current && current.id === item.id
-                                        ? { ...current, decision: option.decision }
-                                        : current,
-                                    )
-                                  }
-                                />
-                                <span>
-                                  {option.label}
-                                  {option.refundAmountMinor != null
-                                    ? ` (${formatEgp(option.refundAmountMinor / 100)})`
-                                    : ""}
-                                  {option.enabled ? null : (
-                                    <span className="block text-gray-500">{option.disabledReason}</span>
-                                  )}
-                                </span>
-                              </label>
-                            );
-                          })}
-                        </div>
-                        {chosenSentence ? <p className="text-xs text-gray-600">{chosenSentence}</p> : null}
-                        <textarea
-                          aria-label="What you found"
-                          // resize-none because the box grows by itself and a drag handle beside a
-                          // growing box is a second, conflicting way to size it. py-2 rather than
-                          // py-1 so a line straddling the cap hides in the padding instead of landing
-                          // on the border: the cap is 130 and a 20px line does not divide into it.
-                          className="w-full resize-none overflow-y-auto rounded border border-gray-300 px-2 py-2 text-sm"
-                          rows={2}
-                          placeholder="What you found"
-                          value={draft?.note ?? ""}
-                          onChange={(event) => {
-                            const value = event.target.value;
-                            growNoteBox(event.currentTarget);
-                            setDraft((current) =>
-                              current && current.id === item.id
-                                ? { ...current, note: value }
-                                : current,
-                            );
-                          }}
-                        />
-                        <div className="flex items-center gap-2">
-                          <button
-                            type="button"
-                            className="rounded bg-gray-900 px-3 py-1 text-xs font-medium text-white disabled:opacity-50"
-                            disabled={noDecision || noteTooShort || busyId === item.id}
-                            onClick={() => recordDraft(draft, item.id, onDecide)}
-                          >
-                            Record decision
-                          </button>
-                          <button
-                            type="button"
-                            className="text-xs text-gray-600 underline"
-                            onClick={() => setDraft(null)}
-                          >
-                            Cancel
-                          </button>
-                        </div>
-                        {noDecision ? (
-                          <p className="text-xs text-gray-500">
-                            Nothing is chosen for you. Pick one before recording this row.
-                          </p>
-                        ) : noteTooShort ? (
-                          <p className="text-xs text-gray-500">
-                            The note is the record of why this row left the queue.
-                          </p>
-                        ) : null}
-                      </div>
-                    ) : (
-                      <button
-                        type="button"
-                        className="rounded border border-gray-300 px-2 py-1 text-xs font-medium hover:bg-gray-50"
-                        onClick={() => setDraft({ id: item.id, decision: "", note: "" })}
-                      >
-                        Record what the payment did
-                      </button>
-                    )}
-                  </td>
+                  <td className="px-4 py-3 align-top">{orderCell(item)}</td>
+                  <td className="px-4 py-3 align-top text-gray-700">{reasonCell(item)}</td>
+                  <td className="px-4 py-3 align-top">{dueChip(due)}</td>
+                  <td className="px-4 py-3 align-top text-gray-700">{ownerCell(item)}</td>
+                  <td className="px-4 py-3 align-top">{decisionCell(item)}</td>
                 </tr>
               );
             })}
           </tbody>
         </table>
       </div>
+      )}
     </div>
   );
 };

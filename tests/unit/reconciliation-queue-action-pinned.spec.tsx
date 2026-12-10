@@ -165,7 +165,11 @@ it("pins the header cell that covers the action column", async () => {
   // the header that stays on screen, so a pinned grey band with nothing written in it
   // reads as a broken table rather than as the column an operator acts in. Its background
   // has to travel with the cell beneath it too, or the data columns scroll under a gap.
-  expect(headers[6].textContent?.trim()).toBe("Action");
+  // Settled in the narrow-width pass rather than in #1277, where one word was not worth a
+  // rebuild and a re-sign: the sibling queue calls the same column "Decision", the column
+  // records a decision rather than a generic action, and the page's own copy describes it as
+  // recording what the payment did. The stacked anatomy carries the same heading.
+  expect(headers[6].textContent?.trim()).toBe("Decision");
   expectPinned(headers[6], "header");
 });
 
