@@ -1,0 +1,248 @@
+// The state snapshot on the order row (row: the seller surface folds the log per request).
+//
+// The writer folds one event into the snapshot the row already carries, inside the same
+// updateMany that increments stateVersion, and stamps the snapshot with the version the
+// write lands on. A reader uses the snapshot only when that stamp is the row's own
+// stateVersion, so a fold taken from a base another writer has since moved refuses itself
+// instead of being printed. These tests hold the rules that make that true, and the
+// property the snapshot exists for: it is the same function of the same log as the fold the
+// screens used to run per request.
+import {
+  EMPTY_ORDER_STATE,
+  orderStateForScreen,
+  deriveOrderState,
+  deriveOrderStateFromProjection,
+  projectOrderState,
+  projectionIsCurrent,
+  readOrderStateProjection,
+  type OrderStateProjection,
+} from "../../packages/utils/order-state";
+import { recordOrderEvent } from "../../apps/order-service/src/utils/order-events";
+import { findProjectionDrift } from "../../apps/order-service/src/utils/order-events-replay";
+
+const placed = { orderId: "order-1", seq: 1, kind: "order_placed", actorType: "buyer", at: new Date("2026-12-01"), data: null };
+const packed = { orderId: "order-1", seq: 2, kind: "packed", actorType: "seller", at: new Date("2026-12-02"), data: null };
+const shipped = { orderId: "order-1", seq: 3, kind: "shipped", actorType: "seller", at: new Date("2026-12-03"), data: null };
+
+describe("the state snapshot", () => {
+  it("folds one event into the snapshot the row carries, and stamps the version it lands on", () => {
+    const first = projectOrderState(null, placed, 1);
+    const second = projectOrderState(first, packed, 2);
+
+    expect(first.version).toBe(1);
+    expect(first.status).toBe("pending_payment");
+    expect(first.deliveryStatus).toBe("Ordered");
+    expect(second.version).toBe(2);
+    expect(second.deliveryStatus).toBe("Packed");
+  });
+
+  it("is the same fold the screens used to run over the whole log", () => {
+    // The property the snapshot exists for: folding event by event into the row, then
+    // reading the row, answers what folding the log at read time answers. If these two
+    // ever disagree the seller surface and the replay check are looking at different
+    // orders, which is the drift this column is meant to end.
+    const folded = [placed, packed, shipped].reduce(
+      (state, event) => projectOrderState(state, event, event.seq),
+      null as OrderStateProjection | null,
+    );
+
+    expect(deriveOrderStateFromProjection(folded!)).toEqual(
+      deriveOrderState([placed, packed, shipped] as any),
+    );
+  });
+
+  it("starts from the identity when the snapshot on the row is not one this build can read", () => {
+    // A Json column enforces no shape: an older build's snapshot, a hand edit or a partial
+    // write all arrive here. The event is still recorded - refusing to record a fact
+    // because the cache is unreadable would lose the fact - and the stamp says exactly what
+    // the result is worth.
+    for (const unreadable of [null, undefined, "nonsense", [], { version: 0 }, { version: 1, moneyState: "wat" }]) {
+      const next = projectOrderState(unreadable, packed, 4);
+      expect(next).toEqual({ ...EMPTY_ORDER_STATE, deliveryStatus: "Packed", version: 4 });
+    }
+  });
+
+  it("is current only when its stamp is the row's own stateVersion", () => {
+    const snapshot = projectOrderState(null, placed, 1);
+
+    expect(projectionIsCurrent(snapshot, 1)).toBe(true);
+    // A second writer landed after this fold was taken: the stamp is behind the row.
+    expect(projectionIsCurrent(snapshot, 2)).toBe(false);
+    // A row with no log has no fold to have cached.
+    expect(projectionIsCurrent(snapshot, 0)).toBe(false);
+    expect(projectionIsCurrent(null, 1)).toBe(false);
+    expect(projectionIsCurrent({ version: 1 }, 1)).toBe(false);
+  });
+
+  it("keeps a kind this build cannot read as a fact, so the status block can say it is behind", () => {
+    const next = projectOrderState(null, { orderId: "order-1", seq: 1, kind: "from_the_future", actorType: "system", at: new Date(), data: null } as any, 1);
+
+    expect(next.unknownKinds).toEqual(["from_the_future"]);
+    // Still current: the snapshot is the truth about the log, and the unknown kind is what
+    // makes the page say the record may be behind rather than print a settled status.
+    expect(projectionIsCurrent(next, 1)).toBe(true);
+  });
+});
+
+describe("what a screen gets", () => {
+  const log = [placed, packed] as any;
+
+  it("answers from the snapshot when its stamp is the row's version", () => {
+    const snapshot = projectOrderState(null, placed, 2);
+    const state = orderStateForScreen(snapshot, 2, log);
+
+    // The snapshot says nothing about the packing, and it is the answer: the row is at
+    // version 2 and the snapshot claims to be that fold. This is the path the seller
+    // surface reads, so a snapshot being preferred is the behaviour under test.
+    expect(state!.deliveryStatus).toBe("Ordered");
+  });
+
+  it("answers from the log when the snapshot is stale, absent, or unreadable", () => {
+    for (const stored of [projectOrderState(null, placed, 1), null, { version: 2 }, "nonsense"]) {
+      const state = orderStateForScreen(stored, 2, log);
+      expect(state!.deliveryStatus).toBe("Packed");
+    }
+  });
+
+  it("answers null for a row with no log and no usable snapshot", () => {
+    expect(orderStateForScreen(null, 0, [])).toBeNull();
+  });
+});
+
+const writerDb = (row: any) => {
+  const writes: any[] = [];
+  const db = {
+    order_events: {
+      findUnique: jest.fn(async () => null),
+      create: jest.fn(async () => ({})),
+    },
+    orders: {
+      findUnique: jest.fn(async () => ({ stateVersion: row.stateVersion, stateProjection: row.stateProjection })),
+      updateMany: jest.fn(async (args: any) => {
+        writes.push(args);
+        const matches = Object.entries(args.where).every(
+          ([key, value]: any) => (row as any)[key] === value,
+        );
+        if (!matches) return { count: 0 };
+        row.stateVersion += 1;
+        row.stateProjection = args.data.stateProjection;
+        return { count: 1 };
+      }),
+    },
+  };
+  return { db, writes };
+};
+
+describe("the writer", () => {
+  it("writes the snapshot in the same updateMany as the version, stamped at the version it lands on", async () => {
+    const row: any = { id: "order-1", status: "pending_payment", stateVersion: 1, stateProjection: projectOrderState(null, placed, 1) };
+    const { db, writes } = writerDb(row);
+
+    await recordOrderEvent(db, { orderId: "order-1", kind: "packed", actorType: "seller", discriminator: "pack-1" } as any, {
+      where: { id: "order-1", status: "pending_payment" },
+      data: { deliveryStatus: "Packed" },
+    });
+
+    // One write: the claim, the caller's columns, the snapshot and the increment. A
+    // snapshot written in a second statement is a snapshot that can disagree with the
+    // version it claims to have been taken at.
+    expect(writes).toHaveLength(1);
+    expect(writes[0].data.stateVersion).toEqual({ increment: 1 });
+    expect(writes[0].data.stateProjection).toEqual({
+      ...EMPTY_ORDER_STATE,
+      status: "pending_payment",
+      deliveryStatus: "Packed",
+      paymentTerms: "prepaid",
+      version: 2,
+    });
+    expect(row.stateVersion).toBe(2);
+    expect(projectionIsCurrent(row.stateProjection, row.stateVersion)).toBe(true);
+  });
+
+  it("stamps a fold taken from a stale base one behind the row, and the reader refuses it", async () => {
+    // Two writers read the same version. The second lands at version 2 having folded from
+    // version 1, so its snapshot claims version 2 as well - and it is wrong about the
+    // event it never saw. The stamp cannot catch that on its own, which is why the replay
+    // check compares the snapshot to the log; what the stamp does catch is the case below,
+    // where the row moved past the version this fold was taken at.
+    const row: any = { id: "order-1", stateVersion: 1, stateProjection: projectOrderState(null, placed, 1) };
+    const { db } = writerDb(row);
+    const staleBase = row.stateProjection;
+
+    await recordOrderEvent(db, { orderId: "order-1", kind: "packed", actorType: "seller", discriminator: "pack-1" } as any, {
+      where: { id: "order-1" },
+      data: {},
+    });
+    // The row is at 2 now; a fold that started from the version-1 snapshot and never landed
+    // is still stamped 1.
+    expect(projectionIsCurrent(staleBase, row.stateVersion)).toBe(false);
+  });
+
+  it("records nothing when the claim misses", async () => {
+    const row: any = { id: "order-1", status: "cancelled", stateVersion: 3, stateProjection: null };
+    const { db, writes } = writerDb(row);
+
+    const result = await recordOrderEvent(db, { orderId: "order-1", kind: "packed", actorType: "seller", discriminator: "pack-2" } as any, {
+      where: { id: "order-1", status: "paid" },
+      data: { deliveryStatus: "Packed" },
+    });
+
+    expect(result).toEqual({ count: 0, seq: null });
+    expect(writes[0].data.stateProjection).toBeDefined();
+    // The claim carried the snapshot, but the write it belonged to did not happen, so the
+    // row keeps the version and the snapshot it had.
+    expect(row.stateVersion).toBe(3);
+    expect(row.stateProjection).toBeNull();
+    expect(db.order_events.create).not.toHaveBeenCalled();
+  });
+});
+
+const replayDb = (orders: any[], events: any[]) => ({
+  orders: { findMany: jest.fn(async () => orders) },
+  order_events: { findMany: jest.fn(async () => events) },
+});
+
+describe("the replay check, with a snapshot on the row", () => {
+  it("names a snapshot that disagrees with the log it claims to have folded", async () => {
+    const log = [placed, packed];
+    const snapshot = { ...projectOrderState(null, placed, 2), deliveryStatus: "Shipped" };
+    const result = await findProjectionDrift(
+      replayDb([{ id: "order-1", status: "pending_payment", deliveryStatus: "Packed", stateVersion: 2, stateProjection: snapshot }], log),
+      {},
+    );
+
+    const finding = result.findings.find((entry) => entry.kind === "projection-disagrees");
+    expect(finding).toBeDefined();
+    expect(finding!.detail).toContain("deliveryStatus");
+    expect(finding!.detail).toContain("Shipped");
+    expect(finding!.detail).toContain("Packed");
+  });
+
+  it("names a snapshot taken at another position as stale rather than as drift", async () => {
+    // The reader already refuses this one, so it is not a wrong state on a screen: it is a
+    // cache at another position, and the finding says which.
+    const log = [placed, packed];
+    const result = await findProjectionDrift(
+      replayDb(
+        [{ id: "order-1", status: "pending_payment", deliveryStatus: "Packed", stateVersion: 2, stateProjection: projectOrderState(null, placed, 1) }],
+        log,
+      ),
+      {},
+    );
+
+    const stale = result.findings.find((entry) => entry.kind === "projection-stale");
+    expect(stale).toBeDefined();
+    expect(stale!.detail).toContain("taken at version 1");
+    expect(result.findings.some((entry) => entry.kind === "projection-disagrees")).toBe(false);
+  });
+
+  it("says nothing about a row with no snapshot, which is every row written before the column", async () => {
+    const result = await findProjectionDrift(
+      replayDb([{ id: "order-1", status: "pending_payment", deliveryStatus: "Packed", stateVersion: 2, stateProjection: null }], [placed, packed]),
+      {},
+    );
+
+    expect(result.findings).toEqual([]);
+    expect(result.compared).toBe(1);
+  });
+});

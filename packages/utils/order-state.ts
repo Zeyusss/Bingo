@@ -390,25 +390,150 @@ export const applyOrderEvent = (
  * the ordered reduce over `applyOrderEvent`, so the answer and the incremental write are
  * the same function rather than two that have to agree.
  */
+const derivedOf = (fields: OrderStateFields): DerivedOrderState => ({
+  status: fields.status,
+  deliveryStatus: fields.deliveryStatus,
+  moneyState: fields.moneyState,
+  headline: headlineOf(fields),
+  paymentTerms: fields.paymentTerms,
+  problemOpen: fields.problemOpen,
+  problemResolved: fields.problemResolved,
+  caseOpen: fields.caseOpen,
+  refundedMinor: fields.refundedMinor,
+  unknownKinds: fields.unknownKinds,
+});
+
 export const deriveOrderState = (events: StoredOrderEvent[]): DerivedOrderState | null => {
   if (!events || events.length === 0) return null;
 
   const ordered = [...events].sort((a, b) => Number(a.seq ?? 0) - Number(b.seq ?? 0));
-  const fields = ordered.reduce(applyOrderEvent, EMPTY_ORDER_STATE);
+  return derivedOf(ordered.reduce(applyOrderEvent, EMPTY_ORDER_STATE));
+};
 
+/**
+ * The fold's fields as they are stored on the order row, with the version they were
+ * taken at.
+ *
+ * `version` is `orders.stateVersion` at the write that produced them, so the snapshot
+ * names its own position in the log. That is what makes a stale one detectable: a fold
+ * taken from a snapshot read before a concurrent write landed is stamped with the older
+ * version, and a reader that compares the stamp to the row's refuses it.
+ */
+export type OrderStateProjection = OrderStateFields & { version: number };
+
+const MONEY_STATE_VALUES: readonly string[] = [
+  "unpaid",
+  "paid",
+  ...MONEY_FACT_STATE_LIST,
+];
+
+/**
+ * A stored snapshot, or null when the value is not one this build can read.
+ *
+ * The column is Json and a Mongo column enforces no shape: a snapshot written by an older
+ * or newer build, a partial write, or an operator's hand edit all arrive here as `unknown`.
+ * Validating every field and answering null for anything that does not fit is what lets the
+ * reader fall back to the log instead of printing half a state - the same rule the fold
+ * applies to an event kind it does not know.
+ */
+export const readOrderStateProjection = (value: unknown): OrderStateProjection | null => {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const raw = value as Record<string, unknown>;
+  const version = raw.version;
+  if (typeof version !== "number" || !Number.isInteger(version) || version < 1) return null;
+  const moneyState = raw.moneyState;
+  if (typeof moneyState !== "string" || !MONEY_STATE_VALUES.includes(moneyState)) return null;
+  const stringOrNull = (field: unknown): field is string | null =>
+    field === null || typeof field === "string";
+  if (!stringOrNull(raw.status) || !stringOrNull(raw.deliveryStatus)) return null;
+  if (!stringOrNull(raw.paymentTerms)) return null;
+  if (typeof raw.refundedMinor !== "number" || !Number.isFinite(raw.refundedMinor)) return null;
+  for (const flag of ["problemOpen", "problemResolved", "caseOpen"] as const) {
+    if (typeof raw[flag] !== "boolean") return null;
+  }
+  if (!Array.isArray(raw.unknownKinds) || raw.unknownKinds.some((kind) => typeof kind !== "string")) {
+    return null;
+  }
   return {
-    status: fields.status,
-    deliveryStatus: fields.deliveryStatus,
-    moneyState: fields.moneyState,
-    headline: headlineOf(fields),
-    paymentTerms: fields.paymentTerms,
-    problemOpen: fields.problemOpen,
-    problemResolved: fields.problemResolved,
-    caseOpen: fields.caseOpen,
-    refundedMinor: fields.refundedMinor,
-    unknownKinds: fields.unknownKinds,
+    version,
+    status: raw.status,
+    deliveryStatus: raw.deliveryStatus,
+    moneyState: moneyState as OrderMoneyState,
+    paymentTerms: raw.paymentTerms as "cod" | "prepaid" | null,
+    refundedMinor: raw.refundedMinor,
+    problemOpen: raw.problemOpen as boolean,
+    problemResolved: raw.problemResolved as boolean,
+    caseOpen: raw.caseOpen as boolean,
+    unknownKinds: raw.unknownKinds as string[],
   };
 };
+
+/**
+ * Fold one event into a stored snapshot, stamped with the version the write will land on.
+ *
+ * A snapshot this build cannot read is not a reason to refuse the event: the fold starts
+ * from the identity, exactly as a log with no readable history would, and the writer's
+ * event is still recorded. The stamp is what keeps that honest - the result claims only the
+ * version it was taken at, and a reader that finds the row at a different version ignores
+ * it.
+ */
+export const projectOrderState = (
+  previous: unknown,
+  event: StoredOrderEvent,
+  version: number,
+): OrderStateProjection => ({
+  ...applyOrderEvent(readOrderStateProjection(previous) ?? EMPTY_ORDER_STATE, event),
+  version,
+});
+
+/**
+ * Whether a stored snapshot may be read in place of folding the log.
+ *
+ * Two conditions, both structural: the snapshot parses, and its stamp is the row's own
+ * stateVersion. A row at version 0 has no log to have folded, so nothing there can be
+ * current. Nothing about the state's content is consulted - a snapshot that folded a kind
+ * this build cannot read is still the truth about the log, and its `unknownKinds` is what
+ * makes the status block say the record may be behind.
+ */
+export const projectionIsCurrent = (
+  value: unknown,
+  stateVersion: unknown,
+): value is OrderStateProjection => {
+  const projection = readOrderStateProjection(value);
+  const version = Number(stateVersion ?? 0);
+  return !!projection && Number.isInteger(version) && version > 0 && projection.version === version;
+};
+
+/**
+ * What a screen gets: the snapshot when it can prove it folded the log it sits on, the log
+ * otherwise.
+ *
+ * The decision lives here, beside the rules it applies, rather than in the route: a route
+ * that inlines it can be read wrong in one line and no test can see which answer it gave.
+ * `events` is the log the caller has already read - the route reads it for other reasons
+ * too - and it is folded only when the snapshot is not usable.
+ */
+export const orderStateForScreen = (
+  storedProjection: unknown,
+  stateVersion: unknown,
+  events: StoredOrderEvent[],
+): DerivedOrderState | null => {
+  const projection = readOrderStateProjection(storedProjection);
+  if (projection && projectionIsCurrent(projection, stateVersion)) {
+    return deriveOrderStateFromProjection(projection);
+  }
+  return deriveOrderState(events);
+};
+
+/**
+ * The same shape `deriveOrderState` answers, from a snapshot that has already been checked
+ * current. The headline is computed here rather than stored: it is a reading of the fields,
+ * not a fact about the order, and a copy of it in the column would be one more thing that
+ * can disagree.
+ */
+export const deriveOrderStateFromProjection = (
+  projection: OrderStateProjection,
+): DerivedOrderState => derivedOf(projection);
 
 const headlineOf = (state: {
   status: string | null;

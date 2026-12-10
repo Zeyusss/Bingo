@@ -509,6 +509,16 @@ model orders {
   // an order with no events answers.
   stateVersion            Int           @default(0)
   lastEventAt             DateTime?
+  // The nine fields the order's log folds to, taken at a version.
+  //
+  // Written by the one writer that moves an order's state (utils/order-events.ts) inside
+  // the same updateMany that increments stateVersion, so the snapshot and the version it
+  // was taken at cannot come apart. `version` inside the blob is that stateVersion: a
+  // reader uses this only when it equals the row's, so a snapshot folded from a stale base
+  // - a second writer landed between the read and the write - carries a stamp one behind
+  // and refuses itself instead of being printed. Null on every row written before the
+  // column existed, and those rows are read from their log, which stays the authority.
+  stateProjection         Json?
 
   shopId                  String        @db.ObjectId
   userId                  String        @db.ObjectId

@@ -50,6 +50,11 @@ jest.mock("@packages/libs/logs/structured-logger", () => ({
 
 import prisma from "@packages/libs/prisma";
 import {
+  deriveOrderState,
+  deriveOrderStateFromProjection,
+  projectOrderState,
+} from "@packages/utils/order-state";
+import {
   getOrderDetails,
   getUserOrders,
   getRecentOrders,
@@ -1122,5 +1127,58 @@ describe("the refusal a person has to settle", () => {
     for (const call of [db.orders.findMany.mock.calls[0], db.orders.findMany.mock.calls[1]]) {
       expect(call[0].select).not.toHaveProperty("releaseRefusedReason");
     }
+  });
+});
+
+describe("the state a route answers with when the row carries a snapshot", () => {
+  // The risk this cut adds is not in the fold: it is that a route reads a snapshot it
+  // should not have. These cases drive the real route, so a reader that checks for a
+  // snapshot and not for its stamp is caught here rather than in a report.
+  const log = [
+    { seq: 1, kind: "order_placed", actorType: "buyer", at: new Date("2026-12-01T10:00:00Z"), data: null },
+    { seq: 2, kind: "packed", actorType: "seller", at: new Date("2026-12-02T10:00:00Z"), data: null },
+  ];
+
+  it("answers from the snapshot when its stamp is the row's version, and that is the log's answer", async () => {
+    const snapshot = projectOrderState(projectOrderState(null, log[0] as any, 1), log[1] as any, 2);
+    db.order_events.findMany.mockResolvedValue(log);
+    db.orders.findUnique.mockResolvedValue({ ...fullOrderRow(), stateVersion: 2, stateProjection: snapshot });
+
+    const order = await runDetail("seller");
+
+    expect(order.stateKnown).toBe(true);
+    expect(order.state).toEqual(deriveOrderState(log as any));
+    expect(order.state.deliveryStatus).toBe("Packed");
+  });
+
+  it("reads the snapshot even when it disagrees with the log, which is what the replay check reports", async () => {
+    // A current snapshot is the answer, by design: it is the fold the row was written with,
+    // and a row whose snapshot disagrees with its log is a finding for the nightly replay
+    // (projection-disagrees), not something a request re-derives per reader. This case is
+    // what fails if the route stops reading the snapshot at all.
+    const current = { ...projectOrderState(null, log[0] as any, 2), deliveryStatus: "Shipped" };
+    db.order_events.findMany.mockResolvedValue(log);
+    db.orders.findUnique.mockResolvedValue({ ...fullOrderRow(), stateVersion: 2, stateProjection: current });
+
+    const order = await runDetail("seller");
+
+    expect(order.state.deliveryStatus).toBe("Shipped");
+    expect(order.state).toEqual(deriveOrderStateFromProjection(current as any));
+    expect(order.state).not.toEqual(deriveOrderState(log as any));
+  });
+
+  it("answers from the log when the snapshot is stale, not from the snapshot", async () => {
+    // A snapshot stamped one version behind the row: it says Ordered, the log says
+    // Packed, and the route must answer Packed. This is the case a reader that looks
+    // for a snapshot and not for its stamp fails.
+    const stale = projectOrderState(null, log[0] as any, 1);
+    db.order_events.findMany.mockResolvedValue(log);
+    db.orders.findUnique.mockResolvedValue({ ...fullOrderRow(), stateVersion: 2, stateProjection: stale });
+
+    const order = await runDetail("seller");
+
+    expect(order.state.deliveryStatus).toBe("Packed");
+    expect(order.state).toEqual(deriveOrderState(log as any));
+    expect(order.state).not.toEqual(deriveOrderStateFromProjection(stale));
   });
 });

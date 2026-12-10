@@ -17,7 +17,12 @@ jest.mock("@packages/libs/prisma", () => ({
   default: {
     order_events: { findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
     $transaction: jest.fn(),
-    orders: { findMany: jest.fn(), updateMany: jest.fn() },
+    orders: {
+      findMany: jest.fn(),
+      updateMany: jest.fn(),
+      // The event writer reads the row before the claim, to fold its state snapshot.
+      findUnique: jest.fn().mockResolvedValue({ stateVersion: 1, stateProjection: null }),
+    },
     notifications: { create: jest.fn() },
     // The redelivery path reads this before it touches the provider: a row here
     // owns the session's money.

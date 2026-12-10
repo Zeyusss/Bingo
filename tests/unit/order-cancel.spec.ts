@@ -86,7 +86,9 @@ describe("cancelOrderClaim", () => {
     const result = await cancelOrderClaim(tx, order, ITEMS, { unitsAlreadyReturned: true });
 
     expect(result).not.toBe(false);
-    const write = calls.find((c) => c.model === "orders")!.args.data;
+    // The writer reads the row before it claims it, so the write is the orders call
+    // that carries data - not the first orders call in the list.
+    const write = calls.find((c) => c.model === "orders" && c.args?.data)!.args.data;
     expect(write).toMatchObject({ status: "Cancelled", deliveryStatus: "Cancelled" });
     expect(write).not.toHaveProperty("refundStatus");
     expect(calls.filter((c) => c.model === "products")).toHaveLength(0);

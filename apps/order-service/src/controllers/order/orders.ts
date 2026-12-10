@@ -15,7 +15,7 @@ import { DELIVERY_STATUSES, isDeliveryStatus } from "@packages/utils/delivery-st
 import { NET_MONEY_SELECT, ORDER_STATUSES, countsAsSale, isOrderStatus, refundStillOwedMinor } from "@packages/utils/order-status";
 import { refundSweepStoppedBy } from "@packages/utils/refund-sweep";
 import { orderMoneyOf } from "@packages/utils/order-money";
-import { deriveOrderState } from "@packages/utils/order-state";
+import { orderStateForScreen } from "@packages/utils/order-state";
 import { orderIdSearchClause, sellerDeliveryWhere, stampedOrderWhere } from "../../utils/order-list-filters";
 import { stripe, logger, completeOrders, CouponCapReachedError, OutOfStockError, handlePaidOrderCannotComplete, tellBuyerAboutTheRefund, tellBuyerThePaymentIsBeingConfirmed } from "./shared";
 import { paidSessionSettled } from "../../utils/paid-session-ack";
@@ -2802,10 +2802,13 @@ export const createOrder = async (
             data: { refundUnattributedAt: new Date(), updatedAt: new Date() },
           });
           // The count is the only thing that says the mark exists, and it is what
-          // the sentence below claims and what holds a case on these orders. The
-          // orders were read a moment ago; one can be soft-deleted between that
-          // read and this write, so the flag follows the write rather than the
-          // decision to write.
+          // the sentence below claims and what holds a case on these orders, so the
+          // flag follows the write rather than the decision to write. The
+          // `isDeleted: false` above is an unreachable guard today: the only writer
+          // that soft-deletes an order requires its payment reference to be gone
+          // first, so nothing on a payment can be deleted in this gap. It stays to
+          // protect a writer that does not exist yet, not a race that does. The miss
+          // the count exists for is the absent arm - no live order on the payment.
           markedUnattributed = marked.count > 0;
           if (!markedUnattributed) {
             logger.error(
@@ -3890,7 +3893,10 @@ export const getOrderDetails = async (
 
     const order = await prisma.orders.findUnique({
       where: { id: orderId },
-      select: orderDetailSelect(audience),
+      // The state snapshot is read for every audience and never sent: `orderResponse`
+      // builds the payload from the audience's own field list, so a wider query cannot
+      // widen a response.
+      select: { ...orderDetailSelect(audience), stateProjection: true },
     });
     if (!order) {
       return next(new NotFoundError("Order not found with this id!"));
@@ -3991,14 +3997,22 @@ export const getOrderDetails = async (
       orderBy: { seq: "asc" },
       select: { seq: true, kind: true, actorType: true, at: true, data: true },
     });
-    const state = deriveOrderState(
+    // The snapshot the writer left on the row, when it can prove it folded the log it
+    // sits on: its stamp is the row's own stateVersion. Otherwise the log is folded here,
+    // exactly as before - a row written before the column existed, or one whose events do
+    // not replay cleanly, is never given a snapshot-derived answer, and its fold carries
+    // `unknownKinds`, which is the line that says the record may be behind. The snapshot is
+    // a cached fold and not an answer of its own.
+    const state = orderStateForScreen(
+      order.stateProjection,
+      order.stateVersion,
       orderEventRows.map((event) => ({
         seq: event.seq,
         kind: event.kind,
         actorType: event.actorType,
         at: event.at,
         data: (event.data ?? null) as Record<string, any> | null,
-      }))
+      })),
     );
     // Who cancelled is on the event row and not in the fold yet, so it is read
     // here, off the rows this request already holds. It goes into the fold when

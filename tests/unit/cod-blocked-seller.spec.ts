@@ -115,6 +115,7 @@ describe("cash on delivery with a blocked or deleted seller", () => {
       where: { id: "o1", sessionId: "session-1", userId: "user-1", status: "pending_payment" },
       data: { status: "Cancelled", updatedAt: expect.any(Date),
         stateVersion: { increment: 1 },
+        stateProjection: expect.anything(),
         lastEventAt: expect.any(Date),
       },
     });

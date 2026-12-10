@@ -151,7 +151,7 @@ const log = mockJobLogger;
 
 const SCHEMA = {
   orders: [
-    "id", "stateVersion", "lastEventAt", "shopId", "userId", "user", "products", "total", "status",
+    "id", "stateVersion", "stateProjection", "lastEventAt", "shopId", "userId", "user", "products", "total", "status",
     "sessionId", "paymentIntentId", "deliveryStatus", "address", "paymentMethod", "couponCode",
     "discount", "shippingFee", "notes", "shippingAddressId", "shippingAddressSnapshot",
     "discountAmount", "createdAt", "updatedAt", "recoveryEmailSentAt", "recoveryEmailAttempts",
@@ -512,9 +512,12 @@ describe("row 597: the webhook reads the count of the write that holds a case on
   it("does not claim the payment is marked when no order took the mark", async () => {
     // The assertion that carries the behaviour: the seller/admin notice does not
     // say the orders are marked and on hold, and the log names what is actually
-    // true. The mark misses because the order was soft-deleted in the gap between
-    // the handler's read and its write - the sequence the count exists for - and
-    // not because the filter filters.
+    // true. The miss here is the absent arm - no live order on the payment - and
+    // the flip below is how this double produces it. The `isDeleted: false` in the
+    // where is an unreachable guard: the only writer that sets orders.isDeleted
+    // true (cleanupAbandonedOrders) requires the payment reference to be unset
+    // first, so no order on a payment can be soft-deleted in the gap. It is kept
+    // deliberately, to protect a future writer, not a race that exists today.
     const double = installRowStore(refundedOrderSeed());
     (stripe as any).charges.retrieve.mockRejectedValue(new Error("stripe down"));
     const findOrders = (prismaMock as any).orders.findMany;
