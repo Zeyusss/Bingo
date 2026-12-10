@@ -722,7 +722,7 @@ describe("the projection itself", () => {
   });
 
   it("gives the list the same line fields and no line items", () => {
-    const list = orderListSelect();
+    const list = orderListSelect("buyer");
 
     for (const key of [
       "id",

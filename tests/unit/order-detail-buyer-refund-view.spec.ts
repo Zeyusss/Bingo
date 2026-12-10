@@ -39,7 +39,7 @@ it("gives the buyer the settled refund figure", () => {
 });
 
 it("gives the buyer's list the same figure, and only that one", () => {
-  const list = orderListSelect() as Record<string, unknown>;
+  const list = orderListSelect("buyer") as Record<string, unknown>;
   expect(list.refundSettledMinor).toBe(true);
   for (const field of SELLER_ONLY) {
     expect(list[field]).toBeUndefined();

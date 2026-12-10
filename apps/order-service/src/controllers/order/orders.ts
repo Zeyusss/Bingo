@@ -3699,15 +3699,19 @@ export const orderDetailSelect = (audience: OrderAudience) => ({
 /**
  * The list query: one row per order, no line items and no address.
  *
- * The settled refund figure rides here for the buyer's list only - both call sites are
- * `getUserOrders`, scoped to the signed-in buyer - because a list row that says "Paid"
- * for an order whose own page shows money back is two answers about one payment. No
- * other refund field goes to the list.
+ * The settled refund figure rides here for the buyer's list only, because a list row
+ * that says "Paid" for an order whose own page shows money back is two answers about
+ * one payment. No other refund field goes to the list.
+ *
+ * The audience is a parameter rather than the caller's business, the same shape
+ * `orderDetailLineView` takes: today both call sites are `getUserOrders`, but a staff
+ * caller must now say "seller" or "admin" and get nothing buyer-only, instead of
+ * inheriting it because it happened to call a function with no argument.
  */
-export const orderListSelect = () => ({
+export const orderListSelect = (audience: OrderAudience) => ({
   ...ORDER_LINE_VIEW,
   ...ORDER_SESSION_VIEW,
-  ...ORDER_BUYER_REFUND_VIEW,
+  ...(audience === "buyer" ? ORDER_BUYER_REFUND_VIEW : {}),
 });
 
 // The admin order search's buyer and shop: the name the column prints and the
@@ -4771,7 +4775,7 @@ export const getUserOrders = async (
         // not see them in their order history.
         isDeleted: false,
       },
-      select: orderListSelect(),
+      select: orderListSelect("buyer"),
       orderBy: {
         createdAt: "desc",
       },
@@ -4820,7 +4824,7 @@ export const getUserOrders = async (
       // Picked rather than passed through: the query is already narrow, and the
       // response should be decided by the projection even if the row is wider.
       orders: orders.map((order: any) => ({
-        ...orderResponse(order, orderListSelect()),
+        ...orderResponse(order, orderListSelect("buyer")),
         // Beside the refund status rather than as a fourth value of it:
         // refundStatusOf maps an unknown status to null, so a new value there
         // would render nothing, which is the bug this closes.
