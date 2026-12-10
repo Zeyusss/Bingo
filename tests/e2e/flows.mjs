@@ -15,8 +15,9 @@ import { refundReconcileChecks } from "./refund-reconcile.mjs";
 import { couponClaimRaceChecks } from "./coupon-claim-races.mjs";
 import { reconcileJobChecks } from "./jobs.mjs";
 
-const GATEWAY = "http://localhost:8080";
-const MAIL = "http://localhost:8025";
+const GATEWAY = process.env.E2E_GATEWAY || "http://localhost:8080";
+const CHATTING_WS = process.env.E2E_CHATTING_WS || "http://localhost:6006";
+const MAIL = process.env.E2E_MAIL || "http://localhost:8025";
 const prisma = new PrismaClient();
 const redis = new Redis(process.env.REDIS_DATABASE_URL);
 
@@ -2447,7 +2448,7 @@ await check("chat websocket: bad token refused, a chat message reaches the selle
   // earlier checks rotate and revoke this user's session; the server closes a socket whose session is gone
   const fresh = await call("POST", "/api/login-user", { jar: userJar, body: { email: user.email, password: user.password } });
   expectStatus(fresh, [200], "login before the websocket check");
-  const WS = GATEWAY.replace("8080", "6006").replace("http", "ws") + "/";
+  const WS = CHATTING_WS.replace("http", "ws") + "/";
   const connect = (cookie) => new Promise((resolve) => {
     const w = new WebSocket(WS, { headers: { cookie } });
     w.msgs = [];
