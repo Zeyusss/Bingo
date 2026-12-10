@@ -88,7 +88,9 @@ it("reorderCategories must list every category exactly once", async () => {
 });
 
 it("createSlider rejects bad titles, urls and ranges", async () => {
-  const base = { title: "Sale", imageUrl: "https://img/x.webp" };
+  // A host the storefront can actually render: `sliderImageUrlError` refuses the rest, and
+  // this fixture used to say "https://img/x.webp", which the rule rejects.
+  const base = { title: "Sale", imageUrl: "https://ik.imagekit.io/x.webp" };
   const bad = [
     { ...base, title: "" },
     { ...base, title: "x".repeat(151) },
@@ -104,6 +106,16 @@ it("createSlider rejects bad titles, urls and ranges", async () => {
   expect(db.sliders.create.mock.calls.length).toBe(0);
   await createSlider({ body: base } as any, makeRes(), next);
   expect(db.sliders.create.mock.calls.length).toBe(1);
+});
+
+it("createSlider refuses an image URL on a host the storefront cannot render", async () => {
+  const before = db.sliders.create.mock.calls.length;
+  await createSlider(
+    { body: { title: "Sale", imageUrl: "https://img/x.webp" } } as any,
+    makeRes(),
+    next,
+  );
+  expect(db.sliders.create.mock.calls.length).toBe(before);
 });
 
 it("deleteNotification only touches notifications addressed to admins", async () => {
