@@ -3,6 +3,7 @@ import axiosInstance from "apps/user-ui/src/utils/axiosInstance";
 import { resolveSellerReadEndpoint } from "apps/user-ui/src/utils/seller-read-endpoint";
 import {
   classifyShopLoadFailure,
+  shopLoadMessage,
   ShopLoadFailure,
 } from "apps/user-ui/src/utils/shop-load-failure";
 import { Metadata } from "next";
@@ -57,7 +58,7 @@ const fetchSellerDetails = cache(async (shopId: string) => {
       productsCount: 0,
       eventsCount: 0,
       failure: "missing" as ShopLoadFailure,
-      error: "Shop not found" as string | undefined,
+      error: shopLoadMessage("missing", undefined) as string | undefined,
     };
   } catch (error) {
     console.error("Error fetching seller details:", error);
@@ -65,17 +66,19 @@ const fetchSellerDetails = cache(async (shopId: string) => {
     // in a ternary here: utils/shop-load-failure.ts has the rule and the reason (400
     // and 404 are about the shop, everything else is about the service).
     const status = (error as { response?: { status?: number } })?.response?.status;
+    const failure = classifyShopLoadFailure(status);
     return {
       shop: null,
       followersCount: 0,
       productsCount: 0,
       eventsCount: 0,
-      failure: classifyShopLoadFailure(status),
-      error: (status
-        ? `The shop service answered ${status}.`
-        : error instanceof Error
-          ? error.message
-          : "Failed to fetch shop details") as string | undefined,
+      failure,
+      // A fixed sentence, not the exception's own text. The message an HTTP client
+      // throws carries the status, and on a dropped connection the host and port it
+      // could not reach - which, with SELLER_SERVICE_INTERNAL_URL set, is
+      // seller-service itself. The status and the raw message are in the
+      // console.error above; this string is what a shopper reads.
+      error: shopLoadMessage(failure, status) as string | undefined,
     };
   }
 });

@@ -82,7 +82,10 @@ import {
   SELLER_INTERNAL_TOKEN_ENV,
   SELLER_INTERNAL_URL_ENV,
 } from "../../apps/user-ui/src/utils/seller-read-endpoint";
-import { classifyShopLoadFailure } from "../../apps/user-ui/src/utils/shop-load-failure";
+import {
+  classifyShopLoadFailure,
+  shopLoadMessage,
+} from "../../apps/user-ui/src/utils/shop-load-failure";
 
 // The production default: private and loopback peers are trusted, everyone else is
 // not. A test that left trust proxy unset would pass for a different reason than
@@ -568,6 +571,37 @@ it("classifies a failed shop read by what the answer says about the shop", () =>
   );
   expect(page).toContain("classifyShopLoadFailure(status)");
   expect(page).not.toMatch(/status === 400 \|\| status === 404/);
+});
+
+it("says one fixed sentence on a failed shop read, whatever the client threw", () => {
+  // This string used to be the exception's own message, so a dropped connection put
+  // "connect ECONNREFUSED 127.0.0.1:18091" under the heading, and with
+  // SELLER_SERVICE_INTERNAL_URL set the address in it is seller-service's own host and
+  // port. A status code is the other shape of the same problem. Neither may reach the
+  // page: the console.error in the caller already carries both.
+  const cases: Array<[number | undefined, string]> = [
+    [429, "This shop is busy right now, try again in a moment."],
+    [500, "The shop could not be reached just now."],
+    [503, "The shop could not be reached just now."],
+    [302, "The shop could not be reached just now."],
+    [undefined, "The shop could not be reached just now."],
+  ];
+  for (const [status, expected] of cases) {
+    const message = shopLoadMessage(classifyShopLoadFailure(status), status);
+    expect(message).toBe(expected);
+    // No digits (so no status code), no errno, no host:port.
+    expect(message).not.toMatch(/[0-9]|ECONN|127\.|:\d/);
+  }
+  expect(shopLoadMessage("missing", 404)).toBe("Shop not found");
+
+  // And the page renders that sentence rather than the exception's own text.
+  const page = readFileSync(
+    join(__dirname, "../../apps/user-ui/src/app/(routes)/shop/[id]/page.tsx"),
+    "utf8",
+  );
+  expect(page).toContain("shopLoadMessage(failure, status)");
+  expect(page).not.toContain("error.message");
+  expect(page).not.toMatch(/answered \$\{status\}/);
 });
 
 it("mounts the limiter on all four routes in the route file", () => {

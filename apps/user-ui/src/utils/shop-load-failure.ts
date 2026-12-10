@@ -23,3 +23,29 @@ export type ShopLoadFailure = "missing" | "unavailable" | null;
 
 export const classifyShopLoadFailure = (status: number | undefined): ShopLoadFailure =>
   status === 400 || status === 404 ? "missing" : "unavailable";
+
+/**
+ * What the retry panel says under its heading, by class.
+ *
+ * Fixed sentences, because the string this replaces was the exception's own message
+ * and the exception is the HTTP client's: a dropped connection put
+ * "connect ECONNREFUSED 127.0.0.1:18091" on the page, and with
+ * SELLER_SERVICE_INTERNAL_URL set (utils/seller-read-endpoint.ts) the address in that
+ * message is seller-service's own host and port, so an internal address reached a
+ * shopper's screen. A status code is no better: "The shop service answered 429" tells
+ * a shopper nothing they can act on. Both stay in the console.error the caller already
+ * writes, where the error object carries the status and the message.
+ *
+ * The busy sentence is its own case because a rate limit is the one failure with a
+ * different instruction: wait a moment, nothing about the shop changed. It names the
+ * same interval as the paragraph above it ("Try again in a moment"), because one card
+ * giving two different waits reads as two systems talking.
+ */
+export const shopLoadMessage = (
+  failure: ShopLoadFailure,
+  status: number | undefined,
+): string => {
+  if (failure === "missing") return "Shop not found";
+  if (status === 429) return "This shop is busy right now, try again in a moment.";
+  return "The shop could not be reached just now.";
+};
