@@ -251,78 +251,137 @@ describe("a per-user limit reached between checkout and payment", () => {
 });
 
 describe("a coupon row written before usedCount existed", () => {
-  // The row has no number on it, so the compare-and-set cannot take its first
-  // use: there is nothing to increment, and a filter on a number that is not
-  // there matches nothing. The write is a raw document update for that reason,
-  // and these cases pin the command, the count it is judged by, and what each
-  // outcome means.
-  const absentRow = () => {
-    const state = { usedCount: null as number | null, maxUses: 5, perUserLimit: null };
+  // The premise these cases rest on, and it is the driver's, not the code's: the
+  // connector fills the schema default for a required field that is absent in the
+  // document (scripts/backfill-legacy-defaults.mjs:12-17 says so in the repo's own
+  // words), so a row with no counter is handed to this code as `usedCount: 0`. It
+  // never arrives as null.
+  //
+  // The row a database written before the column existed still has: no usedCount
+  // key at all. Two answers have to stay apart, because the code sees them
+  // differently. The read is answered the way the connector answers it - the schema
+  // default, 0 - and the raw commands are answered the way the server answers them,
+  // where a filter naming 0 matches nothing on an absent field and `usedCount: null`
+  // matches it.
+  //
+  // Every raw answer comes from the row, not from a queue of prepared replies. A fake
+  // that answers nModified from a list cannot tell one winner from two, so the
+  // serialization these cases claim would be unproven however green they looked.
+  const absentCounter = () => {
+    const row: { usedCount?: number; maxUses: number | null; perUserLimit: number | null } = {
+      usedCount: undefined,
+      maxUses: 5,
+      perUserLimit: null,
+    };
     db.discount_codes.findUnique.mockImplementation(async ({ select }: any) =>
-      select && select.usedCount !== undefined ? { ...state } : { id: "d1" },
+      select && select.usedCount !== undefined
+        ? { usedCount: row.usedCount ?? 0, maxUses: row.maxUses, perUserLimit: row.perUserLimit }
+        : { id: "d1" },
     );
-    return state;
+    db.discount_codes.updateMany.mockImplementation(async ({ where, data }: any) => {
+      // The compare-and-set names the value it read, and on an absent field nothing
+      // matches: that is the whole reason the raw write exists.
+      if (row.usedCount === undefined) return { count: 0 };
+      if (where?.usedCount !== undefined && where.usedCount !== row.usedCount) return { count: 0 };
+      row.usedCount += Number(data?.usedCount?.increment ?? 0);
+      return { count: 1 };
+    });
+    db.$runCommandRaw.mockImplementation(async (command: any) => {
+      if (command?.aggregate === "discount_codes") {
+        // The absence question, answered the way the server answers it.
+        return { cursor: { firstBatch: row.usedCount === undefined ? [{ n: 1 }] : [] }, ok: 1 };
+      }
+      if (command?.aggregate === "coupon_redemptions") {
+        return { cursor: { firstBatch: [] }, ok: 1 };
+      }
+      if (command?.update === "discount_codes") {
+        const filter = command?.updates?.[0]?.q ?? {};
+        const set = command?.updates?.[0]?.u?.$set ?? {};
+        // `usedCount: null` matches the absent field and nothing else, so exactly one
+        // of two writers who both saw the absence can win this write.
+        if (filter.usedCount === null && row.usedCount === undefined) {
+          row.usedCount = Number(set.usedCount);
+          return { n: 1, nModified: 1, ok: 1 };
+        }
+        return { n: 1, nModified: 0, ok: 1 };
+      }
+      return { n: 0, ok: 1 };
+    });
+    return row;
   };
 
-  it("takes the first use with one raw write, and counts the row it modified", async () => {
-    absentRow();
-    // The redemption rows are counted first (none here), then the one write.
-    db.$runCommandRaw.mockImplementation(async (command: any) =>
-      command.aggregate === "coupon_redemptions"
-        ? { cursor: { firstBatch: [] }, ok: 1 }
-        : { n: 1, nModified: 1 },
-    );
+  it("repairs the missing counter with one raw write, and counts the row it modified", async () => {
+    // The repair case. The absence question answers true, so the first use is taken
+    // by the raw document write - the one step whose filter can reach an absent field
+    // - and the row it modified carries the counter every later reader assumes.
+    const row = absentCounter();
 
     const completed = await complete(order());
 
-    // One document write, filter and write together: `usedCount: null` is what
-    // matches an absent field on Mongo, and `nModified` is the evidence the
-    // caller decides on - the same evidence updateMany's count gave before.
-    expect(db.$runCommandRaw).toHaveBeenCalledTimes(2);
-    expect(db.$runCommandRaw).toHaveBeenCalledWith({
-      update: "discount_codes",
-      updates: [
-        {
-          q: { _id: { $oid: "d1" }, usedCount: null },
-          u: { $set: { usedCount: 1 } },
-          multi: false,
-        },
-      ],
-    });
-    expect(db.discount_codes.updateMany).not.toHaveBeenCalled();
     expect(completed.map((o: any) => o.id)).toEqual(["order-1"]);
+    expect(row.usedCount).toBe(1);
     expect(db.coupon_redemptions.create).toHaveBeenCalledTimes(1);
+
+    // The write that ran was the raw one, and it named the absent field: a filter on
+    // 0 would have matched nothing, which is the defect this replaced.
+    const rawUpdate = db.$runCommandRaw.mock.calls
+      .map((call: any[]) => call[0])
+      .find((command: any) => command?.update === "discount_codes");
+    expect(rawUpdate?.updates?.[0]?.q).toEqual({ _id: { $oid: "d1" }, usedCount: null });
+    expect(rawUpdate?.updates?.[0]?.u?.$set?.usedCount).toBe(1);
   });
 
-  it("refuses the discount when the first-use write loses the row to another writer", async () => {
-    absentRow();
-    // Nothing modified, and the row is no longer absent: someone set the counter
-    // first, so this is the cap race the conditional increment already refuses.
-    db.$runCommandRaw
-      .mockResolvedValueOnce({ cursor: { firstBatch: [] }, ok: 1 })
-      .mockResolvedValueOnce({ n: 1, nModified: 0 })
-      .mockResolvedValueOnce({ n: 0 });
-
-    await expect(complete(order())).rejects.toBeInstanceOf(CouponCapReachedError);
-    expect(db.coupon_redemptions.create).not.toHaveBeenCalled();
-  });
-
-  it("logs the data error rather than refusing when the row is still absent after the write", async () => {
-    absentRow();
-    // Nothing modified and the row still has no counter: the write could not
-    // reach it at all. That is the old diagnostic's case, and it must not read
-    // as a usage cap - the buyer is not refused for a row nobody can count.
-    db.$runCommandRaw
-      .mockResolvedValueOnce({ cursor: { firstBatch: [] }, ok: 1 })
-      .mockResolvedValueOnce({ n: 1, nModified: 0 })
-      .mockResolvedValueOnce({ n: 1 });
+  it("takes the ordinary increment when the repair loses the row to another writer", async () => {
+    // The repair's filter is the only thing serializing two writers who both saw the
+    // absence, so it can lose. What the buyer sees then is the decision this case
+    // records: not a cap refusal, because the code is at 1 of 5 and nothing about
+    // this is the cap; the row has a counter now, so the ordinary guarded increment
+    // against the value the other writer left is available and is what counts this
+    // use. Only a second loss, with the count moved again, is a cap race.
+    const row = absentCounter();
+    db.$runCommandRaw.mockImplementation(async (command: any) => {
+      if (command?.aggregate === "discount_codes") {
+        return { cursor: { firstBatch: [{ n: 1 }] }, ok: 1 };
+      }
+      if (command?.aggregate === "coupon_redemptions") {
+        return { cursor: { firstBatch: [] }, ok: 1 };
+      }
+      if (command?.update === "discount_codes") {
+        // The other writer's $set landed between the question and this write.
+        row.usedCount = 1;
+        return { n: 1, nModified: 0, ok: 1 };
+      }
+      return { n: 0, ok: 1 };
+    });
 
     const completed = await complete(order());
 
     expect(completed.map((o: any) => o.id)).toEqual(["order-1"]);
-    expect(db.coupon_redemptions.create).not.toHaveBeenCalled();
-    expect((globalThis as any).__logger.error).toHaveBeenCalledWith(
-      expect.stringContaining("run scripts/backfill-legacy-defaults.mjs"),
+    // One use from the other writer, one from this buyer, and the redemption row that
+    // justifies this one.
+    expect(row.usedCount).toBe(2);
+    expect(db.coupon_redemptions.create).toHaveBeenCalledTimes(1);
+    expect((globalThis as any).__logger.error).not.toHaveBeenCalledWith(
+      expect.stringContaining("no usedCount on its row"),
+    );
+  });
+
+  it("logs the repair and not the data error, because there is nothing left to log", async () => {
+    // The line the old path produced said the row could not be counted and sent
+    // someone to the backfill script. After the repair there is nothing wrong with
+    // the row, so that line must not appear - and the repair leaves a line of its
+    // own, because a counter written inside a buyer's completion is worth finding
+    // later.
+    const row = absentCounter();
+
+    await complete(order());
+
+    expect(row.usedCount).toBe(1);
+    expect((globalThis as any).__logger.error).not.toHaveBeenCalledWith(
+      expect.stringContaining("no usedCount on its row"),
+    );
+    expect((globalThis as any).__logger.info).toHaveBeenCalledWith(
+      expect.stringContaining("had no usedCount on its row"),
     );
   });
 });

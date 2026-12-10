@@ -8,22 +8,44 @@ import prisma from "@packages/libs/prisma";
  * match an absent field, so the redemption silently updates 0 rows. That is a
  * data problem (run scripts/backfill-legacy-defaults.mjs), not a usage cap, and
  * it needs to be logged as one. Raw Mongo is used because Prisma cannot filter
- * on an absent required field. A failed lookup answers false so the caller
- * keeps its normal message.
+ * on an absent required field.
+ *
+ * Measured against a real replica set, this question used to answer with a lie.
+ * The only production caller asks it inside the claim transaction, where the
+ * `count` command is refused (error 263), so the command threw on every
+ * transaction and the catch below answered false - "the counter is present" -
+ * and the completion refused a legitimate buyer with the cap error. Hence the
+ * aggregate below, and hence a throw rather than a false answer when the command
+ * does not answer at all: an unanswered question is not evidence of a counter.
  */
 export const couponUsedCountIsAbsent = async (
   couponId: string,
   client: RawClient = prisma,
 ): Promise<boolean> => {
-  try {
-    const res = (await client.$runCommandRaw({
-      count: "discount_codes",
-      query: { _id: { $oid: couponId }, usedCount: null },
-    })) as { n?: number };
-    return (res?.n ?? 0) > 0;
-  } catch {
-    return false;
+  // An aggregation, not the `count` command: MongoDB refuses `count` inside a
+  // multi-document transaction (error 263, OperationNotSupportedInTransaction)
+  // every time, and `aggregate` is allowed there. The same reasoning and the same
+  // shape as the redemption count in takeFirstCouponUse.
+  const res: any = await client.$runCommandRaw({
+    aggregate: "discount_codes",
+    pipeline: [
+      { $match: { _id: { $oid: couponId }, usedCount: null } },
+      { $count: "n" },
+    ],
+    cursor: {},
+  });
+  const batch = res?.cursor?.firstBatch;
+  if (!Array.isArray(batch)) {
+    // No cursor is not an answer. "The command never ran" and "the counter is
+    // present" are different facts, and answering false for the first is what
+    // turned a dead session into a refusal that blamed another writer. The caller
+    // turns this throw into the data error it is.
+    throw new Error(
+      `Could not read whether coupon ${couponId} has a usedCount: the aggregate answered without a cursor`,
+    );
   }
+  // `$count` answers with no document at all when nothing matched.
+  return batch.length > 0 && Number(batch[0]?.n) > 0;
 };
 
 type RawClient = { $runCommandRaw: (command: any) => PromiseLike<any> };
