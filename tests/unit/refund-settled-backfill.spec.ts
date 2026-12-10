@@ -21,6 +21,7 @@
 const {
   planFor,
   writeWhere,
+  applyFromArgv,
   markerMissing,
   refundMovementLookup,
   STAMP_ENTRY_TYPES,
@@ -55,14 +56,14 @@ const quiet = () => undefined;
 
 describe("backfill-refund-settled: what it writes", () => {
   it("writes the committed total on a settled row whose marker is absent", () => {
-    const plan = planFor(order(), null);
+    const plan = planFor(order(), at);
     expect(plan.write).toBe(true);
     expect(plan.refundSettledMinor).toBe(300_00);
     expect(plan.reason).toBe("settled_before_marker");
   });
 
   it("treats a zero marker as missing, because no movement produced that zero", () => {
-    const plan = planFor(order({ refundSettledMinor: 0 }), null);
+    const plan = planFor(order({ refundSettledMinor: 0 }), at);
     expect(plan.write).toBe(true);
     expect(plan.refundSettledMinor).toBe(300_00);
     expect(markerMissing(0)).toBe(true);
@@ -71,9 +72,30 @@ describe("backfill-refund-settled: what it writes", () => {
     expect(markerMissing(1)).toBe(false);
   });
 
-  it("carries the refund's own movement as the stamp, and writes no stamp when there is none", () => {
+  it("carries the refund's own movement as the stamp", () => {
     expect(planFor(order(), at).refundSettledAt).toEqual(at);
-    expect(planFor(order(), null).refundSettledAt).toBeNull();
+  });
+
+  it("writes nothing on a row with no refund movement of its own, and says why", () => {
+    // The status column is not evidence that money moved: refundRecord(true) writes
+    // "refunded" with the committed total from the refund job and the out-of-stock webhook,
+    // and the webhook's full-refund promotion writes it, and none of them writes a `refund`
+    // ledger row. The marker is what revenue subtracts and what the base readers treat as
+    // money that moved, so a row this pass cannot prove is reported and left to the provider
+    // pass rather than repaired here. Before this, the marker was set to the committed total
+    // on such a row with no stamp beside it, which applied "absence of evidence is the honest
+    // answer" to the stamp and not to the marker on the same row.
+    const plan = planFor(order(), null);
+    expect(plan.write).toBe(false);
+    expect(plan.reason).toBe("no_refund_movement");
+    expect(plan.refundSettledMinor).toBeUndefined();
+  });
+
+  it("still fills the marker on a row that already carries a stamp, because the stamp is the evidence", () => {
+    const existing = new Date("2026-11-01T09:00:00.000Z");
+    const plan = planFor(order({ refundSettledAt: existing }), null);
+    expect(plan.write).toBe(true);
+    expect(plan.reason).toBe("settled_before_marker_stamp_kept");
   });
 
   it("keeps a stamp the row already carries instead of restating it", () => {
@@ -136,12 +158,14 @@ describe("backfill-refund-settled: the stamp comes from the refund and nothing e
     expect(client.ledger_entries.findFirst).toHaveBeenCalledWith(refundMovementLookup("order-1"));
   });
 
-  it("writes no stamp at all when the order has no refund movement of its own", async () => {
+  it("writes nothing at all when the order has no refund movement of its own", async () => {
     const client = fakeClient([order()], null);
-    await main({ apply: true, prisma: client as any, log: quiet });
-    const [args] = (client.orders.updateMany as jest.Mock).mock.calls[0];
-    expect(args.data).toEqual({ refundSettledMinor: 300_00 });
-    expect("refundSettledAt" in args.data).toBe(false);
+    const logged: string[] = [];
+    const result = await main({ apply: true, prisma: client as any, log: (line: string) => logged.push(line) });
+    expect(client.orders.updateMany).not.toHaveBeenCalled();
+    expect(result).toEqual({ written: 0, skipped: 1, failed: 0 });
+    // Named, not silent: the operator sees which row was left and why.
+    expect(logged.some((line) => line.includes("skip order-1: no_refund_movement"))).toBe(true);
   });
 });
 
@@ -212,5 +236,55 @@ describe("backfill-refund-settled: the pass itself", () => {
     const result = await main({ apply: true, prisma: client as any, log: quiet });
     expect(updateMany).toHaveBeenCalledTimes(2);
     expect(result).toEqual({ written: 1, skipped: 0, failed: 1 });
+  });
+});
+
+describe("backfill-refund-settled: the command line decides whether it writes", () => {
+  // The whole reason this group exists: every other case in this file passes `apply`
+  // explicitly, which is how an inverted default survived review. These drive the reader the
+  // script itself uses, with the argv a person would type.
+  const originalArgv = process.argv;
+  afterEach(() => {
+    process.argv = originalArgv;
+  });
+
+  it("reports and writes nothing when it is run with no arguments", async () => {
+    process.argv = ["node", "scripts/backfill-refund-settled.js"];
+    expect(applyFromArgv()).toBe(false);
+    const client = fakeClient([order()]);
+    const logged: string[] = [];
+    const result = await main({ prisma: client as any, log: (line: string) => logged.push(line) });
+    expect(client.orders.updateMany).not.toHaveBeenCalled();
+    expect(result).toEqual({ written: 1, skipped: 0, failed: 0 });
+    // The output has to be believable on its own, without knowing which run produced it.
+    expect(logged[0]).toContain("(report only, --apply writes)");
+    expect(logged[logged.length - 1]).toBe("1 order(s) would be written, 0 left alone, 0 failed");
+  });
+
+  it("writes when --apply is the only flag, and says so", async () => {
+    process.argv = ["node", "scripts/backfill-refund-settled.js", "--apply"];
+    expect(applyFromArgv()).toBe(true);
+    const client = fakeClient([order()]);
+    const logged: string[] = [];
+    const result = await main({ prisma: client as any, log: (line: string) => logged.push(line) });
+    expect(client.orders.updateMany).toHaveBeenCalledTimes(1);
+    expect(result).toEqual({ written: 1, skipped: 0, failed: 0 });
+    expect(logged[0]).not.toContain("report only");
+    expect(logged[logged.length - 1]).toBe("1 order(s) written, 0 left alone, 0 failed");
+  });
+
+  it("writes nothing when --dry-run is passed, even beside --apply", async () => {
+    process.argv = ["node", "scripts/backfill-refund-settled.js", "--apply", "--dry-run"];
+    expect(applyFromArgv()).toBe(false);
+    const client = fakeClient([order()]);
+    await main({ prisma: client as any, log: quiet });
+    expect(client.orders.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("still writes when a caller passes apply itself, whatever argv says", async () => {
+    process.argv = ["node", "scripts/backfill-refund-settled.js"];
+    const client = fakeClient([order()]);
+    await main({ apply: true, prisma: client as any, log: quiet });
+    expect(client.orders.updateMany).toHaveBeenCalledTimes(1);
   });
 });

@@ -26,7 +26,11 @@
 //
 // What it writes, and only this:
 //   - `refundSettledMinor`, set to the order's committed total, on a row whose status is
-//     already "refunded" and whose marker is absent or zero.
+//     already "refunded", whose marker is absent or zero, and which carries a row of its own
+//     refund movement. A row with no such row is reported and left alone: the status column
+//     is not evidence that money moved, because several writers set it without writing one
+//     (see planFor), and the marker is the field revenue subtracts, so writing it there
+//     would assert the money came back on the strength of a status.
 //   - `refundSettledAt`, from the refund's own ledger row (`entryType: "refund"`), and only
 //     when the row has no stamp yet. Never from another movement on the order: the seller
 //     sync's `sale_reversal` answers a refund with its own clock, and `sale_earning`,
@@ -34,8 +38,8 @@
 //     entirely, so a stamp taken from any of them lands later than the refund did. A later
 //     stamp is not a smaller number - `caseHandRefundPrice` reads it against the case's
 //     decidedAt and answers "unprovable", which strands a hand refund that would otherwise
-//     pay in full. No refund row, no stamp: absent is the honest answer, and it is what the
-//     row carries today.
+//     pay in full. No refund row, no stamp, and now no marker either: absent is the honest
+//     answer, and a row this pass cannot prove is reported rather than priced.
 //
 // What it deliberately does not do:
 //   - It does not touch a row whose marker is already above zero. A second run writes
@@ -55,8 +59,9 @@
 //   node scripts/backfill-refund-settled.js             # report only (the default)
 //   node scripts/backfill-refund-settled.js --apply     # write
 //
-// --dry-run is accepted as an alias for the default. A script that rewrites a money column
-// does not write because someone ran it to look.
+// --dry-run forces the report even if --apply is on the same line. A script that rewrites a
+// money column does not write because someone ran it to look, and the flag an operator
+// reaches for when they mean to look has to be the one that cannot write.
 //
 // Safe to run more than once: the read selects only rows with an absent or zero marker, and
 // every write is guarded on the row still being the one that was read - not deleted, still
@@ -104,6 +109,15 @@ const planFor = (order, latestRefundAt) => {
   if (committed <= 0) return { write: false, reason: "nothing_committed" };
   if (!markerMissing(order?.refundSettledMinor)) return { write: false, reason: "already_marked" };
   const keepsStamp = !stampMissing(order?.refundSettledAt);
+  // The evidence that this order's refund actually moved. A stamp already on the row is a
+  // writer's own record of the movement, so it counts; without one, the only thing that
+  // proves the money left is the order's own `refund` ledger row. The status column is not
+  // proof: `refundRecord(true)` writes "refunded" with the committed total from the refund
+  // job and the out-of-stock webhook, the webhook's full-refund promotion writes it, and
+  // neither writes a `refund` row - so a status-only row reaches this pass with nothing on
+  // it that says the money went back. Its marker is the figure revenue subtracts, which
+  // makes writing it a claim about the money rather than a repair of a stale label.
+  if (!keepsStamp && stampMissing(latestRefundAt)) return { write: false, reason: "no_refund_movement" };
   return {
     write: true,
     reason: keepsStamp ? "settled_before_marker_stamp_kept" : "settled_before_marker",
@@ -157,11 +171,18 @@ const writeWhere = (order, plan = {}) => {
 };
 
 /**
- * The pass. `apply` defaults to the command line, and `prisma` to a real client; both are
- * parameters so the spec can drive the write path without a database.
+ * The pass. `apply` defaults to the command line - true only when `--apply` was passed, so
+ * running this script to look at it reports and writes nothing - and `prisma` to a real
+ * client; both are parameters so the spec can drive the write path without a database.
  */
-const main = async ({ apply = !process.argv.includes("--apply"), prisma: injected = null, log = console.log } = {}) => {
-  const dryRun = !apply;
+const applyFromArgv = (argv = process.argv) =>
+  // `--apply` is the only thing that writes, and `--dry-run` beats it: an operator who asked
+  // to look at the pass gets a report even if both flags are on the same line. Before this,
+  // `--dry-run` was documented in the header and read by nothing, so the one spelling an
+  // operator reaches for when they mean to look was the one that wrote.
+  argv.includes("--apply") && !argv.includes("--dry-run");
+
+const main = async ({ apply = applyFromArgv(), prisma: injected = null, log = console.log } = {}) => {
   const prisma = injected ?? new PrismaClient();
   let written = 0;
   let skipped = 0;
@@ -175,7 +196,9 @@ const main = async ({ apply = !process.argv.includes("--apply"), prisma: injecte
       refundSettledAt: true,
     } });
 
-    log(`${rows.length} settled order(s) with no settled marker${dryRun ? " (report only, --apply writes)" : ""}`);
+    log(
+      `${rows.length} settled order(s) with no settled marker${apply ? "" : " (report only, --apply writes)"}`
+    );
 
     for (const order of rows) {
       try {
@@ -189,7 +212,7 @@ const main = async ({ apply = !process.argv.includes("--apply"), prisma: injecte
         }
 
         const stamp = plan.refundSettledAt ? `, refundSettledAt ${plan.refundSettledAt.toISOString()}` : "";
-        if (dryRun) {
+        if (!apply) {
           log(`  would write ${order.id}: refundSettledMinor ${plan.refundSettledMinor}${stamp}`);
           written += 1;
           continue;
@@ -210,7 +233,7 @@ const main = async ({ apply = !process.argv.includes("--apply"), prisma: injecte
       }
     }
 
-    log(`${written} order(s) ${dryRun ? "would be written" : "written"}, ${skipped} left alone, ${failed} failed`);
+    log(`${written} order(s) ${apply ? "written" : "would be written"}, ${skipped} left alone, ${failed} failed`);
     return { written, skipped, failed };
   } finally {
     if (!injected) await prisma.$disconnect();
@@ -230,6 +253,7 @@ if (require.main === module) {
 
 module.exports = {
   STAMP_ENTRY_TYPES,
+  applyFromArgv,
   QUEUED,
   markerMissing,
   planFor,
