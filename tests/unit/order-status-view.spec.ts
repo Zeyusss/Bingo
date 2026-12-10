@@ -134,7 +134,7 @@ describe("the sentence under the status line", () => {
     );
     expect(view.label).toBe("Refunded");
     expect(view.sentence).toBe(
-      "It has been issued to your payment method. It can take 5 to 10 business days to appear on your statement, depending on your bank."
+      "It has been issued to your payment method. It can take 5 to 10 business days to appear in your bank or wallet, depending on your provider."
     );
     // Delivered, so there is no demoted delivery line to add.
     expect(view.lines).toEqual([]);

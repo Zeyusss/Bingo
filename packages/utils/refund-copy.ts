@@ -43,17 +43,17 @@ export type RefundState =
 
 /**
  * The sentence for a state, with the refund's route folded in where it changes the
- * words. A card refund lands on a statement and a hand refund is handed over, so
- * the card sentence over cash has the buyer watching a statement for money already
- * in hand. `method` defaults to "card", which is every path where a provider took
- * the money.
+ * words. A card refund lands in a bank account or a wallet and a hand refund is
+ * handed over, so the card sentence over cash has the buyer watching a balance for
+ * money already in hand. `method` defaults to "card", which is every path where a
+ * provider took the money.
  */
 export const refundLineFor = (state: RefundState, method?: "card" | "cash" | null): string => {
   if (state === "refunded") {
     if (method === "cash") {
       return "It was handed back to you in cash, so there is nothing to wait for on a statement.";
     }
-    return `It has been issued to your payment method. It can take ${REFUND_WAITING_TIME} to appear on your statement, depending on your bank.`;
+    return `It has been issued to your payment method. It can take ${REFUND_WAITING_TIME} to appear in your bank or wallet, depending on your provider.`;
   }
   if (state === "pending") {
     // No time bound, and no channel. The escalation clock measures the order row's
