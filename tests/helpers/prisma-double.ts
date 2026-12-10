@@ -130,7 +130,7 @@ const clone = <T,>(value: T): T => {
   return out as T;
 };
 
-const fail = (message: string) => {
+const fail = (message: string): never => {
   const error = new Error(message);
   error.name = "PrismaClientValidationError";
   throw error;
@@ -219,13 +219,13 @@ export const prismaDouble = (
         // whatever the test handed it, and this one would answer "yes" to a query it
         // never evaluated - worse, because it looks like Prisma.
         for (const operator of Object.keys(c)) {
-          if (RELATION_OPERATORS.includes(operator)) {
+          if ((RELATION_OPERATORS as readonly string[]).includes(operator)) {
             fail(
               `the double does not implement the relation filter \`${operator}\` on \`${field}\`; ` +
                 `relations are not resolved by this helper (see tests/helpers/README.md)`,
             );
           }
-          if (!WHERE_OPERATORS.includes(operator)) {
+          if (!(WHERE_OPERATORS as readonly string[]).includes(operator)) {
             fail(
               `the double does not implement the \`${operator}\` operator on \`${field}\`; ` +
                 `it refuses a filter it cannot evaluate rather than matching every row`,
@@ -363,8 +363,11 @@ export const prismaDouble = (
         checkFields(model, args?.data, "data");
         checkFields(model, args?.select, "select");
         entry("update", args);
-        const row = table().find((r) => matches(r, args?.where));
-        if (!row) fail(`An operation failed because it depends on one or more records that were required but not found. (${model}.update)`);
+        const row =
+          table().find((r) => matches(r, args?.where)) ??
+          fail(
+            `An operation failed because it depends on one or more records that were required but not found. (${model}.update)`,
+          );
         applyData(row, args?.data);
         // Prisma answers an update with the row the select asked for, not the whole
         // row: a case reading a column the select never named would see it here and
