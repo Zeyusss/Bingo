@@ -165,6 +165,12 @@ const page = () => {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
   const [opening, setOpening] = useState(false);
+  // The photos uploaded for the case the buyer is about to open. They go up before the
+  // case exists, because a case cannot be created with a photo it does not have yet, and
+  // the open call then refers to them by id. Kept here so a refusal does not cost the
+  // buyer their uploads.
+  const [photos, setPhotos] = useState<{ fileId: string; path: string; url: string }[]>([]);
+  const [uploadingPhoto, setUploadingPhoto] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -250,16 +256,83 @@ const page = () => {
     order && isCashOnDelivery(order.paymentMethod) ? caseCashRefundLineFor(caseRefundStatus) : null;
   const refundSentence: string | null = cashRefundLine ?? (refundState ? refundLine(refundState) : null);
 
+  // The reason the case carries is the one the buyer chose when they messaged the seller;
+  // the open route copies it off the request. The photo rule keys on it, and the rule is
+  // the route's, not this screen's - the form only says it first.
+  const caseReason = String(help?.helpRequest?.type ?? "");
+  const photoRequired = caseReason === "damaged" || caseReason === "not_as_described";
+  const photoMissing = photoRequired && photos.length === 0;
+
+  const addPhotos = async (files: File[]) => {
+    if (files.length === 0) return;
+    // One request for the whole batch: the route stores them together, so it can give back
+    // what it stored when one of them fails. Uploading them one at a time left the earlier
+    // files in the store with nothing here able to remove them.
+    // A data URL is what the upload route takes, the same shape the rest of the app uses.
+    let asDataUrls: string[] = [];
+    try {
+      asDataUrls = await Promise.all(
+        files.map(
+          (file) =>
+            new Promise<string>((resolve, reject) => {
+              const reader = new FileReader();
+              reader.onload = () => resolve(String(reader.result ?? ""));
+              reader.onerror = () => reject(new Error("read failed"));
+              reader.readAsDataURL(file);
+            }),
+        ),
+      );
+    } catch {
+      toast.error("That photo could not be read. Try another one.");
+      return;
+    }
+    setUploadingPhoto(true);
+    try {
+      const res = await axiosInstance.post(`/order/api/cases/photos`, {
+        files: asDataUrls.map((file, index) => ({ file, fileName: files[index]?.name ?? "" })),
+      });
+      const stored: { fileId?: string; path?: string }[] = Array.isArray(res.data?.photos) ? res.data.photos : [];
+      setPhotos((current) => [
+        ...current,
+        ...stored
+          .map((photo, index) => ({ fileId: String(photo?.fileId ?? ""), path: String(photo?.path ?? ""), url: asDataUrls[index] ?? "" }))
+          .filter((photo) => photo.fileId && photo.path),
+      ]);
+    } catch (error: any) {
+      if (!(error as any)?.__timeoutToastShown) {
+        toast.error(error?.response?.data?.message || "That photo could not be added. Try again.");
+      }
+    } finally {
+      setUploadingPhoto(false);
+    }
+  };
+
   const openCase = async () => {
+    if (photoMissing) {
+      toast.error(
+        "Add at least one photo of the item: for damage or an item that is not as described, the photo is what an admin decides on.",
+      );
+      return;
+    }
     try {
       setOpening(true);
-      await axiosInstance.post(`/order/api/cases`, { orderId });
+      await axiosInstance.post(`/order/api/cases`, {
+        orderId,
+        photos: photos.map(({ fileId, path }) => ({ fileId, path })),
+      });
       toast.success("Your case is open.");
       setReloadKey((key) => key + 1);
     } catch (error: any) {
       if (!(error as any)?.__timeoutToastShown) {
         toast.error(error?.response?.data?.message || "Could not open a case. Try again.");
       }
+      // The uploads went up before the case existed, and the route gives them back when
+      // it does not create one - every refusal, not only a failed insert. So this page
+      // must not keep showing photos the server has already removed: a handle here is a
+      // promise that the file is still there, and the next open would store a path to a
+      // deleted file. Dropping the selection says what is true, and attaching again is
+      // one tap.
+      setPhotos([]);
       // A refusal here is the server telling this page its copy of the order is
       // old, so read it again rather than leave a button on a state that moved.
       setReloadKey((key) => key + 1);
@@ -345,9 +418,49 @@ const page = () => {
           {deadlineLine(help) ? (
             <p className="mt-2 text-sm text-gray-700">{deadlineLine(help)}</p>
           ) : null}
+          {/* The photo rule, before the click: for damage and for an item that is not as
+              described the photo is the evidence an admin decides on, so the case cannot
+              open without one. For a parcel that never arrived there is nothing to
+              photograph - the evidence is the tracking - so the picker is not drawn. */}
+          {photoRequired ? (
+            <div className="mt-3">
+              <label className="block text-sm font-medium text-gray-700 mb-1" htmlFor="case-photo">
+                A photo of the item
+              </label>
+              <input
+                id="case-photo"
+                type="file"
+                accept="image/*"
+                multiple
+                disabled={uploadingPhoto || opening}
+                onChange={async (event) => {
+                  const files = Array.from(event.target.files ?? []);
+                  await addPhotos(files);
+                  event.target.value = "";
+                }}
+                className="text-sm"
+              />
+              {photos.length > 0 ? (
+                <div className="mt-2 flex flex-wrap gap-2">
+                  {photos.map((photo) => (
+                    <img
+                      key={photo.fileId}
+                      src={photo.url}
+                      alt="What you attached"
+                      className="h-16 w-16 rounded border border-gray-200 object-cover"
+                    />
+                  ))}
+                </div>
+              ) : (
+                <p className="mt-1 text-xs text-amber-700">
+                  {uploadingPhoto ? "Adding your photo..." : "Add at least one photo before you open the case."}
+                </p>
+              )}
+            </div>
+          ) : null}
           <button
             onClick={openCase}
-            disabled={opening}
+            disabled={opening || uploadingPhoto || photoMissing}
             className="mt-3 flex items-center gap-2 px-4 py-2 bg-amber-50 text-amber-700 border border-amber-200 rounded-lg hover:bg-amber-100 transition-colors text-sm font-medium disabled:opacity-50"
           >
             {opening && <Loader2 className="w-4 h-4 animate-spin" />}

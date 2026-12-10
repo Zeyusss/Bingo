@@ -4,6 +4,14 @@
 // back and no refund of ours exists to wait for. The refusal stays; the disputed one
 // gets its own reason and its own sentence, and the sentence is read from the one
 // place that holds it rather than from a copy on each screen.
+// The case read signs photo URLs at read time through ImageKit, which this spec does not
+// exercise: mocked so the module graph does not need the image service configured.
+jest.mock("@packages/libs/imagekit/case-photos", () => ({
+  isStoredCasePhotoPath: (path: unknown) => typeof path === "string" && path.startsWith("/case_photos/"),
+  signedCasePhotoUrl: (path: string) => `https://signed.example${path}?expires=600`,
+  uploadCasePhoto: jest.fn(async () => ({ fileId: "file-1", path: "/case_photos/p1.webp" })),
+  deleteCasePhoto: jest.fn(async () => true),
+}));
 import { caseEligibility, buyerReasonSentence, BUYER_REASON_SENTENCES } from "../../apps/order-service/src/utils/case-rules";
 import {
   DISPUTE_RECONCILIATION_REASON,
@@ -132,7 +140,7 @@ describe("a case refused on a disputed order", () => {
     prisma.orders.findUnique.mockResolvedValue(order("disputed"));
     const r = res();
     await createHelpRequest(
-      { body: { orderId: "order-1", type: "damaged", message: "the screen is cracked" }, user: { id: "buyer-1" } } as any,
+      { body: { orderId: "order-1", type: "damaged", message: "the screen is cracked down the left side" }, user: { id: "buyer-1" } } as any,
       r,
     );
     expect(r.status).toHaveBeenCalledWith(409);
@@ -144,7 +152,7 @@ describe("a case refused on a disputed order", () => {
     prisma.help_requests.findFirst.mockResolvedValue(helpRequest);
     prisma.order_cases.findFirst.mockResolvedValue(null);
     const r = res();
-    await openCase({ body: { orderId: "order-1" }, user: { id: "buyer-1" } } as any, r);
+    await openCase({ body: { orderId: "order-1", photos: [{ fileId: "f1", path: "/case_photos/p1.webp" }] }, user: { id: "buyer-1" } } as any, r);
     expect(r.status).toHaveBeenCalledWith(409);
     expect(r.json.mock.calls[0][0].message).toBe(BUYER_REASON_SENTENCES.order_disputed);
   });

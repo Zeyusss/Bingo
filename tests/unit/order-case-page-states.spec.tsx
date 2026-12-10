@@ -93,11 +93,106 @@ it("offers the case once the seller's window has passed, and posts to the case r
   fireEvent.click(await screen.findByRole("button", { name: /open a case/i }));
 
   await waitFor(() =>
-    expect(postMock).toHaveBeenCalledWith("/order/api/cases", { orderId: ORDER_ID })
+    expect(postMock).toHaveBeenCalledWith("/order/api/cases", { orderId: ORDER_ID, photos: [] })
   );
 });
 
 const caseState = (status: string) => ({ ...ASK, openCase: { id: "c1", status }, canOpenCase: false, reason: "case_already_open" });
+
+// The upload goes up before the case exists, and the route gives the files back when it
+// does not create one. A page that kept showing them would be holding handles to files
+// that are gone, and the next open would store a path to a deleted file.
+it("drops the attached photos when the open is refused, because the route gave them back", async () => {
+  serve({
+    ...ASK,
+    canOpenCase: true,
+    reason: null,
+    helpRequest: { id: "h1", createdAt: "2026-12-01T10:00:00Z", type: "damaged" },
+  });
+  postMock
+    .mockResolvedValueOnce({ data: { photos: [{ fileId: "f1", path: "/case_photos/p1.webp" }] } })
+    .mockRejectedValueOnce(
+      Object.assign(new Error("refused"), {
+        response: { status: 409, data: { message: "This order already has a case open." } },
+      }),
+    );
+
+  render(<CasePage />);
+
+  const input = (await screen.findByLabelText(/A photo of the item/i)) as HTMLInputElement;
+  fireEvent.change(input, {
+    target: { files: [new File(["x"], "p1.png", { type: "image/png" })] },
+  });
+
+  // The photo is on the screen, which is what makes the next assertion mean anything.
+  await waitFor(() => expect(screen.getByAltText("What you attached")).toBeTruthy());
+
+  fireEvent.click(screen.getByRole("button", { name: /open a case/i }));
+
+  await waitFor(() => expect(screen.queryByAltText("What you attached")).toBeNull());
+  expect(screen.getByText("Add at least one photo before you open the case.")).toBeTruthy();
+});
+
+// One request for the whole batch. Uploading one file per request put the mid-loop
+// failure in the browser, where the files already stored could not be given back.
+it("uploads a batch of photos in one request, and shows each one it stored", async () => {
+  serve({
+    ...ASK,
+    canOpenCase: true,
+    reason: null,
+    helpRequest: { id: "h1", createdAt: "2026-12-01T10:00:00Z", type: "damaged" },
+  });
+  postMock.mockResolvedValueOnce({
+    data: {
+      photos: [
+        { fileId: "f1", path: "/case_photos/p1.webp" },
+        { fileId: "f2", path: "/case_photos/p2.webp" },
+      ],
+    },
+  });
+
+  render(<CasePage />);
+
+  const input = (await screen.findByLabelText(/A photo of the item/i)) as HTMLInputElement;
+  fireEvent.change(input, {
+    target: {
+      files: [
+        new File(["x"], "p1.png", { type: "image/png" }),
+        new File(["y"], "p2.png", { type: "image/png" }),
+      ],
+    },
+  });
+
+  await waitFor(() => expect(screen.getAllByAltText("What you attached")).toHaveLength(2));
+  const uploadCalls = postMock.mock.calls.filter(([url]) => String(url).includes("/cases/photos"));
+  expect(uploadCalls).toHaveLength(1);
+  expect(uploadCalls[0][1].files).toHaveLength(2);
+});
+
+it("shows no photo when the batch was refused, because the route stored none", async () => {
+  serve({
+    ...ASK,
+    canOpenCase: true,
+    reason: null,
+    helpRequest: { id: "h1", createdAt: "2026-12-01T10:00:00Z", type: "damaged" },
+  });
+  postMock.mockRejectedValueOnce(
+    Object.assign(new Error("refused"), {
+      response: { status: 400, data: { message: "That file is not an image." } },
+    }),
+  );
+
+  render(<CasePage />);
+
+  const input = (await screen.findByLabelText(/A photo of the item/i)) as HTMLInputElement;
+  fireEvent.change(input, {
+    target: { files: [new File(["x"], "p1.png", { type: "image/png" })] },
+  });
+
+  await waitFor(() => expect(postMock).toHaveBeenCalled());
+  expect(screen.queryByAltText("What you attached")).toBeNull();
+  expect(screen.getByText("Add at least one photo before you open the case.")).toBeTruthy();
+});
 
 it("says the seller has 48 hours to decide while the case waits on them", async () => {
   serve(caseState("awaiting_seller"), { id: "c1", status: "awaiting_seller", openedAt: "2026-12-03T10:00:00Z" });

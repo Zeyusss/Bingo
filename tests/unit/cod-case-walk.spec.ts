@@ -224,7 +224,7 @@ describe("a cash on delivery order at the buyer's door", () => {
     seed({ orders: [cashOrder()], help_requests: [ask()] });
     const res = makeRes();
 
-    await openCase(makeReq({ orderId: "order-cod" }), res, jest.fn());
+    await openCase(makeReq({ orderId: "order-cod", photos: [{ fileId: "f1", path: "/case_photos/p1.webp" }] }), res, jest.fn());
 
     const { status, body } = answer(res);
     expect(status).toBe(201);
@@ -244,7 +244,7 @@ describe("a cash on delivery order at the buyer's door", () => {
     seed({ orders: [cardOrder()], help_requests: [ask({ orderId: "order-card" })] });
     const res = makeRes();
 
-    await openCase(makeReq({ orderId: "order-card" }), res, jest.fn());
+    await openCase(makeReq({ orderId: "order-card", photos: [{ fileId: "f1", path: "/case_photos/p1.webp" }] }), res, jest.fn());
 
     expect(answer(res).status).toBe(201);
     expect(prisma.__rows("order_cases")).toHaveLength(1);
@@ -260,11 +260,11 @@ describe("a cash on delivery order at the buyer's door", () => {
       help_requests: [ask(), ask({ id: "request-2" })],
     });
     const first = makeRes();
-    await openCase(makeReq({ orderId: "order-cod" }), first, jest.fn());
+    await openCase(makeReq({ orderId: "order-cod", photos: [{ fileId: "f1", path: "/case_photos/p1.webp" }] }), first, jest.fn());
     expect(answer(first).status).toBe(201);
 
     const second = makeRes();
-    await openCase(makeReq({ orderId: "order-cod" }), second, jest.fn());
+    await openCase(makeReq({ orderId: "order-cod", photos: [{ fileId: "f1", path: "/case_photos/p1.webp" }] }), second, jest.fn());
 
     expect(answer(second).status).toBe(409);
     expect(prisma.__rows("order_cases")).toHaveLength(1);
@@ -281,7 +281,7 @@ describe("a cash on delivery order at the buyer's door", () => {
     });
     const res = makeRes();
 
-    await openCase(makeReq({ orderId: "order-cod" }), res, jest.fn());
+    await openCase(makeReq({ orderId: "order-cod", photos: [{ fileId: "f1", path: "/case_photos/p1.webp" }] }), res, jest.fn());
 
     const { status, body } = answer(res);
     expect(status).toBe(409);
@@ -296,7 +296,7 @@ describe("a cash on delivery order at the buyer's door", () => {
     });
     const res = makeRes();
 
-    await openCase(makeReq({ orderId: "order-cod" }), res, jest.fn());
+    await openCase(makeReq({ orderId: "order-cod", photos: [{ fileId: "f1", path: "/case_photos/p1.webp" }] }), res, jest.fn());
 
     const { status, body } = answer(res);
     expect(status).toBe(409);
@@ -315,7 +315,7 @@ describe("a cash on delivery order at the buyer's door", () => {
     });
     const res = makeRes();
 
-    await openCase(makeReq({ orderId: "order-cod" }), res, jest.fn());
+    await openCase(makeReq({ orderId: "order-cod", photos: [{ fileId: "f1", path: "/case_photos/p1.webp" }] }), res, jest.fn());
 
     const { status, body } = answer(res);
     expect(status).toBe(409);
@@ -356,7 +356,7 @@ describe("a cash on delivery order at the buyer's door", () => {
     seed({ orders: [cashOrder({ refundStatus: state })], help_requests: [ask()] });
     const res = makeRes();
 
-    await openCase(makeReq({ orderId: "order-cod" }), res, jest.fn());
+    await openCase(makeReq({ orderId: "order-cod", photos: [{ fileId: "f1", path: "/case_photos/p1.webp" }] }), res, jest.fn());
 
     expect(answer(res).body.message).toBe(sentence);
   });

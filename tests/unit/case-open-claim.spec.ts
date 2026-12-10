@@ -58,6 +58,14 @@ jest.mock("../../apps/order-service/src/utils/case-decision", () => ({
   setFundsFrozen: jest.fn(async () => {}),
 }));
 
+// The case read signs photo URLs at read time through ImageKit, which this spec does not
+// exercise: mocked so the module graph does not need the image service configured.
+jest.mock("@packages/libs/imagekit/case-photos", () => ({
+  isStoredCasePhotoPath: (path: unknown) => typeof path === "string" && path.startsWith("/case_photos/"),
+  signedCasePhotoUrl: (path: string) => `https://signed.example${path}?expires=600`,
+  uploadCasePhoto: jest.fn(async () => ({ fileId: "file-1", path: "/case_photos/p1.webp" })),
+  deleteCasePhoto: jest.fn(async () => true),
+}));
 import { openCase } from "../../apps/order-service/src/controllers/order/cases";
 
 const { setFundsFrozen } = require("../../apps/order-service/src/utils/case-decision");
@@ -133,7 +141,7 @@ beforeEach(() => {
 
 it("opens the case and claims the request with it", async () => {
   const res = makeRes();
-  await openCase({ body: { orderId: "order-1" }, user: { id: "buyer-1" } } as any, res, next);
+  await openCase({ body: { orderId: "order-1", photos: [{ fileId: "f1", path: "/case_photos/p1.webp" }] }, user: { id: "buyer-1" } } as any, res, next);
 
   expect(next).not.toHaveBeenCalled();
   expect(res.status).toHaveBeenCalledWith(201);
@@ -169,7 +177,7 @@ it("claims on caseOpenedAt alone, so an answer does not stop the buyer opening a
   prisma.help_requests.findFirst.mockResolvedValue({ ...helpRequest, sellerFirstReplyAt: new Date() });
 
   const res = makeRes();
-  await openCase({ body: { orderId: "order-1" }, user: { id: "buyer-1" } } as any, res, next);
+  await openCase({ body: { orderId: "order-1", photos: [{ fileId: "f1", path: "/case_photos/p1.webp" }] }, user: { id: "buyer-1" } } as any, res, next);
 
   const where = tx.help_requests.updateMany.mock.calls[0][0].where;
   expect(JSON.stringify(where)).toContain("caseOpenedAt");
@@ -185,7 +193,7 @@ it("refuses the open when another open claimed the request while this one was re
   tx.help_requests.updateMany.mockResolvedValue({ count: 0 });
 
   const res = makeRes();
-  await openCase({ body: { orderId: "order-1" }, user: { id: "buyer-1" } } as any, res, next);
+  await openCase({ body: { orderId: "order-1", photos: [{ fileId: "f1", path: "/case_photos/p1.webp" }] }, user: { id: "buyer-1" } } as any, res, next);
 
   expect(next).not.toHaveBeenCalled();
   expect(res.status).toHaveBeenCalledWith(409);
@@ -204,7 +212,7 @@ it("retries once when the seller's answer wrote the request at the same moment",
     .mockImplementationOnce(async (fn: any) => fn(tx));
 
   const res = makeRes();
-  await openCase({ body: { orderId: "order-1" }, user: { id: "buyer-1" } } as any, res, next);
+  await openCase({ body: { orderId: "order-1", photos: [{ fileId: "f1", path: "/case_photos/p1.webp" }] }, user: { id: "buyer-1" } } as any, res, next);
 
   expect(next).not.toHaveBeenCalled();
   expect(res.status).toHaveBeenCalledWith(201);
@@ -218,7 +226,7 @@ it("answers 409 when the retry conflicts too and the request is now claimed", as
   prisma.help_requests.findUnique.mockResolvedValue({ ...helpRequest, caseOpenedAt: new Date() });
 
   const res = makeRes();
-  await openCase({ body: { orderId: "order-1" }, user: { id: "buyer-1" } } as any, res, next);
+  await openCase({ body: { orderId: "order-1", photos: [{ fileId: "f1", path: "/case_photos/p1.webp" }] }, user: { id: "buyer-1" } } as any, res, next);
 
   expect(next).not.toHaveBeenCalled();
   expect(res.status).toHaveBeenCalledWith(409);
@@ -238,7 +246,7 @@ it("answers 409 when the winner's commit lands while the loser is still reading"
     .mockResolvedValueOnce({ ...helpRequest, caseOpenedAt: new Date() });
 
   const res = makeRes();
-  await openCase({ body: { orderId: "order-1" }, user: { id: "buyer-1" } } as any, res, next);
+  await openCase({ body: { orderId: "order-1", photos: [{ fileId: "f1", path: "/case_photos/p1.webp" }] }, user: { id: "buyer-1" } } as any, res, next);
 
   expect(next).not.toHaveBeenCalled();
   expect(res.status).toHaveBeenCalledWith(409);
@@ -267,7 +275,7 @@ it("answers 409 when the winner claimed the order through the buyer's other ask"
   });
 
   const res = makeRes();
-  await openCase({ body: { orderId: "order-1" }, user: { id: "buyer-1" } } as any, res, next);
+  await openCase({ body: { orderId: "order-1", photos: [{ fileId: "f1", path: "/case_photos/p1.webp" }] }, user: { id: "buyer-1" } } as any, res, next);
   console.log("PROBE2 next:", next.mock.calls.length, "status:", JSON.stringify(res.status.mock.calls), "json:", JSON.stringify(res.json.mock.calls).slice(0,160));
   console.log("PROBE2 findFirst:", JSON.stringify(prisma.order_cases.findFirst.mock.calls.map((c:any)=>c[0])));
   console.log("PROBE2 findUnique:", prisma.help_requests.findUnique.mock.calls.length, "txCalls:", prisma.$transaction.mock.calls.length);
@@ -288,7 +296,7 @@ it("hands a second conflict on an unclaimed request to the error middleware", as
   prisma.help_requests.findUnique.mockResolvedValue({ ...helpRequest });
 
   const res = makeRes();
-  await openCase({ body: { orderId: "order-1" }, user: { id: "buyer-1" } } as any, res, next);
+  await openCase({ body: { orderId: "order-1", photos: [{ fileId: "f1", path: "/case_photos/p1.webp" }] }, user: { id: "buyer-1" } } as any, res, next);
 
   expect(next).toHaveBeenCalledWith(expect.objectContaining({ code: "P2034" }));
   expect(res.status).not.toHaveBeenCalled();
@@ -305,7 +313,7 @@ describe("one order, two asks", () => {
     tx.orders.updateMany.mockResolvedValue({ count: 0 });
     const res = makeRes();
 
-    await openCase({ user: { id: "buyer-1" }, body: { orderId: "order-1" } } as any, res, next);
+    await openCase({ user: { id: "buyer-1" }, body: { orderId: "order-1", photos: [{ fileId: "f1", path: "/case_photos/p1.webp" }] } } as any, res, next);
 
     expect(res.status).toHaveBeenCalledWith(409);
     expect(res.json.mock.calls[0][0].message).toContain("already has a case open");
@@ -317,7 +325,7 @@ describe("one order, two asks", () => {
   it("claims the order with the condition that it holds no frozen mark", async () => {
     const res = makeRes();
 
-    await openCase({ user: { id: "buyer-1" }, body: { orderId: "order-1" } } as any, res, next);
+    await openCase({ user: { id: "buyer-1" }, body: { orderId: "order-1", photos: [{ fileId: "f1", path: "/case_photos/p1.webp" }] } } as any, res, next);
 
     expect(res.status).toHaveBeenCalledWith(201);
     expect(tx.orders.updateMany).toHaveBeenCalledWith({
@@ -361,7 +369,7 @@ describe("one order, two asks", () => {
     );
     const res = makeRes();
 
-    await openCase({ user: { id: "buyer-1" }, body: { orderId: "order-1" } } as any, res, next);
+    await openCase({ user: { id: "buyer-1" }, body: { orderId: "order-1", photos: [{ fileId: "f1", path: "/case_photos/p1.webp" }] } } as any, res, next);
 
     expect(res.status).toHaveBeenCalledWith(200);
     expect(res.json.mock.calls[0][0].case).toEqual(won);
@@ -378,7 +386,7 @@ describe("one order, two asks", () => {
     prisma.order_cases.findFirst.mockResolvedValue(null);
     const res = makeRes();
 
-    await openCase({ user: { id: "buyer-1" }, body: { orderId: "order-1" } } as any, res, next);
+    await openCase({ user: { id: "buyer-1" }, body: { orderId: "order-1", photos: [{ fileId: "f1", path: "/case_photos/p1.webp" }] } } as any, res, next);
 
     expect(res.status).toHaveBeenCalledWith(409);
     expect(res.json.mock.calls[0][0].message).toContain("already has a case open");

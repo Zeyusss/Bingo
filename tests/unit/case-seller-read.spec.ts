@@ -14,6 +14,14 @@ jest.mock("@packages/libs/prisma", () => {
   };
   return { __esModule: true, default: prisma };
 });
+// The case read signs photo URLs at read time through ImageKit, which this spec does not
+// exercise: mocked so the assertion is about which links are handed out.
+jest.mock("@packages/libs/imagekit/case-photos", () => ({
+  isStoredCasePhotoPath: (path: unknown) => typeof path === "string" && path.startsWith("/case_photos/"),
+  signedCasePhotoUrl: (path: string) => `https://signed.example${path}?expires=600`,
+  uploadCasePhoto: jest.fn(async () => ({ fileId: "file-1", path: "/case_photos/p1.webp" })),
+  deleteCasePhoto: jest.fn(async () => true),
+}));
 jest.mock("../../apps/order-service/src/utils/case-decision", () => ({
   decideCase: jest.fn(),
   settleManualRefund: jest.fn(),
@@ -34,6 +42,7 @@ const theCase = {
   openedAt: new Date("2026-12-01T10:00:00Z"),
   // The provider's handle on the money: a seller's copy must not carry it.
   refundReference: "pi_3Qsecret",
+  photos: [{ fileId: "file-1", path: "/case_photos/p1.webp" }],
 };
 
 // An order carrying no chargeback: the read must answer null, not a sentence.
@@ -216,5 +225,23 @@ describe("what the hand payout panel is told", () => {
     expect(body.refundSettledMinor).toBeNull();
     expect(body.refundSettledBaseMinor).toBeNull();
     expect(db.orders.findUnique).not.toHaveBeenCalled();
+  });
+});
+
+// A buyer's photo of what went wrong is evidence, and the seller is allowed to see it: their
+// page asks them to answer about the item, and asking someone to answer about damage they
+// cannot see is a notice that cannot be acted on. What a reader gets is a link that expires,
+// never the file id.
+describe("the buyer's photos on a case", () => {
+  it("are handed to the seller as a signed link", async () => {
+    const { body } = await read({ seller: { id: "seller-1", role: "seller" } });
+
+    expect(body.photos).toEqual([{ url: "https://signed.example/case_photos/p1.webp?expires=600" }]);
+  });
+
+  it("are handed to the buyer the same way", async () => {
+    const { body } = await read({ user: { id: "buyer-1", role: "user" } });
+
+    expect(body.photos).toEqual([{ url: "https://signed.example/case_photos/p1.webp?expires=600" }]);
   });
 });

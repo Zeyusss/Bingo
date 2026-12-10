@@ -44,6 +44,7 @@ import {
   listSellerHelpRequests,
   answerHelpRequest,
   openCase,
+  uploadCasePhotoHandler,
   listCases,
   getCase,
   requestSellerAnswer,
@@ -242,6 +243,16 @@ const adminCsrf = requireCsrf(["admin"]);
 // signed-in account must not get a fresh one by changing network.
 router.post("/help-request", isAuthenticated, hasUserAccount, caseBuyerRateLimiter, userCsrf, createHelpRequest);
 router.get("/help-request/:orderId", isAuthenticated, hasUserAccount, caseBuyerRateLimiter, getHelpRequest);
+// The photo goes up before the case exists, because a case cannot be created with a
+// photo it does not have yet. Same guards as the open it belongs to.
+router.post(
+  "/cases/photos",
+  isAuthenticated,
+  hasUserAccount,
+  caseBuyerRateLimiter,
+  userCsrf,
+  uploadCasePhotoHandler,
+);
 router.post("/cases", isAuthenticated, hasUserAccount, caseBuyerRateLimiter, userCsrf, openCase);
 router.get("/cases/:orderId", isAuthenticated, caseBuyerRateLimiter, getCase);
 router.get("/cases", isAuthenticated, isAdmin, caseAdminRateLimiter, listCases);

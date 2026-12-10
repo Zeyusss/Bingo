@@ -1187,6 +1187,17 @@ model order_cases {
   ownerAdminId      String?   @db.ObjectId
   // not_received | damaged | not_as_described | other
   type              String
+  // The buyer's photos of what went wrong: [{ fileId, path }], stored private in ImageKit
+  // and read through signed URLs minted per read (packages/libs/imagekit/case-photos.ts).
+  // Required for damaged and not_as_described, where the photo IS the evidence; not for
+  // not_received, where the evidence is the tracking, or other, which is unbounded and a
+  // photo requirement there would be a rule nobody can satisfy consistently.
+  //
+  // The retention a sweep will hold to is 120 days after the case is decided or closed -
+  // long enough to answer a chargeback or a reopen, not forever. No sweep exists yet, so a
+  // photo is currently kept indefinitely; CASE_PHOTO_RETENTION_DAYS names the number the
+  // sweep will use rather than a policy the system keeps.
+  photos            Json?
   openedAt          DateTime  @default(now())
   // Why it was allowed to open: the 48 hours ran out, or the estimated delivery
   // date had passed. Kept so a reopened case can be read in the light it opened.
