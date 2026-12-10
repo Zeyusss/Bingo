@@ -1322,8 +1322,32 @@ await check("a live refund nobody can attribute stops another one being issued",
 // Walks the pages the route offers, up to a bound, and returns the rows and the
 // reported total. The cap is not raised: a bigger page would test a limit the route
 // does not offer.
+// One page of the queue, with the 429 the route's limiter answers handled once. The
+// retry exists for one reason: this flow reads the queue several times inside a single
+// minute - the queue check, the settle check and the backfill check each walk it, and
+// the route shares its 20-a-minute account bucket with the case actions. It is not a
+// licence to ignore a 429 here: a second refusal fails the check and names both
+// responses, because a limiter problem that a check swallows is a limiter problem nobody
+// will ever see. The wait comes from the limiter's own retryAfter, so it is the time the
+// server asked for rather than a guess.
+const readQueuePage = async (jar, page) => {
+  const path = page === 1
+    ? "/order/api/admin-refunds-needing-attention?limit=50"
+    : `/order/api/admin-refunds-needing-attention?limit=50&page=${page}`;
+  const first = await call("GET", path, { jar });
+  if (first.status !== 429) return first;
+  const waitMs = Math.min(65_000, Math.max(1_000, Number(first.json?.retryAfter ?? 60) * 1000));
+  await new Promise((resolve) => setTimeout(resolve, waitMs));
+  const second = await call("GET", path, { jar });
+  expect(
+    second.status !== 429,
+    `the queue read was refused twice by the limiter: first ${first.status} ${JSON.stringify(first.json)}, then ${second.status} ${JSON.stringify(second.json)} after waiting ${Math.round(waitMs / 1000)}s`,
+  );
+  return second;
+};
+
 const readRefundQueue = async (jar) => {
-  const first = await call("GET", "/order/api/admin-refunds-needing-attention?limit=50", { jar });
+  const first = await readQueuePage(jar, 1);
   expectStatus(first, [200], "refund queue read");
   const total = Number(first.json?.total);
   // No fallback. A fallback to page one is the defect this walk removes, and a check
@@ -1344,7 +1368,7 @@ const readRefundQueue = async (jar) => {
   );
   const orders = [...(first.json?.orders ?? [])];
   for (let page = 2; page <= pages; page++) {
-    const more = await call("GET", `/order/api/admin-refunds-needing-attention?limit=50&page=${page}`, { jar });
+    const more = await readQueuePage(jar, page);
     expectStatus(more, [200], `refund queue page ${page}`);
     orders.push(...(more.json?.orders ?? []));
   }
