@@ -15,7 +15,11 @@ import {
 } from "lucide-react";
 import axiosInstance from "../../../../utils/axiosInstance";
 import { formatEgp } from "@packages/utils/currency";
-import { coolingSentence, destinationVerificationWait } from "@packages/utils/seller-payout-destinations";
+import {
+  coolingSentence,
+  destinationVerificationWait,
+  withdrawalAvailabilityRefusal,
+} from "@packages/utils/seller-payout-destinations";
 import { isRetiredDestination } from "@packages/utils/seller-payout-retired";
 import { withdrawalCeiling } from "@packages/utils/seller-withdrawal-ceiling";
 import {
@@ -963,10 +967,11 @@ const WithdrawalsPage = () => {
         {!open ? (
           <div className="mt-4 flex items-start gap-3 rounded-xl bg-gray-50 p-4 text-sm text-gray-600 ring-1 ring-gray-200">
             <Lock className="mt-0.5 h-4 w-4 flex-none text-gray-400" />
-            <p>
-              Withdrawals are not open yet. Your balance is being recorded, and the button below
-              turns on the day payouts open. Nothing you do now is lost.
-            </p>
+            {/* The server's own reason, not a sentence written here. It said "the button below
+                turns on the day payouts open" and there is no such day: the gate is a constant
+                with nothing in the tree that turns it on. The route refuses with this sentence,
+                so printing it keeps the page and the refusal from ever disagreeing. */}
+            <p>{withdrawalAvailabilityRefusal()}</p>
           </div>
         ) : null}
 
