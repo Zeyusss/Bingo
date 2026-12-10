@@ -20,6 +20,8 @@ import React from "react";
 import { render, waitFor, cleanup, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import axiosInstance from "apps/seller-ui/src/utils/axiosInstance";
+import { isRetiredDestination } from "@packages/utils/seller-payout-retired";
+import { settlementWindowReasonForType } from "@packages/utils/seller-withdrawal";
 import Page, {
   businessDaysAfter,
   promiseForLabel,
@@ -99,6 +101,66 @@ describe("what the row says", () => {
     });
   });
 
+  // "Not scheduled yet" says that nothing is promised and not why. The reason a rail publishes
+  // no window is already held for every such rail, in the words the destination picker prints;
+  // the row says it too, after the clause, which is the commitment and keeps its place.
+  describe("a rail that publishes no window", () => {
+    const NOT_SCHEDULED = "Not scheduled yet: you will be told when the transfer is sent.";
+    const on = (methodType: string, settlementExpectation = NOT_SCHEDULED) =>
+      promiseLine({ decidedAt: "2026-12-02T09:00:00Z", settlementExpectation, methodType }, "2026-12-10");
+
+    it("says why after the clause, in the module's own words, for a hand transfer", () => {
+      expect(on("manual_bank_transfer")).toEqual({
+        text:
+          "Promised 2 Dec 2026 \u00b7 " +
+          NOT_SCHEDULED +
+          " A person sends this transfer by hand and records the reference, so no window is promised for it.",
+        overdue: false,
+      });
+    });
+
+    it("reads the same sentence the destination picker reads, on the rails whose reason is why no window", () => {
+      // The two rails whose entry answers "why does this rail publish no window". That
+      // question is true of any row, so the sentence belongs on one.
+      for (const type of ["manual_bank_transfer", "western_union"]) {
+        const reason = settlementWindowReasonForType(type);
+        expect(reason).toBeTruthy();
+        expect(on(type)?.text).toBe(`Promised 2 Dec 2026 \u00b7 ${NOT_SCHEDULED} ${reason}`);
+      }
+    });
+
+    it("leaves a retired rail alone: its reason answers a different question than a row asks", () => {
+      // stripe_connect's entry in the same map is the retired-destination sentence, which
+      // the picker needs and a row contradicts: the request was approved and sent to that
+      // rail, so "this account can't receive your money" and "choose another destination
+      // to get paid" are both about a moment that has passed.
+      expect(isRetiredDestination("stripe_connect")).toBe(true);
+      expect(on("stripe_connect")?.text).toBe(`Promised 2 Dec 2026 \u00b7 ${NOT_SCHEDULED}`);
+      expect(on("stripe_connect")?.text).not.toContain(settlementWindowReasonForType("stripe_connect"));
+    });
+
+    it("says why on a row that carries no decision day too, without a day in front", () => {
+      expect(
+        promiseLine({ settlementExpectation: NOT_SCHEDULED, methodType: "manual_bank_transfer" }, "2026-12-10")?.text,
+      ).toBe(`${NOT_SCHEDULED} ${settlementWindowReasonForType("manual_bank_transfer")}`);
+    });
+
+    it("leaves a cut-off rail alone: it has no reason to give, and its line is anchored as before", () => {
+      expect(settlementWindowReasonForType("post")).toBeNull();
+      expect(on("post")?.text).toBe(`Promised 2 Dec 2026 \u00b7 ${NOT_SCHEDULED}`);
+    });
+
+    it("leaves a rail with a window alone, and a row that does not name its rail", () => {
+      expect(on("payoneer", "Arrives within 3 business days")).toEqual({
+        text: "Approved 2 Dec 2026. It was due by 7 Dec 2026 and it has not arrived. It stays approved and the amount stays set aside.",
+        overdue: true,
+      });
+      expect(
+        promiseLine({ decidedAt: "2026-12-02T09:00:00Z", settlementExpectation: NOT_SCHEDULED }, "2026-12-10")?.text,
+      ).toBe(`Promised 2 Dec 2026 \u00b7 ${NOT_SCHEDULED}`);
+    });
+  });
+
   it("counts from the Cairo day, not the UTC day the string starts with", () => {
     // 01:30 on 3 Dec in Cairo is stored 23:30Z on the 2nd. Read off the string, the promise
     // would count from the 2nd and answer 7 Dec; counted in Cairo it is 8 Dec - and on the
@@ -174,4 +236,43 @@ it("stops the row printing a bare duration and gives it a day instead", async ()
   // The bare duration is the defect: it never aged. A day on the line is the fix.
   expect(text).not.toContain("Arrives within 3 working days");
   expect(text).toMatch(/Arrives by \d+ \w{3} \d{4}|Approved \d+ \w{3} \d{4}\. It was due by \d+ \w{3} \d{4}/);
+});
+
+it("prints the reason on the row itself, beside the clause, from the type the list sends", async () => {
+  http.get.mockImplementation(async (url: string) => {
+    if (url.includes("seller/wallet")) {
+      return { data: { availableMinor: 400000, owedMinor: 0, awaitingPaymentMinor: 80000, currency: "EGP", withdrawalsOpen: true } };
+    }
+    if (url.includes("payout-destinations")) {
+      return { data: { destinations: [{ id: "d1", type: "manual_bank_transfer", masked: "•••• 3310", isDefault: true }] } };
+    }
+    if (url.includes("seller/withdrawals")) {
+      return {
+        data: {
+          withdrawals: [
+            {
+              id: "wr_3",
+              amountMinor: 80000,
+              status: "approved",
+              methodType: "manual_bank_transfer",
+              methodMasked: "•••• 3310",
+              requestedAt: "2026-12-02T06:00:00Z",
+              decidedAt: "2026-12-02T08:00:00Z",
+              settlementExpectation: "Not scheduled yet: you will be told when the transfer is sent.",
+            },
+          ],
+        },
+      };
+    }
+    return { data: {} };
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const { container } = render(
+    React.createElement(QueryClientProvider, { client }, React.createElement(Page)),
+  );
+  await waitFor(() => expect(screen.getByText("Approved")).toBeTruthy());
+  const text = (container.textContent ?? "").replace(/\s+/g, " ");
+  expect(text).toContain(
+    "Not scheduled yet: you will be told when the transfer is sent. A person sends this transfer by hand and records the reference, so no window is promised for it.",
+  );
 });

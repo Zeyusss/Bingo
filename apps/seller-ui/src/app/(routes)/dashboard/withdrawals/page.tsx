@@ -16,10 +16,12 @@ import {
 import axiosInstance from "../../../../utils/axiosInstance";
 import { formatEgp } from "@packages/utils/currency";
 import { coolingSentence, destinationVerificationWait } from "@packages/utils/seller-payout-destinations";
+import { isRetiredDestination } from "@packages/utils/seller-payout-retired";
 import { withdrawalCeiling } from "@packages/utils/seller-withdrawal-ceiling";
 import {
   SETTLEMENT_WINDOW_SOURCE_BY_TYPE,
   SETTLEMENT_WINDOW_BY_TYPE,
+  settlementWindowReasonForType,
 } from "@packages/utils/seller-withdrawal";
 import { storedDirectionOf } from "@packages/utils/withdrawal-direction";
 import type { SettlementPromise } from "@packages/utils/seller-withdrawal";
@@ -164,7 +166,11 @@ export const promiseDueDay = (
  * flip a row.
  */
 export const promiseLine = (
-  row: { settlementExpectation?: string | null; decidedAt?: string | null },
+  row: {
+    settlementExpectation?: string | null;
+    decidedAt?: string | null;
+    methodType?: string | null;
+  },
   today: string,
 ): { text: string; overdue: boolean } | null => {
   const label = String(row.settlementExpectation ?? "");
@@ -172,8 +178,26 @@ export const promiseLine = (
   const due = promiseDueDay(promiseForLabel(label), row.decidedAt);
   if (!due) {
     const promisedOn = civilDayOf(row.decidedAt);
+    // "Not scheduled yet" is the one state where nothing is promised, and on its own it says
+    // nothing about why: a seller cannot tell a transfer a person sends by hand from a rail
+    // nobody has set up. The module that owns the rails already states the reason for every
+    // rail that publishes no window, and until now only the destination picker read it. It
+    // follows the clause rather than replacing it, because "you will be told when the transfer
+    // is sent" is the commitment and the reason is the why. A rail with a window, or a
+    // cut-off rail with none to explain, has no reason and its line is unchanged.
+    // Not on a retired rail. SETTLEMENT_WINDOW_REASON_BY_TYPE holds two kinds of answer:
+    // for a hand transfer and western union it says why that rail publishes no window,
+    // which is true of any row; for stripe_connect it is the retired-destination
+    // sentence, which answers "why can this destination not be used any more". The
+    // picker asks that second question and is right to. A row does not: it is an
+    // approved request that was sent to that rail, so printing "this account can't
+    // receive your money" and "choose another destination to get paid" over it
+    // contradicts the row's own state on a money surface. A retired row keeps the line
+    // it has today.
+    const reason = isRetiredDestination(row.methodType) ? null : settlementWindowReasonForType(row.methodType);
+    const said = reason ? `${label} ${reason}` : label;
     return {
-      text: promisedOn ? `Promised ${dayLabelOf(promisedOn)} \u00b7 ${label}` : label,
+      text: promisedOn ? `Promised ${dayLabelOf(promisedOn)} \u00b7 ${said}` : said,
       overdue: false,
     };
   }
@@ -379,6 +403,9 @@ type Withdrawal = {
   // When the request was decided. The approval's promise is a duration counted from this day,
   // so without it the screen could only print the duration. The endpoint has always sent it.
   decidedAt?: string | null;
+  // The rail the request was made against, as the list has always sent it. The promise line
+  // reads the reason a rail publishes no window from it.
+  methodType?: string | null;
   payRefusedAt?: string | null;
   settlementExpectation?: string | null;
   payoutReference?: string | null;
@@ -717,6 +744,17 @@ const WithdrawalsPage = () => {
       // beside the prompt the seller just cancelled reads as a page that is stuck.
       if (!reauthWasDeclined(error)) {
         toast.error(error?.response?.data?.message ?? "The request was not sent.");
+      }
+      // A refusal is the moment the page learns its figures are stale. The ceiling under the
+      // field is computed from the balance and from what is left of the recipient wallet's
+      // caps, and both are read once at load: this app's query client turns off refetch on
+      // focus and on mount. The caps belong to the number, not the shop, so a second tab or
+      // another shop paying the same wallet moves them while the page sits open, and without
+      // this the field kept stating a ceiling the server had just refused. Not on a declined
+      // password prompt: nothing was sent, so nothing was learned.
+      if (!reauthWasDeclined(error)) {
+        queryClient.invalidateQueries({ queryKey: ["seller-payout-destinations"] });
+        queryClient.invalidateQueries({ queryKey: ["seller-wallet"] });
       }
     },
   });
