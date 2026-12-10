@@ -1,5 +1,10 @@
 import SellerProfile from "apps/user-ui/src/shared/modules/seller/seller-profile";
 import axiosInstance from "apps/user-ui/src/utils/axiosInstance";
+import { resolveSellerReadEndpoint } from "apps/user-ui/src/utils/seller-read-endpoint";
+import {
+  classifyShopLoadFailure,
+  ShopLoadFailure,
+} from "apps/user-ui/src/utils/shop-load-failure";
 import { Metadata } from "next";
 import React, { cache } from "react";
 
@@ -11,11 +16,29 @@ import React, { cache } from "react";
 // result and the shop is read once per render. Measured on Next 16.5.1 with
 // React 19.3.1, same two call sites in one module: 2 requests without this
 // wrapper, 1 with it.
+// Two ways this read can fail, and only one of them is about the shop.
+//
+// The read below goes out from this Next server, not from the shopper's browser
+// (see the caller note in apps/seller-service/src/middleware/publicReadLimiter.ts),
+// which is why its address is resolved per deployment rather than per shopper:
+// SELLER_SERVICE_INTERNAL_URL and INTERNAL_SERVICE_TOKEN, when both are set, send it
+// straight to seller-service and off the public edge, where one address would
+// otherwise make every shop page view in the site one client
+// (utils/seller-read-endpoint.ts has the argument and the fallback). Neither is a
+// NEXT_PUBLIC_ variable: they are read in this server component and never reach a
+// browser. Any answer that is not the shop - a rate limit from the gateway or from
+// seller-service, a 5xx, a dropped connection - used to land in the same "Shop Not
+// Found" panel this page shows for a shop that does not exist, so a live shop read
+// as deleted to the shopper and to anything indexing the page. The two are kept
+// apart here: `missing` is the service saying the shop is not there (a 404, or a
+// 200 with no shop in it), `unavailable` is everything else and is a failure to
+// load a shop that is still there.
 const fetchSellerDetails = cache(async (shopId: string) => {
   try {
-    const response = await axiosInstance.get(
-      `/seller/api/get-seller/${shopId}`
-    );
+    const endpoint = resolveSellerReadEndpoint(shopId);
+    const response = await axiosInstance.get(endpoint.url, {
+      headers: endpoint.headers,
+    });
 
     if (response.data?.shop) {
       return {
@@ -23,6 +46,8 @@ const fetchSellerDetails = cache(async (shopId: string) => {
         followersCount: response.data.followersCount || 0,
         productsCount: response.data.productsCount || 0,
         eventsCount: response.data.eventsCount || 0,
+        failure: null as ShopLoadFailure,
+        error: undefined as string | undefined,
       };
     }
 
@@ -31,17 +56,26 @@ const fetchSellerDetails = cache(async (shopId: string) => {
       followersCount: 0,
       productsCount: 0,
       eventsCount: 0,
-      error: "Shop not found",
+      failure: "missing" as ShopLoadFailure,
+      error: "Shop not found" as string | undefined,
     };
   } catch (error) {
     console.error("Error fetching seller details:", error);
+    // Which of the two failures this is belongs in a function that can be tested, not
+    // in a ternary here: utils/shop-load-failure.ts has the rule and the reason (400
+    // and 404 are about the shop, everything else is about the service).
+    const status = (error as { response?: { status?: number } })?.response?.status;
     return {
       shop: null,
       followersCount: 0,
       productsCount: 0,
       eventsCount: 0,
-      error:
-        error instanceof Error ? error.message : "Failed to fetch shop details",
+      failure: classifyShopLoadFailure(status),
+      error: (status
+        ? `The shop service answered ${status}.`
+        : error instanceof Error
+          ? error.message
+          : "Failed to fetch shop details") as string | undefined,
     };
   }
 });
@@ -54,6 +88,29 @@ export async function generateMetadata({
 }): Promise<Metadata> {
   const { id } = await params;
   const data = await fetchSellerDetails(id);
+
+  // A shop that could not be loaded is not a shop that is gone, and a search engine
+  // must not be told it is: this page answers 200 for a failure to load, so the
+  // metadata is where it says "do not index this". The retry lives on the page.
+  if (data.failure === "unavailable") {
+    return {
+      title: "Shop unavailable | Bingo Marketplace",
+      description:
+        "This shop could not be loaded just now. The shop is still there, so try again in a moment.",
+      robots: { index: false, follow: false },
+    };
+  }
+
+  // Same directive for the other soft 404: a bad id or slug is a page with no shop
+  // behind it, and without this the title it gets indexed under is "undefined |
+  // Bingo Marketplace".
+  if (data.failure === "missing") {
+    return {
+      title: "Shop not found | Bingo Marketplace",
+      description: "There is no shop at this address.",
+      robots: { index: false, follow: false },
+    };
+  }
 
   return {
     title: `${data?.shop?.name} | Bingo Marketplace`,
@@ -90,6 +147,45 @@ const Page = async (props: { params: Promise<{ id: string }> }) => {
   const params = await props.params;
   const data = await fetchSellerDetails(params.id);
 
+  // The service did not answer for this shop. It is not gone, and the page says so:
+  // a shopper who is told a live shop was deleted has no reason to come back, and a
+  // rate limit or a bad minute at the provider is not that shop's fault. A plain
+  // link, so the retry works with no JavaScript.
+  if (data.failure === "unavailable") {
+    return (
+      <div className="flex items-center justify-center min-h-[60vh]">
+        <div className="text-center p-6 max-w-md mx-auto bg-white rounded-lg shadow-sm">
+          <h2 className="text-2xl font-bold mb-2 text-gray-800">
+            This shop could not be loaded
+          </h2>
+          <p className="text-gray-600 mb-4">
+            The shop is still here. The page could not be fetched just now, so
+            nothing has been removed. Try again in a moment.
+          </p>
+          {data?.error && (
+            <div className="mt-4 p-3 bg-red-50 text-red-600 rounded text-sm">
+              {data.error}
+            </div>
+          )}
+          <div className="mt-6 flex items-center justify-center gap-3">
+            <a
+              href={`/shop/${params.id}`}
+              className="px-4 py-2 bg-blue-600 text-white rounded-md hover:bg-blue-700 transition-colors"
+            >
+              Try again
+            </a>
+            <a
+              href="/"
+              className="px-4 py-2 border border-gray-300 text-gray-700 rounded-md hover:bg-gray-50 transition-colors"
+            >
+              Return to Home
+            </a>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   if (!data?.shop) {
     return (
       <div className="flex items-center justify-center min-h-[60vh]">
@@ -98,13 +194,8 @@ const Page = async (props: { params: Promise<{ id: string }> }) => {
             Shop Not Found
           </h2>
           <p className="text-gray-600 mb-4">
-            The requested shop could not be found or is currently unavailable.
+            No shop with this address exists.
           </p>
-          {data?.error && (
-            <div className="mt-4 p-3 bg-red-50 text-red-600 rounded text-sm">
-              Error: {data.error}
-            </div>
-          )}
           <div className="mt-6">
             <a
               href="/"

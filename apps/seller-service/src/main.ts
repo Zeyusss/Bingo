@@ -30,16 +30,21 @@ import { applyExpress4Compat } from "@packages/middleware/express4-compat";
 
 const app = express();
 
-// The four public shop reads are counted per client address
-// (middleware/publicReadLimiter.ts), and an address only survives the hop if this
-// is set: the gateway forwards the real client as a single x-forwarded-for entry
+// The public shop reads are counted per client address
+// (middleware/publicReadLimiter.ts): the three a shopper's browser issues, and the
+// backstop on the fourth. An address only survives the hop if this is set: the
+// gateway forwards the real client as a single x-forwarded-for entry
 // (apps/api-gateway/src/main.ts:298) and this ladder trusts loopback and private
 // peers by default, so a request through the gateway is counted as the shopper and
 // one sent straight at the service is counted as its own peer. Without it every
 // request through the gateway carries the gateway's address and one 120-a-minute
 // bucket becomes a ceiling for the whole site - the failure DEPLOY.md warns about
-// for every address-keyed limiter. Set before anything mounts, so no request is
-// handled under the default.
+// for every address-keyed limiter. That is the backstop's ceiling too: it is ten
+// times higher, but it is still one bucket for the site, and it is the only thing
+// bounding the fourth read until that read stops crossing the public edge. Once it
+// does (SELLER_SERVICE_INTERNAL_URL on the storefront), the backstop is keyed on the
+// storefront's own address and is a site-wide 6000 a minute rather than 200. Set
+// before anything mounts, so no request is handled under the default.
 app.set("trust proxy", parseTrustProxy(process.env.TRUST_PROXY));
 
 // Row 392: publish the jobs this process actually registered, so the admin cron

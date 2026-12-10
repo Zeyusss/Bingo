@@ -48,7 +48,7 @@ import { hasUserAccount, isSeller } from "@packages/middleware/authorizeRoles";
 import { auditRoute } from "@packages/libs/audit/audit-log";
 import { requireCsrf } from "@packages/middleware/csrf";
 import { rateLimit } from "express-rate-limit";
-import { sellerPublicReadOptions } from "../middleware/publicReadLimiter";
+import { sellerPublicReadOptions, sellerShopBackstopOptions, sellerShopReadOptions } from "../middleware/publicReadLimiter";
 
 const router: Router = express.Router();
 
@@ -80,12 +80,15 @@ router.put("/update-shop-slug", isAuthenticatedFresh, isSeller, sellerCsrf, audi
 // guard protects, and they are where the two CodeQL alerts sit
 // (js/missing-rate-limiting on GET /get-seller/:id and GET /get-reviews/:id) plus
 // the two that would otherwise carry the traffic: limiting two of four moves a
-// crawler to the other two. One bucket across all four
-// (middleware/publicReadLimiter.ts), keyed on the client address. The
-// rateLimit(...) call is written in each chain rather than held as a named
-// instance because the scan does not credit a named reference - see the note at
-// apps/admin-service/src/routes/admin.routes.ts:210-216.
-router.get("/get-seller/:id", rateLimit(sellerPublicReadOptions()), getSellerInfo);
+// crawler to the other two. Two shapes, because the reads have two callers
+// (middleware/publicReadLimiter.ts): the profile read is issued by the storefront's
+// own server for every shopper, so it is counted twice - once per shop, which is
+// what its traffic is, and once per address as a backstop, because a per-shop key
+// alone bounds nobody who invents shop segments. The three the shopper's browser
+// issues are counted once, per client address. The rateLimit(...) call is written in
+// each chain rather than held as a named instance because the scan does not credit a
+// named reference - see the note at apps/admin-service/src/routes/admin.routes.ts:210-216.
+router.get("/get-seller/:id", rateLimit(sellerShopBackstopOptions()), rateLimit(sellerShopReadOptions()), getSellerInfo);
 router.get("/get-seller-products/:id", rateLimit(sellerPublicReadOptions()), getSellerProducts);
 router.get("/get-seller-events/:id", rateLimit(sellerPublicReadOptions()), getSellerEvents);
 router.get(
