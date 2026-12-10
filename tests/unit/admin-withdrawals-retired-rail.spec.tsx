@@ -92,8 +92,9 @@ it("counts them over the whole queue, not over the page", async () => {
   // and the two an admin cannot see are exactly the ones this is for.
   serve([row()], { count: 3, types: ["stripe_connect"] });
   renderPage();
-  await waitFor(() => expect(screen.getByText(/3 requests wait/)).toBeTruthy());
-  expect(screen.getByText(/rail we no longer pay/)).toBeTruthy();
+  await waitFor(() =>
+    expect(screen.getByText(/These 3 requests are on Stripe Connect, which we no longer pay. No payout here is sent automatically for any destination: you settle them and record the reference as usual. None of them can go through their rail at all, so settle them by hand, or close them out with the action on the row./)).toBeTruthy(),
+  );
 });
 
 it("tells the admin the row can still be settled by hand", async () => {
@@ -102,20 +103,123 @@ it("tells the admin the row can still be settled by hand", async () => {
   // dead end on money that is already approved.
   serve([row()], { count: 1, types: ["stripe_connect"] });
   renderPage();
-  await waitFor(() => expect(screen.getByText(/1 request waits/)).toBeTruthy());
-  expect(
-    screen.getByText(/Nothing can be sent to that destination automatically\./),
-  ).toBeTruthy();
-  expect(screen.getByText(/Pay it by hand and record the settlement here/)).toBeTruthy();
+  await waitFor(() => expect(screen.getByText(/This request is on Stripe Connect, which we no longer pay. No payout here is sent automatically for any destination: you settle it and record the reference as usual. It cannot go through its rail at all, so settle it by hand, or close it out with the action on the row./)).toBeTruthy());
+  // What the sentence claims matters as much as what it offers. It used to say nothing
+  // could be sent to that destination automatically, which gave the retired rail as the
+  // reason for something true of every rail here - no payout leaves this system on its own -
+  // and an admin could read it backwards, that a live rail pays itself.
+  // Every clause of it is checkable against the tree. The middle one is the claim the old
+  // copy got wrong: it gave the retired rail as the reason for something true of every rail
+  // here, so an admin could read it backwards, that a live rail pays itself.
+  expect(screen.getByText(/This request is on Stripe Connect, which we no longer pay. No payout here is sent automatically for any destination: you settle it and record the reference as usual. It cannot go through its rail at all, so settle it by hand, or close it out with the action on the row./)).toBeTruthy();
+  expect(screen.getByText(/No payout here is sent automatically for any destination/)).toBeTruthy();
+  expect(screen.getByText(/It cannot go through its rail at all/)).toBeTruthy();
   // And the control that does it is still there.
   const tr = screen.getByText("Zagazig Paper Co").closest("tr") as HTMLElement;
   expect(within(tr).getByText("Mark paid")).toBeTruthy();
 });
 
+it("says one sentence over a count that mixes a pending row and an approved one", async () => {
+  // The banner is driven by the count alone - `status in [pending, approved]` over the whole
+  // queue - and nothing splits by status. So one pending row and one approved row is one
+  // render of one sentence, and that sentence has to be true of both. It names no control for
+  // exactly that reason: the pending row offers Approve and Decline, the approved one offers
+  // Mark paid and Payout failed, and `decline` accepts only pending.
+  serve(
+    [
+      row({ id: "wr_1", status: "approved" }),
+      row({ id: "wr_2", shopName: "Bilbeis Linen", status: "pending", decidedAt: null }),
+    ],
+    { count: 2, types: ["stripe_connect"] },
+  );
+  renderPage();
+  await waitFor(() => expect(screen.getByText(/These 2 requests are on Stripe Connect, which we no longer pay. No payout here is sent automatically for any destination: you settle them and record the reference as usual. None of them can go through their rail at all, so settle them by hand, or close them out with the action on the row./)).toBeTruthy());
+
+  const approved = screen.getByText("Zagazig Paper Co").closest("tr") as HTMLElement;
+  expect(within(approved).getByText("Mark paid")).toBeTruthy();
+  expect(within(approved).getByText("Payout failed")).toBeTruthy();
+  expect(within(approved).queryByText("Decline")).toBeNull();
+  expect(within(approved).queryByText("Approve")).toBeNull();
+
+  const pending = screen.getByText("Bilbeis Linen").closest("tr") as HTMLElement;
+  expect(within(pending).getByText("Approve")).toBeTruthy();
+  expect(within(pending).getByText("Decline")).toBeTruthy();
+  expect(within(pending).queryByText("Mark paid")).toBeNull();
+  expect(within(pending).queryByText("Payout failed")).toBeNull();
+});
+
+it("names no control on an approved row that row does not have", async () => {
+  // An approved row is the one this banner exists for, and it has no Decline at all.
+  serve([row({ id: "wr_1", status: "approved" })], { count: 1, types: ["stripe_connect"] });
+  renderPage();
+  await waitFor(() => expect(screen.getByText(/This request is on Stripe Connect, which we no longer pay. No payout here is sent automatically for any destination: you settle it and record the reference as usual. It cannot go through its rail at all, so settle it by hand, or close it out with the action on the row./)).toBeTruthy());
+
+  const approved = screen.getByText("Zagazig Paper Co").closest("tr") as HTMLElement;
+  expect(within(approved).getByText("Mark paid")).toBeTruthy();
+  expect(within(approved).getByText("Payout failed")).toBeTruthy();
+  expect(within(approved).queryByText("Decline")).toBeNull();
+});
+
+it("says the same thing about a request nobody has decided yet", async () => {
+  // The count is `status in [pending, approved]` on a retired rail, so the rows it counts
+  // include one still waiting for a decision. The sentence must not claim an approval nobody
+  // gave - and the instruction has to be one a pending row can follow: it offers Approve and
+  // Decline, and Pay is defined from approved, so "pay it" would send the admin to a control
+  // that is not there.
+  serve([row({ status: "pending", decidedAt: null })], { count: 1, types: ["stripe_connect"] });
+  renderPage();
+  await waitFor(() =>
+    expect(
+      screen.getByText(
+        /This request is on Stripe Connect, which we no longer pay. No payout here is sent automatically for any destination: you settle it and record the reference as usual. It cannot go through its rail at all, so settle it by hand, or close it out with the action on the row./,
+      ),
+    ).toBeTruthy(),
+  );
+
+  const tr = screen.getByText("Zagazig Paper Co").closest("tr") as HTMLElement;
+  expect(within(tr).getByText("Approve")).toBeTruthy();
+  expect(within(tr).getByText("Decline")).toBeTruthy();
+  expect(within(tr).queryByText("Mark paid")).toBeNull();
+  expect(within(tr).queryByText("Payout failed")).toBeNull();
+});
+
+it("names the rail the way a person reads it, never the stored value", async () => {
+  // `stripe_connect` is the database's name. An admin reads "Stripe Connect", in the banner
+  // and in the tooltip on the marker, because a raw enum on the screen that releases money
+  // is the kind of thing that makes a product look unfinished.
+  serve([row()], { count: 1, types: ["stripe_connect"] });
+  renderPage();
+  await waitFor(() => expect(screen.getByText(/This request is on Stripe Connect, which we no longer pay. No payout here is sent automatically for any destination: you settle it and record the reference as usual. It cannot go through its rail at all, so settle it by hand, or close it out with the action on the row./)).toBeTruthy());
+
+  // Never the stored value: "stripe_connect" is the database's name for the rail.
+  expect(screen.queryByText(/stripe_connect/)).toBeNull();
+
+  const marker = screen.getByText("Rail retired");
+  expect(marker.getAttribute("title")).toBe(
+    "Stripe Connect is retired, so this payout cannot go through it. It has to be paid by hand.",
+  );
+});
+
+it("keeps the empty sentence for the one state that reads it", async () => {
+  // The zero branch is reachable, so it keeps its copy: the banner appears with rows, the
+  // admin presses the way in, and the rows settle before the filtered read comes back. That
+  // is the only screen that reads the empty sentence, and it needs it - an empty list with no
+  // explanation reads as a broken filter.
+  serve([row()], { count: 1, types: ["stripe_connect"] });
+  renderPage();
+  await waitFor(() => expect(screen.getByText(/This request is on Stripe Connect/)).toBeTruthy());
+
+  serve([], { count: 0, types: ["stripe_connect"] });
+  fireEvent.click(screen.getByText("Show only those rows"));
+  await waitFor(() =>
+    expect(screen.getByText("No request is waiting on a retired rail now.")).toBeTruthy(),
+  );
+});
+
 it("asks the server for just those rows when the admin presses the way in", async () => {
   serve([row()], { count: 1, types: ["stripe_connect"] });
   renderPage();
-  await waitFor(() => expect(screen.getByText(/1 request waits/)).toBeTruthy());
+  await waitFor(() => expect(screen.getByText(/This request is on Stripe Connect, which we no longer pay. No payout here is sent automatically for any destination: you settle it and record the reference as usual. It cannot go through its rail at all, so settle it by hand, or close it out with the action on the row./)).toBeTruthy());
 
   fireEvent.click(screen.getByText("Show only those rows"));
   await waitFor(() =>

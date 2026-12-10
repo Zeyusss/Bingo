@@ -65,6 +65,21 @@ type QueueRow = {
 type Action = "approve" | "decline" | "pay" | "fail";
 
 /**
+ * The name of a destination type for a person to read.
+ *
+ * `stripe_connect` is the database's name for the rail, not its name on a screen: the
+ * destination cell has always rendered it as "Stripe Connect" through CSS, and the banner
+ * and the tooltip printed the stored value raw. A raw enum on the screen that releases money
+ * is the same defect as a sentence that describes the code instead of the world.
+ */
+const destinationLabel = (type: string): string =>
+  type
+    .split("_")
+    .filter(Boolean)
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+    .join(" ");
+
+/**
  * How old a destination is, said in the unit that matters to the decision.
  *
  * A date alone defeats the point: a destination opened an hour before the request and one
@@ -376,6 +391,32 @@ const WithdrawalsQueuePage = () => {
   // scope. Its own read also means the counts above stay counts of what is waiting.
   const paidRows = paidQueue.data?.rows ?? [];
   const showingPaid = scope === "paid";
+
+  // One sentence, three claims, all of them checkable against this tree: the rail is retired,
+  // no payout here is sent automatically for ANY destination, and this row cannot go through
+  // its rail at all. The middle claim is the one that used to be missing - the old copy gave
+  // the retired rail as the reason for something true of every rail, so an admin could read it
+  // backwards, that a live rail pays itself and only this one needs them.
+  //
+  // The first sentence is state-neutral on purpose. The count is `status in [pending,
+  // approved]` on a retired rail, so the rows it counts include one that has not been decided
+  // yet: "was approved for" would tell an admin an approval nobody gave.
+  //
+  // The instruction names no control, and that is deliberate. The controls differ by state -
+  // Approve and Decline on a pending row, Mark paid and Payout failed on an approved one, and
+  // `decline` accepts only pending, so an approved row has no Decline at all - while this is
+  // ONE render over a count that mixes both states. "The action on the row" is true of every
+  // row the count covers and does not promise a control that row does not have. Earlier drafts
+  // said "or decline it", which named a control absent from the row this banner exists for,
+  // and then "settle it another way and record it", which is only available once approved.
+  const retiredRailLabels = RETIRED_DESTINATION_TYPES.map(destinationLabel).join(" or ");
+  const retiredRailIs = "which we no longer pay";
+  const retiredRailSentence =
+    retiredRailCount === 0
+      ? "No request is waiting on a retired rail now."
+      : retiredRailCount === 1
+        ? `This request is on ${retiredRailLabels}, ${retiredRailIs}. No payout here is sent automatically for any destination: you settle it and record the reference as usual. It cannot go through its rail at all, so settle it by hand, or close it out with the action on the row.`
+        : `These ${retiredRailCount} requests are on ${retiredRailLabels}, ${retiredRailIs}. No payout here is sent automatically for any destination: you settle them and record the reference as usual. None of them can go through their rail at all, so settle them by hand, or close them out with the action on the row.`;
   const tableRows = showingPaid ? paidRows : rows;
   const tableBusy = showingPaid ? paidQueue.isLoading : queue.isLoading;
   const tableFailed = showingPaid ? paidQueue.isError : queue.isError;
@@ -486,17 +527,18 @@ const WithdrawalsQueuePage = () => {
           The banner describes the hand path rather than closing the row: an approved
           request on a retired rail can only be paid out of band, so "Mark paid" is the one
           control that settles it and taking it away would strand the money. What the
-          sentence has to say is that nothing goes out automatically and the admin is the
-          one sending it - not that the screen has no way to finish the job. */}
+          sentence has to say is that no payout leaves this system on its own - true of every
+          rail here - and that this row cannot go by its rail at all. It used to say nothing
+          could be sent to that destination automatically, which gave the retired rail as the
+          reason for a fact about all of them, and an admin could read it backwards: that a
+          live rail pays itself and only this one needs them. */}
       {!showingPaid && (retiredRailCount > 0 || retiredOnly) ? (
         <div
           role="status"
           className="mt-6 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900"
         >
           <p>
-            {retiredRailCount === 0
-              ? "No request is waiting on a retired rail now."
-              : `${retiredRailCount} ${retiredRailCount === 1 ? "request waits" : "requests wait"} on a rail we no longer pay (${RETIRED_DESTINATION_TYPES.join(", ")}). Nothing can be sent to ${retiredRailCount === 1 ? "that destination" : "those destinations"} automatically. Pay ${retiredRailCount === 1 ? "it" : "them"} by hand and record the settlement here, or decline ${retiredRailCount === 1 ? "it" : "them"} so the seller can choose a destination we do pay.`}
+            {retiredRailSentence}
           </p>
           <button
             type="button"
@@ -633,7 +675,7 @@ const WithdrawalsQueuePage = () => {
                   <span className="hidden text-xs uppercase tracking-wide text-gray-400 max-[1199px]:block">
                     Destination
                   </span>
-                  <div className="capitalize">{(row.methodType ?? "—").replace(/_/g, " ")}</div>
+                  <div>{row.methodType ? destinationLabel(String(row.methodType)) : "—"}</div>
                   <div className="text-xs text-gray-400">{row.methodMasked ?? ""}</div>
                   {/* The row's own snapshot of the destination type, which is what the send
                       path reads too: editing the destination cannot make a retired rail look
@@ -641,7 +683,7 @@ const WithdrawalsQueuePage = () => {
                   {isRetiredDestination(row.methodType) ? (
                     <div
                       className="mt-1 inline-block rounded bg-amber-100 px-1.5 py-0.5 text-[11px] font-medium text-amber-900"
-                      title={`${row.methodType} was retired, so no payout can be sent to this destination.`}
+                      title={`${destinationLabel(String(row.methodType))} is retired, so this payout cannot go through it. It has to be paid by hand.`}
                     >
                       Rail retired
                     </div>
