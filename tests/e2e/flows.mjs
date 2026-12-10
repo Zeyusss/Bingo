@@ -12,6 +12,7 @@ import http from "http";
 import { spawn } from "child_process";
 import { startStripeStub } from "./stripe-stub.mjs";
 import { refundReconcileChecks } from "./refund-reconcile.mjs";
+import { chargeRefundGateChecks } from "./charge-refund-gate.mjs";
 import { couponClaimRaceChecks } from "./coupon-claim-races.mjs";
 import { reconcileJobChecks } from "./jobs.mjs";
 
@@ -3014,6 +3015,9 @@ if (MODE !== "early") {
 // Stripe stub answering. Own file: see tests/e2e/refund-reconcile.mjs.
 if (MODE !== "early") {
   await refundReconcileChecks({ check, expect, prisma, stripeStub, run, state });
+  // The charge.refunded gate: a signed event in, and the row afterwards. Runs after
+  // the reconcile checks so a refund this file settles cannot be seen by them.
+  await chargeRefundGateChecks({ check, expect, prisma, stripeStub, run, state, gateway: GATEWAY, signStripe, freshIp });
   await couponClaimRaceChecks({ check, expect, run });
   await reconcileJobChecks({ check, expect, prisma, redis, run });
 }
