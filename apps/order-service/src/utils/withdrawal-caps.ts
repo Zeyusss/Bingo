@@ -70,6 +70,11 @@ export const sumCountedTowardCaps = async (
   since: Date,
   client: any = prisma,
 ): Promise<number> => {
+  // Two arms, two clocks, and a status outside WITHDRAWAL_STATUSES falls outside both: the
+  // recipient reads as having taken less than they did, so the refusal this sum exists to make
+  // before the seller asks is the one it then cannot make, and the rail refuses at send instead.
+  // Same class as the freeze. Declared to row 1207, which changes the set to its complement across
+  // all seven call sites; this comment is the reason.
   const rows = await client.withdrawal_requests.findMany({
     where: {
       methodIdentifierHash,

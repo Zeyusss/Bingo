@@ -149,6 +149,10 @@ export const decideWithdrawalById = async (
         readShopLedger(shopId, {}, tx),
         heldMinorForShop(shopId, tx),
         reservedRefundHoldMinorForShop(shopId, tx),
+        // The payout's own balance read, on the same set and inside its transaction: a status
+        // outside WITHDRAWAL_STATUSES is not subtracted, so the payout is approved against money
+        // already spoken for. Same class as the freeze; declared to row 1207 with the other caps
+        // reads, and this comment is the reason.
         tx.withdrawal_requests.findMany({
           where: { shopId, status: { in: [...COUNTED_TOWARD_CAPS] } },
           select: { id: true, status: true, amountMinor: true },

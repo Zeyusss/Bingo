@@ -1,0 +1,9 @@
+// A caps read outside the controllers. The guard walked only the controller directory until
+// d22ab854 moved the per-recipient sum here, which is the shape this fixture pins.
+export const sumFor = async (client: any, shopId: string) => {
+  const rows = await client.withdrawal_requests.findMany({
+    where: { shopId, status: { in: ["pending", "approved"] } },
+    select: { amountMinor: true },
+  });
+  return rows.length;
+};

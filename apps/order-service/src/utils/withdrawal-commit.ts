@@ -131,6 +131,11 @@ export type WithdrawalCommitHooks = {
 };
 
 const pendingMinorFor = async (client: any, shopId: string): Promise<number> => {
+  // The enforcement point, and the sharpest of the caps reads. This runs inside the write's own
+  // transaction and the headroom the commit is allowed to pass is computed from it, so a status
+  // outside WITHDRAWAL_STATUSES is not counted, the commit passes headroom that does not exist,
+  // and the row is written. The other caps reads misreport a figure; this one lets a write
+  // through. Declared to row 1207 with them; this comment is the reason.
   const rows = await client.withdrawal_requests.findMany({
     // Pending and approved: the set the wallet subtracts and the route's own pre-read uses.
     // Approval writes no debit, so an approved request is still money the shop cannot ask

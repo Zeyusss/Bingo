@@ -25,6 +25,11 @@ export const shopWalletFigures = async (shopId: string): Promise<ShopWalletFigur
     readShopLedger(shopId),
     heldMinorForShop(shopId),
     reservedRefundHoldMinorForShop(shopId),
+    // COUNTED_TOWARD_CAPS built here rather than through the freeze's builder, because that
+    // builder is keyed by payout destination and this figure is a shop's. Same class as the freeze
+    // all the same: a status outside WITHDRAWAL_STATUSES is not counted, so the admin's figure and
+    // the seller's screen - both go through walletBalanceOf with these rows - read too high.
+    // Declared to row 1207 with the other caps reads; this comment is the reason.
     prisma.withdrawal_requests.findMany({
       where: { shopId, status: { in: [...COUNTED_TOWARD_CAPS] } },
       select: { status: true, amountMinor: true },

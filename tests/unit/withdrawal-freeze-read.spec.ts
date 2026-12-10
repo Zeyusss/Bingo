@@ -59,11 +59,24 @@ describe("the withdrawal freeze read guard", () => {
   // failure, whether it grew or shrank.
   it("fails when an entry declares more or fewer reads than it covers", () => {
     const result = scan(materialise("inline"), [
-      { match: `${SCOPE}/destination.ts`, exempts: 2, reason: "declared twice by mistake" },
+      {
+        match: "apps/order-service/src/controllers/order/destination.ts",
+        exempts: 2,
+        reason: "declared twice by mistake",
+      },
     ]);
     expect(
       result.violations.some((violation: any) => /declares 2 exempt read\(s\) and covers 1/.test(violation.why)),
     ).toBe(true);
+  });
+
+  // The walk covers the whole order service, not only its controllers: d22ab854 moved the
+  // per-recipient caps sum into utils, which is outside the directory the guard used to read.
+  it("reaches a read outside the controllers, which is where the caps sum moved to", () => {
+    const result = scan(materialise("utils"), []);
+    expect(result.violations).toHaveLength(1);
+    expect(result.violations[0].file).toBe("apps/order-service/src/utils/caps.ts");
+    expect(result.violations[0].why).toMatch(/no unfinishedWithdrawalsWhere/);
   });
 
   it("treats a read by id as out of scope, because it has no status set to get wrong", () => {

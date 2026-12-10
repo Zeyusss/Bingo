@@ -9,9 +9,9 @@
 // predicate test can prove: that the rule refuses, never that the rule is given the row.
 //
 // The two now share `unfinishedWithdrawalsWhere`. This guard keeps them sharing it: a read
-// of withdrawal_requests under the order controllers that filters on status without naming
+// of withdrawal_requests anywhere in the order service that filters on status without naming
 // that builder is a violation unless an entry below declares it, with the reason it is
-// deferred. A read by id is out of scope: it asks "what is this row", not "which rows are
+// deferred. The reason itself lives at the read, as a comment; the entry here counts it. A read by id is out of scope: it asks "what is this row", not "which rows are
 // open", so it has no status set to get wrong.
 //
 // Exemptions are declared and counted, not blanket. Each entry names how many reads it
@@ -32,7 +32,13 @@ const path = require("node:path");
 const { stripComments } = require("./lib/strip-comments");
 
 const ROOT = path.resolve(__dirname, "..");
-const SCOPE = "apps/order-service/src/controllers/order";
+// The walk covers the whole order service, not only its controllers. It used to be the controller
+// directory, and `d22ab854` moved the per-recipient caps sum into apps/order-service/src/utils - so
+// the guard that exists to find exempt reads of withdrawal_requests was blind on a path holding
+// exactly that class of read. The manifest carried this widening as something row 1207 and row 1208
+// would bring; the four reads below are declared exemptions to 1207 rather than the fix itself,
+// because the fix is the complement set across all seven call sites.
+const SCOPE = "apps/order-service/src";
 const BUILDER = "unfinishedWithdrawalsWhere(";
 const READ = /withdrawal_requests\s*\.\s*(findMany|findFirst|findUnique|count|aggregate)\s*\(/g;
 
@@ -67,6 +73,31 @@ const ALLOW = [
     exempts: 1,
     reason:
       "the wallet caps subtraction on the same COUNTED_TOWARD_CAPS list the request route enforces. Same class as the freeze: an unclassified state is not subtracted, so the figure is too high. Deferred to row 1207, which moves the complement across all seven call sites at once",
+  },
+  // The four caps reads outside the controllers, which the walk could not see until it widened.
+  // Each is exact `file:line`, never the file: a file-level entry exempts every other read in it,
+  // and these four files are where the next caps read will land. The reason for each is a comment
+  // at the read, because that is where the next person meets the set.
+  {
+    match: "apps/order-service/src/utils/shop-wallet-figures.ts:33",
+    exempts: 1,
+    reason: "the admin's per-shop available figure; reason at the read",
+  },
+  {
+    match: "apps/order-service/src/utils/withdrawal-caps.ts:78",
+    exempts: 1,
+    reason: "the recipient's day and month cap sum, the one that moved out of withdrawals.ts; reason at the read",
+  },
+  {
+    match: "apps/order-service/src/utils/withdrawal-commit.ts:139",
+    exempts: 1,
+    reason:
+      "the in-transaction read the cap is enforced on - the one that lets a write through rather than misreporting a figure; reason at the read",
+  },
+  {
+    match: "apps/order-service/src/utils/withdrawal-decide.ts:156",
+    exempts: 1,
+    reason: "the payout's own balance read inside its transaction; reason at the read",
   },
 ];
 
