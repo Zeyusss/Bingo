@@ -487,7 +487,7 @@ describe("a provider refund on an order that already carries the money", () => {
     //
     // This runs the real writer rather than the mocked one the other cases use, because the
     // guard lives in the module the webhook calls and nothing else in this spec reaches it.
-    const { rows } = orderRows([
+    orderRows([
       decisionRow({
         shopId: "shop-1",
         paymentMethod: "card",
