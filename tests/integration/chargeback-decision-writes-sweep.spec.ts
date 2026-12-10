@@ -28,7 +28,11 @@ const hexId = () =>
 const DISPUTE_REASON =
   "A chargeback was opened on this payment. This order is held, and nothing moves on it, until the bank's decision is recorded.";
 
-const GRACE_MS = 15 * 60 * 1000;
+// The window's value is the sweep's own constant, read in beforeAll with the module it
+// belongs to, not a copy: this file is the only place the number is measured against a real
+// database, and a duplicated literal would pin a value that nothing keeps in step with the
+// sweep. A boundary case built from a copy passes while the two disagree.
+let GRACE_MS: number;
 
 let prisma: any;
 let sweepDisputeOrderWrites: any;
@@ -124,7 +128,10 @@ const rowFor = (orderId: string) =>
 beforeAll(async () => {
   prisma = require("@packages/libs/prisma").default;
   await prisma.$connect();
-  ({ sweepDisputeOrderWrites } = require("../../apps/order-service/src/utils/chargeback-writes-sweep"));
+  ({
+    sweepDisputeOrderWrites,
+    DISPUTE_WRITES_SWEEP_GRACE_MS: GRACE_MS,
+  } = require("../../apps/order-service/src/utils/chargeback-writes-sweep"));
   ({ disputeDecisionPendingWhere } = require("../../apps/order-service/src/utils/chargeback-order-writes"));
 }, 60000);
 
@@ -286,6 +293,29 @@ describe("a decision the crash left unapplied", () => {
     // not a direction, and a sweep that read it backwards would leave every crash alone.
     expect((await orderById(outsideId)).needsReconciliationAt).toBeInstanceOf(Date);
     expect((await rowFor(outsideId)).ordersWrittenAt).toBeInstanceOf(Date);
+  }, 60000);
+
+  it("still protects a decision twelve minutes old, which is not derived from the window", async () => {
+    // The boundary case above takes both of its ages from GRACE_MS, so it moves with the
+    // constant and passes whatever the constant is - it pins the arithmetic, not the value.
+    // This age is deliberately a number the spec states for itself: a handler that has been
+    // running for twelve minutes is the case the window exists for, so a window shorter than
+    // that is the change this case is here to refuse. Read against the constant, this is the
+    // only place in the suite that reddens when the window is shortened.
+    const shopId = await makeShop();
+    const orderId = await makeOrder(shopId);
+    await makeDisputeRow({
+      orderId,
+      intentId: `pi_${orderId}`,
+      decidedMinutesAgo: 12,
+      marker: null,
+    });
+
+    const result = await sweepDisputeOrderWrites({ now: new Date() });
+
+    expect(result.inGrace).toBeGreaterThanOrEqual(1);
+    expect((await orderById(orderId)).needsReconciliationAt ?? null).toBeNull();
+    expect((await rowFor(orderId)).ordersWrittenAt).toBeNull();
   }, 60000);
 
   it("applies a won decision as the clear it is, not as a loss", async () => {
