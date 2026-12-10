@@ -118,7 +118,11 @@ export const resolveProvider = (paymentMethod: string | null | undefined): Provi
   if (isCashOnDelivery(paymentMethod)) return { ok: true, provider: codProvider };
   const method = String(paymentMethod ?? "").toLowerCase();
   if (method === "paymob") return { ok: true, provider: paymobProvider };
-  if (method === "stripe" || method === "card") {
+  // Stripe checkout writes "Credit Card" in the payment_intent.succeeded arm
+  // of controllers/order/orders.ts; controllers/order/checkout.ts writes
+  // "Cash on Delivery". Keep "stripe" (adapter name) and "card" (checkout
+  // option ID) as aliases, not as assumptions about what the order stores.
+  if (method === "stripe" || method === "card" || method === "credit card") {
     return { ok: true, provider: stripeProvider };
   }
   // No method recorded is not a card order: it is an order nobody can refund
