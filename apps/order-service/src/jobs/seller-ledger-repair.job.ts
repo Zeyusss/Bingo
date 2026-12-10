@@ -35,6 +35,7 @@ import { createLogger } from "@packages/libs/logs/structured-logger";
 import {
   SELLER_ENTRY,
   earningKeyOf,
+  legacyChargebackKeyOf,
   sellerEarningMinorOf,
   type OrderForLedger,
 } from "@packages/utils/seller-ledger";
@@ -43,6 +44,7 @@ import { ORDER_LEDGER_SELECT, syncSellerLedgerForOrder } from "../utils/seller-l
 import {
   sellerLedgerCardEarningWhere,
   sellerLedgerCashEarningWhere,
+  sellerLedgerChargebackDebitWhere,
   sellerLedgerReversalWhere,
   sellerLedgerUnknownDirectionWhere,
 } from "../utils/seller-ledger-repair-filters";
@@ -59,6 +61,12 @@ export type RepairResult = {
   earningRowsWritten: number;
   /** Reversal rows this pass created, counted the same way. */
   reversalRowsWritten: number;
+  /** Chargeback credits this pass re-derived, counted from the keys this call created. */
+  chargebackCreditsWritten: number;
+  /** Chargeback debits keyed per order rather than per dispute: reported, never credited.
+   * This is the size of the population the credit arm does not cover, because a key with no
+   * dispute in it cannot tell an open chargeback from a won one. */
+  legacyChargebackDebits: number;
   /** Earning rows on cash orders with no remittance recorded: reported, never rewritten. */
   unremittedEarnings: number;
   /** Ledger rows whose direction is neither value: reported, never rewritten. */
@@ -128,6 +136,8 @@ export const repairSellerLedger = async (): Promise<RepairResult> => {
     examined: 0,
     earningRowsWritten: 0,
     reversalRowsWritten: 0,
+    chargebackCreditsWritten: 0,
+    legacyChargebackDebits: 0,
     unremittedEarnings: 0,
     unknownDirectionRows: 0,
     errors: 0,
@@ -325,10 +335,69 @@ export const repairSellerLedger = async (): Promise<RepairResult> => {
     if (page.length < PAGE_SIZE) break;
   }
 
+
+  // 6. A chargeback credit that was never written, or was written and lost. The debit lands
+  // when the bank opens the dispute and the credit when it is won - and nothing re-derives
+  // that credit, which is what orders.ts says beside the write itself: the repair sweep's
+  // arms are earnings and refund reversals, so a lost credit waits for the order's next
+  // transition or for a person. This is the arm that stops waiting.
+  //
+  // The selection is the ledger, not the order table, for the reason arm 4 gives: the set of
+  // orders a bank has charged back is not a population this pass can walk, and the set of
+  // chargeback debits is small by nature. The debit row carries the dispute id in its
+  // idempotency key, so the credit is derivable without reading the dispute collection.
+  //
+  // Only a key that names a dispute is repaired. A debit written before chargebacks carried
+  // their dispute's identity is keyed per order (`order:<id>:chargeback`), and that key
+  // cannot tell an open dispute from a won one: handing the writer one of those would cancel
+  // a live chargeback on exactly the path the debit exists for. Those rows are counted and
+  // reported instead, and the count is the size of the population this arm does not cover.
+  cursor = null;
+  for (;;) {
+    const where = sellerLedgerChargebackDebitWhere();
+    const page = (await prisma.ledger_entries.findMany({
+      where: cursor ? { ...where, id: { gt: cursor } } : where,
+      select: { id: true, orderId: true, idempotencyKey: true },
+      orderBy: { id: "asc" },
+      take: PAGE_SIZE,
+    })) as any[];
+    if (page.length === 0) break;
+    cursor = page[page.length - 1].id;
+    for (const row of page) {
+      await guarded(
+        "write the chargeback credit",
+        row.orderId,
+        async () => {
+          const key = String(row.idempotencyKey ?? "");
+          const legacy = legacyChargebackKeyOf(row.orderId);
+          if (key === legacy) {
+            result.legacyChargebackDebits += 1;
+            logger.warning(
+              `[seller-ledger] order ${row.orderId} carries a chargeback debit keyed per order, which cannot say whether the dispute was won. Not credited: this needs a person or a dispute id.`,
+            );
+            return;
+          }
+          // A per-dispute debit: its credit key is the same key with the won suffix, and an
+          // existing row under it means this arm has nothing to write. Read rather than
+          // assumed, so a redelivery of the credit is not counted as a repair.
+          const creditKey = `${key}:won`;
+          const existing = await prisma.ledger_entries.findUnique({ where: { idempotencyKey: creditKey } });
+          if (existing) return;
+          const sync = await syncSellerLedgerForOrder(row.orderId);
+          if (sync.written.includes(creditKey)) result.chargebackCreditsWritten += 1;
+        },
+        counters,
+      );
+    }
+    if (page.length < PAGE_SIZE) break;
+  }
+
   result.errors = counters.errors;
   if (
     result.earningRowsWritten ||
     result.reversalRowsWritten ||
+    result.chargebackCreditsWritten ||
+    result.legacyChargebackDebits ||
     result.unremittedEarnings ||
     result.unknownDirectionRows ||
     result.errors

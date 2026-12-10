@@ -17,7 +17,7 @@
 // The arm-two population fell from 60 to 44 with the negated form, and a partial refund
 // that had been repaired at 82cc1083 stopped being repaired.
 import { unset } from "@packages/libs/mongo/unset";
-import { LEDGER_DIRECTION, RESERVATION_REFUND_STATES } from "@packages/utils/seller-ledger";
+import { LEDGER_DIRECTION, RESERVATION_REFUND_STATES, SELLER_ENTRY } from "@packages/utils/seller-ledger";
 
 
 /**
@@ -41,6 +41,24 @@ export const sellerLedgerReversalWhere = () => ({
       ],
     },
   ],
+});
+
+/**
+ * The chargeback debits the credit arm re-derives from.
+ *
+ * A chargeback is debited when the bank opens the dispute and credited when it is won, and
+ * nothing else re-derives that credit: the other arms of this pass are earnings and refund
+ * reversals. The debit row is the evidence that the bank took this order's money, and its
+ * idempotency key carries the dispute id, which is what makes the credit derivable without
+ * reading the dispute collection at all.
+ *
+ * Selected from the ledger side for the reason the cash arm is selected from the order side
+ * inverted: the set of orders a bank has charged back is not a population this pass can
+ * afford to walk, and the set of chargeback debits is small by nature.
+ */
+export const sellerLedgerChargebackDebitWhere = () => ({
+  entryType: SELLER_ENTRY.chargeback,
+  direction: LEDGER_DIRECTION.debit,
 });
 
 /**
