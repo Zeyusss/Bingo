@@ -34,6 +34,19 @@ describe("it flags a literal compared against an optional field", () => {
     expect(scan(`db.orders.count({ where: { refundStatus: { notIn: ["refunded"] } } });`)).toEqual(["orders.refundStatus"]);
   });
 
+  // Row 1636. The operand's kind is not the question: a `not` on an optional field misses the
+  // absent rows whatever is on the right of it. This case is the one that would have caught the
+  // reinstatement claim, which filtered `{ not: disputeId }` on a column written after it.
+  it("not: an identifier, a member access, or a computed value", () => {
+    expect(scan(`db.orders.count({ where: { refundStatus: { not: disputeId } } });`)).toEqual(["orders.refundStatus"]);
+    expect(scan(`db.orders.count({ where: { refundStatus: { not: input.disputeId } } });`)).toEqual(["orders.refundStatus"]);
+    expect(scan(`db.orders.count({ where: { refundStatus: { not: states.at(0) } } });`)).toEqual(["orders.refundStatus"]);
+  });
+
+  it("still leaves not: null alone, because that asks for the field to be present", () => {
+    expect(scan(`db.orders.count({ where: { refundStatus: { not: null } } });`)).toEqual([]);
+  });
+
   it("inside an AND / OR arm", () => {
     expect(scan(`db.orders.updateMany({ where: { AND: [{ OR: [{ deliveryStatus: null }] }] } });`)).toEqual([
       "orders.deliveryStatus",
@@ -90,6 +103,30 @@ describe("the schema it reads", () => {
   });
 });
 
+// Findings that are real and knowingly left in place. The guard's job is to keep the tree free
+// of NEW ones, not to pretend an existing one is not there. Each entry names the file, the line,
+// the field and the exact text of the clause it covers, and says why that clause is not being
+// changed here. An entry that matches no finding fails the tree case below, so it cannot rot
+// into a permanent mute.
+//
+// The text matters as much as the position: file, line and field alone would follow the clause
+// through a substitution - `{ not: sessionId }` changed to `{ not: somethingElse }` is still a
+// negation on orders.sessionId at that line - and an exemption that follows its subject is the
+// mute this list exists to prevent. It is also the reason an entry here is expensive to keep:
+// one blank line above the clause turns the suite red until the line number is bumped, and that
+// is intended. Bumping it means reading the clause again and checking it is still the one the
+// reason describes.
+const EXEMPT: { file: string; line: number; field: string; text: string; reason: string }[] = [
+  {
+    file: "apps/order-service/src/controllers/order/payment.ts",
+    line: 1625,
+    field: "orders.sessionId",
+    text: "sessionId: { not: sessionId }",
+    reason:
+      "the stale-session sweep's `sessionId: { not: sessionId }` never matches a pending order with no sessionId. Adding the absent arm changes which orders the sweep abandons - an order with no session yet may be one being created right now - so it is a decision about the sweep's intent, not a clause shape. Filed as its own row.",
+  },
+];
+
 describe("the tree", () => {
   it("has no bare equality on an optional field", () => {
     const root = path.resolve(__dirname, "../..");
@@ -103,11 +140,28 @@ describe("the tree", () => {
       }
       return out;
     };
-    const found = [...walk(path.join(root, "apps")), ...walk(path.join(root, "packages"))].flatMap((file) =>
-      findBareEqualities(fs.readFileSync(file, "utf8"), schema, file).map(
-        (f) => `${path.relative(root, file)}:${f.line} ${f.model}.${f.field} ${f.text}`,
-      ),
-    );
-    expect(found).toEqual([]);
+    const found = [...walk(path.join(root, "apps")), ...walk(path.join(root, "packages"))].flatMap((file) => {
+      const rel = path.relative(root, file);
+      return findBareEqualities(fs.readFileSync(file, "utf8"), schema, file).map((f) => ({ ...f, file: rel }));
+    });
+
+    const key = (e: { file: string; line: number; field: string; text: string }) =>
+      `${e.file}:${e.line} ${e.field} ${e.text}`;
+    const matched = new Set<string>();
+    const unexpected = found
+      .filter((f) => {
+        const entry = EXEMPT.find((e) => key(e) === key({ ...f, field: `${f.model}.${f.field}` }));
+        if (!entry) return true;
+        matched.add(key(entry));
+        return false;
+      })
+      .map((f) => `${f.file}:${f.line} ${f.model}.${f.field} ${f.text}`);
+    expect(unexpected).toEqual([]);
+
+    // An exemption that no longer matches anything is stale: the clause moved, was fixed, or was
+    // replaced by a different one at the same place, and the entry has to go rather than sit
+    // there muting a line it no longer describes.
+    const stale = EXEMPT.filter((e) => !matched.has(key(e))).map((e) => key(e));
+    expect(stale).toEqual([]);
   });
 });

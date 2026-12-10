@@ -65,7 +65,13 @@ const isBareEquality = (value: ts.Expression): boolean => {
     if (!ts.isPropertyAssignment(p)) return false;
     const key = p.name.getText();
     if (key === "equals") return isNullLiteral(p.initializer) || isFalseLiteral(p.initializer);
-    if (key === "not") return isLiteral(p.initializer) && !isNullLiteral(p.initializer);
+    // A `not` on an optional field misses every row where the field is absent, whatever the
+    // operand is: a literal, an identifier, a member access. It used to be flagged only when
+    // the operand was a literal, so `{ not: disputeId }` - the shape that stranded a refund on
+    // row 1636 - was invisible to a guard that would have caught `{ not: "refunded" }` one line
+    // away. `not: null` is the one form that is right here, because it asks for the field to be
+    // present, so it stays exempt.
+    if (key === "not") return !isNullLiteral(p.initializer);
     if (key === "notIn") return true;
     return false;
   });
