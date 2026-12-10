@@ -22,11 +22,18 @@
 // claim it. The structural checks below cover the log itself - a hole in `seq`, a
 // seq past `stateVersion`, a stateVersion with no events behind it - because a
 // fold over a log with a hole in it answers confidently and wrongly.
-import { deriveOrderState } from "@packages/utils/order-state";
+import { deriveOrderState, readOrderStateProjection } from "@packages/utils/order-state";
 
 export type ProjectionDrift = {
   orderId: string;
-  kind: "status" | "deliveryStatus" | "seq-gap" | "seq-past-version" | "events-without-version";
+  kind:
+    | "status"
+    | "deliveryStatus"
+    | "seq-gap"
+    | "seq-past-version"
+    | "events-without-version"
+    | "projection-disagrees"
+    | "projection-stale";
   column?: string | null;
   derived?: string | null;
   detail: string;
@@ -49,7 +56,14 @@ export type ReplayOptions = {
 export const findProjectionDrift = async (db: any, options: ReplayOptions = {}): Promise<ProjectionReplay> => {
   const orders: any[] = await db.orders.findMany({
     where: options.orderId ? { id: options.orderId } : {},
-    select: { id: true, status: true, deliveryStatus: true, stateVersion: true, lastEventAt: true },
+    select: {
+      id: true,
+      status: true,
+      deliveryStatus: true,
+      stateVersion: true,
+      lastEventAt: true,
+      stateProjection: true,
+    },
     orderBy: { id: "asc" },
     ...(options.limit ? { take: options.limit } : {}),
   });
@@ -105,6 +119,51 @@ export const findProjectionDrift = async (db: any, options: ReplayOptions = {}):
             detail: `orders.${field} is ${JSON.stringify(column)} and the log says ${JSON.stringify(fromLog)}`,
             lastEvent,
           });
+        }
+      }
+
+      // The snapshot the screens may read instead of folding. It is the same fold cached
+      // on the row, so the log is what it must equal - this is the comparison that has to
+      // exist while both a column and a log are in use, because two sources with no
+      // comparison is how the drift comes back. A snapshot stamped with a version the row
+      // no longer carries is not a wrong state: it is a fold taken at another position,
+      // and every reader refuses it, so it is named as that rather than as drift.
+      const stored = readOrderStateProjection(order.stateProjection);
+      if (stored) {
+        const version = Number(order.stateVersion ?? 0);
+        if (stored.version !== version) {
+          findings.push({
+            orderId: order.id,
+            kind: "projection-stale",
+            column: String(version),
+            derived: String(stored.version),
+            detail: `the state snapshot was taken at version ${stored.version} and the row is at ${version}; readers fall back to the log`,
+            lastEvent,
+          });
+        } else {
+          for (const field of [
+            "status",
+            "deliveryStatus",
+            "moneyState",
+            "paymentTerms",
+            "refundedMinor",
+            "problemOpen",
+            "problemResolved",
+            "caseOpen",
+          ] as const) {
+            const fromSnapshot = (stored as any)[field] ?? null;
+            const fromFold = (derived as any)[field] ?? null;
+            if (fromSnapshot !== fromFold) {
+              findings.push({
+                orderId: order.id,
+                kind: "projection-disagrees",
+                column: JSON.stringify(fromSnapshot),
+                derived: JSON.stringify(fromFold),
+                detail: `the state snapshot says ${field} ${JSON.stringify(fromSnapshot)} and the log says ${JSON.stringify(fromFold)}`,
+                lastEvent,
+              });
+            }
+          }
         }
       }
     } else if (Number(order.stateVersion ?? 0) > 0) {

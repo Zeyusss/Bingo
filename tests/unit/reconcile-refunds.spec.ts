@@ -931,6 +931,7 @@ describe("an unverified refund", () => {
           // The writer's own two fields: the row moves under a stateVersion claim and
           // records when its last event was.
           stateVersion: { increment: 1 },
+          stateProjection: expect.anything(),
           lastEventAt: expect.any(Date),
         },
       },

@@ -353,6 +353,7 @@ describe("confirmCashOnDelivery", () => {
       },
       data: { status: "Pending", paymentMethod: "Cash on Delivery",
         stateVersion: { increment: 1 },
+        stateProjection: expect.anything(),
         lastEventAt: expect.any(Date),
       },
     });

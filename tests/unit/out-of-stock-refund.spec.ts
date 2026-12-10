@@ -10,7 +10,12 @@ jest.mock("@packages/libs/prisma", () => {
   // implementation that keeps state and restores it on a throw.
   const client: any = {
     order_events: { findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
-    orders: { findMany: jest.fn(), updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+    orders: {
+      findMany: jest.fn(),
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      // The writer reads the row before the claim, to fold its state snapshot.
+      findUnique: jest.fn().mockResolvedValue({ stateVersion: 1, stateProjection: null }),
+    },
     products: { findUnique: jest.fn(), updateMany: jest.fn() },
     stock_reservations: {
       count: jest.fn().mockResolvedValue(0),
@@ -130,6 +135,7 @@ describe("handlePaidOrderCannotComplete", () => {
         refundSettledMinor: 120_00,
         refundSettledAt: expect.any(Date),
         stateVersion: { increment: 1 },
+        stateProjection: expect.anything(),
         lastEventAt: expect.any(Date),     },
     });
     expect(db.orders.updateMany).toHaveBeenCalledWith({
@@ -145,6 +151,7 @@ describe("handlePaidOrderCannotComplete", () => {
         refundSettledMinor: 80_00,
         refundSettledAt: expect.any(Date),
         stateVersion: { increment: 1 },
+        stateProjection: expect.anything(),
         lastEventAt: expect.any(Date),     },
     });
   });

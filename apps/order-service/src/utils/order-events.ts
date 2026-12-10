@@ -32,6 +32,7 @@
 // call site has none; a call site that has one passes it, so its own writes and the
 // event commit together.
 
+import { projectOrderState } from "@packages/utils/order-state";
 import type { OrderEventActor, OrderEventKind } from "@packages/utils/order-state";
 
 export type OrderEventInput = {
@@ -206,10 +207,27 @@ export const recordOrderEvent = async (
   const seen = await alreadyRecorded(db, key);
   if (seen) return { count: 0, seq: seen.seq ?? null };
 
+  // The state snapshot is folded here, from the row's own snapshot and this event, rather
+  // than taken from the caller's `data`: one writer, one definition, and the two columns a
+  // screen reads plus the nine fields behind them all come out of the same fold. The stamp
+  // is the version this write will land on. If a second writer commits between this read
+  // and this write, the row ends one version past the stamp and a reader refuses the
+  // snapshot - it is never printed as if it had folded the log it sits on.
+  const before = await modelOf(db, "orders").findUnique({
+    where: { id: event.orderId },
+    select: { stateVersion: true, stateProjection: true },
+  });
+  const stateProjection = projectOrderState(
+    before?.stateProjection ?? null,
+    event,
+    Number(before?.stateVersion ?? 0) + 1,
+  );
+
   const claimed = await modelOf(db, "orders").updateMany({
     where: projection.where,
     data: {
       ...projection.data,
+      stateProjection,
       stateVersion: { increment: 1 },
       lastEventAt: at,
     },
@@ -241,9 +259,21 @@ export const recordOrderEventOnly = async (
   const seen = await alreadyRecorded(db, key);
   if (seen) return { count: 0, seq: seen.seq ?? null };
 
+  // The row is created with its first state by `orders.create`, so this is the event that
+  // says so and there is no snapshot to fold from but the identity.
+  const before = await modelOf(db, "orders").findUnique({
+    where: { id: event.orderId },
+    select: { stateVersion: true, stateProjection: true },
+  });
+  const stateProjection = projectOrderState(
+    before?.stateProjection ?? null,
+    event,
+    Number(before?.stateVersion ?? 0) + 1,
+  );
+
   const moved = await modelOf(db, "orders").updateMany({
     where: { id: event.orderId },
-    data: { stateVersion: { increment: 1 }, lastEventAt: at },
+    data: { stateProjection, stateVersion: { increment: 1 }, lastEventAt: at },
   });
   if (moved.count !== 1) return { count: 0, seq: null };
 

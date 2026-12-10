@@ -10,7 +10,13 @@ jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
     order_events: { findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
-    orders: { findMany: jest.fn(), updateMany: jest.fn(), count: jest.fn() },
+    orders: {
+      findMany: jest.fn(),
+      updateMany: jest.fn(),
+      count: jest.fn(),
+      // The writer reads the row before the claim, to fold its state snapshot.
+      findUnique: jest.fn().mockResolvedValue({ stateVersion: 1, stateProjection: null }),
+    },
     reconciliation_work_items: { findUnique: jest.fn(), create: jest.fn() },
     $transaction: jest.fn(),
   },
@@ -99,6 +105,7 @@ describe("abandonOrder", () => {
       where: { id: "order-1", status: "pending_payment", AND: [unset("needsReconciliationAt")] },
       data: { status: "abandoned",
         stateVersion: { increment: 1 },
+        stateProjection: expect.anything(),
         lastEventAt: expect.any(Date),
       },
     });
@@ -476,6 +483,7 @@ describe("sweepAbandonedOrders", () => {
       data: {
         status: "abandoned",
         stateVersion: { increment: 1 },
+        stateProjection: expect.anything(),
         lastEventAt: expect.any(Date),
       },
     });
@@ -815,6 +823,7 @@ describe("row 863: the sweep ends an order whose refund already went back", () =
       },
       data: { status: "Cancelled",
         stateVersion: { increment: 1 },
+        stateProjection: expect.anything(),
         lastEventAt: expect.any(Date),
       },
     });
@@ -832,6 +841,7 @@ describe("row 863: the sweep ends an order whose refund already went back", () =
       where: { id: "order-1", status: "pending_payment", AND: [unset("needsReconciliationAt")] },
       data: { status: "abandoned",
         stateVersion: { increment: 1 },
+        stateProjection: expect.anything(),
         lastEventAt: expect.any(Date),
       },
     });
@@ -860,6 +870,7 @@ describe("row 863: the sweep ends an order whose refund already went back", () =
         status: "Cancelled",
         updatedAt: expect.any(Date),
         stateVersion: { increment: 1 },
+        stateProjection: expect.anything(),
         lastEventAt: expect.any(Date),
       },
     });
