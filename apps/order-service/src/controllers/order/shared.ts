@@ -915,29 +915,81 @@ export const completeOrders = async (
             // A row written before usedCount existed has no number on it, and the
             // compare-and-set cannot take its first use: Prisma reads the absent
             // field as 0, but `{ usedCount: 0 }` matches nothing, and there is no
-            // number to increment either. So every order with such a code used to
-            // complete with the discount honoured and uncounted. The first use is
-            // written by a raw document write instead - one step, filter and write
-            // together - and every later use goes through the conditional
-            // increment as before. No row needs repairing for this, and the
-            // backfill is not needed here.
-            counted =
-              coupon.usedCount == null
-                ? await takeFirstCouponUse(tx, couponId)
-                : (
+            // number to increment either. So the first use is written by a raw
+            // document write instead - one step, filter and write together - and
+            // every later use goes through the conditional increment as before.
+            //
+            // The absence question is asked first, because `coupon.usedCount == null`
+            // is never true for the row this branch exists for: Prisma hands back the
+            // schema default, 0, so the compare-and-set used to be taken instead and
+            // the repair below never ran on a real row. Measured against a replica
+            // set, with the counter absent, the completion updated 0 rows and only
+            // logged the data error.
+            let counterAbsent = false;
+            let absenceReadFailure: string | null = null;
+            try {
+              counterAbsent = await couponUsedCountIsAbsent(couponId, tx);
+            } catch (error) {
+              // The question went unanswered, and that is not the same fact as
+              // "the counter is there". Answering false here is what told a buyer
+              // whose coupon row predates the counter that the code was at its cap,
+              // so an unanswerable check now reads as the data error it is.
+              absenceReadFailure = String((error as Error)?.message ?? error);
+            }
+            if (counterAbsent) {
+              // The first use, and the write that gives the row the counter every
+              // later reader assumes. Its filter is `usedCount: null`, so of two
+              // completions that both saw the absence exactly one writes, and the
+              // loser takes the branch below.
+              counted = await takeFirstCouponUse(tx, couponId);
+              if (counted) {
+                // A counter written inside a buyer's completion is worth a line of
+                // its own: it is a repair, not an ordinary claim, and the row it
+                // repaired should be findable afterwards.
+                logger.info(
+                  `Coupon ${couponId} (${order.couponCode}) had no usedCount on its row; its first use wrote one (order ${order.id}).`,
+                );
+              } else {
+                // Another writer set the counter between the question and the write,
+                // so the repair is not this completion's to take. That is not a cap
+                // race either - the row has a counter now and the code is nowhere
+                // near its cap - so take the ordinary guarded increment against the
+                // value that writer left, which is the same compare-and-set every
+                // other completion uses. If that loses too, the cap arm below is a
+                // truthful refusal, because the count really did move under us.
+                const fresh = await tx.discount_codes.findUnique({
+                  where: { id: couponId },
+                  select: { usedCount: true },
+                });
+                counted =
+                  fresh?.usedCount != null &&
+                  (
                     await tx.discount_codes.updateMany({
-                      where: { id: couponId, usedCount: coupon.usedCount },
+                      where: { id: couponId, usedCount: fresh.usedCount },
                       data: { usedCount: { increment: 1 } },
                     })
                   ).count === 1;
-            if (!counted && (await couponUsedCountIsAbsent(couponId, tx))) {
-              // Not a usage cap: the row still has no counter, so nothing could
-              // match it and the write changed nothing. That is a data error, not
-              // a refusal - the premise for removing this line was that no row can
-              // be created without a counter, and the write that replaces it is
-              // new, so the diagnostic stays until the write has a record.
+                counterAbsent = false;
+              }
+            } else {
+              counted =
+                (
+                  await tx.discount_codes.updateMany({
+                    where: { id: couponId, usedCount: coupon.usedCount },
+                    data: { usedCount: { increment: 1 } },
+                  })
+                ).count === 1;
+            }
+            if (!counted && (counterAbsent || absenceReadFailure)) {
+              // Not a usage cap, and the consequence is worth naming plainly: the
+              // absence question went unanswered (or answered absent) and the
+              // compare-and-set that followed matched nothing, so this completion
+              // honours the discount, writes no redemption row, counts nothing, and
+              // leaves exactly one error line behind. The buyer is served; the count
+              // is short by one, which is why the line names the backfill and why it
+              // stays until the write that replaces it has a record.
               couponDataError = true;
-              logger.error(`Coupon ${couponId} (${order.couponCode}) has no usedCount on its row, so redeeming it updated 0 rows (order ${order.id}). This is a data error, not a usage cap: run scripts/backfill-legacy-defaults.mjs. The discount was honored but not counted.`);
+              logger.error(`Coupon ${couponId} (${order.couponCode}) has no usedCount on its row, so redeeming it updated 0 rows (order ${order.id})${absenceReadFailure ? ` - the check itself could not run: ${absenceReadFailure}` : ""}. This is a data error, not a usage cap: run scripts/backfill-legacy-defaults.mjs. The discount was honored but not counted.`);
             }
           }
           if (counted && coupon?.perUserLimit != null) {
