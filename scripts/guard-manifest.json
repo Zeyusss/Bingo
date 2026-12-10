@@ -168,6 +168,12 @@
       "kind": "tool",
       "why": "A one-off backfill of refund amounts owed on closed cases. Nothing to enforce on every build."
     },
+    "backfill-refund-settled.js": {
+      "kind": "tool",
+      "why": "A one-off backfill of the settled marker on refunds that moved before the column existed (row 1333). Nothing to enforce on every build, and nothing here that a CI step could run: it needs a live database and it writes a money column, so it is report-only by default and its --apply is the owner's call. Its spec is what runs on every build.",
+      "covers": "Orders whose refundStatus already says the refund settled and whose refundSettledMinor is absent or zero: it plans the committed total as the marker, and a stamp only from the order's own refund ledger row. It never writes a base, a committed total or a status, never touches a queued row, and never overwrites a marker or a stamp that is already there.",
+      "doesNotCover": "It does not ask the payment provider, so it cannot tell a row that really settled from one whose committed total is a decision's reservation; the schema note at prisma/schema.prisma:567-571 asks for a provider pass for exactly that reason, and this applies the settledMarkerFor status rule instead. It writes nothing on its own: the report-only pass and the --apply are both run by a person, and the spec drives the plan and the write path rather than a database."
+    },
     "backfill-reconciliation-kind.js": {
       "kind": "tool",
       "why": "A one-off backfill of reconciliation kinds on stamped orders, run by hand with a dry pass first. Nothing to enforce on every build."
