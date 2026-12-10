@@ -96,6 +96,22 @@ it("counts them over the whole queue, not over the page", async () => {
   expect(screen.getByText(/rail we no longer pay/)).toBeTruthy();
 });
 
+it("tells the admin the row can still be settled by hand", async () => {
+  // The banner used to end by saying the row could not be paid from this screen, which was
+  // false on the one screen that can record the hand payment and would have read as a
+  // dead end on money that is already approved.
+  serve([row()], { count: 1, types: ["stripe_connect"] });
+  renderPage();
+  await waitFor(() => expect(screen.getByText(/1 request waits/)).toBeTruthy());
+  expect(
+    screen.getByText(/Nothing can be sent to that destination automatically\./),
+  ).toBeTruthy();
+  expect(screen.getByText(/Pay it by hand and record the settlement here/)).toBeTruthy();
+  // And the control that does it is still there.
+  const tr = screen.getByText("Zagazig Paper Co").closest("tr") as HTMLElement;
+  expect(within(tr).getByText("Mark paid")).toBeTruthy();
+});
+
 it("asks the server for just those rows when the admin presses the way in", async () => {
   serve([row()], { count: 1, types: ["stripe_connect"] });
   renderPage();

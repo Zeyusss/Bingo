@@ -481,7 +481,13 @@ const WithdrawalsQueuePage = () => {
           notifications. So the row waits at approved with no rail behind it, and the only
           reason it would ever be paid is that someone noticed. The count is the whole
           queue's, and the button is the way to the rows themselves, because a marker an
-          admin has to scroll to is a marker nobody reads. */}
+          admin has to scroll to is a marker nobody reads.
+
+          The banner describes the hand path rather than closing the row: an approved
+          request on a retired rail can only be paid out of band, so "Mark paid" is the one
+          control that settles it and taking it away would strand the money. What the
+          sentence has to say is that nothing goes out automatically and the admin is the
+          one sending it - not that the screen has no way to finish the job. */}
       {!showingPaid && (retiredRailCount > 0 || retiredOnly) ? (
         <div
           role="status"
@@ -490,7 +496,7 @@ const WithdrawalsQueuePage = () => {
           <p>
             {retiredRailCount === 0
               ? "No request is waiting on a retired rail now."
-              : `${retiredRailCount} ${retiredRailCount === 1 ? "request waits" : "requests wait"} on a rail we no longer pay (${RETIRED_DESTINATION_TYPES.join(", ")}). Nothing can be sent to ${retiredRailCount === 1 ? "that destination" : "those destinations"}, so ${retiredRailCount === 1 ? "it" : "they"} cannot be paid from this screen. Decide ${retiredRailCount === 1 ? "it" : "them"} here and tell the seller to choose another destination.`}
+              : `${retiredRailCount} ${retiredRailCount === 1 ? "request waits" : "requests wait"} on a rail we no longer pay (${RETIRED_DESTINATION_TYPES.join(", ")}). Nothing can be sent to ${retiredRailCount === 1 ? "that destination" : "those destinations"} automatically. Pay ${retiredRailCount === 1 ? "it" : "them"} by hand and record the settlement here, or decline ${retiredRailCount === 1 ? "it" : "them"} so the seller can choose a destination we do pay.`}
           </p>
           <button
             type="button"
