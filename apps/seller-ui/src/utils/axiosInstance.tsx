@@ -95,6 +95,16 @@ axiosInstance.interceptors.request.use(
 );
 
 
+// The sentence a 429 body carries when the route wrote one. A missing, blank or
+// non-string message is not a sentence, and the caller's generic line stands in
+// for it rather than an empty toast.
+const refusalMessageOf = (error: any): string | null => {
+  const message = error?.response?.data?.message;
+  if (typeof message !== 'string') return null;
+  const trimmed = message.trim();
+  return trimmed ? trimmed : null;
+};
+
 axiosInstance.interceptors.response.use(
   (response: AxiosResponse) => {
     const endTime = Date.now();
@@ -115,9 +125,19 @@ axiosInstance.interceptors.response.use(
     if (error.response?.status === 429) {
       rateLimitCount++;
       lastRateLimitTime = currentTime;
-      
+
+      // Row 1850: a route that answered 429 with a sentence gets that sentence
+      // on the toast, alone. The withdrawal limiter's says what the limit is and
+      // when it lifts ("You have tried to withdraw ten times this hour. Wait an
+      // hour before trying again."), and the generic line under it said the
+      // server was busy, which is not what happened: the server answered, and it
+      // answered with the reason. The three lines below are for a 429 whose body
+      // carries no sentence to show.
+      const refusal = refusalMessageOf(error);
       if (showToast) {
-        if (rateLimitCount === 1) {
+        if (refusal) {
+          showToast(refusal, 'error');
+        } else if (rateLimitCount === 1) {
           showToast('Server is busy. Please wait a moment...', 'loading');
         } else if (rateLimitCount <= 3) {
           showToast('High traffic detected. Please wait...', 'loading');
@@ -125,7 +145,7 @@ axiosInstance.interceptors.response.use(
           showToast('System overloaded. Please wait a moment...', 'error');
         }
       }
-      
+
       return Promise.reject(error);
     }
     
