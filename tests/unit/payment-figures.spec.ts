@@ -99,3 +99,139 @@ describe("the payment block's figures", () => {
     ).toEqual(["Order total: 5,000.00 EGP"]);
   });
 });
+
+// The states where the buyer is owed money and the block used to print the total alone.
+//
+// The page told a buyer their refund "is still owed" or that the provider could not be
+// read, and then printed one figure - what they paid - leaving them to work out that the
+// number they were owed was that one. The partly refunded row printed its arithmetic; the
+// owed rows printed none. One shape in every state is the fix, and the label is the half
+// that has to stay honest: the page can compute the order's money that is not back, and it
+// cannot compute the amount a decision reserved, because the buyer's payload carries no
+// committed or reserved figure (ORDER_BUYER_REFUND_VIEW, order service).
+describe("the outstanding figure on a refund that is owed or unconfirmed", () => {
+  it("prints what is not back on a refund the provider has not settled", () => {
+    expect(
+      figures(
+        paymentFiguresOf({
+          state: { moneyState: "refund_pending", refundedMinor: 0 },
+          totalMajor: 5000,
+          moneyArrived: true,
+        })
+      )
+    ).toEqual(["Total Paid: 5,000.00 EGP", "Not yet back: 5,000.00 EGP"]);
+  });
+
+  it("prints the same figure when the refund fell to a person", () => {
+    expect(
+      figures(
+        paymentFiguresOf({
+          state: { moneyState: "refund_manual", refundedMinor: 0 },
+          totalMajor: 5000,
+          moneyArrived: true,
+        })
+      )
+    ).toEqual(["Total Paid: 5,000.00 EGP", "Not yet back: 5,000.00 EGP"]);
+  });
+
+  it("names the confirmation gap on an unverified refund rather than the amount", () => {
+    // "We cannot confirm" and "we do not know how much" are different sentences, and the
+    // label has to say which one this is: the row knows how much of the order is not back,
+    // and it does not know whether that money landed.
+    expect(
+      figures(
+        paymentFiguresOf({
+          state: { moneyState: "refund_unverified", refundedMinor: 0 },
+          totalMajor: 5000,
+          moneyArrived: true,
+        })
+      )
+    ).toEqual(["Total Paid: 5,000.00 EGP", "Not confirmed back: 5,000.00 EGP"]);
+  });
+
+  it("takes the settled figure off the outstanding amount", () => {
+    expect(
+      figures(
+        paymentFiguresOf({
+          state: { moneyState: "refund_unverified", refundedMinor: 15000 },
+          totalMajor: 5000,
+          moneyArrived: true,
+        })
+      )
+    ).toEqual([
+      "Order total: 5,000.00 EGP",
+      "Refunded: 150.00 EGP",
+      "Not confirmed back: 4,850.00 EGP",
+    ]);
+  });
+
+  it("does not call the part a partial refund keeps owed", () => {
+    // A partial refund is an agreement: the rest of the order stays with the shop and
+    // nobody owes it. The label says Remaining, not Not yet back.
+    const labels = paymentFiguresOf({
+      state: { moneyState: "partly_refunded", refundedMinor: 15000 },
+      totalMajor: 5000,
+      moneyArrived: true,
+    }).map((row) => row.label);
+
+    expect(labels).toContain("Remaining");
+    expect(labels).not.toContain("Not yet back");
+  });
+
+  it("reads the row's own status when the order has no log", () => {
+    expect(
+      figures(
+        paymentFiguresOf({
+          state: null,
+          totalMajor: 5000,
+          moneyArrived: true,
+          refundStatus: "pending",
+          settledMinor: 0,
+        })
+      )
+    ).toEqual(["Total Paid: 5,000.00 EGP", "Not yet back: 5,000.00 EGP"]);
+
+    expect(
+      figures(
+        paymentFiguresOf({
+          state: null,
+          totalMajor: 5000,
+          moneyArrived: true,
+          refundStatus: "manual",
+          settledMinor: 20000,
+        })
+      )
+    ).toEqual(["Total Paid: 5,000.00 EGP", "Not yet back: 4,800.00 EGP"]);
+  });
+
+  it("prints no outstanding figure on a cash order", () => {
+    // The cancel path records a "manual" row for cash the seller is holding, so without
+    // the guard a cash buyer reads "Not yet back 5,000.00 EGP" about money they never sent.
+    // No log on purpose: the row's own "manual" is the only thing that could put a figure
+    // here, so this is the shape that binds the guard.
+    expect(
+      figures(
+        paymentFiguresOf({
+          state: null,
+          totalMajor: 5000,
+          moneyArrived: false,
+          refundStatus: "manual",
+          settledMinor: 0,
+          cashOnDelivery: true,
+        })
+      )
+    ).toEqual(["Order total: 5,000.00 EGP"]);
+  });
+
+  it("prints no outstanding figure without a total to take it from", () => {
+    expect(
+      figures(
+        paymentFiguresOf({
+          state: { moneyState: "refund_manual", refundedMinor: 0 },
+          totalMajor: null,
+          moneyArrived: true,
+        })
+      )
+    ).toEqual(["Total Paid: \u2014"]);
+  });
+});

@@ -92,38 +92,139 @@ export const paymentLineOf = (
  */
 export type PaymentFigure = { label: string; value: string };
 
+/**
+ * The labels the block may put on a figure, one per fact.
+ *
+ * The two halves of a refund are different facts and used to share one shape: a row
+ * that owed the buyer money printed the total and nothing else, while a partly
+ * refunded row printed the arithmetic. So the buyer most worried about their money was
+ * the one given no number at all, told the amount was "still owed" and left to guess
+ * it was the total they paid.
+ *
+ * Every label below says exactly one thing, and no figure is ever printed under a label
+ * that overstates it:
+ * - `Remaining` is the part of the order that stays with the shop on a partial refund.
+ *   Nobody owes it, which is why the owed states do not use it.
+ * - `Not yet back` is the order's money the row has not recorded as returned. It is the
+ *   arithmetic the page can defend on every row.
+ * - `Not confirmed back` is the same figure where the provider could not be read: what
+ *   the row cannot confirm is whether the money landed, not how much of the order is
+ *   outstanding.
+ */
+export const PAYMENT_FIGURE_LABEL = {
+  totalPaid: "Total Paid",
+  orderTotal: "Order total",
+  refunded: "Refunded",
+  remaining: "Remaining",
+  notYetBack: "Not yet back",
+  notConfirmedBack: "Not confirmed back",
+} as const;
+
+/**
+ * The label for the outstanding figure on a folded money state, or null when that state
+ * has nothing outstanding to name.
+ *
+ * Keyed on the money state rather than on a category, so a state added later gets no
+ * figure until someone decides what its money means - the same reason the failure
+ * allow-list in order-state.ts is a list of named states.
+ */
+const OUTSTANDING_LABEL_BY_MONEY_STATE: Partial<Record<string, string>> = {
+  partly_refunded: PAYMENT_FIGURE_LABEL.remaining,
+  refund_pending: PAYMENT_FIGURE_LABEL.notYetBack,
+  refund_manual: PAYMENT_FIGURE_LABEL.notYetBack,
+  refund_unverified: PAYMENT_FIGURE_LABEL.notConfirmedBack,
+};
+
+/**
+ * The same answer for an order with no log, where the row's own status is the truth.
+ *
+ * `failed` is here because a refund the provider refused leaves the money with the shop
+ * and the buyer still owed it; the state's own sentence says the attempt failed, and the
+ * figure says how much is not back.
+ */
+const OUTSTANDING_LABEL_BY_REFUND_STATUS: Partial<Record<string, string>> = {
+  pending: PAYMENT_FIGURE_LABEL.notYetBack,
+  manual: PAYMENT_FIGURE_LABEL.notYetBack,
+  manual_pending: PAYMENT_FIGURE_LABEL.notYetBack,
+  failed: PAYMENT_FIGURE_LABEL.notYetBack,
+  unverified: PAYMENT_FIGURE_LABEL.notConfirmedBack,
+};
+
+/**
+ * What the block prints, in the same shape in every state: the total, what came back
+ * when any of it did, and - when a refund is owed or unconfirmed - how much of the
+ * order's money is not back.
+ *
+ * The outstanding figure is `total - settled` and not the decision's own amount, and
+ * that is deliberate: the buyer's payload carries no committed or reserved figure
+ * (ORDER_BUYER_REFUND_VIEW in the order service sends the settled amount and says why),
+ * so a case that decided a partial refund would print the decision's number here as if
+ * it were the whole order's. `total - settled` is the one figure the page can compute
+ * from what it is given, and the label says what it is rather than what a reader might
+ * wish it were.
+ */
 export const paymentFiguresOf = ({
   state,
   totalMajor,
   moneyArrived,
+  settledMinor,
+  refundStatus,
+  cashOnDelivery,
 }: {
   state: Pick<DerivedOrderState, "moneyState" | "refundedMinor"> | null | undefined;
   totalMajor: number | string | null | undefined;
   /** Whether any money arrived at all, read from the fold when the order has a log. */
   moneyArrived: boolean;
+  /** The row's settled figure, read only when the order has no log. */
+  settledMinor?: number | null;
+  /** The row's own refund status, read only when the order has no log. */
+  refundStatus?: string | null;
+  /**
+   * Nothing went through the platform, so nothing is owed back through it. The same
+   * guard `refundStatusOf` applies to the sentence, applied to the figures.
+   */
+  cashOnDelivery?: boolean;
 }): PaymentFigure[] => {
   const totalMinor = toMinorUnits(totalMajor);
-  const refundedMinor = Math.max(0, Math.round(Number(state?.refundedMinor ?? 0)));
-
-  // Nothing has come back: one figure, labelled as it was.
-  if (!state || refundedMinor <= 0) {
-    return [
-      { label: moneyArrived ? "Total Paid" : "Order total", value: formatEgp(totalMajor) },
-    ];
-  }
+  // The log's figure wins when the order has one, the row's only when it has none: the
+  // column is a projection other writers also set, and a page that picks for itself is
+  // how one row came to print two stories about one payment.
+  const settled = Math.max(
+    0,
+    Math.round(Number(state ? (state.refundedMinor ?? 0) : (settledMinor ?? 0))),
+  );
 
   const figures: PaymentFigure[] = [
-    { label: "Order total", value: formatEgp(totalMajor) },
-    { label: "Refunded", value: formatEgp(refundedMinor / 100) },
+    {
+      label: moneyArrived ? PAYMENT_FIGURE_LABEL.totalPaid : PAYMENT_FIGURE_LABEL.orderTotal,
+      value: formatEgp(totalMajor),
+    },
   ];
 
-  // The remainder only exists when the total does. A total we do not have is a figure
-  // we do not print, never a zero: "Remaining 0.00 EGP" over an unknown total is a
-  // promise the page cannot keep. A full refund leaves nothing over, so it prints the
-  // two figures and stops - the sentence above already says the money came back.
-  const remainingMinor = totalMinor === null ? null : totalMinor - refundedMinor;
-  if (remainingMinor !== null && remainingMinor > 0) {
-    figures.push({ label: "Remaining", value: formatEgp(remainingMinor / 100) });
+  // What came back, when the log says any of it did. The row's own settled figure is not
+  // enough to relabel the total or to print a second figure beside it: without a log the
+  // block keeps the column's shape, which the partial-refund page pins ("the total is what
+  // they paid, not what is left"), and the refund sentence under it already carries the
+  // arithmetic. What the block adds on that path is the outstanding figure, when a state or
+  // a status says money is owed and not back.
+  if (state && settled > 0) {
+    figures[0] = { label: PAYMENT_FIGURE_LABEL.orderTotal, value: formatEgp(totalMajor) };
+    figures.push({ label: PAYMENT_FIGURE_LABEL.refunded, value: formatEgp(settled / 100) });
+  }
+
+  const outstandingLabel = cashOnDelivery
+    ? null
+    : state
+      ? OUTSTANDING_LABEL_BY_MONEY_STATE[String(state.moneyState)]
+      : OUTSTANDING_LABEL_BY_REFUND_STATUS[String(refundStatus ?? "")];
+
+  // A figure with no number behind it is not printed: an unknown total cannot support
+  // "X not back", and a zero says the money is home while the row says it is not. The
+  // state's own sentence still speaks in that case, which is the one place the page can
+  // say "we cannot confirm this" without inventing an amount.
+  const outstandingMinor = totalMinor === null ? null : totalMinor - settled;
+  if (outstandingLabel && outstandingMinor !== null && outstandingMinor > 0) {
+    figures.push({ label: outstandingLabel, value: formatEgp(outstandingMinor / 100) });
   }
 
   return figures;

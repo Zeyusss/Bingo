@@ -518,6 +518,13 @@ const page = () => {
     state: order?.state,
     totalMajor: order?.total,
     moneyArrived,
+    // Read only when the order has no log: with a log the fold's own settled total is
+    // the figure, and the module picks between them so the page does not.
+    settledMinor: order?.refundSettledMinor ?? 0,
+    refundStatus: order?.refundStatus ?? null,
+    // Nothing went through the platform, so nothing is owed back through it. The cash
+    // guard that keeps the refund sentence off these rows keeps the figure off too.
+    cashOnDelivery: cashOrder,
   });
   return (
     <div className="max-w-5xl mx-auto px-4 py-10">

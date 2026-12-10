@@ -1,0 +1,239 @@
+/**
+ * @jest-environment jsdom
+ */
+// The buyer's order page on the rows where the money is not back yet.
+//
+// The block used to appear and disappear: a partly refunded order printed the arithmetic
+// (cost, refunded, remaining) and a refund that was owed or unconfirmed printed the total
+// alone. So the buyer most worried about their money was told "it is still owed" and left
+// to work out that the number was the one they had paid.
+//
+// These cases drive the real page and read the block's lines, one case per state the
+// resolver can answer with. The figure is `total - settled` under a label that says what
+// it is: the page is not given the amount a decision reserved (ORDER_BUYER_REFUND_VIEW in
+// the order service sends the settled figure and nothing else), so it prints the money the
+// row has not recorded as returned rather than a number it would have to invent.
+import { render, screen, cleanup, waitFor } from "@testing-library/react";
+
+const mockOrderId = "64b7f0f0f0f0f0f0f0f0f0f0";
+jest.mock("next/navigation", () => ({
+  useParams: () => ({ orderId: mockOrderId }),
+}));
+jest.mock("next/link", () => ({
+  __esModule: true,
+  default: ({ href, children, ...rest }: any) => (
+    <a href={typeof href === "string" ? href : "#"} {...rest}>
+      {children}
+    </a>
+  ),
+}));
+jest.mock("react-hot-toast", () => ({
+  __esModule: true,
+  default: { success: jest.fn(), error: jest.fn() },
+  toast: { success: jest.fn(), error: jest.fn() },
+}));
+jest.mock("@packages/utils/currency", () => ({
+  toMinorUnits: (value: number) => Math.round(Number(value) * 100),
+  formatEgp: (value: number) => `${value} EGP`,
+}));
+
+const getMock = jest.fn();
+jest.mock("apps/user-ui/src/utils/axiosInstance", () => ({
+  __esModule: true,
+  default: { get: (...args: any[]) => getMock(...args), post: jest.fn(), put: jest.fn() },
+}));
+
+import OrderPage from "../../apps/user-ui/src/app/(routes)/order/[orderId]/page";
+import { orderCashRefundLineFor, refundLineFor } from "../../packages/utils/refund-copy";
+
+const TOTAL = 500;
+const CREATED_AT = "2026-12-01T10:00:00Z";
+const dateLine = `Date : ${new Date(CREATED_AT).toLocaleDateString()}`;
+
+const state = (over: Record<string, any>) => ({
+  status: "Cancelled",
+  deliveryStatus: "Cancelled",
+  moneyState: "paid",
+  headline: "cancelled",
+  paymentTerms: "prepaid",
+  problemOpen: false,
+  problemResolved: false,
+  caseOpen: false,
+  refundedMinor: 0,
+  unknownKinds: [],
+  ...over,
+});
+
+const order = (over: Record<string, any> = {}) => ({
+  id: mockOrderId,
+  status: "Cancelled",
+  paymentMethod: "Credit Card",
+  total: TOTAL,
+  refundStatus: null,
+  refundSettledMinor: 0,
+  items: [],
+  createdAt: CREATED_AT,
+  ...over,
+});
+
+const route = (payload: any) =>
+  getMock.mockImplementation(async (url: string) => {
+    if (String(url).includes("/cases/")) {
+      throw Object.assign(new Error("no case"), { response: { status: 404 } });
+    }
+    if (String(url).includes("/help-request/")) {
+      return { data: { helpRequest: null, openCase: null, canOpenCase: false } };
+    }
+    return { data: { order: payload } };
+  });
+
+// The money block, reached from the label of its first figure, so the case cannot compare
+// some other part of the page by accident.
+const blockLines = (firstLabel: string): string[] => {
+  const paragraph = screen.getByText(firstLabel).closest("p");
+  const block = paragraph?.parentElement;
+  if (!block) throw new Error("the money block is not on the page");
+  return Array.from(block.querySelectorAll("p")).map((line) =>
+    (line.textContent ?? "").replace(/\s+/g, " ").trim(),
+  );
+};
+
+afterEach(cleanup);
+
+it("prints the arithmetic on a partly refunded order", async () => {
+  route(
+    order({
+      status: "Paid",
+      refundSettledMinor: 15000,
+      state: state({
+        status: "Paid",
+        deliveryStatus: "Packed",
+        headline: "placed",
+        moneyState: "partly_refunded",
+        refundedMinor: 15000,
+      }),
+    }),
+  );
+
+  render(<OrderPage />);
+
+  await waitFor(() => expect(screen.getByText("Order total")).toBeTruthy());
+  expect(blockLines("Order total")).toEqual([
+    "Order total 500 EGP",
+    "Refunded 150 EGP",
+    "Remaining 350 EGP",
+    dateLine,
+  ]);
+});
+
+it("prints how much is not back when the provider could not be read", async () => {
+  route(
+    order({
+      refundStatus: "unverified",
+      state: state({ headline: "cancelled", moneyState: "refund_unverified" }),
+    }),
+  );
+
+  render(<OrderPage />);
+
+  // The state's own sentence still says the confirmation is missing; the figure says how
+  // much of the buyer's money is in question, which the block used to leave out.
+  await waitFor(() => expect(screen.getByText(refundLineFor("unverified"))).toBeTruthy());
+  expect(blockLines("Total Paid")).toEqual([
+    "Total Paid 500 EGP",
+    "Not confirmed back 500 EGP",
+    dateLine,
+  ]);
+});
+
+it("prints how much is not back when the refund fell to a person", async () => {
+  route(
+    order({
+      refundStatus: "manual",
+      state: state({ headline: "cancelled", moneyState: "refund_manual" }),
+    }),
+  );
+
+  render(<OrderPage />);
+
+  await waitFor(() => expect(screen.getByText(refundLineFor("manual"))).toBeTruthy());
+  expect(blockLines("Total Paid")).toEqual([
+    "Total Paid 500 EGP",
+    "Not yet back 500 EGP",
+    dateLine,
+  ]);
+});
+
+it("takes the money already back off the outstanding figure", async () => {
+  route(
+    order({
+      refundStatus: "unverified",
+      refundSettledMinor: 20000,
+      state: state({ headline: "cancelled", moneyState: "refund_unverified", refundedMinor: 20000 }),
+    }),
+  );
+
+  render(<OrderPage />);
+
+  await waitFor(() => expect(screen.getByText("Refunded")).toBeTruthy());
+  expect(blockLines("Order total")).toEqual([
+    "Order total 500 EGP",
+    "Refunded 200 EGP",
+    "Not confirmed back 300 EGP",
+    dateLine,
+  ]);
+});
+
+it("prints no outstanding figure on a cash order", async () => {
+  // The cancel path records a "manual" row for cash the seller is holding. Nothing went
+  // through the platform, so there is nothing for the platform to owe back.
+  // No log on purpose: the row's own "manual" is the only thing that could put an
+  // outstanding figure here, so this is the case that binds the guard. With a log the
+  // money state is unpaid and the block has nothing to print anyway.
+  route(
+    order({
+      paymentMethod: "Cash on Delivery",
+      refundStatus: "manual",
+      state: null,
+    }),
+  );
+
+  render(<OrderPage />);
+
+  await waitFor(() => expect(screen.getByText("Order total")).toBeTruthy());
+  // The cash voice and the cash refund line are on this row by design; what must not be
+  // here is a figure claiming the platform owes the buyer money it never took.
+  expect(blockLines("Order total")).toEqual([
+    // No log: the block keeps the column line, which is the only truth this row has.
+    "Payment Status Cancelled",
+    "Order total 500 EGP",
+    `Refund: ${orderCashRefundLineFor("manual")}`,
+    dateLine,
+  ]);
+});
+
+it("reads the row's own settled figure when the order has no log", async () => {
+  // Without a log the block keeps the column's shape - the total stays Total Paid - and
+  // the outstanding figure is the only new line. The settled figure has to reach the
+  // module from the row, which is what this case binds.
+  route(
+    order({
+      refundStatus: "unverified",
+      refundSettledMinor: 20000,
+      state: null,
+    }),
+  );
+
+  render(<OrderPage />);
+
+  // Nothing arrived in the column's reading of this cancelled row, so the total keeps the
+  // neutral label - the figure the case is about is the one under it.
+  await waitFor(() => expect(screen.getByText("Order total")).toBeTruthy());
+  expect(blockLines("Order total")).toEqual([
+    "Payment Status Cancelled",
+    "Order total 500 EGP",
+    "Not confirmed back 300 EGP",
+    `Refund: ${refundLineFor("unverified")}`,
+    dateLine,
+  ]);
+});
