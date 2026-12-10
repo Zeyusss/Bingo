@@ -587,9 +587,14 @@ describe("the second dispute-stamp pass's status class", () => {
           { refundStatus: { isSet: false } },
         ],
       },
-      // The window arm, computed from the clock the pass is given rather than from a literal:
-      // 180 days before 2026-12-10.
-      { createdAt: { gte: new Date("2026-06-13T00:00:00Z") } },
+      // The window, computed from the clock the pass is given rather than from a literal: 180
+      // days before 2026-12-10, in two arms so a late delivery stays in the class.
+      {
+        OR: [
+          { createdAt: { gte: new Date("2026-06-13T00:00:00Z") } },
+          { deliveredAt: { gte: new Date("2026-06-13T00:00:00Z") } },
+        ],
+      },
     ]);
     expect(bareNullArms(outside)).toEqual([]);
     // `NOT: { refundStatus: { in: [...] } }` matches no row when the field is absent, which is

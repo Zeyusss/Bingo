@@ -185,6 +185,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
  */
 export const disputeStampSweepOutsideQueueWhere = (now: Date) => {
   const { refundStatus: _queued, AND, ...rest } = disputeStampSweepWhere();
+  const windowStart = new Date(now.getTime() - DISPUTE_STAMP_WINDOW_DAYS * DAY_MS);
   return {
     ...rest,
     // The complement goes in the same AND array as the pass's other clauses, never as a second
@@ -214,11 +215,26 @@ export const disputeStampSweepOutsideQueueWhere = (now: Date) => {
           ...unset("refundStatus").OR,
         ],
       },
-      // The window, in the same AND array. Without it the class is every paid order ever, the
-      // cycle never completes, and the older half of the history is never asked about again -
-      // which nobody would notice, because the pass would keep reporting work it did.
-      // `@@index([status, createdAt])` is what makes this a range read.
-      { createdAt: { gte: new Date(now.getTime() - DISPUTE_STAMP_WINDOW_DAYS * DAY_MS) } },
+      // The window, in the same AND array, in two arms: an order created inside it, and an order
+      // delivered inside it. The second arm is not slack for delivery lag - a non-receipt
+      // dispute's clock starts at the expected delivery date, so an order delivered long after
+      // it was created can be inside its dispute window while its creation is outside the bound,
+      // and this keeps it in the class for the full window after delivery. `deliveredAt` is
+      // optional and absent on an order that never arrived, which the first arm covers.
+      //
+      // No index on `orders` serves this filter today. Measured on a seeded replica set (3,000
+      // orders over two years, 335 matching), the planner takes a collection scan - 3,000
+      // documents examined - with no index, with `[status, createdAt]`, with `[createdAt]`
+      // alone and with `[deliveredAt]` alone, because the range sits under an $or beside a
+      // $nin. Both single-field indexes together turn it into an OR of two index scans: 1,343
+      // keys and 831 documents. Whether to add them is a schema change and a question about
+      // how large the collection is, so it is a row rather than something this commit decides.
+      {
+        OR: [
+          { createdAt: { gte: windowStart } },
+          { deliveredAt: { gte: windowStart } },
+        ],
+      },
     ],
   };
 };

@@ -441,8 +441,10 @@ describe("the second pass's window", () => {
   // pass passes rather than by a literal date: a case that would pass with the arm removed is
   // not a case for the arm.
   const DAY = 24 * 60 * 60 * 1000;
+  const windowArm = (where: any): any =>
+    (where?.AND ?? []).find((arm: any) => Array.isArray(arm?.OR) && arm.OR.some((c: any) => c?.createdAt));
   const boundOf = (where: any): Date | undefined =>
-    (where?.AND ?? []).map((arm: any) => arm?.createdAt?.gte).find((value: any) => value instanceof Date);
+    windowArm(where)?.OR?.map((c: any) => c.createdAt?.gte ?? c.deliveredAt?.gte).find((v: any) => v instanceof Date);
 
   it("asks about a row inside the window and not about one outside it", async () => {
     const { deps, findMany } = makeDeps([]);
@@ -453,12 +455,25 @@ describe("the second pass's window", () => {
     const bound = boundOf(where);
     expect(bound).toBeInstanceOf(Date);
     expect(bound).toEqual(new Date(now.getTime() - DISPUTE_STAMP_WINDOW_DAYS * DAY));
-    // Two rows, the same order otherwise: the one inside the window is eligible, the one a day
-    // past it is not.
+    // Three rows, the same order otherwise: one created inside the window, one a day past it
+    // with no late delivery, and one created long before the window but delivered inside it -
+    // the non-receipt case, whose dispute clock starts at delivery.
     const inside = { createdAt: new Date(now.getTime() - (DISPUTE_STAMP_WINDOW_DAYS - 1) * DAY) };
     const outside = { createdAt: new Date(now.getTime() - (DISPUTE_STAMP_WINDOW_DAYS + 1) * DAY) };
-    expect(inside.createdAt >= bound!).toBe(true);
-    expect(outside.createdAt >= bound!).toBe(false);
+    const lateDelivered = {
+      createdAt: new Date(now.getTime() - (DISPUTE_STAMP_WINDOW_DAYS + 60) * DAY),
+      deliveredAt: new Date(now.getTime() - 10 * DAY),
+    };
+    const eligible = (row: any) =>
+      windowArm(findMany.mock.calls[0][0].where).OR.some((clause: any) => {
+        const [field, cond] = Object.entries(clause)[0] as [string, any];
+        return row[field] instanceof Date && row[field] >= cond.gte;
+      });
+    expect(eligible(inside)).toBe(true);
+    expect(eligible(outside)).toBe(false);
+    // The second arm is what keeps the late delivery in the class, and it is not slack for
+    // delivery lag: a non-receipt dispute's clock starts at the expected delivery date.
+    expect(eligible(lateDelivered)).toBe(true);
   });
 
   it("names the window in days, because it is a policy number and not a fact this repo knows", () => {
