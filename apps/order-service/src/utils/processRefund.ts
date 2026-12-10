@@ -102,6 +102,44 @@ const refundIsLive = (refund: { status?: string | null }) =>
  * Abstracted to support multiple payment providers.
  * When Paymob is integrated, add a case for paymentMethod === "paymob".
  */
+/**
+ * Why a person has to finish this refund, when the answer is `manual`.
+ *
+ * `manual` is one boolean over five different facts, and two of them are not the
+ * same instruction. `provider-unreadable` means nobody read the provider: the money
+ * may already be back, so the next step is to ask again, never to settle by hand.
+ * The other four mean the provider answered: the money is owed and a person has to
+ * send it. Both write `refundStatus: "manual"` today, which is why two orders that
+ * differ in exactly that way are identical in every column, and why the one field
+ * that separates them is `refundNote`, a sentence the sweep overwrites on the next
+ * failed attempt. A sentence another writer rewrites cannot carry a fact, so the
+ * fact travels here, typed, and the caller writes it into the row.
+ */
+export type RefundManualReason =
+  | "provider-unreadable"
+  | "provider-refused"
+  | "provider-partial"
+  | "provider-unattributable"
+  | "no-provider";
+
+export const REFUND_MANUAL_REASONS: readonly RefundManualReason[] = [
+  "provider-unreadable",
+  "provider-refused",
+  "provider-partial",
+  "provider-unattributable",
+  "no-provider",
+];
+
+/**
+ * The two answers that are the same `manual` and different instructions.
+ *
+ * An unread provider may be asked again; an answered refusal may not be re-sent.
+ * Anything that counts attempts or escalates a person on a clock has to ask this
+ * rather than read `manual`.
+ */
+export const mayBeAskedAgain = (reason: RefundManualReason | undefined | null): boolean =>
+  reason === "provider-unreadable";
+
 export const processRefund = async (
   order: {
     id: string;
@@ -125,7 +163,14 @@ export const processRefund = async (
   // else throws. A caller that reads only `refunded` cannot tell manual from a
   // throw, and the buyer's email then promises a retry that never comes for a refund
   // a person has to make by hand.
-): Promise<{ refunded: boolean; pending: boolean; manual?: boolean; message: string }> => {
+): Promise<{
+  refunded: boolean;
+  pending: boolean;
+  manual?: boolean;
+  /** Set whenever `manual` is true: which fact made it manual. */
+  manualReason?: RefundManualReason;
+  message: string;
+}> => {
   // One test for "is this a cash order", shared with the controllers: a label
   // written by an older build ("COD", "Cash-on-Delivery") is still cash, and a
   // cash order must never reach the card refund call.
@@ -140,6 +185,7 @@ export const processRefund = async (
       refunded: false,
       pending: false,
       manual: true,
+      manualReason: "no-provider",
       message: "Paymob refund not yet implemented — process manually.",
     };
   }
@@ -151,6 +197,7 @@ export const processRefund = async (
       refunded: false,
       pending: false,
       manual: true,
+      manualReason: "no-provider",
       message:
         "No paymentIntentId on record — process refund manually in Stripe dashboard.",
     };
@@ -231,6 +278,11 @@ export const processRefund = async (
         refunded: false,
         pending: false,
         manual: true,
+        // Not "provider-refused": nothing was asked and nothing answered. The
+        // caller writes this as its own state, because "ask again" and "settle it
+        // by hand" are different instructions and one of them can pay a buyer
+        // twice.
+        manualReason: "provider-unreadable",
         message:
           "The payment provider could not be read, so no refund was sent; a person has to check the provider and settle it.",
       };
@@ -242,6 +294,12 @@ export const processRefund = async (
         refunded: false,
         pending: false,
         manual: true,
+        manualReason:
+          already === "provider-refused"
+            ? "provider-refused"
+            : already === "partial"
+              ? "provider-partial"
+              : "provider-unattributable",
         message:
           already === "provider-refused"
             ? "The payment provider refused the refund request (a permanent failure, not an outage), so a person has to send it."

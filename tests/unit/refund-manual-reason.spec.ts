@@ -1,0 +1,91 @@
+// Seven typed answers in, one boolean out: this is the boundary the refund failure
+// axis was lost at.
+//
+// `manual: true` covers two different instructions. The provider could not be read,
+// so the money may already be back and the next step is to ask again; or the
+// provider answered and said no, so the money is owed and a person has to send it.
+// Both used to reach the row as `refundStatus: "manual"` with a sentence in
+// `refundNote`, and the sweep overwrites that sentence on the next failed attempt,
+// so the fact did not survive the write. These cases pin the typed answer that
+// carries it instead.
+
+const mockRefunds = { create: jest.fn(), list: jest.fn() };
+const mockIntents = { retrieve: jest.fn() };
+
+jest.mock(
+  "stripe",
+  () => {
+    class StripeMock {
+      static instances: any[] = [];
+      refunds = mockRefunds;
+      paymentIntents = mockIntents;
+      constructor() {
+        StripeMock.instances.push(this);
+      }
+    }
+    return { __esModule: true, default: StripeMock };
+  },
+  { virtual: true },
+);
+
+import { mayBeAskedAgain, processRefund } from "../../apps/order-service/src/utils/processRefund";
+
+const order = (over: Record<string, any> = {}) => ({
+  id: "order-1",
+  paymentMethod: "Credit Card",
+  paymentIntentId: "pi_1",
+  total: 100,
+  ...over,
+});
+
+beforeEach(() => {
+  mockRefunds.create.mockReset();
+  mockRefunds.list.mockReset();
+  mockRefunds.list.mockResolvedValue({ data: [] });
+  mockIntents.retrieve.mockReset();
+  mockIntents.retrieve.mockResolvedValue({ amount: 10000, amount_refunded: 0 });
+});
+
+describe("why a refund is manual", () => {
+  it("says provider-unreadable when the provider could not be read, and that one may be asked again", async () => {
+    mockRefunds.list.mockRejectedValue(Object.assign(new Error("stripe 500"), { statusCode: 500 }));
+
+    const result = await processRefund(order());
+
+    expect(result.manualReason).toBe("provider-unreadable");
+    expect(result.manual).toBe(true);
+    expect(mayBeAskedAgain(result.manualReason)).toBe(true);
+    expect(mockRefunds.create).not.toHaveBeenCalled();
+  });
+
+  it("says provider-refused when the provider answered no, and that one may not be asked again", async () => {
+    mockRefunds.list.mockRejectedValue(Object.assign(new Error("stripe 400"), { statusCode: 400 }));
+
+    const result = await processRefund(order());
+
+    expect(result.manualReason).toBe("provider-refused");
+    expect(result.manual).toBe(true);
+    expect(mayBeAskedAgain(result.manualReason)).toBe(false);
+    expect(mockRefunds.create).not.toHaveBeenCalled();
+  });
+
+  it("keeps the two answers distinct, which is the whole point of the field", async () => {
+    mockRefunds.list.mockRejectedValueOnce(Object.assign(new Error("stripe 500"), { statusCode: 500 }));
+    const unread = await processRefund(order());
+    mockRefunds.list.mockRejectedValueOnce(Object.assign(new Error("stripe 400"), { statusCode: 400 }));
+    const answered = await processRefund(order());
+
+    expect(unread.manualReason).not.toBe(answered.manualReason);
+    expect(unread.manual).toBe(answered.manual);
+  });
+
+  it("says no-provider for the arms no provider will ever see, and that one is not a retry either", async () => {
+    const paymob = await processRefund(order({ paymentMethod: "Paymob" }));
+    const noIntent = await processRefund(order({ paymentIntentId: null }));
+
+    expect(paymob.manualReason).toBe("no-provider");
+    expect(noIntent.manualReason).toBe("no-provider");
+    expect(mayBeAskedAgain(paymob.manualReason)).toBe(false);
+    expect(mayBeAskedAgain(noIntent.manualReason)).toBe(false);
+  });
+});
