@@ -36,7 +36,7 @@ jest.mock("@packages/libs/prisma", () => {
       findUnique: jest.fn().mockResolvedValue(null),
       create: jest.fn(async (args: any) => args?.data ?? {}),
     },
-    ledger_entries: { create: jest.fn(), findMany: jest.fn(async () => []), findFirst: jest.fn(async () => null) },
+    ledger_entries: { create: jest.fn(), findMany: jest.fn(async () => []), findFirst: jest.fn(async () => null), count: jest.fn(async () => 0) },
     withdrawal_requests: { findFirst: jest.fn(async () => null) },
     refund_obligations: { findUnique: jest.fn(), updateMany: jest.fn() },
     // Row 693: the decision counts the order's holding cases before it releases.
@@ -65,7 +65,7 @@ jest.mock("@packages/libs/prisma", () => {
     case_events: { create: jest.fn(), findMany: jest.fn(async () => []) },
     notifications: { create: jest.fn() },
     shops: { findUnique: jest.fn() },
-    ledger_entries: { findFirst: jest.fn(), create: jest.fn() },
+    ledger_entries: { findMany: jest.fn(async () => []), findFirst: jest.fn(), create: jest.fn(), count: jest.fn(async () => 0) },
     $transaction: jest.fn(async (fn: any) => fn(tx)),
   };
   prisma.__tx = tx;

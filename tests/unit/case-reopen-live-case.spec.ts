@@ -34,7 +34,7 @@ jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
 jest.mock("@packages/libs/prisma", () => {
   const g: any = global;
   const build = (state: () => Store) => ({
-    order_cases: {
+    order_cases: { findMany: jest.fn(async () => []),
       update: jest.fn(async ({ data }: any) => Object.assign(state().case, data)),
       updateMany: jest.fn(async ({ where, data }: any) => {
         if (state().case.id !== where.id || state().case.status !== where.status) return { count: 0 };
@@ -52,7 +52,7 @@ jest.mock("@packages/libs/prisma", () => {
       update: jest.fn(async ({ data }: any) => Object.assign(state().order, data)),
     },
     case_events: { create: jest.fn(async () => ({})) },
-    ledger_entries: { findFirst: jest.fn(async () => null) },
+    ledger_entries: { findMany: jest.fn(async () => []), findFirst: jest.fn(async () => null), count: jest.fn(async () => 0) },
     withdrawal_requests: { findFirst: jest.fn(async () => null), findMany: jest.fn(async () => []) },
   });
   const prisma: any = {

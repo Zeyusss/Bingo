@@ -14,6 +14,8 @@ import {
   CASE_TYPES,
   adminRequestDueAt,
   caseEligibility,
+  caseGeneration,
+  caseRefundKey,
   caseUnlockAt,
   caseWindowClosesAtForOrder,
   canTransition,
@@ -1148,24 +1150,85 @@ export const reopenRefusalOf = async (
   // the plain case passes because its settled figure is zero, so the subtraction is gone
   // rather than corrected.
   //
-  // Order-wide, not per case, because the sentence this refusal carries is order-wide:
-  // "money has already gone back on this order". A reopen clears this case's decision and
-  // the next decision pays a fresh amount, so money that moved on this order is what
-  // makes a second payment possible, whichever case it settled under. The cost is that a
-  // case whose own money never moved is refused when another case settled on the same
-  // order; a per-case figure would have to come from the case's events, and that is its
-  // own row.
+  // Per decision, not order-wide. The order's settled figure only ever rises
+  // (order-refund-record.ts, settledMarkerFor, is its one writer and it increments), while
+  // the cap beside it comes back down whenever a reservation is released - so pricing this
+  // refusal from that figure refused every later reopen on an order that had settled
+  // anything in any earlier cycle, including a case whose own money never moved and one
+  // that belonged to a different case entirely. That was the latch, and the money it was
+  // protecting is this case's own: a reopen clears this decision and the next decision pays
+  // a fresh amount, so what has to be refused is a reopen over the money THIS decision
+  // already sent.
+  //
+  // The ledger answers that exactly, because a settlement's row carries the case and the
+  // decision generation in its idempotency key: a provider refund is written under
+  // `refundKey` by decideCase, and a hand payout under `${key}-settled` by
+  // settleManualRefund, both of them the same key this function rebuilds from the case row.
+  // Two exact-key reads on a unique column, so it costs what the settle's own
+  // `settledAlready` read costs.
+  //
+  // A chargeback close leaves no row and reads as "this case settled nothing", which is
+  // what it means: the bank returned the buyer's money, so nothing of ours went out under
+  // this decision.
   const order = await client.orders.findUnique({ where: { id: orderCase.orderId } });
   const refundedSettledMinor = Math.max(0, Math.round(Number(order?.refundSettledMinor ?? 0)));
+  const generation = caseGeneration(orderCase.reopenedAt);
+  const decisionKey = orderCase.refundKey || caseRefundKey(String(orderCase.id), generation);
+  const settledHere = await client.ledger_entries.findFirst({
+    where: { OR: [{ idempotencyKey: decisionKey }, { idempotencyKey: `${decisionKey}-settled` }] },
+    select: { id: true },
+  });
+  if (settledHere) {
+    return {
+      detail: `case ${orderCase.id} already settled the money this reopen would pay again (${decisionKey})`,
+      code: "CASE_MONEY_OUT",
+    };
+  }
+  // Rows settled before the platform ledger recorded them have no key to look up, so the
+  // order-wide figure is still the only thing that can refuse those. The read below asks
+  // for platform refund rows and hand-settled payouts and for nothing else: a movement
+  // under this decision's key is answered above. A chargeback loss is not one of the two,
+  // so an order whose only platform movement is a chargeback loss is refused by the figure
+  // - the bank took the money back and the figure stands, which is the ruling - and the
+  // sentence below says that rather than claiming the order has no movement at all.
+  //
+  // The figure may only be skipped when every movement it would be standing in for is
+  // attributable to a case that carries its own stored key. The key arm above answers a
+  // movement by rebuilding the key from the case row, and a row decided before this commit
+  // stores no key: decide once at generation 0, refund it, reopen, and the rebuild asks for
+  // the generation 1 key while the money sits under generation 0. The key arm finds nothing
+  // and, before this count, the figure was skipped precisely because that generation 0
+  // movement existed - so a reopen was allowed over money that had moved. A movement whose
+  // case stores no key is therefore counted here and refused by the figure, which is the
+  // conservative false refusal legacy rows already carry, and rows written after this
+  // commit are answered by the key arm alone.
+  const movements = await client.ledger_entries.findMany({
+    where: { orderId: orderCase.orderId, account: "platform", entryType: { in: ["refund", "cod_settlement"] } },
+    select: { caseId: true },
+  });
+  const movementCaseIds = Array.from(
+    new Set(movements.map((row: any) => (row?.caseId ? String(row.caseId) : "")).filter(Boolean)),
+  );
+  const keyedCaseIds = new Set<string>(
+    movementCaseIds.length === 0
+      ? []
+      : (
+          await client.order_cases.findMany({
+            where: { id: { in: movementCaseIds }, refundKey: { not: null } },
+            select: { id: true },
+          })
+        ).map((row: any) => String(row.id)),
+  );
+  const movementsWithoutKey = movements.filter((row: any) => !row?.caseId || !keyedCaseIds.has(String(row.caseId))).length;
+  if ((movements.length === 0 || movementsWithoutKey > 0) && refundedSettledMinor > 0) {
+    return { detail: `order ${orderCase.orderId} has ${refundedSettledMinor} minor units settled as a refund`, code: "CASE_MONEY_OUT" };
+  }
   // The status is the second reader, and it answers for rows the settled figure cannot:
   // "refunded" is written only when a refund went through, and it is written on rows whose
   // settled column predates the refund or was never filled. It refuses on the same fact and
   // keeps its own arm anyway, because it carries no amount: the sentence above would read
   // "0 minor units settled" over the one row where the amount is what the row cannot say.
   const refundedStatus = String(order?.refundStatus ?? "").trim() === "refunded";
-  if (refundedSettledMinor > 0) {
-    return { detail: `order ${orderCase.orderId} has ${refundedSettledMinor} minor units settled as a refund`, code: "CASE_MONEY_OUT" };
-  }
   if (refundedStatus) {
     return { detail: `order ${orderCase.orderId} is marked refunded and records no settled amount, so the refund cannot be priced`, code: "CASE_MONEY_OUT" };
   }

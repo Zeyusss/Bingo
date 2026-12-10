@@ -5,10 +5,11 @@
 // the wording written into the read would fail the day either side is edited.
 jest.mock("@packages/libs/prisma", () => {
   const tx = {
-    order_cases: { update: jest.fn(), updateMany: jest.fn() },
+    order_cases: { findMany: jest.fn(async () => []), update: jest.fn(), updateMany: jest.fn() },
     orders: { findUnique: jest.fn(), updateMany: jest.fn() },
     case_events: { create: jest.fn() },
     withdrawal_requests: { findMany: jest.fn() },
+    ledger_entries: { findMany: jest.fn(async () => []), findFirst: jest.fn(async () => null), count: jest.fn(async () => 0) },
   };
   const prisma: any = {
     order_cases: { findUnique: jest.fn(), findFirst: jest.fn() },
@@ -16,6 +17,7 @@ jest.mock("@packages/libs/prisma", () => {
     orders: tx.orders,
     shops: { findUnique: jest.fn() },
     withdrawal_requests: tx.withdrawal_requests,
+    ledger_entries: tx.ledger_entries,
     $transaction: jest.fn(async (fn: any) => fn(tx)),
   };
   prisma.__tx = tx;

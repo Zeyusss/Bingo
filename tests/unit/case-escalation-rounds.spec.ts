@@ -125,7 +125,7 @@ const prisma: any = {
   conversationGroup: { findFirst: jest.fn(async () => ({ id: "conv-1" })), create: jest.fn(async () => ({ id: "conv-1" })) },
   participant: { createMany: jest.fn(), deleteMany: jest.fn() },
   message: { create: jest.fn(async () => ({ id: "msg-1" })) },
-  ledger_entries: { findFirst: jest.fn(async () => null) },
+  ledger_entries: { findMany: jest.fn(async () => []), findFirst: jest.fn(async () => null), count: jest.fn(async () => 0) },
   withdrawal_requests: { findFirst: jest.fn(async () => null), findMany: jest.fn(async () => []) },
   $transaction: jest.fn(async (fn: any) => fn(prisma)),
 };
