@@ -9,29 +9,76 @@
 //
 // One case per shape below. Each is discriminated by a mutation in the commit body.
 jest.mock("@packages/libs/prisma", () => {
-  const tx = {
-    order_cases: { update: jest.fn(), updateMany: jest.fn() },
-    orders: { findUnique: jest.fn(), updateMany: jest.fn() },
-    case_events: { create: jest.fn() },
-    withdrawal_requests: { findMany: jest.fn() },
-  };
-  const prisma: any = {
-    order_cases: { findUnique: jest.fn(), findFirst: jest.fn() },
-    case_events: { findMany: jest.fn() },
-    orders: tx.orders,
-    shops: { findUnique: jest.fn() },
-    withdrawal_requests: tx.withdrawal_requests,
-  };
-  // Wired through the shared double: the callback is handed the double's tx client, so a
-  // write the product code makes on the root client while that transaction is open is
-  // recorded and refused instead of landing in the same fake and looking like a write
-  // inside the transaction.
-  const double = require("../helpers/transaction-double").transactionDouble(prisma, { tx, models: { orders: ["decrement"] } });
-  prisma.$transaction = jest.fn(double.$transaction);
-  (globalThis as any).__double = double;
-  prisma.__tx = tx;
-  return { __esModule: true, default: double.root };
+  const client: any = {};
+  return { __esModule: true, default: client, prisma: client };
 });
+
+import { prismaDouble } from "../helpers/prisma-double";
+
+/**
+ * The row store the route and the refusal both read.
+ *
+ * This file used to hand every model a bare `jest.fn()` and let each case say what it
+ * returned, so every answer in it was the answer the case had already written down, and the
+ * call-count assertions were reading the stub's own history rather than anything the code
+ * did. Here the rows are seeded and the queries answer from them: a `where` the code gets
+ * wrong matches nothing, a write whose guard is stale changes nothing, and the journal says
+ * which client each call arrived on.
+ */
+const SCHEMA = {
+  orders: [
+    "id", "shopId", "userId", "user", "items", "shop", "total", "status", "deliveryStatus",
+    "paymentMethod", "sessionId", "paymentIntentId", "refundStatus", "refundedMinor",
+    "refundSettledMinor", "refundSettledAt", "refundSettledBaseMinor", "refundOwedMinor",
+    "refundNotifiedAt", "refundNote", "refundUnattributedAt", "refundAttempts",
+    "refundLastAttemptAt", "fundsFrozenAt", "fundsHeldBy", "openCaseId", "releasedMinor",
+    "releaseNumber", "releaseRefusedAt", "releaseRefusedReason", "releaseRefusedCaseId",
+    "platformFeeMinor", "platformFeeRecordedAt", "chargebackLostMinor", "chargebackLostAt",
+    "needsReconciliationAt", "reconciliationClearedAt", "sweepAttemptedAt", "paidIntentSeenAt",
+    "createdAt", "updatedAt", "isDeleted", "deletedAt",
+  ],
+  order_cases: [
+    "id", "orderId", "helpRequestId", "userId", "shopId", "status", "ownerAdminId", "type",
+    "openedAt", "decidedAt", "decidedBy", "decisionOutcome", "decisionAmountMinor",
+    "decisionLines", "reasonCode", "refundStatus", "refundKey", "refundProvider",
+    "refundReference", "refundError", "reopenedAt", "reopenedBy", "fundsFrozenAt",
+    "fundsReleasedAt", "adminRequestAt", "adminRequestDueAt", "autoDecidedAt", "escalatedAt",
+    "escalatedReason", "sweepAttemptedAt", "sweepAttempts", "sweepGaveUpAt",
+    "sellerAnsweredAt", "sellerMessagedAt", "updatedAt",
+  ],
+  case_events: [
+    "id", "caseId", "at", "actorType", "actorId", "kind", "fromStatus", "toStatus",
+    "amountMinor", "reasonCode", "note", "metadata",
+  ],
+  withdrawal_requests: [
+    "id", "shopId", "sellerId", "amountMinor", "currency", "methodId", "methodType",
+    "methodIdentifierHash", "methodMasked", "status", "settlementExpectation", "settledMinor",
+    "settledAt", "requestedAt", "decidedAt", "decidedBy", "decisionNote", "payoutReference",
+    "payoutAt", "cancelledAt", "customerBearsFees", "idempotencyKey", "payRefusedAt",
+    "payRefusedAvailableMinor", "payRefusedSettledMinor", "updatedAt",
+  ],
+  shops: ["id", "name", "slug", "sellerId", "isDeleted", "createdAt", "updatedAt"],
+  users: ["id", "name", "email", "role", "isDeleted", "isBlocked", "createdAt", "updatedAt"],
+  ledger_entries: [
+    "id", "orderId", "caseId", "shopId", "account", "entryType", "amountMinor", "currency",
+    "direction", "reference", "availableAt", "memo", "idempotencyKey", "createdAt",
+  ],
+  notifications: ["id", "creatorId", "receiverId", "redirect_link", "title", "message", "status", "createdAt", "updatedAt"],
+  help_requests: ["id", "orderId", "userId", "shopId", "type", "message", "createdAt", "caseOpenedAt", "caseUnlockedAt"],
+};
+
+let double: ReturnType<typeof prismaDouble>;
+/** Every store a case has seeded, so the tail can read all their journals. */
+const doubles: ReturnType<typeof prismaDouble>[] = [];
+
+/** Seed the tables a case needs and hand the client to the module under test. */
+const seeded = (rows: Record<string, any[]>) => {
+  double = prismaDouble(SCHEMA, rows);
+  doubles.push(double);
+  for (const key of Object.keys(prisma as any)) delete (prisma as any)[key];
+  Object.assign(prisma as any, double.client);
+  return double;
+};
 
 jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
   ...jest.requireActual("../../apps/order-service/src/utils/seller-ledger-write"),
@@ -98,11 +145,8 @@ const earning = {
 
 const refusalFor = async (order: Record<string, any>, orderCase: Record<string, any>) => {
   ledgerWrite.readShopLedger.mockResolvedValue([earning]);
-  const client: any = {
-    orders: { findUnique: jest.fn(async () => ({ ...order })) },
-    withdrawal_requests: { findMany: jest.fn(async () => []) },
-  };
-  return reopenRefusalOf(client, orderCase, NOW);
+  seeded({ orders: [{ ...order }], order_cases: [{ ...orderCase }], withdrawal_requests: [] });
+  return reopenRefusalOf(double.client, orderCase, NOW);
 };
 
 describe("the reopen refusal is priced from money that moved", () => {
@@ -208,25 +252,16 @@ describe("the reopen route on the two shapes the release depends on", () => {
   };
 
   const arrange = (order: Record<string, any>, orderCase: Record<string, any>) => {
-    const row = { ...order };
-    prisma.order_cases.findUnique.mockResolvedValue({ ...orderCase });
-    prisma.orders.findUnique.mockResolvedValue({ ...order });
-    prisma.withdrawal_requests.findMany.mockResolvedValue([]);
-    prisma.__tx.order_cases.updateMany.mockResolvedValue({ count: 1 });
-    prisma.__tx.case_events.create.mockResolvedValue({});
-    prisma.__tx.orders.updateMany.mockImplementation(async (args: any) => {
-      const data = args?.data ?? {};
-      for (const [key, value] of Object.entries(data)) {
-        if (value && typeof value === "object" && "decrement" in (value as any)) {
-          row[key] = Number(row[key] ?? 0) - Number((value as any).decrement);
-        } else {
-          row[key] = value;
-        }
-      }
-      return { count: 1 };
-    });
     ledgerWrite.readShopLedger.mockResolvedValue([earning]);
-    return row;
+    seeded({
+      orders: [{ ...order }],
+      order_cases: [{ ...orderCase }],
+      withdrawal_requests: [],
+      case_events: [],
+    });
+    // The row the case reads back, live from the store rather than from a copy the
+    // arrangement kept for itself.
+    return () => double.rows.orders[0];
   };
 
   it("releases this case's own reservation when nothing has settled", async () => {
@@ -234,7 +269,7 @@ describe("the reopen route on the two shapes the release depends on", () => {
     const r = res();
     await reopenCase({ params: { id: "case-1" }, user: { id: "admin-1" }, body: {} } as any, r);
     expect(r.status).toHaveBeenCalledWith(200);
-    expect(row.refundedMinor).toBe(0);
+    expect(row().refundedMinor).toBe(0);
   });
 
   it("releases only this case's amount, leaving another case's hold where it is", async () => {
@@ -247,7 +282,7 @@ describe("the reopen route on the two shapes the release depends on", () => {
     expect(r.status).toHaveBeenCalledWith(200);
     // The other case's 20.00 is untouched, which is what the old refusal was protecting
     // by accident and what a careless removal would have spent.
-    expect(row.refundedMinor).toBe(20000);
+    expect(row().refundedMinor).toBe(20000);
   });
 
   it("releases nothing when the refusal fires", async () => {
@@ -255,8 +290,10 @@ describe("the reopen route on the two shapes the release depends on", () => {
     const r = res();
     await reopenCase({ params: { id: "case-1" }, user: { id: "admin-1" }, body: {} } as any, r);
     expect(r.status).toHaveBeenCalledWith(409);
-    expect(row.refundedMinor).toBe(8000);
-    expect(prisma.__tx.order_cases.updateMany).not.toHaveBeenCalled();
+    expect(row().refundedMinor).toBe(8000);
+    // Nothing moved the case: the journal carries no write on it at all, which is a
+    // statement about the code rather than about a mock's call history.
+    expect(double.journal.filter((one) => one.startsWith("order_cases.updateMany"))).toEqual([]);
   });
 });
 
@@ -300,7 +337,18 @@ describe("the settled figure latches: a released cycle still refuses every later
 // before any transaction is opened is legitimate, a file where none of them reaches the
 // double is not.
 afterAll(() => {
-  const double = (globalThis as any).__double;
-  double.assertTransactionRan();
-  double.assertNoEscapes();
+  // The same two properties transaction-double's assertTransactionRan and assertNoEscapes
+  // pinned, read from the journals: at least one case opened a transaction, and between that
+  // transaction's begin and its end every call arrived on the transaction client rather than
+  // on the root one. A file whose route stopped entering a transaction, or whose writes
+  // started escaping it, fails here instead of passing on a callback that ran somewhere else.
+  const opened = doubles.filter((one) => one.journal.includes("begin"));
+  expect(opened.length).toBeGreaterThan(0);
+  for (const one of opened) {
+    const begin = one.journal.indexOf("begin");
+    const end = one.journal.lastIndexOf("end");
+    expect(end).toBeGreaterThan(begin);
+    const inside = one.journal.slice(begin, end + 1);
+    expect(inside.filter((call) => call.endsWith("@root"))).toEqual([]);
+  }
 });
