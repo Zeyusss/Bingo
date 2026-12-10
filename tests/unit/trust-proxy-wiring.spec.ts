@@ -8,6 +8,10 @@
 // admin-service set nothing, and the limiters in all three key on the address.
 // recommendation-service is the fourth: its catalogue limiter keys on the account
 // and falls back to the address, and it set nothing at all until row 210.
+// seller-service is the seventh, and the first this list has added because a
+// limiter brought the reader with it: before its public shop reads were counted
+// it read TRUST_PROXY nowhere and set no trust proxy at all, so this entry
+// records a dependency the limiter introduced rather than an existing one.
 import { readFileSync } from "fs";
 import { join } from "path";
 
@@ -18,6 +22,7 @@ const SERVICES = [
   "apps/order-service/src/main.ts",
   "apps/admin-service/src/main.ts",
   "apps/recommendation-service/src/main.ts",
+  "apps/seller-service/src/main.ts",
 ];
 
 const read = (rel: string) => readFileSync(join(__dirname, "../..", rel), "utf8");
