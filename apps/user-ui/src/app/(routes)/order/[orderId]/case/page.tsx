@@ -22,6 +22,8 @@ import {
   noRefundSentence,
 } from "@packages/utils/refund-copy";
 import { isCashOnDelivery } from "@packages/utils/payment-method";
+// The zone the buyer lives in, named once for the whole app rather than here.
+import { BUSINESS_TIME_ZONE } from "@packages/utils/day-window";
 import { Loader2 } from "lucide-react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
@@ -42,9 +44,16 @@ type HelpState = {
   closesAt?: string | null;
 };
 
+// Every date on this page is a day in the buyer's life, not a day in UTC.
+//
+// Formatting in UTC printed the wrong day whenever an instant fell between 22:00 and 24:00
+// UTC, which is 00:00-02:00 in Cairo: a cap instant of 30 June at 23:30Z is 1 July to the
+// buyer reading it, and the page said 30 June while the window was still open, so a buyer
+// in Cairo gave up a day they still had. The window's own arm is day-normalized and cannot
+// move, but the cap arm and every stored timestamp here can, so the zone is the buyer's.
 const dateWords = (iso: string) =>
   new Date(iso).toLocaleDateString("en-GB", {
-    timeZone: "UTC",
+    timeZone: BUSINESS_TIME_ZONE,
     day: "numeric",
     month: "short",
     year: "numeric",

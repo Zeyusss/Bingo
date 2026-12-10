@@ -209,6 +209,123 @@ it("tells the buyer the seller was told, and when a case can open", async () => 
   );
 });
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+// A day in the buyer's zone, the way the page prints one.
+const buyerDay = (iso: string) =>
+  new Date(iso).toLocaleDateString("en-GB", {
+    timeZone: "Africa/Cairo",
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  });
+// An instant that is one day in UTC and the next in Cairo: 22:30Z is 00:30 in Cairo, and it
+// has to be in the future because the page only promises an unlock that is still ahead.
+const straddlingUnlock = (() => {
+  const d = new Date(Date.now() + 3 * DAY_MS);
+  return d.toISOString().replace(/T.*/, "T22:30:00.000Z");
+})();
+
+const helpPayload = (overrides: Record<string, unknown> = {}) => ({
+  helpRequest: {
+    id: "h1",
+    createdAt: "2026-12-01T22:30:00Z",
+    sellerNotifiedAt: "2026-12-01T22:30:05Z",
+    caseUnlockedAt: straddlingUnlock,
+  },
+  openCase: null,
+  canOpenCase: false,
+  reason: "locked",
+  unlockAt: straddlingUnlock,
+  reasonSentence: null,
+  ...overrides,
+});
+
+const serveHelp = (payload: Record<string, unknown>) =>
+  getMock.mockImplementation((url: string) =>
+    String(url).includes(HELP_PATH)
+      ? Promise.resolve({ data: payload })
+      : Promise.resolve({ data: { order: deliveredCodOrder() } })
+  );
+
+it("names the buyer's day, not the UTC day, when the unlock straddles midnight", async () => {
+  // caseUnlockedAt is the ask's own hour plus the seller's 48, so it is not day-normalized:
+  // 22:30Z is 00:30 the next day in Cairo. Read in UTC this line named a day the buyer could
+  // not act on, and it named a different day from the case page for the same instant.
+  serveHelp(helpPayload());
+
+  render(<OrderPage />);
+
+  await waitFor(() =>
+    expect(screen.getByText(new RegExp(`A case can open on ${buyerDay(straddlingUnlock)}\\.`))).toBeTruthy()
+  );
+  // The UTC day of that instant is one earlier, and it must not be what the buyer reads.
+  expect(
+    screen.queryByText(
+      new RegExp(
+        `A case can open on ${new Date(straddlingUnlock).toLocaleDateString("en-GB", { timeZone: "UTC", day: "numeric", month: "short", year: "numeric" })}\\.`
+      )
+    )
+  ).toBeNull();
+});
+
+it("states the last day the case window is open, beside the day it unlocks", async () => {
+  // The half of the window this page never carried. Same words as the case page, from the
+  // same closesAt, so a buyer cannot read two different deadlines on two screens.
+  const closesAt = new Date(Date.now() + 30 * DAY_MS).toISOString();
+  serveHelp(helpPayload({ closesAt }));
+
+  render(<OrderPage />);
+
+  await waitFor(() =>
+    expect(screen.getByText(`The last day to open one is ${buyerDay(closesAt)}.`)).toBeTruthy()
+  );
+});
+
+it("says the window closed, in a sentence, once it has passed", async () => {
+  const closesAt = new Date(Date.now() - 5 * DAY_MS).toISOString();
+  serveHelp(helpPayload({ closesAt }));
+
+  render(<OrderPage />);
+
+  await waitFor(() =>
+    expect(screen.getByText(`The last day to open one was ${buyerDay(closesAt)}.`)).toBeTruthy()
+  );
+});
+
+it("prints no deadline on an order whose case is already decided", async () => {
+  // The state that got through the first cut: a decided case is not in the route's openCase
+  // (that read only matches open and awaiting_seller), so the page still had a closesAt in
+  // the future and invited the buyer to open a case the route refuses. The request row's
+  // caseOpenedAt is what says the window has been used.
+  const closesAt = new Date(Date.now() + 30 * DAY_MS).toISOString();
+  serveHelp(
+    helpPayload({
+      helpRequest: {
+        id: "h1",
+        createdAt: "2026-12-01T22:30:00Z",
+        sellerNotifiedAt: "2026-12-01T22:30:05Z",
+        caseUnlockedAt: straddlingUnlock,
+        caseOpenedAt: "2026-12-05T10:00:00Z",
+      },
+      closesAt,
+    })
+  );
+
+  render(<OrderPage />);
+
+  await waitFor(() => expect(screen.getByText(/The seller has been told\./)).toBeTruthy());
+  expect(screen.queryByText(/last day to open/i)).toBeNull();
+});
+
+it("prints no deadline when the rule has none to give", async () => {
+  serveHelp(helpPayload());
+
+  render(<OrderPage />);
+
+  await waitFor(() => expect(screen.getByText(/The seller has been told\./)).toBeTruthy());
+  expect(screen.queryByText(/last day to open/i)).toBeNull();
+});
+
 it("does not promise an unlock date that has already passed", async () => {
   getMock.mockImplementation((url: string) =>
     String(url).includes(HELP_PATH)

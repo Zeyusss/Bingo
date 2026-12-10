@@ -22,6 +22,8 @@ import { orderStatusLabel } from "@packages/utils/order-status";
 import { isTerminalHeadline, orderStatusView } from "@packages/utils/order-state";
 import { paymentDeclineOf } from "apps/user-ui/src/shared/payment-decline";
 import { discountReason } from "apps/user-ui/src/shared/order-discount";
+// The zone the buyer lives in, named once for the whole app rather than here.
+import { BUSINESS_TIME_ZONE } from "@packages/utils/day-window";
 
 // The status words live in packages/utils/order-status.ts, where the seller's
 // screens read the same map. Only Paid is green: an order that has not been
@@ -38,6 +40,20 @@ const statusTone = (status?: string): string => {
       return "text-gray-700 font-medium";
   }
 };
+
+// Every date this page names is a day in the buyer's life, not a day in UTC.
+//
+// The estimated-delivery line below is the one exception and says so: it is the only
+// instant on this page that every writer stores at midday UTC, so both zones name the
+// same day for it. Everything else here carries the hour it happened, and an instant at
+// 22:30Z is already the next day in Cairo.
+const buyerDay = (iso: string) =>
+  new Date(iso).toLocaleDateString("en-GB", {
+    timeZone: BUSINESS_TIME_ZONE,
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  });
 
 const page = () => {
   const params = useParams();
@@ -56,6 +72,9 @@ const page = () => {
   // The ask the buyer sends the seller, and what the server says about it. The
   // request is the record of asking; the case, if one opens, comes later.
   const [helpRequest, setHelpRequest] = useState<any>(null);
+  // The last day the case window is open, from the help route. It is a fact about the
+  // order rather than about the ask, so the route answers it even before one exists.
+  const [caseClosesAt, setCaseClosesAt] = useState<string | null>(null);
   const [caseOpen, setCaseOpen] = useState<any>(null);
   // A cash order's money is described on its case row when there is one, and on the
   // order's own row when there is not: refundStatusOf answers null for a cash order
@@ -76,6 +95,7 @@ const page = () => {
         if (cancelled) return;
         setHelpRequest(res.data?.helpRequest ?? null);
         setCaseOpen(res.data?.openCase ?? null);
+        setCaseClosesAt(res.data?.closesAt ?? null);
       })
       .catch(() => {});
     return () => {
@@ -444,6 +464,30 @@ const page = () => {
       })
     : null;
   const terminalState = order?.state ? isTerminalHeadline(order.state.headline) : false;
+  // The half of the case window this page was missing: the day it shuts. It is the case
+  // page's own sentence, read from the same closesAt the help route answers with, so the
+  // two screens cannot name different days - and it shows before the buyer has asked,
+  // because the window is already running then.
+  //
+  // Not printed once the buyer has used the window: the case screen is the one that speaks
+  // from there, and an invitation to open a case that the route would refuse is worse than
+  // no sentence at all.
+  //
+  // Two flags rather than one, because they answer different questions and the route's
+  // openCase only knows the first. openCase is the case running now; caseOpenedAt is
+  // written on the request when it opens a case and nothing clears it, so it is the honest
+  // answer to "has this buyer ever opened one" - which is what a decided order is. Without
+  // it the line survived a decision, under a link that had already fallen back to "See your
+  // request".
+  const caseDeadlineLine =
+    !caseOpen && !helpRequest?.caseOpenedAt && caseClosesAt ? (
+      <p className="mt-2 text-sm text-gray-700">
+        {new Date(caseClosesAt).getTime() < Date.now()
+          ? `The last day to open one was ${buyerDay(caseClosesAt)}.`
+          : `The last day to open one is ${buyerDay(caseClosesAt)}.`}
+      </p>
+    ) : null;
+
   return (
     <div className="max-w-5xl mx-auto px-4 py-10">
       <h1 className="text-2xl font-bold text-gray-800 mb-4">
@@ -496,6 +540,13 @@ const page = () => {
             {new Date(order.estimatedDeliveryAt).toLocaleDateString("en-GB", {
               // The promise is a calendar date, so it is read in UTC: a buyer west
               // of UTC used to see the day before for the same promise.
+              //
+              // Deliberately not BUSINESS_TIME_ZONE, unlike the unlock date below: every
+              // writer stores this one at midday UTC (promiseDateAtMidday, and middayUtc for
+              // the platform default), and midday UTC is 14:00 in Cairo, so both zones name
+              // the same day. The unlock date has no such normalization - it is the ask's own
+              // hour plus 48 - which is why that line reads the buyer's zone and this one does
+              // not.
               timeZone: "UTC",
               day: "numeric",
               month: "short",
@@ -562,10 +613,16 @@ const page = () => {
                       and the case page says why the case cannot open instead. */}
                   {helpRequest.caseUnlockedAt &&
                   new Date(helpRequest.caseUnlockedAt).getTime() > Date.now()
-                    ? ` A case can open on ${new Date(helpRequest.caseUnlockedAt).toLocaleDateString("en-GB", { timeZone: "UTC", day: "numeric", month: "short", year: "numeric" })}.`
+                    // In the buyer's zone, because this instant is not day-normalized: it
+                    // is the ask's own hour plus the seller's 48, so an ask at 22:30Z unlocks
+                    // at 22:30Z two days later, which is the next calendar day in Cairo. Read
+                    // in UTC this line named a day the buyer could not act on, and it named a
+                    // different day from the case page for the same instant.
+                    ? ` A case can open on ${buyerDay(helpRequest.caseUnlockedAt)}.`
                     : ""}
                 </p>
               ) : null}
+              {caseDeadlineLine}
             </div>
           ) : helpForm ? (
             <div className="rounded-lg border border-gray-200 bg-gray-50 p-4">
@@ -614,6 +671,9 @@ const page = () => {
                   Cancel
                 </button>
               </div>
+              {/* Before the ask the window is already running, so the deadline is here too:
+                  it is the reason to send the message today rather than next week. */}
+              {caseDeadlineLine}
             </div>
           ) : null}
         </div>

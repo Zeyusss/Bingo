@@ -380,8 +380,14 @@ it("says nothing about the money when a cash case row has no refund status of it
 const DAY_MS = 24 * 60 * 60 * 1000;
 const CLOSES = new Date(Date.now() + 10 * DAY_MS).toISOString().replace(/T.*/, "T21:59:59.999Z");
 const CLOSED_ON = new Date(Date.now() - 30 * DAY_MS).toISOString().replace(/T.*/, "T21:59:59.999Z");
+// The page formats in the buyer's zone, so the expectation does too.
 const printed = (iso: string) =>
-  new Date(iso).toLocaleDateString("en-GB", { timeZone: "UTC", day: "numeric", month: "short", year: "numeric" });
+  new Date(iso).toLocaleDateString("en-GB", {
+    timeZone: "Africa/Cairo",
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  });
 
 it("prints the last day the window is open beside the day it unlocks", async () => {
   serve({ ...ASK, closesAt: CLOSES });
@@ -485,5 +491,38 @@ it("says the deadline in the past tense before the ask, once it has passed", asy
 
   await waitFor(() =>
     expect(screen.getByText(`A case could be opened until ${printed(CLOSED_ON)}.`)).toBeTruthy()
+  );
+});
+
+it("names the buyer's day, not the UTC day, on an instant that straddles midnight", async () => {
+  // The reviewer's cap case: an order created 2026-01-01T23:30Z caps at 2026-06-30T23:30Z,
+  // which is 1 July at 02:30 in Cairo. Formatted in UTC the page said 30 June while the
+  // window was still open, and a buyer in Cairo gave up the day they still had.
+  serve({
+    ...ASK,
+    reason: "past_refund_limit",
+    unlockAt: null,
+    reasonSentence:
+      "This order is past the 180 days in which a refund can be paid, so a case on it could not end in one.",
+    closesAt: "2026-06-30T23:30:00Z",
+  });
+
+  render(<CasePage />);
+
+  await waitFor(() =>
+    expect(screen.getByText("The last day to open one was 1 Jul 2026.")).toBeTruthy()
+  );
+  expect(screen.queryByText(/30 Jun 2026/)).toBeNull();
+});
+
+it("names the buyer's day for the unlock date too, which is not day-normalized either", async () => {
+  // An unlock at 22:30Z is half past midnight in Cairo, so the day the buyer can act on is
+  // the next one. The formatter is shared, so this had to move with the deadline.
+  serve({ ...ASK, unlockAt: "2026-12-03T22:30:00Z" });
+
+  render(<CasePage />);
+
+  await waitFor(() =>
+    expect(screen.getByText("You can open a case on 4 Dec 2026.")).toBeTruthy()
   );
 });
