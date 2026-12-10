@@ -1,5 +1,12 @@
 import { Request, Response } from 'express';
 import { isValidUnsubscribeToken } from '@packages/utils/unsubscribe-token';
+import {
+  sendInvalidLinkPage,
+  sendUnsubscribeFailedPage,
+  sendUnsubscribedPage,
+  sendUnsubscribePage,
+  confirmForm,
+} from '../views/unsubscribe-page';
 import prisma from '@packages/libs/prisma';
 import { 
   getAbandonedCarts,
@@ -675,28 +682,52 @@ export const testAbandonedCartProcessing = async (req: Request, res: Response) =
 
 
 // A logged in user stops cart reminder emails for their own account.
-// One-click unsubscribe from an email link (no login): the link carries a
-// signed token, see packages/utils/unsubscribe-token.ts.
+//
+// One-click unsubscribe from an email link (no login): the link carries a signed
+// token, see packages/utils/unsubscribe-token.ts.
+//
+// Row 1691: this used to write on the GET. Anything that follows links - a
+// corporate mail scanner, a link previewer, an antivirus resolving URLs before
+// delivery - revoked the buyer's consent without a click, and nothing in the
+// system would ever show why. The GET now only renders a page that asks; the
+// POST below is the one that writes, and the buyer's click is the only thing
+// that carries the token back.
+//
+// The confirm form posts both fields. The query fallback is for a request that
+// arrives without a body (a caller posting the link's own URL); the token is
+// checked either way before anything writes.
+const readUnsubscribeLinkFields = (req: any): { userId: string; token: string } => {
+  const body = req.body || {};
+  const query = req.query || {};
+  const field = (key: string) => String((body[key] !== undefined ? body[key] : query[key]) || "");
+  return { userId: field("userId"), token: field("token") };
+};
+
+// GET: ask, do not write. Every link in every email already sent points here,
+// so it has to keep answering for old links - it just stops acting on them.
 export const unsubscribeByLinkController = async (req: any, res: Response) => {
-  const userId = String(req.query.userId || "");
-  const token = String(req.query.token || "");
-  const done = (message: string) =>
-    res
-      .status(200)
-      .type("html")
-      .send(`<!doctype html><html><body style="font-family:sans-serif;text-align:center;padding:3rem"><p>${message}</p></body></html>`);
+  const { userId, token } = readUnsubscribeLinkFields(req);
+  if (!/^[0-9a-fA-F]{24}$/.test(userId) || !isValidUnsubscribeToken(userId, token)) {
+    return sendInvalidLinkPage(res);
+  }
+  return sendUnsubscribePage(res, "Stop cart reminder emails?", confirmForm(userId, token));
+};
+
+// POST: the only place a link writes the opt-out.
+export const confirmUnsubscribeByLinkController = async (req: any, res: Response) => {
+  const { userId, token } = readUnsubscribeLinkFields(req);
   try {
     if (!/^[0-9a-fA-F]{24}$/.test(userId) || !isValidUnsubscribeToken(userId, token)) {
-      return done("This unsubscribe link is invalid or has expired.");
+      return sendInvalidLinkPage(res);
     }
     await optOutOfCartEmails(userId);
-    return done("You are unsubscribed from cart reminder emails.");
+    return sendUnsubscribedPage(res);
   } catch (error) {
     // The caught error can carry the request, and console output is captured
     // by the logger service: log the message, not the object.
     const message = error instanceof Error ? error.message : 'unknown error';
     console.error('unsubscribe-by-link error:', message);
-    return done("Something went wrong. Please try again later.");
+    return sendUnsubscribeFailedPage(res);
   }
 };
 

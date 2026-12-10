@@ -14,6 +14,7 @@ import {
   testAbandonedCartProcessing,
   optOutOfCartEmailsController,
   unsubscribeByLinkController,
+  confirmUnsubscribeByLinkController,
   removeAbandonedCartController
 } from '../controllers/abandoned-cart';
 
@@ -45,8 +46,13 @@ router.post('/admin/force-trigger/:userId', isAuthenticatedFresh, isAdmin, admin
 
 router.post('/test-processing', isAuthenticatedFresh, isAdmin, adminCsrf, testAbandonedCartProcessing);
 
-// One-click unsubscribe from an email link (signed token, no login)
+// One-click unsubscribe from an email link (signed token, no login).
+// Row 1691: the GET asks and the POST writes. Every link already sent points at
+// the GET, so it still answers for old links; it no longer acts on them. Anything
+// that follows links - a mail scanner, a link previewer - now lands on a page
+// that changes nothing.
 router.get('/unsubscribe-by-link', unsubscribeByLinkController);
+router.post('/unsubscribe-by-link', confirmUnsubscribeByLinkController);
 
 // Logged in user, own account only
 router.put('/opt-out', isAuthenticated, hasUserAccount, userCsrf, optOutOfCartEmailsController);

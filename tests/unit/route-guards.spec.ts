@@ -18,6 +18,7 @@ import {
   unscopedWrites,
   deadCsrfExemptions,
   CSRF_SCOPED_FILES,
+  CSRF_NO_COOKIE_WRITES,
   entryProblems,
   carriesLimiter,
   gatewayLimiterMounts,
@@ -462,6 +463,9 @@ describe("every route carries its guard", () => {
       const REAL = path.join(__dirname, "../..");
       const WEBHOOK = ALLOWED.find((e: any) => e.basis === "signed-webhook") as any;
       const LINK = ALLOWED.find((e: any) => e.basis === "signed-link") as any;
+      // Row 1691: the confirm POST behind the same link. The GET asks and the
+      // POST writes, so the two entries are proved separately.
+      const LINK_WRITE = ALLOWED.find((e: any) => e.basis === "signed-link-write") as any;
       const ORDERS = "apps/order-service/src/controllers/order/orders.ts";
       const MAIN = "apps/order-service/src/main.ts";
       const INDEX = "apps/order-service/src/controllers/order/index.ts";
@@ -488,6 +492,7 @@ describe("every route carries its guard", () => {
       it("passes on the real files", () => {
         expect(entryProblems(WEBHOOK, tree())).toEqual([]);
         expect(entryProblems(LINK, tree())).toEqual([]);
+        expect(entryProblems(LINK_WRITE, tree())).toEqual([]);
       });
 
       it("fails when the constructEvent call is replaced by a comment", () => {
@@ -523,16 +528,32 @@ describe("every route carries its guard", () => {
         expect(entryProblems(WEBHOOK, root).join("\n")).toMatch(/not createOrder/);
       });
 
-      it("fails when the unsubscribe handler stops checking the token, or checks it too late", () => {
+      it("fails when the unsubscribe page stops checking the token", () => {
         const gone = tree({ [LINK_CTRL]: replaceOnce("!isValidUnsubscribeToken(userId, token)", "false") });
         expect(entryProblems(LINK, gone).join("\n")).toMatch(/no call matching/);
-        const late = tree({
+      });
+
+      // The defect row 1691 fixed was that the read wrote at all. Removing the
+      // check is one way back; the other is keeping the check and reaching the
+      // opt-out from the GET anyway, which the token check alone would not catch.
+      it("fails when the unsubscribe page reaches the opt-out at all", () => {
+        const writes = tree({
           [LINK_CTRL]: replaceOnce(
-            /if \(!\/\^\[0-9a-fA-F\]\{24\}\$\/\.test\(userId\) \|\| !isValidUnsubscribeToken\(userId, token\)\) \{\s*return done\("This unsubscribe link is invalid or has expired\."\);\s*\}\s*await optOutOfCartEmails\(userId\);/,
-            "await optOutOfCartEmails(userId); if (!isValidUnsubscribeToken(userId, token)) { return done('x'); }",
+            '  return sendUnsubscribePage(res, "Stop cart reminder emails?", confirmForm(userId, token));',
+            '  await optOutOfCartEmails(userId);\n  return sendUnsubscribePage(res, "Stop cart reminder emails?", confirmForm(userId, token));',
           ),
         });
-        expect(entryProblems(LINK, late).join("\n")).toMatch(/before it runs the check/);
+        expect(entryProblems(LINK, writes).join("\n")).toMatch(/only reads, but that handler calls/);
+      });
+
+      it("fails when the confirm POST writes before it checks the token", () => {
+        const late = tree({
+          [LINK_CTRL]: replaceOnce(
+            /if \(!\/\^\[0-9a-fA-F\]\{24\}\$\/\.test\(userId\) \|\| !isValidUnsubscribeToken\(userId, token\)\) \{\s*return sendInvalidLinkPage\(res\);\s*\}\s*await optOutOfCartEmails\(userId\);/,
+            "await optOutOfCartEmails(userId); if (!isValidUnsubscribeToken(userId, token)) { return sendInvalidLinkPage(res); }",
+          ),
+        });
+        expect(entryProblems(LINK_WRITE, late).join("\n")).toMatch(/before it runs the check/);
       });
 
       it("fails when the token helper no longer signs", () => {
@@ -1012,7 +1033,10 @@ describe("a write the CSRF register does not read", () => {
     // entry: it sits there waiting to cover the next route with that path.
     const violations = deadCsrfExemptions([]);
 
-    expect(violations.map((v: { rule: string }) => v.rule)).toEqual(["dead-csrf-exemption"]);
+    // One per exemption: with no routes at all, every entry in the map is dead.
+    expect(violations.map((v: { rule: string }) => v.rule)).toEqual(
+      Array(CSRF_NO_COOKIE_WRITES.size).fill("dead-csrf-exemption"),
+    );
   });
 
   it("reads every write in this repository", () => {

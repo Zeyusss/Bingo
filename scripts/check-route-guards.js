@@ -202,6 +202,13 @@ const WRITES_ON_A_READ =
 //                  public-read and signed-link are the same shape to the checker
 //                  (GET, no guard); they differ only in what a reader is told.
 //                  Nothing here verifies that a read is public or a token signed.
+//   signed-link-write
+//                  POST, no `guard`: the confirm form behind such a link. The
+//                  page was reached with the token in its URL and the form posts
+//                  that token back, so there is no session and no cookie - a
+//                  double-submit check would have nothing to compare. What makes
+//                  this more than a label is the proof: the handler has to verify
+//                  the token before the write, in that order.
 //   guarded        needs `guard`, and that guard must be on the route. It waives
 //                  only the mount and path rules; the guard stands in for them.
 // A basis never waives the unknown-middleware rule, and a `guarded` entry whose
@@ -212,6 +219,7 @@ const BASES = {
   "signed-webhook": { methods: ["POST"], guard: false },
   "public-read": { methods: ["GET"], guard: false },
   "signed-link": { methods: ["GET"], guard: false },
+  "signed-link-write": { methods: ["POST"], guard: false },
   guarded: { methods: null, guard: true },
 };
 // The only routes a no-session entry may name: sign-up, sign-in, password reset
@@ -282,13 +290,18 @@ const CSRF_SCOPED_FILES = [
 // no browser session reaches.
 const CSRF_WRITE_METHODS = ["POST", "PUT", "PATCH", "DELETE"];
 
-// Writes outside the register that carry no cookie to ride, by exact route, with
-// the reason. An entry that stops matching a write fails the run, so this cannot
-// outlive the thing it describes.
+// Writes that carry no cookie to ride, by exact route, with the reason. Both
+// rules read it: a write in a file outside the register, and a write in a file
+// inside it that has no session to check. An entry that stops matching a write
+// fails the run, so this cannot outlive the thing it describes.
 const CSRF_NO_COOKIE_WRITES = new Map([
   [
     "POST /order/api/create-order",
     "the Stripe webhook: createOrder authenticates it with stripe-signature over the raw body, and it is mounted before checkInternalToken, so no browser session reaches it",
+  ],
+  [
+    "POST /product/api/abandoned-cart/unsubscribe-by-link",
+    "the unsubscribe confirm form (row 1691): the page is reached from an email link and posts the link's own signed token back, so no session and no cookie ride it and a double-submit check would have nothing to compare. The token in the form body is the credential, and the signed-link-write proof in ALLOWED requires it to be verified before the write",
   ],
 ]);
 
@@ -403,7 +416,9 @@ function entryProblems(entry, root = ROOT) {
   if (!entry.guard && named.length === 0 && GUARD_PROSE.test(reason)) {
     out.push(`${where} leans on a guard in prose (${JSON.stringify((GUARD_PROSE.exec(reason) || [""])[0])}) but names none in \`guard\`; name it and use basis guarded, or reword what the reason proves`);
   }
-  if (entry.basis === "signed-webhook" || entry.basis === "signed-link") out.push(...proofProblems(entry, root));
+  if (entry.basis === "signed-webhook" || entry.basis === "signed-link" || entry.basis === "signed-link-write") {
+    out.push(...proofProblems(entry, root));
+  }
   return out;
 }
 
@@ -431,10 +446,17 @@ const ALLOWED = [
   { method: "GET", path: "/blogs/", basis: "public-read", reason: "published posts" },
   { method: "GET", path: "/blogs/:blogId", basis: "public-read", reason: "a published post; the handler filters status=Accepted" },
   { method: "GET", path: "/blogs/:blogId/comments", basis: "public-read", reason: "comments on a published post; the handler applies the same Accepted + not-deleted + author-not-deleted gate as the post read" },
-  { method: "GET", path: "/product/api/abandoned-cart/unsubscribe-by-link", 
+  // Row 1691: the GET asks and the POST writes. The proof carries both halves,
+  // because the defect was that a read wrote: the GET must still check the token
+  // (it decides what the page says) and must not reach the opt-out helper at all.
+  { method: "GET", path: "/product/api/abandoned-cart/unsubscribe-by-link",
     basis: "signed-link",
-    proof: { file: "apps/product-service/src/routes/abandoned-cart.routes.ts", method: "get", route: "/unsubscribe-by-link", handler: "unsubscribeByLinkController", mustCall: "\\bisValidUnsubscribeToken\\s*\\(", before: "optOutOfCartEmails(", helper: { file: "packages/utils/unsubscribe-token.ts", mustCall: "\\.createHmac\\s*\\(" } },
-    reason: "one-click unsubscribe from an email; the link carries a signed token" },
+    proof: { file: "apps/product-service/src/routes/abandoned-cart.routes.ts", method: "get", route: "/unsubscribe-by-link", handler: "unsubscribeByLinkController", mustCall: "\\bisValidUnsubscribeToken\\s*\\(", mustNotCall: "\\boptOutOfCartEmails\\s*\\(", helper: { file: "packages/utils/unsubscribe-token.ts", mustCall: "\\.createHmac\\s*\\(" } },
+    reason: "the confirm page for an unsubscribe link: it reads the signed token to decide what to show and writes nothing, so a mail scanner or a link previewer that opens it changes nothing" },
+  { method: "POST", path: "/product/api/abandoned-cart/unsubscribe-by-link",
+    basis: "signed-link-write",
+    proof: { file: "apps/product-service/src/routes/abandoned-cart.routes.ts", method: "post", route: "/unsubscribe-by-link", handler: "confirmUnsubscribeByLinkController", mustCall: "\\bisValidUnsubscribeToken\\s*\\(", before: "optOutOfCartEmails(", helper: { file: "packages/utils/unsubscribe-token.ts", mustCall: "\\.createHmac\\s*\\(" } },
+    reason: "the confirm form behind the unsubscribe link: the buyer's click posts the signed token back, and the handler verifies it before the opt-out is written" },
   { method: "GET", path: "/seller/api/get-seller/:id", basis: "public-read", reason: "public shop page, by id or slug" },
   { method: "GET", path: "/seller/api/get-seller-products/:id", basis: "public-read", reason: "public shop catalogue" },
   { method: "GET", path: "/seller/api/get-seller-events/:id", basis: "public-read", reason: "public shop deals" },
@@ -512,6 +534,7 @@ const LIMITER_BASELINE = [
   { method: "DELETE", path: "/chatting/api/message/:messageId", basis: "edge-limiter", reason: "deletes the caller's own message" },
   { method: "POST", path: "/product/api/abandoned-cart/admin/force-trigger/:userId", basis: "edge-limiter", reason: "an operator forces one reminder email for one buyer" },
   { method: "PUT", path: "/product/api/abandoned-cart/opt-out", basis: "edge-limiter", reason: "the buyer turns reminder emails off" },
+  { method: "POST", path: "/product/api/abandoned-cart/unsubscribe-by-link", basis: "edge-limiter", reason: "the unsubscribe confirm form (row 1691): the link's signed token is the credential and the write sets one flag, so the edge's address bucket is the whole bound; a per-account or per-IP bucket here would only punish everyone behind a shared address, and the GET beside it writes nothing" },
   { method: "POST", path: "/product/api/abandoned-cart/process", basis: "edge-limiter", reason: "an operator runs the reminder batch" },
   { method: "DELETE", path: "/product/api/abandoned-cart/remove", basis: "edge-limiter", reason: "the buyer clears their own abandoned-cart row" },
   { method: "POST", path: "/product/api/abandoned-cart/test-email", basis: "edge-limiter", reason: "an operator sends one test reminder to themselves" },
@@ -1622,6 +1645,11 @@ function proofProblems(entry, root) {
     if (later >= 0 && later < call.index) out.push(`${where} reaches ${proof.before} before it runs the check`);
     if (later < 0) out.push(`${where} never reaches ${proof.before}, so the order claim has nothing to order`);
   }
+  // A read that must not write is a claim like any other, and one a reader of
+  // the handler body can check: the write helper may not appear in it at all.
+  if (proof.mustNotCall && new RegExp(proof.mustNotCall).test(code)) {
+    out.push(`${where} says ${proof.handler} only reads, but that handler calls ${proof.mustNotCall}`);
+  }
   if (proof.helper) {
     const h = readStripped(root, proof.helper.file);
     if (h === null || !new RegExp(proof.helper.mustCall).test(h)) {
@@ -1777,7 +1805,8 @@ function checkRouteGuards(
       root === ROOT &&
       CSRF_SCOPED_FILES.includes(route.file) &&
       ["POST", "PUT", "PATCH", "DELETE"].includes(route.method) &&
-      !CSRF_EXEMPT.has(`${route.method} ${route.path}`)
+      !CSRF_EXEMPT.has(`${route.method} ${route.path}`) &&
+      !CSRF_NO_COOKIE_WRITES.has(`${route.method} ${route.path}`)
     ) {
       const carried = (route.middleware || []).filter((n) => CSRF_CHECKS.includes(n));
       const labelled = `${route.method} ${route.path}`;
