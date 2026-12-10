@@ -543,6 +543,14 @@ export const settleManualRefund = async (input: {
         // base existed: a settle stamped after the case was decided means some of it
         // landed after the decision, and that row cannot be priced at all.
         refundSettledAt: true,
+        // The mark the webhook leaves when a refund on this payment could not be placed
+        // on any order. Read inside the transaction for the same reason the dispute
+        // stamps below are: the webhook sets it at any moment, so a check made before
+        // the transaction opened is a check about a row that may have changed, and a
+        // mark that arrives mid-transaction must refuse the payout rather than be paid
+        // over. Without it in this projection the guard below reads undefined and
+        // passes, which is the defect it exists to close.
+        refundUnattributedAt: true,
         // Read inside the transaction as well as before it. The guard above is a
         // read outside, and a chargeback landing between the two would settle a
         // payment the bank had just taken back - on the one row where the money is
@@ -742,6 +750,26 @@ export const settleManualRefund = async (input: {
             : "The payment provider had already paid this refund, so the case was closed as settled without a hand payout.",
         },
       });
+      return;
+    }
+    if (fresh?.refundUnattributedAt) {
+      // A refund on this payment could not be placed on an order, so no figure on this
+      // row describes what has already gone back: the marker carries none of it, and
+      // refundedMinor holds this case's reservation. Pricing the decision here would pay
+      // the buyer money the provider may already have returned, on the one route whose
+      // whole purpose is to stop a second payout. It is refused on the mark alone -
+      // one field, no arithmetic - because while an unattributed refund is outstanding
+      // there is no figure on the row that answers "how much is still owed".
+      //
+      // The decision path refuses this same situation at the top of this file, and it
+      // was refused there for exactly this reason while this route asked nothing. The
+      // sentence is that one, word for word: one situation, one sentence, whichever
+      // route the person arrived on.
+      refusal = {
+        reason: "order_refund_unattributed",
+        message:
+          "This order's payment has a refund on it that could not be attributed to an order, so the amount still owed cannot be worked out. A refund has been issued and nothing on this order says how much of it belongs here. Nothing was written. Clear the unattributed refund on the order first, or settle it at the payment provider.",
+      };
       return;
     }
     const reserved = Math.max(0, Math.round(Number(fresh?.refundedMinor ?? 0)));

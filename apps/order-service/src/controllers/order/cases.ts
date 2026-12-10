@@ -38,7 +38,7 @@ import { decideCase, setFundsFrozen, settleManualRefund } from "../../utils/case
 import { orderOpenForACaseArms } from "../../utils/case-order-filters";
 import { escalateCaseToAdmin, refusalFollowUp } from "../../utils/case-escalation";
 import { pickCaseOwner } from "../../utils/case-owner";
-import { orderTotalMinor, refundedMinorRefusal, releaseRefundedMinor, withRefundedMinor } from "../../utils/order-refund-record";
+import { orderTotalMinor, refundRecord, refundedMinorRefusal, releaseRefundedMinor, settledMarkerFor, withRefundedMinor } from "../../utils/order-refund-record";
 import { SELLER_ENTRY, walletBalanceOf } from "@packages/utils/seller-ledger";
 import { COUNTED_TOWARD_CAPS, withdrawalWaitSplitOf } from "@packages/utils/seller-withdrawal";
 import { formatEgp } from "@packages/utils/currency";
@@ -1550,6 +1550,71 @@ export const clearUnattributedRefund = async (req: Request, res: Response) => {
             new Error(`order ${order.id} moved before its unattributed mark could be cleared`),
             { code: "CASE_ORDER_GONE" },
           );
+        }
+        // The marker, and the status when the clear reaches the total. This route is the
+        // only writer that records money and leaves the settled marker untouched, and
+        // the marker is the only column a later hand payout is priced from
+        // (caseHandRefundPrice reads refundSettledMinor against the decision). So a clear
+        // that leaves it untouched is what makes the money that just went back invisible
+        // to the one route that prices a second payout - the lie is born here and every
+        // downstream consequence is its effect.
+        //
+        // Read inside the transaction: the marker and the status are what the write below
+        // is guarded on, and the route's own read above happened before the add.
+        const freshRow = await tx.orders.findUnique({
+          where: { id: order.id },
+          select: { refundedMinor: true, refundStatus: true, refundSettledMinor: true },
+        });
+        if (amountMinor > 0) {
+          // Its own guarded update, so recordRefundedMinor stays the only writer of
+          // refundedMinor and this stays the one place that raises the marker without
+          // moving money through that builder. The guard is the figure this transaction
+          // just wrote: a row that moved since the add is not the row this clear is about.
+          const marked = await tx.orders.updateMany({
+            where: { id: order.id, refundedMinor: refundedTotal },
+            data: settledMarkerFor({
+              currentMarker: freshRow?.refundSettledMinor ?? null,
+              statusBefore: freshRow?.refundStatus ?? null,
+              amountMovedMinor: amountMinor,
+              committedTotalAfterMinor: refundedTotal,
+              now,
+            }),
+          });
+          if (marked?.count !== 1) {
+            throw Object.assign(
+              new Error(`order ${order.id} moved before its settled marker could be raised`),
+              { code: "CASE_ORDER_GONE" },
+            );
+          }
+          // A clear that brings the committed figure to the order's total has refunded
+          // the order in full, and a row that says nothing there is the shape a buyer
+          // reads as Paid with all their money back. Promoted under the same guard the
+          // webhook's promotion uses, so a row a case or a dispute owns is left to them:
+          // a miss here is that guard working, not a fault.
+          //
+          // Only the status and the reservation fields are written, not refundRecord's
+          // own refundedMinor assignment: this route must never move a figure it has
+          // just guarded on.
+          if (refundedTotal >= orderTotalMinor(order.total)) {
+            const promotion = refundRecord(true);
+            await tx.orders.updateMany({
+              where: {
+                id: order.id,
+                refundedMinor: refundedTotal,
+                OR: [
+                  { refundStatus: { notIn: ["refunded", "disputed", "manual_pending"] } },
+                  { refundStatus: { isSet: false } },
+                ],
+              },
+              data: {
+                refundStatus: promotion.refundStatus,
+                refundOwedMinor: promotion.refundOwedMinor ?? null,
+                refundSettledBaseMinor: promotion.refundSettledBaseMinor ?? null,
+                refundNote: promotion.refundNote ?? null,
+                updatedAt: now,
+              },
+            });
+          }
         }
       },
     });

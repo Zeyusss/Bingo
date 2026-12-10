@@ -240,7 +240,7 @@ describe("clearing an unattributed refund", () => {
     expect(first.status).toHaveBeenCalledWith(200);
     expect(second.status).toHaveBeenCalledWith(409);
     expect(tx.case_events.create).toHaveBeenCalledTimes(1);
-    expect(tx.orders.updateMany).toHaveBeenCalledTimes(2); // one amount add, one mark clear
+    expect(tx.orders.updateMany).toHaveBeenCalledTimes(3); // the amount add, the mark clear, the settled marker
   });
 
   it("gives up rather than writing over a total that keeps moving", async () => {
