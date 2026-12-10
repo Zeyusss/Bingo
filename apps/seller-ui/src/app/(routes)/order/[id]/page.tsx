@@ -40,6 +40,23 @@ interface Order {
   id: string;
   deliveryStatus: string;
   status: string;
+  // The order's own state, folded from its history by the order service and sent to every
+  // audience. The money block answers "is this paid" and "what state is it in" from here
+  // rather than from the columns: apps/seller-service reads no events at all, so this is
+  // the only way the seller's page can see the same answer the buyer's page sees.
+  state?: {
+    status: string | null;
+    deliveryStatus: string | null;
+    moneyState: string;
+    headline: string;
+    paymentTerms: "cod" | "prepaid" | null;
+    refundedMinor: number;
+    problemOpen: boolean;
+    problemResolved: boolean;
+    caseOpen: boolean;
+    unknownKinds: string[];
+  } | null;
+  stateKnown?: boolean;
   total: number;
   discountAmount: number;
   couponCode?: CouponCode;
@@ -116,7 +133,14 @@ const Page = () => {
   // it taken back, so neither a cash order waiting for the cash nor a refunded
   // one may wear the word. Keyed on the status rather than on pending_payment, so
   // a status added later cannot start claiming it.
-  const paid = order?.status === "Paid" && !order?.refundStatus;
+  // The fold's money state, where the order has a history. The column predicate this
+  // replaces said "Paid and no refund status", and the lost-chargeback close clears the
+  // refund status while leaving the status Paid - so it answered "paid" on an order the
+  // bank had taken the money from. A row with no log keeps the column answer, because
+  // there is nothing to fold.
+  const paid = order?.stateKnown && order.state
+    ? order.state.moneyState === "paid"
+    : order?.status === "Paid" && !order?.refundStatus;
   const [loading, setLoading] = useState(true);
   const [updating, setUpdating] = useState(false);
   // What the seller promises the buyer when the order ships. Empty means the
@@ -240,7 +264,7 @@ const Page = () => {
   // status, so a refunded order read "Paid" in amber with nothing but the colour
   // telling it apart from a paid one, and the total was printed as though the
   // seller had been paid all of it.
-  const payment = orderPaymentSummary(order, paid);
+  const payment = orderPaymentSummary(order, paid, order?.state ?? null);
   // Once a second money figure sits under the gross, the gross is context: three
   // numbers all wearing the page's accent is three numbers nobody reads first.
   const grossIsContext =

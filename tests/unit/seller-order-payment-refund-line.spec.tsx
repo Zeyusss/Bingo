@@ -431,3 +431,68 @@ it("leaves a paid order with no refund alone", async () => {  await renderWith(o
   expect(screen.queryByText("Net after refund:")).toBeNull();
   expect(screen.queryByText(/refund/)).toBeNull();
 });
+
+// The state the block answers with, now that the page reads the fold (seller money block
+// row). The columns and the log disagree on exactly the rows the replay check names, and
+// the seller must be told the same state the buyer is told.
+const fold = (over: any = {}) => ({
+  status: "Paid",
+  deliveryStatus: "Delivered",
+  moneyState: "paid",
+  headline: "placed",
+  paymentTerms: "prepaid",
+  refundedMinor: 0,
+  problemOpen: false,
+  problemResolved: false,
+  caseOpen: false,
+  unknownKinds: [],
+  ...over,
+});
+
+it("answers the state from the fold, not from the column, when the row carries one", async () => {
+  // A lost chargeback: the close clears the refund status and leaves the status Paid, so the
+  // column predicate said the order was paid over money the bank had taken. The fold says
+  // the money is disputed, and that is what the seller is told.
+  await renderWith(
+    order({
+      status: "Paid",
+      refundStatus: null,
+      chargebackLostAt: "2026-12-05T10:00:00Z",
+      stateKnown: true,
+      state: fold({ moneyState: "disputed" }),
+    }),
+  );
+
+  expect(screen.getByText("Order placed, chargeback lost")).toBeTruthy();
+  expect(screen.queryByText("Paid, chargeback lost")).toBeNull();
+});
+
+it("keeps the column answer for a row with no log at all", async () => {
+  // Nothing to fold, so the column is the only thing that can answer - the same rule the
+  // order's own state read applies.
+  await renderWith(
+    order({
+      status: "Paid",
+      refundStatus: null,
+      chargebackLostAt: "2026-12-05T10:00:00Z",
+      stateKnown: false,
+      state: null,
+    }),
+  );
+
+  expect(screen.getByText("Paid, chargeback lost")).toBeTruthy();
+});
+
+it("does not call an order paid when the fold says the money never arrived", async () => {
+  // The column says Paid; the log says the payment never settled. `paid` is the fold's
+  // answer, so the total line does not claim the seller was paid it.
+  await renderWith(order({ status: "Paid", stateKnown: true, state: fold({ moneyState: "unpaid", headline: "awaiting_payment" }) }));
+
+  // The state, not the column: the seller is told the order is waiting for its payment.
+  expect(screen.getByText(/Waiting for payment/)).toBeTruthy();
+  // And the total is not labelled as money the seller was paid. This is the assertion that
+  // pins the boolean: the label reads `paid` now, so a predicate that goes back to the
+  // column's "Paid" reddens here even though the status text above still comes from the fold.
+  expect(screen.getByText("Order total:")).toBeTruthy();
+  expect(screen.queryByText("Total Paid:")).toBeNull();
+});

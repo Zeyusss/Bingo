@@ -28,6 +28,7 @@
 // "Refunds still to send", "At risk"), because a seller who reads 150.00 EGP owed on
 // the payments page should not meet a different name for it on the order.
 import { netRevenueOf, orderStatusLabel, refundStillOwedMinor } from "@packages/utils/order-status";
+import { ORDER_HEADLINE_LABEL, type DerivedOrderState } from "@packages/utils/order-state";
 import { formatEgp } from "@packages/utils/currency";
 
 export type OrderPaymentTone = "paid" | "closed" | "attention";
@@ -78,6 +79,29 @@ export type OrderPaymentSummary = {
   note?: string;
 };
 
+/**
+ * The total label, once, for the whole block.
+ *
+ * Every arm below that reports a refund hardcodes "Total Paid:" and does not consult `paid`.
+ * That is deliberate: a refund is proof the order did take money, so the question is already
+ * answered by the arm's own facts. The last arm is the one with no such proof - nothing has
+ * happened to the money and nothing says it arrived - so it is the only arm that has to ask,
+ * and it asks `paid`, which the caller derives from the order's history rather than from the
+ * status column. One rule, stated once, rather than five arms each repeating it.
+ */
+/**
+ * What the money block reads, and where each field comes from.
+ *
+ * Two of these are the fold's answer (through `state`): the order's status, and whether the
+ * money is with the shop. The rest are columns, and they are columns because no event writes
+ * them - `refundStatus`, `refundSettledMinor`, `refundOwedMinor`, `refundUnattributedAt` and
+ * `chargebackLostAt` have no arm in the fold, so a projection of the fold cannot carry them.
+ * They stay on the row until the writers that move them record what they moved; the row
+ * opened for those five facts is the change that would let this block stop mixing sources.
+ *
+ * Until then the block mixes, and this comment is the one place that says so rather than
+ * leaving it to be discovered: status and `paid` are the log's, the figures are the row's.
+ */
 export type OrderPaymentRow = {
   status?: string | null;
   total?: number | null;
@@ -105,8 +129,16 @@ const toEgp = (value: number): number => Math.round(value * 100) / 100;
 export const orderPaymentSummary = (
   order: OrderPaymentRow,
   paid: boolean,
+  state?: DerivedOrderState | null,
 ): OrderPaymentSummary => {
-  const status = orderStatusLabel(order.status ?? undefined);
+  // The state the order is in, from the fold when the row has a history: the buyer's page
+  // reads that same answer, and a seller told one state while the buyer is told another is
+  // the worst version of two readers. A row with no log at all has nothing to fold, and the
+  // column is the only thing that can answer for it - the same rule the order's own state
+  // read applies (orderStateForScreen), for the same reason.
+  const status = state
+    ? ORDER_HEADLINE_LABEL[state.headline]
+    : orderStatusLabel(order.status ?? undefined);
   const total = Number(order.total ?? 0);
   const refundStatus = String(order.refundStatus ?? "");
   const recordedRefund = order.refundedMinor ?? null;
@@ -332,9 +364,16 @@ export const orderPaymentSummary = (
     };
   }
 
+  // The label reads the boolean, not the column it used to read. `paid` is the answer to
+  // "was this order ever paid?" and it is passed in precisely so this function can label
+  // with it; reading `order.status` here instead made the caller's boolean dead on the one
+  // arm where nothing else had already decided - a row the fold says never took the money
+  // was labelled "Total Paid:" over the column's word. Every arm above this one hardcodes
+  // "Total Paid:" because a refund is proof the order did take money; this is the arm with
+  // no such proof, so it is the arm that has to ask.
   return {
     statusText: status,
     tone: paid ? "paid" : "attention",
-    totalLabel: order.status === "Paid" ? "Total Paid:" : "Order total:",
+    totalLabel: paid ? "Total Paid:" : "Order total:",
   };
 };
