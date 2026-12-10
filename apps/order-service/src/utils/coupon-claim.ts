@@ -1,4 +1,5 @@
 import { createLogger } from "@packages/libs/logs/structured-logger";
+import { canTransact } from "./wallet-lock";
 
 // A coupon use that a checkout in progress holds.
 //
@@ -759,22 +760,60 @@ export const releaseCouponClaim = async ({
   prisma: any;
   sessionId: string;
 }): Promise<number> => {
-  // Read before the delete: the use goes back to the buyer with the claim, and
-  // without it a cancelled checkout would spend their allowance for good.
-  const claim = await prisma.coupon_claims.findUnique({
-    where: { sessionId },
-    select: { couponId: true, userId: true },
-  });
-  const removed = await prisma.coupon_claims.deleteMany({ where: { sessionId } });
-  if (Number(removed?.count ?? 0) > 0 && claim) {
-    await giveBackCouponUse({
-      prisma,
-      couponId: claim.couponId,
-      userId: claim.userId,
-      claimRef: sessionId,
+  // One transaction, because the row and the use are one fact. releaseOneClaim
+  // says it in its own comment, and it is the whole reason this is a transaction
+  // and not a nicety: "These two writes are one fact, not two. Run without a
+  // transaction, a crash between them leaves the row deleted and the document
+  // still counting the use - the buyer is one use short until the seed rebuilds
+  // the document, and nothing reports it, because the delete is what the count was
+  // read from."
+  //
+  // Every caller that ends a session without a sale catches the error and leaves the
+  // claim to its expiry: order-lifecycle.job.ts:214, payment.ts:1016, payment.ts:1526,
+  // payment.ts:1690, checkout.ts:158, checkout.ts:214 (and shared.ts:473, which logs
+  // the failure without that promise). The sweep cannot honour it: it hands back the
+  // rows it deletes, and this row would already be gone. So the promise those logs
+  // make is only true when the delete and the give-back land together or not at all.
+  //
+  // Two things this branch does not have behind it. The else arm - a client that is
+  // already a transaction - is exercised by no case; it rests on Prisma's type, not on
+  // a test. And the release now takes a transaction that writes the same allowance
+  // document the claim transaction writes, so a conflict between the two surfaces to
+  // the caller whose catch logs the expiry promise: a new failure surface on paths
+  // that had none, coherent with the rest of the file, but worth knowing.
+  //
+  // A transaction here rather than a shared helper with the sweep, on purpose.
+  // releaseOneClaim is module-private and stays that way: the sweep's shape - one
+  // row per call, with the caller saying whether it is already inside a
+  // transaction - is not the shape this needs, and exporting it would make the
+  // sweep's loop a public contract for one caller. The sweep had the same choice
+  // and copied the builder's shape rather than reaching into it; this is the same
+  // call in the other direction.
+  const release = async (client: any): Promise<number> => {
+    // Read before the delete: the use goes back to the buyer with the claim, and
+    // without it a cancelled checkout would spend their allowance for good.
+    const claim = await client.coupon_claims.findUnique({
+      where: { sessionId },
+      select: { couponId: true, userId: true },
     });
-  }
-  return Number(removed?.count ?? 0);
+    const removed = await client.coupon_claims.deleteMany({ where: { sessionId } });
+    if (Number(removed?.count ?? 0) > 0 && claim) {
+      await giveBackCouponUse({
+        prisma: client,
+        couponId: claim.couponId,
+        userId: claim.userId,
+        claimRef: sessionId,
+      });
+    }
+    return Number(removed?.count ?? 0);
+  };
+  // A client that is already a transaction has no $transaction of its own. Every
+  // caller today passes the root client, so this is the branch that keeps that fact
+  // from becoming a requirement of the signature. canTransact is the file's one
+  // definition of that question (wallet-lock.ts:83), and its docstring says the only
+  // clients that cannot transact are test doubles - which is a better reason for this
+  // branch than a second copy of the typeof check would be.
+  return canTransact(prisma) ? prisma.$transaction(release) : release(prisma);
 };
 
 // A session whose Redis key expired without any of the paths above running
