@@ -89,7 +89,18 @@ app.disable("x-powered-by");
 app.use((req: Request, res: Response, next: NextFunction) => {
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("X-Frame-Options", "DENY");
-  res.setHeader("Referrer-Policy", "no-referrer");
+  // no-referrer is the default for the JSON API. A handler that serves a document
+  // may choose its own policy, so the default is only set where the response has
+  // not already chosen one.
+  //
+  // This is defensive, not the fix that made the unsubscribe confirm button work.
+  // express-http-proxy copies the upstream response's headers onto this response
+  // after this middleware has run, so a handler's own Referrer-Policy already
+  // replaces the default set here. The conditional exists so the default is not
+  // re-imposed if that copy behaviour ever changes.
+  if (!res.hasHeader("Referrer-Policy")) {
+    res.setHeader("Referrer-Policy", "no-referrer");
+  }
   res.setHeader("Strict-Transport-Security", "max-age=15552000");
   next();
 });

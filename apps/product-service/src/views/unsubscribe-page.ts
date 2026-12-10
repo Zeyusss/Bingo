@@ -46,11 +46,15 @@ export const sendUnsubscribePage = (
   res
     .status(status)
     .type("html")
-    // The link's token is in this page's URL. Nothing here links out, and these
-    // keep the token out of a cache, a search index and any Referer header.
+    // The link's token is in this page's URL. Nothing here links out and nothing
+    // loads from another origin, so same-origin keeps the token out of a cache, a
+    // search index and any Referer a browser would send. It has to be same-origin
+    // rather than no-referrer: a document served with no-referrer submits its form
+    // with `Origin: null`, and the origin guard refuses that, so the confirm button
+    // never worked for the person it was built for.
     .set("Cache-Control", "no-store")
     .set("X-Robots-Tag", "noindex")
-    .set("Referrer-Policy", "no-referrer")
+    .set("Referrer-Policy", "same-origin")
     .send(
       PAGE_HEAD +
         "<title>" +

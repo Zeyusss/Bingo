@@ -79,7 +79,7 @@ describe("unsubscribe link: the GET asks and the POST writes (row 1691)", () => 
     expect(optOut).not.toHaveBeenCalled();
   });
 
-  it("keeps the token out of caches, indexes and referrers", async () => {
+  it("keeps the token out of caches and indexes, and out of any cross-origin Referer", async () => {
     const res = makeRes();
     await unsubscribeByLinkController(
       makeReq({ userId: USER, token: unsubscribeTokenFor(USER) }),
@@ -87,7 +87,10 @@ describe("unsubscribe link: the GET asks and the POST writes (row 1691)", () => 
     );
     expect(res.headers["Cache-Control"]).toBe("no-store");
     expect(res.headers["X-Robots-Tag"]).toBe("noindex");
-    expect(res.headers["Referrer-Policy"]).toBe("no-referrer");
+    // same-origin, not no-referrer: a no-referrer document submits this page's form
+    // with Origin: null, which the origin guard refuses. Nothing on the page loads
+    // from another origin, so no Referer is ever sent off-origin either way.
+    expect(res.headers["Referrer-Policy"]).toBe("same-origin");
   });
 
   it("writes the opt-out on the POST", async () => {
