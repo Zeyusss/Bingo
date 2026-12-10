@@ -670,13 +670,21 @@ export const walletBalanceOf = (
   for (const row of rows) {
     const amount = Math.round(Number(row.amountMinor) || 0);
     const orderId = row.orderId ? String(row.orderId) : null;
-    // A row with no direction is a credit, not a debit. Rows written before the column
-    // existed carry none, and before it existed every row was a credit. Reading them as
-    // debits subtracts money the seller has: the wallet then under-reports what is
-    // available, and a guard that asks whether a re-hold would create a debt answers
-    // yes when nothing is owed. The default has to be the safe side of that mistake, and
-    // for a balance the safe side is counting the money.
-    if (row.direction !== "debit") {
+    // A direction that is there and is neither of the two is not a row this reader can
+    // classify, so it counts in neither total: not a credit, because a row the platform
+    // cannot read must not become spending power and the figure above the statement decides
+    // how much a seller can ask for; not a debit, because nothing says the money went out.
+    // It stays visible on the statement, which draws the row unsigned rather than signing a
+    // direction it cannot read (the statement's own rule, #1337). Excluding understates the
+    // balance, and understating a withdrawable figure is the safe direction to be wrong in.
+    const direction = row.direction ?? null;
+    if (direction !== null && direction !== "credit" && direction !== "debit") continue;
+    // A row with no direction at all is a credit, not a debit, and that is a different case
+    // from the one above: rows written before the column existed carry none, and before it
+    // existed every row was a credit. Reading those as debits subtracts money the seller
+    // has: the wallet then under-reports what is available, and a guard that asks whether a
+    // re-hold would create a debt answers yes when nothing is owed.
+    if (direction !== "debit") {
       credits += amount;
       const at = asDate(row.availableAt);
       // An undated credit is cash the platform has not received yet, and it is

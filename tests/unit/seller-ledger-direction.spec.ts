@@ -233,3 +233,49 @@ describe("every direct create spells the direction from the constant", () => {
     expect(source).toMatch(/^\s*direction,$/m);
   });
 });
+
+describe("walletBalanceOf on a direction it cannot read", () => {
+  const { walletBalanceOf } = require("@packages/utils/seller-ledger");
+  const PAST = new Date("2026-12-01T00:00:00.000Z");
+  const NOW = new Date("2026-12-10T12:00:00.000Z");
+  const options = { now: NOW };
+
+  // The shape the live stack produced: a 500.00 credit, a 100.00 debit, and a row whose
+  // direction is a third value. The classified rows alone are 400.00.
+  const credit = { entryType: "sale_earning", direction: "credit", amountMinor: 500_00, availableAt: PAST, orderId: "o1" };
+  const debit = { entryType: "sale_reversal", direction: "debit", amountMinor: 100_00, availableAt: PAST, orderId: "o1" };
+  const unreadable = { entryType: "sale_earning", direction: "transfer", amountMinor: 200_00, availableAt: PAST, orderId: "o2" };
+
+  it("counts it in neither total", () => {
+    // Not a credit, so it is not spending power; not a debit, so it is not money the shop
+    // owes. It is a row this reader cannot classify, and the only safe reading of that is
+    // to leave it out of both figures rather than pick the direction that pays money out.
+    const balance = walletBalanceOf([credit, debit, unreadable], options);
+
+    // gross earned is credits less reversals and chargebacks, so the 100.00 reversal comes
+    // off both figures; available takes it off a second time only in the sense that the
+    // debit is subtracted there and not here.
+    expect(balance.grossEarnedMinor).toBe(400_00);
+    expect(balance.availableMinor).toBe(400_00);
+  });
+
+  it("leaves every figure equal to the classified rows alone", () => {
+    // The whole object, not two fields: an unreadable row must not move a figure through a
+    // side door either - pending release, the owed shortfall, or the withdrawn total.
+    expect(walletBalanceOf([credit, debit, unreadable], options)).toEqual(
+      walletBalanceOf([credit, debit], options),
+    );
+  });
+
+  it("counts a row written before the column existed as a credit", () => {
+    // The control that keeps this from being a different rule: an ABSENT direction is a row
+    // from before the column, and every row before it was a credit. Only a value that is
+    // there and unreadable is excluded.
+    const before = { entryType: "sale_earning", amountMinor: 200_00, availableAt: PAST, orderId: "o2" };
+
+    const balance = walletBalanceOf([credit, debit, before], options);
+
+    expect(balance.grossEarnedMinor).toBe(600_00);
+    expect(balance.availableMinor).toBe(600_00);
+  });
+});
