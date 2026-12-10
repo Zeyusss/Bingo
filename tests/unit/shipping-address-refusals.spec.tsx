@@ -20,7 +20,7 @@
 //
 // The add path's surface arrives with the 1115 cut and is not touched here; this spec
 // covers the three this cut owns.
-import { render, screen, cleanup, waitFor, within, fireEvent } from "@testing-library/react";
+import { render, screen, cleanup, waitFor, within, fireEvent, act } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 jest.mock("apps/user-ui/src/utils/axiosInstance", () => ({
@@ -284,3 +284,121 @@ it("does not let one card's success clear another card's refusal", async () => {
 
   expect(cardFor("2 Tahrir St").textContent).toMatch(/Address not found or unauthorized/);
 });
+
+// The counter was per card, so one action on a card could silence another's refusal:
+// press delete, press set-default, and the delete's answer arrives holding a sequence
+// the later press had already outdated - dropped, though it answers its own question.
+// Two actions on one card, answered out of order, both refusals true.
+it("still says the delete was refused when the card's set-default is pressed afterwards", async () => {
+  const del: any = {};
+  del.promise = new Promise((_res, rej) => (del.reject = rej));
+  http.delete.mockImplementation(() => del.promise);
+  http.put.mockResolvedValue({ data: { success: true } });
+
+  mount();
+  await screen.findByText("2 Tahrir St");
+
+  fireEvent.click(actionsOf("2 Tahrir St").delete);
+  fireEvent.click(actionsOf("2 Tahrir St").setDefault);
+
+  await waitFor(() => expect(http.put).toHaveBeenCalled());
+  await new Promise((resolve) => setTimeout(resolve, 0));
+
+  del.reject(refusal(404, "Address not found or unauthorized"));
+  await waitFor(() =>
+    expect(cardFor("2 Tahrir St").textContent).toMatch(/Address not found or unauthorized/),
+  );
+  // And the set-default's success did not retract it.
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(cardFor("2 Tahrir St").textContent).toMatch(/Address not found or unauthorized/);
+});
+
+// Two presses of the same action on one card, answered out of order: the later press is
+// the one the buyer is waiting on, so an earlier press's answer landing last must not
+// print over it. Without the guard - or with the counter pinned to a constant - the
+// stale answer wins and the card shows a sentence about a press the buyer has moved on
+// from.
+it("keeps the later delete's sentence when an earlier press answers last", async () => {
+  const first: any = {};
+  const second: any = {};
+  first.promise = new Promise((_res, rej) => (first.reject = rej));
+  second.promise = new Promise((_res, rej) => (second.reject = rej));
+  let call = 0;
+  http.delete.mockImplementation(() => (call++ === 0 ? first.promise : second.promise));
+
+  mount();
+  await screen.findByText("2 Tahrir St");
+
+  fireEvent.click(actionsOf("2 Tahrir St").delete);
+  fireEvent.click(actionsOf("2 Tahrir St").delete);
+  await waitFor(() => expect(http.delete).toHaveBeenCalledTimes(2));
+
+  second.reject(refusal(400, "Invalid address ID format"));
+  await waitFor(() =>
+    expect(cardFor("2 Tahrir St").textContent).toMatch(/Invalid address ID format/),
+  );
+
+  // The stale answer lands and is dropped: settle a turn so a write, if one happened,
+  // would have reached the DOM before the card is read.
+  await act(async () => {
+    first.reject(refusal(404, "Address not found or unauthorized"));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  });
+
+  expect(cardFor("2 Tahrir St").textContent).toMatch(/Invalid address ID format/);
+  expect(cardFor("2 Tahrir St").textContent).not.toMatch(/Address not found or unauthorized/);
+});
+
+it("keeps the later set-default's sentence when an earlier press answers last", async () => {
+  const first: any = {};
+  const second: any = {};
+  first.promise = new Promise((_res, rej) => (first.reject = rej));
+  second.promise = new Promise((_res, rej) => (second.reject = rej));
+  let call = 0;
+  http.put.mockImplementation(() => (call++ === 0 ? first.promise : second.promise));
+
+  mount();
+  await screen.findByText("2 Tahrir St");
+
+  fireEvent.click(actionsOf("2 Tahrir St").setDefault);
+  fireEvent.click(actionsOf("2 Tahrir St").setDefault);
+  await waitFor(() => expect(http.put).toHaveBeenCalledTimes(2));
+
+  second.reject(refusal(400, "Invalid address ID format"));
+  await waitFor(() =>
+    expect(cardFor("2 Tahrir St").textContent).toMatch(/Invalid address ID format/),
+  );
+
+  // The stale answer lands and is dropped: settle a turn so a write, if one happened,
+  // would have reached the DOM before the card is read.
+  await act(async () => {
+    first.reject(refusal(404, "Address not found or unauthorized"));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  });
+
+  expect(cardFor("2 Tahrir St").textContent).toMatch(/Invalid address ID format/);
+  expect(cardFor("2 Tahrir St").textContent).not.toMatch(/Address not found or unauthorized/);
+});
+
+// And the reverse: a set-default that succeeds is no answer to a delete the server
+// refused. Its success clears the card's slot only when the message in it is its own.
+it("does not let a set-default success retract a refused delete on the same card", async () => {
+  http.delete.mockRejectedValue(refusal(404, "Address not found or unauthorized"));
+  http.put.mockResolvedValue({ data: { success: true } });
+
+  mount();
+  await screen.findByText("2 Tahrir St");
+
+  fireEvent.click(actionsOf("2 Tahrir St").delete);
+  await waitFor(() =>
+    expect(cardFor("2 Tahrir St").textContent).toMatch(/Address not found or unauthorized/),
+  );
+
+  fireEvent.click(actionsOf("2 Tahrir St").setDefault);
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  });
+
+  expect(cardFor("2 Tahrir St").textContent).toMatch(/Address not found or unauthorized/);
+});
+

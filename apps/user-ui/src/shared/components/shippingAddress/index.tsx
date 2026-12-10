@@ -130,23 +130,44 @@ const ShippingAddressSection: React.FC<ShippingAddressSectionProps> = ({
   // cleared the slot the same way, so it could erase a different card's message.
   const [editError, setEditError] = useState<RefusalSurface | null>(null);
   const [cardErrors, setCardErrors] = useState<Record<string, RefusalSurface>>({});
-  // Which request is the latest one per card. A response is only allowed to write a
-  // card's slot if it belongs to that card's most recent request, so a late answer for
-  // an earlier press cannot print over a later one - and the answer to the later press
-  // is the one the buyer is waiting on.
+  // Which request is the latest one per card *and per action*. A response may only write
+  // a card's slot if it belongs to that card's most recent request of the same action.
+  //
+  // Per action, not per card, because a card carries two independent actions and each
+  // answer is only about its own. With one counter per card, pressing set-default after
+  // a delete bumped the delete's request out of date, so the delete's refusal was
+  // dropped on arrival and the buyer saw the card sit still. The card's slot stays one
+  // slot - a card shows one message at a time - and the newest answer of any action
+  // still owns it; what the counter protects is the order within an action.
+  type CardAction = "delete" | "default";
   const latestRequestByCard = useRef<Record<string, number>>({});
-  const nextRequestSeq = (id: string) => {
-    const next = (latestRequestByCard.current[id] ?? 0) + 1;
-    latestRequestByCard.current[id] = next;
+  const requestKey = (id: string, action: CardAction) => `${id}:${action}`;
+  const nextRequestSeq = (id: string, action: CardAction) => {
+    const key = requestKey(id, action);
+    const next = (latestRequestByCard.current[key] ?? 0) + 1;
+    latestRequestByCard.current[key] = next;
     return next;
   };
-  const isLatestRequest = (id: string, seq: number) =>
-    latestRequestByCard.current[id] === seq;
-  const setCardMessage = (id: string, message: RefusalSurface | null) =>
+  const isLatestRequest = (id: string, action: CardAction, seq: number) =>
+    latestRequestByCard.current[requestKey(id, action)] === seq;
+  // Which action wrote the message a card is currently showing, so a success clears
+  // only a message of its own action: a set-default succeeding does not retract a
+  // delete the server refused.
+  const messageActionByCard = useRef<Record<string, CardAction>>({});
+  const setCardMessage = (
+    id: string,
+    message: RefusalSurface | null,
+    action?: CardAction
+  ) =>
     setCardErrors((current) => {
       const next = { ...current };
-      if (message) next[id] = message;
-      else delete next[id];
+      if (message) {
+        next[id] = message;
+        if (action) messageActionByCard.current[id] = action;
+      } else {
+        delete next[id];
+        delete messageActionByCard.current[id];
+      }
       return next;
     });
 
@@ -172,17 +193,20 @@ const ShippingAddressSection: React.FC<ShippingAddressSectionProps> = ({
       await axiosInstance.delete(`/api/delete-address/${id}`);
     },
     onError: (error: any, { id, seq }) => {
-      if (!isLatestRequest(id, seq)) return;
+      if (!isLatestRequest(id, "delete", seq)) return;
       setCardMessage(
         id,
-        refusalSentence(error, { refused: DELETE_REFUSED, unreachable: DELETE_MAYBE_DELETED })
+        refusalSentence(error, { refused: DELETE_REFUSED, unreachable: DELETE_MAYBE_DELETED }),
+        "delete"
       );
     },
     onSuccess: (_data, { id, seq }) => {
       queryClient.invalidateQueries({ queryKey: ["shipping-addresses"] });
-      // Only this card's slot, and only if this is still its latest request: a success
-      // on one card must not clear a message another card is showing.
-      if (isLatestRequest(id, seq)) setCardMessage(id, null);
+      // Only this card's slot, only if this is still the latest delete on it, and only
+      // if the message it holds was the delete's: a success on one card must not clear
+      // another card's message, and a set-default must not retract a refused delete.
+      if (isLatestRequest(id, "delete", seq) && messageActionByCard.current[id] === "delete")
+        setCardMessage(id, null);
       // The caller may be holding this id as the delivery address for a
       // checkout; leaving it selected sent a dead id to the server.
       onAddressDeleted?.(id);
@@ -195,15 +219,17 @@ const ShippingAddressSection: React.FC<ShippingAddressSectionProps> = ({
       return res.data;
     },
     onError: (error: any, { id, seq }) => {
-      if (!isLatestRequest(id, seq)) return;
+      if (!isLatestRequest(id, "default", seq)) return;
       setCardMessage(
         id,
-        refusalSentence(error, { refused: DEFAULT_REFUSED, unreachable: DEFAULT_MAYBE_UNCHANGED })
+        refusalSentence(error, { refused: DEFAULT_REFUSED, unreachable: DEFAULT_MAYBE_UNCHANGED }),
+        "default"
       );
     },
     onSuccess: (_data, { id, seq }) => {
       queryClient.invalidateQueries({ queryKey: ["shipping-addresses"] });
-      if (isLatestRequest(id, seq)) setCardMessage(id, null);
+      if (isLatestRequest(id, "default", seq) && messageActionByCard.current[id] === "default")
+        setCardMessage(id, null);
     },
   });
 
@@ -307,7 +333,7 @@ const ShippingAddressSection: React.FC<ShippingAddressSectionProps> = ({
                   <button
                     onClick={(event) => {
                       event.stopPropagation();
-                      setDefaultAddress({ id: address.id, seq: nextRequestSeq(address.id) });
+                      setDefaultAddress({ id: address.id, seq: nextRequestSeq(address.id, "default") });
                     }}
                     className="text-sm text-blue-600 hover:text-blue-800 transition-colors"
                     disabled={address.isDefault}
@@ -326,7 +352,7 @@ const ShippingAddressSection: React.FC<ShippingAddressSectionProps> = ({
                   <button
                     onClick={(event) => {
                       event.stopPropagation();
-                      deleteAddress({ id: address.id, seq: nextRequestSeq(address.id) });
+                      deleteAddress({ id: address.id, seq: nextRequestSeq(address.id, "delete") });
                     }}
                     className="text-gray-400 hover:text-red-600 transition-colors"
                   >
