@@ -1118,7 +1118,7 @@ export const decide = async (req: Request, res: Response, next: NextFunction) =>
 // out of it would be a reversal path, which does not exist. tests/unit/reopen-refusal-settled-figure.spec.ts
 // pins the shape (shapes 7 and 7b) so it stays a decision and does not drift into a bug report.
 export type ReopenRefusal = {
-  code: "CASE_MONEY_OUT" | "CASE_EARNING_UNKNOWN" | "CASE_SELLER_DEBT";
+  code: "CASE_MONEY_OUT" | "CASE_EARNING_UNKNOWN" | "CASE_SELLER_DEBT" | "CASE_CHARGEBACK_LOST";
   detail: string;
   availableMinor?: number;
   takeBackMinor?: number;
@@ -1232,6 +1232,35 @@ export const reopenRefusalOf = async (
   if (refundedStatus) {
     return { detail: `order ${orderCase.orderId} is marked refunded and records no settled amount, so the refund cannot be priced`, code: "CASE_MONEY_OUT" };
   }
+  // A case the bank closed, reopened into a record of nothing.
+  //
+  // The chargeback-lost close writes the case as manual_settled and puts the clawback in
+  // the case's refundReference; it writes nothing on the order on purpose, because no
+  // money left our hands. A reopen clears the case's refundStatus and decisionAmountMinor,
+  // so afterwards the case reads as one with no refund and the sentence saying the bank
+  // returned the payment sits in a column no screen reads. The reopen buys nothing either:
+  // while this loss stands, both the hand-payout path and the provider path refuse to send
+  // money on this order, so a second decision could only be refused or recorded as another
+  // payout that did not happen.
+  //
+  // Read from the shape the close produces - the case settled, a loss recorded on the order
+  // - and not from the reference's prose, which is a sentence someone will reword. That
+  // nothing settled on the order is not tested here: the two arms above have already
+  // answered every row where it did, so a third test of the same figure would be a clause
+  // no case could reach. A case still waiting to be paid (manual_pending) is left to those
+  // arms too, because its money has not moved.
+  // An order row this read could not find answers nothing, and the guard takes an object:
+  // reading the loss columns off a missing row threw, which turned every reopen of a case
+  // whose order could not be read into a 500 rather than the answer it gave before.
+  const disputeOnOrder = handPayoutBlockedByDispute((order ?? {}) as any);
+  const settledByBank =
+    String(orderCase.refundStatus ?? "").trim() === "manual_settled";
+  if (settledByBank && disputeOnOrder.blocked && disputeOnOrder.lost) {
+    return {
+      detail: `case ${orderCase.id} was closed because the bank returned the payment, and order ${orderCase.orderId} records that loss`,
+      code: "CASE_CHARGEBACK_LOST",
+    };
+  }
   // The seller's side of the same question, which this handler never asked.
   //
   // A reopen re-freezes the order, and a frozen order's matured earning is held out
@@ -1319,6 +1348,9 @@ export const reopenRefusalOf = async (
 export const reopenRefusalMessage = (refusal: ReopenRefusal): string => {
   if (refusal.code === "CASE_MONEY_OUT") {
     return "Money has already gone back on this order, so this case cannot be reopened. A reversal has to happen first.";
+  }
+  if (refusal.code === "CASE_CHARGEBACK_LOST") {
+    return "This case closed because the bank returned the buyer's payment through a chargeback, and nothing was paid by hand. Reopening it would erase that record and leave the case showing no refund at all. Nothing on this order can be paid out while the loss stands, so it stays closed.";
   }
   if (refusal.code === "CASE_EARNING_UNKNOWN") {
     return "The seller's earning for this order could not be found, so there is no way to tell what re-holding it would take back. The case was not reopened and nothing was changed.";

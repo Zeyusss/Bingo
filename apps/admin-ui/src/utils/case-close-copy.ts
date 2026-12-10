@@ -40,6 +40,13 @@ export const noRefundConfirmation = (orderStatus?: string | null): string =>
  * undo what the decision already did to the order: a sale a no-refund close completed
  * stays completed and the stock stays taken. Saying so before the click is the point;
  * a reopen read as an undo is how an admin expects the order to move back.
+ *
+ * Limits: this sentence describes a reopen that happens, and says nothing about when one
+ * is refused. The route refuses while money has settled on the order, while the seller's
+ * wallet could not carry the re-hold, and on a case the bank closed - because the reopen
+ * clears the case's own refund status and decision amount, and that case would then read
+ * as one with no refund. The sentence above is about the order; the refusal sentence is
+ * where a person learns what the reopen would clear.
  */
 export const REOPEN_SENTENCE =
   "This puts the case back to open and holds this order's funds again, so it can be decided a second time. It does not undo the first decision: an order that decision completed stays completed and its stock stays taken.";
