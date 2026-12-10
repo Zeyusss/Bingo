@@ -32,7 +32,10 @@ import {
   RECOVERY_EMAIL_MAX_ATTEMPTS,
 } from '../utils/recovery-email-filters';
 import { PENDING_REFUND_SELECT, settlePendingRefund, type PendingRefundOrder, type SettleRefundDeps } from '../utils/settle-pending-refund';
-import { stampDisputesTheWebhookMissed } from '../utils/dispute-stamp-sweep';
+import {
+  stampDisputesTheWebhookMissed,
+  type DisputeStampSweepDeps,
+} from '../utils/dispute-stamp-sweep';
 export { settlePendingRefund };
 export type { PendingRefundOrder, SettleRefundDeps };
 import { syncSellerLedgerQuietly } from "../utils/seller-ledger-write";
@@ -1176,30 +1179,54 @@ export const cleanupAbandonedOrders = async () => {
 // ones no run has asked yet first and then the ones asked longest ago, one provider
 // question per payment, stamped with the handler's own where and its own reason when the
 // payment has a dispute the handler never recorded and the provider does not report as won.
+// The body, exported with its dependencies so a spec can exercise it. The callback below
+// is the wiring: the sweep's own provider failures are handled per payment and logged
+// there, and what reaches the catch is the read, the write, or the provider client itself.
+// The last of those is not a provider failure and must not be recorded as a successful
+// run: a client with no dispute reader throws on every payment, and read per payment it
+// would be one warning and no stamp, every twenty minutes, forever.
+export type DisputeStampSweepJobDeps = {
+  orders: DisputeStampSweepDeps['orders'];
+  disputes: DisputeStampSweepDeps['disputes'] | undefined;
+  logger: DisputeStampSweepDeps['logger'];
+};
+
+export const runDisputeStampSweepJob = async (
+  deps: DisputeStampSweepJobDeps
+): Promise<{ details?: Record<string, unknown>; skipped?: boolean }> => {
+  try {
+    if (!(await acquireCronLock('order-dispute-stamp-sweep', 15 * 60 * 1000))) {
+      return { skipped: true as const };
+    }
+    const swept = await stampDisputesTheWebhookMissed({
+      orders: deps.orders,
+      // A missing reader is refused by the sweep before it reads a row, so it arrives here
+      // as an error naming what is missing rather than as a page of warnings.
+      disputes: deps.disputes as DisputeStampSweepDeps['disputes'],
+      logger: deps.logger,
+    });
+    return { details: { ...swept } };
+  } catch (error: any) {
+    // The read or the write failing leaves every row where it was and the next run to try
+    // again; a provider client that cannot be asked at all is recorded as a failed run so
+    // the dashboard can tell a sweep that stamps nothing from one that is not running.
+    deps.logger.error(
+      `[order-lifecycle] dispute stamp sweep failed: ${String(error?.message ?? error)}`
+    );
+    return { details: { failed: true } };
+  }
+};
+
 export const disputeStampSweepJob = scheduleJob(
   'order-dispute-stamp-sweep',
   '*/20 * * * *',
-  trackedRun('order_dispute_stamp_sweep', async () => {
-    try {
-      if (!(await acquireCronLock('order-dispute-stamp-sweep', 15 * 60 * 1000))) {
-        return { skipped: true as const };
-      }
-      const swept = await stampDisputesTheWebhookMissed({
-        orders: prisma.orders as any,
-        disputes: (stripe as any).disputes,
-        logger,
-      });
-      return { details: { ...swept } };
-    } catch (error: any) {
-      // The sweep's own provider failures are handled per payment and logged there; this
-      // is the read or the write failing, which leaves every row where it was and the
-      // next run to try again.
-      logger.error(
-        `[order-lifecycle] dispute stamp sweep failed: ${String(error?.message ?? error)}`
-      );
-      return { details: { failed: true } };
-    }
-  })
+  trackedRun('order_dispute_stamp_sweep', () =>
+    runDisputeStampSweepJob({
+      orders: prisma.orders as any,
+      disputes: (stripe as any).disputes,
+      logger,
+    })
+  )
 );
 
 const cleanupAbandonedOrdersJob = scheduleJob(
