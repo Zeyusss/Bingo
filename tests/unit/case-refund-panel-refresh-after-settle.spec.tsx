@@ -97,3 +97,53 @@ it("still reports the payout as recorded when the re-read itself fails", async (
   await waitFor(() => expect(screen.getByText(/Recorded\./)).toBeTruthy());
   expect(screen.queryByText(/The payout was not recorded/)).toBeNull();
 });
+
+it("takes the settled figures from the re-read, not the ones the panel priced before the write", async () => {
+  // The money half of the same defect. The amount cell is priced from the settled and
+  // base figures, so a re-read that refreshed the case row but left those two behind
+  // would show a figure the server no longer agrees with - on the panel whose whole job
+  // is naming the amount a person is about to hand over.
+  getMock
+    .mockResolvedValueOnce(body(handCase(), { refundSettledMinor: 0, refundSettledBaseMinor: 0 }))
+    .mockResolvedValueOnce(
+      body(handCase({ refundStatus: "manual_settled" }), {
+        refundSettledMinor: 125000,
+        refundSettledBaseMinor: 0,
+        reopen: { available: true, refusal: null },
+      })
+    );
+  postMock.mockResolvedValue({ data: {} });
+
+  render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
+  await waitFor(() => expect(screen.getByText("1,250.00 EGP")).toBeTruthy());
+  await payByHand();
+
+  // The fresh read says the whole decision has settled since it was made, so there is
+  // nothing left to pay by hand - the figure the panel priced before the write is gone.
+  await waitFor(() => expect(screen.getByText("No hand payout")).toBeTruthy());
+  expect(screen.queryByText("1,250.00 EGP")).toBeNull();
+});
+
+it("takes the settled stamp from the re-read too, on a row that has no base figure", async () => {
+  // A row written before the base existed is priced from its own stamps: a settle that
+  // lands after the decision makes it unprovable. That answer lives in `settledAt`, so a
+  // re-read that dropped it would leave the panel pricing a row the server now calls
+  // unprovable as though it were still payable.
+  getMock
+    .mockResolvedValueOnce(body(handCase(), { refundSettledMinor: 0 }))
+    .mockResolvedValueOnce(
+      body(handCase({ refundStatus: "manual_settled" }), {
+        refundSettledMinor: 0,
+        refundSettledAt: "2026-12-10T01:00:00.000Z",
+        reopen: { available: true, refusal: null },
+      })
+    );
+  postMock.mockResolvedValue({ data: {} });
+
+  render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
+  await waitFor(() => expect(screen.getByText("1,250.00 EGP")).toBeTruthy());
+  await payByHand();
+
+  await waitFor(() => expect(screen.getByText("Unprovable")).toBeTruthy());
+  expect(screen.queryByText("1,250.00 EGP")).toBeNull();
+});
