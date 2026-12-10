@@ -64,7 +64,7 @@ const ITEMS = [{ productId: "p1", quantity: 2 }];
 describe("cancelOrderClaim", () => {
   it("restocks and releases the redemption for an order whose completion ran", async () => {
     const { tx, calls } = fakeTx({ redemptions: [{ id: "r1", couponId: "c1", createdAt: new Date() }] });
-    const order = { id: "o1", status: "Paid", couponCode: "CODE", userId: "u1", total: 450 };
+    const order = { id: "o1", status: "Paid", stateVersion: 1, couponCode: "CODE", userId: "u1", total: 450 };
 
     const result = await cancelOrderClaim(tx, order, ITEMS, { unitsAlreadyReturned: false });
 
@@ -81,7 +81,7 @@ describe("cancelOrderClaim", () => {
 
   it("restocks nothing and touches no redemption for an order that never completed", async () => {
     const { tx, calls } = fakeTx({ redemptions: [{ id: "r1", couponId: "c1", createdAt: new Date() }] });
-    const order = { id: "o1", status: "pending_payment", couponCode: "CODE", userId: "u1", total: 450 };
+    const order = { id: "o1", status: "pending_payment", stateVersion: 1, couponCode: "CODE", userId: "u1", total: 450 };
 
     const result = await cancelOrderClaim(tx, order, ITEMS, { unitsAlreadyReturned: true });
 
@@ -98,7 +98,7 @@ describe("cancelOrderClaim", () => {
     // An order row with no buyer on it still names the coupon: the row written for this order is this
     // order's to give back. The allowance below is per buyer and simply does nothing without one.
     const { tx, calls } = fakeTx({ redemptions: [{ id: "r1", couponId: "c1", createdAt: new Date() }] });
-    const order = { id: "o1", status: "Paid", couponCode: "CODE", total: 450 };
+    const order = { id: "o1", status: "Paid", stateVersion: 1, couponCode: "CODE", total: 450 };
 
     await cancelOrderClaim(tx, order, ITEMS, { unitsAlreadyReturned: false });
 
@@ -112,7 +112,7 @@ describe("cancelOrderClaim", () => {
   it("answers false when the claim lost, before any of the giving back", async () => {
     const { tx, calls } = fakeTx();
     tx.orders.updateMany = async () => ({ count: 0 });
-    const order = { id: "o1", status: "Paid", total: 450 };
+    const order = { id: "o1", status: "Paid", stateVersion: 1, total: 450 };
 
     const result = await cancelOrderClaim(tx, order, ITEMS, { unitsAlreadyReturned: false });
 

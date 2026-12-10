@@ -87,7 +87,12 @@ import {
   type ReinstatedWallet,
 } from "../../utils/chargeback-reinstated-notice";
 import { LEDGER_DIRECTION, refundEventIdOf } from "@packages/utils/seller-ledger";
-import { deliveryStepEventKind, recordOrderEvent, withOrderEvent } from "../../utils/order-events";
+import {
+  deliveryStepEventKind,
+  positionedDiscriminator,
+  recordOrderEvent,
+  withOrderEvent,
+} from "../../utils/order-events";
 
 // A charge's refunds, each with its own amount and the order it names.
 //
@@ -4215,7 +4220,10 @@ export const updateDeliveryStatus = async (
         actorId: asAdmin ? req.user?.id ?? null : req.seller?.id ?? null,
         // The step it moved from: a step can only be taken once, so this is what
         // makes a retried click the same fact rather than a second one.
-        discriminator: `from:${existingOrder.deliveryStatus ?? "none"}`,
+        discriminator: positionedDiscriminator(
+          `from:${existingOrder.deliveryStatus ?? "none"}`,
+          existingOrder.stateVersion ?? 0,
+        ),
         data: {
           from: existingOrder.deliveryStatus ?? null,
           estimatedDeliveryAt: promisedAt ? promisedAt.toISOString() : null,
@@ -4412,7 +4420,7 @@ export const resolveDeliveryDispute = async (
             kind: "dispute_resolved",
             actorType: "admin",
             actorId: req.user?.id ?? null,
-            discriminator: resolution,
+            discriminator: positionedDiscriminator(resolution, order.stateVersion ?? 0),
             data: { outcome: resolution === "delivered" ? "delivered" : "cancelled" },
           },
           {
@@ -6445,7 +6453,7 @@ export const cancelOrder = async (
                 kind: "cancellation_reverted",
                 actorType: "admin",
                 actorId: req.user?.id ?? null,
-                discriminator: `undo:${order.status}`,
+                discriminator: positionedDiscriminator(`undo:${order.status}`, order.stateVersion ?? 0),
                 data: { status: order.status, deliveryStatus: order.deliveryStatus ?? null },
               },
               {

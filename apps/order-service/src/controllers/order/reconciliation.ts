@@ -41,7 +41,7 @@ import { providerRefundWrite } from "../../utils/reconciliation-refund-write";
 import { syncSellerLedgerInTransaction } from "../../utils/seller-ledger-write";
 import { releaseRefundedMinor } from "../../utils/order-refund-record";
 import { tellSellerChargebackClosedOrder } from "../../utils/seller-chargeback-close-notice";
-import { recordOrderEvent } from "../../utils/order-events";
+import { positionedDiscriminator, recordOrderEvent } from "../../utils/order-events";
 
 const logger = createLogger("order-service");
 
@@ -189,7 +189,7 @@ export const clearReconciliation = async (
             kind: "order_closed",
             actorType: "admin",
             actorId: req.user.id,
-            discriminator: `close:${order.status}`,
+            discriminator: positionedDiscriminator(`close:${order.status}`, order.stateVersion ?? 0),
             data: { reason: reason.slice(0, 500) },
           },
           {

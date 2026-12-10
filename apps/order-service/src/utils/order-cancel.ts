@@ -17,7 +17,7 @@
 import { unset } from "@packages/libs/mongo/unset";
 import { createLogger } from "@packages/libs/logs/structured-logger";
 import type { OrderEventActor } from "@packages/utils/order-state";
-import { recordOrderEvent } from "./order-events";
+import { positionedDiscriminator, recordOrderEvent } from "./order-events";
 import {
   CHARGEBACK_LOSS_NO_REFUND_NOTE,
   chargebackLossAbsentWhere,
@@ -44,6 +44,16 @@ export type CancelableOrder = {
   // a lost payment owes nothing, so the claim must not queue a refund on it.
   chargebackLostAt?: Date | string | null;
   chargebackLostMinor?: number | null;
+  /**
+   * The order's position in its own event log, read with the row.
+   *
+   * The claim's key names the transition, and a transition is only a fact at a
+   * position: the same status can be cancelled, reverted and cancelled again, and a
+   * key without the position makes the second cancellation look like a retry of the
+   * first and drops it. See `positionedDiscriminator` in order-events.ts for why the
+   * value is checked rather than trusted.
+   */
+  stateVersion?: number | null;
 };
 
 /**
@@ -156,9 +166,13 @@ export const cancelOrderClaim = async (
       actorType: options.eventActor ?? (options.asAdmin ? "admin" : "buyer"),
       actorId: options.operatorId ?? null,
       // A cancellation can only be claimed from the status it read, so the status
-      // is the discriminator: a retried request finds its own event and moves
-      // nothing, and a second cancellation is refused by the claim regardless.
-      discriminator: `from:${order.status}`,
+      // is the discriminator - and the order's position, because the status alone is
+      // not the identity of the fact. An order cancelled, reverted by a provider that
+      // refused the refund, and cancelled again is two cancellations, and a key built
+      // from the status alone made the second one read as a retry of the first: the
+      // courtesy read answered count 0 and the route refused a cancellation that used
+      // to work.
+      discriminator: positionedDiscriminator(`from:${order.status}`, order.stateVersion ?? 0),
       data: {
         from: order.status,
         deliveryStatus: order.deliveryStatus ?? null,

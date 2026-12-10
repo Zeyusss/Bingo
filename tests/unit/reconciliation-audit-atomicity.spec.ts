@@ -167,6 +167,7 @@ const callLostChargeback = async () => {
 const stampedOrder = (over: Record<string, any> = {}) => ({
   id: ORDER_ID,
   status: "abandoned",
+  stateVersion: 1,
   sessionId: "session-1",
   shopId: "shop-1",
   userId: "buyer-1",
@@ -183,6 +184,7 @@ const stampedOrder = (over: Record<string, any> = {}) => ({
 const lostChargebackOrder = (over: Record<string, any> = {}) => ({
   id: ORDER_ID,
   status: "Paid",
+  stateVersion: 1,
   shopId: "shop-1",
   userId: "buyer-1",
   isDeleted: false,

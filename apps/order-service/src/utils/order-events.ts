@@ -92,6 +92,48 @@ export const orderEventKey = (event: {
 }): string => `${event.kind}:${event.orderId}:${event.discriminator}`;
 
 /**
+ * A discriminator that names the position the fact was recorded at, not only the
+ * state it moved from.
+ *
+ * `from:<status>` is not the identity of a fact. Two transitions of the same kind
+ * from the same state are two different facts, and a key built from the state alone
+ * makes the second one look like a retry of the first: the courtesy read in
+ * `recordOrderEvent` finds the earlier row and returns count 0, so the columns never
+ * move and the fact is dropped. It is reachable through this chain's own undo - a
+ * cancellation reverted to the state it was claimed from, then cancelled again - and
+ * a dropped fact leaves no drift, so the nightly replay cannot see it.
+ *
+ * The position is `orders.stateVersion`, which is the order's place in its own log:
+ * `recordOrderEvent` increments it in the same `updateMany` as the projection data, so
+ * a write that moves the columns and a write that moves the version cannot come apart,
+ * and the event's `seq` is that value after the write. It only ever increments.
+ *
+ * A row that predates the column answers `undefined`, because Prisma does not apply a
+ * schema default on read - and `$inc` starts such a row at 1. That is a real state and
+ * it means position 0: an order with no events behind it. So the fallback is `?? 0`
+ * and it is written at the call site's value, never left to the template string.
+ *
+ * Everything else is checked rather than trusted. A value that is present but not a
+ * finite non-negative integer is a caller defect, and keying on it would put
+ * "vundefined" or "vNaN" into every key at every position - the same collision this
+ * function exists to remove, wearing a number, and nothing downstream reads a key, so
+ * it would never surface. That case throws.
+ */
+export const positionedDiscriminator = (discriminator: string, stateVersion: unknown): string => {
+  if (stateVersion === undefined || stateVersion === null) return `${discriminator}:v0`;
+  if (
+    typeof stateVersion !== "number" ||
+    !Number.isInteger(stateVersion) ||
+    stateVersion < 0
+  ) {
+    throw new Error(
+      `order event key ${discriminator} needs the order's stateVersion, got ${String(stateVersion)}`,
+    );
+  }
+  return `${discriminator}:v${stateVersion}`;
+};
+
+/**
  * The model this writer is about to reach for, or a sentence that says which one
  * the fake is missing.
  *

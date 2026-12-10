@@ -62,6 +62,7 @@ const STAMP = new Date("2026-12-06T08:00:00.000Z");
 const stampedOrder = (over: Record<string, any> = {}) => ({
   id: "order-1",
   status: "abandoned",
+  stateVersion: 1,
   sessionId: "session-1",
   shopId: "shop-1",
   userId: "buyer-1",

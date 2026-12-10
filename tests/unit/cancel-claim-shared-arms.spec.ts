@@ -22,6 +22,7 @@ import { unset } from "../../packages/libs/mongo/unset";
 const order = {
   id: "order-1",
   status: "pending_payment",
+  stateVersion: 1,
   deliveryStatus: "Ordered",
   refundedMinor: 0,
   total: 300,

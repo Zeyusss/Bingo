@@ -192,6 +192,7 @@ const paidOrder = (extra: Record<string, any> = {}) => ({
   userId: "buyer-1",
   isDeleted: false,
   status: "Paid",
+  stateVersion: 1,
   total: 100,
   paymentMethod: "Credit Card",
   paymentIntentId: "pi_1",

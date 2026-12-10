@@ -65,6 +65,7 @@ const disputed = {
   id: "o1",
   userId: "buyer-1",
   status: "Pending",
+  stateVersion: 1,
   paymentMethod: "Cash on Delivery",
   deliveryStatus: "Delivered",
   deliveryDisputedAt: new Date(),
