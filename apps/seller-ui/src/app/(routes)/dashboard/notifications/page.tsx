@@ -370,7 +370,7 @@ export default function SellerNotificationsPage() {
                             <span className="w-2 h-2 bg-blue-500 rounded-full"></span>
                           )}
                         </div>
-                        <p className="text-gray-600 mb-2 line-clamp-2">
+                        <p className="text-gray-600 mb-2">
                           {notification.message}
                         </p>
                         <div className="flex items-center gap-4 text-sm text-gray-500">
