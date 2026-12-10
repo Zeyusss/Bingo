@@ -38,6 +38,7 @@ import { ADMIN_CASE_LIMIT, CASE_BUYER_LIMIT, CASE_SELLER_LIMIT } from "../../app
 import {
   caseAdminRateLimiter,
   caseBuyerRateLimiter,
+  caseReadRateLimiter,
   caseSellerRateLimiter,
   refundQueueAdminRateLimiter,
 } from "../../apps/order-service/src/routes/order.routes";
@@ -270,7 +271,12 @@ describe("the buyer and seller case limiters", () => {
       ['"/help-request", isAuthenticated', "caseBuyerRateLimiter"],
       ['"/help-request/:orderId"', "caseBuyerRateLimiter"],
       ['"/cases", isAuthenticated, hasUserAccount', "caseBuyerRateLimiter"],
-      ['"/cases/:orderId"', "caseBuyerRateLimiter"],
+      // The case read picks its bucket at the call: an admin spends the admin read
+      // allowance and everyone else spends the buyer's. The scanner can only see the name
+      // on the registration, so what it pins here is that a limiter is on the route; which
+      // bucket that limiter chooses is the case below, and the behavioural cases in
+      // case-read-buckets.spec.ts.
+      ['"/cases/:orderId"', "caseReadRateLimiter"],
       ['"/seller/help-requests"', "caseSellerRateLimiter"],
       ['"/seller/help-requests/:id/answer"', "caseSellerRateLimiter"],
     ] as const) {
@@ -279,5 +285,24 @@ describe("the buyer and seller case limiters", () => {
       const chain = routes.slice(at, routes.indexOf(");", at));
       expect(chain).toContain(limiter);
     }
+  });
+
+  it("spends the buyer's bucket on the case read when the caller is not an admin", async () => {
+    // The route row above stopped naming caseBuyerRateLimiter when the read got a
+    // dispatcher, so the buyer's allowance needs a case of its own: a non-admin read over
+    // the buyer ceiling is refused in the buyer's words, not the admin's.
+    db.incr.mockResolvedValueOnce(CASE_BUYER_LIMIT.max + 1);
+    const res = makeRefusalRes();
+    const next = jest.fn();
+    await caseReadRateLimiter(
+      { user: { id: "buyer-1" }, ip: "10.0.0.7", socket: {}, headers: {} } as any,
+      res,
+      next,
+    );
+    expect(res.status).toHaveBeenCalledWith(429);
+    expect(res.send).toHaveBeenCalledWith(
+      expect.objectContaining({ message: CASE_BUYER_LIMIT.message }),
+    );
+    expect(next).not.toHaveBeenCalled();
   });
 });
