@@ -17,6 +17,9 @@ jest.mock("@packages/libs/prisma", () => ({
 jest.mock("../../apps/product-service/src/services/abandoned-cart.service", () => ({
   __esModule: true,
   optOutOfCartEmails: jest.fn(async () => undefined),
+  // The GET reads the opt-out state before it renders (row 1691, second half). These
+  // cases are about the ask, so the buyer here has not opted out.
+  hasOptedOut: jest.fn(async () => false),
 }));
 
 import crypto from "crypto";

@@ -1,8 +1,10 @@
 import { Request, Response } from 'express';
-import { isValidUnsubscribeToken } from '@packages/utils/unsubscribe-token';
+import { isAuthenticUnsubscribeToken, isValidUnsubscribeToken } from '@packages/utils/unsubscribe-token';
 import {
   sendInvalidLinkPage,
   sendUnsubscribeFailedPage,
+  sendAlreadyUnsubscribedPage,
+  type InvalidLinkState,
   sendUnsubscribedPage,
   sendUnsubscribePage,
   confirmForm,
@@ -16,6 +18,7 @@ import {
   sendAbandonedCartEmail,
   trackAbandonedCart,
   optOutOfCartEmails,
+  hasOptedOut,
   removeAbandonedCartRecord,
   type AbandonedCartEmailResult
 } from '../services/abandoned-cart.service';
@@ -703,12 +706,49 @@ const readUnsubscribeLinkFields = (req: any): { userId: string; token: string } 
   return { userId: field("userId"), token: field("token") };
 };
 
-// GET: ask, do not write. Every link in every email already sent points here,
-// so it has to keep answering for old links - it just stops acting on them.
+// The opt-out state, for the pages that describe it. Three answers, because a page that
+// cannot read the record must not guess in either direction.
+//
+// Called only when the request's token has verified, and that ordering is the point: the
+// state is a fact about one account, and reading it for an id nobody has vouched for would
+// let anyone with a well-formed id and a tampered token learn whether that account has
+// opted out. The signature check is what makes the id trustworthy; the expiry check is a
+// separate question, and an expired but authentic link still earns the read.
+const readUnsubscribeState = async (userId: string): Promise<InvalidLinkState> => {
+  try {
+    return (await hasOptedOut(userId)) ? "opted-out" : "still-subscribed";
+  } catch (error) {
+    // The read and the write share one record, so a failed read usually means a failed
+    // write: the confirm page's POST then answers with the failed page, which is true.
+    const message = error instanceof Error ? error.message : 'unknown error';
+    console.error('unsubscribe link state read failed:', message);
+    return "unknown";
+  }
+};
+
+// GET: read the state and say the true thing. Every link in every email already sent
+// points here, so it has to keep answering for old links - it just stops acting on them.
+//
+// Row 1691, second half: this used to ask everyone. Someone whose reminders had already
+// stopped read "Stop cart reminder emails?" and was offered a button to stop what had
+// stopped - a page describing an action as pending when nothing was pending, with a
+// write behind the only control on it. The state is read here and the page answers for
+// it; nothing on this path writes.
 export const unsubscribeByLinkController = async (req: any, res: Response) => {
   const { userId, token } = readUnsubscribeLinkFields(req);
-  if (!/^[0-9a-fA-F]{24}$/.test(userId) || !isValidUnsubscribeToken(userId, token)) {
-    return sendInvalidLinkPage(res);
+  const wellFormedId = /^[0-9a-fA-F]{24}$/.test(userId);
+  // The invalid-link page needs the state too - it used to tell everyone they were "still
+  // getting cart reminder emails", and the person most likely to reach it is someone who
+  // opted out and clicked an older link. So the state is read for an expired link as well
+  // as a live one, but only once the signature has vouched for the id: a tampered token
+  // gets the neutral sentence and no read at all.
+  const authentic = wellFormedId && isAuthenticUnsubscribeToken(userId, token);
+  const state = authentic ? await readUnsubscribeState(userId) : "unknown";
+  if (!wellFormedId || !isValidUnsubscribeToken(userId, token)) {
+    return sendInvalidLinkPage(res, state);
+  }
+  if (state === "opted-out") {
+    return sendAlreadyUnsubscribedPage(res);
   }
   return sendUnsubscribePage(res, "Stop cart reminder emails?", confirmForm(userId, token));
 };
@@ -716,9 +756,16 @@ export const unsubscribeByLinkController = async (req: any, res: Response) => {
 // POST: the only place a link writes the opt-out.
 export const confirmUnsubscribeByLinkController = async (req: any, res: Response) => {
   const { userId, token } = readUnsubscribeLinkFields(req);
+  const wellFormedId = /^[0-9a-fA-F]{24}$/.test(userId);
   try {
-    if (!/^[0-9a-fA-F]{24}$/.test(userId) || !isValidUnsubscribeToken(userId, token)) {
-      return sendInvalidLinkPage(res);
+    if (!wellFormedId || !isValidUnsubscribeToken(userId, token)) {
+      // The page this returns says something about whether emails are arriving, so it
+      // reads the state - but only behind the signature, for the same reason the GET does.
+      const authentic = wellFormedId && isAuthenticUnsubscribeToken(userId, token);
+      return sendInvalidLinkPage(
+        res,
+        authentic ? await readUnsubscribeState(userId) : "unknown",
+      );
     }
     await optOutOfCartEmails(userId);
     return sendUnsubscribedPage(res);
@@ -727,7 +774,9 @@ export const confirmUnsubscribeByLinkController = async (req: any, res: Response
     // by the logger service: log the message, not the object.
     const message = error instanceof Error ? error.message : 'unknown error';
     console.error('unsubscribe-by-link error:', message);
-    return sendUnsubscribeFailedPage(res);
+    // The write failed, so nothing here knows the state: read it, and answer for it. The
+    // token verified before the write was attempted, so the id is vouched for.
+    return sendUnsubscribeFailedPage(res, await readUnsubscribeState(userId));
   }
 };
 

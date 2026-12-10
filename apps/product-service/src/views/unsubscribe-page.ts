@@ -68,28 +68,97 @@ export const sendUnsubscribePage = (
         BODY_CLOSE,
     );
 
-export const sendInvalidLinkPage = (res: Response): Response =>
+// Row 1691, third reading: this page ended "or turn them off from your account", the
+// same promise the success page made and the product does not keep. There is no opt-in
+// anywhere in the tree - optOutOfCartEmails only ever sets the flag true, the router
+// publishes no route that clears it, no screen in any app calls one, and deleting the
+// cart record is not a way back either (removeAbandonedCartRecord keeps a row that
+// carries an opt-out and only resets its counters). The route that does work is the one
+// this page already names: a fresh link in the newest reminder email. That half stays.
+//
+// The first half was worse than the promise: "you are still getting cart reminder emails"
+// asserted a state this page never read, and the person most likely to see it is exactly
+// the one it was wrong about - someone who opted out and then clicked an older link. The
+// sentence now comes from the answer, and there is a third sentence for the case where
+// the answer did not arrive, because a page that cannot tell must not guess in either
+// direction.
+export type InvalidLinkState = "opted-out" | "still-subscribed" | "unknown";
+
+const INVALID_LINK_BODY: Record<InvalidLinkState, string> = {
+  "still-subscribed":
+    "Nothing has changed, and you are still getting cart reminder emails. If you want to stop them, open the newest reminder email and use the link in it.",
+  "opted-out":
+    "Cart reminder emails are already turned off for your account, so nothing has changed. Order confirmations and delivery updates are unaffected.",
+  // The read failed. Nothing about whether emails are arriving can be said, so nothing is:
+  // the route that works is still named, and "nothing has changed" is true of every state
+  // because this path writes nothing.
+  unknown:
+    "Nothing has changed. If you want to stop cart reminder emails, open the newest reminder email and use the link in it.",
+};
+
+export const sendInvalidLinkPage = (
+  res: Response,
+  state: InvalidLinkState = "unknown",
+): Response =>
   sendUnsubscribePage(
     res,
     "This unsubscribe link is invalid or has expired",
-    PARA +
-      "Nothing has changed, and you are still getting cart reminder emails. If you want to stop them, open the newest reminder email and use the link in it, or turn them off from your account.</p>",
+    PARA + INVALID_LINK_BODY[state] + "</p>",
   );
 
 export const sendUnsubscribedPage = (res: Response): Response =>
   sendUnsubscribePage(
     res,
     "You are unsubscribed from cart reminder emails",
+    // Row 1691, third reading: this used to end "and you can turn the reminders back on
+    // from your account at any time", and no such control exists. The only writer of
+    // emailOptOut is optOutOfCartEmails, which sets it true, and nothing in any app calls
+    // it with false or renders a switch for it. A page that names a door the product does
+    // not have sends the person looking for a setting that was never built.
     PARA +
-      "We will not send you reminders about items left in your cart. Order confirmations and delivery updates are unaffected, and you can turn the reminders back on from your account at any time.</p>",
+      "We will not send you reminders about items left in your cart. Order confirmations and delivery updates are unaffected.</p>",
   );
 
-export const sendUnsubscribeFailedPage = (res: Response): Response =>
+// Row 1691, second half: the person who is already out.
+//
+// The GET used to ask everyone, including someone whose reminders had already stopped -
+// the page read no state at all. Asking them to confirm stopping something that has
+// stopped is the same lie in the other direction: it reads as an action still pending,
+// and the only thing it offers is a button that would write again. This page says the
+// true thing and offers nothing to press: no form, no button, no link back into the
+// write path, and no promise of a way back that the product does not have.
+export const sendAlreadyUnsubscribedPage = (res: Response): Response =>
+  sendUnsubscribePage(
+    res,
+    "You are already unsubscribed",
+    PARA +
+      "Cart reminder emails are already turned off for your account, so there is nothing to confirm and following this link again will not change anything. Order confirmations and delivery updates are unaffected.</p>",
+  );
+
+// Row 1691, fourth reading: this page said "so you are still getting cart reminder
+// emails" to everyone, and the POST never read the state either - the write it was
+// reporting on had just failed, so it knew nothing at all. Someone who opted out months
+// ago and clicked an old link was told, on the page that exists to apologise, that the
+// thing they had done had not worked. It answers for the state now, with the same three
+// answers as the invalid page and one more thing to say when the answer is opted-out:
+// there is nothing to try again.
+const FAILED_BODY: Record<InvalidLinkState, string> = {
+  "still-subscribed":
+    "We could not save your choice, so you are still getting cart reminder emails. Please try the link again in a moment.",
+  "opted-out":
+    "Cart reminder emails are already turned off for your account, so there is nothing to save. Order confirmations and delivery updates are unaffected.",
+  unknown:
+    "We could not save your choice, and we could not check your email settings just now. Please try the link again in a moment.",
+};
+
+export const sendUnsubscribeFailedPage = (
+  res: Response,
+  state: InvalidLinkState = "unknown",
+): Response =>
   sendUnsubscribePage(
     res,
     "Something went wrong",
-    PARA +
-      "We could not save your choice, so you are still getting cart reminder emails. Please try the link again in a moment.</p>",
+    PARA + FAILED_BODY[state] + "</p>",
     500,
   );
 
