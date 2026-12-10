@@ -16,6 +16,20 @@ import type { WithdrawalStatus } from "./seller-withdrawal";
 export const WITHDRAWAL_ACTIONS = ["approve", "decline", "cancel", "pay", "fail"] as const;
 export type WithdrawalAction = (typeof WITHDRAWAL_ACTIONS)[number];
 
+/**
+ * The word for an action once it has been done: "cannot be cancelled", not "cannot be
+ * canceld". A map rather than a suffix, because "cancel" + "d" is what the suffix
+ * produced on a money refusal, and the next verb someone adds is how that happened. The
+ * Record type makes the compiler refuse a verb with no word here.
+ */
+export const ACTION_DONE: Record<WithdrawalAction, string> = {
+  approve: "approved",
+  decline: "declined",
+  cancel: "cancelled",
+  pay: "paid",
+  fail: "failed",
+};
+
 /** The one state each action may be taken from. Not a list: a legal state, and nothing else. */
 export const ACTION_SOURCE: Record<WithdrawalAction, WithdrawalStatus> = {
   approve: "pending",
@@ -129,7 +143,7 @@ export const decideWithdrawal = (input: WithdrawalDecisionInput): WithdrawalDeci
     return {
       ok: false,
       status: 409,
-      message: `This request is ${sentence(status)}, so it cannot be ${action === "pay" ? "paid" : `${action}d`}. Nothing was changed.`,
+      message: `This request is ${sentence(status)}, so it cannot be ${ACTION_DONE[action]}. Nothing was changed.`,
     };
   }
   if (input.actor !== ACTION_ACTOR[action]) {
@@ -147,7 +161,7 @@ export const decideWithdrawal = (input: WithdrawalDecisionInput): WithdrawalDeci
     return {
       ok: false,
       status: 409,
-      message: `This request is ${sentence(status)}, so it cannot be ${action === "pay" ? "paid" : `${action}d`}. Nothing was changed.`,
+      message: `This request is ${sentence(status)}, so it cannot be ${ACTION_DONE[action]}. Nothing was changed.`,
     };
   }
 

@@ -5,6 +5,8 @@
 // them is a conditional update on the state read, so the rule below is what decides, and a
 // legal move missing here is a payout nobody can complete.
 import {
+  ACTION_ACTOR,
+  ACTION_DONE,
   ACTION_SOURCE,
   ACTION_TARGET,
   WITHDRAWAL_ACTIONS,
@@ -318,5 +320,40 @@ describe("the money a decision may not move", () => {
     expect(COUNTED_TOWARD_CAPS).not.toContain("paid");
     expect(COUNTED_TOWARD_CAPS).not.toContain("failed");
     expect(COUNTED_TOWARD_CAPS).toContain("pending");
+  });
+});
+
+// A refusal is read by a seller, so its verb has to be a word. The sentence used to be
+// built as ${action}d, which read "cannot be canceld" on a money refusal - live, at
+// 6c7cf3b0 - while decline and approve came out right by luck and pay was special-cased.
+describe("the verb in a refusal", () => {
+  it("names every action's past tense, and cancel is cancelled", () => {
+    // The map is what the sentence reads from, so a verb added to the actions without a
+    // word here is a compile error rather than a misspelling a seller has to read.
+    expect(ACTION_DONE).toEqual({
+      approve: "approved",
+      decline: "declined",
+      cancel: "cancelled",
+      pay: "paid",
+      fail: "failed",
+    });
+  });
+
+  it("reads as a word for every action, not as the action with a d on the end", () => {
+    for (const action of WITHDRAWAL_ACTIONS) {
+      // A legal state the action may not be taken from, with the actor that may take it,
+      // so every one of them reaches the sentence rather than an earlier refusal.
+      const status = ACTION_SOURCE[action] === "pending" ? "paid" : "pending";
+      const decision = decideWithdrawal({
+        action,
+        actor: ACTION_ACTOR[action],
+        status,
+        now: new Date("2026-12-10T12:00:00Z"),
+      } as any);
+      expect(decision.ok).toBe(false);
+      const message = (decision as any).message as string;
+      expect(message).toContain(`so it cannot be ${ACTION_DONE[action]}.`);
+      expect(message).not.toContain("canceld");
+    }
   });
 });
