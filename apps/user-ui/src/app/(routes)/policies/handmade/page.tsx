@@ -87,11 +87,11 @@ export default function Home() {
           <p className="text-gray-500 text-[16px] ml-4">-Handmade on Bingo is a spectrum. On one end, we have makers — sellers who are literally making their items with their own hands (or tools).<br />&nbsp; On the other end, we have designers — sellers who design their items but rely entirely on outside assistance or another business to help physically<br />&nbsp;&nbsp; produce them. Many handmade sellers fall in the middle of the spectrum because they are both making and designing their items.</p><br/>
       <p className="text-gray-500 text-[16px] ml-4">-Regardless of where you fall on this spectrum, you must be transparent about who is helping you and how your items are being made. Everything listed <br />&nbsp;&nbsp;as handmade must be made and/or designed by you, the seller. Reselling is prohibited in the handmade category. You may also have shop members who<br />&nbsp; help you run your business, as long as you, the seller, are making and/or designing your items.</p><br/>
       {/* <strong>Makers</strong> */}
-      < strong className="text-gray-700 ml-6 text-bold text-[18px]">Makers</strong>
+      < strong className="text-gray-700 ml-6 font-bold text-[18px]">Makers</strong>
       <br/>
       <p className="text-gray-500 text-[16px] ml-4">-A maker is a seller who is physically making the items listed for sale in their Bingo shop. A maker might design their items in addition to making them,<br />&nbsp; or they might follow a pattern or template that they did not design. Regardless, makers must be creating their items with their own hands (or tools).</p><br/><br/>
       {/* <strong>Designers</strong> */}
-      < strong className="text-gray-700 ml-6 text-bold text-[18px]">Designers</strong>
+      < strong className="text-gray-700 ml-6 font-bold text-[18px]">Designers</strong>
       <br/>
       <p className="text-gray-500 text-[16px] ml-4">-A designer is a seller who has come up with an original design, pattern, sketch, template, prototype, or plan to be produced by in-house shop members<br />&nbsp; or a production partner. Simple customization, such as selecting colors, shapes, or choosing from ready-made options is not considered design on Bingo.
 <br />&nbsp;If you are a designer and you are using a production partner to help make your items, you must also disclose information about your production partner <br />&nbsp; in your listings. A production partner is anyone (who’s not a part of your Bingo shop) who helps you physically produce your items.

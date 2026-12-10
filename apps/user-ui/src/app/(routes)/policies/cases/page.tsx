@@ -130,7 +130,7 @@ Here are a couple of things to keep in mind:
   <h1 className="text-gray-700 text-[18px]  text-semibold">
   Orders That Don’t Meet Program Standards
 </h1>
-<strong><h1 className="text-gray-700 text-[18px]  text-bold">A. Items Delivered on Time</h1></strong>
+<strong><h1 className="text-gray-700 text-[18px]  font-bold">A. Items Delivered on Time</h1></strong>
 
 <h4  className="text-gray-500 ml-2">Processing and Delivery Requirements</h4>
 <p className="text-gray-500 ml-2">-Items must be shipped within the seller’s stated processing times and delivered to the address provided by the buyer at the time of purchase on Bingo. Updates to processing times or shipping address through informal channels will not qualify.</p>
@@ -140,9 +140,9 @@ Here are a couple of things to keep in mind:
 
 <strong> <h4  className="text-gray-700 ml-2 text-[18px]">--Exceptions</h4></strong> 
 <p  className="text-gray-500 ml-4">Items delayed due to events outside the seller’s control, such as carrier strikes, natural disasters, war, or similar force majeure events, as determined by Bingo, do not qualify for the Purchase Protection Program.</p>
-<strong><h1 className="text-gray-700 text-[18px]  text-bold">B. Undamaged Items and Packaging</h1></strong>
+<strong><h1 className="text-gray-700 text-[18px]  font-bold">B. Undamaged Items and Packaging</h1></strong>
 <p className="text-gray-500 text-[16px] ml-4">Items arrive undamaged, and are packaged to withstand handling in transit.</p>
- <strong><h1 className="text-gray-700 text-[18px]  text-bold">C. Items Match the Listing Description</h1></strong>
+ <strong><h1 className="text-gray-700 text-[18px]  font-bold">C. Items Match the Listing Description</h1></strong>
 <p className="text-gray-500 text-[16px] ml-4">Items received should not be significantly different from the listing description or photos. We may ask the buyer to provide us with documentation to demonstrate that the item is significantly different. Here are a few examples of qualifying scenarios:</p><br />
  <ul className="list-disc pl-5 text-gray-500 ml-4">
   <li>The item received is a different color, model, version, or size.</li>
@@ -159,7 +159,7 @@ Here are a couple of things to keep in mind:
 
 </div>
 <div>
-  <strong><h1 className="text-gray-700 text-[18px]  text-bold">Bingo’s Purchase Protection Program for Sellers:</h1></strong>
+  <strong><h1 className="text-gray-700 text-[18px]  font-bold">Bingo’s Purchase Protection Program for Sellers:</h1></strong>
   <p  className="text-gray-500 ml-4">Bingo’s Purchase Protection Program for Sellers helps qualified sellers to resolve eligible non-delivery, damaged, and not-as-described cases. We understand that things can still go wrong, even if a seller has taken all of the necessary steps to ensure a good buyer experience. In these cases, where an order meets all of our requirements, Bingo will refund buyers for orders (including shipping & taxes) and sellers will not be held responsible.</p>
 </div>
      

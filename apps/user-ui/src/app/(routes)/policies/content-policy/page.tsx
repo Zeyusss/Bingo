@@ -142,11 +142,11 @@ export default function Home() {
           <p className="text-gray-500 ml-4 text-[16px]">-Bingo’s marketplace presents unique challenges for content moderation detection and enforcement. These challenges include the breadth of Bingo’s <br />&nbsp;independent sellers’ offerings, the non-standardized nature of those items and the listing content used to describe them. Bingo iteratively updates its <br />&nbsp;tools, controls, and enforcement to increase their effectiveness and reach, but occasionally, inaccurate enforcement actions are taken, policies are updated <br />&nbsp;such that the enforcement outcomes change, or members have experienced extenuating circumstances. We provide routes to appeal for users whose <br />&nbsp;listings or accounts have been impacted by Bingo enforcement actions.</p>
        <br/> 
        {/* <strong>Listing</strong> */}
-       < strong className="text-gray-700 ml-6 text-bold text-[18px]">Listing:</strong>
+       < strong className="text-gray-700 ml-6 font-bold text-[18px]">Listing:</strong>
        <br/>
       <p className="text-gray-500 ml-6 text-[16px]">-Appeals for listing suspensions may be available in some cases.</p>
        <br/>
-       < strong className="text-gray-700 ml-6 text-bold text-[18px]">Account:</strong>
+       < strong className="text-gray-700 ml-6 font-bold text-[18px]">Account:</strong>
        {/* <strong>Account</strong> */}
        <br/>
       <p className="text-gray-500 ml-4 text-[16px]">-Accounts may be permanently or temporarily suspended.</p><br/>
