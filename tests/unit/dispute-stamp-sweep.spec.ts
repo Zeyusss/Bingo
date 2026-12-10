@@ -1,6 +1,7 @@
 import {
   DISPUTE_STAMP_SWEEP_PAGE,
   disputeStampSweepWhere,
+  disputeStatusIsWin,
   stampDisputesTheWebhookMissed,
 } from "../../apps/order-service/src/utils/dispute-stamp-sweep";
 import {
@@ -114,7 +115,7 @@ describe("the sweep that stamps a dispute the webhook missed", () => {
         updatedAt: now,
       },
     });
-    expect(result).toEqual({ looked: 1, stamped: 1, asked: 1 });
+    expect(result).toEqual({ looked: 1, stamped: 1, asked: 1, won: 0 });
     // The stamp is the whole point: the guard the payout routes ask now refuses the row.
     expect(
       handPayoutBlockedByDispute({
@@ -135,7 +136,46 @@ describe("the sweep that stamps a dispute the webhook missed", () => {
     // stops this row holding the head of every later page.
     expect(updateMany).toHaveBeenCalledTimes(1);
     expect(updateMany).toHaveBeenCalledWith(askedMark(["o1"]));
-    expect(result).toEqual({ looked: 1, stamped: 0, asked: 1 });
+    expect(result).toEqual({ looked: 1, stamped: 0, asked: 1, won: 0 });
+  });
+
+  it("stamps a lost dispute and leaves a won one alone", async () => {
+    const { deps, updateMany, list } = makeDeps(
+      [
+        { id: "o1", paymentIntentId: "pi_won", refundStatus: "manual" },
+        { id: "o2", paymentIntentId: "pi_lost", refundStatus: "manual" },
+      ],
+      { pi_won: { id: "dp_won", status: "won" }, pi_lost: { id: "dp_lost", status: "lost" } }
+    );
+    const result = await stampDisputesTheWebhookMissed(deps);
+
+    // The bank gave the money back on pi_won: no stamp, no loss, and a person is not sent
+    // to reconcile a payment that is fine.
+    const stampedIntents = updateMany.mock.calls
+      .map((call) => call[0])
+      .filter((args: any) => args.data?.needsReconciliationAt)
+      .map((args: any) => args.where.paymentIntentId);
+    expect(stampedIntents).toEqual(["pi_lost"]);
+    // And the won row is marked as asked instead of being re-asked every run.
+    expect(updateMany).toHaveBeenCalledWith(askedMark(["o1"]));
+    expect(list).toHaveBeenCalledTimes(2);
+    expect(result).toEqual({ looked: 2, stamped: 1, asked: 2, won: 1 });
+  });
+
+  it("still stamps a dispute the provider reports as open, and marks the row asked", async () => {
+    const { deps, updateMany } = makeDeps(
+      [{ id: "o1", paymentIntentId: "pi_1", refundStatus: "manual" }],
+      { pi_1: { id: "dp_1", status: "needs_response" } }
+    );
+    const result = await stampDisputesTheWebhookMissed(deps);
+
+    // An open dispute is the one the handler stamps on `charge.dispute.created`, and a
+    // delivery that never arrived leaves the same hole: the bank may take the money, so
+    // the row is held. Only a win is skipped.
+    expect(updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: chargebackLossStampWhere("pi_1", "dp_1") })
+    );
+    expect(result).toEqual({ looked: 1, stamped: 1, asked: 1, won: 0 });
   });
 
   it("keeps going when the provider cannot be read for one payment, and marks that row asked", async () => {
@@ -159,7 +199,7 @@ describe("the sweep that stamps a dispute the webhook missed", () => {
     expect(updateMany).toHaveBeenCalledTimes(2);
     expect(updateMany.mock.calls[0][0].data.chargebackDisputeId).toBe("dp_2");
     expect(updateMany).toHaveBeenCalledWith(askedMark(["o1"]));
-    expect(result).toEqual({ looked: 2, stamped: 1, asked: 2 });
+    expect(result).toEqual({ looked: 2, stamped: 1, asked: 2, won: 0 });
   });
 
   it("asks nobody when no row is queued", async () => {
@@ -167,6 +207,19 @@ describe("the sweep that stamps a dispute the webhook missed", () => {
     const result = await stampDisputesTheWebhookMissed(deps);
     expect(list).not.toHaveBeenCalled();
     expect(updateMany).not.toHaveBeenCalled();
-    expect(result).toEqual({ looked: 0, stamped: 0, asked: 0 });
+    expect(result).toEqual({ looked: 0, stamped: 0, asked: 0, won: 0 });
+  });
+});
+
+describe("which provider statuses are a win", () => {
+  it("reads the handler's three won statuses as a win and nothing else", () => {
+    expect(disputeStatusIsWin("won")).toBe(true);
+    expect(disputeStatusIsWin("warning_closed")).toBe(true);
+    expect(disputeStatusIsWin("prevented")).toBe(true);
+    expect(disputeStatusIsWin("lost")).toBe(false);
+    expect(disputeStatusIsWin("needs_response")).toBe(false);
+    expect(disputeStatusIsWin("under_review")).toBe(false);
+    expect(disputeStatusIsWin(null)).toBe(false);
+    expect(disputeStatusIsWin(undefined)).toBe(false);
   });
 });

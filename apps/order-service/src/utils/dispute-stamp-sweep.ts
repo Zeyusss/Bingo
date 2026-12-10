@@ -142,22 +142,68 @@ const disputeStampSweepPage = async (
 };
 
 /**
+ * Whether the provider's own status says the bank handed the money back.
+ *
+ * The three the dispute handler reads as a win on `charge.dispute.closed`
+ * (controllers/order/orders.ts, `won`): won, warning_closed (an inquiry that closed
+ * without a chargeback) and prevented (it never became one). The handler also reads
+ * `charge.dispute.funds_reinstated` as a win, which the sweep cannot see from a status
+ * alone - a reinstated dispute still reads whatever it read before - so a payment the
+ * provider reports as won here is one the sweep leaves alone, and one whose money came
+ * back through a reinstatement and still reads lost is stamped and left to the queue
+ * the way the handler leaves it.
+ *
+ * Anything else - open, under review, a closed status that is not a clear outcome - is
+ * not a win and keeps blocking, which is the handler's own default.
+ */
+export const disputeStatusIsWin = (status?: string | null): boolean =>
+  ["won", "warning_closed", "prevented"].includes(String(status ?? "").trim());
+
+/**
+ * The provider reader, or a refusal.
+ *
+ * `stripe.disputes` arrives through a cast (the job passes `(stripe as any).disputes`),
+ * so a client without that member - a different SDK shape, a stub in some configuration -
+ * type-checks and then throws on every payment: the per-payment catch would turn that
+ * into one warning per payment, every run, with nothing ever stamped and the run recorded
+ * as a success. A missing reader is not a provider failure and must not be read as one,
+ * so it is refused once, before anything is read or written, and the job records a failed
+ * run.
+ */
+const disputeReader = (deps: DisputeStampSweepDeps): DisputeStampSweepDeps["disputes"] => {
+  const reader = deps.disputes;
+  if (!reader || typeof reader.list !== "function") {
+    throw new Error(
+      "[dispute-stamp-sweep] the provider client carries no dispute reader (stripe.disputes.list is missing), so no payment on the page can be asked about and nothing would ever be stamped. Nothing was read and nothing was written."
+    );
+  }
+  return reader;
+};
+
+/**
  * Stamp the queued-refund orders whose payment has a dispute the handler never recorded.
  *
  * One provider call per distinct intent. A provider that cannot be read for one intent is
  * logged and skipped rather than failing the run: the other intents on the page are still
  * worth asking about, and the row keeps its place in the filter for a later run.
+ *
+ * Only a dispute the provider does not report as won is stamped. A won dispute is the
+ * one case where the stamp is wrong rather than late: the money came back, the refund is
+ * owed again, and a stamp would block the hand payout on a payment that is fine and send
+ * a person to reconcile it. The handler's win arm clears exactly this stamp
+ * (`chargebackWinClearData`), so a sweep that wrote it would be writing what the handler
+ * takes off.
  */
 export const stampDisputesTheWebhookMissed = async (
   deps: DisputeStampSweepDeps,
   options: { page?: number } = {}
-): Promise<{ looked: number; stamped: number; asked: number }> => {
+): Promise<{ looked: number; stamped: number; asked: number; won: number }> => {
   const page = options.page ?? DISPUTE_STAMP_SWEEP_PAGE;
   const now = deps.now ? deps.now() : new Date();
-  const disputes = deps.disputes;
+  const disputes = disputeReader(deps);
 
   const queued = await disputeStampSweepPage(deps, page);
-  if (queued.length === 0) return { looked: 0, stamped: 0, asked: 0 };
+  if (queued.length === 0) return { looked: 0, stamped: 0, asked: 0, won: 0 };
 
   // The provider is asked once per payment: orders of one intent share their disputes,
   // and a stamp is written by the payment, so one answer covers every order on it.
@@ -171,6 +217,7 @@ export const stampDisputesTheWebhookMissed = async (
 
   let stamped = 0;
   let asked = 0;
+  let won = 0;
   // The rows a run asked about and left in the filter. They are marked as asked in one
   // write at the end, which is what makes the next page start past them.
   const askedAndLeft: string[] = [];
@@ -195,6 +242,17 @@ export const stampDisputesTheWebhookMissed = async (
       askedAndLeft.push(...orderIds);
       continue;
     }
+    if (disputeStatusIsWin(dispute.status)) {
+      // The bank gave the money back: there is no loss to record and the refund is owed
+      // again, so the row is left exactly as it is and only marked as asked.
+      won += 1;
+      deps.logger.info(
+        `[dispute-stamp-sweep] payment ${intentId} carries dispute ${String(dispute.id)}, which the provider reports as won; nothing is stamped on it.`
+      );
+      askedAndLeft.push(...orderIds);
+      continue;
+    }
+
     // The handler's own where and its own data. Keyed by the payment, because the
     // provider reports a dispute against the charge and one payment can cover several
     // orders: stamping one of them would leave its siblings payable by hand.
@@ -242,7 +300,7 @@ export const stampDisputesTheWebhookMissed = async (
   }
 
   deps.logger.info(
-    `[dispute-stamp-sweep] ${queued.length} queued refund row(s), ${asked} payment(s) asked, ${stamped} order(s) stamped.`
+    `[dispute-stamp-sweep] ${queued.length} queued refund row(s), ${asked} payment(s) asked, ${stamped} order(s) stamped, ${won} payment(s) whose dispute was won.`
   );
-  return { looked: queued.length, stamped, asked };
+  return { looked: queued.length, stamped, asked, won };
 };
