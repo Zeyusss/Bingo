@@ -296,17 +296,33 @@ export const settlePendingRefund = async (
       refundStatus: 'refunded',
       refundedMinor: orderTotalMinor(order.total),
       refundOwedMinor: null,
-      refundSettledBaseMinor: null,
+      refundSettledBaseMinor: 0,
       refundNote: null,
       // The marker goes with the status. The provider answered for this order's own
       // total, which is the proof backfill-refund-settled.js demands and the only place
       // it exists; without it the row records the outcome and not the money, and the
       // hand payout is priced from the marker (caseHandRefundPrice), so the decision
-      // would be paid again over a refund that had already gone back. The base stays
-      // null: the cap is cleared here, so there is no cap for it to measure.
+      // would be paid again over a refund that had already gone back.
+      //
+      // The base is 0 here and not null, and this is the one write that departs from
+      // "a cleared cap clears its base with it". To caseHandRefundPrice a null base does
+      // not mean zero: it means the row was written before the column existed, and the
+      // whole marker is then read as money that settled before the decision. On a row this
+      // write has just settled that prices the entire decision as still owed, which is the
+      // double pay the marker was added to prevent - measured on the same row, base null
+      // answers owed 30000 and base 0 answers covered 30000. 0 states what is true of this
+      // write: the money arrived after any decision on the row, and the cap this clears goes
+      // in the same data, so nothing is left for a baseline to be a baseline of. A base and
+      // a live cap never coexist: every writer that sets a cap sets the base beside it
+      // (order-cancel.ts:190, this file:368 and :547, orders.ts:2367), and every other
+      // clear sets both to null.
       ...settledMarkerFor({
         currentMarker: order.refundSettledMinor,
-        statusBefore: order.refundStatus,
+        // "pending" is what this write finds, not what the row said when it was read:
+        // recordSettledRefund matches only a row whose status is still "pending", so a row
+        // that moved in the gap matches nothing and writes nothing. Taking this from the
+        // loaded row would let a stale read decide what the write means.
+        statusBefore: 'pending',
         amountMovedMinor: Math.max(
           0,
           orderTotalMinor(order.total) - Math.max(0, Math.round(Number(order.refundSettledMinor ?? 0)))
@@ -481,17 +497,33 @@ export const settlePendingRefund = async (
         refundStatus: 'refunded',
         refundedMinor: orderTotalMinor(order.total),
         refundOwedMinor: null,
-        refundSettledBaseMinor: null,
+        refundSettledBaseMinor: 0,
         refundNote: null,
         // The marker goes with the status. The provider answered for this order's own
         // total, which is the proof backfill-refund-settled.js demands and the only place
         // it exists; without it the row records the outcome and not the money, and the
         // hand payout is priced from the marker (caseHandRefundPrice), so the decision
-        // would be paid again over a refund that had already gone back. The base stays
-        // null: the cap is cleared here, so there is no cap for it to measure.
+        // would be paid again over a refund that had already gone back.
+        //
+        // The base is 0 here and not null, and this is the one write that departs from
+        // "a cleared cap clears its base with it". To caseHandRefundPrice a null base does
+        // not mean zero: it means the row was written before the column existed, and the
+        // whole marker is then read as money that settled before the decision. On a row this
+        // write has just settled that prices the entire decision as still owed, which is the
+        // double pay the marker was added to prevent - measured on the same row, base null
+        // answers owed 30000 and base 0 answers covered 30000. 0 states what is true of this
+        // write: the money arrived after any decision on the row, and the cap this clears goes
+        // in the same data, so nothing is left for a baseline to be a baseline of. A base and
+        // a live cap never coexist: every writer that sets a cap sets the base beside it
+        // (order-cancel.ts:190, this file:368 and :547, orders.ts:2367), and every other
+        // clear sets both to null.
         ...settledMarkerFor({
           currentMarker: order.refundSettledMinor,
-          statusBefore: order.refundStatus,
+          // "pending" is what this write finds, not what the row said when it was read:
+          // recordSettledRefund matches only a row whose status is still "pending", so a row
+          // that moved in the gap matches nothing and writes nothing. Taking this from the
+          // loaded row would let a stale read decide what the write means.
+          statusBefore: 'pending',
           amountMovedMinor: Math.max(
             0,
             orderTotalMinor(order.total) - Math.max(0, Math.round(Number(order.refundSettledMinor ?? 0)))

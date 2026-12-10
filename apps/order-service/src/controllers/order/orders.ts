@@ -2670,7 +2670,10 @@ export const createOrder = async (
         // about to pay before anything leaves, so a pool the record only covers in
         // reservations is an unattributed payment that happens to add up, and the case
         // on that order must hold rather than price a hand payout over it.
-        const settledTotal = [...markerById.values()].reduce(
+        // The accumulator is declared because the values are `number | null`: an
+        // untyped reduce infers its accumulator from them, and the sum then reads as
+        // nullable everywhere below. The null is handled in the body, where it belongs.
+        const settledTotal = [...markerById.values()].reduce<number>(
           (sum, value) => sum + Math.max(0, Math.round(Number(value ?? 0))),
           0
         );

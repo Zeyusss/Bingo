@@ -329,7 +329,17 @@ describe("settlePendingRefund only closes the order on money that is back", () =
       // Settled: the reservation and the claim's note do not outlive the refund.
       {
         where: { id: orderId, refundStatus: "pending" },
-        data: { refundStatus: "refunded", refundedMinor: 500_00, refundOwedMinor: null, refundSettledBaseMinor: null, refundNote: null },
+        data: {
+          refundStatus: "refunded",
+          refundedMinor: 500_00,
+          refundOwedMinor: null,
+          // The marker and a 0 base: the money is back, and the cap this clears is gone
+          // in the same write, so there is no obligation left for a baseline to measure.
+          refundSettledBaseMinor: 0,
+          refundSettledMinor: 500_00,
+          refundSettledAt: expect.any(Date),
+          refundNote: null,
+        },
       },
     ]);
     expect(titles(deps)).toEqual(["Your refund was issued"]);

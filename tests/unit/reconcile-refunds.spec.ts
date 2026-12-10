@@ -171,7 +171,19 @@ describe("settlePendingRefund", () => {
     expect(statusWrites(deps)).toEqual([
       {
         where: { id: "order-1", refundStatus: "pending" },
-        data: { refundStatus: "refunded", refundedMinor: 100_00, refundOwedMinor: null, refundSettledBaseMinor: null, refundNote: null },
+        data: {
+          refundStatus: "refunded",
+          refundedMinor: 100_00,
+          refundOwedMinor: null,
+          // The marker is the money that moved, and the base is 0 because the cap it
+          // was written beside is cleared in this same write: a null base reads to
+          // caseHandRefundPrice as a row from before the column existed, and prices the
+          // settled 100.00 as still owed.
+          refundSettledBaseMinor: 0,
+          refundSettledMinor: 100_00,
+          refundSettledAt: expect.any(Date),
+          refundNote: null,
+        },
       },
     ]);
   });
@@ -204,7 +216,19 @@ describe("settlePendingRefund", () => {
     expect(statusWrites(deps)).toEqual([
       {
         where: { id: "order-1", refundStatus: "pending" },
-        data: { refundStatus: "refunded", refundedMinor: 100_00, refundOwedMinor: null, refundSettledBaseMinor: null, refundNote: null },
+        data: {
+          refundStatus: "refunded",
+          refundedMinor: 100_00,
+          refundOwedMinor: null,
+          // The marker is the money that moved, and the base is 0 because the cap it
+          // was written beside is cleared in this same write: a null base reads to
+          // caseHandRefundPrice as a row from before the column existed, and prices the
+          // settled 100.00 as still owed.
+          refundSettledBaseMinor: 0,
+          refundSettledMinor: 100_00,
+          refundSettledAt: expect.any(Date),
+          refundNote: null,
+        },
       },
     ]);
     expect(titles(deps)).toEqual(["Your refund was issued"]);

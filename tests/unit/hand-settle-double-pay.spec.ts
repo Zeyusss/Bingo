@@ -113,6 +113,7 @@ jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
 
 import prisma from "@packages/libs/prisma";
 import { caseHandRefundPrice, refundStillOwedMinor } from "@packages/utils/order-status";
+import { refundRecord } from "../../apps/order-service/src/utils/order-refund-record";
 import { cancelOrder, settleManualOrderRefund } from "../../apps/order-service/src/controllers/order";
 import { PENDING_REFUND_SELECT, settlePendingRefund } from "../../apps/order-service/src/utils/settle-pending-refund";
 
@@ -589,8 +590,11 @@ describe("the marker the sweep writes when it settles a refund", () => {
     expect(settled).toBeDefined();
     expect(settled.refundSettledMinor).toBe(30000);
     expect(settled.refundSettledAt).toBeInstanceOf(Date);
-    // The cap is cleared in the same write, so there is no cap for a base to measure.
-    expect(settled.refundSettledBaseMinor).toBeNull();
+    // The base is 0, not null: null reads to the price as a row written before the
+    // column existed, which makes the settled 300.00 look like money from before the
+    // decision and prices the whole decision as still owed. The cap is cleared in the
+    // same write, so a base of 0 is beside no live cap.
+    expect(settled.refundSettledBaseMinor).toBe(0);
     expect(priceAfter(settled)).toEqual({ kind: "covered", settledSinceDecisionMinor: 30000 });
   });
 
@@ -600,7 +604,13 @@ describe("the marker the sweep writes when it settles a refund", () => {
     mockRefundAlreadyIssued.mockResolvedValue("not-issued");
     mockProcessRefund.mockResolvedValue({ refunded: true, message: "refunded" });
 
-    const outcome = await settlePendingRefund(cancelledRow() as any, deps as any);
+    // A row the retry can actually reach: the day-old branch answers "manual" before
+    // this one runs, and the retry waits out the backoff from the last attempt.
+    const row = cancelledRow({
+      updatedAt: new Date(Date.now() - 2 * 60 * 60 * 1000),
+      refundLastAttemptAt: new Date(Date.now() - 40 * 60 * 1000),
+    });
+    const outcome = await settlePendingRefund(row as any, deps as any);
 
     expect(outcome.state).toBe("refunded");
     const settled = written.find((data) => data?.refundStatus === "refunded");
@@ -623,5 +633,29 @@ describe("the marker the sweep writes when it settles a refund", () => {
     expect(outcome.state).toBe("refunded");
     const settled = written.find((data) => data?.refundStatus === "refunded");
     expect(settled.refundSettledMinor).toEqual({ increment: 20000 });
+  });
+
+  it("sends a row refundRecord closed to a person, because it records the outcome and not the money", () => {
+    // The trade this guard makes, named here so it is not discovered in production.
+    // refundRecord(true, total) is the full-refund writer on four paths (orders.ts:1205,
+    // 1244, 1344 and shared.ts:444), and it writes "refunded" with the committed figure
+    // and no marker. Before this change a hand payout on one of those rows paid the whole
+    // decision over a refund the provider had already made; now it answers unprovable and
+    // a person checks at the provider. That is a live path turned into a refusal, on
+    // purpose: the row does not know how much of the decision moved, and this function
+    // cannot find out.
+    const row = refundRecord(true, 300);
+
+    expect(row.refundStatus).toBe("refunded");
+    expect((row as any).refundSettledMinor).toBeUndefined();
+    expect(
+      caseHandRefundPrice({
+        status: row.refundStatus,
+        decisionMinor: 30000,
+        settledMinor: (row as any).refundSettledMinor ?? null,
+        settledBaseMinor: row.refundSettledBaseMinor ?? null,
+        decidedAt: new Date(Date.now() - 60 * 60 * 1000),
+      })
+    ).toEqual({ kind: "unprovable" });
   });
 });

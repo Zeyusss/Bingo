@@ -583,7 +583,11 @@ model orders {
   //
   // Every write of a cap writes this beside it, including the ones whose cap is the
   // whole order's remainder, and every write that clears the cap clears this with it in
-  // the same write. The second half is not tidiness: a base that outlives its cap prices
+  // the same write - with one exception, argued where it happens: the lifecycle sweep
+  // writes 0 when the provider's own refund is what clears the cap
+  // (settle-pending-refund.ts:299 and :484). Null there would read to
+  // caseHandRefundPrice as a row written before this column existed, and would price the
+  // money the provider has just returned as still owed. The second half is not tidiness: a base that outlives its cap prices
   // the next cap against a figure from an older obligation, which reads as a smaller
   // amount owed rather than as an error (a case decided at 0, reopened, a 200.00 refund
   // settled, then cancelled - the cancellation's 800.00 cap priced against the stale 0
