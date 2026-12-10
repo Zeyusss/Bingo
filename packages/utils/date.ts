@@ -29,6 +29,11 @@ const partsOf = (value?: string | number | Date | null): { day: number; month: s
     const month = MONTHS[Number(iso[2]) - 1];
     return month ? { day: Number(iso[3]), month, year: iso[1] } : null;
   }
+  // A Date or an epoch number is a real instant. Anything else that is not an ISO
+  // string is a label, and a label is not a date: `new Date("Nov 07")` parses as
+  // 7 November 2001, so a chart labelled "Nov 07" printed "7 Nov" - a different day
+  // than the one it named. Labels are left alone instead.
+  if (!(value instanceof Date) && typeof value !== "number") return null;
   const date = asDate(value);
   if (!date) return null;
   return { day: date.getDate(), month: MONTHS[date.getMonth()], year: String(date.getFullYear()) };
@@ -42,7 +47,8 @@ export const formatDay = (value?: string | number | Date | null): string => {
 
 /**
  * "9 Dec" for an axis tick. Anything that is not a date is returned as it came, so a
- * series labelled by something else keeps its own labels instead of printing a dash.
+ * series labelled by something else keeps its own labels instead of printing a dash -
+ * which is true now that a string that is not an ISO date is not parsed at all.
  */
 export const formatDayShort = (value?: string | number | Date | null): string => {
   const parts = partsOf(value);

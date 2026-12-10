@@ -26,6 +26,13 @@ describe("formatDay prints the stored calendar day, not the reader's", () => {
     expect(formatDay("2026-12-02T00:30:00.000Z")).toBe("2 Dec 2026");
   });
 
+  it("leaves a label it cannot parse alone instead of inventing a date", () => {
+    // new Date("Nov 07") is 7 November 2001, so the fallback used to turn a chart's own
+    // label into a different day. A label is not a date: pass it through, print a dash.
+    expect(formatDayShort("Nov 07")).toBe("Nov 07");
+    expect(formatDay("Nov 07")).toBe("\u2014");
+  });
+
   it("prints an em dash when there is no readable date", () => {
     expect(formatDay(null)).toBe("\u2014");
     expect(formatDay("")).toBe("\u2014");
