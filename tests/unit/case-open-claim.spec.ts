@@ -256,6 +256,20 @@ it("answers 409 when the winner's commit lands while the loser is still reading"
   expect(tx.order_cases.create).not.toHaveBeenCalled();
 });
 
+it("gives the uploaded photos back when the request carries no order at all", async () => {
+  // The order check used to sit above the line that records what this request uploaded, so
+  // a body with photos and no order refused with the files already stored and nothing to
+  // give back. The check moved below the assignment for exactly this case.
+  const remove = deleteCasePhoto as jest.Mock;
+  remove.mockClear();
+  const res = makeRes();
+
+  await openCase({ body: { photos: [{ fileId: "f1", path: "/case_photos/p1.webp" }] }, user: { id: "buyer-1" } } as any, res, next);
+
+  expect(res.status).toHaveBeenCalledWith(400);
+  expect(remove).toHaveBeenCalledWith("f1");
+});
+
 it("answers 409 when the winner claimed the order through the buyer's other ask", async () => {
   // Two asks on one order, one open each. The winner claims the order and its own
   // request; this request is never claimed, and the loser's answer is still the buyer's
@@ -275,14 +289,16 @@ it("answers 409 when the winner claimed the order through the buyer's other ask"
     return openReads === 1 ? null : { id: "case-winner", status: "awaiting_seller" };
   });
 
+  const remove = deleteCasePhoto as jest.Mock;
+  remove.mockClear();
   const res = makeRes();
   await openCase({ body: { orderId: "order-1", photos: [{ fileId: "f1", path: "/case_photos/p1.webp" }] }, user: { id: "buyer-1" } } as any, res, next);
-  console.log("PROBE2 next:", next.mock.calls.length, "status:", JSON.stringify(res.status.mock.calls), "json:", JSON.stringify(res.json.mock.calls).slice(0,160));
-  console.log("PROBE2 findFirst:", JSON.stringify(prisma.order_cases.findFirst.mock.calls.map((c:any)=>c[0])));
-  console.log("PROBE2 findUnique:", prisma.help_requests.findUnique.mock.calls.length, "txCalls:", prisma.$transaction.mock.calls.length);
   expect(next).not.toHaveBeenCalled();
   expect(res.status).toHaveBeenCalledWith(409);
   expect(res.json.mock.calls[0][0].message).toContain("already has a case open");
+  // The winner claimed the order through the other ask, so no case here holds these
+  // photos: they go back like every other refusal's.
+  expect(remove).toHaveBeenCalledWith("f1");
   // The read this test is about, not the eligibility read above it: only the conflict
   // path asks for the order's cases oldest-first.
   expect(prisma.order_cases.findFirst).toHaveBeenCalledWith(
