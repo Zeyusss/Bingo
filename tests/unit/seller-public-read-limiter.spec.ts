@@ -73,9 +73,7 @@ import {
   shopBucketKey,
   SELLER_PUBLIC_READ_MAX,
   SELLER_PUBLIC_READ_STORE,
-  SELLER_SHOP_BACKSTOP_MAX,
   SELLER_SHOP_BACKSTOP_STORE,
-  SELLER_SHOP_READ_MAX,
   SELLER_SHOP_READ_STORE,
 } from "../../apps/seller-service/src/middleware/publicReadLimiter";
 import { parseTrustProxy } from "../../packages/utils/trust-proxy";
