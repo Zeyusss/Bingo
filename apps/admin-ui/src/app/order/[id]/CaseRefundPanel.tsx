@@ -193,6 +193,21 @@ export default function CaseRefundPanel({ orderId, orderRef, orderStatus }: { or
   // is offered wherever the order says the money is back, and only there.
   const closeOnly = waiting && noFigure !== null && orderRefundStatus === "refunded";
 
+  // Row 1442, the panel's half, and only that: the button that records the payout does not
+  // open on a row that owes money until the reference the route requires has something in
+  // it. The route refuses a settlement of money with no reference
+  // (case-decision.ts, `payoutMinor > 0 && !reference`), and the refund queue's own form
+  // already blocks on the same rule; this panel is the one standing in front of the money,
+  // so it blocks too rather than taking the round trip and coming back refused.
+  //
+  // The condition is the route's, not a second reading of it: money is paid only on the
+  // hand-payout arm, and only when something is still owed. A close that pays nobody and a
+  // row whose owed part has come to zero both settle without a reference, so neither is
+  // blocked here.
+  const payoutMinor = closeOnly ? 0 : payableMinor;
+  const referenceRequired = payoutMinor !== null && payoutMinor > 0;
+  const referenceMissing = referenceRequired && !reference.trim();
+
   const settle = async () => {
     setPosting(true);
     setFailure(null);
@@ -534,7 +549,7 @@ export default function CaseRefundPanel({ orderId, orderRef, orderStatus }: { or
                   <button
                     type="button"
                     onClick={settle}
-                    disabled={posting}
+                    disabled={posting || referenceMissing}
                     className="px-4 py-2 rounded-md bg-amber-600 text-white font-semibold hover:bg-amber-500 disabled:opacity-60 flex items-center gap-2"
                   >
                     {posting && <Loader2 className="animate-spin w-4 h-4" />}

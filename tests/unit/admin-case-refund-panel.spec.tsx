@@ -165,6 +165,9 @@ it("reads the already-settled 409 as someone else settling it, not as a failure"
   render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
   await waitFor(() => expect(screen.getByText("Refund by hand")).toBeTruthy());
   fireEvent.click(screen.getByText("I paid this by hand"));
+  // The reference is required on this arm before the payout can be recorded, so the three
+  // cases that post a payout type one first; the route refuses the settlement without it.
+  fireEvent.change(screen.getByLabelText(/Transfer or receipt reference/), { target: { value: "TRX-4417" } });
   fireEvent.click(screen.getByText("Yes, record the payout"));
 
   await waitFor(() =>
@@ -197,6 +200,9 @@ it("shows the route's own refusal instead of calling it a race", async () => {
   render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
   await waitFor(() => expect(screen.getByText("Refund by hand")).toBeTruthy());
   fireEvent.click(screen.getByText("I paid this by hand"));
+  // The reference is required on this arm before the payout can be recorded, so the three
+  // cases that post a payout type one first; the route refuses the settlement without it.
+  fireEvent.change(screen.getByLabelText(/Transfer or receipt reference/), { target: { value: "TRX-4417" } });
   fireEvent.click(screen.getByText("Yes, record the payout"));
 
   await waitFor(() => expect(screen.getByRole("alert")).toBeTruthy());
@@ -236,6 +242,9 @@ it("says nothing was paid when the route closed the case without a payout", asyn
   render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
   await waitFor(() => expect(screen.getByText("Refund by hand")).toBeTruthy());
   fireEvent.click(screen.getByText("I paid this by hand"));
+  // The reference is required on this arm before the payout can be recorded, so the three
+  // cases that post a payout type one first; the route refuses the settlement without it.
+  fireEvent.change(screen.getByLabelText(/Transfer or receipt reference/), { target: { value: "TRX-4417" } });
   fireEvent.click(screen.getByText("Yes, record the payout"));
 
   await waitFor(() =>
