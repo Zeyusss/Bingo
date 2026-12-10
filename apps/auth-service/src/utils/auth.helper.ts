@@ -157,6 +157,12 @@ export const trackOtpRequests = async (
   }
 };
 
+// How many wrong guesses one code is counted against in total, from any address. Reaching
+// it refuses the guess, and this used to be the number that deleted the code: the counter
+// behind it carries no address, so the guesses that reached it could come from as many
+// addresses as the per-caller allowance below allows, and the person holding the code paid
+// for every one of them. The code stays where its owner can still enter it, because the
+// comparison runs before every counter.
 const MAX_OTP_ATTEMPTS = 3;
 
 // One address may not spend a code's whole allowance. After this many wrong guesses
@@ -165,6 +171,19 @@ const MAX_OTP_ATTEMPTS = 3;
 // code nothing. A correct guess is never refused by this: the limit bounds wrong
 // guesses, so someone who mistyped twice can still enter the code they were sent.
 const MAX_WRONG_ATTEMPTS_PER_CALLER = 2;
+
+// How many guesses one code answers in total, from any number of addresses, before it
+// stops answering anyone but the person holding it. The per-address allowance bounds what
+// one caller can try and the shared count bounds what any caller can add to; neither
+// bounds the total, because addresses are cheap and the send routes are unauthenticated,
+// so a live code was a guess surface that grew with the number of addresses an attacker
+// had. This is that total: twenty against a six-digit code is one chance in fifty
+// thousand, and a code lives five minutes, so the surface stops growing.
+//
+// Refusal, never a delete, and the comparison still runs first: a guess past the ceiling
+// is refused, and the person holding the code is accepted on the guess that matches
+// however many came before it.
+export const MAX_JUDGED_GUESSES_PER_CODE = 20;
 
 const sameCode = (a: string, b: string) => {
   const hash = (value: string) =>
@@ -193,6 +212,15 @@ const otpFailedAttemptsKey = (
 // unauthenticated, so forcing one costs it a send from its own bucket and nothing else.
 const otpCallerAttemptsKey = (scope: string, email: string, ip: string) =>
   `otp_caller_attempts:${scope}:${email}:${ip || "unknown"}`;
+
+// Every guess one code answers, from everywhere, and the addresses that made them. Both
+// hang off the code's generation and expire with the slot, so the ceiling below is per
+// code and cannot be inherited by the code that replaces it.
+const otpJudgedGuessesKey = (scope: string, email: string, generation: string) =>
+  `otp_judged_guesses:${scope}:${email}:${generation}`;
+
+const otpGuessersKey = (scope: string, email: string, generation: string) =>
+  `otp_guessers:${scope}:${email}:${generation}`;
 
 // How long one address's wrong guesses are remembered. Longer than a code lives, so a
 // resend does not hand the same address a new allowance.
@@ -224,6 +252,8 @@ export const verifyUserRegistrationOtp = async (
     const generation = otpGeneration(cachedOtp);
     await redis.del(otpFailedAttemptsKey(scope, email, generation));
     await redis.del(otpCallerAttemptsKey(scope, email, ip));
+    await redis.del(otpJudgedGuessesKey(scope, email, generation));
+    await redis.del(otpGuessersKey(scope, email, generation));
     if (used === 0) {
       throw new ValidationError("Invalid or expired OTP");
     }
@@ -243,10 +273,37 @@ export const verifyUserRegistrationOtp = async (
   // counts is already gone.
   const counterTtl = Math.max(await redis.ttl(otpStoreKey), 1);
 
+  // Every guess this code answers, from everywhere, counted before any allowance below
+  // decides anything: this is the outer bound on guessing, and the comparison above has
+  // already accepted a correct code. The ceiling refuses; it never deletes the code, so
+  // the person holding it is not left without one.
+  const judgedKey = otpJudgedGuessesKey(scope, email, generation);
+  const guessersKey = otpGuessersKey(scope, email, generation);
+  const judged = await redis.incr(judgedKey);
+  await redis.sadd(guessersKey, ip || "unknown");
+  if (judged === 1) {
+    await redis.expire(judgedKey, counterTtl);
+    await redis.expire(guessersKey, counterTtl);
+  }
+  if (judged > MAX_JUDGED_GUESSES_PER_CODE) {
+    // One line per code, not one per guess: the ceiling is crossed once, and every guess
+    // after it would say the same thing. The address count is what an abuse read needs,
+    // because it is the difference between one caller mistyping and a spread of them.
+    if (judged === MAX_JUDGED_GUESSES_PER_CODE + 1) {
+      const addresses = await redis.scard(guessersKey);
+      console.warn(
+        `[auth-service] OTP guess ceiling reached: scope=${scope} code_generation=${generation} judged_guesses=${judged} addresses=${addresses}`,
+      );
+    }
+    throw new ValidationError(
+      "Too many incorrect attempts at this code. The code that was sent to you is still valid until it expires.",
+    );
+  }
+
   // This address's own allowance first: a caller that has spent it is refused here,
-  // before the code's count moves, so it never reaches the cap below and never
-  // clears anything. The attempt is counted before it is judged, so a burst of
-  // parallel guesses from one address cannot all slip under it.
+  // before the code's count moves, so it never reaches the cap below. The attempt is
+  // counted before it is judged, so a burst of parallel guesses from one address
+  // cannot all slip under it.
   const callerAttempts = await redis.incr(callerAttemptsKey);
   if (callerAttempts === 1) {
     await redis.expire(callerAttemptsKey, CALLER_GUESS_WINDOW_SECONDS);
@@ -265,12 +322,18 @@ export const verifyUserRegistrationOtp = async (
     await redis.expire(failedAttemptsKey, counterTtl);
   }
   if (attempts >= MAX_OTP_ATTEMPTS) {
-    // Lock the SAME scoped key checkOtpRestrictions reads, so requesting a fresh code
-    // is blocked for 30 minutes after the code has been cleared.
+    // The code's allowance is spent, so no further guess is judged against it - but the
+    // code itself stays. The delete that used to sit here is what let a caller who knows
+    // an address destroy the code that person was holding: this counter carries no
+    // address, so two wrong guesses from one address inside its own allowance and one
+    // from another were enough to run it, and the owner then had no code to enter. The
+    // cap stops guessing; it does not take the code away.
+    //
+    // The lock is still written, and it is keyed by the guesser's own address, so it
+    // throttles that caller's own requests and never the owner's.
     await redis.set(otpKey("lock", scope, email, ip), "locked", "EX", 1800);
-    await redis.del(otpStoreKey);
     throw new ValidationError(
-      "You have exceeded the maximum number of OTP attempts. Please try again after 30 minutes.",
+      "Too many incorrect attempts at this code. The code that was sent to you is still valid until it expires.",
     );
   }
   throw new ValidationError(
