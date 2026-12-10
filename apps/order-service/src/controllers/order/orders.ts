@@ -2349,7 +2349,7 @@ export const createOrder = async (
         // last words on each failed attempt, and prefixes what survives when it hands over.
         const failedWhy = (watched: boolean) =>
           watched
-            ? `A refund on this payment did not go through at the provider (${failedStatuses.join(", ")}), so the money has not reached the buyer. The refund sweep retries it on its backoff, and a payment it keeps failing on comes to a person with this note attached.`
+            ? `A refund on this payment did not go through at the provider (${failedStatuses.join(", ")}), so the money has not reached the buyer. The refund sweep retries it on its backoff, and a payment it keeps failing on comes to a person with the last note written on it.`
             : `A refund on this payment did not go through at the provider (${failedStatuses.join(", ")}), so the money has not reached the buyer. Nothing retries a refund on an order that was not cancelled, so a person has to settle this payment.`;
         const why =
           refundsNow === null
