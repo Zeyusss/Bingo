@@ -40,14 +40,17 @@
 // for exactly this reason, and the page reads the never-asked rows first and the ones
 // asked longest ago only after them. See `sweepAttemptedAt` in prisma/schema.prisma.
 //
-// Sharing that column with the abandoned-order sweep is deliberate and costs that sweep
-// nothing in the ordinary case: its page is `status: pending_payment` for the abandon half
-// and `status: abandoned` for the intent half, and the writers that put a row in this
-// filter write `status: "Cancelled"` in the same update (utils/order-cancel.ts,
+// Sharing that column with the abandoned-order sweep is deliberate. For the first pass it
+// costs that sweep nothing in the ordinary case: its page is `status: pending_payment` for
+// the abandon half and `status: abandoned` for the intent half, and the writers that put a
+// row in this filter write `status: "Cancelled"` in the same update (utils/order-cancel.ts,
 // `queueLostWebhookRefund`, utils/refund-obligations.ts), while the case route sets
-// `manual_pending` only on an order a case decided, which is paid. Where a writer ever
-// leaves the status alone the cost is ordering, not coverage: the row sorts behind the
-// never-asked rows in that sweep's page instead of ahead of them, and is never skipped.
+// `manual_pending` only on an order a case decided, which is paid. That is not true of the
+// second pass, whose ordinary case is every order outside the refund queue and therefore
+// includes `pending_payment` and `abandoned` rows - the two statuses that sweep pages on - so
+// it does mark rows that sweep reads. The cost is ordering rather than coverage, for both
+// passes: such a row sorts behind the never-asked rows in that sweep's page instead of ahead
+// of them, and is never skipped.
 // The column's own meaning, "a sweep looked at this row and left it alone", is the same
 // fact in both readers.
 import { chargebackLossAbsentWhere, chargebackLossStampWhere } from "@packages/utils/reconciliation-chargeback";
@@ -174,12 +177,23 @@ export const disputeStampSweepOutsideQueueWhere = () => {
     AND: [
       ...(AND as Record<string, unknown>[]),
       {
-        // Three arms, and the third is not decoration: this codebase writes an explicit null
-        // refundStatus (order-cancel.ts:165, the lost-chargeback cancel, the abandoned-refund
-        // close), and on this client `notIn` does not match an explicit null any more than it
-        // matches an absent field - the repo measures both as 0 matches in
-        // optional-column-filters.spec.ts. Named apart from the notIn, a null row is asked by
-        // this pass; left to the notIn alone it would be asked by neither pass, forever.
+        // Three arms, and the third is not decoration.
+        //
+        // What is measured: `notIn` against an ABSENT field, 0 matches, recorded for the
+        // seller-ledger repair pass (optional-column-filters.spec.ts:470) - not for this
+        // clause, and not about a null. What is not measured anywhere in this repo is `notIn`
+        // against an EXPLICIT null, which is why the arm is written rather than inferred from
+        // the notIn: it costs nothing if `notIn` does match a null, and it is the whole
+        // difference if it does not.
+        //
+        // The null rows that matter here are the ones carrying no loss, because both passes
+        // exclude a row that carries one on chargebackLossAbsentWhere. Checkout writes
+        // `refundStatus: null` as the field's value on every order it creates
+        // (payment.ts:1369, "written as null so the field exists"), and a decision or a
+        // reconciliation close clears a status back to null (cases.ts:1236,
+        // case-decision.ts:1672). The lost-chargeback cancel (order-cancel.ts:165) also writes
+        // a null, but only on the branch that carries the loss, so those rows are excluded by
+        // both passes and are not the case this arm is for.
         OR: [
           { refundStatus: { notIn: [...QUEUED_REFUND_STATUSES] } },
           ...unset("refundStatus").OR,
