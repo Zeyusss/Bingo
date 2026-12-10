@@ -49,18 +49,19 @@ jest.mock("@packages/libs/prisma", () => {
   return { __esModule: true, default: client };
 });
 
-jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
+jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => {
+  const actual = jest.requireActual("../../apps/order-service/src/utils/seller-ledger-write");
   // The refund sweep records the status and the seller's reversal in one commit now; this
-  // file counts guarded writes, not ledger rows.
-  syncSellerLedgerInTransaction: jest.fn(async () => ({ written: [], skipped: "", refusals: [] })),
-  syncSellerLedgerQuietly: jest.fn(async () => {}),
-  syncSellerLedgerForOrder: jest.fn(async () => ({ written: [], skipped: "", refusals: [] })),
-  readShopLedger: jest.fn(async () => []),
-  heldMinorForShop: jest.fn(async () => 0),
-  reservedRefundHoldMinorForShop: jest.fn(async () => 0),
-  releaseDelayDaysForShop: jest.fn(async () => 7),
-  ORDER_LEDGER_SELECT: {},
-}));
+  // file counts guarded writes, not ledger rows. Only the two writers the code reaches are
+  // replaced: the balance readers, the delay, the select and syncSellerLedgerForOrder stay
+  // real, so a case that starts depending on one hits the row store and throws instead of
+  // reading a zero this file never chose.
+  return {
+    ...actual,
+    syncSellerLedgerInTransaction: jest.fn(async () => ({ written: [], skipped: "", refusals: [] })),
+    syncSellerLedgerQuietly: jest.fn(async () => {}),
+  };
+});
 jest.mock("@packages/libs/cron-lock", () => ({ acquireCronLock: jest.fn() }));
 jest.mock("@packages/libs/job-runs", () => ({
   recordJobRun: jest.fn(),
@@ -85,34 +86,50 @@ jest.mock("@packages/libs/ratings/standing-reviews", () => ({
 const mockJobLogger = { info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() };
 jest.mock("@packages/libs/logs/structured-logger", () => ({ createLogger: () => mockJobLogger }));
 
-jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
-  stripe: {
-    webhooks: { constructEvent: jest.fn() },
-    charges: { retrieve: jest.fn() },
-    refunds: { list: jest.fn() },
-    paymentIntents: { retrieve: jest.fn(), cancel: jest.fn() },
-  },
-  logger: { info: jest.fn(), warn: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() },
-  completeOrders: jest.fn(),
-  handlePaidOrderCannotComplete: jest.fn(),
-  tellBuyerAboutTheRefund: jest.fn(),
-  OutOfStockError: class OutOfStockError extends Error {},
-  CouponCapReachedError: class CouponCapReachedError extends Error {},
-}));
+// This one is still mostly replaced, and the reason is worth stating: the two jobs under
+// test import this module for its Stripe client and its logger, while completeOrders,
+// handlePaidOrderCannotComplete and tellBuyerAboutTheRefund are themselves the subjects of
+// other suites. Replacing them scopes this file to the guarded write it counts. The two
+// error classes stay real, so a case that asserts on one asserts on the class the code
+// throws rather than on a lookalike.
+jest.mock("../../apps/order-service/src/controllers/order/shared", () => {
+  const actual = jest.requireActual("../../apps/order-service/src/controllers/order/shared");
+  return {
+    ...actual,
+    stripe: {
+      webhooks: { constructEvent: jest.fn() },
+      charges: { retrieve: jest.fn() },
+      refunds: { list: jest.fn() },
+      paymentIntents: { retrieve: jest.fn(), cancel: jest.fn() },
+    },
+    logger: { info: jest.fn(), warn: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() },
+    completeOrders: jest.fn(),
+    handlePaidOrderCannotComplete: jest.fn(),
+    tellBuyerAboutTheRefund: jest.fn(),
+  };
+});
 
-jest.mock("../../apps/order-service/src/utils/stock-reservation", () => ({
-  releaseReservation: jest.fn(),
-  RESERVATION_MS: 15 * 60 * 1000,
-}));
+jest.mock("../../apps/order-service/src/utils/stock-reservation", () => {
+  const actual = jest.requireActual("../../apps/order-service/src/utils/stock-reservation");
+  // Only the restock is replaced; the reservation window stays the module's own, so the
+  // spec cannot drift from the number the code reads.
+  return { ...actual, releaseReservation: jest.fn() };
+});
 
 const mockProcessRefund = jest.fn();
 const mockRefundAlreadyIssued = jest.fn();
 const mockRefundState = jest.fn();
-jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
-  processRefund: (...a: any[]) => mockProcessRefund(...a),
-  refundAlreadyIssued: (...a: any[]) => mockRefundAlreadyIssued(...a),
-  refundStateAtProvider: (...a: any[]) => mockRefundState(...a),
-}));
+jest.mock("../../apps/order-service/src/utils/processRefund", () => {
+  const actual = jest.requireActual("../../apps/order-service/src/utils/processRefund");
+  // The three questions this file drives are replaced; the provider readers stay real so a
+  // case that strays into one asks the (mocked) provider rather than a stubbed "none".
+  return {
+    ...actual,
+    processRefund: (...a: any[]) => mockProcessRefund(...a),
+    refundAlreadyIssued: (...a: any[]) => mockRefundAlreadyIssued(...a),
+    refundStateAtProvider: (...a: any[]) => mockRefundState(...a),
+  };
+});
 
 import cron from "node-cron";
 import { prismaDouble } from "../helpers/prisma-double";
