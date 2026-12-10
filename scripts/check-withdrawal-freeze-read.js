@@ -45,16 +45,16 @@ const W = "apps/order-service/src/controllers/order";
 // as not there - the site-3 shape on the same column.
 const ALLOW = [
   {
-    match: `${W}/withdrawals.ts:484`,
+    match: `${W}/withdrawals.ts:455`,
     exempts: 1,
     reason:
       "the admin queue builds its set inline (paid ? \"paid\" : in [pending, approved]), so a withdrawal in a state nobody has classified appears in neither the waiting queue nor the paid history - money committed and invisible to every operator. This is the one exemption here that is a live defect rather than a deferred class question. Deferred to row 1208, which also has to change tests/unit/admin-withdrawal-queue-paid-scope.spec.ts:94, because that spec asserts the two-state set and a fix that leaves it alone reads as a regression against a green test",
   },
   {
     match: `${W}/withdrawals.ts`,
-    exempts: 2,
+    exempts: 1,
     reason:
-      "the two caps sums in this file - the per-recipient sum and the per-shop sum the request route subtracts before it offers a figure. Same class as the freeze, not a different question: both sum COUNTED_TOWARD_CAPS, so a value nobody has classified is not counted and the figure reads too high. Deferred to row 1207 because the safe default is the complement, and it moves the available figure across seven call sites, which needs its own row and its own tests",
+      "the per-shop sum the request route subtracts before it offers a figure. Same class as the freeze, not a different question: it sums COUNTED_TOWARD_CAPS, so a value nobody has classified is not counted and the figure reads too high. Deferred to row 1207 because the safe default is the complement, and it moves the available figure across seven call sites, which needs its own row and its own tests. This entry declared 2 until row 1334: the per-recipient sum it also covered moved to apps/order-service/src/utils/withdrawal-caps.ts, outside the directory this guard walks, so that read - which builds OPEN_CAP_STATUSES and SETTLED_CAP_STATUSES inline - is now watched by nothing here, and the count above it has to say 1 rather than keep a number the entry no longer covers",
   },
   {
     match: `${W}/cases.ts`,

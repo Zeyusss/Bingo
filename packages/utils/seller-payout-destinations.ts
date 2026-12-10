@@ -26,6 +26,7 @@
 // No provider client lives here or anywhere in this slice. The table says what each rail
 // needs and whether we can pay it; sending is a later slice, and the send path refuses by
 // type rather than falling through a chain of ifs.
+import { BUSINESS_TIME_ZONE } from "./day-window";
 import { RETIRED_DESTINATION_SENTENCE, isRetiredDestination } from "./seller-payout-retired";
 import { settlementWindowReasonForType } from "./seller-withdrawal";
 import {
@@ -653,14 +654,81 @@ export const DESTINATION_COOLING_MINUTES = 24 * 60;
  * or changed identifier waits a day, the seller is told when it is added, and a payout
  * requested inside the window is refused with the time it opens.
  */
+const OPENS_AT = new Intl.DateTimeFormat("en-GB", {
+  // The one business timezone, from the module that owns the day and month windows: the hour
+  // printed here and the window the caps count in are the same zone or they are two answers
+  // to one question. A second literal "Africa/Cairo" here is how one of them ends up on UTC.
+  timeZone: BUSINESS_TIME_ZONE,
+  day: "numeric",
+  month: "long",
+  year: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+});
+
+/**
+ * When a destination opens, in the words the seller reads.
+ *
+ * "11 December 2026 at 10:15", not 11/12/2026: a seller who reads 11/12 as the twelfth of
+ * November is being told the wrong day about their own money, and the month is spelled for
+ * that reason. The clock is Cairo's, the zone the caps and the business day already count in,
+ * so the time here and the "in 23 hours" in the refusal sentence are the same instant said
+ * two ways rather than two different instants.
+ *
+ * Null when the row carries no payableAfter: a destination that never waited is not "open
+ * from" anything, and an empty label is better than one invented from the absence.
+ */
+export const coolingOpensLabel = (payableAfter?: Date | string | null): string | null => {
+  if (!payableAfter) return null;
+  const opens = payableAfter instanceof Date ? payableAfter : new Date(payableAfter);
+  if (Number.isNaN(opens.getTime())) return null;
+  const parts = OPENS_AT.formatToParts(opens);
+  const part = (type: string) => parts.find((entry) => entry.type === type)?.value ?? "";
+  return `${part("day")} ${part("month")} ${part("year")} at ${part("hour")}:${part("minute")}`;
+};
+
+/**
+ * How long the wait has left, in the short form a dropdown option can carry: "23 hours".
+ *
+ * The option is a single line in a select, and the full stamp does not fit in it: printed
+ * there it was clipped mid-minute, which is worse than not printing it. So the option says how
+ * long, and the sentence under the field says the instant - one fact, two places, neither of
+ * them truncated and neither of them repeating the other.
+ */
+export const coolingOpensIn = (input: { payableAfter?: Date | string | null; now?: Date }): string | null => {
+  if (!input.payableAfter) return null;
+  const opens = input.payableAfter instanceof Date ? input.payableAfter : new Date(input.payableAfter);
+  if (Number.isNaN(opens.getTime())) return null;
+  const now = input.now ?? new Date();
+  if (now.getTime() >= opens.getTime()) return null;
+  const hours = Math.ceil((opens.getTime() - now.getTime()) / (60 * 60 * 1000));
+  return `${hours} hour${hours === 1 ? "" : "s"}`;
+};
+
+/**
+ * Why a destination cannot be paid yet, or null once the wait has passed.
+ *
+ * The rule and nothing else: how long is left is coolingOpensIn's to say, and the instant it
+ * opens is coolingOpensLabel's. This sentence used to carry the hours as well, so one card
+ * stated the same fact three times - in the option, in "can be paid in 23 hours", and in "It
+ * opens on 11 December 2026 at 09:24" - and the first of the three was cut off by the width of
+ * the select. A rule that explains itself does not need to repeat the clock.
+ */
+export const coolingSentence = (input: { payableAfter?: Date | string | null; now?: Date }): string | null => {
+  const rule = coolingRefusal(input);
+  if (!rule) return null;
+  const opens = coolingOpensLabel(input.payableAfter ?? null);
+  return opens ? `${rule} It opens on ${opens}.` : rule;
+};
+
 export const coolingRefusal = (input: { payableAfter?: Date | string | null; now?: Date }): string | null => {
   if (!input.payableAfter) return null;
   const opens = input.payableAfter instanceof Date ? input.payableAfter : new Date(input.payableAfter);
   if (Number.isNaN(opens.getTime())) return "This destination is still being set up.";
   const now = input.now ?? new Date();
   if (now.getTime() >= opens.getTime()) return null;
-  const hours = Math.ceil((opens.getTime() - now.getTime()) / (60 * 60 * 1000));
-  return `This destination can be paid in ${hours} hour${hours === 1 ? "" : "s"}, so a new number cannot be paid the same day it is added.`;
+  return "A new payout method cannot be paid on the same day it is added.";
 };
 
 /**

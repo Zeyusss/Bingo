@@ -19,6 +19,7 @@ import {
 } from "@packages/utils/seller-payout-destinations";
 import { logger } from "./shared";
 import { writePayoutDestination } from "../../utils/payout-default-guard";
+import { capsCommittedFor, remainingCapsOf } from "../../utils/withdrawal-caps";
 
 // A seller's payout destinations: where their money can be sent.
 //
@@ -61,9 +62,29 @@ export const listPayoutDestinations = async (req: any, res: Response, next: any)
     // dropping the archived ones is the version that cannot silently hide a live row.
     const live = rows.filter((row: any) => !row.archivedAt);
 
+    // What each recipient has already taken today and this month, so the withdrawals screen
+    // can state a ceiling the request route will honour. The caps are the number's, counted
+    // across every shop, so only the server can answer this: a screen adding up its own
+    // shop's payouts would offer an amount the route refuses for another shop's payout to the
+    // same wallet, which is the same dead end in a rarer disguise. Two sums on each of the few
+    // rows a seller has, and only the figures leave here - the hash stays in the database.
+    const now = new Date();
+    const destinations = await Promise.all(
+      live.map(async (row: any) => {
+        const committed = row.identifierHash
+          ? await capsCommittedFor(String(row.identifierHash), now)
+          : { sentTodayMinor: 0, sentThisMonthMinor: 0 };
+        // The remainder, not the sum. The committed figure is cross-shop - how much every
+        // seller in the marketplace has sent to this number today - and a screen that states
+        // its own ceiling needs the room that is left, not a statement about other people's
+        // payouts. The raw number stays on the server.
+        return { ...destinationSummaryOf(row), ...remainingCapsOf(row.type, committed) };
+      }),
+    );
+
     return res.status(200).json({
       success: true,
-      destinations: live.map((row: any) => destinationSummaryOf(row)),
+      destinations,
       // Every rail, so the screen can show the ones the seller cannot use yet with the
       // reason instead of a dead option.
       rails: destinationCapabilities().map((entry) => ({

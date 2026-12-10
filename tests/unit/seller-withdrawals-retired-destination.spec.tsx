@@ -74,6 +74,12 @@ const vodafoneRow = {
   verifiedStatus: "verified",
   capability: { state: "live", payable: true, reason: null },
   settlement: { known: true, promise: { kind: "instant", label: "Arrives immediately" } },
+  // What is left of the caps on this number, which the destinations endpoint sends with every
+  // row: the wallet's per-day and per-month ceilings minus what has been sent against them. The
+  // screen computes its ceiling from these, and a wallet rail with neither field reads as nothing
+  // left - so a fixture without them is a destination that cannot be asked for at all.
+  remainingTodayMinor: 6000000,
+  remainingThisMonthMinor: 20000000,
 };
 
 const handTransferRow = {

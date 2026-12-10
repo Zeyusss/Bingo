@@ -26,7 +26,7 @@ jest.mock("react-hot-toast", () => ({ toast: { success: jest.fn(), error: jest.f
 import { render, waitFor, cleanup } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import axiosInstance from "apps/seller-ui/src/utils/axiosInstance";
-import WithdrawalsPage from "../../apps/seller-ui/src/app/(routes)/dashboard/withdrawals/page";
+import WithdrawalsPage, { STATUS } from "../../apps/seller-ui/src/app/(routes)/dashboard/withdrawals/page";
 
 const http = axiosInstance as any;
 
@@ -200,7 +200,12 @@ describe("a paid row that settled short on the seller's withdrawals page", () =>
     const rows = rowsOf(container);
     expect(rows).toHaveLength(1);
     expect(chipOf(rows[0]).textContent).toBe("Did not pay");
-    expect(chipOf(rows[0]).className).toContain("bg-amber-50 text-amber-700 ring-amber-200");
+    // The chip wears the shipped failed treatment, not the waiting amber it used to: in this
+    // column amber is "Waiting" and means nobody has decided yet, and a refused payout is decided
+    // and came back from the rail. Named from STATUS rather than retyped, so the assertion and the
+    // chip cannot drift apart the next time that treatment changes - which is the mistake this
+    // case is repairing, since the class moved and the assertion did not.
+    expect(chipOf(rows[0]).className).toContain(STATUS.failed.className);
     expect(container.textContent ?? "").not.toContain("Paid short");
     expect(amberRemaindersOf(rows[0])).toHaveLength(0);
   });

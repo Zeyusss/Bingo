@@ -10,7 +10,7 @@ import {
 } from "@packages/utils/seller-withdrawal";
 import {
   accountCheckRefusal,
-  coolingRefusal,
+  coolingSentence,
   currencyRefusal,
   destinationAuditEntry,
   destinationDecisionRefusal,
@@ -25,11 +25,7 @@ import {
   readShopLedger,
 } from "../../utils/seller-ledger-write";
 import { commitWithdrawalRequest } from "../../utils/withdrawal-commit";
-import {
-  BUSINESS_TIME_ZONE,
-  startOfBusinessMonthIn,
-  startOfDayIn,
-} from "@packages/utils/day-window";
+import { capsCommittedFor } from "../../utils/withdrawal-caps";
 import { decideWithdrawalById } from "../../utils/withdrawal-decide";
 import { withShopAndSellerNames } from "../../utils/withdrawal-queue-names";
 import { shopWalletFigures } from "../../utils/shop-wallet-figures";
@@ -173,7 +169,9 @@ export const decideWithdrawalRequest = (
   const wrongCurrency = currencyRefusal(destination.type, currency);
   if (wrongCurrency) return { ok: false, status: 400, message: wrongCurrency };
 
-  const cooling = coolingRefusal({ payableAfter: destination.payableAfter, now });
+  // One composer for the whole sentence - the rule and the instant it opens - so the page,
+  // the ceiling module and this refusal cannot word the same wait three different ways.
+  const cooling = coolingSentence({ payableAfter: destination.payableAfter, now });
   if (cooling) return { ok: false, status: 409, message: cooling };
 
   if (!Number.isFinite(amount) || amount <= 0) {
@@ -235,30 +233,9 @@ const shopIdFor = async (sellerId: string): Promise<string | null> => {
   return shop?.id ?? null;
 };
 
-// The window is the rail's own day and month, in the business's timezone, not UTC
-// midnight: the caps are Egyptian wallet limits, so a UTC window resets them at 02:00 or
-// 03:00 Cairo and lets a seller straddle the boundary the rail counts on. The arithmetic is
-// packages/utils/day-window.ts - row 418's, written for the dashboards' "today" - rather
-// than a second copy of it here.
-//
-// The statuses summed are every status that still means money going to this recipient:
-// pending as well as approved. Counting only approved ones let three pending requests to
-// one wallet pass this check and be refused by the rail at send time, which is exactly the
-// refusal this check exists to make early.
-const sumCountedTowardCaps = async (
-  methodIdentifierHash: string,
-  since: Date,
-): Promise<number> => {
-  const rows = await prisma.withdrawal_requests.findMany({
-    where: {
-      methodIdentifierHash,
-      status: { in: [...COUNTED_TOWARD_CAPS] },
-      requestedAt: { gte: since },
-    },
-    select: { amountMinor: true },
-  });
-  return rows.reduce((total: number, row: any) => total + Math.round(Number(row.amountMinor) || 0), 0);
-};
+// The caps arithmetic lives in ../../utils/withdrawal-caps, beside the page's ceiling: the
+// request route refuses on those sums and the withdrawals screen now states a ceiling from
+// them, and two copies of the window would be two answers to "how much is left today".
 
 /** Ask to be paid. */
 export const requestWithdrawal = async (req: any, res: Response, next: any) => {
@@ -315,18 +292,12 @@ export const requestWithdrawal = async (req: any, res: Response, next: any) => {
       refundReservedMinor,
     });
 
-    const [sentTodayMinor, sentThisMonthMinor] = destinationRow
-      ? await Promise.all([
-          sumCountedTowardCaps(
-            String((destinationRow as any).identifierHash),
-            startOfDayIn(BUSINESS_TIME_ZONE, now),
-          ),
-          sumCountedTowardCaps(
-            String((destinationRow as any).identifierHash),
-            startOfBusinessMonthIn(BUSINESS_TIME_ZONE, now),
-          ),
-        ])
-      : [0, 0];
+    // One function for the cap sums, called by this route and by the destinations list the
+    // page builds its ceiling from: two readers of one number, so a paid payout that still
+    // occupies the cap cannot count for the screen and not for the refusal.
+    const { sentTodayMinor, sentThisMonthMinor } = destinationRow
+      ? await capsCommittedFor(String((destinationRow as any).identifierHash), now)
+      : { sentTodayMinor: 0, sentThisMonthMinor: 0 };
 
     const decision = decideWithdrawalRequest({
       now,

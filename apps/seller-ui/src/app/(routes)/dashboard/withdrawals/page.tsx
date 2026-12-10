@@ -14,7 +14,8 @@ import {
 } from "lucide-react";
 import axiosInstance from "../../../../utils/axiosInstance";
 import { formatEgp } from "@packages/utils/currency";
-import { destinationVerificationWait } from "@packages/utils/seller-payout-destinations";
+import { coolingOpensIn, coolingRefusal, coolingSentence, destinationVerificationWait } from "@packages/utils/seller-payout-destinations";
+import { withdrawalCeiling } from "@packages/utils/seller-withdrawal-ceiling";
 import { SETTLEMENT_WINDOW_SOURCE_BY_TYPE } from "@packages/utils/seller-withdrawal";
 
 /**
@@ -200,6 +201,15 @@ type Destination = {
   masked?: string;
   identifierMasked?: string;
   payableAfter?: string | null;
+  // What this recipient has already taken today and this month, counted by the endpoint over
+  // every payout to the number rather than over this shop's own rows. The wallet caps are the
+  // number's, so the screen cannot add these up itself: it would offer an amount the request
+  // route refuses because another shop paid the same wallet this morning.
+  // What is left of the wallet caps for this recipient, as the destinations list sends it.
+  // The committed sums are cross-shop and stay on the server; the page needs the room that is
+  // left to state a ceiling it can keep. Null on a rail that has no caps.
+  remainingTodayMinor?: number | null;
+  remainingThisMonthMinor?: number | null;
   // The name on the account and whether the platform has checked it. A payout to an
   // unchecked account waits, and the seller is told that here rather than discovering it when
   // a request sits undecided.
@@ -242,7 +252,9 @@ type Withdrawal = {
   settledMinor?: number | null;
 };
 
-const STATUS: Record<string, { label: string; className: string }> = {
+// Exported for the specs: a case that pins what a chip says should name this table rather than
+// retype its classes, or the two drift apart the next time a treatment changes.
+export const STATUS: Record<string, { label: string; className: string }> = {
   pending: { label: "Waiting", className: "bg-amber-50 text-amber-700 ring-amber-200" },
   approved: { label: "Approved", className: "bg-blue-50 text-blue-700 ring-blue-200" },
   paid: { label: "Paid", className: "bg-emerald-50 text-emerald-700 ring-emerald-200" },
@@ -512,7 +524,25 @@ const WithdrawalsPage = () => {
     selectedDestination?.verifiedStatus ?? null,
   );
   const amountMinor = Math.round(Number(amount.replace(/[^\d.]/g, "")) * 100) || 0;
-  const tooMuch = amountMinor > availableMinor;
+  // The ceiling the request route will actually accept, computed by the module that owns the
+  // rules: the balance, the channel's floor, the wallet's per-request, daily and monthly caps,
+  // and a destination still inside its cooling period. The sentence under the field is that
+  // module's, so the screen and the 400 cannot say two different things.
+  const ceiling = withdrawalCeiling({
+    issuer: selectedDestination?.type ?? null,
+    availableMinor,
+    remainingTodayMinor: selectedDestination?.remainingTodayMinor ?? null,
+    remainingThisMonthMinor: selectedDestination?.remainingThisMonthMinor ?? null,
+    payableAfter: selectedDestination?.payableAfter ?? null,
+  });
+  // Only meaningful when there is something to ask for: at a ceiling of zero the sentence
+  // below already says why, and "more than 0.00" would be a second, worse answer.
+  const tooMuch = ceiling.ceilingMinor > 0 && amountMinor > ceiling.ceilingMinor;
+  // A destination inside its cooling period, in the words the request route answers with, and
+  // the hour it opens: "cannot be paid yet" alone leaves the seller to guess when.
+  const selectedCooling = coolingSentence({
+    payableAfter: selectedDestination?.payableAfter ?? null,
+  });
 
   const ask = useMutation({
     mutationFn: async () => {
@@ -769,6 +799,9 @@ const WithdrawalsPage = () => {
                 <option key={row.id} value={row.id}>
                   {(row.type ?? "Destination").replace(/_/g, " ")} · {row.masked ?? row.identifierMasked ?? ""}
                   {cannotBePaidYet(row) ? " · cannot be paid yet" : ""}
+                  {coolingRefusal({ payableAfter: row.payableAfter }) && coolingOpensIn({ payableAfter: row.payableAfter })
+                    ? ` · opens in ${coolingOpensIn({ payableAfter: row.payableAfter })}`
+                    : ""}
                   {row.verifiedStatus && row.verifiedStatus !== "verified" ? " · not checked yet" : ""}
                 </option>
               ))}
@@ -787,6 +820,13 @@ const WithdrawalsPage = () => {
                 could receive money, which asserts an account the seller does not have. */}
             {open && selectedDestination && destinationWait ? (
               <span className="mt-1 block text-xs text-amber-700">{destinationWait}</span>
+            ) : null}
+            {/* A destination added or changed today cannot be paid yet, and the seller reads
+                that here rather than as a 400 after typing an amount. The wait is the request
+                route's own sentence, and the hour it opens is printed beside it: "cannot be
+                paid yet" with no time is a fact the seller can do nothing with. */}
+            {open && selectedDestination && selectedCooling ? (
+              <span className="mt-1 block text-xs text-amber-700">{selectedCooling}</span>
             ) : null}
             {/* A rail we have no account on yet: offered, because the address is kept for the
                 day it opens, and never dressed as ready. The reason is the endpoint's own
@@ -833,9 +873,17 @@ const WithdrawalsPage = () => {
             <span className={`mt-1 block text-xs ${tooMuch ? "text-rose-600" : "text-gray-500"}`}>
               {!open
                 ? "Withdrawals are not open yet. This is the balance they will open on, and nothing is lost by waiting."
-                : tooMuch
-                  ? `More than your available ${formatEgp((availableMinor) / 100)}.`
-                  : `You can withdraw up to ${formatEgp((availableMinor) / 100)} right now.`}
+                : ceiling.binding === "cooling"
+                  ? // The reason and the hour are already stated under the destination field, in
+                    // the request route's own words. Repeating that paragraph here would print the
+                    // same refusal twice on one screen; what belongs beside the amount is that
+                    // there is nothing to ask for on this destination yet.
+                    "Nothing can be asked for on this destination yet."
+                  : ceiling.ceilingMinor <= 0
+                    ? ceiling.sentence
+                    : tooMuch
+                    ? ceiling.refusal
+                    : ceiling.sentence}
             </span>
           </label>
         </div>
@@ -844,7 +892,7 @@ const WithdrawalsPage = () => {
           <button
             type="button"
             className="inline-flex items-center gap-2 rounded-xl bg-gray-900 px-4 py-2.5 text-sm font-medium text-white shadow-sm transition hover:bg-gray-800 disabled:cursor-not-allowed disabled:opacity-40"
-            disabled={!open || !selected || selectedCannotBePaid || amountMinor <= 0 || tooMuch || ask.isPending}
+            disabled={!open || !selected || selectedCannotBePaid || amountMinor <= 0 || tooMuch || ceiling.ceilingMinor <= 0 || ask.isPending}
             onClick={() => ask.mutate()}
           >
             <ArrowUpRight className="h-4 w-4" />
@@ -901,11 +949,17 @@ const WithdrawalsPage = () => {
                 // A settled-short payout is decided and the money moved, so painting it the
                 // waiting colour would put two opposite meanings on one signal the seller
                 // scans for. The amount cell carries the figures; this carries the outcome.
+                // "Did not pay" is decided and came back from the rail, which is the opposite
+                // of what amber says in this column: "Waiting" is amber and means nobody has
+                // decided yet. It shipped in exactly that amber, so the column carried two
+                // opposite meanings in the one place a seller looks first. It wears the shipped
+                // failed treatment instead - the same fact under the name the row's own status
+                // already uses - so no fourth colour enters the page.
                 const chip =
                   row.status === "approved" && row.payRefusedAt
                     ? {
                         label: "Did not pay",
-                        className: "bg-amber-50 text-amber-700 ring-amber-200",
+                        className: STATUS.failed.className,
                       }
                     : row.status === "paid" &&
                         row.settledMinor != null &&

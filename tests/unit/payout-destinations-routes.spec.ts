@@ -73,6 +73,13 @@ const matchesWhere = (where: any, row: any): boolean => {
     if (key === "OR") return (value as any[]).some((node) => matchesWhere(node, row));
     if (key === "NOT") return !matchesWhere(value, row);
     if (key === "status") return matchStatus(value, row.status);
+    // The windows are real: a cap sum that keyed a paid payout on the day it was asked for
+    // instead of the day it settled would pass a matcher that ignored these bounds.
+    if (key === "requestedAt" || key === "settledAt") {
+      const bound = value as { gte?: Date };
+      const at = (row as any)[key];
+      return bound?.gte ? at instanceof Date && at.getTime() >= bound.gte.getTime() : true;
+    }
     return true;
   });
 };
@@ -438,10 +445,40 @@ describe("reading destinations", () => {
       rowFor({ id: "pm_2", type: "post", identifierLast4: "4567", archivedAt: null }),
       rowFor({ id: "pm_old", archivedAt: new Date("2026-12-01T00:00:00Z") }),
     ]);
+    // What this recipient has already taken: 50.00 pending and 30.00 approved, 80.00 against
+    // the caps. The rows are the recipient's, not the shop's - the caps are the number's, and a
+    // seller reading a ceiling needs the room the request route will refuse on, not this shop's
+    // share of it.
+    seedWithdrawals([
+      { amountMinor: 5_000, status: "pending", requestedAt: new Date() },
+      { amountMinor: 3_000, status: "approved", requestedAt: new Date() },
+    ]);
     const res = response();
     await listPayoutDestinations(req(), res, jest.fn());
 
     expect(res.statusCode).toBe(200);
+    // The remainder travels, not the sum: 60,000.00 less 80.00 today, 200,000.00 less 80.00 this
+    // month. The committed figure is cross-shop - how much every seller has sent to this number -
+    // and the screen needs the ceiling, not a statement about other people's payouts.
+    expect(res.body.destinations[0].remainingTodayMinor).toBe(5_992_000);
+    expect(res.body.destinations[0].remainingThisMonthMinor).toBe(19_992_000);
+    expect(JSON.stringify(res.body)).not.toContain("sentTodayMinor");
+    expect(JSON.stringify(res.body)).not.toContain("sentThisMonthMinor");
+    // Keyed by the identifier hash and a window start on each arm, which is what makes the sum
+    // the recipient's rather than one shop's: a mock that ignored the where would pass under a
+    // shopId filter and the screen would offer an amount the route refuses. Two arms because a
+    // paid payout counts on the day it settled and an open one on the day it was asked for.
+    expect(withdrawals.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          methodIdentifierHash: "hash",
+          OR: [
+            { status: { in: ["pending", "approved"] }, requestedAt: { gte: expect.any(Date) } },
+            { status: { in: ["paid"] }, settledAt: { gte: expect.any(Date) } },
+          ],
+        }),
+      }),
+    );
     // The archived row is not in the list.
     expect(res.body.destinations.map((d: any) => d.id)).toEqual(["pm_1", "pm_2"]);
     expect(res.body.destinations[0].masked).toBe("•••• 5678");
@@ -457,6 +494,44 @@ describe("reading destinations", () => {
     // (row 1212).
     expect(res.body.rails).toHaveLength(14);
     expect(res.body.rails.find((r: any) => r.type === "paypal").state).toBe("needs_account");
+  });
+
+  it("counts a payout that already settled today against the remainder", async () => {
+    // The blocking defect one status narrower than the one this check closed: paying a 60,000
+    // payout mid-day took it out of the sum, the remainder went back to a full day, the screen
+    // offered it, the route accepted it and the rail refused it at send. A settled payout is
+    // money the rail has already counted today, so it stays spent.
+    methods.findMany.mockResolvedValue([rowFor()]);
+    const dayAgo = (days: number) => new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+    seedWithdrawals([
+      // Asked for three days ago, settled an hour ago: today's room is gone, because the rail
+      // counted the money the day it moved.
+      { amountMinor: 4_000_000, status: "paid", requestedAt: dayAgo(3), settledAt: new Date() },
+      // Settled two days ago, so it took that day's room and still counts against the month.
+      { amountMinor: 1_000_000, status: "paid", requestedAt: dayAgo(2), settledAt: dayAgo(2) },
+    ]);
+    const res = response();
+    await listPayoutDestinations(req(), res, jest.fn());
+
+    expect(res.statusCode).toBe(200);
+    // 40,000.00 spent today, so 20,000.00 of today's 60,000.00 is left - and the row settled two
+    // days ago is not in that figure, which is what keeps a paid payout on the day it moved.
+    // Both are in the month: 200,000.00 less 50,000.00.
+    expect(res.body.destinations[0].remainingTodayMinor).toBe(2_000_000);
+    expect(res.body.destinations[0].remainingThisMonthMinor).toBe(15_000_000);
+  });
+
+  it("sends no remainder for a rail that has no caps", async () => {
+    // A bank transfer is not capped by the wallet rails' limits, so a figure here would be a
+    // limit that does not exist.
+    methods.findMany.mockResolvedValue([rowFor({ id: "pm_bank", type: "bank_card" })]);
+    seedWithdrawals([{ amountMinor: 5_000, status: "pending", requestedAt: new Date() }]);
+    const res = response();
+    await listPayoutDestinations(req(), res, jest.fn());
+
+    expect(res.statusCode).toBe(200);
+    expect(res.body.destinations[0].remainingTodayMinor).toBeNull();
+    expect(res.body.destinations[0].remainingThisMonthMinor).toBeNull();
   });
 });
 

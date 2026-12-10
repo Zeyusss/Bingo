@@ -19,7 +19,10 @@ import {
   REAUTH_WINDOW_MINUTES,
   WISE_API_FUNDING_COUNTRIES,
   automaticPayoutRefusal,
+  coolingOpensIn,
+  coolingOpensLabel,
   coolingRefusal,
+  coolingSentence,
   destinationAuditEntry,
   destinationCapability,
   destinationCapabilities,
@@ -476,12 +479,31 @@ describe("the cooling period on a new or changed identifier", () => {
 
   it("lasts a day and refuses a payout inside it, with the time it opens", () => {
     expect(DESTINATION_COOLING_MINUTES).toBe(24 * 60);
-    expect(
-      coolingRefusal({ payableAfter: new Date("2026-12-09T10:00:00Z"), now }),
-    ).toBe("This destination can be paid in 24 hours, so a new number cannot be paid the same day it is added.");
-    expect(
-      coolingRefusal({ payableAfter: new Date("2026-12-08T11:00:00Z"), now }),
-    ).toBe("This destination can be paid in 1 hour, so a new number cannot be paid the same day it is added.");
+    // The rule and nothing else: the hours are coolingOpensIn's to say, the instant is
+    // coolingOpensLabel's, and the sentence that used to carry all three is where the card
+    // ended up saying one fact three times with the first of them clipped by the select.
+    expect(coolingRefusal({ payableAfter: new Date("2026-12-09T10:00:00Z"), now })).toBe(
+      "A new payout method cannot be paid on the same day it is added.",
+    );
+    expect(coolingRefusal({ payableAfter: new Date("2026-12-08T11:00:00Z"), now })).toBe(
+      "A new payout method cannot be paid on the same day it is added.",
+    );
+    // The short form the option carries, and the singular it needs when an hour is all that is left.
+    expect(coolingOpensIn({ payableAfter: new Date("2026-12-09T10:00:00Z"), now })).toBe("24 hours");
+    expect(coolingOpensIn({ payableAfter: new Date("2026-12-08T11:00:00Z"), now })).toBe("1 hour");
+    expect(coolingOpensIn({ payableAfter: new Date("2026-12-08T09:59:00Z"), now })).toBeNull();
+    expect(coolingOpensIn({ payableAfter: null, now })).toBeNull();
+  });
+
+  it("refuses an unparseable payableAfter with a sentence instead of crashing on it", () => {
+    // A hand-edited row or a bad migration leaves a date that does not parse. It is a real state,
+    // and the only thing between it and a throw inside Intl.formatToParts is this sentence. Both
+    // halves are pinned: the rule still refuses, and the label's own NaN check keeps the instant
+    // out of the sentence rather than printing "Invalid Date" or throwing.
+    expect(coolingRefusal({ payableAfter: "not-a-date", now })).toBe("This destination is still being set up.");
+    expect(coolingSentence({ payableAfter: "not-a-date", now })).toBe("This destination is still being set up.");
+    expect(coolingOpensLabel("not-a-date")).toBeNull();
+    expect(coolingOpensIn({ payableAfter: "not-a-date", now })).toBeNull();
   });
 
   it("lets a payout through once the period has passed, and when there is none", () => {

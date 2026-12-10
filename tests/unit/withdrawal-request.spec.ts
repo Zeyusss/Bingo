@@ -504,7 +504,10 @@ describe("what is refused, in the order it is refused", () => {
       destination: destination({ payableAfter: new Date("2026-12-11T12:00:00Z") }),
     });
     expect(refusal).toMatchObject({ status: 409 });
-    expect(refusal?.message).toMatch(/can be paid in 24 hours/);
+    // The rule from the shared helper plus the instant it opens: the refusal is the last thing
+    // a seller reads after pressing the button, so it says when as well as why not.
+    expect(refusal?.message).toContain("cannot be paid on the same day it is added");
+    expect(refusal?.message).toMatch(/It opens on \d{1,2} \w+ \d{4} at \d{2}:\d{2}/);
   });
 
   it("an amount below the rail's minimum, and one above the wallet's cap", () => {
@@ -624,8 +627,10 @@ describe("the route", () => {
         .map(([args]: any[]) => args.where)
         .filter((where: any) => where?.methodIdentifierHash);
       expect(capReads).toHaveLength(2);
+      // The window sits on the open arm, which counts a request from the day it was asked for;
+      // the paid arm carries the same instant against settledAt.
       const since = capReads
-        .map((where: any) => new Date(where.requestedAt.gte).toISOString())
+        .map((where: any) => new Date(where.OR.find((arm: any) => arm.requestedAt).requestedAt.gte).toISOString())
         .sort();
       // Cairo midnight on the 9th, and Cairo midnight on the 1st.
       expect(since).toEqual(["2026-11-30T22:00:00.000Z", "2026-12-08T22:00:00.000Z"]);
@@ -641,9 +646,13 @@ describe("the route", () => {
     // this case red instead of passing on a fake that answers everything.
     (prisma.withdrawal_requests.findMany as jest.Mock).mockImplementation(
       ({ where }: any) => {
-        if (where.methodIdentifierHash && Array.isArray(where.status?.in)) {
+        // The open arm is the one with a requestedAt window; the settled arm carries settledAt.
+        const open = where.methodIdentifierHash
+          ? where.OR?.find((arm: any) => arm.requestedAt)
+          : null;
+        if (open) {
           return Promise.resolve(
-            where.status.in.includes("pending") ? [{ amountMinor: 5_900_000 }] : [],
+            open.status.in.includes("pending") ? [{ amountMinor: 5_900_000 }] : [],
           );
         }
         return Promise.resolve([]);
@@ -661,6 +670,42 @@ describe("the route", () => {
 
     expect(res.statusCode).toBe(400);
     expect(res.body.message).toMatch(/before the daily cap of 60,000.00 EGP/);
+  });
+
+  it("counts a payout that settled today against the recipient's cap, on the day it settled", async () => {
+    // The blocking defect one status narrower than the one above: a paid payout left the sum, so
+    // paying 60,000 at noon handed the seller a fresh day's cap the rail does not have. The fake
+    // answers only the paid arm, keyed on settledAt, so dropping that arm from the sum leaves
+    // this request accepted and the case red.
+    (prisma.withdrawal_requests.findMany as jest.Mock).mockImplementation(
+      ({ where }: any) => {
+        const paid = where.methodIdentifierHash
+          ? where.OR?.find((arm: any) => arm.settledAt)
+          : null;
+        return Promise.resolve(paid ? [{ amountMinor: 5_900_000 }] : []);
+      },
+    );
+    const res = response();
+    await requestWithdrawal(
+      {
+        seller: { id: "seller_1" },
+        body: { methodId: "pm_1", amountMinor: 200_000, idempotencyKey: "wd-key-0006" },
+      },
+      res,
+      jest.fn(),
+    );
+
+    expect(res.statusCode).toBe(400);
+    expect(res.body.message).toMatch(/before the daily cap of 60,000.00 EGP/);
+    // And the arm asks for a settled payout inside the window rather than any paid row: a
+    // payout settled last week took last week's room.
+    const where = (prisma.withdrawal_requests.findMany as jest.Mock).mock.calls
+      .map(([args]: any[]) => args.where)
+      .find((w: any) => w?.OR?.some((arm: any) => arm.settledAt));
+    const paidArm = where.OR.find((arm: any) => arm.settledAt);
+    expect(paidArm.settledAt).toEqual({ gte: expect.any(Date) });
+    expect(paidArm.status.in).toEqual(["paid"]);
+    expect(paidArm).not.toHaveProperty("requestedAt");
   });
 
   it("counts the shop's pending and approved requests against what is available", async () => {
