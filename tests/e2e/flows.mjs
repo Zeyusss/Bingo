@@ -191,7 +191,13 @@ const expectStatus = (r, ok, label) =>
 // seller-signup phone was the last one left fixed, which is row 1752 - the suite could not
 // run twice - so it moves here too and the close condition for that row is two runs of the
 // suite against the same database with the same result.
-const sparePhone = (n) => `2010${String(Date.now()).slice(-6)}${String(n).padStart(2, "0")}`;
+//
+// The suffix is random rather than a slice of Date.now(). A clock slice repeats every
+// sixteen minutes forty seconds, so two runs that start in the same millisecond of that
+// cycle build the same phone and the fixture dies on the unique constraint - the same bug
+// this file exists to remove, only rarer, which is worse than the steady one.
+const sparePhone = (n) =>
+  `2010${String(Math.floor(Math.random() * 1_000_000)).padStart(6, "0")}${String(n).padStart(2, "0")}`;
 
 const state = {};
 const user = { name: "E2E User", email: `user-${run}@bingo.test`, phone: "201012345678", password: PASSWORD };
@@ -1328,15 +1334,24 @@ await check("a live refund nobody can attribute stops another one being issued",
 // the route shares its 20-a-minute account bucket with the case actions. It is not a
 // licence to ignore a 429 here: a second refusal fails the check and names both
 // responses, because a limiter problem that a check swallows is a limiter problem nobody
-// will ever see. The wait comes from the limiter's own retryAfter, so it is the time the
-// server asked for rather than a guess.
+// will ever see.
+//
+// The wait is the limiter's window length, not a figure the server asked for: the 429 body
+// is { status, message, code: "rate_limited" } with no retryAfter in it, the number goes
+// out as a Retry-After header, and call() returns { status, json } and drops headers. So
+// the number below is ADMIN_CASE_LIMIT.windowMs, 60_000, with max 20 per window
+// (apps/order-service/src/middleware/rateLimiter.ts:16) - the window the bucket refills
+// over, named here so it can be checked rather than trusted. Widening call() to return
+// headers is a bigger change than this patch and buys nothing while the window is exactly
+// a minute.
+const QUEUE_BUCKET_WINDOW_MS = 60_000; // ADMIN_CASE_LIMIT.windowMs, max 20
 const readQueuePage = async (jar, page) => {
   const path = page === 1
     ? "/order/api/admin-refunds-needing-attention?limit=50"
     : `/order/api/admin-refunds-needing-attention?limit=50&page=${page}`;
   const first = await call("GET", path, { jar });
   if (first.status !== 429) return first;
-  const waitMs = Math.min(65_000, Math.max(1_000, Number(first.json?.retryAfter ?? 60) * 1000));
+  const waitMs = Math.min(65_000, Math.max(1_000, QUEUE_BUCKET_WINDOW_MS));
   await new Promise((resolve) => setTimeout(resolve, waitMs));
   const second = await call("GET", path, { jar });
   expect(
