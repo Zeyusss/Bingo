@@ -34,6 +34,7 @@ import {
   helpAnswerLine,
 } from "../../utils/help-request-answer";
 import { decideCase, setFundsFrozen, settleManualRefund } from "../../utils/case-decision";
+import { orderOpenForACaseArms } from "../../utils/case-order-filters";
 import { escalateCaseToAdmin, refusalFollowUp } from "../../utils/case-escalation";
 import { pickCaseOwner } from "../../utils/case-owner";
 import { orderTotalMinor, refundedMinorRefusal, releaseRefundedMinor, withRefundedMinor } from "../../utils/order-refund-record";
@@ -604,7 +605,10 @@ export const openCase = async (req: Request, res: Response, next: NextFunction) 
         // exist without it and it cannot be taken twice. The loser leaves nothing
         // behind: the request claim above rolls back with this transaction.
         const orderClaim = await tx.orders.updateMany({
-          where: { id: order.id, AND: [unset("fundsFrozenAt")] },
+          // The freeze mark, and the two marks the eligibility read refused, asked
+          // again here (row 1470): a cancellation that claimed the order between that
+          // read and this write leaves a case opening on a cancelled, refunded order.
+          where: { id: order.id, AND: [unset("fundsFrozenAt"), ...orderOpenForACaseArms()] },
           data: { fundsFrozenAt: now },
         });
         if (orderClaim.count === 0) throw new CaseAlreadyClaimed();
@@ -689,7 +693,9 @@ export const openCase = async (req: Request, res: Response, next: NextFunction) 
       // the document - but the decide path pins an interleaving on the same
       // reasoning, and a 500 here would tell the buyer nothing at all.
       if (error?.code === "CASE_ORDER_HELD") {
-        return sendApiError(res, 409, "This order already has a case open.");
+        // Same three arms as the reopen: the sentence says which one, so a buyer is not
+        // told a case is open on an order that was cancelled or has a refund queued.
+        return sendApiError(res, 409, error.message);
       }
       throw error;
     }
@@ -1278,11 +1284,11 @@ export const reopenCase = async (req: Request, res: Response, next: NextFunction
       );
     }
     if (error?.code === "CASE_ORDER_HELD") {
-      return sendApiError(
-        res,
-        409,
-        "Another case is open on this order, so this case was not reopened and nothing was changed. Decide or close that case first.",
-      );
+      // The refusal has three arms and the sentence names the one that missed: another
+      // case holds the order, it was cancelled, or its refund is pending. The fixed copy
+      // that used to be here said "another case is open" for all three, which sent an
+      // admin reopening a legitimate case looking for a case that is not there.
+      return sendApiError(res, 409, `${error.message}. Nothing was changed.`);
     }
     if (error?.code === "CASE_MOVED") {
       return sendApiError(

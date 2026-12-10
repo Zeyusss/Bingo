@@ -45,6 +45,7 @@ import { isCashOnDelivery as isCashOnDeliveryOrder } from "../../utils/payment-m
 import { escapeRegex } from "@packages/libs/validation/escape-regex";
 import {
   caseHoldsTheMoney,
+  noCaseHoldsTheMoney,
   DEFAULT_ESTIMATED_DELIVERY_DAYS,
   middayUtc,
   promiseDateAtMidday,
@@ -3897,7 +3898,20 @@ export const resolveDeliveryDispute = async (
           // A decided order cannot be re-cancelled here: refundStatus is written
           // by every path that refunds, so its absence is the proof that this
           // order's money has not been dealt with yet.
-          where: { id: orderId, deliveryDisputedAt: { not: null }, AND: [unset("refundStatus")] },
+          where: {
+            id: orderId,
+            deliveryDisputedAt: { not: null },
+            AND: [
+              unset("refundStatus"),
+              // The case hold, asked again at the write (row 1470). The read above
+              // refuses a held order, and a case that opens between that read and this
+              // claim took the money with it: the claim used to match, the order was
+              // cancelled and refunded here under its own key, and the case refunded
+              // under its own. Only the arm that refunds carries it - "delivered" moves
+              // no money, so a case holding the order is not a reason to refuse it.
+              ...(resolution === "cancel-refund" ? [noCaseHoldsTheMoney()] : []),
+            ],
+          },
           data:
             resolution === "delivered"
               ? {

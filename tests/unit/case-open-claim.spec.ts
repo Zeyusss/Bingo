@@ -236,7 +236,23 @@ describe("one order, two asks", () => {
 
     expect(res.status).toHaveBeenCalledWith(201);
     expect(tx.orders.updateMany).toHaveBeenCalledWith({
-      where: { id: "order-1", AND: [{ OR: [{ fundsFrozenAt: null }, { fundsFrozenAt: { isSet: false } }] }] },
+      // The mark, and the two states the eligibility read refused asked again as
+      // conditions on the write (row 1470): an order a cancel claimed in between is
+      // one a case may not open on.
+      where: {
+        id: "order-1",
+        AND: [
+          { OR: [{ fundsFrozenAt: null }, { fundsFrozenAt: { isSet: false } }] },
+          { status: { not: "Cancelled" } },
+          {
+            OR: [
+              { refundStatus: null },
+              { refundStatus: { isSet: false } },
+              { refundStatus: { not: "pending" } },
+            ],
+          },
+        ],
+      },
       data: { fundsFrozenAt: expect.any(Date) },
     });
   });

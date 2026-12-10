@@ -22,6 +22,7 @@ import {
   chargebackLossRecorded,
   chargebackLossRecordedWhere,
 } from "@packages/utils/reconciliation-chargeback";
+import { noCaseHoldsTheMoney } from "./case-rules";
 import { isCashOnDelivery as isCashOnDeliveryOrder } from "./payment-method";
 import { orderTotalMinor } from "./order-refund-record";
 import { giveBackCouponUse } from "./coupon-claim";
@@ -47,14 +48,23 @@ export type CancelableOrder = {
  * The arms every cancellation carries, whichever door it comes through.
  *
  * Exported because the doors that do not go through cancelOrderClaim - the webhook
- * that closes a session whose payment intent was cancelled - must ask the same three
+ * that closes a session whose payment intent was cancelled - must ask the same four
  * questions in the same words. A second copy of them is a second answer.
  *
- * The three: the row has not moved to another delivery step since it was read, no
- * refund decision is recorded on it, and the chargeback-loss shape is the one the
- * caller read. The last one matters because a loss landing between the read and the
- * write makes the row a different row, and the shape the write produces was decided
- * from the one that was read.
+ * The four: the row has not moved to another delivery step since it was read, no
+ * refund decision is recorded on it, the chargeback-loss shape is the one the caller
+ * read, and no case holds its money. The third matters because a loss landing between
+ * the read and the write makes the row a different row, and the shape the write
+ * produces was decided from the one that was read. The fourth matters for the same
+ * reason one step further out: a case opening between the read and the write takes the
+ * money into a refund of its own, under a key this one does not share.
+ *
+ * The case arm is here, in the shared list, rather than in the extra guard of whichever
+ * caller noticed it (row 1470). Every door had the same hole: the cancel route and the
+ * admin route read the hold before they claimed but the claim never asked it again, the
+ * expiry decision passes only the reconciliation stamp, and the webhook door asks these
+ * arms and nothing else. The read is a courtesy to the person who clicked; this is the
+ * guard.
  */
 export const cancelSafetyArms = (order: {
   deliveryStatus?: string | null;
@@ -64,6 +74,9 @@ export const cancelSafetyArms = (order: {
   order.deliveryStatus ? { deliveryStatus: order.deliveryStatus } : unset("deliveryStatus"),
   unset("refundStatus"),
   chargebackLossRecorded(order) ? chargebackLossRecordedWhere() : chargebackLossAbsentWhere(),
+  // A nested AND rather than the two clauses spread in: noCaseHoldsTheMoney is the one
+  // definition of the question, and it is what every unattended close already carries.
+  noCaseHoldsTheMoney(),
 ];
 
 export type CancelClaimResult = {

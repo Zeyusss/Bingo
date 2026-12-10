@@ -420,8 +420,8 @@ const ALLOW = [
     stmt:
       "tx.orders.updateMany({ where: orderMarkClearWhere(input.orderId, input.caseId), data: { fundsFrozenAt: null, openCaseId: null }, })",
     reason:
-      "Clears the order's funds mark after this case's release landed: the release write just above reads its count and returns false on a miss, so this branch only runs when the release was this run's. The where matches only while the mark is this case's or unset, so a miss means another case took the order and the mark is already the state that order should be in; nothing after the write reads it and the function returns true either way.",
-    fnHash: "6f35d8d8a158bf1f",
+      "Clears the order's funds mark after this case's release landed: the release write just above reads its count and returns false on a miss, so this branch only runs when the release was this run's. The where matches only while the mark is this case's or unset, so a miss means another case took the order and the mark is already the state that order should be in; nothing after the write reads it and the function returns true either way. The hash moved on 2026-12-10 and this entry was re-read on that move. The function has two directions and this entry is the release one: row 1470 put the two arms the eligibility read refuses on the freeze direction, and the release keeps the where described above, because a refunding decision leaves the order Cancelled and then releases, and refusing that clear would strand every decided case behind a mark nothing can clear. The hash moved again the same day for the freeze direction only - a miss there now reads the order inside the same transaction to say which of the three arms refused it (another case's mark, Cancelled, a refund pending) instead of blaming another case for all three - and the release statement and its where are unchanged by that read.",
+    fnHash: "bd357032a3f1cea6",
   },
   {
     rule: "A",
@@ -520,8 +520,8 @@ const ALLOW = [
     stmt:
       "tx.products.updateMany({ where: { id: item.productId }, data: { stock: { increment: item.quantity } }, })",
     reason:
-      "The fallback restock after the guarded one missed. The where is the id alone, so zero means the product row is gone, and a product that does not exist has no stock to put back - the code's own comment says restocking it is a no-op. It cannot miss on a row that exists.",
-    fnHash: "0bfb8359d4c711a6",
+      "The fallback restock after the guarded one missed. The where is the id alone, so zero means the product row is gone, and a product that does not exist has no stock to put back - the code's own comment says restocking it is a no-op. It cannot miss on a row that exists. The hash moved on 2026-12-10 and this entry was re-read on that move. Row 1470 put the case-hold arm (noCaseHoldsTheMoney) into the claim's where above this fallback, on the one resolution that refunds: the order update now refuses a row a case opened on between the route's read and this claim, instead of cancelling and refunding an order whose money the case owns. That is a change to the order write, not to this one: the where here is still the product id alone, the data is still the increment, and zero still means only that the product row is gone.",
+    fnHash: "8c90314a371b5d51",
   },
   {
     rule: "A",

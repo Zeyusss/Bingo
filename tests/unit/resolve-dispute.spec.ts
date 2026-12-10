@@ -253,7 +253,18 @@ describe("resolveDeliveryDispute", () => {
       where: {
         id: "o1",
         deliveryDisputedAt: { not: null },
-        AND: [{ OR: [{ refundStatus: null }, { refundStatus: { isSet: false } }] }],
+        // The refund state, and the case hold beside it (row 1470): the route reads the
+        // hold before it claims, and a case opening in between is exactly what this arm
+        // is for. The two marks are the shape setFundsFrozen writes.
+        AND: [
+          { OR: [{ refundStatus: null }, { refundStatus: { isSet: false } }] },
+          {
+            AND: [
+              { OR: [{ fundsFrozenAt: null }, { fundsFrozenAt: { isSet: false } }] },
+              { OR: [{ openCaseId: null }, { openCaseId: { isSet: false } }] },
+            ],
+          },
+        ],
       },
       data: expect.anything(),
     });

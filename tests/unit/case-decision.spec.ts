@@ -1322,9 +1322,23 @@ describe("the freeze has one writer", () => {
       where: { id: "case-1" },
       data: expect.objectContaining({ fundsFrozenAt: expect.any(Date), fundsReleasedAt: null }),
     });
-    // The order's mark is taken through the claim: only while unset or this case's.
+    // The order's mark is taken through the claim: only while unset or this case's,
+    // and only on an order that can still carry a case (row 1470) - a cancel that
+    // landed first leaves an order no case may take the money of.
     expect(prisma.__tx.orders.updateMany).toHaveBeenCalledWith({
-      where: orderMarkClearWhere("order-1", "case-1"),
+      where: {
+        ...orderMarkClearWhere("order-1", "case-1"),
+        AND: [
+          { status: { not: "Cancelled" } },
+          {
+            OR: [
+              { refundStatus: null },
+              { refundStatus: { isSet: false } },
+              { refundStatus: { not: "pending" } },
+            ],
+          },
+        ],
+      },
       data: expect.objectContaining({ fundsFrozenAt: expect.any(Date), openCaseId: "case-1" }),
     });
   });

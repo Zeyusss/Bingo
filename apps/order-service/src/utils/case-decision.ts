@@ -44,7 +44,14 @@ import {
   validateDecision,
   type DecisionLineAllocation,
 } from "./case-rules";
-import { manualRefundNoticeClaimWhere, orderMarkClearWhere } from "./case-order-filters";
+import {
+  caseOrderHeldMessage,
+  caseOrderRefusal,
+  type CaseOrderRefusal,
+  manualRefundNoticeClaimWhere,
+  orderMarkClearWhere,
+  orderOpenForACaseArms,
+} from "./case-order-filters";
 import { syncSellerLedgerInTransaction, syncSellerLedgerQuietly } from "./seller-ledger-write";
 import { orderRef } from "./help-request-answer";
 import { sellerClosedWithoutRefundMessage } from "./seller-chargeback-close-notice";
@@ -263,11 +270,20 @@ const claimKey = (caseId: string) => `case-decision:${caseId}`;
 
 const toMinor = (total: number): number => Math.round(total * 100);
 
-/** The order's mark belongs to another case, so this freeze did not take it. */
+/**
+ * The order could not be taken for this case, so this freeze did not happen.
+ *
+ * The claim has three ways to miss (row 1470): another case holds the mark, the order
+ * is Cancelled, or its refund is pending. The class used to say the first one for all
+ * three, which sent an admin reopening a legitimate case looking for a case that is
+ * not there, so the reason travels with the error and each gets its own sentence.
+ */
 export class CaseOrderHeld extends Error {
   code = "CASE_ORDER_HELD";
-  constructor(orderId: string, caseId: string) {
-    super(`order ${orderId} is held by another open case, so case ${caseId} could not take its mark`);
+  reason: CaseOrderRefusal;
+  constructor(orderId: string, caseId: string, reason: CaseOrderRefusal = "closed") {
+    super(caseOrderHeldMessage(orderId, caseId, reason));
+    this.reason = reason;
   }
 }
 
@@ -369,10 +385,32 @@ export const setFundsFrozen = async (input: {
     // order - two decisions and two refunds. Every caller inherits the claim. A miss
     // throws, and inside the caller's transaction that rolls the case write back.
     const claimed = await tx.orders.updateMany({
-      where: orderMarkClearWhere(input.orderId, input.caseId),
+      // The mark, and the same two refusals the open path's claim carries (row 1470):
+      // a reopen takes an order's money for a case, so it asks whether the order can
+      // still carry one. The release above deliberately does not - a refunding decision
+      // leaves the order Cancelled and then releases, and refusing that would strand
+      // every decided case behind a mark nothing can clear.
+      where: {
+        ...orderMarkClearWhere(input.orderId, input.caseId),
+        AND: orderOpenForACaseArms(),
+      },
       data: { fundsFrozenAt: now, openCaseId: input.caseId },
     });
-    if (claimed?.count !== 1) throw new CaseOrderHeld(input.orderId, input.caseId);
+    if (claimed?.count !== 1) {
+      // Which arm missed, read from the row rather than guessed. The read is inside
+      // the caller's transaction, so it sees the state the claim saw, and a client
+      // that cannot answer it falls back to the sentence that names the three
+      // possibilities instead of picking one.
+      const state = await Promise.resolve()
+        .then(() =>
+          tx.orders.findUnique({
+            where: { id: input.orderId },
+            select: { status: true, refundStatus: true, openCaseId: true },
+          }),
+        )
+        .catch(() => null);
+      throw new CaseOrderHeld(input.orderId, input.caseId, caseOrderRefusal(state, input.caseId));
+    }
     return true;
   };
   if (input.tx) return write(input.tx);
