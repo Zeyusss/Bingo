@@ -10,10 +10,11 @@
 // One case per shape below. Each is discriminated by a mutation in the commit body.
 jest.mock("@packages/libs/prisma", () => {
   const tx = {
-    order_cases: { update: jest.fn(), updateMany: jest.fn() },
+    order_cases: { update: jest.fn(), updateMany: jest.fn(), findMany: jest.fn() },
     orders: { findUnique: jest.fn(), updateMany: jest.fn() },
     case_events: { create: jest.fn() },
     withdrawal_requests: { findMany: jest.fn() },
+    ledger_entries: { findFirst: jest.fn(), count: jest.fn(), findMany: jest.fn() },
   };
   const prisma: any = {
     order_cases: { findUnique: jest.fn(), findFirst: jest.fn() },
@@ -96,11 +97,46 @@ const earning = {
   availableAt: new Date("2026-12-01T00:00:00Z"),
 };
 
-const refusalFor = async (order: Record<string, any>, orderCase: Record<string, any>) => {
+// `ledger` is what the platform ledger would answer for this order: the settlement keys it
+// holds and whether it holds any refund movement at all. The double evaluates the query
+// rather than answering a constant, so a refusal that asks for the wrong key is refused by
+// the double instead of being handed a row.
+const refusalFor = async (
+  order: Record<string, any>,
+  orderCase: Record<string, any>,
+  ledger: { settledKeys?: string[]; movements?: number; movementCaseIds?: (string | null)[]; keyedCaseIds?: string[] } = {},
+) => {
   ledgerWrite.readShopLedger.mockResolvedValue([earning]);
+  const settledKeys = ledger.settledKeys ?? [];
+  // The movements on the order, as the refusal now reads them: one row per refund or hand
+  // settlement, carrying the case it settled under. `movementCaseIds` names them explicitly
+  // and takes precedence over `movements`, so a case can say which case a movement belongs
+  // to and whether that case stores its own key - the two facts the tightened fallback reads.
+  const movementRows = ledger.movementCaseIds
+    ? ledger.movementCaseIds.map((caseId) => ({ caseId }))
+    : Array.from({ length: ledger.movements ?? 0 }, () => ({ caseId: null }));
+  const keyedCaseIds = new Set((ledger.keyedCaseIds ?? []).map(String));
   const client: any = {
     orders: { findUnique: jest.fn(async () => ({ ...order })) },
     withdrawal_requests: { findMany: jest.fn(async () => []) },
+    ledger_entries: {
+      findFirst: jest.fn(async (args: any) => {
+        const clauses: any[] = args?.where?.OR ?? [];
+        return clauses.some((clause) => settledKeys.includes(String(clause?.idempotencyKey)))
+          ? { id: "settlement-row" }
+          : null;
+      }),
+      count: jest.fn(async () => ledger.movements ?? 0),
+      findMany: jest.fn(async () => movementRows),
+    },
+    // The keyed-case read: the double answers from `keyedCaseIds` rather than a constant, so
+    // a refusal that asks about the wrong cases is handed nothing.
+    order_cases: {
+      findMany: jest.fn(async (args: any) => {
+        const wanted: string[] = (args?.where?.id?.in ?? []).map(String);
+        return wanted.filter((id) => keyedCaseIds.has(id)).map((id) => ({ id }));
+      }),
+    },
   };
   return reopenRefusalOf(client, orderCase, NOW);
 };
@@ -212,6 +248,12 @@ describe("the reopen route on the two shapes the release depends on", () => {
     prisma.order_cases.findUnique.mockResolvedValue({ ...orderCase });
     prisma.orders.findUnique.mockResolvedValue({ ...order });
     prisma.withdrawal_requests.findMany.mockResolvedValue([]);
+    // No settlement under this case's own key, and no refund movement on the order, so the
+    // refusal answers from the order-wide figure - which is what these route cases are about.
+    prisma.__tx.ledger_entries.findFirst.mockResolvedValue(null);
+    prisma.__tx.ledger_entries.count.mockResolvedValue(0);
+    prisma.__tx.ledger_entries.findMany.mockResolvedValue([]);
+    prisma.__tx.order_cases.findMany.mockResolvedValue([]);
     prisma.__tx.order_cases.updateMany.mockResolvedValue({ count: 1 });
     prisma.__tx.case_events.create.mockResolvedValue({});
     prisma.__tx.orders.updateMany.mockImplementation(async (args: any) => {
@@ -260,37 +302,97 @@ describe("the reopen route on the two shapes the release depends on", () => {
   });
 });
 
-// The latch: `refundSettledMinor` only ever rises (order-refund-record.ts:62-80 is the one
-// writer and it increments), while `refundedMinor` comes back down on the writes that
-// release a reservation. So an order that settled one cycle keeps a settled figure that
-// nothing clears, and the refusal below is priced from it order-wide: a later case whose
-// own money never moved is refused for the life of the row, and the way out of that
-// refusal is a reversal path that does not exist (cases.ts, the comment on the figure
-// arm). These cases pin that behaviour rather than change it - the row they belong to is
-// "the settled marker latches", and it is recorded as accepted, not fixed.
-describe("the settled figure latches: a released cycle still refuses every later reopen", () => {
-  it("shape 7: a settled figure with the cap fully released still refuses", async () => {
-    // 30.00 went back in an earlier cycle; the reservation that carried it has since been
-    // released, so the order records 0 as refunded and 3000 as settled. The cap is the
-    // column the old arithmetic read, and it now reads zero - the settled figure is the
-    // only thing left that refuses, which is the latch.
+// The latch this refusal used to have, and the arm that replaced it: `refundSettledMinor`
+// only ever rises (order-refund-record.ts, settledMarkerFor, is its one writer and it
+// increments), while `refundedMinor` comes back down on the writes that release a
+// reservation. Pricing the refusal from that figure refused every later reopen on an order
+// that had settled anything in any earlier cycle, including a case whose own money never
+// moved. The refusal now asks whether THIS decision's settlement landed, by the key the
+// settlement row carries - case and decision generation - and falls back to the order-wide
+// figure only for an order with no ledger movement at all, which is the shape rows settled
+// before the platform ledger recorded them have.
+describe("the settled figure no longer latches: the refusal asks what this decision sent", () => {
+  it("shape 7: a settlement under another case does not refuse this one", async () => {
+    // 30.00 went back under a different case in an earlier cycle and its reservation has
+    // since been released. The order records 0 refunded and 3000 settled; the key this case
+    // would settle under is not in the ledger, so the reopen is allowed. This is the row.
     const refusal = await refusalFor(
       orderRow({ refundedMinor: 0, refundSettledMinor: 3000, refundStatus: "manual_pending" }),
       caseRow({ refundStatus: null, decisionAmountMinor: 0 }),
+      { settledKeys: ["case-refund-another-case"], movements: 1, movementCaseIds: ["case-9"], keyedCaseIds: ["case-9"] },
+    );
+    expect(refusal).toBeNull();
+  });
+
+  it("shape 7b: this case's own settlement still refuses", async () => {
+    // The money the refusal exists for: this decision's settlement is in the ledger under
+    // its own key, so a reopen would pay it again.
+    const refusal = await refusalFor(
+      orderRow({ refundedMinor: 0, refundSettledMinor: 3000, refundStatus: "manual_pending" }),
+      caseRow({ refundStatus: null, decisionAmountMinor: 0 }),
+      { settledKeys: ["case-refund-case-1"], movements: 1, movementCaseIds: ["case-1"], keyedCaseIds: ["case-1"] },
+    );
+    expect(refusal?.code).toBe("CASE_MONEY_OUT");
+  });
+
+  it("shape 7c: a hand payout is found under the settle key, not only the decision key", async () => {
+    const refusal = await refusalFor(
+      orderRow({ refundedMinor: 0, refundSettledMinor: 3000, refundStatus: "manual_pending" }),
+      caseRow({ refundStatus: null, decisionAmountMinor: 0 }),
+      { settledKeys: ["case-refund-case-1-settled"], movements: 1, movementCaseIds: ["case-1"], keyedCaseIds: ["case-1"] },
+    );
+    expect(refusal?.code).toBe("CASE_MONEY_OUT");
+  });
+
+  it("shape 7d: a case refunded at generation 0 with no stored key is refused after its reopen", async () => {
+    // The hole the tightened fallback closes. The case was decided at generation 0 before
+    // this commit, so it stores no refund key, and its refund row sits under generation 0.
+    // After the reopen the key arm rebuilds generation 1, finds nothing, and the order-wide
+    // figure used to be skipped precisely because that generation-0 movement existed - so a
+    // reopen was allowed over money that had moved. The movement's case stores no key, so
+    // the figure answers it now. Without the count in the refusal this case returns null.
+    const refusal = await refusalFor(
+      orderRow({ refundedMinor: 0, refundSettledMinor: 3000, refundStatus: "manual_pending" }),
+      caseRow({ refundStatus: null, decisionAmountMinor: 0, reopenedAt: new Date("2026-12-05T00:00:00Z") }),
+      { settledKeys: ["case-refund-case-1"], movements: 1, movementCaseIds: ["case-1"], keyedCaseIds: [] },
     );
     expect(refusal?.code).toBe("CASE_MONEY_OUT");
     expect(String(refusal?.detail)).toContain("3000");
   });
 
-  it("shape 7b: the refusal does not depend on the order's refund status", async () => {
-    // Same row with the status arm switched off, so the figure alone has to answer. A
-    // reader who narrows the refusal to rows that also carry a refunded status lets this
-    // shape through on money that already went back.
+  it("shape 7f: a keyed movement under another case still allows a second case on the order", async () => {
+    // The other direction, pinned so the tightening cannot become "refuse whenever anything
+    // moved": the movement belongs to case-9, which stores its own key, so it is answered by
+    // the key arm and the figure is not consulted for this case.
     const refusal = await refusalFor(
-      orderRow({ refundedMinor: 0, refundSettledMinor: 3000, refundStatus: null }),
+      orderRow({ refundedMinor: 0, refundSettledMinor: 3000, refundStatus: "manual_pending" }),
       caseRow({ refundStatus: null, decisionAmountMinor: 0 }),
+      { settledKeys: [], movements: 1, movementCaseIds: ["case-9"], keyedCaseIds: ["case-9"] },
+    );
+    expect(refusal).toBeNull();
+  });
+
+  it("shape 7g: a movement whose case row is missing is refused rather than skipped", async () => {
+    // A refund row pointing at a case this read cannot find stores no key by definition, so
+    // it counts as unattributable. The refusal is the conservative answer.
+    const refusal = await refusalFor(
+      orderRow({ refundedMinor: 0, refundSettledMinor: 3000, refundStatus: "manual_pending" }),
+      caseRow({ refundStatus: null, decisionAmountMinor: 0 }),
+      { settledKeys: [], movements: 1, movementCaseIds: ["case-gone"], keyedCaseIds: [] },
     );
     expect(refusal?.code).toBe("CASE_MONEY_OUT");
+  });
+
+  it("shape 7e: an order with no ledger movement still refuses on the order-wide figure", async () => {
+    // Rows settled before the platform ledger recorded them have no key to look up, so the
+    // figure is the only thing that can refuse them and it must keep doing so.
+    const refusal = await refusalFor(
+      orderRow({ refundedMinor: 0, refundSettledMinor: 3000, refundStatus: "manual_pending" }),
+      caseRow({ refundStatus: null, decisionAmountMinor: 0 }),
+      { settledKeys: [], movements: 0 },
+    );
+    expect(refusal?.code).toBe("CASE_MONEY_OUT");
+    expect(String(refusal?.detail)).toContain("3000");
   });
 });
 
