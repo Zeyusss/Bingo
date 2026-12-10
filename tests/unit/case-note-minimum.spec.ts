@@ -35,6 +35,14 @@ jest.mock("../../apps/order-service/src/utils/help-request-notify", () => ({
   notifySellerOfHelpRequest: jest.fn(async () => null),
 }));
 
+// The case read signs photo URLs at read time through ImageKit, which this spec does not
+// exercise: mocked so the module graph does not need the image service configured.
+jest.mock("@packages/libs/imagekit/case-photos", () => ({
+  isStoredCasePhotoPath: (path: unknown) => typeof path === "string" && path.startsWith("/case_photos/"),
+  signedCasePhotoUrl: (path: string) => `https://signed.example${path}?expires=600`,
+  uploadCasePhoto: jest.fn(async () => ({ fileId: "file-1", path: "/case_photos/p1.webp" })),
+  deleteCasePhoto: jest.fn(async () => {}),
+}));
 import prisma from "@packages/libs/prisma";
 import { CASE_NOTE_MIN_CHARS } from "@packages/utils/case-note";
 import { createHelpRequest, openCase } from "../../apps/order-service/src/controllers/order/cases";

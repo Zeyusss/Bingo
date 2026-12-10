@@ -101,6 +101,14 @@ jest.mock("@packages/middleware/authorizeRoles", () => ({
   hasUserAccount: (_req: any, _res: any, next: any) => next(),
 }));
 
+// The case read signs photo URLs at read time through ImageKit, which this spec does not
+// exercise: mocked so the module graph does not need the image service configured.
+jest.mock("@packages/libs/imagekit/case-photos", () => ({
+  isStoredCasePhotoPath: (path: unknown) => typeof path === "string" && path.startsWith("/case_photos/"),
+  signedCasePhotoUrl: (path: string) => `https://signed.example${path}?expires=600`,
+  uploadCasePhoto: jest.fn(async () => ({ fileId: "file-1", path: "/case_photos/p1.webp" })),
+  deleteCasePhoto: jest.fn(async () => true),
+}));
 import express from "express";
 import cookieParser from "cookie-parser";
 import { once } from "events";
@@ -419,7 +427,7 @@ describe("the case open's claim against an order a cancel closed", () => {
     const res = await fetch(`${base}/order/cases`, {
       method: "POST",
       headers: { "content-type": "application/json", "x-test-buyer": "1", ...sessionFor("user").headers },
-      body: JSON.stringify({ orderId: oid }),
+      body: JSON.stringify({ orderId: oid, photos: [{ fileId: "f1", path: "/case_photos/p1.webp" }] }),
     });
 
     // No case on a cancelled, refunded order: nothing for its decision to refund.
@@ -447,7 +455,7 @@ describe("the case open's claim against an order a cancel closed", () => {
     const res = await fetch(`${base}/order/cases`, {
       method: "POST",
       headers: { "content-type": "application/json", "x-test-buyer": "1", ...sessionFor("user").headers },
-      body: JSON.stringify({ orderId: oid }),
+      body: JSON.stringify({ orderId: oid, photos: [{ fileId: "f1", path: "/case_photos/p1.webp" }] }),
     });
 
     expect(tx.order_cases.create).not.toHaveBeenCalled();
@@ -462,7 +470,7 @@ describe("the case open's claim against an order a cancel closed", () => {
     const res = await fetch(`${base}/order/cases`, {
       method: "POST",
       headers: { "content-type": "application/json", "x-test-buyer": "1", ...sessionFor("user").headers },
-      body: JSON.stringify({ orderId: oid }),
+      body: JSON.stringify({ orderId: oid, photos: [{ fileId: "f1", path: "/case_photos/p1.webp" }] }),
     });
 
     expect(res.status).toBe(201);

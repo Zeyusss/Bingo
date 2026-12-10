@@ -28,6 +28,14 @@ import { createLogger } from "@packages/libs/logs/structured-logger";
 import { unset } from "@packages/libs/mongo/unset";
 import { findOrCreatePairConversation } from "@packages/utils/pair-conversation";
 import { CASE_NOTE_MIN_CHARS, CASE_NOTE_TOO_SHORT, CASE_NOTE_TOO_SHORT_TO_OPEN } from "@packages/utils/case-note";
+import {
+  isStoredCasePhotoPath,
+  signedCasePhotoUrl,
+  uploadCasePhoto,
+  deleteCasePhoto,
+  type StoredCasePhoto,
+} from "@packages/libs/imagekit/case-photos";
+import { isValidImageBase64 } from "@packages/libs/validation/validateImageBase64";
 import { notifySellerOfHelpRequest } from "../../utils/help-request-notify";
 import {
   isHelpAnswer,
@@ -660,13 +668,126 @@ export const answerHelpRequest = async (req: any, res: Response, next: NextFunct
   }
 };
 
+/** The reasons a photo is required for: the ones where the photo is the evidence. */
+const PHOTO_REQUIRED_TYPES: readonly string[] = ["damaged", "not_as_described"];
+
+/** At most this many photos per case: a case needs evidence, not an album. */
+const CASE_PHOTOS_MAX = 5;
+
+/**
+ * Remove stored photos that no case will refer to, and record the ones that would not go.
+ *
+ * Best effort by design: the refusal (or the failure) is what the buyer needs, so a delete
+ * that fails is logged rather than turned into a 500. What it leaves behind is a private
+ * object with no row pointing at it. Unreachable is not gone: the object is private with
+ * no expiry, so it sits in the provider until something removes it, and nothing does -
+ * there is no /case_photos sweep (see CASE_PHOTO_RETENTION_DAYS for the two purge scripts
+ * it would follow). Until there is one, this log line is the whole plan for those files.
+ */
+const discardStoredPhotos = async (photos: StoredCasePhoto[], context: string) => {
+  for (const photo of photos) {
+    try {
+      const removed = await deleteCasePhoto(photo.fileId);
+      if (!removed) {
+        logger.error(`Case photo ${photo.fileId}${context}: the file could not be removed.`);
+      }
+    } catch (error: any) {
+      logger.error(`Case photo ${photo.fileId}${context}: removing the file threw: ${error?.message ?? error}`);
+    }
+  }
+};
+
+/**
+ * The photos for a case the buyer is about to open, uploaded before the case exists.
+ *
+ * Stored before the case exists, because a case cannot be created with a photo it does not
+ * have yet. The file is private and its plain URL answers 401; nothing can read it until a
+ * case row refers to it, because the read path signs only paths a case carries.
+ *
+ * Which means every path that ends without a case has to give the files back: not only an
+ * insert that failed, but every refusal between the upload and the insert - a request with
+ * no reason, a note under the minimum, a case that may not open on this order - and a
+ * failure partway through this route's own loop. The open route deletes them on all of
+ * those, this route deletes what it stored when its loop throws, and a delete that itself
+ * fails leaves an object nothing refers to: unreachable through this app, and logged.
+ */
+export const uploadCasePhotoHandler = async (req: Request, res: Response, next: NextFunction) => {
+  // Every photo in one request, stored under one call. The buyer's page sends a batch, so
+  // a failure halfway through a batch is this route's to clean up: without it the files it
+  // already stored sit there with no case row, no refusal sentence and nothing that ever
+  // removes them. The page used to send one file per request, which put that exit in the
+  // browser where nothing could undo it.
+  const stored: StoredCasePhoto[] = [];
+  try {
+    const { files } = req.body ?? {};
+    const incoming: any[] = Array.isArray(files) ? files : [];
+    if (incoming.length === 0) {
+      return sendApiError(res, 400, "That file is not an image. A case photo has to be a picture of what went wrong.");
+    }
+    if (incoming.length > CASE_PHOTOS_MAX) {
+      return sendApiError(res, 400, `A case can carry up to ${CASE_PHOTOS_MAX} photos. Remove the extras and try again.`);
+    }
+    // Every payload is checked before anything is stored, so a bad file in the batch
+    // cannot leave the good ones behind it.
+    for (const item of incoming) {
+      const file = item?.file;
+      if (!file || typeof file !== "string" || !isValidImageBase64(file)) {
+        return sendApiError(res, 400, "That file is not an image. A case photo has to be a picture of what went wrong.");
+      }
+    }
+    for (const item of incoming) {
+      stored.push(await uploadCasePhoto(item.file, String(item?.fileName ?? "")));
+    }
+    return res.status(201).json({ photos: stored });
+  } catch (error: any) {
+    await discardStoredPhotos(stored, " uploaded for a case that was never opened");
+    return next(error);
+  }
+};
+
 export const openCase = async (req: Request, res: Response, next: NextFunction) => {
+  // The photos this request uploaded, and whether a case came to hold them. Declared
+  // outside the try because the catch below has to hand them back too: a failure this
+  // route did not name still created no case.
+  let uploadedPhotos: StoredCasePhoto[] = [];
+  let photosKept = false;
+  // The photos are in the store before a case row refers to them, so every path out of
+  // this route that is not a created case has to give them back. That is the whole class,
+  // not only a failed insert: a buyer who uploads a photo and then fails the note check
+  // used to leave a private image of their damaged goods behind with no row, no reader and
+  // nothing that ever deletes it.
+  //
+  // Best effort by design. The refusal is what the buyer needs, so a delete that fails is
+  // recorded rather than turned into a 500, and the object it leaves is unreachable
+  // through this app because the read path signs only paths a case carries.
+  const discardUploadedPhotos = async () => {
+    if (photosKept || uploadedPhotos.length === 0) return;
+    const orderRef = String((req as any).body?.orderId ?? "");
+    await discardStoredPhotos(uploadedPhotos, ` on order ${orderRef} after no case was opened`);
+  };
+  /** Refuse, and give back the photos this request uploaded. */
+  const refuse = async (status: number, message: string) => {
+    await discardUploadedPhotos();
+    return sendApiError(res, status, message);
+  };
   try {
     const userId = String((req as any).user?.id);
-    const { orderId } = req.body ?? {};
-    if (!orderId) return sendApiError(res, 400, "An order is required.");
+    const { orderId, photos } = req.body ?? {};
+    if (!orderId) return refuse(400, "An order is required.");
+    // The photos the buyer uploaded for this case (POST /order/api/cases/photos). Only
+    // paths this app wrote are accepted, so a row cannot be made to point at somebody
+    // else's file, and the count is bounded so a case cannot arrive carrying an album.
+    const photoList: StoredCasePhoto[] = Array.isArray(photos)
+      ? photos
+          .filter((p: any) => isStoredCasePhotoPath(p && p.path) && typeof (p && p.fileId) === "string" && p.fileId)
+          .map((p: any) => ({ fileId: String(p.fileId), path: String(p.path) }))
+      : [];
+    uploadedPhotos = photoList;
+    if (photoList.length > CASE_PHOTOS_MAX) {
+      return refuse(400, `A case can carry up to ${CASE_PHOTOS_MAX} photos. Remove the extras and try again.`);
+    }
     const order = await ownedOrder(String(orderId), userId);
-    if (!order) return sendApiError(res, 404, "Order not found.");
+    if (!order) return refuse(404, "Order not found.");
 
     const helpRequest = await prisma.help_requests.findFirst({
       where: { orderId: order.id },
@@ -682,14 +803,26 @@ export const openCase = async (req: Request, res: Response, next: NextFunction) 
     // decide.
     if (helpRequest) {
       if (!(CASE_TYPES as readonly string[]).includes(String(helpRequest.type ?? ""))) {
-        return sendApiError(
-          res,
+        return refuse(
           409,
           "This request has no reason on it, so a case cannot open from it. Message the seller again and choose what went wrong.",
         );
       }
       if (String(helpRequest.message ?? "").trim().length < CASE_NOTE_MIN_CHARS) {
-        return sendApiError(res, 409, CASE_NOTE_TOO_SHORT_TO_OPEN);
+        return refuse(409, CASE_NOTE_TOO_SHORT_TO_OPEN);
+      }
+      // The photo rule, in the route rather than only in the form, so the API cannot be
+      // called around it. It keys on the reason, and the reason is the one the request
+      // carries - the same value the case will be created with. A photo is required for
+      // the reasons where it IS the evidence (something is damaged, something is not what
+      // was described) and not for the two where it is not: a parcel that never arrived
+      // has nothing to photograph, its evidence is the tracking, and "other" is unbounded,
+      // so requiring a photo there would be a rule nobody can satisfy consistently.
+      if (PHOTO_REQUIRED_TYPES.includes(String(helpRequest.type ?? "")) && photoList.length === 0) {
+        return refuse(
+          400,
+          "Add at least one photo of the item: for damage or an item that is not as described, the photo is what an admin decides on. Nothing was opened.",
+        );
       }
     }
     // The order, not the request: a second request on the same order has no flag
@@ -729,8 +862,7 @@ export const openCase = async (req: Request, res: Response, next: NextFunction) 
       // The two refund refusals are not repeated here: their sentences live in
       // case-rules beside the reason that produces them, and a second copy is how a
       // disputed order kept reading as a refunded one (row 1104).
-      return sendApiError(
-        res,
+      return refuse(
         409,
         messages[eligibility.reason as string] ||
           buyerReasonSentence(eligibility.reason) ||
@@ -782,6 +914,7 @@ export const openCase = async (req: Request, res: Response, next: NextFunction) 
             userId,
             shopId: order.shopId,
             type: helpRequest!.type,
+            photos: photoList.length > 0 ? photoList : null,
             // The seller's 48 hours start when the case opens, not when an admin
             // gets to it: a case nobody touches is still decided for the buyer,
             // so it cannot sit open waiting for staff. An admin asking again
@@ -832,7 +965,7 @@ export const openCase = async (req: Request, res: Response, next: NextFunction) 
       }
     } catch (error: any) {
       if (error instanceof CaseAlreadyClaimed) {
-        return sendApiError(res, 409, "This order already has a case open.");
+        return refuse(409, "This order already has a case open.");
       }
       if (isWriteConflict(error)) {
         // Conflicted twice, so the document is being written right now by someone
@@ -845,7 +978,7 @@ export const openCase = async (req: Request, res: Response, next: NextFunction) 
         // apart, and a read that finds nothing is what makes a failure safe to report.
         const after = await readAnswerState(prisma, helpRequest!.id);
         if (after?.caseOpenedAt) {
-          return sendApiError(res, 409, "This order already has a case open.");
+          return refuse(409, "This order already has a case open.");
         }
         // The winner can also have claimed the order through a different ask of it:
         // the request flag covers one ask, and the buyer asked about the order. The
@@ -885,12 +1018,19 @@ export const openCase = async (req: Request, res: Response, next: NextFunction) 
       if (error?.code === "CASE_ORDER_HELD") {
         // Same three arms as the reopen: the sentence says which one, so a buyer is not
         // told a case is open on an order that was cancelled or has a refund queued.
-        return sendApiError(res, 409, error.message);
+        return refuse(409, error.message);
       }
       throw error;
     }
+    // The case exists, so its photos are its evidence from here on and nothing below
+    // may hand them back.
+    photosKept = true;
     return res.status(201).json({ case: created });
   } catch (error: any) {
+    // A failure this route did not name created no case either, so the photos go back
+    // with it. The flag above is what keeps a case that WAS created from losing its
+    // evidence to a later throw in the same request.
+    await discardUploadedPhotos();
     return next(error);
   }
 };
@@ -1031,8 +1171,19 @@ export const getCase = async (req: Request, res: Response, next: NextFunction) =
         };
       }
     }
+    // The buyer's photos, as signed URLs minted for this read and for this reader. The
+    // seller is on the list deliberately: their page asks them to answer about the item,
+    // and asking someone to answer about damage they cannot see is a notice that cannot be
+    // acted on. That is not the event log, which is the operator's notebook about the money
+    // and stays out of a seller's copy. The file ids stay out of every client copy: a
+    // reader gets a link that expires, not a handle on the object.
+    const photos = (Array.isArray((orderCase as any).photos) ? ((orderCase as any).photos as any[]) : [])
+      .map((photo) => signedCasePhotoUrl(photo && photo.path))
+      .filter((url): url is string => Boolean(url))
+      .map((url) => ({ url }));
     return res.status(200).json({
       case: shown,
+      photos,
       events,
       handPayoutBlocked,
       refundSettledMinor,

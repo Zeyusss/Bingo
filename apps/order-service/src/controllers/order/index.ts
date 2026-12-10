@@ -39,6 +39,7 @@ export {
   listSellerHelpRequests,
   answerHelpRequest,
   openCase,
+  uploadCasePhotoHandler,
   listCases,
   getCase,
   requestSellerAnswer,
