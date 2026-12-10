@@ -16,7 +16,8 @@ jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
     $transaction: jest.fn(),
-    orders: { findMany: jest.fn(), findFirst: jest.fn(), updateMany: jest.fn() },
+    order_events: { findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
+    orders: { findUnique: jest.fn().mockResolvedValue(null), findMany: jest.fn(), findFirst: jest.fn(), updateMany: jest.fn() },
     products: { findMany: jest.fn(), updateMany: jest.fn() },
     stock_reservations: {
       count: jest.fn().mockResolvedValue(0),
@@ -63,6 +64,8 @@ jest.mock("@packages/libs/logs/structured-logger", () => ({
 
 import redis from "@packages/libs/redis";
 import prisma from "@packages/libs/prisma";
+// recordOrderEvent moves the projection and appends the event in one transaction.
+(prisma as any).$transaction.mockImplementation(async (fn: any) => fn(prisma));
 import { sendEmail } from "@packages/mail";
 import { createOrder } from "../../apps/order-service/src/controllers/order";
 
@@ -158,7 +161,10 @@ describe("payment_intent.succeeded webhook", () => {
       },
       // The method is written here too: checkout leaves it empty and this is
       // the first place that knows how the buyer paid.
-      data: { status: "Paid", paymentIntentId: "pi_1", paymentMethod: "Credit Card" },
+      data: { status: "Paid", paymentIntentId: "pi_1", paymentMethod: "Credit Card",
+        stateVersion: { increment: 1 },
+        lastEventAt: expect.any(Date),
+      },
     });
     // Stock first, because no reservation row stands behind this line.
     expect(db.products.updateMany).toHaveBeenCalledWith({

@@ -87,6 +87,7 @@ import {
   type ReinstatedWallet,
 } from "../../utils/chargeback-reinstated-notice";
 import { LEDGER_DIRECTION, refundEventIdOf } from "@packages/utils/seller-ledger";
+import { deliveryStepEventKind, recordOrderEvent, withOrderEvent } from "../../utils/order-events";
 
 // A charge's refunds, each with its own amount and the order it names.
 //
@@ -1202,14 +1203,24 @@ export const createOrder = async (
           // unaccounted until some unrelated event syncs the order.
           const claimedIds: string[] = [];
           for (const order of orders) {
-            const claimed = await prisma.orders.updateMany({
-              where: { id: order.id, status: order.status },
-              data: {
-                status: "Cancelled",
-                ...refundRecord(refunded, order.total),
-                paymentIntentId: paymentIntent.id,
+            const claimed = await withOrderEvent(
+              prisma,
+              {
+                orderId: order.id,
+                kind: "order_closed",
+                actorType: "provider",
+                discriminator: `stripe:${event.id}:replaced-session`,
+                data: { refunded, from: order.status },
               },
-            });
+              {
+                where: { id: order.id, status: order.status },
+                data: {
+                  status: "Cancelled",
+                  ...refundRecord(refunded, order.total),
+                  paymentIntentId: paymentIntent.id,
+                },
+              },
+            );
             if (claimed.count !== 1) continue;
             claimedIds.push(order.id);
             // An abandoned order gave its stock back when the cron closed it
@@ -1230,7 +1241,16 @@ export const createOrder = async (
           // One order at a time, because what the order records about its own
           // refund is per order: refundedMinor is that order's amount.
           for (const order of orders) {
-            const reclaimed = await prisma.orders.updateMany({
+            const reclaimed = await withOrderEvent(
+              prisma,
+              {
+                orderId: order.id,
+                kind: "order_closed",
+                actorType: "provider",
+                discriminator: `stripe:${event.id}:replaced-session-reclaim`,
+                data: { refunded, from: "abandoned" },
+              },
+              {
               // A stamped order is one a person is reconciling: the refund of
               // this replaced session has already gone back at Stripe, so the
               // order is theirs to settle and not this handler's to close. A
@@ -1341,14 +1361,24 @@ export const createOrder = async (
         // so the seller's reversal is written by the refund that settled it.
         const claimedIds: string[] = [];
         for (const order of orders) {
-          const claimedOrder = await prisma.orders.updateMany({
-            where: { id: order.id, status: order.status },
-            data: {
-              status: "Cancelled",
-              ...refundRecord(refunded, order.total),
-              paymentIntentId: paymentIntent.id,
+          const claimedOrder = await withOrderEvent(
+            prisma,
+            {
+              orderId: order.id,
+              kind: "order_closed",
+              actorType: "provider",
+              discriminator: `stripe:${event.id}:seller-unavailable`,
+              data: { refunded, from: order.status },
             },
-          });
+            {
+              where: { id: order.id, status: order.status },
+              data: {
+                status: "Cancelled",
+                ...refundRecord(refunded, order.total),
+                paymentIntentId: paymentIntent.id,
+              },
+            },
+          );
           if (claimedOrder.count !== 1) continue;
           claimedIds.push(order.id);
           // An abandoned order gave its stock back when the cron closed it;
@@ -3094,14 +3124,24 @@ export const createOrder = async (
 
       const closedIds: string[] = [];
       for (const order of pendingOrders) {
-        const closed = await prisma.orders.updateMany({
-          where: {
-            id: order.id,
-            status: "pending_payment",
-            AND: cancelSafetyArms(order),
+        const closed = await withOrderEvent(
+          prisma,
+          {
+            orderId: order.id,
+            kind: "order_closed",
+            actorType: "provider",
+            discriminator: `stripe:${event.id}:intent-canceled`,
+            data: { reason: intent.cancellation_reason ?? null },
           },
-          data: { status: "Cancelled" },
-        });
+          {
+            where: {
+              id: order.id,
+              status: "pending_payment",
+              AND: cancelSafetyArms(order),
+            },
+            data: { status: "Cancelled" },
+          },
+        );
         if (closed.count === 1) closedIds.push(order.id);
       }
 
@@ -4166,7 +4206,23 @@ export const updateDeliveryStatus = async (
         : unset("deliveryStatus"),
       unset("refundStatus"),
     ];
-    const claimed = await prisma.orders.updateMany({
+    const claimed = await withOrderEvent(
+      prisma,
+      {
+        orderId,
+        kind: deliveryStepEventKind(deliveryStatus),
+        actorType: asAdmin ? "admin" : "seller",
+        actorId: asAdmin ? req.user?.id ?? null : req.seller?.id ?? null,
+        // The step it moved from: a step can only be taken once, so this is what
+        // makes a retried click the same fact rather than a second one.
+        discriminator: `from:${existingOrder.deliveryStatus ?? "none"}`,
+        data: {
+          from: existingOrder.deliveryStatus ?? null,
+          estimatedDeliveryAt: promisedAt ? promisedAt.toISOString() : null,
+          estimatedDeliverySource: promisedSource,
+        },
+      },
+      {
       where: { id: orderId, status: existingOrder.status, AND: unchanged },
       data: {
         deliveryStatus,
@@ -4267,10 +4323,21 @@ export const confirmDeliveryReceived = async (
 
     // Claim only while still Pending, so the auto-confirm job or a second tap
     // cannot run the same transition twice.
-    const claimed = await prisma.orders.updateMany({
-      where: { id: orderId, status: "Pending", deliveryStatus: "Delivered" },
-      data: { status: "Paid", deliveryConfirmedAt: new Date(), updatedAt: new Date() },
-    });
+    const claimed = await withOrderEvent(
+      prisma,
+      {
+        orderId,
+        kind: "receipt_confirmed",
+        actorType: "buyer",
+        actorId: req.user?.id ?? null,
+        discriminator: "buyer-confirmed",
+        data: { by: "buyer" },
+      },
+      {
+        where: { id: orderId, status: "Pending", deliveryStatus: "Delivered" },
+        data: { status: "Paid", deliveryConfirmedAt: new Date(), updatedAt: new Date() },
+      },
+    );
     if (claimed.count === 0) {
       return sendApiError(res, 409, "The order changed. Reload and try again.");
     }
@@ -4338,7 +4405,17 @@ export const resolveDeliveryDispute = async (
         : [];
     const claimAndRestock = () =>
       prisma.$transaction(async (tx) => {
-        const result = await tx.orders.updateMany({
+        const result = await recordOrderEvent(
+          tx,
+          {
+            orderId,
+            kind: "dispute_resolved",
+            actorType: "admin",
+            actorId: req.user?.id ?? null,
+            discriminator: resolution,
+            data: { outcome: resolution === "delivered" ? "delivered" : "cancelled" },
+          },
+          {
           // A decided order cannot be re-cancelled here: refundStatus is written
           // by every path that refunds, so its absence is the proof that this
           // order's money has not been dealt with yet.
@@ -6185,6 +6262,7 @@ export const cancelOrder = async (
         return cancelOrderClaim(tx, order, items, {
           asAdmin: opts.asAdmin,
           operatorReason,
+          operatorId: req.user?.id ?? null,
           unitsAlreadyReturned: false,
         });
       });
@@ -6360,7 +6438,17 @@ export const cancelOrder = async (
         const claim = { lost: false };
         try {
           await prisma.$transaction(async (tx) => {
-            const reverted = await tx.orders.updateMany({
+            const reverted = await recordOrderEvent(
+              tx,
+              {
+                orderId,
+                kind: "cancellation_reverted",
+                actorType: "admin",
+                actorId: req.user?.id ?? null,
+                discriminator: `undo:${order.status}`,
+                data: { status: order.status, deliveryStatus: order.deliveryStatus ?? null },
+              },
+              {
               where: { id: orderId, status: "Cancelled", refundStatus: "pending" },
               data: {
                 status: order.status,

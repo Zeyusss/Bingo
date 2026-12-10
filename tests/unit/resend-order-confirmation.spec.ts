@@ -68,7 +68,7 @@ describe("resending an order's confirmation", () => {
         notifyAttempts: 0,
         lastNotifyError: null,
         notifyLeaseUntil: null,
-      },
+           },
     });
   });
 

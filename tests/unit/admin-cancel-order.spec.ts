@@ -28,7 +28,8 @@ jest.mock("@packages/libs/logs/structured-logger", () => ({
 jest.mock("@packages/mail", () => ({ sendEmail: jest.fn() }));
 
 const tx = {
-  orders: { updateMany: jest.fn() },
+  order_events: { findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
+  orders: { findUnique: jest.fn().mockResolvedValue(null), updateMany: jest.fn() },
   products: { update: jest.fn(), updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
   coupon_redemptions: {
     findMany: jest.fn().mockResolvedValue([]),
@@ -42,6 +43,7 @@ jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
     $transaction: jest.fn((fn: any) => fn(tx)),
+    order_events: { findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
     orders: { findUnique: jest.fn(), update: jest.fn().mockResolvedValue({}) },
     order_items: { findMany: jest.fn() },
     shops: { findUnique: jest.fn().mockResolvedValue({ sellerId: "seller-1", name: "shop" }) },
@@ -94,6 +96,7 @@ import express from "express";
 import cookieParser from "cookie-parser";
 import { once } from "events";
 import prisma from "@packages/libs/prisma";
+
 import router from "../../apps/order-service/src/routes/order.routes";
 import { sessionFor } from "../helpers/csrf-session";
 

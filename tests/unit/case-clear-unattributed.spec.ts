@@ -92,12 +92,12 @@ describe("clearing an unattributed refund", () => {
     // the amount is added by the one writer, guarded on what it read
     expect(tx.orders.updateMany).toHaveBeenCalledWith({
       where: { id: "order-1", OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }] },
-      data: { refundedMinor: 30_00, updatedAt: expect.any(Date) },
+      data: { refundedMinor: 30_00, updatedAt: expect.any(Date)      },
     });
     // and the mark is cleared in the same transaction, never without the amount
     expect(tx.orders.updateMany).toHaveBeenCalledWith({
       where: { id: "order-1" },
-      data: { refundUnattributedAt: null, updatedAt: expect.any(Date) },
+      data: { refundUnattributedAt: null, updatedAt: expect.any(Date)      },
     });
     expect(tx.case_events.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
@@ -121,7 +121,7 @@ describe("clearing an unattributed refund", () => {
     expect(res.status).toHaveBeenCalledWith(200);
     expect(tx.orders.updateMany).toHaveBeenCalledWith({
       where: { id: "order-1", refundedMinor: 20_00 },
-      data: { refundedMinor: { increment: 10_00 }, updatedAt: expect.any(Date) },
+      data: { refundedMinor: { increment: 10_00 }, updatedAt: expect.any(Date)      },
     });
     expect(tx.case_events.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
@@ -263,7 +263,7 @@ describe("clearing an unattributed refund", () => {
     expect(res.status).toHaveBeenCalledWith(200);
     expect(tx.orders.updateMany).toHaveBeenCalledWith({
       where: { id: "order-1", refundedMinor: 30_00 },
-      data: { refundedMinor: { increment: 10_00 }, updatedAt: expect.any(Date) },
+      data: { refundedMinor: { increment: 10_00 }, updatedAt: expect.any(Date)      },
     });
     expect(res.json).toHaveBeenCalledWith({ cleared: true, amountMinor: 10_00, refundedMinor: 40_00 });
   });
@@ -275,7 +275,7 @@ describe("clearing an unattributed refund", () => {
     expect(res.status).toHaveBeenCalledWith(200);
     expect(tx.orders.updateMany).toHaveBeenCalledWith({
       where: { id: "order-1", refundedMinor: 70_00 },
-      data: { refundedMinor: { increment: 10_00 }, updatedAt: expect.any(Date) },
+      data: { refundedMinor: { increment: 10_00 }, updatedAt: expect.any(Date)      },
     });
   });
 

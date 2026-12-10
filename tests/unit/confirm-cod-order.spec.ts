@@ -28,6 +28,7 @@ jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
     $transaction: jest.fn(),
+    order_events: { findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
     orders: {
       findMany: jest.fn(),
       findUnique: jest.fn(),
@@ -80,6 +81,9 @@ jest.mock("@packages/libs/logs/structured-logger", () => ({
 import redis from "@packages/libs/redis";
 import { revalidateSessionTotal, PriceChangedError, PersonalizationRequiredAtConfirmError } from "../../apps/order-service/src/utils/resolve-cart-pricing";
 import prisma from "@packages/libs/prisma";
+
+// recordOrderEvent moves the projection and appends the event in one transaction.
+(prisma as any).$transaction.mockImplementation(async (fn: any) => fn(prisma));
 import { confirmCashOnDelivery } from "../../apps/order-service/src/controllers/order";
 
 const mockedRedis = redis as any;
@@ -347,7 +351,10 @@ describe("confirmCashOnDelivery", () => {
           { OR: [{ needsReconciliationAt: null }, { needsReconciliationAt: { isSet: false } }] },
         ],
       },
-      data: { status: "Pending", paymentMethod: "Cash on Delivery" },
+      data: { status: "Pending", paymentMethod: "Cash on Delivery",
+        stateVersion: { increment: 1 },
+        lastEventAt: expect.any(Date),
+      },
     });
     // Stock first: this line has no reservation row behind it, and its units
     // are in stock (an abandoned order releases its hold).

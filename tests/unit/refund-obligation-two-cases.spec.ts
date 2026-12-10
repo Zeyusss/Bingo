@@ -52,7 +52,7 @@ it("closes only the order no case holds, and leaves the obligation for the other
     orders: {
       findUnique: jest.fn(async ({ where }: any) => {
         const row = rows.find((r) => r.id === where.id);
-        return row ? { sessionId: row.sessionId } : null;
+        return row ? { sessionId: row.sessionId, stateVersion: 0 } : null;
       }),
       updateMany: jest.fn(async ({ where, data }: any) => {
         const matched = applyWhere(rows, where);
@@ -76,6 +76,11 @@ it("closes only the order no case holds, and leaves the obligation for the other
         const ids: string[] = where?.orderId?.in ?? [];
         return ids.filter((id) => caseRows[id]).map((orderId) => ({ orderId }));
       }),
+    },
+    // The close appends one event per order it closes, in this same transaction.
+    order_events: {
+      findUnique: jest.fn().mockResolvedValue(null),
+      create: jest.fn(async (args: any) => args?.data ?? {}),
     },
     refund_obligations: {
       findUnique: jest.fn(async () => ({ ...obligation })),

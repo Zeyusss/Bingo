@@ -5,7 +5,9 @@ jest.mock("stripe", () => class StripeMock {}, { virtual: true });
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
-    orders: { findMany: jest.fn(), updateMany: jest.fn() },
+    order_events: { findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
+    $transaction: jest.fn(),
+    orders: { findUnique: jest.fn().mockResolvedValue(null), findMany: jest.fn(), updateMany: jest.fn() },
     products: { findUnique: jest.fn(), updateMany: jest.fn() },
     coupon_claims: { findUnique: jest.fn(), deleteMany: jest.fn() },
     coupon_user_usage: { updateMany: jest.fn() },
@@ -37,6 +39,8 @@ jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
 }));
 
 import prisma from "@packages/libs/prisma";
+// recordOrderEvent moves the projection and appends the event in one transaction.
+(prisma as any).$transaction.mockImplementation(async (fn: any) => fn(prisma));
 import { sendEmail } from "@packages/mail";
 import { handlePaidOrderCannotComplete } from "../../apps/order-service/src/controllers/order/shared";
 

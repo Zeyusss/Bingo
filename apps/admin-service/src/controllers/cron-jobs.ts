@@ -37,6 +37,13 @@ const JOB_DISPLAY: Record<string, JobDisplay> = {
     frequency: "Every 30 minutes",
     category: "Email Marketing",
   },
+  order_events_replay: {
+    name: "Order State Replay",
+    description:
+      "Folds every order's event log and fails the run when a status column disagrees with it",
+    frequency: "Daily at 03:00 UTC",
+    category: "Order Lifecycle",
+  },
   order_confirm_delivered: {
     name: "Delivered Receipt Confirmation",
     description: "Confirms orders the carrier reports delivered and opens the review window",

@@ -21,7 +21,10 @@ jest.mock("node-cron", () => ({
 }));
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
-  default: { orders: { findMany: jest.fn(), updateMany: jest.fn(), count: jest.fn() } },
+  default: {
+    order_events: { findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
+    orders: { findUnique: jest.fn().mockResolvedValue(null), findMany: jest.fn(), updateMany: jest.fn(), count: jest.fn() },
+  },
 }));
 jest.mock("@packages/libs/cron-lock", () => ({ acquireCronLock: jest.fn().mockResolvedValue(true) }));
 jest.mock("@packages/mail", () => ({ sendEmail: jest.fn() }));

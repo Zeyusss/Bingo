@@ -25,6 +25,7 @@ jest.mock("@packages/libs/redis", () => ({ __esModule: true, default: mockRedis 
 
 jest.mock("@packages/libs/prisma", () => {
   const client: any = {
+    order_events: { findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
     orders: {
       findMany: jest.fn(),
       findUnique: jest.fn(),
@@ -193,7 +194,8 @@ const refundOrder = (overrides: any = {}) => ({
 
 const settleDeps = (overrides: any = {}) => {
   const prisma: any = {
-    orders: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+    order_events: { findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
+    orders: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) , findUnique: jest.fn(async () => ({ stateVersion: 1 })) },
     users: { findFirst: jest.fn().mockResolvedValue({ id: "admin-1" }) },
     notifications: { create: jest.fn().mockResolvedValue({}) },
   };
@@ -588,11 +590,13 @@ const notifyDeps = (updateMany: jest.Mock, sendOk = true) => {
   const logger = { info: jest.fn(), warning: jest.fn(), error: jest.fn() };
   const deps = {
     prisma: {
+      order_events: { findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
       orders: {
         findMany: jest.fn().mockImplementation(async (args: any) =>
           args?.take ? [{ id: notifyOrder.id, sessionId: notifyOrder.sessionId }] : [notifyOrder],
         ),
         updateMany,
+        findUnique: jest.fn(async () => ({ stateVersion: 1 })),
       },
       users: {
         findUnique: jest.fn().mockResolvedValue({ name: "Zeyad", email: "z@example.com" }),

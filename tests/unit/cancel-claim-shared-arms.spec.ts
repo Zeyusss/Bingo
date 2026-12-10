@@ -31,11 +31,13 @@ const order = {
 const claimWith = async (options: Record<string, any>) => {
   const calls: any[] = [];
   const tx = {
+    order_events: { findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
     orders: {
       updateMany: async (args: any) => {
         calls.push(args);
         return { count: 1 };
       },
+      findUnique: jest.fn(async () => ({ stateVersion: 1 })),
     },
   };
   const result = await cancelOrderClaim(tx, order as any, [], {

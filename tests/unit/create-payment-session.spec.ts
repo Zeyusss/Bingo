@@ -50,7 +50,9 @@ jest.mock("@packages/libs/prisma", () => ({
     $transaction: jest.fn(),
     address: { findFirst: jest.fn() },
     shops: { findMany: jest.fn() },
+    order_events: { findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
     orders: {
+      findUnique: jest.fn().mockResolvedValue({ stateVersion: 1 }),
       create: jest.fn(),
       findMany: jest.fn().mockResolvedValue([]),
       updateMany: jest.fn().mockResolvedValue({ count: 1 }),
@@ -88,6 +90,9 @@ jest.mock("@packages/libs/logs/structured-logger", () => ({
 }));
 
 import prisma from "@packages/libs/prisma";
+
+// recordOrderEvent moves the projection and appends the event in one transaction.
+(prisma as any).$transaction.mockImplementation(async (fn: any) => fn(prisma));
 import redis from "@packages/libs/redis";
 import { createPaymentSession } from "../../apps/order-service/src/controllers/order";
 import * as stockReservation from "../../apps/order-service/src/utils/stock-reservation";
@@ -123,6 +128,11 @@ const call = async (cartOverride?: any[], extraBody: Record<string, any> = {}) =
 
 beforeEach(() => {
   jest.clearAllMocks();
+  // Every state write claims one row and reads back the seq it landed on.
+  db.orders.updateMany.mockResolvedValue({ count: 1 });
+  if (!db.orders.findUnique?.mockResolvedValue) {
+    db.orders.findUnique = jest.fn().mockResolvedValue({ stateVersion: 1 });
+  }
   db.$transaction.mockImplementation((work: any) => work(db));
   db.address.findFirst.mockResolvedValue({ id: "0123456789abcdef01234567", name: "Z", street: "1" });
   db.shops.findMany.mockResolvedValue([
@@ -623,6 +633,7 @@ describe("createPaymentSession", () => {
     ]);
     // ...and the recovery email for the cart is suppressed, while the orders
     // stay pending_payment so the cron can still release their rows.
+    console.log('DBG calls', JSON.stringify(db.orders.updateMany.mock.calls.map((c: any) => c[0])));
     expect(db.orders.updateMany).toHaveBeenCalledWith({
       where: {
         sessionId: expect.any(String),
@@ -633,6 +644,8 @@ describe("createPaymentSession", () => {
           { OR: [{ needsReconciliationAt: null }, { needsReconciliationAt: { isSet: false } }] },
         ],
       },
+      // The stamp is not a state write: the status is left pending_payment on
+      // purpose, so no event and no stateVersion move with it.
       data: {
         recoveryEmailSentAt: expect.any(Date),
         updatedAt: expect.any(Date),
@@ -809,6 +822,8 @@ describe("createPaymentSession", () => {
           { OR: [{ needsReconciliationAt: null }, { needsReconciliationAt: { isSet: false } }] },
         ],
       },
+      // The stamp is not a state write: the status is left pending_payment on
+      // purpose, so no event and no stateVersion move with it.
       data: {
         recoveryEmailSentAt: expect.any(Date),
         updatedAt: expect.any(Date),
@@ -1057,7 +1072,12 @@ describe("createPaymentSession", () => {
     );
     // Both arms of the compiled predicate are present, and both are
     // load-bearing: dropping either stops this claim matching an ordinary order.
-    const claimWhere = db.orders.updateMany.mock.calls[0][0].where;
+    // The claim is the write that carries the shared arms; the creation's own
+    // version bump comes first in the call list now that a placed order records
+    // its event, so the clause is found rather than indexed.
+    const claimWhere = db.orders.updateMany.mock.calls
+      .map((args: any[]) => args[0])
+      .find((args: any) => Array.isArray(args?.where?.AND))!.where;
     const arms = claimWhere.AND.flatMap((clause: any) => clause.OR ?? []);
     expect(arms).toContainEqual({ needsReconciliationAt: null });
     expect(arms).toContainEqual({ needsReconciliationAt: { isSet: false } });

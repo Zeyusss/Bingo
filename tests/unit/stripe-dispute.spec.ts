@@ -192,7 +192,7 @@ describe("charge.dispute.created", () => {
 
     expect(db.orders.updateMany).toHaveBeenCalledWith({
       where: { paymentIntentId: "pi_1", AND: [NOT_REFUNDED_OR_OWED] },
-      data: { refundStatus: "disputed", updatedAt: expect.any(Date) },
+      data: { refundStatus: "disputed", updatedAt: expect.any(Date)      },
     });
   });
 

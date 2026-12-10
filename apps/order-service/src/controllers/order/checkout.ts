@@ -11,6 +11,7 @@ import { releaseCouponClaim } from "../../utils/coupon-claim";
 import { completeOrders, CouponCapReachedError, OutOfStockError } from "./shared";
 import { sendSessionGone } from "./payment";
 import { pathParam } from "@packages/middleware/params";
+import { withOrderEvent } from "../../utils/order-events";
 
 // A wa.me link for an order. A seller gets a link to message the customer, a
 // customer gets a link to message the shop. Nothing is sent by the server.
@@ -137,11 +138,43 @@ export const confirmCashOnDelivery = async (
       (order: any) => order.shop?.sellers?.isBlocked || order.shop?.sellers?.isDeleted,
     );
     if (blockedOrders.length > 0) {
-      const claimed = await prisma.orders.updateMany({
-        where: { sessionId, userId: req.user.id, status: "pending_payment" },
-        data: { status: "Cancelled", updatedAt: new Date() },
-      });
-      if (claimed.count > 0) {
+      // One order at a time, because each close records its own fact and a single
+      // updateMany over the session cannot say which rows it moved. An event that
+      // cannot name its order is not a record of anything.
+      //
+      // This gives up atomicity, and that is the price of the fact: the batch that
+      // stood here either closed every order of the session or none, and no row it
+      // moved could say which order it moved. What a failure mid-loop leaves is
+      // partial: the orders already closed stay closed, the rest stay
+      // pending_payment, and the releaseReservation below does not run because the
+      // throw never reaches it. That state is recoverable rather than lost, and by
+      // two paths rather than by a person noticing: each close is idempotent (its
+      // where carries `status: "pending_payment"`, so a retry of this request closes
+      // only what is left), and the abandonment sweep closes a stale pending_payment
+      // order and gives its reservation back on its own clock. The compensating
+      // write below is still keyed on the aggregate - it releases the whole
+      // session's reservation once any close landed - which is correct for a
+      // session and is why the residue is a set of open orders rather than a set of
+      // double-released ones.
+      let closedCount = 0;
+      for (const order of orders) {
+        const closed = await withOrderEvent(
+          prisma,
+          {
+            orderId: order.id,
+            kind: "order_closed",
+            actorType: "system",
+            discriminator: "blocked-seller",
+            data: { reason: "a shop in the cart can no longer take orders" },
+          },
+          {
+            where: { id: order.id, sessionId, userId: req.user.id, status: "pending_payment" },
+            data: { status: "Cancelled", updatedAt: new Date() },
+          },
+        );
+        closedCount += closed.count;
+      }
+      if (closedCount > 0) {
         await releaseReservation({
           sessionId,
           items: orders.flatMap((order: any) =>

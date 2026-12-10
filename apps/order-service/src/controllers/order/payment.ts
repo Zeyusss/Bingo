@@ -30,6 +30,7 @@ import { platformFeeMinorUnits, splitSessionFee } from "@packages/utils/platform
 import { currentPlatformFeeRate } from "../../utils/platform-fee-rate";
 
 import Stripe from "stripe";
+import { recordOrderEventOnly, withOrderEvent } from "../../utils/order-events";
 
 /**
  * Did Stripe itself say the object does not exist?
@@ -1025,7 +1026,17 @@ export const createPaymentSession = async (
           for (const replaced of replacedOrders) {
             // Claim the transition, so the cron and this path can never both
             // release the same order's reservation.
-            const claimed = await prisma.orders.updateMany({
+            const claimed = await withOrderEvent(
+              prisma,
+              {
+                orderId: replaced.id,
+                kind: "payment_abandoned",
+                actorType: "buyer",
+                actorId: req.user.id,
+                discriminator: `replaced-session:${existingSessionId}`,
+                data: { reason: "the buyer started a new checkout" },
+              },
+              {
               // Not a stamped order: needsReconciliationAt means the
               // reconciliation already took this order's units back, and the
               // stamp leaves the status it read, so a stamped order can still
@@ -1352,7 +1363,7 @@ export const createPaymentSession = async (
               Math.max(0, orderTotalBeforeDiscount - shopDiscount),
             );
 
-            await tx.orders.create({
+            const placed = await tx.orders.create({
               data: {
                 userId,
                 shopId,
@@ -1386,6 +1397,18 @@ export const createPaymentSession = async (
                   })),
                 },
               },
+            });
+            // The row is born carrying its first state, written by the create
+            // above. The placement event is what makes that state the log's answer
+            // too, and it is written in the same transaction, so an order cannot
+            // exist in the log as anything other than what was created.
+            await recordOrderEventOnly(tx, {
+              orderId: placed.id,
+              kind: "order_placed",
+              actorType: "buyer",
+              actorId: userId,
+              discriminator: "checkout",
+              data: { shopId, totalMinor: Math.round(orderTotal * 100) },
             });
           }
         },
@@ -1636,7 +1659,16 @@ export const createPaymentSession = async (
             continue;
           }
         }
-        const claimed = await prisma.orders.updateMany({
+        const claimed = await withOrderEvent(
+          prisma,
+          {
+            orderId: stale.id,
+            kind: "payment_abandoned",
+            actorType: "system",
+            discriminator: "stale-session-sweep",
+            data: { reason: "the checkout window ran out with no live payment" },
+          },
+          {
           // Not an order the reconciliation has stamped. The stamp leaves the
           // status it read, so a stamped order can still read pending_payment
           // here, and abandoning it does two things that are wrong for a buyer

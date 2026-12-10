@@ -15,6 +15,7 @@
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
+    order_events: { findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
     orders: { findUnique: jest.fn(), updateMany: jest.fn() },
     users: { findUnique: jest.fn() },
     products: { findMany: jest.fn(), findUnique: jest.fn() },
@@ -104,7 +105,8 @@ const harness = (order: Record<string, any>, auditFails: boolean) => {
     );
   const tx: any = new Proxy(
     {
-      orders: { updateMany: jest.fn(writeOrder) },
+      order_events: { findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
+      orders: { updateMany: jest.fn(writeOrder) , findUnique: jest.fn(async () => ({ stateVersion: 1 })) },
       audit_logs: { create: jest.fn(auditCreate) },
     },
     {

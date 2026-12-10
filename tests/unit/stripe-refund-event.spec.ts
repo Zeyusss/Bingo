@@ -8,7 +8,17 @@ jest.mock("@packages/libs/redis", () => ({
 }));
 jest.mock("@packages/libs/prisma", () => {
   const client: any = {
-    orders: { findMany: jest.fn(), findFirst: jest.fn(), findUnique: jest.fn(), updateMany: jest.fn() },
+    orders: {
+      findMany: jest.fn(),
+      findFirst: jest.fn(),
+      // The read-back that turns the claim into the event's seq.
+      findUnique: jest.fn().mockResolvedValue({ stateVersion: 1 }),
+      updateMany: jest.fn(),
+    },
+    order_events: {
+      findUnique: jest.fn().mockResolvedValue(null),
+      create: jest.fn(async (args: any) => args?.data ?? {}),
+    },
     users: { findUnique: jest.fn(), findFirst: jest.fn() },
     order_cases: { findMany: jest.fn() },
     notifications: { create: jest.fn() },
@@ -101,6 +111,11 @@ const order = {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  // Every state write claims one row and reads back the seq it landed on.
+  db.orders.updateMany.mockResolvedValue({ count: 1 });
+  if (!db.orders.findUnique?.mockResolvedValue) {
+    db.orders.findUnique = jest.fn().mockResolvedValue({ stateVersion: 1 });
+  }
   cache.get.mockResolvedValue(null);
   cache.set.mockResolvedValue("OK");
   db.orders.findMany.mockResolvedValue([order]);
@@ -647,7 +662,7 @@ describe("charge.refunded", () => {
 
     expect(db.orders.updateMany).toHaveBeenCalledWith({
       where: { paymentIntentId: "pi_1", isDeleted: false },
-      data: { refundUnattributedAt: expect.any(Date), updatedAt: expect.any(Date) },
+      data: { refundUnattributedAt: expect.any(Date), updatedAt: expect.any(Date)      },
     });
     const message = db.notifications.create.mock.calls.map((c: any) => c[0].data.message).join(" ");
     // This is the one a person has to act on: the money is placed nowhere, every
@@ -1336,7 +1351,7 @@ describe("payment_intent.payment_failed and payment_intent.canceled", () => {
       data: {
         lastPaymentError: "card_declined: Your card was declined.",
         paymentFailureCount: { increment: 1 },
-      },
+           },
     });
     // Nothing is cancelled and no stock is released: the intent can be paid.
     const data = JSON.stringify(db.orders.updateMany.mock.calls.map((c: any) => c[0].data));

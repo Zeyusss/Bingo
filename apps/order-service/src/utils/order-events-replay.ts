@@ -1,0 +1,152 @@
+// Does every order's log still say what its columns say?
+//
+// The order's facts live in `order_events`, append-only. The columns a screen
+// reads today (`orders.status`, `orders.deliveryStatus`) are the projection of
+// those rows, written by exactly one function (utils/order-events.ts). A
+// projection that drifts from its log is money: `status: "Paid"` gates a seller's
+// earning credit and `deliveryStatus: "Delivered"` gates the refund cap, so a row
+// whose column says one thing and whose events say another pays the wrong person
+// or refuses a refund that is owed.
+//
+// This folds each order's log with the one definition of the projection
+// (packages/utils/order-state.ts, `deriveOrderState`) and compares the answer to
+// the columns. It is read-only and it is used twice: by the nightly job
+// (jobs/order-events-replay.schedule.ts), which records the outcome where a
+// person sees it, and by scripts/order-events-replay.ts, which prints it for a
+// person asking about one order.
+//
+// What it can and cannot see: it compares only the two columns the projection
+// owns today (`status`, `deliveryStatus`). `refundStatus` is still written by
+// paths that record no event yet, so a disagreement there would be a finding
+// about the missing event rather than about a drifted column, and cut 1 does not
+// claim it. The structural checks below cover the log itself - a hole in `seq`, a
+// seq past `stateVersion`, a stateVersion with no events behind it - because a
+// fold over a log with a hole in it answers confidently and wrongly.
+import { deriveOrderState } from "@packages/utils/order-state";
+
+export type ProjectionDrift = {
+  orderId: string;
+  kind: "status" | "deliveryStatus" | "seq-gap" | "seq-past-version" | "events-without-version";
+  column?: string | null;
+  derived?: string | null;
+  detail: string;
+  lastEvent?: { seq: number; kind: string; at: string | null; actorType: string | null } | null;
+};
+
+export type ProjectionReplay = {
+  orders: number;
+  compared: number;
+  findings: ProjectionDrift[];
+};
+
+export type ReplayOptions = {
+  /** Stop after this many orders. Omitted means every order. */
+  limit?: number;
+  /** One order, with its log. */
+  orderId?: string;
+};
+
+export const findProjectionDrift = async (db: any, options: ReplayOptions = {}): Promise<ProjectionReplay> => {
+  const orders: any[] = await db.orders.findMany({
+    where: options.orderId ? { id: options.orderId } : {},
+    select: { id: true, status: true, deliveryStatus: true, stateVersion: true, lastEventAt: true },
+    orderBy: { id: "asc" },
+    ...(options.limit ? { take: options.limit } : {}),
+  });
+
+  if (orders.length === 0) return { orders: 0, compared: 0, findings: [] };
+
+  // One read for the whole page, then grouped in memory: a per-order query turns a
+  // replay of a large table into a round trip per row, which is how a nightly check
+  // becomes the thing that times out instead of the thing that finds drift.
+  const events: any[] = await db.order_events.findMany({
+    where: { orderId: { in: orders.map((order) => order.id) } },
+    select: { id: true, orderId: true, seq: true, at: true, kind: true, actorType: true, data: true },
+    orderBy: [{ orderId: "asc" }, { seq: "asc" }],
+  });
+
+  const byOrder = new Map<string, any[]>();
+  for (const event of events) {
+    const list = byOrder.get(event.orderId) ?? [];
+    list.push(event);
+    byOrder.set(event.orderId, list);
+  }
+
+  const findings: ProjectionDrift[] = [];
+  let compared = 0;
+
+  for (const order of orders) {
+    const log = byOrder.get(order.id) ?? [];
+    const derived = deriveOrderState(log as any);
+    const newest = log.length ? log[log.length - 1] : null;
+    const lastEvent = newest
+      ? {
+          seq: Number(newest.seq),
+          kind: String(newest.kind),
+          at: newest.at ? new Date(newest.at).toISOString() : null,
+          actorType: newest.actorType ?? null,
+        }
+      : null;
+
+    // The columns the projection owns. An order with no events at all is not a
+    // disagreement: rows written before the chain existed have no log, and
+    // `stateVersion: 0` is exactly how they say so.
+    if (derived) {
+      compared += 1;
+      for (const field of ["status", "deliveryStatus"] as const) {
+        const column = order[field] ?? null;
+        const fromLog = derived[field] ?? null;
+        if (column !== fromLog) {
+          findings.push({
+            orderId: order.id,
+            kind: field,
+            column,
+            derived: fromLog,
+            detail: `orders.${field} is ${JSON.stringify(column)} and the log says ${JSON.stringify(fromLog)}`,
+            lastEvent,
+          });
+        }
+      }
+    } else if (Number(order.stateVersion ?? 0) > 0) {
+      findings.push({
+        orderId: order.id,
+        kind: "events-without-version",
+        column: String(order.stateVersion),
+        derived: null,
+        detail: `stateVersion is ${order.stateVersion} but no event carries this order`,
+        lastEvent: null,
+      });
+    }
+
+    // The log's own shape. `seq` is the stateVersion the projection write landed
+    // on, so a page of events must run 1..n with no hole, and its highest seq must
+    // not be past the stateVersion the row reports - a column that moved without an
+    // event leaves the version ahead of the log.
+    const seqs = log.map((event) => Number(event.seq)).sort((a, b) => a - b);
+    const highest = seqs.length ? seqs[seqs.length - 1] : 0;
+    const version = Number(order.stateVersion ?? 0);
+    if (highest > version) {
+      findings.push({
+        orderId: order.id,
+        kind: "seq-past-version",
+        column: String(version),
+        derived: String(highest),
+        detail: `an event carries seq ${highest} and stateVersion is ${version}`,
+        lastEvent,
+      });
+    }
+    const hole = seqs.findIndex((seq, index) => index > 0 && seq !== seqs[index - 1] + 1);
+    if (hole > 0) {
+      findings.push({
+        orderId: order.id,
+        kind: "seq-gap",
+        column: null,
+        derived: null,
+        detail: `seq ${seqs[hole - 1]} is followed by ${seqs[hole]}; the log has a hole`,
+        lastEvent,
+      });
+    }
+  }
+
+  return { orders: orders.length, compared, findings };
+};

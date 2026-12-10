@@ -9,6 +9,7 @@ jest.mock("node-cron", () => ({
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
+    order_events: { findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
     orders: { findMany: jest.fn(), updateMany: jest.fn(), count: jest.fn() },
     reconciliation_work_items: { findUnique: jest.fn(), create: jest.fn() },
     $transaction: jest.fn(),
@@ -60,13 +61,27 @@ const order = {
   items: [{ productId: "product-1", quantity: 2 }],
 };
 
-const makeDeps = (overrides: any = {}) => ({
-  prisma: {
+// The state write runs inside a transaction, so the double has to hand one back:
+// `withOrderEvent` opens it and the callback receives the client it writes with.
+const makePrisma = () => {
+  const db: any = {
     orders: {
       updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       count: jest.fn().mockResolvedValue(0),
+      // The read-back that turns the claim into the event's seq.
+      findUnique: jest.fn().mockResolvedValue({ stateVersion: 1 }),
     },
-  },
+    order_events: {
+      findUnique: jest.fn().mockResolvedValue(null),
+      create: jest.fn(async (args: any) => args?.data ?? {}),
+    },
+  };
+  db.$transaction = jest.fn(async (fn: any) => fn(db));
+  return db;
+};
+
+const makeDeps = (overrides: any = {}) => ({
+  prisma: makePrisma(),
   stripe: { paymentIntents: { cancel: jest.fn().mockResolvedValue({}), retrieve: jest.fn() } },
   releaseReservation: jest.fn().mockResolvedValue(undefined),
   logger: { info: jest.fn(), warning: jest.fn(), error: jest.fn() },
@@ -82,7 +97,10 @@ describe("abandonOrder", () => {
     expect(claimed).toBe(true);
     expect(deps.prisma.orders.updateMany).toHaveBeenCalledWith({
       where: { id: "order-1", status: "pending_payment", AND: [unset("needsReconciliationAt")] },
-      data: { status: "abandoned" },
+      data: { status: "abandoned",
+        stateVersion: { increment: 1 },
+        lastEventAt: expect.any(Date),
+      },
     });
     expect(deps.releaseReservation).toHaveBeenCalledWith({
       sessionId: "session-1",
@@ -455,7 +473,11 @@ describe("sweepAbandonedOrders", () => {
 
     expect(orders.updateMany).toHaveBeenCalledWith({
       where: { id: "order-1", status: "pending_payment", AND: [unset("needsReconciliationAt")] },
-      data: { status: "abandoned" },
+      data: {
+        status: "abandoned",
+        stateVersion: { increment: 1 },
+        lastEventAt: expect.any(Date),
+      },
     });
     expect(releaseReservation).toHaveBeenCalledWith({
       sessionId: "session-1",
@@ -791,7 +813,10 @@ describe("row 863: the sweep ends an order whose refund already went back", () =
         status: "pending_payment",
         AND: [unset("needsReconciliationAt"), { refundStatus: "refunded" }],
       },
-      data: { status: "Cancelled" },
+      data: { status: "Cancelled",
+        stateVersion: { increment: 1 },
+        lastEventAt: expect.any(Date),
+      },
     });
   });
 
@@ -805,7 +830,10 @@ describe("row 863: the sweep ends an order whose refund already went back", () =
 
     expect(deps.prisma.orders.updateMany).toHaveBeenCalledWith({
       where: { id: "order-1", status: "pending_payment", AND: [unset("needsReconciliationAt")] },
-      data: { status: "abandoned" },
+      data: { status: "abandoned",
+        stateVersion: { increment: 1 },
+        lastEventAt: expect.any(Date),
+      },
     });
   });
 
@@ -823,12 +851,17 @@ describe("row 863: the sweep ends an order whose refund already went back", () =
 
     expect(orders.updateMany).toHaveBeenCalledWith({
       where: {
-        id: { in: ["order-7"] },
+        id: "order-7",
         status: "abandoned",
         refundStatus: "refunded",
         AND: [unset("needsReconciliationAt"), unset("paymentIntentId"), ...noCaseHoldsTheMoney().AND],
       },
-      data: { status: "Cancelled", updatedAt: expect.any(Date) },
+      data: {
+        status: "Cancelled",
+        updatedAt: expect.any(Date),
+        stateVersion: { increment: 1 },
+        lastEventAt: expect.any(Date),
+      },
     });
   });
 

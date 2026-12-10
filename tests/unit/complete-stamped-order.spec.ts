@@ -19,7 +19,8 @@ jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
     $transaction: jest.fn(),
-    orders: { updateMany: jest.fn(), findMany: jest.fn() },
+    order_events: { findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
+    orders: { updateMany: jest.fn(), findMany: jest.fn() , findUnique: jest.fn(async () => ({ stateVersion: 1 })) },
     products: { updateMany: jest.fn(), findMany: jest.fn() },
     stock_reservations: {
       count: jest.fn().mockResolvedValue(0),

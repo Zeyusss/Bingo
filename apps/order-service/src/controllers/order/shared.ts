@@ -18,6 +18,7 @@ import { refundRecord } from "../../utils/order-refund-record";
 import { syncSellerLedgerQuietly } from "../../utils/seller-ledger-write";
 import { claimableOrderWhere } from "../../utils/order-claim-filters";
 import { mergeUserAnalyticsAction } from "@packages/utils/user-analytics-actions";
+import { recordOrderEvent, withOrderEvent } from "../../utils/order-events";
 
 export interface AuthenticatedRequest extends Request {
   user?: any;
@@ -437,7 +438,16 @@ export const handlePaidOrderCannotComplete = async (details: {
     // whatever status the row has by then - the race the per-order claim exists
     // to close. Skipping it leaves the row for the reconciliation job.
     if (!order.status) continue;
-    const closed = await prisma.orders.updateMany({
+    const closed = await withOrderEvent(
+      prisma,
+      {
+        orderId: order.id,
+        kind: "completion_refused",
+        actorType: "system",
+        discriminator: `refused:${details.paymentReference}`,
+        data: { reason: what },
+      },
+      {
       where: { id: order.id, status: order.status },
       data: {
         status: "Cancelled",
@@ -839,7 +849,18 @@ export const completeOrders = async (
       for (const order of candidateOrders) {
         // Only an order that is still waiting for payment can be claimed, so a
         // repeated webhook or a double click does not take stock twice.
-        const claim = await tx.orders.updateMany({
+        const claim = await recordOrderEvent(
+          tx,
+          {
+            orderId: order.id,
+            // A cash order is completed into Pending, a card order into Paid: the
+            // same call, two different facts, and the log says which.
+            kind: (orderUpdate as any).status === "Pending" ? "cod_placed" : "payment_settled",
+            actorType: "system",
+            discriminator: "complete",
+            data: { paymentMethod: (orderUpdate as any).paymentMethod ?? null },
+          },
+          {
           // A stamped order is waiting for a person, not for a completion - see
           // claimableOrderWhere for why the stamp's column needs unset().
           where: claimableOrderWhere(order.id, claimFromStatuses, options),

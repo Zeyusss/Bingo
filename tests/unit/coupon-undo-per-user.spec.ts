@@ -9,7 +9,8 @@ jest.mock("@packages/libs/redis", () => ({ __esModule: true, default: { get: jes
 const rows: { couponId: string; userId: string; orderId: string; createdAt: Date }[] = [];
 
 const tx = {
-  orders: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+  order_events: { findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
+  orders: { findUnique: jest.fn().mockResolvedValue(null), updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
   products: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
   coupon_redemptions: {
     findMany: jest.fn(),
@@ -55,6 +56,7 @@ jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
     $transaction: jest.fn((fn: any) => fn(tx)),
+    order_events: { findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
     orders: { findUnique: jest.fn(), update: jest.fn().mockResolvedValue({}) },
     order_items: { findMany: jest.fn() },
     shops: {
@@ -96,6 +98,7 @@ jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
 }));
 
 import prisma from "@packages/libs/prisma";
+
 import { cancelOrder } from "../../apps/order-service/src/controllers/order";
 import { resolveCouponFromDb } from "../../apps/order-service/src/utils/resolve-coupon";
 

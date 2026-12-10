@@ -31,6 +31,11 @@ jest.mock("@packages/libs/prisma", () => {
       findMany: jest.fn(async ({ select }: any) => (select && select.id ? [{ id: "o9" }] : [])),
     },
     case_events: { create: jest.fn() },
+    // The close the drain runs inside this transaction appends its event here.
+    order_events: {
+      findUnique: jest.fn().mockResolvedValue(null),
+      create: jest.fn(async (args: any) => args?.data ?? {}),
+    },
     ledger_entries: { create: jest.fn(), findMany: jest.fn(async () => []), findFirst: jest.fn(async () => null) },
     withdrawal_requests: { findFirst: jest.fn(async () => null) },
     refund_obligations: { findUnique: jest.fn(), updateMany: jest.fn() },

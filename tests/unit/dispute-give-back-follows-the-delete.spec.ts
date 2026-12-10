@@ -11,6 +11,7 @@ jest.mock("@packages/libs/redis", () => ({
 }));
 jest.mock("@packages/libs/prisma", () => {
   const client: any = {
+    order_events: { findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
     orders: { findUnique: jest.fn(), updateMany: jest.fn(), update: jest.fn() },
     order_items: { findMany: jest.fn() },
     products: { updateMany: jest.fn() },

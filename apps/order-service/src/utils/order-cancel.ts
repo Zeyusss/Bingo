@@ -16,6 +16,8 @@
 // the already-recorded refund on the order instead of the route's pending one.
 import { unset } from "@packages/libs/mongo/unset";
 import { createLogger } from "@packages/libs/logs/structured-logger";
+import type { OrderEventActor } from "@packages/utils/order-state";
+import { recordOrderEvent } from "./order-events";
 import {
   CHARGEBACK_LOSS_NO_REFUND_NOTE,
   chargebackLossAbsentWhere,
@@ -101,6 +103,13 @@ export type CancelClaimOptions = {
   asAdmin?: boolean;
   operatorReason?: string;
   /**
+   * Who the cancellation belongs to, when the caller knows better than `asAdmin`
+   * does: the expiry decision cancels as the platform, not as an operator.
+   */
+  eventActor?: OrderEventActor;
+  /** The person who cancelled, when a person did. */
+  operatorId?: string | null;
+  /**
    * Whether the caller has already returned this order's units, outside this helper.
    *
    * The helper cannot answer this for itself and must not try. The two shapes it can cancel are not
@@ -137,7 +146,26 @@ export const cancelOrderClaim = async (
   const lossRecorded = chargebackLossRecorded(order);
   const defaultGuard = cancelSafetyArms(order);
   const { unitsAlreadyReturned } = options;
-  const result = await tx.orders.updateMany({
+  const result = await recordOrderEvent(
+    tx,
+    {
+      orderId: order.id,
+      kind: "cancelled",
+      // Who the fact belongs to. The expiry decision cancels as the platform, and
+      // it says so through eventActor rather than by claiming an operator did it.
+      actorType: options.eventActor ?? (options.asAdmin ? "admin" : "buyer"),
+      actorId: options.operatorId ?? null,
+      // A cancellation can only be claimed from the status it read, so the status
+      // is the discriminator: a retried request finds its own event and moves
+      // nothing, and a second cancellation is refused by the claim regardless.
+      discriminator: `from:${order.status}`,
+      data: {
+        from: order.status,
+        deliveryStatus: order.deliveryStatus ?? null,
+        operatorReason: options.operatorReason ?? null,
+      },
+    },
+    {
     // The shared arms are an invariant, not a default: a caller's own condition is
     // ANDed onto them. A substitution here is what let one door cancel a row whose
     // money was already decided.

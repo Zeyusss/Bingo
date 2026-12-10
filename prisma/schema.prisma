@@ -497,6 +497,19 @@ model notifications {
 
 model orders {
   id                      String        @id @default(auto()) @map("_id") @db.ObjectId
+  // How many events have been recorded against this order, and when the last one
+  // was. The counter is the concurrency token every state write claims on: a
+  // writer that wants to move the order must match the version it read and
+  // increment it, so two writers cannot both believe they moved it. It is also
+  // the order's own sequence number, which is what order_events.seq records, so
+  // the log has a total order without depending on timestamps.
+  //
+  // Written only by recordOrderEvent (apps/order-service/src/utils/order-events.ts).
+  // A row written before the column existed answers 0, which is the same thing
+  // an order with no events answers.
+  stateVersion            Int           @default(0)
+  lastEventAt             DateTime?
+
   shopId                  String        @db.ObjectId
   userId                  String        @db.ObjectId
   user                    users         @relation(fields: [userId], references: [id])
@@ -1816,4 +1829,46 @@ model chargeback_caps {
   // What the disputes have taken so far. Only ever raised by a claim that matched.
   takenMinor   Int    @default(0)
   updatedAt  DateTime @updatedAt
+}
+
+/// The order's own record of what happened to it, append-only.
+///
+/// One row per fact, written in the same transaction as the projection it
+/// produces: `recordOrderEvent` (apps/order-service/src/utils/order-events.ts)
+/// appends here and moves `orders.status` / `orders.deliveryStatus` under a
+/// `stateVersion` claim, or does neither. A row in this collection without a
+/// moved projection cannot exist, and a moved projection without a row cannot
+/// either, which is the property the nightly replay check
+/// (scripts/order-events-replay.ts) exists to confirm rather than assume.
+///
+/// Nothing here is updated or deleted. The event is the record of the fact; the
+/// order's columns are the projection of these rows, and the projection is what
+/// every reader reads today.
+model order_events {
+  id             String   @id @default(auto()) @map("_id") @db.ObjectId
+  orderId        String   @db.ObjectId
+  // The order's own sequence, taken from `orders.stateVersion` in the same
+  // transaction that writes it, so it is dense and gap-free per order.
+  seq            Int
+  at             DateTime @default(now())
+  // One of ORDER_EVENT_KINDS in packages/utils/order-state.ts.
+  kind           String
+  // buyer | seller | admin | system | provider. Who the fact belongs to, not
+  // who wrote it: a webhook is "provider" even though a job wrote the row.
+  actorType      String
+  actorId        String?
+  // What makes this append idempotent: kind, order and the thing that caused it
+  // (the provider's event id, the route's own token, the job pass). A redelivered
+  // webhook finds its row here and moves nothing, which is what the conditional
+  // update it used to make answered with count 0.
+  idempotencyKey String   @unique
+  // The facts this event carries: amounts in minor units, the estimated
+  // delivery date a ship promised, the actor's reason, the outcome a dispute
+  // resolved to. Never the projection itself - what the order's columns become
+  // is derived from these by deriveOrderState.
+  data           Json?
+
+  @@index([orderId, seq])
+  @@index([orderId, at])
+  @@index([kind, at])
 }

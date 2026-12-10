@@ -49,7 +49,7 @@ describe("releasing an order's money when its last case closes", () => {
     expect(tx.orders.updateMany).toHaveBeenCalledTimes(1);
     expect(tx.orders.updateMany).toHaveBeenCalledWith({
       where: { id: "order-1", AND: [{ releaseRefusedReason: { isSet: true } }] },
-      data: { releaseRefusedAt: null, releaseRefusedReason: null, releaseRefusedCaseId: null },
+      data: { releaseRefusedAt: null, releaseRefusedReason: null, releaseRefusedCaseId: null      },
     });
     expect(tx.case_events.create).not.toHaveBeenCalled();
   });
@@ -76,7 +76,7 @@ describe("releasing an order's money when its last case closes", () => {
         releaseRefusedAt: null,
         releaseRefusedReason: null,
         releaseRefusedCaseId: null,
-      },
+           },
     });
     expect(tx.case_events.create).toHaveBeenCalledWith({
       data: {
@@ -175,7 +175,7 @@ describe("releasing an order's money when its last case closes", () => {
     expect(tx.orders.updateMany).toHaveBeenCalledTimes(1);
     expect(tx.orders.updateMany).toHaveBeenCalledWith({
       where: { id: "order-1" },
-      data: { releaseRefusedAt: NOW, releaseRefusedReason: "earning_unknown", releaseRefusedCaseId: "case-1" },
+      data: { releaseRefusedAt: NOW, releaseRefusedReason: "earning_unknown", releaseRefusedCaseId: "case-1"      },
     });
     expect(tx.case_events.create).not.toHaveBeenCalled();
   });
@@ -201,7 +201,7 @@ describe("releasing an order's money when its last case closes", () => {
         releaseRefusedAt: NOW,
         releaseRefusedReason: "fee_above_kept_amount",
         releaseRefusedCaseId: "case-1",
-      },
+           },
     });
     // What the queue prints for it, from the same token: the fee is bigger than the
     // amount the order kept, not missing.
@@ -218,7 +218,7 @@ describe("releasing an order's money when its last case closes", () => {
 
     expect(tx.orders.updateMany).toHaveBeenCalledWith({
       where: { id: "order-1" },
-      data: { releaseRefusedAt: NOW, releaseRefusedReason: "earning_unknown", releaseRefusedCaseId: "case-7" },
+      data: { releaseRefusedAt: NOW, releaseRefusedReason: "earning_unknown", releaseRefusedCaseId: "case-7"      },
     });
 
     // The same order, a case reopened and then closed while another is open: the
@@ -230,7 +230,7 @@ describe("releasing an order's money when its last case closes", () => {
 
     expect(reopened.orders.updateMany).toHaveBeenCalledWith({
       where: { id: "order-1", AND: [{ releaseRefusedReason: { isSet: true } }] },
-      data: { releaseRefusedAt: null, releaseRefusedReason: null, releaseRefusedCaseId: null },
+      data: { releaseRefusedAt: null, releaseRefusedReason: null, releaseRefusedCaseId: null      },
     });
   });
 });

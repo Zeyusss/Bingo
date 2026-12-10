@@ -5,6 +5,8 @@ jest.mock("@packages/libs/redis", () => ({ __esModule: true, default: { get: jes
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
+    order_events: { findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
+    $transaction: jest.fn(),
     orders: { findFirst: jest.fn(), findUnique: jest.fn(), updateMany: jest.fn() },
     shops: { findUnique: jest.fn() },
     notifications: { create: jest.fn() },
@@ -16,6 +18,8 @@ jest.mock("@packages/libs/logs/structured-logger", () => ({
 }));
 
 import prisma from "@packages/libs/prisma";
+// recordOrderEvent moves the projection and appends the event in one transaction.
+(prisma as any).$transaction.mockImplementation(async (fn: any) => fn(prisma));
 import { updateDeliveryStatus } from "../../apps/order-service/src/controllers/order";
 
 const db = prisma as any;
@@ -42,6 +46,11 @@ const codOrder = {
 let next: jest.Mock;
 beforeEach(() => {
   jest.clearAllMocks();
+  // Every state write claims one row and reads back the seq it landed on.
+  db.orders.updateMany.mockResolvedValue({ count: 1 });
+  if (!db.orders.findUnique?.mockResolvedValue) {
+    db.orders.findUnique = jest.fn().mockResolvedValue({ stateVersion: 1 });
+  }
   next = jest.fn();
   db.shops.findUnique.mockResolvedValue({ id: "shop-1" });
   db.orders.findFirst.mockResolvedValue(codOrder);
@@ -180,7 +189,12 @@ describe("updateDeliveryStatus as an admin", () => {
       .mockResolvedValueOnce({ ...codOrder, deliveryStatus: "Delivered" });
     const res = makeRes();
     await updateDeliveryStatus(adminReq() as any, res as any, next);
-    expect(db.shops.findUnique).not.toHaveBeenCalled();
+    // The seller's own shop lookup is keyed on the seller; the admin path must not
+    // make it. The one shop read left is the seller ledger's release window for the
+    // order's shop, which the delivered step triggers by crediting the earning.
+    expect(db.shops.findUnique).not.toHaveBeenCalledWith(
+      expect.objectContaining({ where: { sellerId: expect.anything() } }),
+    );
     expect(db.orders.findFirst).not.toHaveBeenCalled();
     expect(db.orders.updateMany).toHaveBeenCalled();
     expect(res.status).toHaveBeenCalledWith(200);

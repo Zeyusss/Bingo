@@ -31,6 +31,7 @@
 // because another case still holds an order of the session.
 import { noCaseHoldsTheMoney } from "./case-rules";
 import { REFUND_DECIDED_STATES } from "./reconciliation-money";
+import { recordOrderEventIn } from "./order-events";
 
 // Row 1133. "unrecognised_status" is not a drain and not a hold: the obligation records a
 // status nobody has classified, so nothing may be read from it. It is separate from "held"
@@ -238,8 +239,22 @@ export const drainRefundObligationBySession = async (
     AND: [...noCaseHoldsTheMoney().AND, refundClause],
   });
 
-  const queued = toQueue.length
-    ? await db.orders.updateMany({
+  // One order at a time. The batch this replaces carried `id: { in: [...] }`, and
+  // a write that closes many rows cannot say which of them it closed - so the
+  // event it would record could not name its subject. The clause is the same one,
+  // with one id.
+  let queued: { count: number } = { count: 0 };
+  for (const queuedId of toQueue) {
+    const one = await recordOrderEventIn(
+      db,
+      {
+        orderId: queuedId,
+        kind: "order_closed",
+        actorType: "system",
+        discriminator: `drain-queue:${input.sessionId}`,
+        data: { reason: "the session was settled by its refund obligation" },
+      },
+      {
         // No refund decision on the row at all, asked here rather than inherited
         // from the read above (row 820). The read has to let a pending order
         // through so the status-only write can close it, and the queuing write
@@ -247,17 +262,29 @@ export const drainRefundObligationBySession = async (
         // still matched, and a refund that was already moving was queued a second
         // time with a note saying this drain queued it. The write is where the
         // state is decided, so the write asks its own question.
-        where: closeWhere(toQueue, refundDecidedAtAll),
+        where: closeWhere([queuedId], refundDecidedAtAll),
         data: {
           status: "Cancelled",
           refundStatus: "pending",
           refundNote: OWED_NOTE,
           updatedAt: now,
         },
-      })
-    : { count: 0 };
-  const cancelledOnly = toClose.length
-    ? await db.orders.updateMany({
+      },
+    );
+    queued = { count: queued.count + one.count };
+  }
+  let cancelledOnly: { count: number } = { count: 0 };
+  for (const closeId of toClose) {
+    const one = await recordOrderEventIn(
+      db,
+      {
+        orderId: closeId,
+        kind: "order_closed",
+        actorType: "system",
+        discriminator: `drain-close:${input.sessionId}`,
+        data: { reason: "the session had nothing left to refund" },
+      },
+      {
         // Every candidate, not only the ones the read saw in one of these two
         // states: a row whose refund started after the read was refused by the
         // write above and has to be closed by one of the two, or it is left in
@@ -265,10 +292,12 @@ export const drainRefundObligationBySession = async (
         // (settle-pending-refund.cli.ts:30 wants Cancelled). This clause names the
         // two states it may close, so a row that became a hand payout or a bank
         // dispute since the read is still left where it is.
-        where: closeWhere(toClose, refundInClosedState),
+        where: closeWhere([closeId], refundInClosedState),
         data: { status: "Cancelled", updatedAt: now },
-      })
-    : { count: 0 };
+      },
+    );
+    cancelledOnly = { count: cancelledOnly.count + one.count };
+  }
   const closed = { count: Number(queued?.count ?? 0) + Number(cancelledOnly?.count ?? 0) };
 
   // What is left in the session that a case still holds. Anything left means the

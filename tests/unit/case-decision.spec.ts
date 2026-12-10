@@ -560,7 +560,7 @@ describe("cash writes no ledger row until an admin settles it", () => {
         refundOwedMinor: null,
         refundSettledBaseMinor: null,
         refundNote: null,
-      },
+           },
     });
     expect(prisma.__tx.orders.updateMany.mock.calls[0][0].data).not.toHaveProperty("refundedMinor");
     // The reversal commits with the status: the writer reads this order's rows through
@@ -1016,7 +1016,7 @@ describe("a decision that refunds writes one ledger row and unfreezes the order"
     // the amount is added by the one writer, never assigned here
     expect(prisma.__tx.orders.updateMany).toHaveBeenCalledWith({
       where: { id: "order-1", OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }] },
-      data: { refundedMinor: 80_00, refundSettledMinor: 80_00, refundSettledAt: expect.any(Date), updatedAt: expect.any(Date) },
+      data: { refundedMinor: 80_00, refundSettledMinor: 80_00, refundSettledAt: expect.any(Date), updatedAt: expect.any(Date)      },
     });
     expect(redis.set).toHaveBeenLastCalledWith("case-decision:case-1", "decided", "EX", 86400);
   });
@@ -1151,7 +1151,7 @@ describe("a refunding decision refuses money that already moved outside the case
     expect(closed).toMatchObject({ ok: true, alreadyDecided: false, amountMinor: 0 });
     expect(prisma.__tx.orders.updateMany).toHaveBeenCalledWith({
       where: orderMarkClearWhere("order-1", "case-1"),
-      data: { fundsFrozenAt: null, openCaseId: null },
+      data: { fundsFrozenAt: null, openCaseId: null      },
     });
   });
 
@@ -1263,7 +1263,7 @@ describe("a refunding decision refuses money that already moved outside the case
     expect(result).toMatchObject({ ok: true, amountMinor: 300_00 });
     expect(prisma.__tx.orders.updateMany).toHaveBeenCalledWith({
       where: { id: "order-1", refundedMinor: 300_00 },
-      data: { refundedMinor: { increment: 300_00 }, refundSettledMinor: 300_00, refundSettledAt: expect.any(Date), updatedAt: expect.any(Date) },
+      data: { refundedMinor: { increment: 300_00 }, refundSettledMinor: 300_00, refundSettledAt: expect.any(Date), updatedAt: expect.any(Date)      },
     });
     // and the number it computed before the provider call was never assigned
     const assigned = prisma.__tx.orders.update.mock.calls.map((c: any) => c[0].data);
@@ -1323,7 +1323,7 @@ describe("a refunding decision refuses money that already moved outside the case
     expect(result).toMatchObject({ ok: true, amountMinor: 300_00 });
     expect(prisma.__tx.orders.updateMany).toHaveBeenCalledWith({
       where: { id: "order-1", refundedMinor: 600_00 },
-      data: { refundedMinor: { increment: 300_00 }, refundSettledMinor: 300_00, refundSettledAt: expect.any(Date), updatedAt: expect.any(Date) },
+      data: { refundedMinor: { increment: 300_00 }, refundSettledMinor: 300_00, refundSettledAt: expect.any(Date), updatedAt: expect.any(Date)      },
     });
   });
 
@@ -1338,7 +1338,7 @@ describe("a refunding decision refuses money that already moved outside the case
     // the amount is an increment guarded on what the transaction read
     expect(prisma.__tx.orders.updateMany).toHaveBeenCalledWith({
       where: { id: "order-1", refundedMinor: 30_00 },
-      data: { refundedMinor: { increment: 50_00 }, refundSettledMinor: 50_00, refundSettledAt: expect.any(Date), updatedAt: expect.any(Date) },
+      data: { refundedMinor: { increment: 50_00 }, refundSettledMinor: 50_00, refundSettledAt: expect.any(Date), updatedAt: expect.any(Date)      },
     });
     expect(prisma.__tx.orders.updateMany).toHaveBeenCalledWith({
       where: orderMarkClearWhere("order-1", "case-1"),
@@ -1402,7 +1402,7 @@ describe("the freeze has one writer", () => {
     });
     expect(prisma.__tx.orders.updateMany).toHaveBeenCalledWith({
       where: orderMarkClearWhere("order-1", "case-1"),
-      data: { fundsFrozenAt: null, openCaseId: null },
+      data: { fundsFrozenAt: null, openCaseId: null      },
     });
   });
 
@@ -1538,7 +1538,7 @@ describe("the decision clears the order's mark only while it is still this case'
     // the case row, which is where an empty guard came from once already.
     expect(prisma.__tx.orders.updateMany).toHaveBeenCalledWith({
       where: orderMarkClearWhere("order-1", "case-1"),
-      data: { fundsFrozenAt: null, openCaseId: null },
+      data: { fundsFrozenAt: null, openCaseId: null      },
     });
     expect(row.openCaseId).toBeNull();
     expect(row.fundsFrozenAt).toBeNull();

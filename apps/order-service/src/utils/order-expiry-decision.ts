@@ -790,6 +790,10 @@ const decideInTransaction = async (
       unitsAlreadyReturned: write.unitsAlreadyReturned,
       asAdmin: true,
       operatorReason: input.note.slice(0, 500),
+      // The fact belongs to the platform: an expiry decision is a sweep landing a
+      // person's answer, not an operator clicking cancel.
+      eventActor: "system",
+      operatorId: input.actorId,
     });
     if (!claimed) throw new OrderMovedDuringDecision();
     return fromPlan(plan, input.decision, fresh);

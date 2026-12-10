@@ -14,6 +14,7 @@ const fakeTx = (options: { redemptions?: any[] } = {}) => {
     calls.push({ model, op, args });
   };
   const tx = {
+    order_events: { findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
     orders: {
       // The cancellation prices its cap against the settled marker, so it reads the
       // marker in the same transaction (row 1300).

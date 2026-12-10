@@ -217,7 +217,7 @@ describe("a hand payout after money already went back", () => {
         refundOwedMinor: null,
         refundSettledBaseMinor: null,
         refundNote: null,
-      },
+           },
     });
   });
 

@@ -7,7 +7,14 @@ jest.mock("@packages/libs/redis", () => ({
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
-    orders: { findMany: jest.fn(), updateMany: jest.fn() },
+    order_events: { findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
+    $transaction: jest.fn(),
+    orders: {
+      findMany: jest.fn(),
+      updateMany: jest.fn(),
+      // The read-back that turns the claim into the event's seq.
+      findUnique: jest.fn().mockResolvedValue({ stateVersion: 1 }),
+    },
     products: { updateMany: jest.fn() },
     stock_reservations: {
       count: jest.fn().mockResolvedValue(0),
@@ -33,6 +40,8 @@ jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
 }));
 
 import prisma from "@packages/libs/prisma";
+// recordOrderEvent moves the projection and appends the event in one transaction.
+(prisma as any).$transaction.mockImplementation(async (fn: any) => fn(prisma));
 import redis from "@packages/libs/redis";
 import { confirmCashOnDelivery } from "../../apps/order-service/src/controllers/order/checkout";
 
@@ -92,8 +101,11 @@ describe("cash on delivery with a blocked or deleted seller", () => {
     await run();
 
     expect(db.orders.updateMany).toHaveBeenCalledWith({
-      where: { sessionId: "session-1", userId: "user-1", status: "pending_payment" },
-      data: { status: "Cancelled", updatedAt: expect.any(Date) },
+      where: { id: "o1", sessionId: "session-1", userId: "user-1", status: "pending_payment" },
+      data: { status: "Cancelled", updatedAt: expect.any(Date),
+        stateVersion: { increment: 1 },
+        lastEventAt: expect.any(Date),
+      },
     });
     expect(db.products.updateMany).toHaveBeenCalledWith({
       where: { id: "p1", reservedStock: { gte: 2 } },

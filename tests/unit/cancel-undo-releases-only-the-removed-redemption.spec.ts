@@ -19,7 +19,8 @@ jest.mock("@packages/libs/redis", () => ({
 }));
 
 const tx = {
-  orders: { updateMany: jest.fn() },
+  order_events: { findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
+  orders: { findUnique: jest.fn().mockResolvedValue(null), updateMany: jest.fn() },
   products: { update: jest.fn(), updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
   coupon_redemptions: {
     findMany: jest.fn().mockResolvedValue([]),
@@ -34,6 +35,7 @@ jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
     $transaction: jest.fn((fn: any) => fn(tx)),
+    order_events: { findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
     orders: { findUnique: jest.fn(), update: jest.fn().mockResolvedValue({}) },
     order_items: { findMany: jest.fn() },
     shops: { findUnique: jest.fn().mockResolvedValue({ sellerId: "seller-1", name: "shop" }) },
@@ -56,6 +58,7 @@ jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
 }));
 
 import prisma from "@packages/libs/prisma";
+
 import { cancelOrder } from "../../apps/order-service/src/controllers/order";
 
 const db = prisma as any;

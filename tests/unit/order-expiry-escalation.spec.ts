@@ -60,7 +60,7 @@ describe("escalating an order the sweep could not settle", () => {
         needsReconciliationAt: now,
         reconciliationKind: PAYMENT_UNCONFIRMED_AT_EXPIRY,
         reconciliationReason: PAYMENT_UNCONFIRMED_AT_EXPIRY_REASON,
-      },
+           },
     });
     expect(tx.reconciliation_work_items.create).toHaveBeenCalledWith({
       data: {

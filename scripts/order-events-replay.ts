@@ -1,0 +1,85 @@
+#!/usr/bin/env -S npx ts-node
+// Does every order's log still say what its columns say? Read-only, on demand.
+//
+// The check itself lives in apps/order-service/src/utils/order-events-replay.ts,
+// because the nightly job and this script must not be two implementations of one
+// rule: the job (jobs/order-events-replay.schedule.ts) records what it finds where
+// a person sees it, and this prints it for whoever is asking about a row.
+//
+// Usage (DATABASE_URL is read by the Prisma client, as every other script here
+// does):
+//
+//   npx ts-node scripts/order-events-replay.ts                  # every order, oldest first
+//   npx ts-node scripts/order-events-replay.ts --limit 5000     # a bounded first pass
+//   npx ts-node scripts/order-events-replay.ts --order <id>     # one order, with its log
+//   npx ts-node scripts/order-events-replay.ts --json           # the findings as JSON
+//
+// Exit 0 means the columns agree with the logs, 1 means at least one order does
+// not and every disagreement is listed, 2 means the database could not be read.
+// A non-zero answer is information: nothing in the deploy branches on it. The
+// thing that pages someone is the nightly job's recorded run, not this.
+import { PrismaClient } from "@prisma/client";
+import { findProjectionDrift } from "../apps/order-service/src/utils/order-events-replay";
+
+const prisma = new PrismaClient();
+
+const argOf = (name: string): string | undefined => {
+  const index = process.argv.indexOf(`--${name}`);
+  return index >= 0 ? process.argv[index + 1] : undefined;
+};
+
+const asJson = process.argv.includes("--json");
+
+const main = async (): Promise<number> => {
+  const limit = Number(argOf("limit") ?? 0) || undefined;
+  const orderId = argOf("order");
+
+  let replay;
+  try {
+    replay = await findProjectionDrift(prisma, { limit, orderId });
+  } catch (error) {
+    console.error(`Could not replay the order logs: ${error}`);
+    return 2;
+  }
+
+  const { orders, compared, findings } = replay;
+
+  if (orders === 0) {
+    console.log(orderId ? `No order ${orderId}.` : "No orders to replay.");
+    return 0;
+  }
+
+  if (asJson) {
+    console.log(JSON.stringify(replay, null, 2));
+  } else if (findings.length === 0) {
+    console.log(
+      `Every order agrees with its log: ${compared} of ${orders} compared` +
+        (compared < orders ? ` (${orders - compared} carry no events)` : "") +
+        ".",
+    );
+  } else {
+    console.log(`${findings.length} disagreement(s) across ${orders} order(s):\n`);
+    for (const finding of findings) {
+      const event = finding.lastEvent
+        ? ` [last event seq ${finding.lastEvent.seq} ${finding.lastEvent.kind} ${finding.lastEvent.at ?? "no time"} by ${finding.lastEvent.actorType ?? "unknown"}]`
+        : "";
+      console.log(`  ${finding.orderId}  ${finding.kind}: ${finding.detail}${event}`);
+    }
+    console.log(
+      "\nNothing was changed. Each row above is a column a screen and a money path read, and the log beside it disagrees.",
+    );
+  }
+
+  return findings.length === 0 ? 0 : 1;
+};
+
+main()
+  .then(async (code) => {
+    await prisma.$disconnect();
+    process.exit(code);
+  })
+  .catch(async (error) => {
+    console.error(error);
+    await prisma.$disconnect();
+    process.exit(2);
+  });

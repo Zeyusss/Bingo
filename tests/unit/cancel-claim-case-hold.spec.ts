@@ -37,7 +37,8 @@ jest.mock("@packages/libs/logs/structured-logger", () => ({
 jest.mock("@packages/mail", () => ({ sendEmail: jest.fn() }));
 
 const tx = {
-  orders: { updateMany: jest.fn() },
+  order_events: { findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
+  orders: { updateMany: jest.fn() , findUnique: jest.fn(async () => ({ stateVersion: 1 })) },
   help_requests: { updateMany: jest.fn() },
   order_cases: { create: jest.fn(), update: jest.fn(), updateMany: jest.fn() },
   case_events: { create: jest.fn() },
@@ -55,6 +56,7 @@ jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
     $transaction: jest.fn((fn: any) => fn(tx)),
+    order_events: { findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
     orders: { findUnique: jest.fn(), update: jest.fn().mockResolvedValue({}) },
     // Row 221: the case window reads the order's lines and their products' windows. This
     // fixture is written without lines, so both reads answer nothing and the resolver
@@ -493,6 +495,7 @@ describe("what a refused claim on an order says", () => {
     };
     const refusedTx: any = {
       order_cases: { updateMany: jest.fn(async () => ({ count: 1 })), update: jest.fn() },
+      order_events: { findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
       orders: {
         findUnique: jest.fn(async () => ({ ...row })),
         updateMany: jest.fn(async () => ({ count: 0 })),
@@ -534,6 +537,7 @@ describe("the freeze on an order whose refund is already queued", () => {
   const freezeTx = (row: Record<string, any>) => {
     const tx: any = {
       order_cases: { updateMany: jest.fn(async () => ({ count: 1 })), update: jest.fn() },
+      order_events: { findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
       orders: {
         findUnique: jest.fn(async () => ({ ...row })),
         updateMany: jest.fn(async ({ where, data }: any) => {
@@ -609,6 +613,7 @@ describe("the fallback sentence for a row that moved again", () => {
     // catch is what keeps that from becoming a 500 with no sentence at all.
     const txRead: any = {
       order_cases: { updateMany: jest.fn(async () => ({ count: 0 })), update: jest.fn() },
+      order_events: { findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
       orders: {
         updateMany: jest.fn(async () => ({ count: 0 })),
         findUnique: jest.fn(async () => {

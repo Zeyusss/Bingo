@@ -11,6 +11,8 @@ jest.mock("@packages/libs/redis", () => ({
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
+    order_events: { findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
+    $transaction: jest.fn(),
     orders: { findMany: jest.fn(), findFirst: jest.fn(), updateMany: jest.fn() },
     users: { findUnique: jest.fn(), findFirst: jest.fn() },
     notifications: { create: jest.fn() },
@@ -42,6 +44,8 @@ jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
 }));
 
 import prisma from "@packages/libs/prisma";
+// recordOrderEvent moves the projection and appends the event in one transaction.
+(prisma as any).$transaction.mockImplementation(async (fn: any) => fn(prisma));
 import redis from "@packages/libs/redis";
 import { stripe, logger } from "../../apps/order-service/src/controllers/order/shared";
 import { createOrder } from "../../apps/order-service/src/controllers/order/orders";
@@ -79,6 +83,11 @@ const run = async () => {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  // Every state write claims one row and reads back the seq it landed on.
+  db.orders.updateMany.mockResolvedValue({ count: 1 });
+  if (!db.orders.findUnique?.mockResolvedValue) {
+    db.orders.findUnique = jest.fn().mockResolvedValue({ stateVersion: 1 });
+  }
   // The real completeOrders answers with the orders it actually claimed, and the
   // webhook compares that answer against the orders it asked to complete to find
   // the ones whose claim was lost. The double has to answer the same way.

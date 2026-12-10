@@ -264,7 +264,7 @@ describe("one order, two asks", () => {
           },
         ],
       },
-      data: { fundsFrozenAt: expect.any(Date) },
+      data: { fundsFrozenAt: expect.any(Date)      },
     });
   });
 });

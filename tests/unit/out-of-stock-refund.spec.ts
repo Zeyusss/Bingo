@@ -9,6 +9,7 @@ jest.mock("@packages/libs/prisma", () => {
   // which statements the guard issues. The rollback test below swaps in an
   // implementation that keeps state and restores it on a throw.
   const client: any = {
+    order_events: { findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
     orders: { findMany: jest.fn(), updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
     products: { findUnique: jest.fn(), updateMany: jest.fn() },
     stock_reservations: {
@@ -45,6 +46,8 @@ jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
 }));
 
 import prisma from "@packages/libs/prisma";
+// recordOrderEvent moves the projection and appends the event in one transaction.
+(prisma as any).$transaction.mockImplementation(async (fn: any) => fn(prisma));
 import { sendEmail } from "@packages/mail";
 import { handlePaidOrderCannotComplete } from "../../apps/order-service/src/controllers/order/shared";
 
@@ -53,6 +56,11 @@ const mail = sendEmail as any;
 
 beforeEach(() => {
   jest.clearAllMocks();
+  // Every state write claims one row and reads back the seq it landed on.
+  db.orders.updateMany.mockResolvedValue({ count: 1 });
+  if (!db.orders.findUnique?.mockResolvedValue) {
+    db.orders.findUnique = jest.fn().mockResolvedValue({ stateVersion: 1 });
+  }
   db.orders.findMany.mockResolvedValue([
     { id: "o1", total: 120, status: "pending_payment", items: [{ productId: "p1", quantity: 2 }] },
     { id: "o2", total: 80, status: "pending_payment", items: [{ productId: "p2", quantity: 1 }] },
@@ -115,7 +123,9 @@ describe("handlePaidOrderCannotComplete", () => {
         refundOwedMinor: null, refundSettledBaseMinor: null,
         refundNote: null,
         paymentIntentId: "pi_1",
-      },
+      
+        stateVersion: { increment: 1 },
+        lastEventAt: expect.any(Date),     },
     });
     expect(db.orders.updateMany).toHaveBeenCalledWith({
       where: { id: "o2", status: "abandoned" },
@@ -127,7 +137,9 @@ describe("handlePaidOrderCannotComplete", () => {
         refundOwedMinor: null, refundSettledBaseMinor: null,
         refundNote: null,
         paymentIntentId: "pi_1",
-      },
+      
+        stateVersion: { increment: 1 },
+        lastEventAt: expect.any(Date),     },
     });
   });
 
@@ -284,10 +296,17 @@ describe("handlePaidOrderCannotComplete", () => {
         updateMany: jest.fn(claim),
       },
       orders: {
+        findUnique: jest.fn().mockResolvedValue({ stateVersion: 1 }),
         findMany: jest.fn(async () => [{ id: "o2" }]),
         updateMany: jest.fn(async () => {
           throw new Error("close failed");
         }),
+      },
+      // The close appends its event on this same handle, so the double needs one:
+      // the throw below is the one this test is about, not a missing mock.
+      order_events: {
+        findUnique: jest.fn().mockResolvedValue(null),
+        create: jest.fn(async (args: any) => args?.data ?? {}),
       },
       order_cases: { findMany: jest.fn(async () => []) },
     };

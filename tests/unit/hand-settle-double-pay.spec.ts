@@ -24,6 +24,7 @@ jest.mock("@packages/libs/redis", () => ({ __esModule: true, default: mockRedis 
 
 jest.mock("@packages/libs/prisma", () => {
   const client: any = {
+    order_events: { findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
     orders: {
       findMany: jest.fn(),
       findUnique: jest.fn(),
@@ -263,11 +264,13 @@ describe("the cancel path, the day-old sweep and the hand settle", () => {
     };
     const deps = {
       prisma: {
+        order_events: { findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
         orders: {
           updateMany: jest.fn(async ({ data }: any) => {
             sweepApply(data);
             return { count: 1 };
           }),
+          findUnique: jest.fn(async () => ({ stateVersion: 1 })),
         },
         notifications: { create: jest.fn(async () => ({})) },
         users: {
@@ -444,11 +447,13 @@ describe("the sweep's projection", () => {
     const written: Record<string, any> = {};
     const deps = {
       prisma: {
+        order_events: { findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
         orders: {
           updateMany: jest.fn(async ({ data }: any) => {
             Object.assign(written, data);
             return { count: 1 };
           }),
+          findUnique: jest.fn(async () => ({ stateVersion: 1 })),
         },
         notifications: { create: jest.fn(async () => ({})) },
         users: {

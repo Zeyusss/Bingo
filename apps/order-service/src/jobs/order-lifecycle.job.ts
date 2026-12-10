@@ -46,6 +46,7 @@ import {
   PAYMENT_UNCONFIRMED_AT_EXPIRY,
   PROVIDER_UNREACHABLE_AT_EXPIRY,
 } from '../utils/order-expiry-escalation';
+import { recordOrderEventIn, withOrderEvent } from "../utils/order-events";
 
 const logger = createLogger('order-service');
 
@@ -191,7 +192,16 @@ export const abandonOrder = async (
     // row rather than deleting it (rows 815, 863). Every other order leaves as
     // abandoned, which is what feeds the intent sweep.
     const refundAlreadyBack = order?.refundStatus === 'refunded';
-    const moved = await deps.prisma.orders.updateMany({
+    const moved = await withOrderEvent(
+      deps.prisma,
+      {
+        orderId,
+        kind: "payment_expired",
+        actorType: "system",
+        discriminator: `expiry:${order?.refundStatus ?? "none"}`,
+        data: { refundAlreadyBack },
+      },
+      {
       // Never a stamped order: abandoning it is what feeds the intent sweep,
       // which would cancel and refund it an hour later.
       //
@@ -377,7 +387,16 @@ export const queueLostWebhookRefund = async (
   }
   if (Date.now() - new Date(seenAt).getTime() < PAID_INTENT_GRACE_MS) return false;
 
-  const claimed = await db.orders.updateMany({
+  const claimed = await recordOrderEventIn(
+    db,
+    {
+      orderId: order.id,
+      kind: "order_closed",
+      actorType: "system",
+      discriminator: "lost-webhook-refund",
+      data: { reason: "the payment intent succeeded after the order was abandoned" },
+    },
+    {
     // The claim carries the arm as well as the page: a stamp written during the
     // grace period must still stop this cancel.
     //
@@ -634,21 +653,35 @@ export const sweepAbandonedOrders = async () => {
       'updatedAt',
     );
     const refundedIds = refundedClosable.map((row) => row.id);
-    const closedRefunded =
-      refundedIds.length > 0
-        ? await prisma.orders.updateMany({
-            // Every clause again on the write: the state that makes the close
-            // safe, the pointer that makes it final, the case clause every
-            // unattended close carries, and the stamp.
-            where: {
-              id: { in: refundedIds },
-              status: 'abandoned',
-              refundStatus: 'refunded',
-              AND: [notAwaitingReconciliation(), unset('paymentIntentId'), ...noCaseHoldsTheMoney().AND],
-            },
-            data: { status: 'Cancelled', updatedAt: new Date() },
-          })
-        : { count: 0 };
+    // One order at a time, with the same clause the batch carried: the batch
+    // could not say which of its ids it moved, so no event could be attributed to
+    // an order, and a log that cannot name its subject is not a record.
+    let closedRefunded: { count: number } = { count: 0 };
+    for (const refundedId of refundedIds) {
+      const closedOne = await withOrderEvent(
+        prisma,
+        {
+          orderId: refundedId,
+          kind: 'order_closed',
+          actorType: 'system',
+          discriminator: 'refund-already-back',
+          data: { reason: 'the refund had already gone back' },
+        },
+        {
+          // Every clause again on the write: the state that makes the close
+          // safe, the pointer that makes it final, the case clause every
+          // unattended close carries, and the stamp.
+          where: {
+            id: refundedId,
+            status: 'abandoned',
+            refundStatus: 'refunded',
+            AND: [notAwaitingReconciliation(), unset('paymentIntentId'), ...noCaseHoldsTheMoney().AND],
+          },
+          data: { status: 'Cancelled', updatedAt: new Date() },
+        },
+      );
+      closedRefunded = { count: closedRefunded.count + closedOne.count };
+    }
     if (Number(closedRefunded?.count ?? 0) > 0) {
       logger.info(`[order-lifecycle] Closed ${closedRefunded.count} abandoned order(s) whose refund had already gone back`);
     }
@@ -892,10 +925,20 @@ export const confirmDeliveredReceiptsJob = scheduleJob('order-confirm-delivered'
           // Claim while still Pending so a buyer tap cannot double-transition.
           // deliveryDisputedAt: null is re-checked at the claim: a dispute
           // opened after the read must not be auto-confirmed into Paid.
-          const claimed = await prisma.orders.updateMany({
-            where: { id: order.id, status: 'Pending', AND: [unset('deliveryDisputedAt')] },
-            data: { status: 'Paid', deliveryConfirmedAt: new Date(), updatedAt: new Date() },
-          });
+          const claimed = await withOrderEvent(
+            prisma,
+            {
+              orderId: order.id,
+              kind: 'receipt_confirmed',
+              actorType: 'system',
+              discriminator: 'auto-confirm-7-days',
+              data: { by: 'auto' },
+            },
+            {
+              where: { id: order.id, status: 'Pending', AND: [unset('deliveryDisputedAt')] },
+              data: { status: 'Paid', deliveryConfirmedAt: new Date(), updatedAt: new Date() },
+            },
+          );
           if (claimed.count === 1) {
             logger.info(`[order-lifecycle] Auto-confirmed receipt for COD order ${order.id} 7 days after delivery.`);
             // A confirmed cash order still has no money in the seller's wallet

@@ -135,7 +135,7 @@ describe("order notifications sweep", () => {
 
     expect(db.orders.updateMany).toHaveBeenCalledWith({
       where: { id: { in: ["o1", "o2"] } },
-      data: { notifiedAt: expect.any(Date), lastNotifyError: null, notifyLeaseUntil: null },
+      data: { notifiedAt: expect.any(Date), lastNotifyError: null, notifyLeaseUntil: null      },
     });
   });
 
@@ -208,7 +208,7 @@ describe("order notifications sweep", () => {
         notifyAttempts: { increment: 1 },
         lastNotifyError: "confirmation email did not send",
         notifyLeaseUntil: null,
-      },
+           },
     });
     expect(db.orders.updateMany).not.toHaveBeenCalledWith(
       expect.objectContaining({ data: expect.objectContaining({ notifiedAt: expect.any(Date) }) }),
@@ -262,7 +262,7 @@ describe("order notifications sweep", () => {
     // disarms this give-up instead of re-abandoning the order it re-queued.
     expect(db.orders.updateMany).toHaveBeenCalledWith({
       where: giveUpWhere(["o1"], 5),
-      data: { notifyAbandonedAt: expect.any(Date), notifyLeaseUntil: null },
+      data: { notifyAbandonedAt: expect.any(Date), notifyLeaseUntil: null      },
     });
     // ...and an admin notification, because the buyer is owed a mail that will
     // never be sent automatically.
@@ -285,7 +285,7 @@ describe("order notifications sweep", () => {
     // disarms this give-up instead of re-abandoning the order it re-queued.
     expect(db.orders.updateMany).toHaveBeenCalledWith({
       where: giveUpWhere(["o1"], 5),
-      data: { notifyAbandonedAt: expect.any(Date), notifyLeaseUntil: null },
+      data: { notifyAbandonedAt: expect.any(Date), notifyLeaseUntil: null      },
     });
   });
 
@@ -299,7 +299,7 @@ describe("order notifications sweep", () => {
     expect(result.sent).toBe(1);
     expect(db.orders.updateMany).toHaveBeenCalledWith({
       where: { id: { in: ["o1"] } },
-      data: { notifiedAt: expect.any(Date), lastNotifyError: null, notifyLeaseUntil: null },
+      data: { notifiedAt: expect.any(Date), lastNotifyError: null, notifyLeaseUntil: null      },
     });
     expect(loggedText(deps)).toContain("notification failed");
   });

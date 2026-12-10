@@ -15,6 +15,8 @@ jest.mock(
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
+    order_events: { findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
+    $transaction: jest.fn(),
     orders: { findMany: jest.fn(), updateMany: jest.fn() },
     notifications: { create: jest.fn() },
     // The redelivery path reads this before it touches the provider: a row here
@@ -36,6 +38,8 @@ jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
 }));
 
 import prisma from "@packages/libs/prisma";
+// recordOrderEvent moves the projection and appends the event in one transaction.
+(prisma as any).$transaction.mockImplementation(async (fn: any) => fn(prisma));
 import { handlePaidOrderCannotComplete } from "../../apps/order-service/src/controllers/order/shared";
 
 const db = prisma as any;

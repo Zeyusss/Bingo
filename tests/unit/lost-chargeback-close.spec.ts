@@ -377,7 +377,7 @@ describe("closing a lost chargeback", () => {
     expect(statusOf(res)).toBe(200);
     expect(db.orders.updateMany).toHaveBeenCalledWith({
       where: { id: ORDER_ID, refundStatus: "disputed" },
-      data: { refundStatus: null },
+      data: { refundStatus: null      },
     });
   });
 

@@ -872,7 +872,7 @@ describe("createPaymentIntent", () => {
     expect(Number(create.metadata.platformFeeMinor)).toBe(10000);
     expect(db.orders.updateMany).toHaveBeenCalledWith({
       where: { id: "order-1", status: "pending_payment" },
-      data: { platformFeeRecordedAt: expect.any(Date), platformFeeMinor: 10000, fundsHeldBy: "platform" },
+      data: { platformFeeRecordedAt: expect.any(Date), platformFeeMinor: 10000, fundsHeldBy: "platform"      },
     });
     const paid = create.amount / 100;
     const fee = Number(create.metadata.platformFeeMinor) / 100;
@@ -921,11 +921,11 @@ describe("createPaymentIntent", () => {
     // 600 of 1,000 and 400 of 1,000, not 400 and 400.
     expect(db.orders.updateMany).toHaveBeenCalledWith({
       where: { id: "order-coded", status: "pending_payment" },
-      data: { platformFeeRecordedAt: expect.any(Date), platformFeeMinor: 6000, fundsHeldBy: "platform" },
+      data: { platformFeeRecordedAt: expect.any(Date), platformFeeMinor: 6000, fundsHeldBy: "platform"      },
     });
     expect(db.orders.updateMany).toHaveBeenCalledWith({
       where: { id: "order-plain", status: "pending_payment" },
-      data: { platformFeeRecordedAt: expect.any(Date), platformFeeMinor: 4000, fundsHeldBy: "platform" },
+      data: { platformFeeRecordedAt: expect.any(Date), platformFeeMinor: 4000, fundsHeldBy: "platform"      },
     });
   });
 
@@ -971,7 +971,7 @@ describe("createPaymentIntent", () => {
     expect(create.metadata.platformFeeMinor).toBe("2000");
     expect(db.orders.updateMany).toHaveBeenCalledWith({
       where: { id: "order-1", status: "pending_payment" },
-      data: { platformFeeRecordedAt: expect.any(Date), platformFeeMinor: Number(create.metadata.platformFeeMinor), fundsHeldBy: "platform" },
+      data: { platformFeeRecordedAt: expect.any(Date), platformFeeMinor: Number(create.metadata.platformFeeMinor), fundsHeldBy: "platform"      },
     });
     expect(res.send).toHaveBeenCalledWith({ clientSecret: "secret_123" });
   });
@@ -991,7 +991,7 @@ describe("createPaymentIntent", () => {
     expect(create.metadata.platformFeeMinor).toBe("3000");
     expect(db.orders.updateMany).toHaveBeenCalledWith({
       where: { id: "order-1", status: "pending_payment" },
-      data: { platformFeeRecordedAt: expect.any(Date), platformFeeMinor: 3000, fundsHeldBy: "platform" },
+      data: { platformFeeRecordedAt: expect.any(Date), platformFeeMinor: 3000, fundsHeldBy: "platform"      },
     });
   });
 
@@ -1008,7 +1008,7 @@ describe("createPaymentIntent", () => {
     expect(create.metadata.platformFeeMinor).toBe("0");
     expect(db.orders.updateMany).toHaveBeenCalledWith({
       where: { id: "order-1", status: "pending_payment" },
-      data: { platformFeeMinor: 0, platformFeeRecordedAt: expect.any(Date), fundsHeldBy: "platform" },
+      data: { platformFeeMinor: 0, platformFeeRecordedAt: expect.any(Date), fundsHeldBy: "platform"      },
     });
   });
 
@@ -1031,7 +1031,7 @@ describe("createPaymentIntent", () => {
     for (const id of ["order-a", "order-b"]) {
       expect(db.orders.updateMany).toHaveBeenCalledWith({
         where: { id, status: "pending_payment" },
-        data: { platformFeeRecordedAt: expect.any(Date), platformFeeMinor: 0, fundsHeldBy: "platform" },
+        data: { platformFeeRecordedAt: expect.any(Date), platformFeeMinor: 0, fundsHeldBy: "platform"        },
       });
     }
   });
@@ -1059,7 +1059,7 @@ describe("createPaymentIntent", () => {
 
     expect(db.orders.updateMany).toHaveBeenCalledWith({
       where: { id: "order-1", status: "pending_payment" },
-      data: { platformFeeMinor: 0, platformFeeRecordedAt: expect.any(Date), fundsHeldBy: "platform" },
+      data: { platformFeeMinor: 0, platformFeeRecordedAt: expect.any(Date), fundsHeldBy: "platform"      },
     });
   });
 
@@ -1080,11 +1080,11 @@ describe("createPaymentIntent", () => {
     expect(create.metadata.platformFeeMinor).toBe("20000");
     expect(db.orders.updateMany).toHaveBeenCalledWith({
       where: { id: "order-a", status: "pending_payment" },
-      data: { platformFeeRecordedAt: expect.any(Date), platformFeeMinor: 10000, fundsHeldBy: "platform" },
+      data: { platformFeeRecordedAt: expect.any(Date), platformFeeMinor: 10000, fundsHeldBy: "platform"      },
     });
     expect(db.orders.updateMany).toHaveBeenCalledWith({
       where: { id: "order-b", status: "pending_payment" },
-      data: { platformFeeRecordedAt: expect.any(Date), platformFeeMinor: 10000, fundsHeldBy: "platform" },
+      data: { platformFeeRecordedAt: expect.any(Date), platformFeeMinor: 10000, fundsHeldBy: "platform"      },
     });
     // Nothing carries the cart's whole fee.
     expect(db.orders.updateMany).not.toHaveBeenCalledWith(
@@ -1105,11 +1105,11 @@ describe("createPaymentIntent", () => {
 
     expect(db.orders.updateMany).toHaveBeenCalledWith({
       where: { id: "order-small", status: "pending_payment" },
-      data: { platformFeeRecordedAt: expect.any(Date), platformFeeMinor: 1000, fundsHeldBy: "platform" },
+      data: { platformFeeRecordedAt: expect.any(Date), platformFeeMinor: 1000, fundsHeldBy: "platform"      },
     });
     expect(db.orders.updateMany).toHaveBeenCalledWith({
       where: { id: "order-big", status: "pending_payment" },
-      data: { platformFeeRecordedAt: expect.any(Date), platformFeeMinor: 19000, fundsHeldBy: "platform" },
+      data: { platformFeeRecordedAt: expect.any(Date), platformFeeMinor: 19000, fundsHeldBy: "platform"      },
     });
     // The shares add up to exactly what the intent charged.
     const shares = db.orders.updateMany.mock.calls
@@ -1253,7 +1253,7 @@ describe("createPaymentIntent", () => {
     expect((globalThis as any).__stripe.paymentIntents.update).not.toHaveBeenCalled();
     expect(db.orders.updateMany).toHaveBeenCalledWith({
       where: { id: "order-1", status: "pending_payment" },
-      data: { platformFeeRecordedAt: expect.any(Date), platformFeeMinor: 1500, fundsHeldBy: "platform" },
+      data: { platformFeeRecordedAt: expect.any(Date), platformFeeMinor: 1500, fundsHeldBy: "platform"      },
     });
     expect(db.orders.updateMany).not.toHaveBeenCalledWith(
       expect.objectContaining({ data: expect.objectContaining({ fundsHeldBy: "platform", platformFeeMinor: 2000 }) }),
@@ -1289,7 +1289,7 @@ describe("createPaymentIntent", () => {
     expect((globalThis as any).__stripe.paymentIntents.update).not.toHaveBeenCalled();
     expect(db.orders.updateMany).toHaveBeenCalledWith({
       where: { id: "order-1", status: "pending_payment" },
-      data: { platformFeeRecordedAt: expect.any(Date), platformFeeMinor: 1500, fundsHeldBy: "seller" },
+      data: { platformFeeRecordedAt: expect.any(Date), platformFeeMinor: 1500, fundsHeldBy: "seller"      },
     });
   });
 
@@ -1312,7 +1312,7 @@ describe("createPaymentIntent", () => {
 
     expect(db.orders.updateMany).toHaveBeenCalledWith({
       where: { id: "order-1", status: "pending_payment" },
-      data: { platformFeeMinor: 2000, platformFeeRecordedAt: expect.any(Date), fundsHeldBy: "platform" },
+      data: { platformFeeMinor: 2000, platformFeeRecordedAt: expect.any(Date), fundsHeldBy: "platform"      },
     });
   });
 
@@ -1339,7 +1339,7 @@ describe("createPaymentIntent", () => {
 
     expect(db.orders.updateMany).toHaveBeenCalledWith({
       where: { id: "order-1", status: "pending_payment" },
-      data: { platformFeeRecordedAt: expect.any(Date), platformFeeMinor: 2000, fundsHeldBy: "seller" },
+      data: { platformFeeRecordedAt: expect.any(Date), platformFeeMinor: 2000, fundsHeldBy: "seller"      },
     });
   });
 
@@ -1366,7 +1366,7 @@ describe("createPaymentIntent", () => {
     );
     expect(db.orders.updateMany).toHaveBeenCalledWith({
       where: { id: "order-1", status: "pending_payment" },
-      data: { platformFeeRecordedAt: expect.any(Date), platformFeeMinor: 2000, fundsHeldBy: "platform" },
+      data: { platformFeeRecordedAt: expect.any(Date), platformFeeMinor: 2000, fundsHeldBy: "platform"      },
     });
   });
 
@@ -1393,7 +1393,7 @@ describe("createPaymentIntent", () => {
     expect((globalThis as any).__stripe.paymentIntents.update).not.toHaveBeenCalled();
     expect(db.orders.updateMany).toHaveBeenCalledWith({
       where: { id: "order-1", status: "pending_payment" },
-      data: { platformFeeRecordedAt: expect.any(Date), platformFeeMinor: 1500, fundsHeldBy: "seller" },
+      data: { platformFeeRecordedAt: expect.any(Date), platformFeeMinor: 1500, fundsHeldBy: "seller"      },
     });
   });
 
@@ -1450,7 +1450,7 @@ describe("createPaymentIntent", () => {
     );
     expect(db.orders.updateMany).toHaveBeenCalledWith({
       where: { id: "order-1", status: "pending_payment" },
-      data: { platformFeeRecordedAt: expect.any(Date), platformFeeMinor: 1500, fundsHeldBy: "seller" },
+      data: { platformFeeRecordedAt: expect.any(Date), platformFeeMinor: 1500, fundsHeldBy: "seller"      },
     });
   });
 
