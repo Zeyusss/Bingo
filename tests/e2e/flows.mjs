@@ -1307,6 +1307,31 @@ await check("a live refund nobody can attribute stops another one being issued",
 // does not exist on the model makes Prisma reject the whole query, so the screen
 // reads "could not be read" for every admin while every unit test stays green.
 // Four shapes are seeded as real rows and read back through the gateway.
+// Every read of the refund queue goes through this. The route caps a page at 50 and
+// sorts oldest attempt first, so a reader that takes page one is asserting about
+// whichever fifty rows happen to be oldest rather than about the row it names. A
+// check that passes on a fresh database and fails on a used one is not a check.
+// Walks the pages the route offers, up to a bound, and returns the rows and the
+// reported total. The cap is not raised: a bigger page would test a limit the route
+// does not offer.
+const readRefundQueue = async (jar) => {
+  const first = await call("GET", "/order/api/admin-refunds-needing-attention?limit=50", { jar });
+  expectStatus(first, [200], "refund queue read");
+  const total = Number(first.json?.total);
+  const orders = [...(first.json?.orders ?? [])];
+  const pages = Math.min(20, Math.ceil((Number.isFinite(total) ? total : orders.length) / 50));
+  for (let page = 2; page <= pages; page++) {
+    const more = await call("GET", `/order/api/admin-refunds-needing-attention?limit=50&page=${page}`, { jar });
+    expectStatus(more, [200], `refund queue page ${page}`);
+    orders.push(...(more.json?.orders ?? []));
+  }
+  expect(
+    !Number.isFinite(total) || orders.length >= total,
+    `read ${orders.length} queue rows and the queue reported ${total}`,
+  );
+  return { orders, total, first };
+};
+
 await check("the refund queue lists the refunds a person must settle, with their reasons", async () => {
   // A card refund the job stopped retrying, on an intent whose only refund was
   // cancelled. That is the shape the probe used to issue a fresh refund from: the
@@ -1363,9 +1388,7 @@ await check("the refund queue lists the refunds a person must settle, with their
     refundAttempts: 1,
   });
 
-  const r = await call("GET", "/order/api/admin-refunds-needing-attention?limit=50", { jar: adminJar });
-  expectStatus(r, [200], "refund queue read");
-  const rows = r.json?.orders ?? [];
+  const { orders: rows, first: r } = await readRefundQueue(adminJar);
   const byId = new Map(rows.map((o) => [o.id, o]));
 
   for (const o of [stuck, manual, handPending]) {
@@ -1437,9 +1460,9 @@ await check("the refund queue lists the refunds a person must settle, with their
     after.refundedMinor === Math.round(state.productA.regular_price * 100),
     `after settling refundedMinor is ${after.refundedMinor}`,
   );
-  const reread = await call("GET", "/order/api/admin-refunds-needing-attention?limit=50", { jar: adminJar });
+  const reread = await readRefundQueue(adminJar);
   expect(
-    !(reread.json?.orders ?? []).some((o) => o.id === manual.id),
+    !reread.orders.some((o) => o.id === manual.id),
     "the settled order is still in the queue",
   );
   // Settling twice is refused rather than writing a second time.
@@ -1527,9 +1550,7 @@ await check("the refund queue lists the refunds a person must settle, with their
     refundStatus: "manual",
     refundedMinor: Math.round(state.productA.regular_price * 100),
   });
-  const legacyRow = (r.json?.orders ?? []).concat(
-    (await call("GET", "/order/api/admin-refunds-needing-attention?limit=50", { jar: adminJar })).json?.orders ?? [],
-  ).find((o) => o.id === legacy.id);
+  const legacyRow = (await readRefundQueue(adminJar)).orders.find((o) => o.id === legacy.id);
   expect(legacyRow, "the pre-deploy row is not in the queue");
   expect(
     legacyRow.refundOwedMinor == null,
@@ -1639,12 +1660,10 @@ await check("the refund-owed backfill prices the right case and finishes a settl
     update: "orders",
     updates: [{ q: { _id: { $oid: bare.id } }, u: { $unset: { isDeleted: "" } } }],
   });
-  const queueIds = async () =>
-    ((await call("GET", "/order/api/admin-refunds-needing-attention?limit=50", { jar: adminJar })).json?.orders ?? []);
-  const beforeRepair = await call("GET", "/order/api/admin-refunds-needing-attention?limit=50", { jar: adminJar });
-  expectStatus(beforeRepair, [200], "refund queue read with a document that has no isDeleted");
+  const queueIds = async () => (await readRefundQueue(adminJar)).orders;
+  const beforeRepair = await readRefundQueue(adminJar);
   expect(
-    !(beforeRepair.json?.orders ?? []).some((o) => o.id === bare.id),
+    !beforeRepair.orders.some((o) => o.id === bare.id),
     "an order with no isDeleted field is in the queue before the repair",
   );
 
