@@ -12,16 +12,18 @@
 // assigning the total, a reservation moves nothing, and a released reservation leaves the
 // marker alone.
 
+// The row store is the shared double: it applies what the writers send, including
+// Prisma's increment and decrement shapes, refuses a field the schema does not
+// declare, and answers updateMany's count from the where it was given. So the figures
+// these cases read back are the ones the writers produced, not numbers this file computed.
 jest.mock("@packages/libs/prisma", () => {
-  const client: any = {
-    orders: { findUnique: jest.fn(async () => null), updateMany: jest.fn(async () => ({ count: 1 })) },
-    ledger_entries: { findMany: jest.fn(async () => []) },
-  };
-  client.$transaction = jest.fn(async (work: (tx: any) => Promise<unknown>) => work(client));
+  const client: any = {};
   return { __esModule: true, default: client, prisma: client };
 });
 
+import prismaMock from "@packages/libs/prisma";
 import { netRevenueOf } from "@packages/utils/order-status";
+import { prismaDouble } from "../helpers/prisma-double";
 import { orderMoneyOf } from "@packages/utils/order-money";
 import { sellerDetailSelect, userDetailSelect } from "@packages/libs/user-view";
 import {
@@ -47,39 +49,57 @@ const orderRow = (over: Record<string, any> = {}) => ({
   ...over,
 });
 
+const SCHEMA = {
+  orders: [
+    "id", "stateVersion", "lastEventAt", "shopId", "userId", "user", "products", "total", "status",
+    "sessionId", "paymentIntentId", "deliveryStatus", "address", "paymentMethod", "couponCode",
+    "discount", "shippingFee", "notes", "shippingAddressId", "shippingAddressSnapshot",
+    "discountAmount", "createdAt", "updatedAt", "recoveryEmailSentAt", "recoveryEmailAttempts",
+    "recoveryEmailLastAttemptAt", "checkoutExpiresAt", "deliveredAt", "deliveryConfirmedAt",
+    "deliveryConfirmReminderSentAt", "deliveryDisputedAt", "deliveryDisputeNote", "items", "shop",
+    "isDeleted", "deletedAt", "refundStatus", "refundUnattributedAt", "refundedMinor",
+    "refundSettledMinor", "refundSettledAt", "refundSettledBaseMinor", "platformFeeMinor",
+    "fundsHeldBy", "cashRemittedAt", "cashRemittedBy", "platformFeeRecordedAt",
+    "needsReconciliationAt", "reconciliationReason", "reconciliationKind",
+    "reconciliationClearedAt", "reconciliationClearedBy", "reconciliationClearedReason",
+    "chargebackLostMinor", "chargebackLostAt", "chargebackDisputeId", "refundAttempts",
+    "refundLastAttemptAt", "refundNotifiedAt", "refundNote", "refundOwedMinor", "sweepAttemptedAt",
+    "paidIntentSeenAt", "notifyPendingAt", "notifiedAt", "notifyAttempts", "lastNotifyError",
+    "notifyLeaseUntil", "notifyAbandonedAt", "lastPaymentError", "paymentFailureCount",
+    "estimatedDeliveryAt", "estimatedDeliverySource", "fundsFrozenAt", "openCaseId",
+    "releasedMinor", "releaseNumber", "releaseRefusedAt", "releaseRefusedReason",
+    "releaseRefusedCaseId",
+  ],
+  ledger_entries: [
+    "id", "orderId", "caseId", "shopId", "account", "entryType", "amountMinor", "currency",
+    "direction", "reference", "availableAt", "memo", "idempotencyKey", "createdAt",
+  ],
+};
+
 /**
- * One row, one transaction. The fake applies what the writers send, including Prisma's
+ * One row, one row store. The double applies what the writers send, including Prisma's
  * increment and decrement shapes, so the figures these cases read back are the ones the
- * writers actually produced rather than numbers this file computed.
+ * writers actually produced rather than numbers this file computed. `state.row` is the
+ * double's live row, read after the write rather than captured before it.
  */
-const txWith = (row: Record<string, any>) => {
-  const state = { row: { ...row } };
-  const apply = (data: Record<string, any>) => {
-    for (const [key, value] of Object.entries(data ?? {})) {
-      if (value && typeof value === "object" && "increment" in (value as any)) {
-        state.row[key] = Math.round(Number(state.row[key] ?? 0)) + Number((value as any).increment);
-      } else if (value && typeof value === "object" && "decrement" in (value as any)) {
-        state.row[key] = Math.round(Number(state.row[key] ?? 0)) - Number((value as any).decrement);
-      } else {
-        state.row[key] = value;
-      }
-    }
-  };
-  const tx = {
-    orders: {
-      findUnique: jest.fn(async () => ({ ...state.row })),
-      updateMany: jest.fn(async ({ data }: any) => {
-        apply(data);
-        return { count: 1 };
-      }),
+const install = (row: Record<string, any>) => {
+  const double = prismaDouble(SCHEMA, { orders: [{ ...row }], ledger_entries: [] });
+  for (const key of Object.keys(prismaMock as any)) delete (prismaMock as any)[key];
+  Object.assign(prismaMock as any, double.client);
+  return {
+    double,
+    tx: double.client,
+    state: {
+      get row() {
+        return double.rows.orders[0];
+      },
     },
   };
-  return { state, tx };
 };
 
 describe("the settled marker on an order's refund", () => {
   it("subtracts a settled partial refund from revenue, and writes it in the same update as the committed figure", async () => {
-    const { state, tx } = txWith(orderRow());
+    const { state, tx, double } = install(orderRow());
 
     const outcome = await recordRefundedMinor({
       tx,
@@ -93,8 +113,9 @@ describe("the settled marker on an order's refund", () => {
     expect(state.row.refundedMinor).toBe(15_000);
     expect(state.row.refundSettledMinor).toBe(15_000);
     // One write, both fields: a marker written apart from the amount is how the two drift.
-    expect(tx.orders.updateMany).toHaveBeenCalledTimes(1);
-    const data = tx.orders.updateMany.mock.calls[0][0].data;
+    const writes = double.calls.filter((call) => call.model === "orders" && call.op === "updateMany");
+    expect(writes).toHaveLength(1);
+    const data = writes[0].args.data;
     expect(data).toHaveProperty("refundedMinor");
     expect(data).toHaveProperty("refundSettledMinor");
     // 300.00 order, 150.00 back: the reader answers the half that was kept.
@@ -103,7 +124,7 @@ describe("the settled marker on an order's refund", () => {
   });
 
   it("increments on a second settled partial, so revenue answers the remainder", async () => {
-    const { state, tx } = txWith(orderRow());
+    const { state, tx } = install(orderRow());
 
     await recordRefundedMinor({ tx, orderId: state.row.id, amountMinor: 15_000, orderTotalMinor: TOTAL_MINOR, moneyMoved: true });
     await recordRefundedMinor({ tx, orderId: state.row.id, amountMinor: 10_000, orderTotalMinor: TOTAL_MINOR, moneyMoved: true });
@@ -114,7 +135,7 @@ describe("the settled marker on an order's refund", () => {
   });
 
   it("raises the marker by the difference on a part-then-full refund, never to the total twice", async () => {
-    const { state, tx } = txWith(orderRow());
+    const { state, tx } = install(orderRow());
 
     await recordRefundedMinor({ tx, orderId: state.row.id, amountMinor: 15_000, orderTotalMinor: TOTAL_MINOR, moneyMoved: true });
     const raised = await raiseRefundedMinorToTotal({ tx, orderId: state.row.id, totalMinor: TOTAL_MINOR });
@@ -128,7 +149,7 @@ describe("the settled marker on an order's refund", () => {
   });
 
   it("moves nothing on a reservation, so a committed refund that has not settled is not revenue lost", async () => {
-    const { state, tx } = txWith(orderRow());
+    const { state, tx } = install(orderRow());
 
     await recordRefundedMinor({ tx, orderId: state.row.id, amountMinor: 15_000, orderTotalMinor: TOTAL_MINOR, moneyMoved: false });
 
@@ -138,7 +159,7 @@ describe("the settled marker on an order's refund", () => {
   });
 
   it("leaves the marker alone when a reservation is released, because that money never moved", async () => {
-    const { state, tx } = txWith(orderRow({ refundedMinor: 15_000 }));
+    const { state, tx } = install(orderRow({ refundedMinor: 15_000 }));
 
     const released = await releaseRefundedMinor({ tx, orderId: state.row.id, amountMinor: 15_000 });
 
@@ -198,7 +219,7 @@ describe("the settled marker on an order's refund", () => {
     // raises the committed figure and not the marker; the next settled write must therefore
     // add what moved to the marker. Assigning the committed total instead would read that
     // reservation as settled money and take it off revenue a second time.
-    const { state, tx } = txWith(
+    const { state, tx } = install(
       orderRow({ refundedMinor: 15_000, refundSettledMinor: 15_000, refundStatus: "manual_pending" }),
     );
 

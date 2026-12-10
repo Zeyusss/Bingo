@@ -50,33 +50,15 @@ const redisMock = {
 };
 jest.mock("@packages/libs/redis", () => ({ __esModule: true, default: redisMock }));
 
-// A paid session with no orders: the state the release exists for. Every other
-// model answers null, so a path this test does not intend to reach fails loudly
-// rather than being absorbed.
-const ordersFindMany = jest.fn(async () => [] as unknown[]);
-const ordersFindFirst = jest.fn(async () => null);
+// A paid session with no orders is the state the release exists for, and the row
+// store is the shared double seeded with nothing: findMany answers an empty list and
+// findFirst answers null because there are no rows, not because a Proxy said so. A
+// model call this test does not intend to reach now throws with the field or the model
+// named, which is what the comment here used to claim while a Proxy answered every
+// call with null.
 jest.mock("@packages/libs/prisma", () => {
-  const model = (name: string) =>
-    new Proxy(
-      {},
-      {
-        get: (_t, method: string) => {
-          if (name === "orders" && method === "findMany") return ordersFindMany;
-          if (name === "orders" && method === "findFirst") return ordersFindFirst;
-          return async () => null;
-        },
-      },
-    );
-  return {
-    __esModule: true,
-    default: new Proxy(
-      {},
-      {
-        get: (_t, name: string) =>
-          name === "$transaction" ? (work: any) => work({}) : model(name),
-      },
-    ),
-  };
+  const client: any = {};
+  return { __esModule: true, default: client, prisma: client };
 });
 
 jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
@@ -99,7 +81,41 @@ jest.mock("@packages/libs/logs/structured-logger", () => ({
 import http from "node:http";
 import express from "express";
 import bodyParser from "body-parser";
+import prismaMock from "@packages/libs/prisma";
 import { createOrder } from "../../apps/order-service/src/controllers/order";
+import { prismaDouble } from "../helpers/prisma-double";
+
+const SCHEMA = {
+  orders: [
+    "id", "stateVersion", "lastEventAt", "shopId", "userId", "user", "products", "total", "status",
+    "sessionId", "paymentIntentId", "deliveryStatus", "address", "paymentMethod", "couponCode",
+    "discount", "shippingFee", "notes", "shippingAddressId", "shippingAddressSnapshot",
+    "discountAmount", "createdAt", "updatedAt", "recoveryEmailSentAt", "recoveryEmailAttempts",
+    "recoveryEmailLastAttemptAt", "checkoutExpiresAt", "deliveredAt", "deliveryConfirmedAt",
+    "deliveryConfirmReminderSentAt", "deliveryDisputedAt", "deliveryDisputeNote", "items", "shop",
+    "isDeleted", "deletedAt", "refundStatus", "refundUnattributedAt", "refundedMinor",
+    "refundSettledMinor", "refundSettledAt", "refundSettledBaseMinor", "platformFeeMinor",
+    "fundsHeldBy", "cashRemittedAt", "cashRemittedBy", "platformFeeRecordedAt",
+    "needsReconciliationAt", "reconciliationReason", "reconciliationKind",
+    "reconciliationClearedAt", "reconciliationClearedBy", "reconciliationClearedReason",
+    "chargebackLostMinor", "chargebackLostAt", "chargebackDisputeId", "refundAttempts",
+    "refundLastAttemptAt", "refundNotifiedAt", "refundNote", "refundOwedMinor", "sweepAttemptedAt",
+    "paidIntentSeenAt", "notifyPendingAt", "notifiedAt", "notifyAttempts", "lastNotifyError",
+    "notifyLeaseUntil", "notifyAbandonedAt", "lastPaymentError", "paymentFailureCount",
+    "estimatedDeliveryAt", "estimatedDeliverySource", "fundsFrozenAt", "openCaseId",
+    "releasedMinor", "releaseNumber", "releaseRefusedAt", "releaseRefusedReason",
+    "releaseRefusedCaseId",
+  ],
+  users: ["id", "tokenVersion", "name", "email", "phone", "role", "isDeleted", "deletedAt"],
+  shops: ["id", "name", "slug", "isDeleted", "deletedAt"],
+  order_items: ["id", "orderId", "productId", "quantity", "price", "shopId"],
+  products: ["id", "name", "stock", "sale_price", "regular_price", "shopId"],
+  notifications: ["id", "receiverId", "title", "message", "createdAt", "read"],
+  coupon_redemptions: ["id", "code", "userId", "orderId"],
+  discount_codes: ["id", "code", "value", "type", "isActive"],
+};
+
+let double: ReturnType<typeof prismaDouble>;
 
 const EVENT_ID = "evt_http_release_1";
 const SESSION_ID = "cs_http_release_1";
@@ -145,6 +161,9 @@ afterAll(async () => {
 beforeEach(() => {
   redisCalls.length = 0;
   store.clear();
+  double = prismaDouble(SCHEMA, { orders: [], users: [], shops: [], order_items: [], products: [] });
+  for (const key of Object.keys(prismaMock as any)) delete (prismaMock as any)[key];
+  Object.assign(prismaMock as any, double.client);
   jest.clearAllMocks();
   jest.spyOn(console, "error").mockImplementation(() => undefined);
   constructEvent.mockReturnValue(event);

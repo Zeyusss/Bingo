@@ -14,20 +14,14 @@ jest.mock("stripe", () => {
 const redisMock = { get: jest.fn(), del: jest.fn(), set: jest.fn() };
 jest.mock("@packages/libs/redis", () => ({ __esModule: true, default: redisMock }));
 
-// Any model method that is called is recorded; a rejected delivery must call none.
-const calls: string[] = [];
-const model = (name: string) =>
-  new Proxy({}, { get: (_t, method: string) => (...args: unknown[]) => (calls.push(`${name}.${method}`), Promise.resolve(null)) });
-jest.mock("@packages/libs/prisma", () => ({
-  __esModule: true,
-  default: new Proxy(
-    {},
-    {
-      get: (_t, name: string) =>
-        name === "$transaction" ? (work: any) => (calls.push("$transaction"), work({})) : model(name),
-    },
-  ),
-}));
+// The row store is the shared double, seeded with nothing and left empty: a rejected
+// delivery must reach no model and open no transaction, and the double's journal is the
+// record of both. The Proxy this replaces recorded the same thing by hand and answered
+// every call with null, so a path that did reach the database was recorded but not refused.
+jest.mock("@packages/libs/prisma", () => {
+  const client: any = {};
+  return { __esModule: true, default: client, prisma: client };
+});
 
 jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
   processRefund: jest.fn(),
@@ -39,7 +33,24 @@ jest.mock("@packages/libs/logs/structured-logger", () => ({
   createLogger: () => ({ info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() }),
 }));
 
+import prismaMock from "@packages/libs/prisma";
 import { createOrder } from "../../apps/order-service/src/controllers/order";
+import { prismaDouble } from "../helpers/prisma-double";
+
+const SCHEMA = {
+  orders: [
+    "id", "stateVersion", "shopId", "userId", "total", "status", "sessionId", "paymentIntentId",
+    "paymentMethod", "refundStatus", "refundedMinor", "refundSettledMinor", "isDeleted", "deletedAt",
+    "createdAt", "updatedAt",
+  ],
+  users: ["id", "name", "email", "role", "isDeleted"],
+  shops: ["id", "name", "slug", "isDeleted"],
+  order_items: ["id", "orderId", "productId", "quantity", "price"],
+  products: ["id", "name", "stock", "sale_price", "regular_price", "shopId"],
+  notifications: ["id", "receiverId", "title", "message", "createdAt"],
+};
+
+let double: ReturnType<typeof prismaDouble>;
 
 const makeRes = () => {
   const res: any = {};
@@ -51,7 +62,9 @@ const makeRes = () => {
 
 describe("create-order webhook signature", () => {
   beforeEach(() => {
-    calls.length = 0;
+    double = prismaDouble(SCHEMA, { orders: [], users: [], shops: [], order_items: [], products: [] });
+    for (const key of Object.keys(prismaMock as any)) delete (prismaMock as any)[key];
+    Object.assign(prismaMock as any, double.client);
     jest.clearAllMocks();
     jest.spyOn(console, "error").mockImplementation(() => undefined);
   });
@@ -68,7 +81,7 @@ describe("create-order webhook signature", () => {
     expect(constructEvent).toHaveBeenCalledTimes(1);
     expect(res.status).toHaveBeenCalledWith(400);
     expect(res.send).toHaveBeenCalledWith("Webhook Error: invalid signature");
-    expect(calls).toEqual([]);
+    expect(double.calls).toEqual([]);
     expect(redisMock.set).not.toHaveBeenCalled();
     expect(next).not.toHaveBeenCalled();
   });
@@ -78,6 +91,6 @@ describe("create-order webhook signature", () => {
     await createOrder({ headers: {}, rawBody: "{}" } as any, res, jest.fn());
     expect(res.status).toHaveBeenCalledWith(400);
     expect(constructEvent).not.toHaveBeenCalled();
-    expect(calls).toEqual([]);
+    expect(double.calls).toEqual([]);
   });
 });
