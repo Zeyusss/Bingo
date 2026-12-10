@@ -1,0 +1,99 @@
+/**
+ * @jest-environment jsdom
+ */
+// The panel's other two controls re-read the case after they land, and say so in
+// their own comments: "a control that changes something and then looks the same as
+// before is how a person presses twice". The payout click was the one that did not,
+// so after it landed the reopen block was still the answer the server gave before
+// the money was recorded - and on a case whose reopen became available when the
+// payout closed it, the screen kept saying it could not be reopened.
+//
+// The second case is the reason the re-read cannot be allowed to speak for the
+// write: the payout has already landed by then, so a failed refresh must not be
+// reported as a payout that was not recorded.
+import React from "react";
+import { render, screen, waitFor, cleanup, fireEvent } from "@testing-library/react";
+
+jest.mock(
+  "@/utils/format-currency",
+  () => jest.requireActual("../../apps/admin-ui/src/utils/format-currency"),
+  { virtual: true }
+);
+const getMock = jest.fn();
+const postMock = jest.fn();
+jest.mock("apps/admin-ui/src/utils/axiosInstance", () => ({
+  __esModule: true,
+  default: {
+    get: (...args: any[]) => getMock(...args),
+    post: (...args: any[]) => postMock(...args),
+    put: jest.fn(),
+  },
+}));
+
+import CaseRefundPanel from "../../apps/admin-ui/src/app/order/[id]/CaseRefundPanel";
+
+afterEach(() => {
+  cleanup();
+  getMock.mockReset();
+  postMock.mockReset();
+});
+
+const handCase = (extra: any = {}) => ({
+  id: "case-1",
+  refundStatus: "manual_pending",
+  decisionAmountMinor: 125000,
+  refundOwedMinor: 125000,
+  decidedAt: "2026-12-09T06:00:00.000Z",
+  ...extra,
+});
+
+const body = (caseRow: any, extra: any = {}) => ({
+  data: { case: caseRow, refundSettledMinor: null, refundSettledBaseMinor: null, ...extra },
+});
+
+const payByHand = async () => {
+  await waitFor(() => expect(screen.getByText("I paid this by hand")).toBeTruthy());
+  fireEvent.change(screen.getByLabelText(/Transfer or receipt reference/), {
+    target: { value: "TRX-9001" },
+  });
+  fireEvent.click(screen.getByText("I paid this by hand"));
+  fireEvent.click(screen.getByText("Yes, record the payout"));
+};
+
+it("re-reads the case after the payout lands, so the controls that depend on its state are the server's current answer", async () => {
+  getMock
+    .mockResolvedValueOnce(
+      body(handCase(), {
+        reopen: {
+          available: false,
+          refusal: { code: "CASE_NOT_REOPENABLE", message: "A case that is manual_pending cannot be reopened." },
+        },
+      })
+    )
+    .mockResolvedValueOnce(
+      body(handCase({ refundStatus: "manual_settled" }), { reopen: { available: true, refusal: null } })
+    );
+  postMock.mockResolvedValue({ data: {} });
+
+  render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
+  await waitFor(() => expect(screen.getByText(/Cannot be reopened/)).toBeTruthy());
+  await payByHand();
+
+  await waitFor(() => expect(screen.getByText("Reopen this case")).toBeTruthy());
+  expect(getMock).toHaveBeenCalledTimes(2);
+  expect(screen.queryByText(/Cannot be reopened/)).toBeNull();
+});
+
+it("still reports the payout as recorded when the re-read itself fails", async () => {
+  getMock
+    .mockResolvedValueOnce(body(handCase(), { reopen: { available: false, refusal: null } }))
+    .mockRejectedValueOnce(new Error("read failed"));
+  postMock.mockResolvedValue({ data: {} });
+
+  render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
+  await waitFor(() => expect(screen.getByText("I paid this by hand")).toBeTruthy());
+  await payByHand();
+
+  await waitFor(() => expect(screen.getByText(/Recorded\./)).toBeTruthy());
+  expect(screen.queryByText(/The payout was not recorded/)).toBeNull();
+});

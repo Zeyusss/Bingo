@@ -227,6 +227,24 @@ export default function CaseRefundPanel({ orderId, orderRef, orderStatus }: { or
       );
       setRecorded(true);
       setConfirming(false);
+      // The other two controls re-read the case after they land, and this one did
+      // not: the reopen block and the blocked sentence kept the answer the server
+      // gave before the money was recorded, so a case whose reopen became available
+      // when the payout closed it still read "Cannot be reopened". Guarded on its
+      // own, because the write has already landed by the time this runs - a refresh
+      // that fails must not be reported as a payout that was not recorded.
+      try {
+        const fresh = await axiosInstance.get(`/order/api/cases/${orderId}`);
+        setRow(fresh?.data?.case ?? row);
+        setBlocked(fresh?.data?.handPayoutBlocked ?? null);
+        setReopen(fresh?.data?.reopen ?? null);
+        setSettledMinor(readMinor(fresh?.data?.refundSettledMinor));
+        setBaseMinor(readMinor(fresh?.data?.refundSettledBaseMinor));
+        setSettledAt(fresh?.data?.refundSettledAt ?? null);
+        setOrderRefundStatus(fresh?.data?.orderRefundStatus ?? null);
+      } catch {
+        // The payout is recorded either way; this only refreshes what the screen reads next.
+      }
     } catch (err: any) {
       const status = err?.response?.status;
       const message = err?.response?.data?.message;
