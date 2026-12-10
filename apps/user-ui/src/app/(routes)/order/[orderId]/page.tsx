@@ -22,6 +22,7 @@ import {
   partialRefundSentence,
 } from "@packages/utils/refund-copy";
 import { isCashOnDelivery } from "@packages/utils/payment-method";
+import { CASE_NOTE_MIN_CHARS, CASE_NOTE_TOO_SHORT } from "@packages/utils/case-note";
 import { orderStatusLabel } from "@packages/utils/order-status";
 import { isTerminalHeadline, orderStatusView } from "@packages/utils/order-state";
 import { paymentFiguresOf, paymentLineOf } from "@packages/utils/payment-copy";
@@ -257,8 +258,10 @@ const page = () => {
   // the stamp to the server, whose retry sweep is the thing that can still act.
   const submitProblem = async () => {
     const message = (helpForm?.message ?? "").trim();
-    if (message.length < 5) {
-      toast.error("Say what happened, so the seller can answer.");
+    // The route refuses this too; the form says it before the round trip, and the
+    // counter under the field is the same number from the same module.
+    if (message.length < CASE_NOTE_MIN_CHARS) {
+      toast.error(CASE_NOTE_TOO_SHORT);
       return;
     }
     try {
@@ -711,12 +714,24 @@ const page = () => {
                 value={helpForm.message}
                 onChange={(e) => setHelpForm({ ...helpForm, message: e.target.value })}
                 rows={3}
-                className="mb-3 w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm"
+                className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm"
               />
+              {/* The count the route measures by. It says what is still needed rather
+                  than only refusing: a buyer who has typed a line and is told "invalid
+                  request" does not write it again. */}
+              <p
+                className={`mt-1 mb-3 text-xs ${
+                  helpForm.message.trim().length >= CASE_NOTE_MIN_CHARS ? "text-gray-500" : "text-amber-700"
+                }`}
+              >
+                {helpForm.message.trim().length >= CASE_NOTE_MIN_CHARS
+                  ? `${helpForm.message.trim().length} characters. That is enough for the seller to answer.`
+                  : `${helpForm.message.trim().length} of ${CASE_NOTE_MIN_CHARS} characters. Say what happened and where, so the seller can answer without asking you first.`}
+              </p>
               <div className="flex items-center gap-3">
                 <button
                   onClick={submitProblem}
-                  disabled={disputing || !helpForm.type}
+                  disabled={disputing || !helpForm.type || helpForm.message.trim().length < CASE_NOTE_MIN_CHARS}
                   className="flex items-center gap-2 px-4 py-2 bg-amber-50 text-amber-700 border border-amber-200 rounded-lg hover:bg-amber-100 transition-colors text-sm font-medium disabled:opacity-50"
                 >
                   {disputing && <Loader2 className="w-4 h-4 animate-spin" />}

@@ -389,6 +389,7 @@ describe("the case open's claim against an order a cancel closed", () => {
       orderId: oid,
       userId: "buyer-1",
       type: "damaged",
+      message: "the box arrived crushed and the screen is cracked down the left side",
       createdAt: threeDaysAgo,
       caseOpenedAt: null,
     });
