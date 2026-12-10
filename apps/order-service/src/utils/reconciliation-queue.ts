@@ -285,6 +285,43 @@ export type EscalationResult = {
  * not be read, so a deleted intent or a revoked key is a person's problem on the
  * same clock rather than a record nobody ever hears about again.
  */
+/**
+ * The settled markers on a payment's orders against the money the provider says moved.
+ *
+ * `refundSettledMinor` only ever goes up: `settledMarkerFor` is the only thing that writes
+ * it, it sets the marker when the row has none and otherwise increments it, and there is no
+ * decrement anywhere. So a refund that settled and was later reversed - which no event in
+ * this service reports, because the only refund event handled is charge.refunded - leaves
+ * rows claiming money moved that the provider no longer shows.
+ *
+ * Two readers compare the record's settled money against a provider figure, and they ask
+ * opposite questions. The charge.refunded hold asks whether the record covers the charge
+ * (`recordIsSettled` in orders.ts, `settledTotal >= coveredMinor`), so it fires when the
+ * record is behind - and a record ahead of the charge satisfies it, which is why a reversal
+ * passes through it unseen. This sweep asks whether the record is ahead, which is the shape
+ * a reversal leaves and the one nothing else looks at. settlePendingRefund holds two of
+ * the order's own figures, the settled marker and the order's committed total, and writes
+ * them together when it hands the order to a person. What it asks the provider is a state
+ * (is a refund live, has it paid out), never a figure to compare. No other reader sees a
+ * provider refund figure at all.
+ *
+ * Compared as a total, not per row: two orders each carrying 100.00 against a payment that
+ * returned 150.00 are individually under the figure and together over it.
+ */
+export const settledAheadOfProvider = (
+  rows: { id: string; refundSettledMinor?: number | null }[],
+  movedMinor: number,
+): { settledMinor: number; rows: { id: string; settledMinor: number }[] } | null => {
+  const detail = rows.map((row) => ({
+    id: String(row.id),
+    settledMinor: Math.max(0, Math.round(Number(row.refundSettledMinor ?? 0))),
+  }));
+  const settledMinor = detail.reduce((sum, row) => sum + row.settledMinor, 0);
+  const moved = Math.max(0, Math.round(Number(movedMinor ?? 0)));
+  if (settledMinor <= moved) return null;
+  return { settledMinor, rows: detail.filter((row) => row.settledMinor > 0) };
+};
+
 export const escalateReconciliation = async (
   input: { now?: Date; redis?: any; prisma?: any; stripe?: any; logger?: any } = {},
 ): Promise<EscalationResult> => {
@@ -373,12 +410,46 @@ export const escalateReconciliation = async (
       state === "held"
         ? `still holds ${heldText}${originallyText}`
         : `could not be checked at all (${problem ?? "no reason recorded"})`;
+    // A marker ahead of the money the provider shows is the one shape the webhook cannot
+    // see: nothing in it lowers a marker, so a refund that settled and was later reversed
+    // is invisible until something compares the two figures. This sweep has both, and only
+    // in this branch: a payment the provider says is refunded or not taken has already left
+    // the queue above, so the legitimate hand-payout shape - a marker above the charge with
+    // the charge fully accounted for - never reaches here.
+    let markerAheadSentence = "";
+    if (state === "held" && capturedMinor != null && remainingMinor != null && record.orderIds?.length) {
+      const movedMinor = Math.max(0, capturedMinor - remainingMinor);
+      try {
+        const rows = await db.orders.findMany({
+          where: { id: { in: record.orderIds } },
+          select: { id: true, refundSettledMinor: true },
+        });
+        const ahead = settledAheadOfProvider(rows, movedMinor);
+        if (ahead) {
+          const orderFigures = ahead.rows
+            .map((row) => `${row.id}=${(row.settledMinor / 100).toFixed(2)}`)
+            .join(", ");
+          markerAheadSentence =
+            ` The settled record on ${orderFigures} adds up to ${(ahead.settledMinor / 100).toFixed(2)} EGP, but Stripe shows ${(movedMinor / 100).toFixed(2)} EGP refunded on this payment.` +
+            ` A refund that settled and was later reversed leaves exactly this, and so does a hand payout a person recorded outside the provider's refunds.` +
+            ` Check the refunds at the provider and the case history on these orders before re-issuing anything, and do not record the difference as returned.`;
+        }
+      } catch (error) {
+        // The notice is worth more than the sentence: an unreadable order table must not
+        // stop the escalation it was going to add a line to.
+        log.warning(
+          `[reconciliation] could not read the settled markers for payment ${record.intentId}: ${(error as Error)?.message}`,
+        );
+      }
+    }
+
     const title = "Money is still held on a payment that needs reconciliation";
     const message =
       `Payment ${record.intentId ?? "unknown"} ${situation} after ${hours}h. ` +
       `Why it is queued: ${record.kind}. ` +
       `Checkout session ${record.sessionId ?? "unknown"}, order(s) ${record.orderIds.join(", ") || "none"}. ` +
-      `Check the payment in Stripe and refund it, or record why it stands. This notice repeats daily until the payment is settled.`;
+      `Check the payment in Stripe and refund it, or record why it stands. This notice repeats daily until the payment is settled.` +
+      markerAheadSentence;
 
     try {
       // One row, resolved through the shared resolver (#531): the admin list

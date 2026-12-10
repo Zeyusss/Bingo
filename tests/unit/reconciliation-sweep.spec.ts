@@ -36,7 +36,13 @@ const makeCache = () => ({
   hgetall: jest.fn().mockResolvedValue({}),
   hdel: jest.fn(),
 });
-const makeDb = () => ({ notifications: { create: jest.fn().mockResolvedValue({}) } });
+const makeDb = () => ({
+  notifications: { create: jest.fn().mockResolvedValue({}) },
+  // The sweep reads the payment's orders to compare their settled markers against the
+  // refunds the provider shows. Empty by default: a payment with no rows on it has
+  // nothing to be ahead of.
+  orders: { findMany: jest.fn().mockResolvedValue([]) },
+});
 const makeApi = (intent: any) => ({
   paymentIntents: { retrieve: jest.fn().mockResolvedValue(intent) },
   charges: { retrieve: jest.fn() },
@@ -72,6 +78,20 @@ const refundInFlightCharge = {
   amount_refunded: 25000,
   refunded: true,
   refunds: { data: [{ id: "re_1", amount: 25000, status: "requires_action" }], has_more: false },
+};
+
+// Money taken, half of it given back by a refund the provider has settled, so the
+// payment still holds the other half.
+const partlyRefundedHeldCharge = {
+  id: "ch_1",
+  amount: 25000,
+  amount_captured: 25000,
+  amount_refunded: 5000,
+  refunded: false,
+  refunds: {
+    data: [{ id: "re_1", amount: 5000, status: "succeeded", metadata: {} }],
+    has_more: false,
+  },
 };
 
 const intentWith = (charge: any, status = "succeeded") => ({ id: "pi_1", status, latest_charge: charge });
@@ -205,6 +225,73 @@ describe("escalateReconciliation", () => {
     expect(cache.hdel).not.toHaveBeenCalled();
     expect(result.escalated).toEqual(["evt_1"]);
     expect(db.notifications.create).toHaveBeenCalledTimes(1);
+  });
+
+  // The residual the promotion gate cannot close: a refund that settled and was later
+  // reversed at the provider leaves the order's marker claiming money moved that the
+  // provider no longer shows, and the only refund event this service handles is
+  // charge.refunded, so nothing reports the reversal. The sweep holds both figures.
+  it("says so when the settled record claims more money than the provider shows refunded", async () => {
+    const cache = makeCache();
+    queueWith(cache, record());
+    const db = makeDb();
+    db.orders.findMany.mockResolvedValue([{ id: "order-1", refundSettledMinor: 20000 }]);
+
+    const result = await run(cache, db, makeApi(intentWith(partlyRefundedHeldCharge)));
+
+    expect(result.escalated).toEqual(["evt_1"]);
+    const message = String(db.notifications.create.mock.calls[0][0].data.message);
+    // Both figures, so a person can see the gap without opening Stripe first.
+    expect(message).toContain("order-1=200.00");
+    expect(message).toContain("200.00 EGP");
+    expect(message).toContain("50.00 EGP");
+    // Both shapes named, because the figures cannot tell them apart.
+    expect(message).toMatch(/later reversed/);
+    expect(message).toMatch(/hand payout/);
+    // What the marker is compared against is what the provider says moved, not what the
+    // charge says was refunded: 5000, not the record's 20000.
+    expect(message).toMatch(/Stripe shows 50\.00 EGP refunded/);
+  });
+
+  it("still escalates when the payment's orders cannot be read", async () => {
+    // The notice is worth more than the sentence it was going to carry: an unreadable
+    // order table must not stop the escalation that tells a person money is held.
+    const cache = makeCache();
+    queueWith(cache, record());
+    const db = makeDb();
+    db.orders.findMany.mockRejectedValue(new Error("orders read timed out"));
+
+    const result = await run(cache, db, makeApi(intentWith(partlyRefundedHeldCharge)));
+
+    expect(result.escalated).toEqual(["evt_1"]);
+    const message = String(db.notifications.create.mock.calls[0][0].data.message);
+    expect(message).not.toMatch(/settled record on/);
+    expect(message).toContain("still holds");
+  });
+
+  it("says nothing about the record when the settled markers agree with the provider", async () => {
+    const cache = makeCache();
+    queueWith(cache, record());
+    const db = makeDb();
+    // 5000 settled against 5000 moved: the boundary. A row that never carried a marker
+    // rides along so the absent case is covered in the same run.
+    db.orders.findMany.mockResolvedValue([
+      { id: "order-1", refundSettledMinor: 5000 },
+      { id: "order-2", refundSettledMinor: 0 },
+    ]);
+
+    const result = await run(cache, db, makeApi(intentWith(partlyRefundedHeldCharge)));
+
+    // The payment is still held, so it still escalates - this case is about the sentence,
+    // not about the notice.
+    expect(result.escalated).toEqual(["evt_1"]);
+    const message = String(db.notifications.create.mock.calls[0][0].data.message);
+    expect(message).not.toMatch(/settled record on/);
+    expect(message).not.toMatch(/hand payout/);
+    expect(message).not.toMatch(/Stripe shows/);
+    // The notice still names the money it holds, which is the whole reason it fires;
+    // what it must not do is name the record.
+    expect(message).toContain("200.00 EGP");
   });
 
   it("keeps a payment whose only refund failed", async () => {
