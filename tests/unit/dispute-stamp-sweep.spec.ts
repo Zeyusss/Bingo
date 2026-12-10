@@ -178,6 +178,24 @@ describe("the sweep that stamps a dispute the webhook missed", () => {
     expect(result).toEqual({ looked: 1, stamped: 1, asked: 1, won: 0 });
   });
 
+  it("counts orders, not payments, when one payment stamps several of them", async () => {
+    const { deps, updateMany } = makeDeps(
+      [
+        { id: "o1", paymentIntentId: "pi_1", refundStatus: "manual" },
+        { id: "o2", paymentIntentId: "pi_1", refundStatus: "manual" },
+        { id: "o3", paymentIntentId: "pi_1", refundStatus: "manual" },
+      ],
+      { pi_1: { id: "dp_1", status: "lost" } }
+    );
+    updateMany.mockResolvedValue({ count: 3 });
+    const result = await stampDisputesTheWebhookMissed(deps);
+
+    expect(result).toEqual({ looked: 3, stamped: 3, asked: 1, won: 0 });
+    // The row was asked once and the write stamped all three of its orders, so nothing is
+    // left to mark.
+    expect(updateMany).toHaveBeenCalledTimes(1);
+  });
+
   it("keeps going when the provider cannot be read for one payment, and marks that row asked", async () => {
     const { deps, updateMany, list, logger } = makeDeps(
       [
