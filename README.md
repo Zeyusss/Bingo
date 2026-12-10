@@ -3,7 +3,7 @@
 A **production-minded, full-stack handmade marketplace**: three **Next.js 16** apps (customers, sellers, admins), a fleet of **Express** microservices, a central **API gateway** with sliding-window **rate limiting**, **MongoDB + Prisma**, **Redis**, **Kafka** event processing, **Stripe** payments, **ImageKit** media, and a recommendation API, wired together in an **Nx** monorepo with **TypeScript** end-to-end.
 
 [![CI](https://github.com/Zeyusss/Bingo/actions/workflows/ci.yml/badge.svg)](https://github.com/Zeyusss/Bingo/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+![License: proprietary](https://img.shields.io/badge/license-proprietary-red)
 [![Nx](https://img.shields.io/badge/monorepo-Nx-143055?logo=nx&logoColor=white)](https://nx.dev)
 [![Next.js](https://img.shields.io/badge/Next.js-16-black?logo=next.js&logoColor=white)](https://nextjs.org)
 [![React](https://img.shields.io/badge/React-19-61dafb?logo=react&logoColor=black)](https://react.dev)
@@ -321,7 +321,7 @@ Grounded suggestions from repository shape—not a roadmap promise:
 
 Contributions: fork → branch from **`master`** → `npm ci --legacy-peer-deps` → `npx prisma generate` when needed → **`npx nx affected -t lint test build`** → PR with behavior and env-variable notes.
 
-**License: MIT** — see [`LICENSE`](LICENSE).
+**License: proprietary.** All rights reserved. See [`LICENSE`](LICENSE) - no copying, modification, distribution or use without written permission, and any use requires a separate written agreement.
 
 ---
 

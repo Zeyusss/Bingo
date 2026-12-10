@@ -1,7 +1,7 @@
 {
   "name": "@auth-service/source",
   "version": "0.0.0",
-  "license": "MIT",
+  "license": "UNLICENSED",
   "engines": {
     "node": ">=24 <25"
   },
