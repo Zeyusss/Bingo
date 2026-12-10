@@ -27,6 +27,35 @@ const NextArrow = ({ onClick }: any) => (
   </div>
 );
 
+/**
+ * One slide's failure, contained.
+ *
+ * `next/image` throws at render when the row's host is not in this app's
+ * `images.remotePatterns`, and the slider list is fetched inside this component, so an
+ * uncaught throw takes the nearest boundary - the page - rather than the slide. The admin
+ * form accepts any URL it is given, so a row pointing at a host the storefront cannot render
+ * is already possible and rows like it may already be saved; this keeps one of them to one
+ * missing slide.
+ */
+class SlideBoundary extends React.Component<
+  { onFail: () => void; children: React.ReactNode },
+  { failed: boolean }
+> {
+  constructor(props: { onFail: () => void; children: React.ReactNode }) {
+    super(props);
+    this.state = { failed: false };
+  }
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+  override componentDidCatch() {
+    this.props.onFail();
+  }
+  override render() {
+    return this.state.failed ? null : this.props.children;
+  }
+}
+
 const FALLBACK_AVATAR_URL = "/assets/HomeSlider/profile.webp";
 
 const SLIDE_BACKGROUNDS = [
@@ -53,6 +82,11 @@ interface AdminSlider {
 
 const CustomSlider = ({ products }: { products: any[] }) => {
   const [adminSliders, setAdminSliders] = useState<AdminSlider[]>([]);
+  // Slides whose image this app cannot render. Kept by id so the rest of the slider keeps
+  // working, and so the fallback below knows whether anything is left.
+  const [failedSlideIds, setFailedSlideIds] = useState<string[]>([]);
+  const markSlideFailed = (id: string) =>
+    setFailedSlideIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -73,7 +107,11 @@ const CustomSlider = ({ products }: { products: any[] }) => {
     fetchSliders();
   }, []);
 
-  const slidesToShow = adminSliders.length > 0 ? adminSliders : (loading ? [] : products);
+  const renderableSliders = adminSliders.filter((slide) => !failedSlideIds.includes(slide.id));
+  // Nothing renderable falls back to the products the slider already falls back to when no
+  // admin slider exists: a broken row should cost the slider, not the page, and the products
+  // are what this component shows when it has no rows at all.
+  const slidesToShow = renderableSliders.length > 0 ? renderableSliders : (loading ? [] : products);
   const isSingleSlide = slidesToShow.length === 1;
 
   if (loading) {
@@ -119,15 +157,16 @@ const CustomSlider = ({ products }: { products: any[] }) => {
             const buttonUrl = slider.buttonUrl || slider.linkUrl;
             
             return (
-              <div
-                key={slider.id}
-                className="relative min-h-[500px] overflow-hidden rounded-xl animate-wave-fade"
-              >
+              <SlideBoundary key={slider.id} onFail={() => markSlideFailed(slider.id)}>
+              <div className="relative min-h-[500px] overflow-hidden rounded-xl animate-wave-fade">
                 <Image
                   src={slider.imageUrl}
                   alt={slider.title}
                   fill
                   priority
+                  // A host that passes the render check can still fail to load. Both paths end
+                  // in the same place: this slide is dropped and the others carry on.
+                  onError={() => markSlideFailed(slider.id)}
                   className="object-cover w-full h-full z-0 transition-all duration-700"
                 />
 
@@ -178,6 +217,7 @@ const CustomSlider = ({ products }: { products: any[] }) => {
                   </div>
                 </div>
               </div>
+              </SlideBoundary>
             );
           } else {
             const product = item;
