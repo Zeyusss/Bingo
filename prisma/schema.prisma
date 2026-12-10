@@ -1672,6 +1672,14 @@ model refund_obligations {
   // drained | nothing_owed | held, the drain's own answer, kept so a decision
   // that found nothing to do is not read later as one that moved money.
   drainOutcome     String?
+  // Written only by the reinstatement handler, when a loss the bank reversed had made
+  // this session's refund decision impossible to carry out. The event id is kept so a
+  // person reading the row can see a webhook put it back rather than inferring it: this
+  // is the only place in the service where an event re-opens money a decision already
+  // settled.
+  reopenedByEventId String?
+  reopenedAt        DateTime?
+  reopenReason      String?
 }
 
 // The row a person owes a decision on.

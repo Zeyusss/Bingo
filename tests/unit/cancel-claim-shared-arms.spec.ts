@@ -70,6 +70,28 @@ describe("the cancellation claim's shared arms", () => {
     expect(where.AND).toHaveLength(sharedArms.length + extraGuard.length);
   });
 
+  it("refuses a loss's own refund state with the same arm as any other decision", async () => {
+    // Row 1636's third fact, and the reason its population is narrow: the loss writes
+    // "disputed" only onto a row with no refund state, and every cancel door asks this arm,
+    // which refuses a row carrying ANY refund decision. So no door can turn such a row into a
+    // Cancelled one while the loss stands, and "a cancelled order with the loss on it and a
+    // refund abandoned" cannot exist. If this arm is ever narrowed to named values, the
+    // population widens and the reinstatement re-open stops covering it.
+    const decidedStates = ["pending", "manual", "manual_pending", "refunded", "disputed"];
+    const { where: disputedWhere } = await claimWith({});
+    for (const state of decidedStates) {
+      const arms = cancelSafetyArms({ ...order, refundStatus: state } as any);
+      expect(arms).toContainEqual(unset("refundStatus"));
+      expect(arms).toEqual(sharedArms);
+    }
+    // And the arm is what refuses it: only an absent or null state passes, so a set value -
+    // "disputed" included - matches no row the claim may write.
+    expect(unset("refundStatus")).toEqual({
+      OR: [{ refundStatus: null }, { refundStatus: { isSet: false } }],
+    });
+    expect(disputedWhere.AND).toContainEqual(unset("refundStatus"));
+  });
+
   it("asks for no refund decision on the row, in the arms the webhook door shares", async () => {
     // The same function the payment_intent.canceled webhook calls, so the two doors
     // cannot drift into asking the question in different words.

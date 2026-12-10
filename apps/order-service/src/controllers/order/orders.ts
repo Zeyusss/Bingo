@@ -82,6 +82,7 @@ import {
   type ReinstatedAudience,
   type ReinstatedWallet,
 } from "../../utils/chargeback-reinstated-notice";
+import { reopenRefundsDrainedByLoss } from "../../utils/refund-reopen-on-reinstatement";
 import { LEDGER_DIRECTION, refundEventIdOf } from "@packages/utils/seller-ledger";
 
 // A charge's refunds, each with its own amount and the order it names.
@@ -1902,6 +1903,29 @@ export const createOrder = async (
         },
       });
 
+      // The rows this win is about to clear. Read before the clear, because after it they
+      // carry no refund state and nothing could tell them from any other order: they are the
+      // orders a loss marked and a reversal has just unmarked, which is the population whose
+      // refund a bank hold could have blocked (utils/refund-reopen-on-reinstatement.ts).
+      const clearedByWin = won
+        ? await prisma.orders.findMany({
+            where: {
+              paymentIntentId: intentId,
+              refundStatus: "disputed",
+              AND: [
+                {
+                  OR: [
+                    { chargebackDisputeId: null },
+                    { chargebackDisputeId: { isSet: false } },
+                    { chargebackDisputeId: dispute.id },
+                  ],
+                },
+              ],
+            },
+            select: { id: true, sessionId: true },
+          })
+        : [];
+
       // "disputed" is a refundStatus the shipping guard already refuses to
       // ship on, and it is the state the clear route reads its sentence from (the
       // REFUND_DECIDED_STATES list at reconciliation-money.ts:46). It is written
@@ -1950,6 +1974,23 @@ export const createOrder = async (
             },
         data: { refundStatus: won ? null : "disputed", updatedAt: now },
       });
+
+      // The loss is off those rows, so a refund decision the bank hold made impossible to
+      // carry out can be carried out now. This removes the obstacle and calls the drain; it
+      // moves no money itself, and it writes nothing for an obligation the loss did not
+      // block. A throw here is not swallowed: the caller's redelivery is the repair, and the
+      // re-open is idempotent on the obligation's own state.
+      if (won && clearedByWin.length) {
+        await reopenRefundsDrainedByLoss({
+          db: prisma,
+          paymentIntentId: intentId,
+          disputeId: dispute.id,
+          eventId: event.id,
+          orders: clearedByWin,
+          now,
+          log: logger,
+        });
+      }
 
       // The dispute itself, recorded per order before anything reads the money.
       //
