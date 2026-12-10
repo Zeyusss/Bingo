@@ -1,0 +1,117 @@
+# Test doubles in this repo
+
+Two helpers, one rule. Read this before writing a fake into a spec.
+
+## The rule
+
+A double may **answer** a call only when the code's behaviour does not depend on what it
+was asked. It must **read** the argument when any of these depends on it:
+
+- which branch the code takes (`if (row.refundStatus === "pending")`),
+- a count (`const { count } = await tx.orders.updateMany({ where: ... })`),
+- a projection (`select: { id: true, status: true }`),
+- the shape of the answer (`row.manualReason` only exists when the select asks for it),
+- or whether the call throws at all (an unknown field, a missing required row).
+
+If you cannot say which of those the call feeds, read the argument. Answering is the
+exception, and it is only safe for values the code never inspects.
+
+**A count is not a finding until the instrument is told what it is counting.** Counting
+`.mock.calls` in a spec counts calls, not read assertions: one money-path spec measured 67
+of them and had exactly one assertion on a read, the rest being writes and side effects,
+which is what a money-path spec should assert. Before quoting a number as evidence, count
+the thing the number is supposed to be evidence about.
+
+**A case may tell the double to fail a write. It may never tell it what a write returns.**
+`db.failNext("orders", "update", new Error("write conflict"))` queues one failure, and the
+next matching call throws before it touches a row, so the caller's error path runs against
+real state. That is fault injection and it is legitimate: a write fails in production for
+reasons a row store cannot reproduce, and the code has a branch for it. Deciding the answer
+to a call is the thing this file exists to stop, and a failure is not an answer. The optional
+fourth argument narrows which call fails, by its arguments, so a case can fail the stamp and
+not the claim before it.
+
+**The test of the rule, and the reason to bother:** the case must fail when the thing
+being faked changes shape. Delete a field from the schema, drop `$transaction` from the
+handle, rename a status, and the case has to go red. A case that stays green through all
+of that is not testing the code; it is testing the fake's answer.
+
+## The four defects this rule was written from
+
+All four shipped past green suites in one morning. Each is a fake answering where it
+should have read:
+
+| defect | what the fake did | what would have caught it |
+| --- | --- | --- |
+| a page gate keyed on "state exists" showed a buyer Cancelled with no refund line on a paid order | returned whatever state the test handed it | a seeded row whose state the code has to read |
+| a `select` naming a field the model does not have killed the whole refund sweep on its first call | ignored the `select` | `prismaDouble`, which refuses an unknown field in a `select` |
+| a projection read a field the real `select` never asks for | returned the row it was given | `prismaDouble`, which projects |
+| a declared return type omitted `manualReason`, and the type error at the call site was invisible | answered whatever the test handed it | the real return type, and a fake built from it rather than from the test's wish |
+
+## `tests/helpers/prisma-double.ts`
+
+A Prisma-shaped double. It reads its argument and answers from rows.
+
+```ts
+import { prismaDouble } from "../helpers/prisma-double";
+
+const db = prismaDouble(
+  { orders: ["id", "total", "status", "refundStatus"], order_events: ["id", "orderId", "seq"] },
+  { orders: [{ id: "o1", total: 500, status: "Cancelled", refundStatus: "pending" }] },
+  { transaction: true },            // false gives a handle with no $transaction at all
+);
+```
+
+- Unknown field in `where` / `select` / `orderBy` / `data` throws, **with Prisma's own
+  wording** (`Unknown field \`currency\` for select statement on model \`orders\`.`), and
+  deliberately so. A double that silently accepts a field the model does not have is
+  defect 2 wearing a helper's clothes: the query works here, throws in production, and the
+  suite stays green. If a spec is awkward because the double refuses a field, the answer is
+  that the field does not exist - not a permissive mode. There is no permissive mode, and
+  adding one would remove the only property that makes this helper worth using.
+- `select` projects: a field it did not name is absent, not present-but-undefined.
+- `updateMany` returns the count of rows its `where` actually matched, and changes them.
+- `journal` is ordered: `begin`, `orders.updateMany@tx`, `end`, or `orders.findMany@root`
+  when the handle has no `$transaction`. Assert it to prove which branch the code took.
+- Rows keep their types: a seeded `Date` comes back a `Date`, not a string. A JSON round
+  trip through the double made `row.deliveredAt.getTime()` throw for a reason production
+  never has, and the case then fails on the instrument instead of on the behaviour.
+- `failNext(model, op, error?, when?)` throws the next matching write before it lands.
+- A `where` list (`AND: [...]`, `OR: [...]`) is a list of clauses, recursed into. Reading
+  its index as a field name refuses every compound where, which is the shape every guarded
+  count has.
+
+### The bar for migrating a case onto it
+
+The case must fail when the handle loses `$transaction`, when the path opens one. A path
+that never opens a transaction has nothing to lose: the bar for it is that the case fails
+when the row state that decides the answer changes - seed the row moved, or move it at the
+point the code reads it, and the verdict has to move with it. Both are measured, not
+asserted: run the case with the handle's `$transaction` removed, or with the row moved, and
+watch it go red. `prisma-double.spec.ts` pins the
+pattern: the same journal assertion passes against `{ transaction: true }` and must throw
+against `{ transaction: false }`. A migration where every case stays green has moved code
+and proved nothing.
+
+## `tests/helpers/transaction-double.ts`
+
+The escape detector, for suites whose question is "did this write land inside the
+transaction". It hands the callback a client of its own, records any write that reaches
+the root client while a transaction is open, and can refuse a write on a model it was
+never told it models (`models`, or a bundle from `MODELS`). `mode: "record"` records
+those facts instead of throwing, which is how a suite migrates in one commit and asserts
+in the next.
+
+## Using both
+
+They compose. When a suite needs both Prisma-shaped answers and escape detection, build
+the Prisma double first and hand its root client in as `transaction-double`'s `client`:
+the escape detector watches the client, the Prisma double decides the answers.
+
+## What neither helper does
+
+Neither watches reads for escapes, and neither models relations or the query planner.
+`prisma-double` does not throw on a root write during a transaction (that is
+`transaction-double`'s job) and `transaction-double` does not know what a row is. If a
+suite needs something neither does, say so in the spec's header rather than growing a
+third private fake in the file.

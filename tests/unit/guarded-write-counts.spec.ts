@@ -25,7 +25,6 @@ jest.mock("@packages/libs/redis", () => ({ __esModule: true, default: mockRedis 
 
 jest.mock("@packages/libs/prisma", () => {
   const client: any = {
-    order_events: { findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
     orders: {
       findMany: jest.fn(),
       findUnique: jest.fn(),
@@ -116,6 +115,7 @@ jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
 }));
 
 import cron from "node-cron";
+import { prismaDouble } from "../helpers/prisma-double";
 import prismaMock from "@packages/libs/prisma";
 import redis from "@packages/libs/redis";
 import { acquireCronLock } from "@packages/libs/cron-lock";
@@ -132,6 +132,129 @@ import {
 const db = prismaMock as any;
 const cache = redis as any;
 const log = mockJobLogger;
+
+const SCHEMA = {
+  orders: [
+    "id", "stateVersion", "lastEventAt", "shopId", "userId", "user", "products", "total", "status",
+    "sessionId", "paymentIntentId", "deliveryStatus", "address", "paymentMethod", "couponCode",
+    "discount", "shippingFee", "notes", "shippingAddressId", "shippingAddressSnapshot",
+    "discountAmount", "createdAt", "updatedAt", "recoveryEmailSentAt", "recoveryEmailAttempts",
+    "recoveryEmailLastAttemptAt", "checkoutExpiresAt", "deliveredAt", "deliveryConfirmedAt",
+    "deliveryConfirmReminderSentAt", "deliveryDisputedAt", "deliveryDisputeNote", "items", "shop",
+    "isDeleted", "deletedAt", "refundStatus", "refundUnattributedAt", "refundedMinor",
+    "refundSettledMinor", "refundSettledAt", "refundSettledBaseMinor", "platformFeeMinor",
+    "fundsHeldBy", "cashRemittedAt", "cashRemittedBy", "platformFeeRecordedAt",
+    "needsReconciliationAt", "reconciliationReason", "reconciliationKind",
+    "reconciliationClearedAt", "reconciliationClearedBy", "reconciliationClearedReason",
+    "chargebackLostMinor", "chargebackLostAt", "chargebackDisputeId", "refundAttempts",
+    "refundLastAttemptAt", "refundNotifiedAt", "refundNote", "refundOwedMinor", "sweepAttemptedAt",
+    "paidIntentSeenAt", "notifyPendingAt", "notifiedAt", "notifyAttempts", "lastNotifyError",
+    "notifyLeaseUntil", "notifyAbandonedAt", "lastPaymentError", "paymentFailureCount",
+    "estimatedDeliveryAt", "estimatedDeliverySource", "fundsFrozenAt", "openCaseId",
+    "releasedMinor", "releaseNumber", "releaseRefusedAt", "releaseRefusedReason",
+    "releaseRefusedCaseId"
+  ],
+  users: [
+    "id", "tokenVersion", "name", "email", "password", "phone", "role", "avatarId", "avatar",
+    "avatarLastChanged", "createdAt", "updatedAt", "shopReviews", "productReviews", "images",
+    "following", "orders", "cartItems", "wishlistItems", "abandonedCart", "isBlocked", "isDeleted",
+    "deletedAt", "blockedAt", "blogComments", "blogLikes", "blogCommentReports",
+    "reviewedBlogCommentReports"
+  ],
+  shops: [
+    "id", "name", "slug", "bio", "category", "avatarId", "avatar", "coverBanner", "address",
+    "opening_hours", "website", "socialLinks", "ratings", "reviews", "sellers", "sellerId",
+    "createdAt", "updatedAt", "products", "images", "followers", "orders", "analytics",
+    "isDeleted", "deletedAt"
+  ],
+  products: [
+    "id", "title", "slug", "category", "subCategory", "short_description", "detailed_description",
+    "images", "video_url", "tags", "brand", "colors", "sizes", "starting_date", "ending_date",
+    "stock", "reservedStock", "sale_price", "regular_price", "ratings", "warranty",
+    "custom_specifications", "custom_properties", "isDeleted", "cashOnDelivery", "discount_codes",
+    "status", "deletedAt", "personalizationEnabled", "personalizationInstructions",
+    "personalizationRequired", "createdAt", "updatedAt", "shopId", "Shop", "orderItems",
+    "totalSales", "cartItems", "wishlistItems", "reviews", "returnWindowDays"
+  ],
+  order_items: [
+    "id", "orderId", "productId", "quantity", "price", "selectedOptions", "personalizationData",
+    "variantKey", "order", "product", "createdAt"
+  ],
+  abandoned_carts: [
+    "id", "userId", "emailSentAt", "emailLeaseUntil", "emailCount", "emailOptOut", "createdAt",
+    "updatedAt", "user"
+  ],
+  notifications: [
+    "id", "creatorId", "receiverId", "redirect_link", "title", "message", "status", "createdAt",
+    "updatedAt"
+  ],
+  order_cases: [
+    "id", "orderId", "helpRequestId", "userId", "shopId", "status", "ownerAdminId", "type",
+    "openedAt", "unlockReason", "adminRequestAt", "adminRequestDueAt", "decidedAt", "decidedBy",
+    "autoDecidedAt", "decisionOutcome", "decisionAmountMinor", "decisionLines", "reasonCode",
+    "refundStatus", "refundKey", "refundProvider", "refundReference", "refundError", "reopenedAt",
+    "reopenedBy", "fundsFrozenAt", "fundsReleasedAt", "sweepAttemptedAt", "sweepAttempts",
+    "sweepGaveUpAt", "escalatedAt", "escalatedReason", "escalationLeaseUntil", "sellerAnsweredAt",
+    "sellerMessagedAt", "sweepGaveUpReason", "updatedAt"
+  ],
+  order_events: [
+    "id", "orderId", "seq", "at", "kind", "actorType", "actorId", "idempotencyKey", "data"
+  ],
+  coupon_redemptions: [
+    "id", "couponId", "userId", "orderId", "dedupeKey", "createdAt"
+  ],
+  coupon_user_usage: [
+    "id", "couponId", "userId", "count", "createdAt", "updatedAt"
+  ],
+  discount_codes: [
+    "id", "public_name", "discountType", "discountValue", "discountCode", "sellerId", "expiresAt",
+    "maxUses", "perUserLimit", "usedCount", "createdAt", "updatedAt"
+  ],
+};
+
+/** The rows every path here expects to exist, so a case only states what it changes. */
+const defaultRows = () => ({
+  orders: [],
+  users: [
+    { id: "buyer-1", name: "Zeyad", email: "z@example.com", role: "user" },
+    { id: "admin-1", role: "admin", isDeleted: false, isBlocked: false, createdAt: "2024-01-01T00:00:00.000Z" },
+  ],
+  shops: [],
+  products: [],
+  order_items: [],
+  abandoned_carts: [],
+  notifications: [],
+  coupon_redemptions: [],
+  coupon_user_usage: [],
+  discount_codes: [],
+});
+
+// The module client's own stubs, kept so a describe that installs the row-store
+// double can be undone before the next one. The double replaces the models
+// wholesale, and the next test's setup has nothing to configure without them.
+const moduleStubs = { ...(prismaMock as any) };
+
+/** Put the row-store double behind the module client for one describe. */
+/**
+ * The defaults a seeded order row carries because the column has them.
+ *
+ * `orders.stateVersion` is `Int @default(0)` and the order-event key is built from
+ * it, so a row seeded without one makes the increment write NaN and the key
+ * unreadable - a state the database cannot hold.
+ */
+const orderRowDefaults = (row: any) => ({ stateVersion: 0, lastEventAt: null, ...row });
+
+const seedOrders = (seed: any) => ({
+  ...seed,
+  ...(seed.orders ? { orders: seed.orders.map(orderRowDefaults) } : {}),
+});
+
+const installRowStore = (seed: any = {}, options: { transaction?: boolean } = {}) => {
+  const double = prismaDouble(SCHEMA, seedOrders({ ...defaultRows(), ...seed }), options);
+  for (const key of Object.keys(prismaMock as any)) delete (prismaMock as any)[key];
+  Object.assign(prismaMock as any, double.client);
+  return double;
+};
 
 const MINUTE = 60 * 1000;
 const DAY = 24 * 60 * MINUTE;
@@ -154,22 +277,16 @@ const scheduledHandler = (name: string): (() => Promise<any>) => {
 };
 
 beforeEach(() => {
+  Object.assign(prismaMock as any, moduleStubs);
   jest.clearAllMocks();
   cache.get.mockResolvedValue(null);
   cache.set.mockResolvedValue("OK");
   cache.ttl.mockResolvedValue(60);
   (acquireCronLock as jest.Mock).mockResolvedValue(true);
-  db.notifications.create.mockResolvedValue({});
-  db.notifications.findFirst.mockResolvedValue(null);
-  db.users.findFirst.mockResolvedValue({ id: "admin-1" });
-  db.users.findUnique.mockResolvedValue({ id: "buyer-1", name: "Zeyad", email: "z@example.com" });
-  db.shops.findMany.mockResolvedValue([]);
-  db.shops.findUnique.mockResolvedValue({ sellerId: "seller-1", name: "shop" });
-  db.products.findMany.mockResolvedValue([]);
-  db.products.updateMany.mockResolvedValue({ count: 1 });
-  db.order_items.findMany.mockResolvedValue([{ productId: "p1", quantity: 1 }]);
-  db.abandoned_carts.upsert.mockResolvedValue({});
-  db.abandoned_carts.findUnique.mockResolvedValue(null);
+  // The module client's models are no longer configured here: every case that
+  // drives them installs the row-store double for itself, and a case that needs a
+  // row states it in the seed. The stubs the factory creates are only what the
+  // module import resolves against before a describe installs its own.
   mockProcessRefund.mockResolvedValue({ refunded: true, message: "ok" });
   mockRefundAlreadyIssued.mockResolvedValue("not-issued");
   mockRefundState.mockResolvedValue("none");
@@ -193,17 +310,39 @@ const refundOrder = (overrides: any = {}) => ({
 });
 
 const settleDeps = (overrides: any = {}) => {
-  const prisma: any = {
-    order_events: { findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
-    orders: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) , findUnique: jest.fn(async () => ({ stateVersion: 1 })) },
-    users: { findFirst: jest.fn().mockResolvedValue({ id: "admin-1" }) },
-    notifications: { create: jest.fn().mockResolvedValue({}) },
-  };
-  // The status write and the seller's reversal are one commit now, so the injected client
-  // must be able to open a transaction and hand its own tables back to it.
-  prisma.$transaction = jest.fn(async (fn: any) => fn(prisma));
+  // The order row, not a queue of answers. Every count this function's caller
+  // reads now comes from whether the write's own `where` matched the row, so a
+  // case that wants a miss moves the row the way another writer would instead of
+  // telling the fake what to answer.
+  const db = prismaDouble(
+    SCHEMA,
+    seedOrders({
+      orders: [
+        {
+          id: "order-1",
+          userId: "buyer-1",
+          status: "Cancelled",
+          total: 100,
+          refundStatus: "pending",
+          refundAttempts: null,
+          refundLastAttemptAt: null,
+          refundedMinor: 100_00,
+          refundOwedMinor: 100_00,
+          refundSettledMinor: null,
+          refundSettledBaseMinor: null,
+          refundSettledAt: null,
+          refundNote: null,
+          chargebackLostAt: null,
+          chargebackLostMinor: null,
+        },
+      ],
+      users: [{ id: "admin-1", role: "admin", isDeleted: false, isBlocked: false, createdAt: "2024-01-01T00:00:00.000Z" }],
+      notifications: [],
+    }),
+  );
   return {
-    prisma,
+    db,
+    prisma: db.client,
     refundAlreadyIssued: jest.fn().mockResolvedValue("not-issued"),
     refundStateAtProvider: jest.fn().mockResolvedValue("none"),
     processRefund: jest.fn().mockResolvedValue({ refunded: true, message: "issued" }),
@@ -213,20 +352,22 @@ const settleDeps = (overrides: any = {}) => {
 };
 
 describe("row 596: settlePendingRefund reads the count of the write that records the refund", () => {
-  it("does not tell the buyer a refund was issued when the order was not the one that recorded it", async () => {
+  it("does not tell the buyer a refund was issued when another writer moved the order first", async () => {
     // The assertion that carries the behaviour: no "Your refund was issued"
     // notification and a skipped state. The money moved at the provider; the row
-    // this run wrote says nothing, so the buyer must not be told a refund it
-    // cannot see on their order - and the run must not report success.
+    // moved too, in the gap between the provider call and the write that records
+    // it, so that write matches no row and this run recorded nothing.
     const deps = settleDeps();
-    deps.prisma.orders.updateMany.mockImplementation(async (args: any) =>
-      args?.data?.refundStatus === "refunded" ? { count: 0 } : { count: 1 },
-    );
+    deps.processRefund.mockImplementation(async () => {
+      // The concurrent writer: the order is off "pending" before this run writes.
+      deps.db.setRows("orders", [{ ...deps.db.rows.orders[0], refundStatus: "refunded" }]);
+      return { refunded: true, message: "issued" };
+    });
 
     const result = await settlePendingRefund(refundOrder(), deps);
 
     expect(result.state).toBe("skipped");
-    expect(deps.prisma.notifications.create).not.toHaveBeenCalled();
+    expect(deps.db.rows.notifications).toHaveLength(0);
     expect(deps.logger.error).toHaveBeenCalledWith(
       expect.stringContaining("refundedMinor was not written and the buyer was not told"),
     );
@@ -237,8 +378,11 @@ describe("row 596: settlePendingRefund reads the count of the write that records
     const result = await settlePendingRefund(refundOrder(), deps);
 
     expect(result.state).toBe("refunded");
-    expect(deps.prisma.notifications.create).toHaveBeenCalledTimes(1);
-    expect(deps.prisma.notifications.create.mock.calls[0][0].data.title).toBe("Your refund was issued");
+    const notices = deps.db.rows.notifications;
+    expect(notices).toHaveLength(1);
+    expect(notices[0].title).toBe("Your refund was issued");
+    expect(notices[0].receiverId).toBe("buyer-1");
+    expect(deps.db.rows.orders[0].refundStatus).toBe("refunded");
   });
 });
 
@@ -254,9 +398,13 @@ describe("row 596, second half: the reconciled-refund log follows the same count
 
   it("does not log a reconciliation this run did not write", async () => {
     // The assertion that carries the behaviour: no "Reconciled refund" line, and
-    // no buyer notice either - the row belongs to whoever moved it.
+    // no buyer notice either - the row belongs to whoever moved it. The row is
+    // moved while the provider is being asked, which is the gap the write closes.
     const deps = reconciledDeps();
-    deps.prisma.orders.updateMany.mockResolvedValue({ count: 0 });
+    deps.refundStateAtProvider.mockImplementation(async () => {
+      deps.db.setRows("orders", [{ ...deps.db.rows.orders[0], refundStatus: "refunded" }]);
+      return "succeeded";
+    });
 
     const result = await settlePendingRefund(refundOrder(), deps);
 
@@ -264,12 +412,11 @@ describe("row 596, second half: the reconciled-refund log follows the same count
     expect(deps.logger.info).not.toHaveBeenCalledWith(
       expect.stringContaining("Reconciled refund"),
     );
-    expect(deps.prisma.notifications.create).not.toHaveBeenCalled();
+    expect(deps.db.rows.notifications).toHaveLength(0);
   });
 
   it("logs it when the write landed", async () => {
     const deps = reconciledDeps();
-    deps.prisma.orders.updateMany.mockResolvedValue({ count: 1 });
 
     await settlePendingRefund(refundOrder(), deps);
 
@@ -280,8 +427,16 @@ describe("row 596, second half: the reconciled-refund log follows the same count
     // transaction rather than the plain client.
     const writer = require("../../apps/order-service/src/utils/seller-ledger-write");
     expect(writer.syncSellerLedgerInTransaction).toHaveBeenCalled();
-    expect(writer.syncSellerLedgerInTransaction.mock.calls[0][1]).toBe(deps.prisma);
-    expect(deps.prisma.notifications.create).toHaveBeenCalledTimes(1);
+    // The writer is handed the transaction handle, not the root client: the status
+    // write and the seller's reversal are one commit. The old fake opened its
+    // "transaction" by handing itself back, so the old identity assertion could not
+    // tell the two apart; this one fails if the writer is ever given the root client.
+    expect(writer.syncSellerLedgerInTransaction.mock.calls[0][1]).not.toBe(deps.prisma);
+    expect(deps.db.journal).toContain("begin");
+    expect(deps.db.entries.some((e: any) => e.on === "tx" && e.model === "orders")).toBe(true);
+    const notices = deps.db.rows.notifications;
+    expect(notices).toHaveLength(1);
+    expect(notices[0].title).toBe("Your refund was issued");
   });
 });
 
@@ -314,22 +469,46 @@ const refundedOrderRow = {
   shop: { sellerId: "seller-1" },
 };
 
-const noticeMessages = () =>
-  db.notifications.create.mock.calls.map((call: any[]) => String(call[0].data.message));
+const refundedOrderSeed = (overrides: any = {}) => ({
+  orders: [
+    {
+      ...refundedOrderRow,
+      paymentIntentId: "pi_1",
+      isDeleted: false,
+      shop: { sellerId: "seller-1" },
+      ...overrides,
+    },
+  ],
+  order_cases: [],
+});
+
+const noticeMessages = (double: any) =>
+  double.rows.notifications.map((row: any) => String(row.message));
 
 describe("row 597: the webhook reads the count of the write that holds a case on the payment", () => {
   it("does not claim the payment is marked when no order took the mark", async () => {
-    // A partial refund whose list cannot be read: the money is placed nowhere and
-    // the mark is the only thing that would hold a case on it. The assertion that
-    // carries the behaviour: the seller/admin notice does not say the orders are
-    // marked and on hold, and the log names what is actually true.
-    db.orders.findMany.mockResolvedValue([refundedOrderRow]);
+    // The assertion that carries the behaviour: the seller/admin notice does not
+    // say the orders are marked and on hold, and the log names what is actually
+    // true. The mark misses because the order was soft-deleted in the gap between
+    // the handler's read and its write - the sequence the count exists for - and
+    // not because the filter filters.
+    const double = installRowStore(refundedOrderSeed());
     (stripe as any).charges.retrieve.mockRejectedValue(new Error("stripe down"));
-    db.orders.updateMany.mockResolvedValue({ count: 0 });
+    const findOrders = (prismaMock as any).orders.findMany;
+    let firstRead = true;
+    (prismaMock as any).orders.findMany = jest.fn(async (args: any) => {
+      const rows = await findOrders(args);
+      if (firstRead) {
+        firstRead = false;
+        // Another request soft-deletes the order while this one is placing the money.
+        double.setRows("orders", double.rows.orders.map((row: any) => ({ ...row, isDeleted: true })));
+      }
+      return rows;
+    });
 
     await chargeRefund({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 5000, currency: "egp" });
 
-    const messages = noticeMessages();
+    const messages = noticeMessages(double);
     expect(messages.length).toBeGreaterThan(0);
     for (const message of messages) {
       expect(message).not.toContain("so the orders are marked and every case on them is on hold");
@@ -338,16 +517,19 @@ describe("row 597: the webhook reads the count of the write that holds a case on
     expect((sharedLogger as any).error).toHaveBeenCalledWith(
       expect.stringContaining("could not be marked unattributed either"),
     );
+    // The mark wrote nothing: the row still carries no unattributed stamp.
+    expect(double.rows.orders[0].refundUnattributedAt ?? null).toBeNull();
   });
 
   it("still says the orders are marked when the mark lands", async () => {
-    db.orders.findMany.mockResolvedValue([refundedOrderRow]);
+    const double = installRowStore(refundedOrderSeed());
     (stripe as any).charges.retrieve.mockRejectedValue(new Error("stripe down"));
-    db.orders.updateMany.mockResolvedValue({ count: 1 });
 
     await chargeRefund({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 5000, currency: "egp" });
 
-    expect(noticeMessages()[0]).toContain("so the orders are marked and every case on them is on hold");
+    expect(noticeMessages(double)[0]).toContain("so the orders are marked and every case on them is on hold");
+    // The mark is on the row, which is what holds a case on the payment.
+    expect(double.rows.orders[0].refundUnattributedAt).toBeInstanceOf(Date);
   });
 });
 
@@ -366,8 +548,14 @@ const disputedOrder = {
   shop: { sellerId: "seller-1" },
 };
 
-const runDispute = async (order: any = disputedOrder) => {
-  db.orders.findUnique.mockResolvedValue(order);
+const runDispute = async (options: { failRecord?: boolean; overrides?: any } = {}) => {
+  const double = installRowStore({
+    orders: [{ ...disputedOrder, shop: { sellerId: "seller-1" }, ...(options.overrides ?? {}) }],
+    shops: [{ id: "shop-1", sellerId: "seller-1", name: "shop" }],
+  });
+  // The refund record's write conflicts. Fault injection, not an answer: the row is
+  // still there, and the write is the thing that fails.
+  if (options.failRecord !== false) double.failNext("orders", "update", new Error("write conflict"));
   const res = makeRes();
   const next = jest.fn();
   await resolveDeliveryDispute(
@@ -375,45 +563,43 @@ const runDispute = async (order: any = disputedOrder) => {
     res,
     next,
   );
-  return { res, next };
+  return { res, next, double };
 };
 
-describe("row 598: resolveDeliveryDispute acts when the refund record cannot be written", () => {
-  beforeEach(() => {
-    db.orders.updateMany.mockResolvedValue({ count: 1 });
-    db.orders.update.mockRejectedValue(new Error("write conflict"));
-  });
+const adminRecordNotice = (double: any) =>
+  double.rows.notifications.find((row: any) => row.title === "Order refund could not be recorded");
 
+describe("row 598: resolveDeliveryDispute acts when the refund record cannot be written", () => {
   it("raises a person instead of only logging it", async () => {
     // The assertion that carries the behaviour: an admin notification exists
     // saying the refund is at the provider and the order does not say so. Before
     // the fix the failure was one log line and both notices still went out as
     // though the record existed.
-    await runDispute();
+    const { double } = await runDispute();
 
-    const adminNotice = db.notifications.create.mock.calls
-      .map((call: any[]) => call[0].data)
-      .find((data: any) => data.title === "Order refund could not be recorded");
+    const adminNotice = adminRecordNotice(double);
     expect(adminNotice).toBeDefined();
     expect(adminNotice.receiverId).toBe("admin-1");
     expect(adminNotice.message).toContain("a refund the provider has issued");
   });
 
   it("still tells the buyer and the seller, because the money did move", async () => {
-    await runDispute();
-    const receivers = db.notifications.create.mock.calls.map((call: any[]) => call[0].data.receiverId);
+    const { double } = await runDispute();
+    const receivers = double.rows.notifications.map((row: any) => row.receiverId);
     expect(receivers).toContain("buyer-1");
     expect(receivers).toContain("seller-1");
   });
 
   it("raises nothing when the write lands", async () => {
-    db.orders.update.mockResolvedValue({});
-    await runDispute();
+    const { double } = await runDispute({ failRecord: false });
 
-    const adminNotice = db.notifications.create.mock.calls
-      .map((call: any[]) => call[0].data)
-      .find((data: any) => data.title === "Order refund could not be recorded");
-    expect(adminNotice).toBeUndefined();
+    expect(adminRecordNotice(double)).toBeUndefined();
+    // The row says what the notice would have said: the refund is recorded.
+    expect(double.rows.orders[0].refundStatus).toBeTruthy();
+    // And the append-only log has the event: the status is a projection of it, so a
+    // case that only read the row would not notice a write that moved the column
+    // without recording why.
+    expect((double.rows.order_events ?? []).length).toBeGreaterThan(0);
   });
 });
 
@@ -432,8 +618,12 @@ const paidCardOrder = {
   shopId: "shop-1",
 };
 
-const runCancel = async () => {
-  db.orders.findUnique.mockResolvedValue(paidCardOrder);
+const runCancel = async (options: { failRecord?: boolean } = {}) => {
+  const double = installRowStore({
+    orders: [{ ...paidCardOrder, shop: { sellerId: "seller-1" } }],
+    shops: [{ id: "shop-1", sellerId: "seller-1", name: "shop" }],
+  });
+  if (options.failRecord !== false) double.failNext("orders", "update", new Error("write conflict"));
   const res = makeRes();
   const next = jest.fn();
   await cancelOrder(
@@ -441,21 +631,14 @@ const runCancel = async () => {
     res,
     next,
   );
-  return { res, next };
+  return { res, next, double };
 };
 
 describe("row 599: cancelOrder acts when the refund record cannot be written", () => {
-  beforeEach(() => {
-    db.orders.updateMany.mockResolvedValue({ count: 1 });
-    db.orders.update.mockRejectedValue(new Error("write conflict"));
-  });
-
   it("raises a person instead of only logging it", async () => {
-    await runCancel();
+    const { double } = await runCancel();
 
-    const adminNotice = db.notifications.create.mock.calls
-      .map((call: any[]) => call[0].data)
-      .find((data: any) => data.title === "Order refund could not be recorded");
+    const adminNotice = adminRecordNotice(double);
     expect(adminNotice).toBeDefined();
     expect(adminNotice.receiverId).toBe("admin-1");
   });
@@ -476,13 +659,9 @@ describe("row 599: cancelOrder acts when the refund record cannot be written", (
   });
 
   it("raises nothing when the write lands", async () => {
-    db.orders.update.mockResolvedValue({});
-    await runCancel();
+    const { double } = await runCancel({ failRecord: false });
 
-    const adminNotice = db.notifications.create.mock.calls
-      .map((call: any[]) => call[0].data)
-      .find((data: any) => data.title === "Order refund could not be recorded");
-    expect(adminNotice).toBeUndefined();
+    expect(adminRecordNotice(double)).toBeUndefined();
   });
 });
 
@@ -501,16 +680,32 @@ const abandonedOrder = {
 
 const recoveryJob = scheduledHandler("order-recovery-emails");
 
+const recoveryRows = (overrides: any = {}) => {
+  const row: any = {
+    ...abandonedOrder,
+    status: "abandoned",
+    updatedAt: new Date(Date.now() - 2 * 60 * MINUTE),
+    recoveryEmailSentAt: null,
+    ...overrides,
+  };
+  // The attempt count is an optional column: an order that was never tried carries
+  // no field at all, which is what the claim's filter matches. Seeding a 0 states
+  // something the database never holds, and the claim then misses a row the real
+  // one would have matched.
+  delete row.recoveryEmailAttempts;
+  return { orders: [row], abandoned_carts: [] };
+};
+
 describe("row 600: the recovery stamp is read, not assumed", () => {
   it("says the cart can be emailed again when the stamp matched no row", async () => {
     // The assertion that carries the behaviour: the log names the consequence -
     // a second email about the same cart - instead of reporting the send as
-    // finished work.
-    db.orders.findMany.mockResolvedValue([abandonedOrder]);
-    (sendEmail as jest.Mock).mockResolvedValue(true);
-    db.orders.updateMany.mockImplementation(async (args: any) =>
-      args?.data?.recoveryEmailSentAt ? { count: 0 } : { count: 1 },
-    );
+    // finished work. The order is gone by the time the stamp runs.
+    const double = installRowStore(recoveryRows());
+    (sendEmail as jest.Mock).mockImplementation(async () => {
+      double.setRows("orders", []);
+      return true;
+    });
 
     await recoveryJob();
 
@@ -521,30 +716,48 @@ describe("row 600: the recovery stamp is read, not assumed", () => {
   });
 
   it("says the same thing when the stamp throws", async () => {
-    db.orders.findMany.mockResolvedValue([abandonedOrder]);
+    const double = installRowStore(recoveryRows());
     (sendEmail as jest.Mock).mockResolvedValue(true);
-    db.orders.updateMany.mockImplementation(async (args: any) => {
-      if (args?.data?.recoveryEmailSentAt) throw new Error("write conflict");
-      return { count: 1 };
-    });
+    // The stamp's own write conflicts. The claim before it still lands, so the
+    // failure is the stamp and not the read.
+    double.failNext(
+      "orders",
+      "updateMany",
+      new Error("write conflict"),
+      (args: any) => Boolean(args?.data && "recoveryEmailSentAt" in args.data),
+    );
 
     await recoveryJob();
 
     expect(log.error).toHaveBeenCalledWith(
       expect.stringContaining("could not be stamped, so the next run may email the same cart again"),
     );
+    expect(double.rows.orders[0].recoveryEmailSentAt ?? null).toBeNull();
   });
 
   it("says nothing extra when the stamp lands", async () => {
-    db.orders.findMany.mockResolvedValue([abandonedOrder]);
+    const double = installRowStore(recoveryRows());
     (sendEmail as jest.Mock).mockResolvedValue(true);
-    db.orders.updateMany.mockResolvedValue({ count: 1 });
 
     await recoveryJob();
 
     expect(log.error).not.toHaveBeenCalledWith(
       expect.stringContaining("could not be stamped"),
     );
+    // The send happened and this run wrote the stamp: the row alone would pass on
+    // an order that already carried one, which is the state that keeps the order
+    // out of the page and the send from happening at all.
+    expect(sendEmail).toHaveBeenCalledTimes(1);
+    const stamps = double.entries.filter(
+      (entry: any) =>
+        entry.model === "orders" &&
+        entry.op === "updateMany" &&
+        entry.args?.data &&
+        "recoveryEmailSentAt" in entry.args.data,
+    );
+    expect(stamps).toHaveLength(1);
+    // On the row, which is what takes the order out of the next page.
+    expect(double.rows.orders[0].recoveryEmailSentAt).toBeInstanceOf(Date);
   });
 });
 
@@ -552,13 +765,20 @@ describe("row 602: the cart-reminder hand-off is read, not assumed", () => {
   it("distinguishes a mark this run wrote from one another run already wrote", async () => {
     // The two zero-ish outcomes are different: count 1 means this run stopped the
     // job looking at the order, count 0 means another run had. A miss that is a
-    // failure is reported by the catch, not silently folded into the skip.
-    db.orders.findMany.mockResolvedValue([abandonedOrder]);
-    db.abandoned_carts.findUnique.mockResolvedValue({
-      emailOptOut: false,
-      emailSentAt: new Date(Date.now() - 60 * MINUTE),
+    // failure is reported by the catch, not silently folded into the skip. The
+    // other run marks the order between this run's read and its own mark.
+    const double = installRowStore({
+      ...recoveryRows(),
+      abandoned_carts: [
+        { userId: "buyer-1", emailOptOut: false, emailSentAt: new Date(Date.now() - 60 * MINUTE) },
+      ],
     });
-    db.orders.updateMany.mockResolvedValue({ count: 0 });
+    const findCart = (prismaMock as any).abandoned_carts.findUnique;
+    (prismaMock as any).abandoned_carts.findUnique = jest.fn(async (args: any) => {
+      const cart = await findCart(args);
+      double.setRows("orders", [{ ...double.rows.orders[0], recoveryEmailSentAt: new Date() }]);
+      return cart;
+    });
 
     await recoveryJob();
 
@@ -586,41 +806,44 @@ const notifyOrder = {
   items: [{ productId: "p1", quantity: 1, price: 100, selectedOptions: {} }],
 };
 
-const notifyDeps = (updateMany: jest.Mock, sendOk = true) => {
-  const logger = { info: jest.fn(), warning: jest.fn(), error: jest.fn() };
-  const deps = {
-    prisma: {
-      order_events: { findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
-      orders: {
-        findMany: jest.fn().mockImplementation(async (args: any) =>
-          args?.take ? [{ id: notifyOrder.id, sessionId: notifyOrder.sessionId }] : [notifyOrder],
-        ),
-        updateMany,
-        findUnique: jest.fn(async () => ({ stateVersion: 1 })),
+const notifyDeps = (seed: any = {}, sendOk = true) => {
+  const double = prismaDouble(SCHEMA, {
+    ...defaultRows(),
+    orders: [
+      {
+        ...notifyOrder,
+        status: "Paid",
+        notifyPendingAt: new Date(Date.now() - MINUTE),
+        notifiedAt: null,
+        notifyAbandonedAt: null,
+        refundStatus: null,
+        notifyLeaseUntil: null,
+        ...(seed.order ?? {}),
       },
-      users: {
-        findUnique: jest.fn().mockResolvedValue({ name: "Zeyad", email: "z@example.com" }),
-        findFirst: jest.fn().mockResolvedValue({ id: "admin-1" }),
-      },
-      shops: { findMany: jest.fn().mockResolvedValue([{ id: "shop-1", sellerId: "seller-1", name: "shop" }]) },
-      products: { findMany: jest.fn().mockResolvedValue([{ id: "p1", title: "Mug" }]) },
-      notifications: { create: jest.fn().mockResolvedValue({}) },
-    },
+    ],
+    shops: [{ id: "shop-1", sellerId: "seller-1", name: "shop" }],
+    products: [{ id: "p1", title: "Mug" }],
+    ...(seed.rows ?? {}),
+  });
+  return {
+    prisma: double.client,
+    double,
     sendEmail: jest.fn().mockResolvedValue(sendOk),
-    logger,
+    logger: { info: jest.fn(), warning: jest.fn(), error: jest.fn() },
   };
-  return deps;
 };
 
 describe("row 601: the three writes in runOrderNotifications read their counts", () => {
   it("says the confirmation is queued again when the notified stamp missed", async () => {
     // The assertion that carries the behaviour: the run says the row stays
     // queued, which is the second email to the same buyer, instead of counting
-    // the order as marked.
-    const updateMany = jest.fn().mockImplementation(async (args: any) =>
-      args?.data?.notifiedAt ? { count: 0 } : { count: 1 },
-    );
-    const deps = notifyDeps(updateMany);
+    // the order as marked. The row is gone by the time the stamp runs - read,
+    // mailed, then deleted - so the stamp matches nothing.
+    const deps = notifyDeps();
+    deps.sendEmail.mockImplementation(async () => {
+      deps.double.setRows("orders", []);
+      return true;
+    });
 
     const result = await runOrderNotifications(deps as any);
 
@@ -632,23 +855,20 @@ describe("row 601: the three writes in runOrderNotifications read their counts",
 
   it("does not give up on an order whose attempt counter did not move", async () => {
     // The assertion that carries the behaviour: no give-up notice is written. The
-    // increment missed, so notifyAttempts is still below MAX_ATTEMPTS and
-    // giveUp() would match nothing - and the order would be retried for ever.
-    const updateMany = jest.fn().mockImplementation(async (args: any) =>
-      args?.data?.notifyAttempts ? { count: 0 } : { count: 1 },
-    );
-    const deps = notifyDeps(updateMany, false);
-    deps.prisma.orders.findMany.mockImplementation(async (args: any) =>
-      args?.take
-        ? [{ id: notifyOrder.id, sessionId: notifyOrder.sessionId }]
-        : [{ ...notifyOrder, notifyAttempts: 4 }],
-    );
+    // counter write matched nothing, so notifyAttempts never reached the cap and
+    // giveUp() would report a resend that never happened - and the order would be
+    // retried for ever.
+    const deps = notifyDeps({ order: { notifyAttempts: 4 } }, false);
+    deps.sendEmail.mockImplementation(async () => {
+      deps.double.setRows("orders", []);
+      return false;
+    });
 
     const result = await runOrderNotifications(deps as any);
 
     expect(result.exhausted).toBe(0);
-    const gaveUp = deps.prisma.notifications.create.mock.calls.find(
-      (call: any[]) => call[0].data.title === "Order confirmation could not be sent",
+    const gaveUp = deps.double.rows.notifications.find(
+      (row: any) => row.title === "Order confirmation could not be sent",
     );
     expect(gaveUp).toBeUndefined();
     expect(deps.logger.error).toHaveBeenCalledWith(
@@ -657,23 +877,17 @@ describe("row 601: the three writes in runOrderNotifications read their counts",
   });
 
   it("still gives up when the attempt counter moved on every order", async () => {
-    const updateMany = jest.fn().mockImplementation(async (args: any) =>
-      args?.data?.notifyAbandonedAt ? { count: 1 } : { count: 1 },
-    );
-    const deps = notifyDeps(updateMany, false);
-    deps.prisma.orders.findMany.mockImplementation(async (args: any) =>
-      args?.take
-        ? [{ id: notifyOrder.id, sessionId: notifyOrder.sessionId }]
-        : [{ ...notifyOrder, notifyAttempts: 4 }],
-    );
+    const deps = notifyDeps({ order: { notifyAttempts: 4 } }, false);
 
     const result = await runOrderNotifications(deps as any);
 
     expect(result.exhausted).toBe(1);
-    const gaveUp = deps.prisma.notifications.create.mock.calls.find(
-      (call: any[]) => call[0].data.title === "Order confirmation could not be sent",
+    const gaveUp = deps.double.rows.notifications.find(
+      (row: any) => row.title === "Order confirmation could not be sent",
     );
     expect(gaveUp).toBeDefined();
+    expect(gaveUp.receiverId).toBe("admin-1");
+    expect(deps.double.rows.orders[0].notifyAbandonedAt).toBeTruthy();
   });
 });
 
@@ -689,39 +903,64 @@ const deliveredOrder = {
 };
 
 describe("row 603: the receipt reminder is stamped only after it is sent", () => {
+  const receiptRows = (overrides: any = {}) => ({
+    orders: [
+      {
+        ...deliveredOrder,
+        paymentMethod: "Cash on Delivery",
+        status: "Pending",
+        deliveryStatus: "Delivered",
+        deliveryDisputedAt: null,
+        notifiedAt: new Date(Date.now() - 7 * DAY),
+        refundStatus: null,
+        ...overrides,
+      },
+    ],
+  });
+
   it("leaves the stamp off when the reminder never landed, so the next run sends it again", async () => {
     // The contract that replaced the rollback: a stamp is the promise that the
     // buyer was asked, so a send that failed may not write one. There is nothing
-    // to roll back, and nothing is lost.
-    db.orders.findMany.mockResolvedValue([deliveredOrder]);
-    db.orders.updateMany.mockImplementation(async () => ({ count: 1 }));
-    db.notifications.create.mockImplementation(async (args: any) => {
+    // to roll back, and nothing is lost. The notice write throws, which is the
+    // send that did not land.
+    const double = installRowStore(receiptRows());
+    const create = (prismaMock as any).notifications.create;
+    (prismaMock as any).notifications.create = jest.fn(async (args: any) => {
       if (args?.data?.title === "Did your order arrive?") throw new Error("notification write failed");
-      return {};
+      return create(args);
     });
 
     await receiptJob();
 
-    const stamps = db.orders.updateMany.mock.calls
-      .map((call: any[]) => call[0])
-      .filter((args: any) => args?.data && "deliveryConfirmReminderSentAt" in args.data);
+    const stamps = double.entries.filter(
+      (entry: any) =>
+        entry.model === "orders" &&
+        entry.op === "updateMany" &&
+        entry.args?.data &&
+        "deliveryConfirmReminderSentAt" in entry.args.data,
+    );
     expect(stamps).toEqual([]);
+    expect(double.rows.orders[0].deliveryConfirmReminderSentAt).toBeNull();
     expect(log.error).toHaveBeenCalledWith(
       expect.stringContaining("nothing was stamped, so the next run sends it again"),
     );
   });
 
   it("stamps the reminder once it has landed", async () => {
-    db.orders.findMany.mockResolvedValue([deliveredOrder]);
-    db.orders.updateMany.mockResolvedValue({ count: 1 });
-    db.notifications.create.mockResolvedValue({});
+    const double = installRowStore(receiptRows());
 
     await receiptJob();
 
-    const stamp = db.orders.updateMany.mock.calls
-      .map((call: any[]) => call[0])
-      .find((args: any) => args?.data && "deliveryConfirmReminderSentAt" in args.data);
-    expect(stamp?.data.deliveryConfirmReminderSentAt).toBeInstanceOf(Date);
+    const stamp = double.entries.find(
+      (entry: any) =>
+        entry.model === "orders" &&
+        entry.op === "updateMany" &&
+        entry.args?.data &&
+        "deliveryConfirmReminderSentAt" in entry.args.data,
+    );
+    expect((stamp as any)?.args.data.deliveryConfirmReminderSentAt).toBeInstanceOf(Date);
+    // On the row, not only in the call: the stamp is what the next run reads.
+    expect(double.rows.orders[0].deliveryConfirmReminderSentAt).toBeInstanceOf(Date);
     expect(log.info).toHaveBeenCalledWith(expect.stringContaining("Sent receipt reminder"));
   });
 });

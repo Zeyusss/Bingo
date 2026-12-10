@@ -1,0 +1,389 @@
+/**
+ * A Prisma-shaped double: it answers the call the code made, not the call the test
+ * imagined.
+ *
+ * The class this exists for. Four defects shipped past green suites in one morning and
+ * every one was a fake answering a question the test asked instead of the one the code
+ * asked:
+ *
+ *  - a page gate keyed on "state exists" stayed green because the fake returned
+ *    whatever state the test handed it;
+ *  - a select naming a field the model does not have stayed green because the fake
+ *    ignored the select, so a query that throws in production looked healthy;
+ *  - a projection fake returned the row it was given, so a field the real select never
+ *    asks for read as present;
+ *  - a declared return type omitted a field, and the injected double answered whatever
+ *    the test handed it, so the type error at the call site was invisible.
+ *
+ * What makes those invisible is that a fake which ANSWERS a call is indistinguishable,
+ * in a test, from a fake which IGNORES it. So this double reads its argument:
+ *
+ *  1. Every field name in `where`, `select`, `orderBy` and `data` is checked against a
+ *     declared schema. An unknown field throws the way Prisma throws, which is how the
+ *     currency-select defect would have failed here instead of in production.
+ *  2. `select` projects. A field the select did not name is ABSENT from the answer, not
+ *     undefined-but-present, so a suite cannot read a column the query never asked for.
+ *  3. Counts are counted. `updateMany` returns the number of rows its `where` actually
+ *     matched, and the rows it matched are the rows it changed, so a guarded write that
+ *     matches nothing answers `{ count: 0 }` without the test having to say so.
+ *  4. Writes land on the data. A test asserts the row afterwards, not the mock's answer.
+ *
+ * TWO FORMS, AND THAT IS THE POINT OF THE SECOND ONE. `form: "transaction"` gives the
+ * handle a `$transaction`; `form: "no-transaction"` gives it none. Product code that
+ * branches on whether it can open a transaction therefore takes a different path, and
+ * the journal says which one it took:
+ *
+ *   with $transaction:      begin, orders.findUnique@tx, order_events.create@tx, end
+ *   without $transaction:   orders.findUnique@root, order_events.create@root
+ *
+ * A case that asserts its branch fails when the handle loses `$transaction`, which is
+ * the bar for migrating a suite: a migration where every case stays green has proved
+ * nothing, it has only moved code.
+ *
+ * What this does NOT do, stated so it is not assumed: it is not an escape detector.
+ * A write that reaches the root client while a transaction is open is recorded in the
+ * journal with `@root` and lands on the data, but nothing throws - telling those apart
+ * from legitimate root writes is `transaction-double.ts`'s job, and the two compose:
+ * pass this double's root client in as that one's `client` when a suite needs both.
+ */
+
+export type Row = Record<string, any>;
+export type Schema = Record<string, string[]>;
+export type Seed = Record<string, Row[]>;
+
+export type JournalEntry = {
+  /** `begin`, `end`, or `<model>.<op>` for a model call. */
+  op: string;
+  model?: string;
+  /** Which client the call arrived on. */
+  on: "tx" | "root";
+  args?: any;
+};
+
+export type PrismaDouble = {
+  /** The handle the code under test receives. */
+  client: any;
+  /** Ordered: `begin` / `<model>.<op>@tx` / `end`, or `<model>.<op>@root`. */
+  journal: string[];
+  /** The same facts, structured, for a case that wants arguments as well as order. */
+  entries: JournalEntry[];
+  /** The live rows. A test asserts these, not the mock's answer. */
+  rows: Seed;
+  form: "transaction" | "no-transaction";
+  /** Everything the double was asked, in order. */
+  calls: JournalEntry[];
+  /** Replace a model's rows between cases. */
+  setRows: (model: string, rows: Row[]) => void;
+  /** The last call on a model, for a case that needs the argument it was given. */
+  lastCall: (model: string) => JournalEntry | undefined;
+  /**
+   * Make the next matching write throw, the way a write fails in production: a
+   * conflict, a dropped connection, a replica that is gone. Fault injection is
+   * the one thing a case may tell the double, because a failure is not an answer
+   * - it still may never decide what a write returns.
+   */
+  failNext: (model: string, op: string, error?: Error, when?: (args: any) => boolean) => void;
+};
+
+const OPERATORS = ["increment", "decrement", "multiply", "divide", "set", "push", "pull", "unset"] as const;
+
+/**
+ * A copy of the value, keeping the types Prisma returns.
+ *
+ * Not a JSON round-trip: a Date is a Date in a row Prisma hands back, and a double
+ * that stringifies one makes the code under test throw on `deliveredAt.getTime()`
+ * for a reason production never has. A guard case then fails on the instrument
+ * instead of on the behaviour.
+ */
+const clone = <T,>(value: T): T => {
+  if (value === undefined || value === null) return value;
+  if (value instanceof Date) return new Date(value.getTime()) as unknown as T;
+  if (Array.isArray(value)) return value.map((one) => clone(one)) as unknown as T;
+  if (typeof value === "object") {
+    const out: any = {};
+    for (const [key, one] of Object.entries(value as any)) out[key] = clone(one);
+    return out as T;
+  }
+  return value;
+};
+
+const fail = (message: string) => {
+  const error = new Error(message);
+  error.name = "PrismaClientValidationError";
+  throw error;
+};
+
+/** The fields a call names, so an unknown one can throw the way Prisma throws. */
+const namedFields = (arg: any, path: string, out: Set<string>) => {
+  if (!arg || typeof arg !== "object") return;
+  // `AND: [...]` and `OR: [...]` are lists of clauses, not clauses with numbered
+  // fields. Reading the index as a field name failed every write that carries a
+  // compound where, which is the shape a guarded count always has.
+  if (Array.isArray(arg)) {
+    for (const one of arg) namedFields(one, path, out);
+    return;
+  }
+  for (const [key, value] of Object.entries(arg)) {
+    // Prisma's own operators and combinators are not model fields.
+    if (["AND", "OR", "NOT", "some", "every", "none", "is", "isNot", "equals", "in", "notIn", "contains", "startsWith", "endsWith", "mode", "lt", "lte", "gt", "gte", "has", "hasEvery", "hasSome", "isEmpty"].includes(key)) {
+      if (value && typeof value === "object") namedFields(value, path, out);
+      continue;
+    }
+    out.add(key);
+  }
+};
+
+export const prismaDouble = (
+  schema: Schema,
+  seed: Seed = {},
+  options: { transaction?: boolean } = {},
+): PrismaDouble => {
+  const withTransaction = options.transaction !== false;
+  const rows: Seed = clone(seed);
+  const journal: string[] = [];
+  const entries: JournalEntry[] = [];
+  const failures: { model: string; op: string; error: Error; when?: (args: any) => boolean }[] = [];
+  let depth = 0;
+
+  const checkFields = (model: string, arg: any, clause: string) => {
+    const known = schema[model];
+    if (!known) fail(`the double was asked about model "${model}", which this schema does not declare`);
+    if (!arg || typeof arg !== "object") return;
+    const named = new Set<string>();
+    namedFields(arg, clause, named);
+    for (const field of named) {
+      if (!known.includes(field)) {
+        // The currency-select defect, caught here: Prisma refuses a select on a field the
+        // model does not have, and a double that ignores the select hides exactly that.
+        fail(`Unknown field \`${field}\` for ${clause} statement on model \`${model}\`.`);
+      }
+    }
+  };
+
+  const matches = (row: Row, where: any): boolean => {
+    if (!where || typeof where !== "object") return true;
+    if (Array.isArray(where.AND) && !where.AND.every((w: any) => matches(row, w))) return false;
+    if (Array.isArray(where.OR) && !where.OR.some((w: any) => matches(row, w))) return false;
+    for (const [field, condition] of Object.entries(where)) {
+      if (field === "AND" || field === "OR" || field === "NOT") continue;
+      const value = row[field];
+      if (condition && typeof condition === "object" && !Array.isArray(condition)) {
+        const c: any = condition;
+        if ("in" in c && !c.in.includes(value)) return false;
+        if ("notIn" in c && c.notIn.includes(value)) return false;
+        if ("isSet" in c) {
+          const set = value !== null && value !== undefined;
+          if (c.isSet !== set) return false;
+        }
+        if ("equals" in c && value !== c.equals) return false;
+        if ("not" in c && value === c.not) return false;
+        if ("lt" in c && !(value < c.lt)) return false;
+        if ("lte" in c && !(value <= c.lte)) return false;
+        if ("gt" in c && !(value > c.gt)) return false;
+        if ("gte" in c && !(value >= c.gte)) return false;
+        continue;
+      }
+      if (value !== condition) return false;
+    }
+    return true;
+  };
+
+  const project = (row: Row, select: any) => {
+    if (!select || typeof select !== "object") return clone(row);
+    // A select projects: what it did not name is absent, not present-but-undefined.
+    const out: Row = {};
+    for (const [field, wanted] of Object.entries(select)) {
+      if (wanted === false) continue;
+      if (wanted && typeof wanted === "object") out[field] = row[field];
+      else if (field in row) out[field] = row[field];
+    }
+    return out;
+  };
+
+  const applyData = (row: Row, data: any) => {
+    for (const [field, value] of Object.entries(data ?? {})) {
+      if (value && typeof value === "object" && !Array.isArray(value)) {
+        const op = Object.keys(value).find((k) => (OPERATORS as readonly string[]).includes(k));
+        if (!op) {
+          row[field] = clone(value);
+          continue;
+        }
+        const amount = (value as any)[op];
+        const current = row[field];
+        if (op === "increment") row[field] = Number(current ?? 0) + Number(amount);
+        else if (op === "decrement") row[field] = Number(current ?? 0) - Number(amount);
+        else if (op === "multiply") row[field] = Number(current ?? 0) * Number(amount);
+        else if (op === "divide") row[field] = Number(current ?? 0) / Number(amount);
+        else if (op === "set") row[field] = clone(amount);
+        else if (op === "push") row[field] = [...(current ?? []), ...(Array.isArray(amount) ? amount : [amount])];
+        else if (op === "pull") row[field] = (current ?? []).filter((x: any) => x !== amount);
+        else if (op === "unset") row[field] = null;
+        continue;
+      }
+      row[field] = clone(value);
+    }
+  };
+
+  const record = (op: string, model: string | undefined, on: "tx" | "root", args?: any) => {
+    journal.push(model ? `${model}.${op}@${on}` : op);
+    const entry: JournalEntry = { op, model, on, args };
+    entries.push(entry);
+  };
+
+  const modelApi = (model: string, on: "tx" | "root") => {
+    const table = () => (rows[model] = rows[model] ?? []);
+    const entry = (op: string, args: any) => {
+      record(op, model, on, args);
+      // A queued failure is thrown before the work, so the rows are untouched and
+      // the journal still shows the call the code made.
+      const queued = failures.findIndex(
+        (one) => one.model === model && one.op === op && (!one.when || one.when(args)),
+      );
+      if (queued >= 0) {
+        const [failure] = failures.splice(queued, 1);
+        throw failure.error;
+      }
+    };
+
+    return {
+      findUnique: async (args: any) => {
+        checkFields(model, args?.where, "where");
+        checkFields(model, args?.select, "select");
+        entry("findUnique", args);
+        const row = table().find((r) => matches(r, args?.where));
+        return row ? project(row, args?.select) : null;
+      },
+      findFirst: async (args: any = {}) => {
+        checkFields(model, args?.where, "where");
+        checkFields(model, args?.select, "select");
+        entry("findFirst", args);
+        const row = table().find((r) => matches(r, args?.where));
+        return row ? project(row, args?.select) : null;
+      },
+      findMany: async (args: any = {}) => {
+        checkFields(model, args?.where, "where");
+        checkFields(model, args?.select, "select");
+        entry("findMany", args);
+        let found = table().filter((r) => matches(r, args?.where));
+        if (args?.orderBy) {
+          const [field, direction] = Array.isArray(args.orderBy)
+            ? Object.entries(args.orderBy[0])[0]
+            : Object.entries(args.orderBy)[0];
+          found = [...found].sort((a, b) => {
+            const av = a[field as string];
+            const bv = b[field as string];
+            const cmp = av === bv ? 0 : av > bv ? 1 : -1;
+            return direction === "desc" ? -cmp : cmp;
+          });
+        }
+        if (typeof args?.take === "number") found = found.slice(0, args.take);
+        return found.map((r) => project(r, args?.select));
+      },
+      count: async (args: any = {}) => {
+        checkFields(model, args?.where, "where");
+        entry("count", args);
+        return table().filter((r) => matches(r, args?.where)).length;
+      },
+      updateMany: async (args: any) => {
+        checkFields(model, args?.where, "where");
+        checkFields(model, args?.data, "data");
+        entry("updateMany", args);
+        const hit = table().filter((r) => matches(r, args?.where));
+        for (const row of hit) applyData(row, args?.data);
+        // The count is the rows the where matched - the guarded-write invariant, answered
+        // by the data rather than by whatever the test resolved the mock to.
+        return { count: hit.length };
+      },
+      update: async (args: any) => {
+        checkFields(model, args?.where, "where");
+        checkFields(model, args?.data, "data");
+        entry("update", args);
+        const row = table().find((r) => matches(r, args?.where));
+        if (!row) fail(`An operation failed because it depends on one or more records that were required but not found. (${model}.update)`);
+        applyData(row, args?.data);
+        return clone(row);
+      },
+      create: async (args: any) => {
+        checkFields(model, args?.data, "data");
+        entry("create", args);
+        const row = { ...clone(args?.data) };
+        table().push(row);
+        return clone(row);
+      },
+      createMany: async (args: any) => {
+        const data = Array.isArray(args?.data) ? args.data : [args?.data];
+        for (const one of data) checkFields(model, one, "data");
+        entry("createMany", args);
+        for (const one of data) table().push({ ...clone(one) });
+        return { count: data.length };
+      },
+      upsert: async (args: any) => {
+        checkFields(model, args?.where, "where");
+        entry("upsert", args);
+        const row = table().find((r) => matches(r, args?.where));
+        if (row) {
+          applyData(row, args?.update);
+          return clone(row);
+        }
+        const created = { ...clone(args?.where), ...clone(args?.create) };
+        table().push(created);
+        return clone(created);
+      },
+      delete: async (args: any) => {
+        checkFields(model, args?.where, "where");
+        entry("delete", args);
+        const index = table().findIndex((r) => matches(r, args?.where));
+        if (index < 0) fail(`An operation failed because it depends on one or more records that were required but not found. (${model}.delete)`);
+        return clone(table().splice(index, 1)[0]);
+      },
+      deleteMany: async (args: any = {}) => {
+        checkFields(model, args?.where, "where");
+        entry("deleteMany", args);
+        const before = table().length;
+        rows[model] = table().filter((r) => !matches(r, args?.where));
+        return { count: before - rows[model].length };
+      },
+    };
+  };
+
+  const build = (on: "tx" | "root") => {
+    const api: any = {};
+    for (const model of Object.keys(schema)) api[model] = modelApi(model, on);
+    return api;
+  };
+
+  const rootClient: any = build("root");
+  const txClient: any = build("tx");
+
+  if (withTransaction) {
+    rootClient.$transaction = async (fnOrOps: any, ...rest: any[]) => {
+      depth += 1;
+      record("begin", undefined, "root");
+      try {
+        if (Array.isArray(fnOrOps)) return await Promise.all(fnOrOps);
+        return await fnOrOps(txClient, ...rest);
+      } finally {
+        depth -= 1;
+        record("end", undefined, "root");
+      }
+    };
+  }
+
+  return {
+    client: rootClient,
+    journal,
+    entries,
+    rows,
+    form: withTransaction ? "transaction" : "no-transaction",
+    calls: entries,
+    setRows: (model: string, next: Row[]) => {
+      rows[model] = clone(next);
+    },
+    lastCall: (model: string) => [...entries].reverse().find((e) => e.model === model),
+    failNext: (model: string, op: string, error?: Error, when?: (args: any) => boolean) => {
+      failures.push({ model, op, error: error ?? new Error(`injected failure: ${model}.${op}`), when });
+    },
+  };
+};
+
+export default prismaDouble;
