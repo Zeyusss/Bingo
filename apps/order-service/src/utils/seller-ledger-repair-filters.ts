@@ -84,9 +84,19 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 export const repairSettleCutoff = (now: Date = new Date()): Date =>
   new Date(now.getTime() - REPAIR_SETTLE_MS);
 
-/** The oldest delivery the card arm reads. */
-export const cardEarningWindowStart = (now: Date = new Date()): Date =>
-  new Date(now.getTime() - CARD_EARNING_WINDOW_DAYS * DAY_MS);
+/**
+ * The oldest delivery a card arm reads, for a window the caller names.
+ *
+ * The window is a parameter rather than a constant read here, because one caller reaches past
+ * it on purpose: the targeted repair for a single order whose fee never landed asks for that
+ * order by id at whatever age it is, and it must not do that by duplicating the derivation.
+ * The sweep passes CARD_EARNING_WINDOW_DAYS and nothing else passes it implicitly, so the
+ * sweep's narrowness stays visible at the call site that depends on it.
+ */
+export const cardEarningWindowStart = (
+  now: Date = new Date(),
+  days: number = CARD_EARNING_WINDOW_DAYS,
+): Date => new Date(now.getTime() - days * DAY_MS);
 
 /**
  * The cash arm's selection: a remitted order, whatever its age, that nothing has touched
@@ -116,12 +126,15 @@ export const sellerLedgerCashEarningWhere = (now: Date = new Date()) => ({
  * is out of scope here and cannot earn anyway - `releaseAtOf` refuses a row it cannot date
  * - so the window does not need a second arm for the undated ones.
  */
-export const sellerLedgerCardEarningWhere = (now: Date = new Date()) => ({
+export const sellerLedgerCardEarningWhere = (
+  now: Date = new Date(),
+  days: number = CARD_EARNING_WINDOW_DAYS,
+) => ({
   isDeleted: false,
   status: "Paid",
   deliveryStatus: "Delivered",
   fundsHeldBy: "platform",
-  deliveredAt: { gte: cardEarningWindowStart(now) },
+  deliveredAt: { gte: cardEarningWindowStart(now, days) },
   updatedAt: { lte: repairSettleCutoff(now) },
   // The same reservation states the reversal arm excludes, excluded here for the opposite
   // reason: a reserved refund is neither a hold nor a debit. `heldMinorForShop` holds only

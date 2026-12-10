@@ -6,7 +6,9 @@
 // bound is a decision rather than a detail: the card arm's 30-day delivery window, the
 // recent-touch skip on both earning arms, and the cash arm keeping the remittance test
 // with no outer bound at all. Changing any of them changes what the sweep repairs, and
-// the change should have to break a test that says so.
+// the change should have to break a test that says so. The window the sweep itself asks for
+// is not pinned here - a spec that calls the filter cannot see the call site - so that one
+// lives in seller-ledger-card-arm-window.spec.ts, which drives the pass.
 import {
   CARD_EARNING_WINDOW_DAYS,
   REPAIR_SETTLE_MS,
@@ -105,5 +107,26 @@ describe("the unknown-direction arm's selection", () => {
   it("adds no other term: this arm reports, it does not select a population to repair", () => {
     const where: any = sellerLedgerUnknownDirectionWhere();
     expect(Object.keys(where)).toEqual(["direction"]);
+  });
+});
+
+describe("the card window is a parameter, and the sweep's own answer is the constant", () => {
+  it("reads the constant when no window is given, and the constant is thirty days", () => {
+    const now = new Date("2026-12-08T12:00:00.000Z");
+    expect(CARD_EARNING_WINDOW_DAYS).toBe(30);
+    expect(cardEarningWindowStart(now).toISOString()).toBe("2026-11-08T12:00:00.000Z");
+    expect((sellerLedgerCardEarningWhere(now).deliveredAt.gte as Date).toISOString()).toBe(
+      "2026-11-08T12:00:00.000Z",
+    );
+  });
+
+  it("lets a single-order repair name a window of its own without changing the sweep's", () => {
+    const now = new Date("2026-12-08T12:00:00.000Z");
+    expect((sellerLedgerCardEarningWhere(now, 1).deliveredAt.gte as Date).toISOString()).toBe(
+      "2026-12-07T12:00:00.000Z",
+    );
+    expect((sellerLedgerCardEarningWhere(now).deliveredAt.gte as Date).toISOString()).toBe(
+      "2026-11-08T12:00:00.000Z",
+    );
   });
 });

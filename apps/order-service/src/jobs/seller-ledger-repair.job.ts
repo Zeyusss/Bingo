@@ -42,6 +42,7 @@ import {
 import { isCashOnDelivery } from "@packages/utils/payment-method";
 import { ORDER_LEDGER_SELECT, syncSellerLedgerForOrder } from "../utils/seller-ledger-write";
 import {
+  CARD_EARNING_WINDOW_DAYS,
   sellerLedgerCardEarningWhere,
   sellerLedgerCashEarningWhere,
   sellerLedgerChargebackDebitWhere,
@@ -189,7 +190,9 @@ export const repairSellerLedger = async (): Promise<RepairResult> => {
   // credit it, the seller could withdraw that share, and the reversal arm would then find
   // nothing owed. The writer is still called without `refundSettled` - that flag is for the
   // reversal arm, and this arm must never assert settlement.
-  result.examined += await eachOrder(sellerLedgerCardEarningWhere(), async (order) => {
+  // The window is passed here rather than defaulted inside the filter: this is the one caller
+  // that must stay narrow, so a later widening for a repair is a deliberate edit here.
+  result.examined += await eachOrder(sellerLedgerCardEarningWhere(new Date(), CARD_EARNING_WINDOW_DAYS), async (order) => {
     await guarded(
       "write the card earning",
       order.id,

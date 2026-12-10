@@ -114,7 +114,7 @@ export const feeRepairRefusal = (
     return "delivered with no delivery date, and the card sweep dates its window from deliveredAt";
   }
   const delivered = new Date(row.deliveredAt);
-  const start = cardEarningWindowStart(now);
+  const start = cardEarningWindowStart(now, CARD_EARNING_WINDOW_DAYS);
   if (delivered.getTime() >= start.getTime()) return null;
   return `delivered ${delivered.toISOString()}, before the ${CARD_EARNING_WINDOW_DAYS}-day card window that starts ${start.toISOString()}`;
 };
