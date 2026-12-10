@@ -46,6 +46,22 @@ jest.mock("@packages/libs/prisma", () => {
   return { __esModule: true, default: api };
 });
 
+// The invalid page, made able to throw on demand. The controller's catch answers anything
+// the try raises, so the page's own render is a way into it that has nothing to do with a
+// write; this mock is how that path gets exercised without breaking the page for the cases
+// that need it to work.
+let mockThrowFromInvalidPage = false;
+jest.mock("../../apps/product-service/src/views/unsubscribe-page", () => {
+  const actual = jest.requireActual("../../apps/product-service/src/views/unsubscribe-page");
+  return {
+    ...actual,
+    sendInvalidLinkPage: (res: any, state: any) => {
+      if (mockThrowFromInvalidPage) throw new Error("the invalid page could not be rendered");
+      return actual.sendInvalidLinkPage(res, state);
+    },
+  };
+});
+
 import prisma from "@packages/libs/prisma";
 import {
   confirmUnsubscribeByLinkController,
@@ -327,4 +343,30 @@ it("still answers for the account on an expired link that was signed for it", as
 
   expect(reads()).toBe(readsBefore + 1);
   expect(res.body).toContain("already turned off for your account");
+});
+
+// The catch is the second door into the same oracle. It reads the record to say whether
+// emails are arriving, and it catches whatever the try raised - not only a failed write.
+// Rendering the invalid page is inside the try, so a throw from the page with a token
+// nobody signed used to land in a catch that read the record and described the account.
+// The verdict is now taken before the try, and this case proves it from that side: the
+// failed page must describe no account and must not touch the record.
+it("describes no account when the invalid page itself throws on an unsigned token", async () => {
+  rows[USER] = { userId: USER, emailOptOut: true };
+  const readsBefore = reads();
+  mockThrowFromInvalidPage = true;
+
+  const res = makeRes();
+  await confirmUnsubscribeByLinkController(
+    { query: {}, body: { userId: USER, token: tamperedToken() } } as any,
+    res,
+  );
+  mockThrowFromInvalidPage = false;
+
+  expect(res.statusCode).toBe(500);
+  expect(res.body).toContain("Something went wrong");
+  expect(res.body).toContain("could not check your email settings");
+  expect(res.body).not.toContain("already turned off for your account");
+  expect(res.body).not.toContain("you are still getting cart reminder emails");
+  expect(reads()).toBe(readsBefore);
 });

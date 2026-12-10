@@ -757,11 +757,17 @@ export const unsubscribeByLinkController = async (req: any, res: Response) => {
 export const confirmUnsubscribeByLinkController = async (req: any, res: Response) => {
   const { userId, token } = readUnsubscribeLinkFields(req);
   const wellFormedId = /^[0-9a-fA-F]{24}$/.test(userId);
+  // The signature verdict is taken here, outside the try, because the catch reads the
+  // record and may only do that for an id the signature vouched for. Taken inside the try
+  // it is one throw away from the same oracle the GET had: the catch answers anything the
+  // block raises, not only a failed write, so a throw from rendering the invalid page
+  // itself would land in a catch that reads - and describe an account on a token nobody
+  // signed.
+  const authentic = wellFormedId && isAuthenticUnsubscribeToken(userId, token);
   try {
-    if (!wellFormedId || !isValidUnsubscribeToken(userId, token)) {
+    if (!authentic || !isValidUnsubscribeToken(userId, token)) {
       // The page this returns says something about whether emails are arriving, so it
       // reads the state - but only behind the signature, for the same reason the GET does.
-      const authentic = wellFormedId && isAuthenticUnsubscribeToken(userId, token);
       return sendInvalidLinkPage(
         res,
         authentic ? await readUnsubscribeState(userId) : "unknown",
@@ -774,9 +780,13 @@ export const confirmUnsubscribeByLinkController = async (req: any, res: Response
     // by the logger service: log the message, not the object.
     const message = error instanceof Error ? error.message : 'unknown error';
     console.error('unsubscribe-by-link error:', message);
-    // The write failed, so nothing here knows the state: read it, and answer for it. The
-    // token verified before the write was attempted, so the id is vouched for.
-    return sendUnsubscribeFailedPage(res, await readUnsubscribeState(userId));
+    // The write failed, so nothing here knows the state: read it, and answer for it - but
+    // only for an id the signature vouched for. A request that never reached the signature
+    // gets the neutral page, which describes no account and touches no record.
+    return sendUnsubscribeFailedPage(
+      res,
+      authentic ? await readUnsubscribeState(userId) : "unknown",
+    );
   }
 };
 
