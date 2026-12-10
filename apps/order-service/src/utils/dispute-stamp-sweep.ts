@@ -15,6 +15,17 @@
 // where and the same reason the handler writes, so the queue and the guard cannot tell
 // the two writers apart and a later redelivery of the event is still a no-op.
 //
+// Two passes, because the queued statuses are not the whole class the handler's stamp
+// covers. The loss is booked where a person closes the row rather than by the handler - the
+// handler never writes `chargebackLostAt`, it only clears it on a win - so the rows that can
+// carry a loss are the ones that went through the refund queue, and a dispute the webhook
+// missed on a row outside that queue is a row no pass asked about. The second pass asks the
+// complement of the first pass's status class, which makes the two disjoint by construction:
+// each pass only marks rows its own where matched, so neither pushes the other's rows back
+// on the shared `sweepAttemptedAt`. Each pass has its own page and logs the depth of its own
+// queue every run, because the page size is a bound chosen without data and the depth is what
+// lets a week of runs revise it.
+//
 // It is bounded in both directions, because both sides cost something: the page is
 // capped, so a run asks the provider about at most twenty-five rows' worth of payments,
 // and it is asked once per distinct payment intent on that page rather than once per
@@ -75,6 +86,13 @@ export type DisputeStampSweepDeps = {
   orders: {
     findMany: (args: Record<string, unknown>) => Promise<DisputeStampSweepOrder[]>;
     updateMany: (args: Record<string, unknown>) => Promise<{ count: number }>;
+    /**
+     * How many rows a pass's own where matches, read so every run can say how deep its
+     * queue is rather than only how much of it it took. Required, because a sweep whose
+     * page size was chosen without a count has nothing else to notice it falling behind
+     * with: the count is the measurement that makes the bound revisitable.
+     */
+    count: (args: Record<string, unknown>) => Promise<number>;
   };
   disputes: {
     list: (params: Record<string, unknown>) => Promise<{ data: Array<{ id: string; status?: string | null }> }>;
@@ -101,21 +119,75 @@ const SWEEP_SELECT = { id: true, paymentIntentId: true, refundStatus: true };
  * Both absence arms are the handler's own: a stamp is `needsReconciliationAt`, and a
  * recorded loss is either column. `chargebackLossAbsentWhere` is shared with the guard's
  * readers rather than restated, and the stamp arm is the one `chargebackLossStampWhere`
- * builds, so a row this sweep skips is a row the handler's write would also have left.
+ * builds.
+ *
+ * The status arm is not the handler's, and that was a gap this pass hid rather than
+ * covered: the handler stamps whatever row the event names, while this pass asks only the
+ * three statuses a refund is queued in. So a row this pass skips is not a row the handler
+ * would also have left - it is a row nobody asked about at all. That is why there is a
+ * second pass (`stampDisputesOutsideTheRefundQueue`) over the complement of this status
+ * class, and why the two are written as complements rather than as two lists that happen
+ * to differ: a row is asked by exactly one of them.
  */
+export const QUEUED_REFUND_STATUSES = ["manual", "manual_pending", "pending"] as const;
+
 export const disputeStampSweepWhere = () => ({
   isDeleted: false,
   // `manual` is the refund queue a person pays by hand, `manual_pending` is the case
   // settle route that pays the same money after a decision, and `pending` is the row
   // the unattended sweep still owns - it flips to `manual` after a day, so a dispute
   // that lands in that window must not be missed either.
-  refundStatus: { in: ["manual", "manual_pending", "pending"] },
+  refundStatus: { in: [...QUEUED_REFUND_STATUSES] },
   paymentIntentId: { isSet: true, not: null },
   AND: [
     { OR: [{ needsReconciliationAt: null }, { needsReconciliationAt: { isSet: false } }] },
     chargebackLossAbsentWhere(),
   ],
 });
+
+/**
+ * The second pass: every order whose refund status is outside the queue the first pass asks
+ * about, and no stamp or loss on the order.
+ *
+ * The loss is booked where a person closes the row, not by the dispute handler: the handler
+ * never writes `chargebackLostAt` at all - it only clears it on a win - and the one writer in
+ * this service that stamps a loss is this sweep. So the rows that can carry a loss are the
+ * ones that went through the refund queue, and a dispute the webhook missed on a row outside
+ * that queue is a row no pass asked about. That is what this one is for.
+ *
+ * The status class is stated as the complement of the first pass's, not as a second list, so
+ * the two cannot overlap: a row is asked by exactly one pass, and a pass only ever marks the
+ * rows its own where matched. That is what makes sharing `sweepAttemptedAt` safe - neither
+ * pass can push the other's rows back, because neither marks a row the other reads.
+ *
+ * The page size is the same 25 as the first pass, and it is a bound rather than a measurement:
+ * there is no data behind it. What makes it revisitable is the depth every run logs - the
+ * number of rows this where matches in total, not only the number taken - so a queue that is
+ * falling behind says so instead of just taking a week to come round.
+ */
+export const disputeStampSweepOutsideQueueWhere = () => {
+  const { refundStatus: _queued, AND, ...rest } = disputeStampSweepWhere();
+  return {
+    ...rest,
+    // The complement goes in the same AND array as the pass's other clauses, never as a second
+    // top-level AND, because a second AND replaces the first rather than joining it.
+    AND: [
+      ...(AND as Record<string, unknown>[]),
+      {
+        // Three arms, and the third is not decoration: this codebase writes an explicit null
+        // refundStatus (order-cancel.ts:165, the lost-chargeback cancel, the abandoned-refund
+        // close), and on this client `notIn` does not match an explicit null any more than it
+        // matches an absent field - the repo measures both as 0 matches in
+        // optional-column-filters.spec.ts. Named apart from the notIn, a null row is asked by
+        // this pass; left to the notIn alone it would be asked by neither pass, forever.
+        OR: [
+          { refundStatus: { notIn: [...QUEUED_REFUND_STATUSES] } },
+          ...unset("refundStatus").OR,
+        ],
+      },
+    ],
+  };
+};
 
 /**
  * One page of rows to ask about: the ones no run has asked yet, then the ones asked
@@ -129,9 +201,10 @@ export const disputeStampSweepWhere = () => ({
  */
 const disputeStampSweepPage = async (
   deps: DisputeStampSweepDeps,
-  page: number
+  page: number,
+  where: () => Record<string, any> = disputeStampSweepWhere
 ): Promise<DisputeStampSweepOrder[]> => {
-  const { AND, ...rest } = disputeStampSweepWhere();
+  const { AND, ...rest } = where();
   const absence = AND as Record<string, unknown>[];
 
   const neverAsked = await deps.orders.findMany({
@@ -207,16 +280,44 @@ const disputeReader = (deps: DisputeStampSweepDeps): DisputeStampSweepDeps["disp
  * it. The handler's win arm clears exactly this stamp (`chargebackWinClearData`), so a
  * sweep that wrote it would be writing what the handler takes off.
  */
+export type DisputeStampSweepPass = {
+  page?: number;
+  /** The rows this pass asks about. Defaults to the queued refund class. */
+  where?: () => Record<string, any>;
+  /** What the pass is, in its own log line. The two passes are read side by side. */
+  label?: string;
+};
+
 export const stampDisputesTheWebhookMissed = async (
   deps: DisputeStampSweepDeps,
-  options: { page?: number } = {}
-): Promise<{ looked: number; stamped: number; asked: number; won: number; failed: number }> => {
+  options: DisputeStampSweepPass = {}
+): Promise<{
+  looked: number;
+  stamped: number;
+  asked: number;
+  won: number;
+  failed: number;
+  depth: number;
+}> => {
   const page = options.page ?? DISPUTE_STAMP_SWEEP_PAGE;
+  const where = options.where ?? disputeStampSweepWhere;
+  const label = options.label ?? "queued refund rows";
   const now = deps.now ? deps.now() : new Date();
   const disputes = disputeReader(deps);
 
-  const queued = await disputeStampSweepPage(deps, page);
-  if (queued.length === 0) return { looked: 0, stamped: 0, asked: 0, won: 0, failed: 0 };
+  // How deep this pass's own queue is, every run, whether or not the page is full. The page
+  // size is a bound chosen without data; this number is what turns it into something a week
+  // of runs can revise, because a pass that takes its page out of a queue growing faster than
+  // it drains shows up here as a number going up rather than as rows that quietly age.
+  const depth = await deps.orders.count({ where: where() });
+
+  const queued = await disputeStampSweepPage(deps, page, where);
+  if (queued.length === 0) {
+    deps.logger.info(
+      `[dispute-stamp-sweep] ${label}: ${depth} candidate row(s) in total, none on this page; nothing to ask.`
+    );
+    return { looked: 0, stamped: 0, asked: 0, won: 0, failed: 0, depth };
+  }
 
   // The provider is asked once per payment: orders of one intent share their disputes,
   // and a stamp is written by the payment, so one answer covers every order on it.
@@ -328,7 +429,25 @@ export const stampDisputesTheWebhookMissed = async (
   }
 
   deps.logger.info(
-    `[dispute-stamp-sweep] ${queued.length} queued refund row(s), ${asked} payment(s) asked (${failed} unreadable), ${stamped} order(s) stamped, ${won} payment(s) whose dispute was won.`
+    `[dispute-stamp-sweep] ${label}: ${depth} candidate row(s) in total, ${queued.length} on this page, ${asked} payment(s) asked (${failed} unreadable), ${stamped} order(s) stamped, ${won} payment(s) whose dispute was won.`
   );
-  return { looked: queued.length, stamped, asked, won, failed };
+  return { looked: queued.length, stamped, asked, won, failed, depth };
 };
+
+/**
+ * The second pass: the rows the first pass cannot see, asked by the same body.
+ *
+ * Its where is the complement of the first pass's status class, so the two are disjoint by
+ * construction and each pass only marks rows its own where matched - neither pushes the
+ * other's rows back on the shared `sweepAttemptedAt`. Same page, same provider question, same
+ * stamp, its own log line and its own depth.
+ */
+export const stampDisputesOutsideTheRefundQueue = (
+  deps: DisputeStampSweepDeps,
+  options: DisputeStampSweepPass = {}
+) =>
+  stampDisputesTheWebhookMissed(deps, {
+    ...options,
+    where: disputeStampSweepOutsideQueueWhere,
+    label: "rows outside the refund queue",
+  });

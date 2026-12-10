@@ -33,6 +33,7 @@ import {
 } from '../utils/recovery-email-filters';
 import { PENDING_REFUND_SELECT, settlePendingRefund, type PendingRefundOrder, type SettleRefundDeps } from '../utils/settle-pending-refund';
 import {
+  stampDisputesOutsideTheRefundQueue,
   stampDisputesTheWebhookMissed,
   type DisputeStampSweepDeps,
 } from '../utils/dispute-stamp-sweep';
@@ -1205,18 +1206,31 @@ export const runDisputeStampSweepJob = async (
       disputes: deps.disputes as DisputeStampSweepDeps['disputes'],
       logger: deps.logger,
     });
+    // The second pass, over the status class the first one cannot see. Its where is the
+    // complement of the first pass's, so the two are disjoint and neither marks a row the
+    // other reads; it is the same body, its own page, its own depth.
+    const outside = await stampDisputesOutsideTheRefundQueue({
+      orders: deps.orders,
+      disputes: deps.disputes as DisputeStampSweepDeps['disputes'],
+      logger: deps.logger,
+    });
     // A page whose every ask the provider refused read nothing and stamped nothing. The
     // rows keep their place and the next run asks again, so the sweep keeps its schedule,
     // but the run is not a success: recorded as one, a provider that has stopped answering
     // reads on the dashboard exactly like a sweep with nothing to stamp. The throw is what
     // records it, because the run's status is the only thing the dashboard reads - a
     // `failed` field in the details is a number nothing looks at.
-    if (swept.asked > 0 && swept.failed === swept.asked) {
+    const asked = swept.asked + outside.asked;
+    const failed = swept.failed + outside.failed;
+    if (asked > 0 && failed === asked) {
       throw new Error(
-        `[order-lifecycle] every one of the ${swept.asked} payment(s) on this page could not be read, so nothing was stamped and none of the ${swept.looked} queued refund row(s) was answered for. The rows keep their place and the next run asks again.`
+        `[order-lifecycle] every one of the ${asked} payment(s) asked across both passes could not be read, so nothing was stamped and none of the ${swept.looked + outside.looked} row(s) on the two pages was answered for. The rows keep their place and the next run asks again.`
       );
     }
-    return { details: { ...swept } };
+    // The first pass's counts at the top and the second pass beside them, each with the depth
+    // of its own queue: a pass that is falling behind says so in the record and not only in
+    // the log.
+    return { details: { ...swept, secondPass: { ...outside } } };
   } catch (error: any) {
     // The read or the write failing leaves every row where it was and the next run to try
     // again. It is thrown on rather than turned into details, because `trackedRun` records

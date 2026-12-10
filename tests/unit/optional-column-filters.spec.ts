@@ -55,6 +55,10 @@ import {
   orphanedFeeWriteWhere,
   sessionSplitRowsWhere,
 } from "../../apps/order-service/src/utils/platform-fee-repair-filters";
+import {
+  disputeStampSweepOutsideQueueWhere,
+  disputeStampSweepWhere,
+} from "../../apps/order-service/src/utils/dispute-stamp-sweep";
 import { RESERVATION_REFUND_STATES } from "@packages/utils/seller-ledger";
 
 // Every `{ field: null }` arm has to be paired with `{ field: { isSet: false } }`
@@ -550,5 +554,44 @@ describe("the claim a hand refund's notice is sent under", () => {
       refundStatus: "manual_pending",
       AND: [unset("refundNotifiedAt")],
     });
+  });
+});
+
+describe("the second dispute-stamp pass's status class", () => {
+  // The second pass asks about the rows the first one cannot see, and its status arm is
+  // written as the complement of the first pass's rather than as a second list, so the two
+  // classes cannot overlap: a row is asked by exactly one pass, and each pass only marks
+  // rows its own where matched. That is the whole reason the two can share
+  // `sweepAttemptedAt` without pushing each other's rows back.
+  it("asks for every status outside the queued class, and for an absent column as well", () => {
+    const outside: any = disputeStampSweepOutsideQueueWhere();
+    const queued: any = disputeStampSweepWhere();
+
+    expect(queued.refundStatus).toEqual({
+      in: ["manual", "manual_pending", "pending"],
+    });
+    expect(outside.refundStatus).toBeUndefined();
+    // No second top-level AND: a second one would replace the pass's own absence arms.
+    expect(outside.OR).toBeUndefined();
+    // The complement is the last member of the same AND array, and it names an explicit null
+    // beside the notIn. `notIn` matches neither an absent field nor an explicit null on this
+    // client, and this codebase writes the null (order-cancel.ts:165, the lost-chargeback
+    // cancel, the abandoned-refund close), so without that arm such a row is asked by neither
+    // pass at all.
+    expect(outside.AND).toEqual([
+      ...queued.AND,
+      {
+        OR: [
+          { refundStatus: { notIn: ["manual", "manual_pending", "pending"] } },
+          { refundStatus: null },
+          { refundStatus: { isSet: false } },
+        ],
+      },
+    ]);
+    expect(bareNullArms(outside)).toEqual([]);
+    // `NOT: { refundStatus: { in: [...] } }` matches no row when the field is absent, which is
+    // the spelling this clause must never grow back (the same check sellerLedgerReversalWhere's
+    // case makes on its own selection).
+    expect(JSON.stringify(outside)).not.toContain('"NOT"');
   });
 });

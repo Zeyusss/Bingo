@@ -57,7 +57,7 @@ const makeDeps = (overrides: Record<string, unknown> = {}) => {
   const updateMany = jest.fn().mockResolvedValue({ count: 0 });
   const logger = { info: jest.fn(), warning: jest.fn(), error: jest.fn() };
   return {
-    orders: { findMany, updateMany },
+    orders: { findMany, updateMany, count: jest.fn().mockResolvedValue(0) },
     disputes: { list: jest.fn().mockResolvedValue({ data: [] }) },
     logger,
     ...overrides,
@@ -96,7 +96,7 @@ describe("the dispute stamp sweep job", () => {
     // A provider that has stopped answering reads on the dashboard exactly like a sweep with
     // nothing to stamp unless the run itself is recorded as a failure.
     await expect(runDisputeStampSweepJob(deps as any)).rejects.toThrow(
-      /every one of the 2 payment\(s\) on this page could not be read/
+      /every one of the 2 payment\(s\) asked across both passes could not be read/
     );
     // Both rows were asked about and left, so both keep their place: the mark is the only
     // write, and it was made before the run was called a failure.
@@ -123,6 +123,8 @@ describe("the dispute stamp sweep job", () => {
 
     // One payment was answered for, so the run did work and is not a failure; the count says
     // one ask was refused.
-    expect(outcome).toEqual({ details: { looked: 2, stamped: 1, asked: 2, won: 0, failed: 1 } });
+    expect(outcome.details).toMatchObject({ looked: 2, stamped: 1, asked: 2, won: 0, failed: 1 });
+    // The second pass ran as well and had nothing of its own to ask about.
+    expect((outcome.details as any).secondPass).toMatchObject({ asked: 0, stamped: 0, depth: 0 });
   });
 });
