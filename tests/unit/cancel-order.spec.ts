@@ -376,9 +376,9 @@ describe("cancelOrder", () => {
     const { res } = await run({ ...baseOrder, status: "Paid", paymentMethod: "Credit Card", couponCode: "SAVE10" });
 
     expect(res.status).toHaveBeenCalledWith(502);
-    // the cancel gave the use back
+    // the cancel gave the use back, off the coupon row the use names
     expect(tx.discount_codes.updateMany).toHaveBeenCalledWith({
-      where: { discountCode: "SAVE10", usedCount: { gte: 1 } },
+      where: { id: "code-1", usedCount: { gte: 1 } },
       data: { usedCount: { decrement: 1 } },
     });
     // and the undo takes it up again, on the code it came from
@@ -881,10 +881,13 @@ describe("cancelOrder", () => {
 
     await run({ ...baseOrder, status: "Paid", paymentMethod: "Credit Card", couponCode: "SAVE10" });
 
+    // One row, one use, one floor: the first row's decrement misses, so its
+    // floor runs, and the second row's decrement then takes the counter down.
     const giveBack = tx.discount_codes.updateMany.mock.calls[0][0];
-    expect(giveBack.where).toEqual({ discountCode: "SAVE10", usedCount: { gte: 2 } });
+    expect(giveBack.where).toEqual({ id: "code-1", usedCount: { gte: 1 } });
+    expect(giveBack.data).toEqual({ usedCount: { decrement: 1 } });
     const floor = tx.discount_codes.updateMany.mock.calls[1][0];
-    expect(floor.where).toEqual({ discountCode: "SAVE10", usedCount: { lt: 2 } });
+    expect(floor.where).toEqual({ id: "code-1", usedCount: { lt: 1 } });
     expect(floor.data).toEqual({ usedCount: 0 });
     expect(tx.coupon_redemptions.deleteMany).toHaveBeenCalled();
     expect(tx.coupon_user_usage.updateMany).toHaveBeenCalled();

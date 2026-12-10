@@ -126,13 +126,17 @@ describe("the undo restores only the redemption rows this cancel deleted", () =>
     // The undo was handed one row: the one this cancel deleted.
     expect(tx.coupon_redemptions.findFirst).toHaveBeenCalledTimes(1);
     expect(tx.coupon_redemptions.create).toHaveBeenCalledTimes(1);
+    // The row goes back as itself: its own id, and the key it carried - none,
+    // because it was written before dedupeKey existed. Computing a key here
+    // would give a legacy duplicate the same key as its sibling, which the
+    // partial unique index refuses and a transaction cannot recover from.
     expect(tx.coupon_redemptions.create).toHaveBeenCalledWith({
       data: {
+        id: "redemption-1",
         couponId: "code-1",
         userId: "user-1",
         orderId: oid,
         createdAt: new Date("2026-01-01"),
-        dedupeKey: `o:${oid}|u:user-1|c:code-1`,
       },
     });
     // A second name in the released list would be walked and skipped with this

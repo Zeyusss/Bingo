@@ -22,7 +22,7 @@ import { hasRefundOnRecord } from "../../utils/refund-on-record";
 import { stampedOrderStatuses } from "../../utils/reconciliation-statuses";
 import { heldUnitsByProduct, releaseReservation } from "../../utils/stock-reservation";
 import { couponLimitRefusal, giveBackCouponUse, retakeCouponUse } from "../../utils/coupon-claim";
-import { redemptionAlreadyRecorded, redemptionDedupeKey } from "../../utils/coupon-redemption";
+import { redemptionDedupeKey } from "../../utils/coupon-redemption";
 import { settledMarkerFor } from "../../utils/order-refund-record";
 import { recordReconciliation, refundIsUnsettled } from "../../utils/reconciliation-queue";
 import { unset } from "@packages/libs/mongo/unset";
@@ -4324,24 +4324,30 @@ export const resolveDeliveryDispute = async (
               // take the counter below zero, where no limit stops the code being
               // used again. The guard is a floor, not a fix: the duplicate row is
               // the root cause.
-              const givenBack = await tx.discount_codes.updateMany({
-                where: { discountCode: order.couponCode, usedCount: { gte: removedCount } },
-                data: { usedCount: { decrement: removedCount } },
-              });
-              if (givenBack.count === 0) {
-                // The counter held less than this order's rows, so it cannot pay
-                // back that many. Zero is the lowest it can honestly be. Read on
-                // the way out too: a floor that matches nothing is a counter
-                // already at zero or a code row that is gone, and both are worth
-                // saying rather than assuming.
-                const floored = await tx.discount_codes.updateMany({
-                  where: { discountCode: order.couponCode, usedCount: { lt: removedCount } },
-                  data: { usedCount: 0 },
+              // One row, one use, each taken off the coupon row that use names,
+              // by id. Not by the code text: the text can be released by a
+              // delete and taken by a new row, and a decrement that went by text
+              // would then pay a use back to a code this order never used.
+              for (const row of removedRows) {
+                const givenBack = await tx.discount_codes.updateMany({
+                  where: { id: row.couponId, usedCount: { gte: 1 } },
+                  data: { usedCount: { decrement: 1 } },
                 });
-                if (floored.count === 0) {
-                  logger.warning(
-                    `Cancelling order ${order.id}: ${removedCount} redemption row(s) for coupon ${order.couponCode} were given back, but the counter matched nothing to floor, so it was already zero or the code row is gone.`,
-                  );
+                if (givenBack.count === 0) {
+                  // The counter held less than this row, so it cannot pay back.
+                  // Zero is the lowest it can honestly be. Read on the way out
+                  // too: a floor that matches nothing is a counter already at
+                  // zero or a code row that is gone, and both are worth saying
+                  // rather than assuming.
+                  const floored = await tx.discount_codes.updateMany({
+                    where: { id: row.couponId, usedCount: { lt: 1 } },
+                    data: { usedCount: 0 },
+                  });
+                  if (floored.count === 0) {
+                    logger.warning(
+                      `Cancelling order ${order.id}: redemption row ${row.id} for coupon ${order.couponCode} (${row.couponId}) was given back, but its counter matched nothing to floor, so it was already zero or the code row is gone.`,
+                    );
+                  }
                 }
               }
               // The row is the coupon's record; the allowance is what the
@@ -6056,7 +6062,15 @@ export const cancelOrder = async (
       e?.code === "P2034" || /WriteConflict|TransientTransactionError/i.test(String(e?.message ?? e));
     type Claim = {
       salesRestored: Set<string>;
-      releasedRedemptions: { couponId: string; createdAt: Date }[];
+      // One entry per redemption row the cancel deleted, carrying the row's own
+      // id and key: the undo puts back the rows that were released, not one row
+      // per coupon, and it needs both to do that.
+      releasedRedemptions: {
+        id: string;
+        couponId: string;
+        createdAt: Date;
+        dedupeKey: string | null;
+      }[];
     };
     let claimed: Claim | false;
     try {
@@ -6276,16 +6290,24 @@ export const cancelOrder = async (
                 orderId: order.id,
                 sessionId: order.sessionId,
               });
-              const alreadyThere = await redemptionAlreadyRecorded({
-                tx,
-                couponId: row.couponId,
-                userId: order.userId,
-                dedupeKey,
-                orderId: order.id,
+              // Asked by the released row's own id first, because that is the row
+              // this is putting back: the cancel gave back one use per row it
+              // deleted, so a second released row for the same coupon is a second
+              // use the buyer had, and asking only the derived key let the first
+              // restored row answer for it. That is how a cancel that released two
+              // came back as one.
+              //
+              // A second undo is still refused: the first one restored this id, so
+              // this finds it. The key is read too, for the case it names a row
+              // this id does not - a completion that wrote the use while the order
+              // sat cancelled would be one.
+              const alreadyThere = await tx.coupon_redemptions.findFirst({
+                where: { OR: [{ id: row.id }, { dedupeKey }] },
+                select: { id: true },
               });
               if (alreadyThere) {
                 logger.warning(
-                  `Undoing the cancellation of order ${order.id}: the redemption row for coupon ${order.couponCode ?? row.couponId} (${row.couponId}) was already there, so no second row was written and its use was not counted again. Path: redemption row already present.`,
+                  `Undoing the cancellation of order ${order.id}: the redemption row ${row.id} for coupon ${order.couponCode ?? row.couponId} (${row.couponId}) was already there, so no second row was written and its use was not counted again. Path: redemption row already present.`,
                 );
                 continue;
               }
@@ -6343,11 +6365,21 @@ export const cancelOrder = async (
               // code again on the order that was just restored.
               await tx.coupon_redemptions.create({
                 data: {
+                  // The id it had when the cancel released it. That is what makes
+                  // this the same row rather than a new one, and what makes a
+                  // second undo a no-op instead of a second use.
+                  id: row.id,
                   couponId: row.couponId,
                   userId: order.userId,
                   orderId: order.id,
                   createdAt: row.createdAt,
-                  dedupeKey,
+                  // The key it carried, not one computed now. A row written before
+                  // the column existed has none and cannot be given one
+                  // (coupon-redemption.ts), and giving the second row of a legacy
+                  // pair the first one's key is a duplicate the partial index
+                  // refuses - inside a transaction, which aborts the whole undo
+                  // rather than raising something this loop could carry on from.
+                  ...(row.dedupeKey ? { dedupeKey: row.dedupeKey } : {}),
                 },
               });
               // The restored row is a use the buyer holds again, so the
