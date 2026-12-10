@@ -3677,7 +3677,7 @@ type LineFor<A extends OrderAudience> = ByAudience<
 type ItemFor<A extends OrderAudience> = ByAudience<
   typeof ORDER_ITEM_VIEW,
   typeof ORDER_ITEM_VIEW & { personalizationData: true },
-  typeof ORDER_ITEM_VIEW
+  typeof ORDER_ITEM_VIEW & { id: true }
 >[A];
 
 type RefundFor<A extends OrderAudience> = ByAudience<
@@ -3704,11 +3704,24 @@ export const orderLineView = <A extends OrderAudience>(audience: A): LineFor<A> 
     : {}),
 }) as LineFor<A>;
 
-/** The line-item fields, and the personalisation only the seller has to make. */
+/**
+ * The line-item fields, and the one field an audience needs beyond them.
+ *
+ * The seller gets the personalisation, because they make the item. The admin gets the
+ * line's own id, because a case decision names the lines a refund gives back
+ * (`lineIds`, case-rules.ts allocateDecisionLines) and the admin's form cannot name a
+ * line it was never given. It goes on the admin arm of this per-audience projection and
+ * not into ORDER_ITEM_VIEW: that shared view is the buyer's and the seller's payload
+ * too, and an internal line id in front of a buyer is a widening of an external
+ * surface for an internal need. The buyer's and the seller's payloads are unchanged,
+ * and tests/unit/admin-order-line-id.spec.ts pins all three arms.
+ */
 export const orderItemView = <A extends OrderAudience>(audience: A): ItemFor<A> =>
   (audience === "seller"
     ? { ...ORDER_ITEM_VIEW, personalizationData: true }
-    : { ...ORDER_ITEM_VIEW }) as ItemFor<A>;
+    : audience === "admin"
+      ? { ...ORDER_ITEM_VIEW, id: true }
+      : { ...ORDER_ITEM_VIEW }) as ItemFor<A>;
 
 // The refund figures the seller's own order page prints (row 1222).
 //
