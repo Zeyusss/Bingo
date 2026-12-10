@@ -18,7 +18,6 @@ import { formatEgp } from "@packages/utils/currency";
 import {
   coolingSentence,
   destinationVerificationWait,
-  withdrawalAvailabilityRefusal,
 } from "@packages/utils/seller-payout-destinations";
 import { isRetiredDestination } from "@packages/utils/seller-payout-retired";
 import { withdrawalCeiling } from "@packages/utils/seller-withdrawal-ceiling";
@@ -496,6 +495,18 @@ export const shortfallSentenceOf = (input: { owedMinor: number; heldMinor: numbe
   return `You are ${owed} short: more has come off your balance than your orders have earned, and ${held} of your earnings is on hold while we settle a case on one of your orders. The movements below show the rest, and the held part comes back if the case goes your way.`;
 };
 
+// What the closed panel says, and why it is not the route's refusal.
+//
+// The panel used to print WITHDRAWALS_CLOSED_REASON verbatim. Its last sentence - "Nothing has
+// been requested and nothing has been held" - is true where the constant belongs, in a refusal
+// of one attempt. Printed as a standing panel it describes the whole account, and the balance
+// card directly above it can say the opposite: a case hold comes from the ledger, not from a
+// withdrawal request, so "450.00 EGP is on hold" and "nothing has been held" can be on one
+// screen at once. The constant keeps its sentence, because the refusal is the surface that has
+// to be exact about what a request did and did not do; this panel says only what it can see.
+export const CLOSED_PANEL_SENTENCE =
+  "The balance above is the most you could be owed, not money you can take out yet. The wallet still has to record refunds and chargebacks as they happen, so part of it may already be gone or held.";
+
 const availableClauseOf = (
   bucket: AvailableBucket,
   amount: string,
@@ -967,11 +978,11 @@ const WithdrawalsPage = () => {
         {!open ? (
           <div className="mt-4 flex items-start gap-3 rounded-xl bg-gray-50 p-4 text-sm text-gray-600 ring-1 ring-gray-200">
             <Lock className="mt-0.5 h-4 w-4 flex-none text-gray-400" />
-            {/* The server's own reason, not a sentence written here. It said "the button below
-                turns on the day payouts open" and there is no such day: the gate is a constant
-                with nothing in the tree that turns it on. The route refuses with this sentence,
-                so printing it keeps the page and the refusal from ever disagreeing. */}
-            <p>{withdrawalAvailabilityRefusal()}</p>
+            {/* This panel's own sentence, not the route's refusal. It said "the button below turns
+                on the day payouts open" and there is no such day: the gate is a constant with
+                nothing in the tree that turns it on. The refusal's own words belong in the
+                refusal - see CLOSED_PANEL_SENTENCE for why they cannot stand here. */}
+            <p>{CLOSED_PANEL_SENTENCE}</p>
           </div>
         ) : null}
 
