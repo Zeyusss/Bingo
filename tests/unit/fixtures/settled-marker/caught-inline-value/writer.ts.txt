@@ -1,0 +1,4 @@
+// A plain value in the data of a write. No operator to spot: the call is the evidence.
+export const zeroTheMarker = async (tx: any, orderId: string) => {
+  await tx.orders.updateMany({ where: { id: orderId }, data: { refundSettledMinor: 0 } });
+};

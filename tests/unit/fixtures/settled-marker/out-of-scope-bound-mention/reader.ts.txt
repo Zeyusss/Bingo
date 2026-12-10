@@ -1,0 +1,7 @@
+// A data-shaped object bound to a variable that never reaches a write call. This is a
+// mention, not a write, and the rule has to tell them apart: the reviewer's own mutation
+// was this shape, and a check that flagged it would report the word rather than the act.
+export const describeTheShape = () => {
+  const shape = { data: { refundSettledMinor: 7 } };
+  return Object.keys(shape.data).length;
+};

@@ -1,0 +1,7 @@
+// The raw document path, where no Prisma call name appears.
+export const bumpTheMarker = async (tx: any, orderId: string) => {
+  await tx.$runCommandRaw({
+    update: "orders",
+    updates: [{ q: { _id: { $oid: orderId } }, u: { $inc: { refundSettledMinor: 100 } }, multi: false }],
+  });
+};

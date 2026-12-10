@@ -327,6 +327,30 @@ jobs:
       - name: Money figures in tests come from the function that owns them
         run: node scripts/money-figure-check.js --strict
 
+      # The order's settled refund figure is written in exactly one place, and this fails
+      # when that stops being true.
+      #
+      # `refundSettledMinor` is the money that actually moved back, and a hand payout, a
+      # reopen and the wallet all price from it. Its design rests on one writer:
+      # order-refund-record's settledMarkerFor raises it by what moved and never to a
+      # total. A second write, in a file with no reason to know the rule exists, is how the
+      # latching defect happened - a marker recording money that had not moved, which
+      # nothing could clear and which refused every later clean reservation on the order.
+      #
+      # It reads source rather than tests: a property assignment named refundSettledMinor
+      # that carries an update operator, sits under a write call's data, is bound to a
+      # variable that reaches one, or is returned as a patch. A select, and a value handed
+      # to a function that does not write, are reads and are not reported.
+      #
+      # The allow-list holds the one writer's two statements, each keyed on the statement
+      # rather than on the function, so a third write inside it is a finding rather than
+      # something an entry covers. An entry that matches no write fails the run, which is
+      # how an edit to either one shows up here instead of passing as silence. What it does
+      # not read is in the script's header: a patch built in one file and spread into a
+      # write in another, a helper that builds the data object itself, and computed keys.
+      - name: The settled refund marker is written in one place
+        run: node scripts/check-settled-marker-one-way.js --strict
+
       # Required, not advisory. The defect this catches is exactly the one that
       # bit us with CONTACT_INBOX_EMAIL: the code refuses to run without the
       # variable and neither .env.example nor DEPLOY.md mentions it, so a fresh

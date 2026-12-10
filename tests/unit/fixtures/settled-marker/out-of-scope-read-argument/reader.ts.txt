@@ -1,0 +1,4 @@
+// A value handed to a function that does not write: orders.ts:2773 does exactly this
+// with settledMinorOf, and flagging it would teach the next reader to ignore the check.
+export const priceIt = (row: any, status: string | null, refundedMinor: number) =>
+  settledMinorOf({ refundSettledMinor: row.refundSettledMinor ?? null, refundStatus: status, refundedMinor });

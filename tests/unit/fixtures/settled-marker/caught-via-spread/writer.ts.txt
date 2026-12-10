@@ -1,0 +1,5 @@
+// The same patch, spread into a data object the call builds itself.
+export const zeroTheMarker = async (tx: any, orderId: string) => {
+  const patch = { refundSettledMinor: 0 };
+  await tx.orders.updateMany({ where: { id: orderId }, data: { ...patch, refundNote: null } });
+};

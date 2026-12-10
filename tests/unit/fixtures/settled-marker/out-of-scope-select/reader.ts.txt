@@ -1,0 +1,3 @@
+// A select is a read, and the column is selected all over the tree.
+export const readTheMarker = async (tx: any, orderId: string) =>
+  tx.orders.findUnique({ where: { id: orderId }, select: { refundSettledMinor: true, refundStatus: true } });

@@ -1,0 +1,4 @@
+// A decrement anywhere but the one writer: the shape a "release the marker" fix takes.
+export const lowerTheMarker = async (tx: any, orderId: string) => {
+  await tx.orders.updateMany({ where: { id: orderId }, data: { refundSettledMinor: { decrement: 100 } } });
+};

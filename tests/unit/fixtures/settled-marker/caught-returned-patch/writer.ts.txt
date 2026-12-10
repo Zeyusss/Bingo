@@ -1,0 +1,4 @@
+// A function that returns the patch its callers spread into data. This is the shape the
+// one allowed writer has, and the reason the decision to write is read here rather than
+// at the spread.
+export const markerFor = (amountMinor: number) => ({ refundSettledMinor: amountMinor });

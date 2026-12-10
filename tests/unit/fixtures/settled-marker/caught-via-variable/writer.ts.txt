@@ -1,0 +1,5 @@
+// The patch is built first and passed whole, so the property is not inside the call.
+export const zeroTheMarker = async (tx: any, orderId: string) => {
+  const patch = { refundSettledMinor: 0, refundSettledAt: new Date() };
+  await tx.orders.updateMany({ where: { id: orderId }, data: patch });
+};

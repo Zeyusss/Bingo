@@ -1,0 +1,4 @@
+// A quoted key, which reads the same to the server and differently to a grep.
+export const zeroTheMarker = async (tx: any, orderId: string) => {
+  await tx.orders.updateMany({ where: { id: orderId }, data: { "refundSettledMinor": 0 } });
+};
