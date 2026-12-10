@@ -9,6 +9,8 @@ import { parseCorsOrigins } from "@packages/utils/cors-origins";
 // runtime 403 nobody can explain.
 requireEnv("DATABASE_URL", "ACCESS_TOKEN_SECRET", "REFRESH_TOKEN_SECRET", "INTERNAL_SERVICE_TOKEN", "EMAIL_UNSUBSCRIBE_SECRET", "STRIPE_SECRET_KEY", "STRIPE_WEBHOOK_SECRET");
 
+import { assertPublicApiUrlConfigured } from "@packages/utils/unsubscribe-token";
+
 import { errorMiddleware } from '@packages/error-handler/error-middleware';
 import { createLoggingMiddleware, createErrorLoggingMiddleware } from '@packages/middleware/logging.middleware';
 import checkInternalToken from '@packages/middleware/check-internal-token';
@@ -38,6 +40,12 @@ import { assertShopRefundIndex } from "./utils/shop-refund-index";
 import { assertWithdrawalReferenceIndex } from "./utils/withdrawal-reference-index";
 import { createOrderLimiter } from './utils/create-order-limiter';
 import { parseTrustProxy } from '@packages/utils/trust-proxy';
+
+// Row 1691: the lifecycle job sends reminder mail carrying the same unsubscribe
+// link, so this service has the same boot requirement as product-service: no
+// public API URL in production means no link that can work, and that stops boot
+// rather than reaching a buyer as http://localhost:8080.
+assertPublicApiUrlConfigured();
 
 const app = express();
 

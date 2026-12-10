@@ -9,6 +9,8 @@ import { parseTrustProxy } from "@packages/utils/trust-proxy";
 // runtime 403 nobody can explain.
 requireEnv("DATABASE_URL", "ACCESS_TOKEN_SECRET", "REFRESH_TOKEN_SECRET", "INTERNAL_SERVICE_TOKEN", "EMAIL_UNSUBSCRIBE_SECRET");
 
+import { assertPublicApiUrlConfigured } from "@packages/utils/unsubscribe-token";
+
 import { installGracefulShutdown, registeredJobSpecs } from "@packages/libs/lifecycle";
 import { publishJobRegistry, publicJobRecordHealth } from "@packages/libs/job-runs";
 import express from 'express';
@@ -32,6 +34,11 @@ import swaggerUi from 'swagger-ui-express';
 import { applyExpress4Compat } from "@packages/middleware/express4-compat";
 const swaggerDocument = require('./swagger-output.json');
 
+// Row 1691: every reminder email carries an unsubscribe link, and the link is
+// built from the public API URL. A deploy that set neither PUBLIC_API_URL nor
+// NEXT_PUBLIC_SERVER_URL used to ship http://localhost:8080 in every email, which
+// a buyer discovers by clicking. Boot refuses instead, in production only.
+assertPublicApiUrlConfigured();
 
 const app = express();
 

@@ -41,6 +41,13 @@ describe("a GET that writes, and who may make it", () => {
     expect(await res.json()).toEqual({ status: "error", message: "Unsupported request origin." });
   });
 
+  it("passes a request from a page this service itself served", async () => {
+    // Same-origin is not a cross-site request whatever CORS_ORIGINS names: this
+    // is the confirm page posting back to the host that served it.
+    const res = await probe({ origin: base, "sec-fetch-site": "same-origin" });
+    expect(res.status).toBe(200);
+  });
+
   it("refuses a cross-site request that carries Sec-Fetch-Site and no Origin", async () => {
     // The branch a top-level navigation, an <img> or a prefetch exercises: Lax
     // cookies ride it, and there is no Origin header to judge.

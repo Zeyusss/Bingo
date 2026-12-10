@@ -85,10 +85,38 @@ export const isValidUnsubscribeToken = (
   return sameHex(parts[2], sign(userId, issuedAt));
 };
 
+// Where the buyer's browser can reach this API. Every reminder email carries an
+// unsubscribe link built from it, and there used to be a silent fallback to
+// http://localhost:8080 - so a deploy that set neither variable sent every buyer a
+// link to their own machine, and nothing failed until a person clicked it. A link
+// that cannot work is worse than a boot failure: the boot failure happens to us.
+//
+// PUBLIC_API_URL first because that is the name that means it; NEXT_PUBLIC_SERVER_URL
+// second because the storefront already sets it to the same host.
+export const publicApiUrl = (): string => {
+  const configured = (process.env.PUBLIC_API_URL || process.env.NEXT_PUBLIC_SERVER_URL || "")
+    .trim()
+    .replace(/\/+$/, "");
+  if (!configured) {
+    throw new Error(
+      "Neither PUBLIC_API_URL nor NEXT_PUBLIC_SERVER_URL is set, so the unsubscribe link " +
+        "would point at nothing. Set the URL a buyer's browser can reach.",
+    );
+  }
+  return configured;
+};
+
+// Called at boot by the two services that send reminder mail. Production refuses
+// to start without a public URL, so the throw above is a test-time failure rather
+// than a buyer's broken link; a local run without the variable still starts.
+export const assertPublicApiUrlConfigured = (
+  env: string | undefined = process.env.NODE_ENV,
+): void => {
+  if (env !== "production") return;
+  publicApiUrl();
+};
+
 export const unsubscribeUrlFor = (userId: string): string => {
-  const gateway =
-    process.env.PUBLIC_API_URL ||
-    process.env.NEXT_PUBLIC_SERVER_URL ||
-    "http://localhost:8080";
+  const gateway = publicApiUrl();
   return `${gateway}/product/api/abandoned-cart/unsubscribe-by-link?userId=${encodeURIComponent(userId)}&token=${unsubscribeTokenFor(userId)}`;
 };

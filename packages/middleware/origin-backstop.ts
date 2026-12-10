@@ -1,9 +1,20 @@
 import { NextFunction, Request, Response } from "express";
+import { isSameOriginRequest } from "@packages/utils/request-origin";
 
 // CSRF backstop next to the SameSite=Lax cookies: a state-changing request
 // that carries an Origin header must come from one of our own sites. API
 // clients (curl, scripts, server-to-server) send no Origin and are unaffected;
 // browsers always send one on cross-site POSTs, where a forgery dies here.
+//
+// A request whose Origin is the request's own origin passes before CORS_ORIGINS
+// is consulted, because a same-origin request is not a cross-site one and cannot
+// be a forgery: the page that sent it was served by this host. CORS_ORIGINS names
+// the *other* sites we accept (the storefront, the seller UI), so a form this API
+// rendered itself is on no list by design - and judging it against that list
+// answered 403 to every buyer who pressed the unsubscribe button in a reminder
+// email. Do not "fix" this by adding the API's own origin to CORS_ORIGINS: that
+// widens a CSRF guard to solve a same-origin problem, and it tells cors() that any
+// page on the API host may read cross-origin responses from it.
 //
 // What it does not do, so nobody reads more into it than is there:
 // - A request with no Origin header passes. That is deliberate (see above) and
@@ -30,7 +41,12 @@ export const originBackstop = (allowed: readonly string[]) => {
   const allowedOrigins = new Set(allowed.map((o) => o.trim()));
   return (req: Request, res: Response, next: NextFunction) => {
     const origin = req.headers.origin;
-    if (STATE_CHANGING_METHODS.has(req.method) && origin && !allowedOrigins.has(origin)) {
+    if (
+      STATE_CHANGING_METHODS.has(req.method) &&
+      origin &&
+      !allowedOrigins.has(origin) &&
+      !isSameOriginRequest(origin, req)
+    ) {
       return res.status(403).json({ status: "error", message: "Unsupported request origin." });
     }
     next();

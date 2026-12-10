@@ -1,5 +1,6 @@
 import { NextFunction, Request, Response } from "express";
 import { parseCorsOrigins } from "@packages/utils/cors-origins";
+import { isSameOriginRequest } from "@packages/utils/request-origin";
 
 // The check a GET that writes has to carry itself. `originBackstop` cannot cover
 // these: it passes GET whatever the Origin, because a state-changing GET was
@@ -9,8 +10,10 @@ import { parseCorsOrigins } from "@packages/utils/cors-origins";
 //
 // Three branches, each decided rather than assumed:
 // - Origin present: it must be one of CORS_ORIGINS, the same list the gateway
-//   trusts, or the request is refused. This is the branch a browser fetch from
-//   another site exercises.
+//   trusts, or it must be this request's own origin. This is the branch a browser
+//   fetch from another site exercises, and the same-origin case is the branch a
+//   form this API rendered exercises - a page we served is not a cross-site
+//   request, whatever CORS_ORIGINS happens to name.
 // - Origin absent, Sec-Fetch-Site present: refused when it says `cross-site`. A
 //   browser that omits Origin on a cross-site request still says where it came
 //   from, and that is the branch a top-level navigation, an <img> or a prefetch
@@ -31,7 +34,8 @@ export const browserOriginRefusal = (
 ): string | null => {
   const origin = req.headers.origin;
   if (origin) {
-    return allowed.includes(origin) ? null : "Unsupported request origin.";
+    if (allowed.includes(origin) || isSameOriginRequest(origin, req)) return null;
+    return "Unsupported request origin.";
   }
   const site = req.headers["sec-fetch-site"];
   if (typeof site === "string" && site.toLowerCase() === "cross-site") {

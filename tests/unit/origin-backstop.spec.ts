@@ -70,6 +70,29 @@ describe("origin backstop", () => {
     }
   });
 
+  it("lets a form the API itself served post back, which is not a cross-site request", async () => {
+    // The unsubscribe confirm page is rendered from the public API URL and posts
+    // to it, so the browser sends the API's own origin - a host CORS_ORIGINS does
+    // not name, because that list holds the *other* sites we accept. This is the
+    // click every buyer made that used to be answered 403.
+    const res = await send("POST", "/proxied/x", base);
+    expect(res.status).toBe(200);
+    expect(hits).toEqual(["POST /x"]);
+  });
+
+  it("treats the same host over the other scheme as same-origin, because TLS may end at the proxy", async () => {
+    // Behind TLS termination the socket is http while the browser's Origin says
+    // https; a scheme comparison would refuse every same-origin form there.
+    const httpsOwn = base.replace(/^http:/, "https:");
+    expect((await send("POST", "/proxied/x", httpsOwn)).status).toBe(200);
+  });
+
+  it("still refuses another port on the same host, and a name that only ends with ours", async () => {
+    const otherPort = base.replace(/:\d+$/, ":9");
+    expect((await send("POST", "/proxied/x", otherPort)).status).toBe(403);
+    expect((await send("POST", "/proxied/x", "https://shop.example.com.evil.example")).status).toBe(403);
+  });
+
   it("does not look at GET: a state change on a GET is outside this check", async () => {
     expect((await send("GET", "/proxied/x", "https://evil.example")).status).toBe(200);
   });
