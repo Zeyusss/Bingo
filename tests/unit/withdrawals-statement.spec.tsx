@@ -1,6 +1,6 @@
 import { SELLER_ENTRY } from "../../packages/utils/seller-ledger";
 import {
-  dayLabelOf,
+  pageDayOf,
   statementAmountOf,
   statementLabelOf,
   statementNoteOf,
@@ -36,16 +36,19 @@ describe("statementLabelOf", () => {
   });
 });
 
-describe("dayLabelOf", () => {
-  it("reads the calendar day off the stored string, whatever zone the reader is in", () => {
-    expect(dayLabelOf("2026-12-15T22:30:00.000Z")).toBe("15 Dec 2026");
-    expect(dayLabelOf("2026-01-01T00:00:00.000Z")).toBe("1 Jan 2026");
+describe("pageDayOf", () => {
+
+  it("reads the shop's day, not the reader's", () => {
+    // The unit suite starts in UTC, so a formatter that followed the reader would answer
+    // 15 Dec. The shop is Cairo, where the stamp is the day after the UTC one.
+    expect(pageDayOf("2026-12-15T22:30:00.000Z")).toBe("16 Dec 2026");
+    expect(pageDayOf("2026-01-01T00:00:00.000Z")).toBe("1 Jan 2026");
   });
 
   it("says nothing rather than a wrong day", () => {
-    expect(dayLabelOf("not a date")).toBe("");
-    expect(dayLabelOf(null)).toBe("");
-    expect(dayLabelOf("2026-13-40T00:00:00.000Z")).toBe("");
+    expect(pageDayOf("not a date")).toBe("");
+    expect(pageDayOf(null)).toBe("");
+    expect(pageDayOf("2026-13-40T00:00:00.000Z")).toBe("");
   });
 });
 

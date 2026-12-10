@@ -1,5 +1,14 @@
 // Fast unit tests that mock Prisma, Redis and Stripe. No database needed.
 // Run with: npm run test:unit
+//
+// The suite runs in UTC. A date spec has to be protected by the test rather than by the
+// machine it happens to run on: this box is Africa/Cairo and CI is UTC, so a spec that
+// silently used the reader's zone passed here and meant nothing there. Setting the zone
+// here rather than as a prefix in the npm script, because a prefix binds to the single
+// command it precedes - `TZ=UTC check.js && jest` left jest in the machine's zone - and
+// because every invocation loads this file, including a single spec run by hand. Workers
+// are forked after the config loads and inherit it.
+process.env.TZ = "UTC";
 module.exports = {
   testEnvironment: "node",
   roots: ["<rootDir>/tests/unit"],

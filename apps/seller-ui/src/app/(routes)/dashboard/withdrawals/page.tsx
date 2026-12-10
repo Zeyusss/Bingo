@@ -50,22 +50,40 @@ export type StatementRow = {
   orderId?: string | null;
 };
 
-const MONTHS = [
-  "Jan", "Feb", "Mar", "Apr", "May", "Jun",
-  "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-];
-
 /**
- * The calendar day a stored timestamp names, read off the string itself.
+ * The shop's civil day, through the reader the tree already owns.
  *
- * Deliberately not `new Date(...).toLocaleDateString()`: that shifts the day by the reader's
- * zone, so one ledger row would read as two different days for two sellers looking at it.
+ * There were two readers on this page. `when()` formatted the request's day in the runtime's
+ * zone and `dayLabelOf` read every other day off the stored string, so one screen could show
+ * one request as two different days: a row stamped 2026-12-10T22:30Z is 00:30 on 11 December
+ * in Cairo, and the request cell said 11 Dec while the paid row's settled line beside it said
+ * 10 Dec - the day before the request was made.
+ *
+ * The basis is the shop's civil day, `BUSINESS_TIME_ZONE`, not the reader's: a money date is a
+ * fact about the seller's account, so it must not change when the seller travels or when
+ * support reads it from a third zone. Nothing new is declared here - `day-window.ts` already
+ * states the zone and `civilDayIn` already reads a day through it, and the buyer's case page
+ * already formats through `Intl` with that zone. This page was the surface that ignored both.
+ *
+ * Through `Intl` with the zone named, never a fixed +2: Egypt observes daylight saving again,
+ * so a fixed offset is an hour wrong for half the year, and an hour is enough to move a day
+ * cell across midnight. The summer fixture in withdrawals-one-day-basis.spec.tsx is what fails
+ * on a fixed offset; a December-only test passes on one.
+ *
+ * The buyer-side twin is the case-deadline row, and it already formats through the same zone
+ * (`dateWords` in the order page's case screen). Both surfaces now share one basis rather than
+ * two, which is the answer this page owed.
  */
-export const dayLabelOf = (value?: string | null): string => {
-  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(value ?? ""));
-  if (!match) return "";
-  const month = MONTHS[Number(match[2]) - 1];
-  return month ? `${Number(match[3])} ${month} ${match[1]}` : "";
+export const pageDayOf = (value?: string | null): string => {
+  if (!value) return "";
+  const at = new Date(value);
+  if (Number.isNaN(at.getTime())) return "";
+  return new Intl.DateTimeFormat("en-GB", {
+    timeZone: BUSINESS_TIME_ZONE,
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  }).format(at);
 };
 
 /**
@@ -200,18 +218,18 @@ export const promiseLine = (
     const reason = isRetiredDestination(row.methodType) ? null : settlementWindowReasonForType(row.methodType);
     const said = reason ? `${label} ${reason}` : label;
     return {
-      text: promisedOn ? `Promised ${dayLabelOf(promisedOn)} \u00b7 ${said}` : said,
+      text: promisedOn ? `Promised ${pageDayOf(promisedOn)} \u00b7 ${said}` : said,
       overdue: false,
     };
   }
-  const dueLabel = dayLabelOf(due);
+  const dueLabel = pageDayOf(due);
   if (today > due) {
     // The approval day leads, because it is the fact the seller quotes to support: the
     // deadline on its own is the app's arithmetic, and the day it was given is theirs. No
     // "Promised" in this state - a promise in the past tense is still a promise, and the
     // point of the line is that this one is late.
     const approvedOn = civilDayOf(row.decidedAt);
-    const approvedLabel = approvedOn ? `Approved ${dayLabelOf(approvedOn)}. ` : "";
+    const approvedLabel = approvedOn ? `Approved ${pageDayOf(approvedOn)}. ` : "";
     return {
       text: `${approvedLabel}It was due by ${dueLabel} and it has not arrived. It stays approved and the amount stays set aside.`,
       overdue: true,
@@ -352,7 +370,7 @@ export const statementNoteOf = (
   if (memo) return memo;
   const lands = String(row.availableAt ?? "");
   const when = Date.parse(lands);
-  if (Number.isFinite(when) && when > now) return `Available from ${dayLabelOf(lands)}`;
+  if (Number.isFinite(when) && when > now) return `Available from ${pageDayOf(lands)}`;
   return null;
 };
 
@@ -583,10 +601,9 @@ const fetchSellerWallet = async () => {
   return { ...(body.wallet ?? body), statement: body.statement ?? body.wallet?.statement ?? [] };
 };
 
-const when = (value?: string) =>
-  value
-    ? new Date(value).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" })
-    : "—";
+// The request's day, through the same formatter as every other day on the page. A dash for a
+// row the endpoint sent no stamp for, which is a missing value rather than a day.
+const when = (value?: string) => pageDayOf(value) || "—";
 
 const WithdrawalsPage = () => {
   const queryClient = useQueryClient();
@@ -969,7 +986,7 @@ const WithdrawalsPage = () => {
                   <div className="min-w-0">
                     <p className="truncate text-sm text-gray-900">{statementLabelOf(row.type)}</p>
                     <p className="mt-0.5 text-xs text-gray-500">
-                      {dayLabelOf(row.at)}
+                      {pageDayOf(row.at)}
                       {note ? ` · ${note}` : ""}
                     </p>
                   </div>
@@ -1310,9 +1327,9 @@ const WithdrawalsPage = () => {
                         <p className="mt-1 max-w-xs text-xs text-gray-500">
                           {[
                             // The pill beside this already says Paid, so the line starts at the
-                            // date - and it reads the day through dayLabelOf, the same reader the
+                            // date - and it reads the day through pageDayOf, the same reader the
                             // movements card uses, so one payout cannot show two different days.
-                            row.settledAt ? dayLabelOf(row.settledAt) : null,
+                            row.settledAt ? pageDayOf(row.settledAt) : null,
                             row.payoutReference ? `Reference ${row.payoutReference}` : null,
                           ]
                             .filter(Boolean)
