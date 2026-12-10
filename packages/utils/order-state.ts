@@ -428,12 +428,21 @@ export const orderStatusView = (
         "We will start on this order when the payment goes through. Nothing has been charged yet.";
       break;
     case "placed":
-      if (ctx.cashOnDelivery) {
-        sentence = "You pay when it arrives.";
-      } else if (state.problemResolved) {
-        // Without this the page reads as if the problem was never raised.
+      // The paid sentence is selected by the fold, never by the caller's flag: a
+      // sentence that states a money fact has to be true because of the log. The
+      // cash sentence keeps the flag and adds the condition the ruling names - it
+      // may not render on an order the log says is paid.
+      if (state.problemResolved) {
+        // Without this the page reads as if the problem was never raised, and it
+        // outranks the payment sentence: the buyer already knows they paid, and the
+        // problem they raised is the thing they are waiting on an answer about.
         sentence =
           "The problem you reported was looked at, and the order is moving again.";
+      } else if (state.moneyState === "paid") {
+        sentence = "The shop has your payment and is getting the order ready.";
+      } else if (ctx.cashOnDelivery) {
+        // Cash, and the log does not say paid: the sentence says when the money moves.
+        sentence = "You pay when it arrives.";
       } else {
         sentence = "The shop has your payment and is getting the order ready.";
       }

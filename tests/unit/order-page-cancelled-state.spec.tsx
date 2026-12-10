@@ -171,3 +171,50 @@ describe("a cancelled order on the buyer's page", () => {
     expect(screen.queryByText(/processing/i)).toBeNull();
   });
 });
+
+describe("a refund that is owed on an order the fold can say little about", () => {
+  // The fold can only reach a refund money state when a refund event exists, and no
+  // writer records one yet. So for the commonest refund path in production - placed,
+  // paid, cancelled - the state carries no money fact, and a page that suppresses the
+  // column-derived refund line whenever `state` exists tells the buyer nothing about
+  // a refund that is genuinely owed. This is the case the page's own spec was missing:
+  // the fixture built a money state no writer can produce, so it never exercised it.
+  const folded = deriveOrderState([
+    { seq: 1, kind: "order_placed", actorType: "buyer", data: {} },
+    { seq: 2, kind: "payment_settled", actorType: "provider", data: {} },
+    { seq: 3, kind: "cancelled", actorType: "buyer", data: {} },
+  ])!;
+
+  it("still prints the refund line the columns carry", async () => {
+    await renderPage({
+      order: order({ state: folded, stateKnown: true, cancelledBy: "buyer", refundStatus: "pending" }),
+    });
+
+    expect(folded.moneyState).toBe("paid");
+    expect(
+      screen.getByText(
+        "We have not been able to confirm this refund yet. We are still watching it, and if we cannot confirm it, our team takes it over.",
+      ),
+    ).toBeTruthy();
+  });
+
+  it("does not print it twice when the fold does carry the money fact", async () => {
+    const withMoney = deriveOrderState([
+      { seq: 1, kind: "order_placed", actorType: "buyer", data: {} },
+      { seq: 2, kind: "payment_settled", actorType: "provider", data: {} },
+      { seq: 3, kind: "cancelled", actorType: "buyer", data: {} },
+      { seq: 4, kind: "refund_committed", actorType: "system", data: {} },
+    ])!;
+
+    await renderPage({
+      order: order({ state: withMoney, stateKnown: true, cancelledBy: "buyer", refundStatus: "pending" }),
+    });
+
+    expect(withMoney.moneyState).toBe("refund_pending");
+    expect(
+      screen.getAllByText(
+        "We have not been able to confirm this refund yet. We are still watching it, and if we cannot confirm it, our team takes it over.",
+      ).length,
+    ).toBe(1);
+  });
+});
