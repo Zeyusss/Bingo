@@ -1494,3 +1494,56 @@ describe("two closed events on one dispute (row 1523)", () => {
     expect("ordersWrittenAt" in first).toBe(true);
   });
 });
+
+// Row 1455's own sentence: a reinstatement is read as a win because "the wallet sync credits
+// back the debit the loss wrote". That credit is planned from the dispute row - the ledger
+// takes only a dispute whose state is "won" (seller-ledger-write.ts:685) - so the row has to
+// say won. The order side of the arm was written; the row was not.
+describe("charge.dispute.funds_reinstated records the win on the row", () => {
+  let rows: Array<Record<string, any>>;
+  const rowFor = (orderId: string) => rows.find((row) => row.orderId === orderId && row.disputeId === "dp_1");
+
+  beforeEach(() => {
+    rows = [];
+    // The upsert, modelled as the store does it: create when there is no row, otherwise
+    // apply exactly the update the handler passed. Nothing here invents a field.
+    db.chargeback_disputes.upsert.mockImplementation(async ({ where, create, update }: any) => {
+      const key = where.orderId_disputeId;
+      const row = rows.find((r) => r.orderId === key.orderId && r.disputeId === key.disputeId);
+      if (!row) {
+        rows.push({ ...create });
+        return create;
+      }
+      Object.assign(row, update);
+      return row;
+    });
+  });
+
+  it("leaves the row reading won, which is what the credit loop reads", async () => {
+    // What created-then-closed(lost) leaves behind.
+    rows.push({ orderId: "o1", disputeId: "dp_1", state: "lost", providerAmountMinor: 25000 });
+
+    await run("charge.dispute.funds_reinstated", {
+      id: "dp_1",
+      payment_intent: "pi_1",
+      status: "lost",
+      amount: 25000,
+      currency: "egp",
+    });
+
+    expect(rowFor("o1")?.state).toBe("won");
+  });
+
+  it("still records the win when the row has not been created yet", async () => {
+    // The one path that already wrote "won": a dispute whose created event never arrived.
+    await run("charge.dispute.funds_reinstated", {
+      id: "dp_1",
+      payment_intent: "pi_1",
+      status: "lost",
+      amount: 25000,
+      currency: "egp",
+    });
+
+    expect(rowFor("o1")?.state).toBe("won");
+  });
+});

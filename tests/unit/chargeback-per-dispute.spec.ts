@@ -92,6 +92,9 @@ jest.mock("@packages/libs/prisma", () => {
 });
 
 import { syncSellerLedgerForOrder } from "../../apps/order-service/src/utils/seller-ledger-write";
+// The key and the entry type are imported rather than spelled out: an assertion written from
+// a literal agrees with itself, and the question here is which row the writer writes.
+import { chargebackWonKeyOf, SELLER_ENTRY } from "@packages/utils/seller-ledger";
 
 const state = () => (globalThis as any).__cb;
 
@@ -293,5 +296,56 @@ describe("an order with no dispute record keeps the arm its rows were written un
     state().order = { ...order(), refundStatus: "disputed" };
     await syncSellerLedgerForOrder("o1");
     expect(chargebackRows().map((row: any) => row.idempotencyKey)).toEqual(["order:o1:chargeback"]);
+  });
+});
+
+// #1300, the money half. A reinstatement is read as a win so that the wallet credits back the
+// debit the loss wrote, and that credit is planned from the dispute row: the writer takes only
+// a dispute whose state is "won" (seller-ledger-write.ts:685). Until the handler wrote the
+// state, a reinstatement arriving on a row that had closed as lost left the row reading
+// "lost" - so the credit was never planned, and the seller's debit stood for money the bank
+// had already handed back. These three hold the step from "the row reads won" to "the wallet
+// is credited" to the writer that actually moves it.
+describe("a reinstatement's credit follows the row's state", () => {
+  it("writes the reversal, keyed by the dispute whose own debit it gives back", async () => {
+    reset([{ disputeId: "dp_1", state: "won" }], [debit("dp_1")]);
+
+    await syncSellerLedgerForOrder("o1");
+
+    const reversals = chargebackRows().filter(
+      (row: any) => row.entryType === SELLER_ENTRY.chargebackReversal,
+    );
+    expect(reversals).toHaveLength(1);
+    expect(reversals[0].idempotencyKey).toBe(chargebackWonKeyOf("o1", "dp_1"));
+    expect(reversals[0].direction).toBe("credit");
+    // Sized by this dispute's own debit row, not by the order's earning and not by another
+    // dispute's debit.
+    expect(reversals[0].amountMinor).toBe(45_000);
+    // The debit it reverses is still in the wallet: the two rows are what net it to zero.
+    expect(chargebackRows().filter((row: any) => row.entryType === "chargeback_loss")).toHaveLength(1);
+  });
+
+  it("writes nothing while the row still reads lost, which is the state the defect left", async () => {
+    // The same fixture one state over: the bank returned the money and the row never said so.
+    // This is the debit that stood, and nothing on it gives the seller the money back.
+    reset([{ disputeId: "dp_1", state: "lost" }], [debit("dp_1")]);
+
+    await syncSellerLedgerForOrder("o1");
+
+    expect(
+      chargebackRows().filter((row: any) => row.entryType === SELLER_ENTRY.chargebackReversal),
+    ).toEqual([]);
+  });
+
+  it("writes no reversal for a won row whose dispute has no debit of its own", async () => {
+    // Nothing was taken from this wallet for this dispute, so a win gives nothing back - and
+    // in particular it does not reach for the order's earning or a legacy per-order debit.
+    reset([{ disputeId: "dp_1", state: "won" }]);
+
+    await syncSellerLedgerForOrder("o1");
+
+    expect(
+      chargebackRows().filter((row: any) => row.entryType === SELLER_ENTRY.chargebackReversal),
+    ).toEqual([]);
   });
 });

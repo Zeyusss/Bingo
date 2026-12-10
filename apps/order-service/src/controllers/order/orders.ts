@@ -1972,7 +1972,17 @@ export const createOrder = async (
               state: disputeState,
               providerAmountMinor,
             },
-            update: { providerAmountMinor },
+            update: reinstated
+              ? // Row 1455: the bank returned the money, so the row has to say the dispute
+                // was won - the ledger's credit loop takes only a dispute that reads "won"
+                // (seller-ledger-write.ts:685), and a row left at "lost" is a debit nobody
+                // ever credits back, which is the loss this event exists to undo. Written
+                // unconditionally rather than through a state filter: a redelivery of the
+                // reinstatement finds the row already "won", and a filter that refused that
+                // would turn a replay into a refusal. A created event still only fills the
+                // amount in.
+                { state: disputeState, providerAmountMinor }
+              : { providerAmountMinor },
           });
         }
       }
