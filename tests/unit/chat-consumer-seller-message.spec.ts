@@ -25,8 +25,6 @@ let conversation: any = { participantIds: ["buyer-1", "seller-1"], isGroup: fals
 let shop: any = { id: "shop-1" };
 let cases: any[] = [];
 
-const isUnset = (row: any, field: string) => row[field] === undefined || row[field] === null;
-
 // unset() emits { OR: [{ field: null }, { field: { isSet: false } }] }, and the
 // two arms are not the same test on Mongo: a plain null does not match an absent
 // field. The fake keeps them apart so a where written by hand with a bare null
