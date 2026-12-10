@@ -19,6 +19,7 @@ jest.mock("@packages/libs/redis", () => ({
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
+    order_events: { findMany: jest.fn(async () => []) },
     orders: { findUnique: jest.fn(), findMany: jest.fn(), count: jest.fn() },
     shops: { findUnique: jest.fn() },
     address: { findUnique: jest.fn() },
@@ -161,6 +162,12 @@ const runDetail = async (role: "user" | "seller" | "admin") => {
 };
 
 const BUYER_KEYS = [
+  // The state derived from the order's own history, and the two facts that go with
+  // it: whether the log had anything to read, and who cancelled when it did. The
+  // page renders its status from these rather than from `status`/`deliveryStatus`.
+  "cancelledBy",
+  "state",
+  "stateKnown",
   // The decision the order's case reached: a no_refund decision writes nothing on
   // the order, so the page could not tell an unanswered case from a refused one.
   "caseDecision",

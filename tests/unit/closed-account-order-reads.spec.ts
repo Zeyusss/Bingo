@@ -25,6 +25,7 @@ const findSeller = jest.fn();
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
+    order_events: { findMany: jest.fn(async () => []) },
     users: { findUnique: (...a: any[]) => findUser(...a) },
     sellers: { findUnique: (...a: any[]) => findSeller(...a) },
     orders: { findMany: jest.fn(), findUnique: jest.fn() },

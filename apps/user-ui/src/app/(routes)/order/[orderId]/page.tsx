@@ -7,6 +7,7 @@ import React, { useEffect, useState } from "react";
 import { toast } from "react-hot-toast";
 import { formatEgp } from "@packages/utils/currency";
 import { caseRefusedLine, orderAfterCancel, partialRefundOf, refundFailedLine, refundLine, refundStatusOf } from "apps/user-ui/src/shared/refund-status";
+import { stateCarriesMoneyFact } from "@packages/utils/order-state";
 import {
   REFUSAL_FOLLOW_UP_HREF,
   REFUSAL_FOLLOW_UP_LEAD,
@@ -18,6 +19,7 @@ import {
 } from "@packages/utils/refund-copy";
 import { isCashOnDelivery } from "@packages/utils/payment-method";
 import { orderStatusLabel } from "@packages/utils/order-status";
+import { isTerminalHeadline, orderStatusView } from "@packages/utils/order-state";
 import { paymentDeclineOf } from "apps/user-ui/src/shared/payment-decline";
 import { discountReason } from "apps/user-ui/src/shared/order-discount";
 
@@ -178,7 +180,8 @@ const page = () => {
   // has already been made.
   const canReportProblem =
     Boolean(order) &&
-    order?.deliveryStatus === "Delivered" &&
+    (order?.state?.deliveryStatus ?? order?.deliveryStatus) === "Delivered" &&
+    !order?.state?.problemOpen &&
     !order?.deliveryDisputedAt &&
     order?.status !== "Cancelled" &&
     !refundState &&
@@ -429,93 +432,45 @@ const page = () => {
   }
 
   const fallbackImg = "/placeholder.png";
+  // The server folds the order's history once and sends the state; the words come
+  // from the module the fold lives in, so the page and its tests cannot drift into
+  // two descriptions of one order. A null state is an order with no history yet.
+  const statusView = order?.state
+    ? orderStatusView(order.state, {
+        cashOnDelivery: cashOrder,
+        cancelledBy: order.cancelledBy ?? null,
+        totalMajor: order.total ?? null,
+        refundMethod: order.refundMethod ?? null,
+      })
+    : null;
+  const terminalState = order?.state ? isTerminalHeadline(order.state.headline) : false;
   return (
     <div className="max-w-5xl mx-auto px-4 py-10">
       <h1 className="text-2xl font-bold text-gray-800 mb-4">
         Order #{order.id.slice(-6)}
       </h1>
-      <div className="my-4">
-        <div className="flex items-center justify-between text-xs font-medium text-gray-500 mb-2">
-          {[
-            "Ordered",
-            "Packed",
-            "Shipped",
-            "Out for Delivery",
-            "Delivered",
-          ].map((step, idx) => {
-            const current =
-              step.toLowerCase() ===
-              (order.deliveryStatus || "processing").toLowerCase();
-            const passed =
-              idx <=
-              [
-                "Ordered",
-                "Packed",
-                "Shipped",
-                "Out for Delivery",
-                "Delivered",
-              ].findIndex(
-                (s) =>
-                  s.toLowerCase() ===
-                  (order.deliveryStatus || "processing").toLowerCase()
-              );
-            return (
-              <div
-                key={step}
-                className={`flex-1 text-left ${
-                  current
-                    ? "text-blue-600"
-                    : passed
-                    ? "text-green-600"
-                    : "text-gray-400"
-                }`}
-              >
-                {step}
-              </div>
-            );
-          })}
-        </div>
-        <div className="flex items-center">
-          {[
-            "Ordered",
-            "Packed",
-            "Shipped",
-            "Out for Delivery",
-            "Delivered",
-          ].map((step, idx) => {
-            const isReached =
-              idx <=
-              [
-                "Ordered",
-                "Packed",
-                "Shipped",
-                "Out for Delivery",
-                "Delivered",
-              ].findIndex(
-                (s) =>
-                  s.toLowerCase() ===
-                  (order.deliveryStatus || "processing").toLowerCase()
-              );
-            return (
-              <div key={step} className="flex-1 flex items-center">
-                <div
-                  className={`w-4 h-4 rounded-full ${
-                    isReached ? "bg-blue-600" : "bg-gray-300"
-                  }`}
-                />
-                {idx !== 4 && (
-                  <div
-                    className={`flex-1 h-1 ${
-                      isReached ? "bg-blue-500" : "bg-gray-200"
-                    }`}
-                  />
-                )}
-              </div>
-            );
-          })}
-        </div>
+      {/* One status line, then the sentences the fold's state produces. The five
+          step bar that used to stand here mapped one column onto five strings and
+          fell back to a stand-in word for anything else, which matched no step, so
+          every dot drew grey with nothing marked. A sentence cannot draw a wrong
+          bar, and it says the same thing when the state is unknown. */}
+      <div className="my-4 rounded-lg border border-gray-200 p-4">
+        <p className="text-lg font-semibold text-gray-900">
+          {statusView ? statusView.label : "We cannot show this order's status."}
+        </p>
+        <p className="mt-1 text-sm text-gray-700">
+          {statusView
+            ? statusView.sentence
+            : "This order was placed before we started keeping its history, so we cannot show its progress on this page."}
+        </p>
+        {statusView?.lines.map((line) => (
+          <p key={line} className="mt-2 text-sm text-gray-600">
+            {line}
+          </p>
+        ))}
       </div>
       {order?.estimatedDeliveryAt &&
+      !terminalState &&
       order?.deliveryStatus !== "Delivered" &&
       order?.deliveryStatus !== "Cancelled" ? (
         // The date the seller promised when they shipped. Written on the order,
@@ -728,14 +683,18 @@ const page = () => {
             </span>
           </p>
         )}
-        {cashRefundLine ? (
+        {/* When the order has a history, the refund line comes from the state above:
+            one money sentence, in the place the design puts it. These blocks stay for
+            the orders that have no log yet, which is the only case where the order's
+            own columns are the whole truth. */}
+        {!stateCarriesMoneyFact(order?.state) && cashRefundLine ? (
           // A cash order: the case row is the only place its refund is described,
           // and the sentence is the copy module's, not a second one written here.
           <p>
             <span className="font-semibold">Refund:</span>{" "}
             <span className="font-medium">{cashRefundLine}</span>
           </p>
-        ) : refundState ? (
+        ) : !stateCarriesMoneyFact(order?.state) && refundState ? (
           <p>
             <span className="font-semibold">Refund:</span>{" "}
             <span className="font-medium">
@@ -751,7 +710,7 @@ const page = () => {
               )}
             </span>
           </p>
-        ) : partialRefund !== null ? (
+        ) : !stateCarriesMoneyFact(order?.state) && partialRefund !== null ? (
           // The gap the states leave: a partial refund, which reads as a paid order.
           // The sentence carries both figures so the buyer does not have to subtract,
           // and says nothing about the order's fate - the rest of it still stands.

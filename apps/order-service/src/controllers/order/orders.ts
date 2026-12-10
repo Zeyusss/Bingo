@@ -15,6 +15,7 @@ import {
 import { DELIVERY_STATUSES, isDeliveryStatus } from "@packages/utils/delivery-status";
 import { NET_MONEY_SELECT, ORDER_STATUSES, countsAsSale, isOrderStatus, refundStillOwedMinor } from "@packages/utils/order-status";
 import { orderMoneyOf } from "@packages/utils/order-money";
+import { deriveOrderState } from "@packages/utils/order-state";
 import { orderIdSearchClause, sellerDeliveryWhere, stampedOrderWhere } from "../../utils/order-list-filters";
 import { stripe, logger, completeOrders, CouponCapReachedError, OutOfStockError, handlePaidOrderCannotComplete, tellBuyerAboutTheRefund, tellBuyerThePaymentIsBeingConfirmed } from "./shared";
 import { paidSessionSettled } from "../../utils/paid-session-ack";
@@ -3960,6 +3961,30 @@ export const getOrderDetails = async (
       product: productMap.get(item.productId) || null,
     }));
 
+    // The order's own history, folded once. The screens read this instead of the
+    // two projected columns: one definition of what a sequence of facts means
+    // (packages/utils/order-state.ts), and the same one the nightly replay checks
+    // against those columns. One query on a route that already runs five.
+    const orderEventRows = await prisma.order_events.findMany({
+      where: { orderId },
+      orderBy: { seq: "asc" },
+      select: { seq: true, kind: true, actorType: true, at: true, data: true },
+    });
+    const state = deriveOrderState(
+      orderEventRows.map((event) => ({
+        seq: event.seq,
+        kind: event.kind,
+        actorType: event.actorType,
+        at: event.at,
+        data: (event.data ?? null) as Record<string, any> | null,
+      }))
+    );
+    // Who cancelled is on the event row and not in the fold yet, so it is read
+    // here, off the rows this request already holds. It goes into the fold when
+    // that file is next open for changes; until then the call site owns it.
+    const cancelledBy =
+      [...orderEventRows].reverse().find((event) => event.kind === "cancelled")?.actorType ?? null;
+
     // Built from the audience's fields rather than spread from the row: the
     // query above is wider than the response on purpose, and a spread would put
     // the shop id, the buyer's user id and the snapshot back on the page.
@@ -3968,6 +3993,13 @@ export const getOrderDetails = async (
       order: {
         ...orderResponse(order, orderDetailLineView(audience)),
         items,
+        // What state this order is in, derived from its own history. `state` is
+        // null for an order with no rows in the log yet, which is a different
+        // fact from a state the code does not recognise, and `stateKnown` says
+        // which one the screen is looking at.
+        state,
+        stateKnown: Boolean(state),
+        cancelledBy,
         shippingAddress: finalShippingAddress,
         couponCode: coupon
           ? pickFields(coupon, audience === "admin" ? ORDER_ADMIN_COUPON_VIEW : ORDER_COUPON_VIEW)

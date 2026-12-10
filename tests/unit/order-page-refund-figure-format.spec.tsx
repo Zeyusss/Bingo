@@ -65,7 +65,9 @@ it("prints both figures in the page's own money format", async () => {
   );
   // The line under it carries no figure at all, so it cannot disagree with these two.
   expect(
-    screen.getByText("It can take a few days to appear in your bank or wallet."),
+    screen.getByText(
+      "It can take 5 to 10 business days to appear in your bank or wallet, depending on your provider."
+    ),
   ).toBeTruthy();
   // The total line uses the same helper, so the two figures on the screen agree to the
   // piastre; a difference between them would be the page contradicting itself.

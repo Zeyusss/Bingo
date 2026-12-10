@@ -1,3 +1,6 @@
+import { partialRefundNote, partialRefundSentence, refundLineFor } from "./refund-copy";
+import { formatEgp, toMinorUnits } from "./currency";
+
 // What an order's events add up to, as one pure function.
 //
 // The order's own record is `order_events`, append-only, one row per fact
@@ -114,8 +117,19 @@ export type DerivedOrderState = {
   moneyState: OrderMoneyState;
   headline: OrderHeadline;
   problemOpen: boolean;
+  /** A problem was reported and then resolved by a decision that did not cancel. */
+  problemResolved: boolean;
   caseOpen: boolean;
   refundedMinor: number;
+  /**
+   * Kinds this build does not know, once each, in the order they appear.
+   *
+   * The fold ignores a kind it cannot read rather than guessing at it, which is
+   * right; presenting the ignored result as the whole truth is not. A screen that
+   * renders a state while this is non-empty has to say the state may be behind,
+   * and the replay check reports the same rows.
+   */
+  unknownKinds: string[];
 };
 
 const CANCELLED = "Cancelled";
@@ -141,7 +155,9 @@ export const deriveOrderState = (events: StoredOrderEvent[]): DerivedOrderState 
   let moneyState: OrderMoneyState = "unpaid";
   let refundedMinor = 0;
   let problemOpen = false;
+  let problemResolved = false;
   let caseOpen = false;
+  const unknownKinds: string[] = [];
 
   for (const event of ordered) {
     const data = (event.data ?? {}) as Record<string, any>;
@@ -203,9 +219,11 @@ export const deriveOrderState = (events: StoredOrderEvent[]): DerivedOrderState 
         break;
       case "problem_reported":
         problemOpen = true;
+        problemResolved = false;
         break;
       case "dispute_resolved":
         problemOpen = false;
+        problemResolved = true;
         if (data.outcome === "cancelled") {
           status = CANCELLED;
           deliveryStatus = CANCELLED;
@@ -246,7 +264,10 @@ export const deriveOrderState = (events: StoredOrderEvent[]): DerivedOrderState 
       default:
         // An unknown kind is not folded into a guess. A log that carries one is
         // a log written by code this file does not know, and the replay check
-        // reports the row rather than inventing a state for it.
+        // reports the row rather than inventing a state for it. It is recorded
+        // here so a screen can say its state may be behind instead of showing a
+        // stale answer as the current one.
+        if (!unknownKinds.includes(event.kind)) unknownKinds.push(event.kind);
         break;
     }
   }
@@ -257,8 +278,10 @@ export const deriveOrderState = (events: StoredOrderEvent[]): DerivedOrderState 
     moneyState,
     headline: headlineOf({ status, deliveryStatus, moneyState, problemOpen }),
     problemOpen,
+    problemResolved,
     caseOpen,
     refundedMinor,
+    unknownKinds,
   };
 };
 
@@ -306,3 +329,189 @@ export const ORDER_HEADLINE_LABEL: Record<OrderHeadline, string> = {
 /** Whether nothing more will happen to an order in this state. */
 export const isTerminalHeadline = (headline: OrderHeadline): boolean =>
   headline === "cancelled" || headline === "refunded" || headline === "closed_unpaid";
+
+/** What one delivery step reads as, in the buyer's words. */
+export const DELIVERY_STEP_SENTENCE: Record<string, string> = {
+  Ordered: "The shop is getting it ready.",
+  Packed: "It is packed and waiting for the courier.",
+  Shipped: "It has left the shop.",
+  "Out for Delivery": "The courier has it and is on the way to you.",
+  Delivered: "It arrived.",
+};
+
+/** Said on a refunded order that was never delivered. */
+export const REFUNDED_BEFORE_DELIVERY_LINE =
+  "This order was refunded before it was delivered.";
+
+/**
+ * The money states that are a fact about money, as opposed to "unpaid" or "paid",
+ * which say nothing about a refund.
+ *
+ * This is what a caller may suppress a column-derived line for. Suppressing on the
+ * state merely existing is how a paid order cancelled today lost its refund line:
+ * `order.state` is non-null for any order with one event row, and the fold can only
+ * reach these states when a refund or dispute event exists. So a page that gates on
+ * `state` says nothing about a refund that is genuinely owed.
+ */
+const MONEY_FACT_STATES: readonly OrderMoneyState[] = [
+  "refund_pending",
+  "partly_refunded",
+  "refunded",
+  "refund_manual",
+  "disputed",
+];
+
+/** Whether the fold has a money fact to speak with, and so may replace the columns. */
+export const stateCarriesMoneyFact = (state: DerivedOrderState | null | undefined): boolean =>
+  !!state && MONEY_FACT_STATES.includes(state.moneyState);
+
+/** Said when the log holds a kind this build cannot read. */
+export const STATE_MAY_BE_BEHIND_LINE =
+  "Part of this order's history was recorded by a newer version of the site, so this status may be behind.";
+
+export type OrderStatusContext = {
+  /** Nothing was taken online, so the card wording would describe a payment that is not there. */
+  cashOnDelivery?: boolean;
+  /**
+   * Who cancelled, read off the `cancelled` event's actor at the call site.
+   *
+   * It belongs in the fold, and it will go there the next time that file is open
+   * for changes. It is passed in rather than folded today because the fold is cut,
+   * verified and queued, and a field added to it now would mean a new patch-id and
+   * a full gate run for a fact the caller already has in hand.
+   */
+  cancelledBy?: OrderEventActor | null;
+  /**
+   * The order's total in the units `orders.total` stores - EGP, major, not piastres.
+   *
+   * The name says which: passing piastres here made a 150.00 EGP refund of a 500.00
+   * EGP order satisfy the full-refund guard (15000 >= 500), so the buyer was told the
+   * whole payment had come back. The conversion happens once, in orderStatusView.
+   */
+  totalMajor?: number | null;
+  refundMethod?: "card" | "cash" | null;
+};
+
+export type OrderStatusView = {
+  /** The one status line. */
+  label: string;
+  /** The sentence under it. */
+  sentence: string;
+  /** The secondary lines, in the order the design puts them. */
+  lines: string[];
+};
+
+/**
+ * The words for a state, as the buyer's page renders them.
+ *
+ * One status line, one sentence, then the secondary lines in a fixed order: the
+ * caveat that the state may be behind, the money, the step under a problem, the
+ * delivery fact a refund demoted. That order is the design rather than a layout
+ * choice - the fold decides which axis leads, and this function decides only what
+ * the demoted one is allowed to say.
+ */
+export const orderStatusView = (
+  state: DerivedOrderState,
+  ctx: OrderStatusContext = {}
+): OrderStatusView => {
+  // One conversion, at the boundary: everything below this line is piastres.
+  const totalMinor = toMinorUnits(ctx.totalMajor ?? null);
+  const lines: string[] = [];
+  const push = (line: string | null | undefined): void => {
+    if (line && !lines.includes(line)) lines.push(line);
+  };
+
+  let sentence = "";
+  switch (state.headline) {
+    case "awaiting_payment":
+      sentence =
+        "We will start on this order when the payment goes through. Nothing has been charged yet.";
+      break;
+    case "placed":
+      if (ctx.cashOnDelivery) {
+        sentence = "You pay when it arrives.";
+      } else if (state.problemResolved) {
+        // Without this the page reads as if the problem was never raised.
+        sentence =
+          "The problem you reported was looked at, and the order is moving again.";
+      } else {
+        sentence = "The shop has your payment and is getting the order ready.";
+      }
+      break;
+    case "packed":
+    case "shipped":
+    case "out_for_delivery":
+      sentence =
+        DELIVERY_STEP_SENTENCE[state.deliveryStatus ?? ""] ??
+        DELIVERY_STEP_SENTENCE.Ordered;
+      break;
+    case "delivered":
+      sentence = "It arrived.";
+      break;
+    case "problem_reported":
+      sentence = state.caseOpen
+        ? "You reported a problem and a case is open on it. We will answer you on this page."
+        : "You reported a problem with this order. We are looking at it.";
+      break;
+    case "refunded":
+      // The refund sentence is the status line here: the money is the outcome.
+      sentence = refundLineFor("refunded", ctx.refundMethod ?? "card");
+      break;
+    case "cancelled":
+      sentence =
+        ctx.cancelledBy === "buyer"
+          ? "You cancelled this order."
+          : "This order was cancelled.";
+      break;
+    case "closed_unpaid":
+      sentence = "This order closed without payment. Nothing was charged.";
+      break;
+  }
+
+  // Above everything: a state derived from a log this build cannot fully read is
+  // shown, but it is not presented as the whole truth.
+  if (state.unknownKinds.length > 0) push(STATE_MAY_BE_BEHIND_LINE);
+
+  // The money, when the fold did not already make it the status line.
+  if (state.moneyState === "refund_pending") push(refundLineFor("pending"));
+  else if (state.moneyState === "refund_manual") push(refundLineFor("manual"));
+  else if (state.moneyState === "disputed") push(refundLineFor("disputed"));
+  else if (state.moneyState === "partly_refunded") {
+    // #1328's pair, not a second sentence: the settled figure and the total, then the
+    // line under it saying when the money shows up. The comparison needs both figures,
+    // so a total we do not have is a sentence we do not print - the rule partialRefundOf
+    // applies to the column path (refund-status.ts:253-268).
+    if (totalMinor !== null && Number.isFinite(totalMinor) && totalMinor > 0) {
+      const refundedMinor = Number(state.refundedMinor || 0);
+      if (refundedMinor < totalMinor) {
+        push(partialRefundSentence(formatEgp(refundedMinor / 100), formatEgp(totalMinor / 100)));
+        push(partialRefundNote);
+      } else {
+        // Every piastre came back and the log still calls the refund partial: the
+        // whole-order sentence is the true one, and "500.00 EGP of 500.00 EGP has been
+        // refunded" is arithmetic on a money line.
+        push(refundLineFor("refunded", ctx.refundMethod ?? "card"));
+      }
+    }
+  } else if (state.moneyState === "refunded" && state.headline !== "refunded") {
+    push(refundLineFor("refunded", ctx.refundMethod ?? "card"));
+  }
+
+  // The step under a problem: the problem first, then where the parcel is.
+  //
+  // The sentence only, without the step's label. Under a problem the label does
+  // nothing the sentence does not say, and "Shipped. It has left the shop." reads
+  // as a status followed by a remark. The label belongs on the status line, where
+  // it is the headline and the word is the point.
+  if (state.headline === "problem_reported" && state.deliveryStatus) {
+    const step = DELIVERY_STEP_SENTENCE[state.deliveryStatus];
+    if (step) push(step);
+  }
+
+  // The delivery fact a refund demoted.
+  if (state.headline === "refunded" && state.deliveryStatus !== "Delivered") {
+    push(REFUNDED_BEFORE_DELIVERY_LINE);
+  }
+
+  return { label: ORDER_HEADLINE_LABEL[state.headline], sentence, lines };
+};

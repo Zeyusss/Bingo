@@ -1,0 +1,296 @@
+// The words a buyer reads for an order's state, pinned whole.
+//
+// The fold spec proves a sequence of events produces a headline. This one proves
+// the sentence under it, which is the part a person actually reads. Every
+// expectation here is a whole string, never a fragment and never a "does not
+// contain": a partial assertion goes green on a version that says the same thing
+// wrongly, and a negative one goes green on silence.
+//
+// The secondary lines are asserted as an ordered array, because the order is the
+// design: the money under a cancelled order, the step under a problem, the
+// delivery fact a refund demoted.
+import {
+  DELIVERY_STEP_SENTENCE,
+  REFUNDED_BEFORE_DELIVERY_LINE,
+  STATE_MAY_BE_BEHIND_LINE,
+  deriveOrderState,
+  orderStatusView,
+  type DerivedOrderState,
+  type StoredOrderEvent,
+} from "@packages/utils/order-state";
+
+const AT = new Date("2026-12-01T10:00:00.000Z");
+
+const ev = (
+  seq: number,
+  kind: string,
+  extra: Partial<StoredOrderEvent> = {}
+): StoredOrderEvent => ({ seq, kind, actorType: "system", at: AT, data: null, ...extra });
+
+const fold = (events: StoredOrderEvent[]): DerivedOrderState => {
+  const state = deriveOrderState(events);
+  if (!state) throw new Error("the log folded to nothing; this row expects a state");
+  return state;
+};
+
+const PAID = [ev(1, "order_placed"), ev(2, "payment_settled")];
+
+describe("the sentence under the status line", () => {
+  it("V1 awaiting_payment", () => {
+    const view = orderStatusView(fold([ev(1, "order_placed")]));
+    expect(view.label).toBe("Waiting for payment");
+    expect(view.sentence).toBe(
+      "We will start on this order when the payment goes through. Nothing has been charged yet."
+    );
+    expect(view.lines).toEqual([]);
+  });
+
+  it("V2 placed on a paid card order", () => {
+    const view = orderStatusView(fold(PAID));
+    expect(view.label).toBe("Order placed");
+    expect(view.sentence).toBe("The shop has your payment and is getting the order ready.");
+    expect(view.lines).toEqual([]);
+  });
+
+  it("V3 placed on a cash order does not reuse the card wording", () => {
+    const view = orderStatusView(fold([ev(1, "cod_placed")]), { cashOnDelivery: true });
+    expect(view.label).toBe("Order placed");
+    expect(view.sentence).toBe("You pay when it arrives.");
+    expect(view.lines).toEqual([]);
+  });
+
+  it("V4 placed after a problem was closed without cancelling says so", () => {
+    const view = orderStatusView(
+      fold([
+        ...PAID,
+        ev(3, "problem_reported"),
+        ev(4, "dispute_resolved", { data: { outcome: "rejected" } }),
+      ])
+    );
+    expect(view.label).toBe("Order placed");
+    expect(view.sentence).toBe(
+      "The problem you reported was looked at, and the order is moving again."
+    );
+    expect(view.lines).toEqual([]);
+  });
+
+  it("V5 packed", () => {
+    const view = orderStatusView(fold([...PAID, ev(3, "packed")]));
+    expect(view.label).toBe("Packed");
+    expect(view.sentence).toBe("It is packed and waiting for the courier.");
+    expect(view.lines).toEqual([]);
+  });
+
+  it("V6 shipped", () => {
+    const view = orderStatusView(fold([...PAID, ev(3, "shipped")]));
+    expect(view.label).toBe("Shipped");
+    expect(view.sentence).toBe("It has left the shop.");
+    expect(view.lines).toEqual([]);
+  });
+
+  it("V7 out for delivery", () => {
+    const view = orderStatusView(fold([...PAID, ev(3, "out_for_delivery")]));
+    expect(view.label).toBe("Out for delivery");
+    expect(view.sentence).toBe("The courier has it and is on the way to you.");
+    expect(view.lines).toEqual([]);
+  });
+
+  it("V8 delivered", () => {
+    const view = orderStatusView(fold([...PAID, ev(3, "delivered")]));
+    expect(view.label).toBe("Delivered");
+    expect(view.sentence).toBe("It arrived.");
+    expect(view.lines).toEqual([]);
+  });
+
+  it("V9 problem with no case, and the parcel's position is the second line", () => {
+    const view = orderStatusView(fold([...PAID, ev(3, "shipped"), ev(4, "problem_reported")]));
+    expect(view.label).toBe("Problem reported");
+    expect(view.sentence).toBe(
+      "You reported a problem with this order. We are looking at it."
+    );
+    expect(view.lines).toEqual(["It has left the shop."]);
+  });
+
+  it("V10 problem with a case open points at the page the answer comes on", () => {
+    const view = orderStatusView(
+      fold([...PAID, ev(3, "shipped"), ev(4, "problem_reported"), ev(5, "case_opened")])
+    );
+    expect(view.label).toBe("Problem reported");
+    expect(view.sentence).toBe(
+      "You reported a problem and a case is open on it. We will answer you on this page."
+    );
+    expect(view.lines).toEqual(["It has left the shop."]);
+  });
+
+  it("V11 a refunded order leads with the money, and the card sentence is the status line", () => {
+    const view = orderStatusView(
+      fold([
+        ...PAID,
+        ev(3, "delivered"),
+        ev(4, "refund_committed"),
+        ev(5, "refund_settled", { data: { amountMinor: 500000, full: true } }),
+      ]),
+      { refundMethod: "card" }
+    );
+    expect(view.label).toBe("Refunded");
+    expect(view.sentence).toBe(
+      "It has been issued to your payment method. It can take 5 to 10 business days to appear on your statement, depending on your bank."
+    );
+    // Delivered, so there is no demoted delivery line to add.
+    expect(view.lines).toEqual([]);
+  });
+
+  it("V11b a refund before delivery keeps the fact that it was never delivered", () => {
+    const view = orderStatusView(
+      fold([
+        ...PAID,
+        ev(3, "refund_committed"),
+        ev(4, "refund_settled", { data: { amountMinor: 500000, full: true } }),
+      ]),
+      { refundMethod: "cash" }
+    );
+    expect(view.label).toBe("Refunded");
+    expect(view.sentence).toBe(
+      "It was handed back to you in cash, so there is nothing to wait for on a statement."
+    );
+    expect(view.lines).toEqual([REFUNDED_BEFORE_DELIVERY_LINE]);
+    expect(REFUNDED_BEFORE_DELIVERY_LINE).toBe(
+      "This order was refunded before it was delivered."
+    );
+  });
+
+  it("V12 cancelled by the buyer addresses the buyer", () => {
+    const view = orderStatusView(
+      fold([...PAID, ev(3, "cancelled", { actorType: "buyer" })]),
+      { cancelledBy: "buyer" }
+    );
+    expect(view.label).toBe("Cancelled");
+    expect(view.sentence).toBe("You cancelled this order.");
+    expect(view.lines).toEqual([]);
+  });
+
+  it("V13 cancelled by anyone else stays impersonal", () => {
+    const view = orderStatusView(
+      fold([...PAID, ev(3, "order_closed")]),
+      { cancelledBy: null }
+    );
+    expect(view.label).toBe("Cancelled");
+    expect(view.sentence).toBe("This order was cancelled.");
+    // The platform closers leave the step where it was; a cancelled order does not
+    // show it, so nothing here may render "Ordered".
+    expect(view.lines).toEqual([]);
+  });
+
+  it("V13b cancelled with a refund in flight puts the money under it", () => {
+    const view = orderStatusView(
+      fold([
+        ...PAID,
+        ev(3, "packed"),
+        ev(4, "cancelled", { actorType: "admin" }),
+        ev(5, "refund_committed"),
+      ]),
+      { cancelledBy: "admin" }
+    );
+    expect(view.label).toBe("Cancelled");
+    expect(view.sentence).toBe("This order was cancelled.");
+    expect(view.lines).toEqual([
+      "We have not been able to confirm this refund yet. We are still watching it, and if we cannot confirm it, our team takes it over.",
+    ]);
+  });
+
+  it("V14 closed without payment says nothing was charged", () => {
+    const view = orderStatusView(fold([ev(1, "order_placed"), ev(2, "payment_abandoned")]));
+    expect(view.label).toBe("Closed without payment");
+    expect(view.sentence).toBe("This order closed without payment. Nothing was charged.");
+    expect(view.lines).toEqual([]);
+  });
+
+  it("V15 a dispute under a delivered order is a line, not the status", () => {
+    const view = orderStatusView(
+      fold([...PAID, ev(3, "delivered"), ev(4, "chargeback_opened")])
+    );
+    expect(view.label).toBe("Delivered");
+    expect(view.sentence).toBe("It arrived.");
+    expect(view.lines).toEqual([
+      "There is no refund from us to wait for, because your bank has taken this payment back through a chargeback.",
+    ]);
+  });
+
+  it("V16 a partial refund carries both numbers", () => {
+    const view = orderStatusView(
+      fold([
+        ...PAID,
+        ev(3, "delivered"),
+        ev(4, "refund_committed"),
+        ev(5, "refund_settled", { data: { amountMinor: 15000, full: false } }),
+      ]),
+      // Major units, which is what `orders.total` stores and what the page passes.
+      // A refund of 15000 piastres on a 500 EGP order is 150.00 of 500.00: handed
+      // straight to the comparison as piastres it reads 15000 >= 500 and the buyer is
+      // told the whole payment came back.
+      { totalMajor: 500 }
+    );
+    expect(view.label).toBe("Delivered");
+    // #1328's pair, not a second sentence: the refunded figure and the total, then
+    // when the money shows up.
+    expect(view.lines).toEqual([
+      "150.00 EGP of 500.00 EGP has been refunded.",
+      "It can take 5 to 10 business days to appear in your bank or wallet, depending on your provider.",
+    ]);
+  });
+
+  it("V17 a failed refund is owed, and the status does not move", () => {
+    const view = orderStatusView(
+      fold([...PAID, ev(3, "shipped"), ev(4, "refund_committed"), ev(5, "refund_failed")])
+    );
+    expect(view.label).toBe("Shipped");
+    expect(view.lines).toEqual([
+      "The automatic refund did not go through. It is still owed, and our team pays these back by hand.",
+    ]);
+  });
+
+  it("V18 an unreadable kind puts the caveat above every other line", () => {
+    const view = orderStatusView(
+      fold([
+        ...PAID,
+        ev(3, "cancelled", { actorType: "buyer" }),
+        ev(4, "refund_committed"),
+        ev(5, "some_future_kind"),
+      ]),
+      { cancelledBy: "buyer" }
+    );
+    expect(view.label).toBe("Cancelled");
+    expect(view.lines[0]).toBe(STATE_MAY_BE_BEHIND_LINE);
+    expect(STATE_MAY_BE_BEHIND_LINE).toBe(
+      "Part of this order's history was recorded by a newer version of the site, so this status may be behind."
+    );
+    // The money line is still there, below the caveat.
+    expect(view.lines).toHaveLength(2);
+  });
+
+  it("V19 the lines keep their order: money, then the step under a problem", () => {
+    const view = orderStatusView(
+      fold([
+        ...PAID,
+        ev(3, "shipped"),
+        ev(4, "problem_reported"),
+        ev(5, "refund_committed"),
+      ])
+    );
+    expect(view.label).toBe("Problem reported");
+    expect(view.lines).toEqual([
+      "We have not been able to confirm this refund yet. We are still watching it, and if we cannot confirm it, our team takes it over.",
+      "It has left the shop.",
+    ]);
+  });
+
+  it("V20 every delivery step sentence is pinned whole", () => {
+    expect(DELIVERY_STEP_SENTENCE).toEqual({
+      Ordered: "The shop is getting it ready.",
+      Packed: "It is packed and waiting for the courier.",
+      Shipped: "It has left the shop.",
+      "Out for Delivery": "The courier has it and is on the way to you.",
+      Delivered: "It arrived.",
+    });
+  });
+});

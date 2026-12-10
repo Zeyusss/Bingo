@@ -31,6 +31,7 @@ jest.mock("@packages/libs/redis", () => ({
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
+    order_events: { findMany: jest.fn(async () => []) },
     orders: { findUnique: jest.fn(), findMany: jest.fn(), count: jest.fn() },
     shops: { findUnique: jest.fn() },
     address: { findUnique: jest.fn() },

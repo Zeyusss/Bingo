@@ -1,0 +1,173 @@
+/**
+ * @jest-environment jsdom
+ */
+// The buyer's order page for an order whose history says it was cancelled.
+//
+// The page used to draw five step names and pick one from `deliveryStatus`, with a
+// stand-in word for anything it did not recognise. A cancelled order carries
+// "Cancelled", which is not one of the five, so the buyer got five grey dots and a
+// "Payment Status" line. The status now comes from the state the server derives
+// from the order's own events, and the step bar is gone.
+//
+// These cases pin the cancelled shape, the two voices it has (the buyer's own
+// cancellation and anyone else's), the refund line under it, and the one case that
+// is not a state at all: an order with no history, which must not borrow the words
+// of a state it does not have.
+import { render, screen, cleanup, waitFor } from "@testing-library/react";
+
+jest.mock("next/navigation", () => ({
+  useParams: () => ({ orderId: "64b7f0f0f0f0f0f0f0f0f0f0" }),
+}));
+jest.mock("next/link", () => ({
+  __esModule: true,
+  default: ({ href, children, ...rest }: any) => (
+    <a href={typeof href === "string" ? href : "#"} {...rest}>
+      {children}
+    </a>
+  ),
+}));
+jest.mock("react-hot-toast", () => ({
+  __esModule: true,
+  default: { success: jest.fn(), error: jest.fn() },
+  toast: { success: jest.fn(), error: jest.fn() },
+}));
+
+const getMock = jest.fn();
+jest.mock("apps/user-ui/src/utils/axiosInstance", () => ({
+  __esModule: true,
+  default: { get: (...args: any[]) => getMock(...args), post: jest.fn(), put: jest.fn() },
+}));
+
+import OrderPage from "../../apps/user-ui/src/app/(routes)/order/[orderId]/page";
+import { deriveOrderState } from "@packages/utils/order-state";
+
+const state = (over: Record<string, any> = {}) => ({
+  status: "Cancelled",
+  deliveryStatus: "Cancelled",
+  moneyState: "unpaid",
+  headline: "cancelled",
+  problemOpen: false,
+  problemResolved: false,
+  caseOpen: false,
+  refundedMinor: 0,
+  unknownKinds: [],
+  ...over,
+});
+
+const order = (over: Record<string, any> = {}) => ({
+  id: "64b7f0f0f0f0f0f0f0f0f0f0",
+  status: "Cancelled",
+  deliveryStatus: "Cancelled",
+  paymentMethod: "card",
+  total: 500000,
+  items: [],
+  createdAt: new Date("2026-12-01T10:00:00Z").toISOString(),
+  // A promise left behind by the ship step: the cancel paths do not clear it, so
+  // a cancelled order can still carry one and must not print it.
+  estimatedDeliveryAt: new Date("2026-12-05T00:00:00Z").toISOString(),
+  ...over,
+});
+
+const route = (payload: any) =>
+  getMock.mockImplementation(async (url: string) => {
+    if (String(url).includes("/cases/")) {
+      throw Object.assign(new Error("no case"), { response: { status: 404 } });
+    }
+    if (String(url).includes("/help-request/")) {
+      return { data: { helpRequest: null, openCase: null, canOpenCase: false } };
+    }
+    return { data: payload };
+  });
+
+const renderPage = async (payload: any) => {
+  route(payload);
+  render(<OrderPage />);
+  await waitFor(() => expect(screen.getByText(/Order #/)).toBeTruthy());
+};
+
+afterEach(cleanup);
+
+describe("a cancelled order on the buyer's page", () => {
+  it("reads Cancelled, says the buyer did it, and draws no step bar", async () => {
+    await renderPage({
+      order: order({ state: state(), stateKnown: true, cancelledBy: "buyer" }),
+    });
+
+    // The word appears twice on purpose: the status line, and the payment block
+    // below it, which still reads the order's own status column.
+    expect(screen.getAllByText("Cancelled").length).toBeGreaterThan(0);
+    expect(screen.getByText("You cancelled this order.")).toBeTruthy();
+
+    // The step names are gone from the page, so none of them can be found.
+    for (const step of ["Out for Delivery", "Packed", "Shipped"]) {
+      expect(screen.queryByText(step)).toBeNull();
+    }
+    expect(screen.queryByText(/processing/i)).toBeNull();
+    // And the delivery promise the cancel left behind is not printed.
+    expect(screen.queryByText(/Estimated delivery/)).toBeNull();
+  });
+
+  it("stays impersonal when someone else cancelled", async () => {
+    await renderPage({
+      order: order({ state: state(), stateKnown: true, cancelledBy: "admin" }),
+    });
+
+    // The word appears twice on purpose: the status line, and the payment block
+    // below it, which still reads the order's own status column.
+    expect(screen.getAllByText("Cancelled").length).toBeGreaterThan(0);
+    expect(screen.getByText("This order was cancelled.")).toBeTruthy();
+    expect(screen.queryByText("You cancelled this order.")).toBeNull();
+  });
+
+  it("puts the refund in flight under the status, not in place of it", async () => {
+    // The payload the writers actually record, folded: order_placed, payment_settled,
+    // then cancelled. No refund ORDER event exists - the refund_settled strings in
+    // case-decision.ts are case_events - so the fold's moneyState stays "paid" and the
+    // state cannot speak about money at all. The page's own refund line is the only
+    // thing that can, which is why gating it on `order.state` existing rendered this
+    // order with no refund sentence while a refund was genuinely owed.
+    const folded = deriveOrderState([
+      { seq: 1, kind: "order_placed", actorType: "buyer", at: "2026-12-01T10:00:00Z" },
+      { seq: 2, kind: "payment_settled", actorType: "system", at: "2026-12-01T10:01:00Z" },
+      { seq: 3, kind: "cancelled", actorType: "buyer", at: "2026-12-02T10:00:00Z" },
+    ]);
+    // The case is only about the gate if the fold really cannot speak money.
+    expect(folded?.moneyState).toBe("paid");
+    expect(folded?.headline).toBe("cancelled");
+    await renderPage({
+      order: order({
+        refundStatus: "pending",
+        state: folded,
+        stateKnown: true,
+        cancelledBy: "buyer",
+      }),
+    });
+
+    // The word appears twice on purpose: the status line, and the payment block
+    // below it, which still reads the order's own status column.
+    expect(screen.getAllByText("Cancelled").length).toBeGreaterThan(0);
+    expect(
+      screen.getByText(
+        /We have not been able to confirm this refund yet\. We are still watching it/
+      )
+    ).toBeTruthy();
+  });
+
+  it("says the state is unknown, in its own words, when the log has nothing", async () => {
+    await renderPage({
+      order: order({ state: null, stateKnown: false, cancelledBy: null }),
+    });
+
+    expect(screen.getByText("We cannot show this order's status.")).toBeTruthy();
+    expect(
+      screen.getByText(
+        "This order was placed before we started keeping its history, so we cannot show its progress on this page."
+      )
+    ).toBeTruthy();
+    // Not a state it does not have: neither voice of a cancellation appears, and
+    // neither does the stand-in word the old step bar used.
+    expect(screen.queryByText("You cancelled this order.")).toBeNull();
+    expect(screen.queryByText("This order was cancelled.")).toBeNull();
+    expect(screen.queryByText(/processing/i)).toBeNull();
+  });
+});

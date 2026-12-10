@@ -56,7 +56,8 @@ const partlyRefunded = {
 const PARTIAL = "150 EGP of 500 EGP has been refunded.";
 // The line under it. "Can take" is a possibility, so it holds whether the money lands
 // in an hour or in a week - the sentence above it must not claim the money is visible.
-const NOTE = "It can take a few days to appear in your bank or wallet.";
+const NOTE =
+  "It can take 5 to 10 business days to appear in your bank or wallet, depending on your provider.";
 
 const route = (order: any, caseRow: any | "missing" = "missing") =>
   getMock.mockImplementation(async (url: string) => {

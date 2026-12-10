@@ -91,7 +91,9 @@ export const refundLineFor = (state: RefundState, method?: "card" | "cash" | nul
   // refund is coming - we are not the one deciding whether this money moves, and
   // paying a hand refund on top of a clawback is the defect this line must not
   // invite.
-  return "Your bank has taken this payment back through a chargeback, so there is no refund from us to wait for.";
+  // The second half used to lead. The buyer's question is whether money is
+  // coming; that answer goes first and the reason follows it.
+  return "There is no refund from us to wait for, because your bank has taken this payment back through a chargeback.";
 };
 
 /** A short label, for the order list. */
@@ -284,10 +286,9 @@ export const partialRefundSentence = (settled: string, total: string): string =>
  *
  * The settled figure says the provider completed the refund. It does not say the
  * buyer can see the money, and a card refund takes days to appear at the acquirers
- * this shop runs on. "Can take" is a possibility rather than a promise, so the line
- * holds whether the buyer sees it in an hour or in a week, and it answers the
- * question the sentence above raises - which is the only reason a buyer would
- * contact anyone about a refund they have already been told about. No figure and no
- * date: both would be guesses.
+ * this shop runs on. "Can take" keeps that a possibility rather than a promise, and
+ * the window is REFUND_WAITING_TIME - the same one the whole-order sentence names -
+ * so two lines about one refund cannot disagree about how long it takes. No figure:
+ * a second amount here would compete with the two the sentence above carries.
  */
-export const partialRefundNote = "It can take a few days to appear in your bank or wallet.";
+export const partialRefundNote = `It can take ${REFUND_WAITING_TIME} to appear in your bank or wallet, depending on your provider.`;
