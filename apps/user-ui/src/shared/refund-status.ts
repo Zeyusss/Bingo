@@ -261,6 +261,32 @@ export const refundLabel = (status: RefundStatus): string => refundLabelFor(stat
  * and the order page cannot answer the same row differently. This function is the
  * label half of that one answer.
  */
+/**
+ * The word to print instead of "Paid" when the refund view speaks for the money, or null when
+ * the column's own word is the right one.
+ *
+ * "Paid" is a claim about where the money is, and a refund view that says it came back, is
+ * owed or cannot be confirmed contradicts it. The same rule holds on every surface that
+ * prints the column beside a refund line - the order page and the orders list - which is why
+ * it lives here and not in either of them: two copies of a rule drift the same way two copies
+ * of a vocabulary do.
+ *
+ * Two things it deliberately does not replace:
+ * - A status that is not "Paid". "Cancelled" is a fact about the order and the refund line
+ *   under it is a second fact, not a second answer to the same question.
+ * - A failed refund. The money did not move, "Paid" is still true, and the attempt has its
+ *   own line saying what went wrong.
+ */
+export const refundWordInsteadOfPaid = (
+  order: OrderRefund,
+  columnWord: string | null | undefined,
+): string | null => {
+  if (columnWord !== "Paid") return null;
+  const view = refundViewOf(order);
+  const speaks = view.kind === "settled" || (view.kind === "status" && view.status !== "failed");
+  return speaks ? view.label : null;
+};
+
 export const refundWordsFor = (order: OrderRefund): string | null => {
   const view = refundViewOf(order);
   return view.kind === "silent" ? null : view.label;

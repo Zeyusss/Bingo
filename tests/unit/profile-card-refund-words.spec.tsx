@@ -118,6 +118,29 @@ it("tells the card and the table the same thing about a delivered order that was
   tableWords.forEach((element) => expect(element.textContent).toBe(cardWords.textContent));
 });
 
+it("prints the refund's word in the status cell instead of Paid, and prints it once", async () => {
+  // The list printed the column's status with the refund words underneath it, so a refunded
+  // row read "Paid" over "Refund issued" - the same two answers the order page had, one line
+  // apart. The cell now prints the refund's word in the status position, from the same
+  // function the page uses, and does not print it a second time underneath.
+  serve([{ ...delivered, refundStatus: "refunded" }]);
+
+  renderPage();
+
+  await screen.findByText("Refund issued");
+  openOrdersTable();
+
+  const words = await screen.findAllByText("Refund issued");
+  expect(words.length).toBeGreaterThan(0);
+  // No "Paid" anywhere on the row, in either layout.
+  expect(screen.queryByText("Paid")).toBeNull();
+  // And once per row, not as a word plus a duplicate line under it.
+  words.forEach((element) => {
+    expect(element.textContent).toBe("Refund issued");
+    expect(element.parentElement?.textContent?.match(/Refund issued/g)?.length).toBe(1);
+  });
+});
+
 it("says nothing about a refund on an order that has none", async () => {
   serve([delivered]);
 
