@@ -107,6 +107,43 @@ describe("the sentence under the status line", () => {
     expect(view.sentence).toBe("You pay when it arrives.");
   });
 
+  it("V3e a partly refunded order does not say the payment has not gone through", () => {
+    // Money went in and part of it came back. The arm above used to select the paid
+    // sentence on `moneyState === "paid"` alone, so this order fell to the unpaid
+    // sentence: "We will start on this order when the payment goes through." over a
+    // payment that had already gone through. The figures the payment block prints
+    // underneath would have sat under a sentence contradicting them.
+    const view = orderStatusView(
+      fold([
+        ev(1, "order_placed"),
+        ev(2, "payment_settled"),
+        ev(3, "refund_settled", { data: { amountMinor: 15000, full: false } }),
+      ])
+    );
+    expect(view.label).toBe("Order placed");
+    expect(view.sentence).toBe(
+      "The shop has your payment and is getting the order ready."
+    );
+  });
+
+  it("V3f a refund in flight reads as the paid sentence, for now", () => {
+    // Pinned as the answer this cut gives, not as the right words: `disputed` and
+    // `refund_pending` get their own copy with the problems copy. What this case
+    // forbids is the older answer, which told a buyer whose money had gone in that
+    // the payment had not.
+    const view = orderStatusView(
+      fold([
+        ev(1, "order_placed"),
+        ev(2, "payment_settled"),
+        ev(3, "refund_committed"),
+      ])
+    );
+    expect(view.label).toBe("Order placed");
+    expect(view.sentence).toBe(
+      "The shop has your payment and is getting the order ready."
+    );
+  });
+
   it("V4 placed after a problem was closed without cancelling says so", () => {
     const view = orderStatusView(
       fold([

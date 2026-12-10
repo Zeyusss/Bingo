@@ -513,7 +513,14 @@ export const orderStatusView = (
         // problem they raised is the thing they are waiting on an answer about.
         sentence =
           "The problem you reported was looked at, and the order is moving again.";
-      } else if (state.moneyState === "paid") {
+      } else if (state.moneyState !== "unpaid") {
+        // Any money state but unpaid, not only paid. A partly refunded order reached
+        // the arm below and was told "We will start on this order when the payment
+        // goes through" over money that had gone in and partly come back - a sentence
+        // about the future that the past had already contradicted. The paid sentence
+        // is at least true about the past, and it is the honest answer until these
+        // states get words of their own: `disputed` and `refund_pending` print it
+        // today, and their own copy belongs with the problems copy, not here.
         sentence = "The shop has your payment and is getting the order ready.";
       } else if (
         // Cash, and the log does not say paid: the sentence says when the money moves.
