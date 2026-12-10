@@ -17,6 +17,7 @@ import {
   discountCodeCapMessage,
   summarizeDiscountCodes,
 } from "@packages/utils/discount-code";
+import { formatDay } from "@packages/utils/date";
 
 const Page = () => {
   const [showModal, setShowModal] = useState(false);
@@ -262,7 +263,7 @@ const Page = () => {
                           {discount.expiresAt && (
                             <span className="text-xs text-gray-500">
                               {new Date(discount.expiresAt).getTime() < Date.now() ? 'Expired' : 'Expires'}{' '}
-                              {new Date(discount.expiresAt).toLocaleDateString()}
+                              {formatDay(discount.expiresAt)}
                             </span>
                           )}
                           {discount.maxUses != null && (

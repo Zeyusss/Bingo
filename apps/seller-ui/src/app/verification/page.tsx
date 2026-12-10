@@ -14,6 +14,7 @@ import {
 import useRequireAuth from "../../hooks/useRequireAuth";
 import axiosInstance from "../../utils/axiosInstance";
 import { toast } from "sonner";
+import { formatDay } from "@packages/utils/date";
 
 type VerificationStatus =
   | "None"
@@ -295,9 +296,7 @@ const VerificationPage = () => {
             {verification.verificationSubmittedAt && (
               <p className="text-sm text-gray-500 mt-2">
                 Submitted:{" "}
-                {new Date(
-                  verification.verificationSubmittedAt
-                ).toLocaleDateString()}
+                {formatDay(verification.verificationSubmittedAt)}
               </p>
             )}
           </div>
@@ -435,9 +434,7 @@ const VerificationPage = () => {
                     <CheckCircle className="w-4 h-4" />
                     <span>
                       Terms accepted on{" "}
-                      {new Date(
-                        verification.termsAcceptedAt!
-                      ).toLocaleDateString()}
+                      {formatDay(verification.termsAcceptedAt!)}
                     </span>
                   </div>
                 )}

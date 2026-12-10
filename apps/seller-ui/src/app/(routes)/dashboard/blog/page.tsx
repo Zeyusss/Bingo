@@ -11,6 +11,7 @@ import {
 import { useMyBlogs, useDeleteBlog, Blog } from "../../../../hooks/useBlogs";
 import { useRouter } from "next/navigation";
 import SafeHtml from "packages/ui/components/safe-html";
+import { formatDay } from "@packages/utils/date";
 
 const BlogPage = () => {
   const { data: blogs, isLoading, isError, error } = useMyBlogs();
@@ -131,7 +132,7 @@ const BlogPage = () => {
                 </p>
                 <p className="text-sm text-gray-500 mt-1">
                   Last updated on{" "}
-                  {new Date(blog.updatedAt).toLocaleDateString()}
+                  {formatDay(blog.updatedAt)}
                 </p>
               </div>
               <div className="flex items-center space-x-4 ml-4">

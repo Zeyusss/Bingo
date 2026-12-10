@@ -19,6 +19,7 @@ import useSeller from 'apps/seller-ui/src/hooks/useSeller'
 import EditProductModal from 'apps/seller-ui/src/shared/components/modals/EditProductModal'
 import DeleteConfirmationModal from 'apps/seller-ui/src/shared/components/modals/delete.confirmation.modal'
 import { formatEgp } from "@packages/utils/currency";
+import { formatDay } from "@packages/utils/date";
 
 const fetchEvents = async (queryString: string, shopId: string) => {
   if (!shopId) throw new Error('Shop ID is required');
@@ -201,7 +202,7 @@ const SellerEvents = () => {
         accessorKey: 'starting_date',
         header: 'Start Date',
         cell: ({ row }: any) => {
-          const date = new Date(row.original.starting_date).toLocaleDateString();
+          const date = formatDay(row.original.starting_date);
           return <span className="block text-center text-slate-600 text-sm">{date}</span>;
         },
       },
@@ -209,7 +210,7 @@ const SellerEvents = () => {
         accessorKey: 'ending_date',
         header: 'End Date',
         cell: ({ row }: any) => {
-          const date = new Date(row.original.ending_date).toLocaleDateString();
+          const date = formatDay(row.original.ending_date);
           return <span className="block text-center text-slate-600 text-sm">{date}</span>;
         },
       },

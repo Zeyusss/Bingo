@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { CheckCircle, AlertCircle, Clock, XCircle } from "lucide-react";
 import Link from "next/link";
 import axiosInstance from "../../../utils/axiosInstance";
+import { formatDay } from "@packages/utils/date";
 
 type VerificationStatus =
   | "None"
@@ -166,17 +167,13 @@ const VerificationStatusCard = () => {
               {verification.verificationSubmittedAt && (
                 <span>
                   Submitted:{" "}
-                  {new Date(
-                    verification.verificationSubmittedAt
-                  ).toLocaleDateString()}
+                  {formatDay(verification.verificationSubmittedAt)}
                 </span>
               )}
               {verification.verificationReviewedAt && (
                 <span className="ml-4">
                   Reviewed:{" "}
-                  {new Date(
-                    verification.verificationReviewedAt
-                  ).toLocaleDateString()}
+                  {formatDay(verification.verificationReviewedAt)}
                 </span>
               )}
             </div>

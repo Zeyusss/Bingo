@@ -20,6 +20,7 @@ import axiosInstance from "../utils/axiosInstance";
 import useSeller from "../hooks/useSeller";
 import ProductCard from "../shared/components/cards/product-card";
 import ImageUploadModal from "../shared/components/modals/ImageUploadModal";
+import { formatDay } from "@packages/utils/date";
 
 const TABS = ["Products", "Offers", "Reviews"];
 
@@ -429,7 +430,7 @@ const Page = () => {
                           </span>
                         </div>
                         <span className="text-sm text-gray-500 font-[Work Sans]">
-                          {new Date(review.createdAt).toLocaleDateString()}
+                          {formatDay(review.createdAt)}
                         </span>
                       </div>
                     </div>
