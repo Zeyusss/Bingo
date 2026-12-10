@@ -321,7 +321,7 @@ Grounded suggestions from repository shape—not a roadmap promise:
 
 Contributions: fork → branch from **`master`** → `npm ci --legacy-peer-deps` → `npx prisma generate` when needed → **`npx nx affected -t lint test build`** → PR with behavior and env-variable notes.
 
-**License: MIT** — see [`package.json`](package.json) `license` field.
+**License: MIT** — see [`LICENSE`](LICENSE).
 
 ---
 
