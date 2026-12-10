@@ -418,6 +418,23 @@ export const setFundsFrozen = async (input: {
 };
 
 /**
+ * The sentence both routes speak when a payment carries an unattributed refund.
+ *
+ * An admin refused from the hand-payout route and one refused from the issue-refund
+ * route are in the identical situation, so they read one sentence. It is a constant
+ * and not two literals for that reason: two copies drift apart, and the test in
+ * case-decision.spec.ts asserts the two routes return the same string rather than
+ * each returning its own, because two assertions is how two sentences survive.
+ *
+ * "Issued" and not "returned": a provider refund is not the buyer's money back in
+ * their account, and this codebase has already been caught saying one for the other.
+ * No shared suffix offering to settle the payment by hand either, because on this row
+ * the hand-payout route is the one refusing - the suffix would point at a shut door.
+ */
+export const ORDER_REFUND_UNATTRIBUTED_MESSAGE =
+  "This order's payment has a refund on it that could not be attributed to an order, so the amount still owed cannot be worked out. A refund has been issued and nothing on this order says how much of it belongs here. Nothing was written. Clear the unattributed refund on the order first, or settle it at the payment provider.";
+
+/**
  * An admin confirms a cash payout actually happened. This is where the ledger row
  * for a manual refund is written, not at decision time: the decision recorded an
  * obligation, and this records the money leaving.
@@ -761,14 +778,16 @@ export const settleManualRefund = async (input: {
       // one field, no arithmetic - because while an unattributed refund is outstanding
       // there is no figure on the row that answers "how much is still owed".
       //
-      // The decision path refuses this same situation at the top of this file, and it
-      // was refused there for exactly this reason while this route asked nothing. The
-      // sentence is that one, word for word: one situation, one sentence, whichever
-      // route the person arrived on.
+      // The decision path refuses this same situation at its refund guard, and from this
+      // change it says this sentence too: both routes read ORDER_REFUND_UNATTRIBUTED_MESSAGE
+      // above, and the test in case-decision.spec.ts asserts the two routes return the same
+      // string rather than each returning its own. The reason codes stay different on
+      // purpose - the decision path's refusal is one return shared with four other
+      // situations and a spec branches on its code - so what is aligned here is the copy,
+      // which is the part a person reads.
       refusal = {
         reason: "order_refund_unattributed",
-        message:
-          "This order's payment has a refund on it that could not be attributed to an order, so the amount still owed cannot be worked out. A refund has been issued and nothing on this order says how much of it belongs here. Nothing was written. Clear the unattributed refund on the order first, or settle it at the payment provider.",
+        message: ORDER_REFUND_UNATTRIBUTED_MESSAGE,
       };
       return;
     }
@@ -1354,12 +1373,26 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
       }
       lostChargeback = true;
     }
+    // One sentence for one situation. The hand-payout route refuses this same row with
+    // these same words (settleManualRefund, above), and both read the one constant. It is
+    // placed before the shared refusal below so a marked row is never described as "in a
+    // person's hands" or "already being processed": those name a state that is true of the
+    // row and silent about the refund nobody can place, and the mark is the fact that
+    // decides whether any figure on this row can be trusted.
+    if (unattributed) {
+      await release();
+      return {
+        ok: false,
+        code: 409,
+        reason: "order_refund_blocked",
+        message: ORDER_REFUND_UNATTRIBUTED_MESSAGE,
+      };
+    }
     const blocked =
       state === "disputed" ||
       state === "manual" ||
       state === "pending" ||
-      refundedWithNoAmount ||
-      Boolean(unattributed);
+      refundedWithNoAmount;
     if (blocked) {
       await release();
       if (state === "disputed" && lostChargeback) {
@@ -1383,9 +1416,7 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
             ? "This order has already been refunded."
             : state === "manual"
               ? "A person is already settling a refund on this order."
-              : state === "pending"
-                ? "A refund on this order is already being processed."
-                : "A refund on this order's payment could not be attributed to an order, so no refund can be issued from here.";
+              : "A refund on this order is already being processed.";
       return {
         ok: false,
         code: 409,

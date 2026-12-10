@@ -42,6 +42,7 @@ import { orderTotalMinor, refundRecord, refundedMinorRefusal, releaseRefundedMin
 import { SELLER_ENTRY, walletBalanceOf } from "@packages/utils/seller-ledger";
 import { COUNTED_TOWARD_CAPS, withdrawalWaitSplitOf } from "@packages/utils/seller-withdrawal";
 import { formatEgp } from "@packages/utils/currency";
+import { REFUND_DECIDED_STATES } from "@packages/utils/order-status";
 import { heldMinorForShop, readShopLedger, reservedRefundHoldMinorForShop } from "../../utils/seller-ledger-write";
 
 const logger = createLogger("order-service");
@@ -1551,13 +1552,18 @@ export const clearUnattributedRefund = async (req: Request, res: Response) => {
             { code: "CASE_ORDER_GONE" },
           );
         }
-        // The marker, and the status when the clear reaches the total. This route is the
-        // only writer that records money and leaves the settled marker untouched, and
-        // the marker is the only column a later hand payout is priced from
-        // (caseHandRefundPrice reads refundSettledMinor against the decision). So a clear
-        // that leaves it untouched is what makes the money that just went back invisible
-        // to the one route that prices a second payout - the lie is born here and every
-        // downstream consequence is its effect.
+        // The marker, and the status when the clear reaches the total. This route was the
+        // only writer that recorded money and left the refund status untouched as well as
+        // the marker, and that pair is what made the row priceable: the four provider-close
+        // sites that write money without a marker (orders.ts:1224, :1273, :1382 and
+        // shared.ts:454) write the status in the same statement, and where it says
+        // "refunded" with no marker caseHandRefundPrice already refuses the row as
+        // unprovable (order-status.ts:404-418) rather than pricing it. A row this route
+        // left alone had neither field moved: it still said "manual_pending", so the payout
+        // priced the whole decision as owed off a marker that never counted the money that
+        // went back. The marker is the only column a later hand payout is priced from
+        // (caseHandRefundPrice reads refundSettledMinor against the decision), so the lie
+        // was born here and every downstream consequence is its effect.
         //
         // Read inside the transaction: the marker and the status are what the write below
         // is guarded on, and the route's own read above happened before the add.
@@ -1588,9 +1594,18 @@ export const clearUnattributedRefund = async (req: Request, res: Response) => {
           }
           // A clear that brings the committed figure to the order's total has refunded
           // the order in full, and a row that says nothing there is the shape a buyer
-          // reads as Paid with all their money back. Promoted under the same guard the
-          // webhook's promotion uses, so a row a case or a dispute owns is left to them:
-          // a miss here is that guard working, not a fault.
+          // reads as Paid with all their money back. Promoted under a state guard, so a
+          // row a case, a dispute or the refund path already owns is left to them: a miss
+          // here is that guard working, not a fault.
+          //
+          // The guard is the shared REFUND_DECIDED_STATES list and not the three values
+          // the webhook's own promotion names. The two are not the same question: the
+          // webhook's promotion fires on the event that settled the refund the row was
+          // waiting for, so overwriting "pending" there is the event closing its own
+          // loop. This route attributes money that arrived outside the row's own refund,
+          // so a row whose refund is still queued is still live money - flipping it to
+          // "refunded" takes it out of the expiry sweep and nobody is told. A queued
+          // refund that stops being swept is money that stops moving.
           //
           // Only the status and the reservation fields are written, not refundRecord's
           // own refundedMinor assignment: this route must never move a figure it has
@@ -1602,7 +1617,7 @@ export const clearUnattributedRefund = async (req: Request, res: Response) => {
                 id: order.id,
                 refundedMinor: refundedTotal,
                 OR: [
-                  { refundStatus: { notIn: ["refunded", "disputed", "manual_pending"] } },
+                  { refundStatus: { notIn: REFUND_DECIDED_STATES } },
                   { refundStatus: { isSet: false } },
                 ],
               },

@@ -1143,6 +1143,50 @@ describe("a refunding decision refuses money that already moved outside the case
     expect(result.message).toContain("could not be attributed");
   });
 
+  it("speaks one sentence for one situation, whichever route the person arrived on", async () => {
+    // One row, two doors. The row is the one both routes are written about: a cash
+    // decision's reservation on the books, a marker that never counted the refund the
+    // webhook could not place, and the mark set. The case row differs between the calls
+    // because the two doors are reached at different moments in a case's life, which is
+    // the point - the sentence must not depend on which door the person came through.
+    //
+    // Three order statuses, because the disagreement this replaces was not only the copy:
+    // the decision path used to describe a marked row as "in a person's hands" or "already
+    // being processed" whenever the status said so, and the payout route has no such ladder.
+    for (const refundStatus of ["manual_pending", "manual", "pending"]) {
+      const marked = {
+        ...order,
+        refundedMinor: 2000,
+        refundSettledMinor: 0,
+        refundSettledBaseMinor: 0,
+        refundStatus,
+        refundUnattributedAt: new Date("2026-12-09T07:00:00.000Z"),
+      };
+      prisma.orders.findUnique.mockResolvedValue({ ...marked });
+      prisma.__tx.orders.findUnique.mockResolvedValue({ ...marked });
+
+      prisma.order_cases.findUnique.mockResolvedValue({ ...openCase });
+      const decision = await decideCase({
+        caseId: "case-1",
+        actorId: "admin-1",
+        outcome: "partial_refund",
+        amountMinor: 1000,
+      });
+
+      prisma.order_cases.findUnique.mockResolvedValue({
+        ...openCase,
+        refundStatus: "manual_pending",
+        decisionAmountMinor: 1000,
+      });
+      const payout = await settleManualRefund({ caseId: "case-1", adminId: "admin-1", reference: "vodafone-1" });
+
+      expect(decision.ok).toBe(false);
+      expect(payout.ok).toBe(false);
+      // One assertion over both, not one each: two assertions is how two sentences live.
+      expect((payout as any).message).toBe((decision as any).message);
+    }
+  });
+
   it("still lets an admin close a disputed case as no refund or a replacement", async () => {
     // Those move no money, so refusing them would leave the case stuck forever.
     prisma.orders.findUnique.mockResolvedValue({ ...order, refundStatus: "disputed" });

@@ -30,6 +30,7 @@ jest.mock("@packages/libs/logs/structured-logger", () => ({
 }));
 
 import prisma from "@packages/libs/prisma";
+import { REFUND_DECIDED_STATES } from "@packages/utils/order-status";
 import { clearUnattributedRefund } from "../../apps/order-service/src/controllers/order";
 
 const db = prisma as any;
@@ -42,10 +43,11 @@ const makeRes = () => {
 };
 const run = async (body: Record<string, any>) => {
   const res = makeRes();
+  // Two arguments: the handler is (req, res) and never calls next, and a third
+  // argument is a type error the jest transform cannot see.
   await clearUnattributedRefund(
     { params: { id: "case-1" }, body, user: { id: "admin-1" } } as any,
-    res,
-    jest.fn()
+    res
   );
   return res;
 };
@@ -80,6 +82,17 @@ const promotions = () =>
   tx.orders.updateMany.mock.calls
     .map(([args]: any[]) => args)
     .filter((args: any) => args?.data?.refundStatus === "refunded");
+
+// The guard the promotion relies on lives in the where clause, so a mock that answers a
+// fixed count makes every status look promotable. This reads the clause the way the
+// database does, including the part that is easy to get wrong: `notIn` never matches a
+// null column, which is why the guard carries the second `isSet: false` arm.
+const promotionLands = (where: any, status: string | null | undefined) =>
+  (where?.OR ?? []).some((arm: any) => {
+    if (arm?.refundStatus?.notIn) return status !== null && status !== undefined && !arm.refundStatus.notIn.includes(status);
+    if (arm?.refundStatus?.isSet === false) return status === null || status === undefined;
+    return false;
+  });
 
 beforeEach(() => {
   jest.clearAllMocks();
@@ -134,10 +147,11 @@ describe("a clear raises the settled marker", () => {
 });
 
 describe("a clear that reaches the order's total", () => {
-  it("promotes the row to refunded under the same guard the webhook uses", async () => {
+  it("promotes a row that nothing else owns", async () => {
     // 300.00 already on the books, a 200.00 clear, on a 500.00 order: the order has
     // been refunded in full, and a row left saying nothing is the shape a buyer reads
     // as Paid with all their money back.
+    readAs(row({ refundStatus: null }));
     const res = await run({ amountMinor: 200_00 });
 
     expect(res.status).toHaveBeenCalledWith(200);
@@ -147,7 +161,7 @@ describe("a clear that reaches the order's total", () => {
       id: "order-1",
       refundedMinor: 500_00,
       OR: [
-        { refundStatus: { notIn: ["refunded", "disputed", "manual_pending"] } },
+        { refundStatus: { notIn: REFUND_DECIDED_STATES } },
         { refundStatus: { isSet: false } },
       ],
     });
@@ -162,6 +176,34 @@ describe("a clear that reaches the order's total", () => {
 
     expect(res.status).toHaveBeenCalledWith(200);
     expect(promotions()).toHaveLength(0);
+    expect(markerWrites()).toHaveLength(1);
+  });
+
+  it("leaves a row whose own refund is still queued queued", async () => {
+    // The money that arrived here is not the refund this row is waiting for: it came back
+    // outside the row's own refund, so the queued one is still live money. Flipping the
+    // status to "refunded" would take the row out of the expiry sweep and nobody would be
+    // told, and a queued refund that stops being swept is money that stops moving.
+    //
+    // The mock applies the guard's own where clause, so this case fails on the narrower
+    // list the promotion used to carry instead of passing on a count it never read.
+    const state: any = row({ refundStatus: "pending" });
+    readAs(state);
+    tx.orders.updateMany.mockImplementation(async (args: any) => {
+      if (args?.data?.refundStatus === "refunded") {
+        const lands = promotionLands(args.where, state.refundStatus);
+        if (lands) Object.assign(state, args.data);
+        return { count: lands ? 1 : 0 };
+      }
+      return { count: 1 };
+    });
+
+    const res = await run({ amountMinor: 200_00 });
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(state.refundStatus).toBe("pending");
+    // the money still has to be recorded as moved: refusing the status write is not
+    // permission to lose the figure
     expect(markerWrites()).toHaveLength(1);
   });
 });
