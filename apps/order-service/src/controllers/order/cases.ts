@@ -27,6 +27,7 @@ import { RETURN_WINDOW_MAX_DAYS, returnWindowDaysOf } from "@packages/utils/retu
 import { createLogger } from "@packages/libs/logs/structured-logger";
 import { unset } from "@packages/libs/mongo/unset";
 import { findOrCreatePairConversation } from "@packages/utils/pair-conversation";
+import { CASE_NOTE_MIN_CHARS, CASE_NOTE_TOO_SHORT, CASE_NOTE_TOO_SHORT_TO_OPEN } from "@packages/utils/case-note";
 import { notifySellerOfHelpRequest } from "../../utils/help-request-notify";
 import {
   isHelpAnswer,
@@ -143,7 +144,11 @@ export const createHelpRequest = async (req: Request, res: Response, next: NextF
       return sendApiError(res, 400, "Choose what went wrong: not received, damaged, not as described, or other.");
     }
     const text = String(message ?? "").trim();
-    if (text.length < 5) return sendApiError(res, 400, "Say what happened, so the seller can answer.");
+    // Twenty, not five: "باظ" cleared five, and the seller cannot answer a request that
+    // does not say what went wrong. The number and the sentence live in
+    // @packages/utils/case-note so the form's counter, this refusal and the case-open
+    // route's own refusal cannot drift apart.
+    if (text.length < CASE_NOTE_MIN_CHARS) return sendApiError(res, 400, CASE_NOTE_TOO_SHORT);
 
     const order = await ownedOrder(String(orderId), String(userId));
     if (!order) return sendApiError(res, 404, "Order not found.");
@@ -667,6 +672,26 @@ export const openCase = async (req: Request, res: Response, next: NextFunction) 
       where: { orderId: order.id },
       orderBy: { createdAt: "desc" },
     });
+    // The reason and the note are chosen when the buyer messages the seller
+    // (createHelpRequest validates both), and the case copies the reason off the
+    // request. That makes this route the belt-and-braces rather than the first
+    // prompt: a case must not open on a request that carries no reason, or a note too
+    // thin to say what went wrong - an older row written under the five-character bar,
+    // or an API call that skipped the ask route entirely. It refuses and names which
+    // one is missing, rather than copying silence onto a case an admin then has to
+    // decide.
+    if (helpRequest) {
+      if (!(CASE_TYPES as readonly string[]).includes(String(helpRequest.type ?? ""))) {
+        return sendApiError(
+          res,
+          409,
+          "This request has no reason on it, so a case cannot open from it. Message the seller again and choose what went wrong.",
+        );
+      }
+      if (String(helpRequest.message ?? "").trim().length < CASE_NOTE_MIN_CHARS) {
+        return sendApiError(res, 409, CASE_NOTE_TOO_SHORT_TO_OPEN);
+      }
+    }
     // The order, not the request: a second request on the same order has no flag
     // on it, so reading only the request let a second case open on an order that
     // already had one.

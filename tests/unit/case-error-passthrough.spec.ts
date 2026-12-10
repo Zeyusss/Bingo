@@ -80,7 +80,7 @@ const handlers: [string, any, any][] = [
   [
     "createHelpRequest",
     createHelpRequest,
-    { body: { orderId: "order-1", type: "not_received", message: "it never arrived" }, user: { id: "buyer-1" } },
+    { body: { orderId: "order-1", type: "not_received", message: "it never arrived and the tracking has not moved in a week" }, user: { id: "buyer-1" } },
   ],
   ["getHelpRequest", getHelpRequest, { params: { orderId: "order-1" }, user: { id: "buyer-1" } }],
   ["openCase", openCase, { body: { orderId: "order-1" }, user: { id: "buyer-1" } }],

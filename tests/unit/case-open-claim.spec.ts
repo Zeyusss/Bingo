@@ -90,6 +90,9 @@ const helpRequest = {
   userId: "buyer-1",
   shopId: "shop-1",
   type: "damaged",
+  // A request that says what happened: the open route refuses one that does not, so a
+  // fixture with no message would be testing the refusal rather than the claim.
+  message: "the box arrived crushed and the screen is cracked down the left side",
   createdAt: new Date(Date.now() - 3 * DAY),
   caseOpenedAt: null,
 };

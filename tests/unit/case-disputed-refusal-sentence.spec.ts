@@ -41,7 +41,13 @@ const res = () => {
 };
 
 const now = new Date("2026-12-08T12:00:00Z");
-const helpRequest = { id: "req-1", orderId: "order-1", createdAt: new Date("2026-12-01T00:00:00Z"), type: "damaged" };
+const helpRequest = {
+  id: "req-1",
+  orderId: "order-1",
+  createdAt: new Date("2026-12-01T00:00:00Z"),
+  type: "damaged",
+  message: "the box arrived crushed and the screen is cracked down the left side",
+};
 const order = (refundStatus: string | null) => ({
   id: "order-1",
   userId: "buyer-1",
