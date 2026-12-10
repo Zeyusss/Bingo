@@ -93,7 +93,11 @@ const SellerPayments = () => {
         header: 'Buyer',
         cell: ({ row }: any) => (
           <span className="text-gray-800 font-medium">
-            {row.original.user?.name || 'Guest'}
+            {/* An absence, not a kind of buyer: `orders.userId` is required, so
+                there is no guest checkout for this word to mean, and a missing
+                `user` here is a buyer row that did not resolve. The rest of the
+                tree says "N/A" for a value it does not have. */}
+            {row.original.user?.name ?? 'N/A'}
           </span>
         ),
       },
