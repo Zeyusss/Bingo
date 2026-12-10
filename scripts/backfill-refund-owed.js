@@ -131,7 +131,17 @@ const finishSettledOrder = async ({ prisma, order, settled, dryRun, log = consol
   if (dryRun) return 0;
   const closed = await prisma.orders.updateMany({
     where: { id: order.id, refundStatus: "manual_pending" },
-    data: { refundStatus: "refunded", refundOwedMinor: null, refundNote: null, ...marker },
+    data: {
+      refundStatus: "refunded",
+      refundOwedMinor: null,
+      // The base is the marker this cap was measured from, and a cap that is cleared
+      // takes its base with it in the same write (prisma/schema.prisma:584-590): a base
+      // that outlives its cap prices the next one against an older obligation, and the
+      // buyer comes up short by the difference.
+      refundSettledBaseMinor: null,
+      refundNote: null,
+      ...marker,
+    },
   });
   return closed.count;
 };

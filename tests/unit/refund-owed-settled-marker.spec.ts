@@ -94,10 +94,31 @@ describe("refund-owed: the flip itself", () => {
     expect(args.data).toEqual({
       refundStatus: "refunded",
       refundOwedMinor: null,
+      refundSettledBaseMinor: null,
       refundNote: null,
       refundSettledMinor: 200_00,
       refundSettledAt: at,
     });
+  });
+
+  it("clears the base with the cap, so a base cannot outlive the cap it was measured from", async () => {
+    // prisma/schema.prisma:584-590 states the rule and names the harm: a base that
+    // outlives its cap prices the next cap against a figure from an older obligation,
+    // which reads as a smaller amount owed rather than as an error - a case decided at
+    // 0, reopened, a 200.00 refund settled, then cancelled, and the cancellation's
+    // 800.00 cap priced against the stale 0 reads 600.00 and the buyer is 200.00 short.
+    // This flip clears refundOwedMinor, so it has to clear the base in the same write.
+    const fake = client();
+    await finishSettledOrder({
+      prisma: fake as any,
+      order: order(),
+      settled: { id: "case-1" },
+      dryRun: false,
+      log: quiet,
+    });
+    const [args] = (fake.orders.updateMany as jest.Mock).mock.calls[0];
+    expect("refundSettledBaseMinor" in args.data).toBe(true);
+    expect(args.data.refundSettledBaseMinor).toBeNull();
   });
 
   it("writes the flip with no marker keys at all when nothing proves the payout", async () => {
@@ -110,7 +131,12 @@ describe("refund-owed: the flip itself", () => {
       log: quiet,
     });
     const [args] = (fake.orders.updateMany as jest.Mock).mock.calls[0];
-    expect(args.data).toEqual({ refundStatus: "refunded", refundOwedMinor: null, refundNote: null });
+    expect(args.data).toEqual({
+      refundStatus: "refunded",
+      refundOwedMinor: null,
+      refundSettledBaseMinor: null,
+      refundNote: null,
+    });
     expect("refundSettledMinor" in args.data).toBe(false);
     expect("refundSettledAt" in args.data).toBe(false);
   });
