@@ -164,7 +164,11 @@ describe("a Paid cash-on-delivery cancellation", () => {
   it("leaves the refund owed in a state something watches", async () => {
     await runCancel();
 
-    const terminal = mdb.orders.update.mock.calls.map((call: any[]) => call[0].data)[0];
+    // The record write, not the cancellation claim: the claim writes the order's
+    // status in the same table.
+    const terminal = mdb.orders.updateMany.mock.calls
+      .map((call: any[]) => call[0].data)
+      .filter((data: any) => data && data.status === undefined && "refundStatus" in data)[0];
     // The queue's and the sweep's vocabulary, not a new one: "manual" is the
     // status the refund queue lists, and it is written with the amount owed.
     expect(terminal.refundStatus).toBe("manual");

@@ -553,8 +553,12 @@ const runDispute = async (options: { failRecord?: boolean; overrides?: any } = {
     shops: [{ id: "shop-1", sellerId: "seller-1", name: "shop" }],
   });
   // The refund record's write conflicts. Fault injection, not an answer: the row is
-  // still there, and the write is the thing that fails.
-  if (options.failRecord !== false) double.failNext("orders", "update", new Error("write conflict"));
+  // still there, and the write is the thing that fails. It is told apart from the
+  // claim by its data: the claim writes the order's status in the same call, and the
+  // record is the write that prices the refund without touching it.
+  if (options.failRecord !== false) {
+    double.failNext("orders", "updateMany", new Error("write conflict"), (args: any) => args?.data?.status === undefined);
+  }
   const res = makeRes();
   const next = jest.fn();
   await resolveDeliveryDispute(
@@ -622,7 +626,11 @@ const runCancel = async (options: { failRecord?: boolean } = {}) => {
     orders: [{ ...paidCardOrder, shop: { sellerId: "seller-1" } }],
     shops: [{ id: "shop-1", sellerId: "seller-1", name: "shop" }],
   });
-  if (options.failRecord !== false) double.failNext("orders", "update", new Error("write conflict"));
+  // Same discrimination as the dispute case above: the claim writes the status, the
+  // refund record does not, and the record is the write this block is about.
+  if (options.failRecord !== false) {
+    double.failNext("orders", "updateMany", new Error("write conflict"), (args: any) => args?.data?.status === undefined);
+  }
   const res = makeRes();
   const next = jest.fn();
   await cancelOrder(

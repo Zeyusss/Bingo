@@ -23,8 +23,7 @@ jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
     $transaction: jest.fn((fn: any) => fn(tx)),
-    order_events: { findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
-    orders: { findUnique: jest.fn(), update: jest.fn().mockResolvedValue({}) },
+    orders: { findUnique: jest.fn(), updateMany: jest.fn().mockResolvedValue({ count: 1 }), update: jest.fn().mockResolvedValue({}) },
     order_items: { findMany: jest.fn() },
     shops: { findUnique: jest.fn().mockResolvedValue({ sellerId: "seller-1", name: "shop" }) },
     users: { findFirst: jest.fn().mockResolvedValue({ id: "admin-1" }) },
@@ -68,6 +67,7 @@ beforeEach(() => {
   jest.clearAllMocks();
   db.order_items.findMany.mockResolvedValue([{ productId: "p1", quantity: 2 }]);
   tx.orders.updateMany.mockResolvedValue({ count: 1 });
+  db.orders.updateMany.mockResolvedValue({ count: 1 });
   // Every test starts from a coupon write that lands, so a previous test's
   // compare-and-set failure cannot leak into the next one.
   tx.discount_codes.updateMany.mockResolvedValue({ count: 1 });
@@ -110,7 +110,7 @@ describe("cancelOrder", () => {
     const { res } = await run({ ...baseOrder, status: "Paid", paymentMethod: "Credit Card", paymentIntentId: "pi_1" });
 
     expect(res.status).toHaveBeenCalledWith(200);
-    const data = db.orders.update.mock.calls[0][0].data;
+    const data = db.orders.updateMany.mock.calls[0][0].data;
     expect(data.refundStatus).toBe("refunded");
     expect(data.refundNote).toBeNull();
     expect(data.refundOwedMinor).toBeNull();
@@ -122,7 +122,7 @@ describe("cancelOrder", () => {
     // object - so if the object still said `refunded` the screen would carry both
     // sentences at once.
     processRefund.mockResolvedValue({ refunded: true, message: "Stripe refund issued successfully." });
-    db.orders.update.mockRejectedValueOnce(new Error("write conflict"));
+    db.orders.updateMany.mockRejectedValueOnce(new Error("write conflict"));
 
     const { res } = await run({ ...baseOrder, status: "Paid", paymentMethod: "Credit Card", paymentIntentId: "pi_1" });
 
@@ -567,7 +567,7 @@ describe("cancelOrder", () => {
     expect(res.status).toHaveBeenCalledWith(200);
     // claimed once, never undone
     expect(tx.orders.updateMany).toHaveBeenCalledTimes(1);
-    expect(db.orders.update.mock.calls[0][0].data.refundStatus).toBe("refunded");
+    expect(db.orders.updateMany.mock.calls[0][0].data.refundStatus).toBe("refunded");
   });
 
   it("keeps a refund the provider has not paid out yet pending, and does not call it refunded", async () => {
@@ -589,7 +589,7 @@ describe("cancelOrder", () => {
       }),
     );
     expect(tx.orders.updateMany).toHaveBeenCalledTimes(1);
-    expect(db.orders.update.mock.calls[0][0].data.refundStatus).toBe("pending");
+    expect(db.orders.updateMany.mock.calls[0][0].data.refundStatus).toBe("pending");
     const buyer = db.notifications.create.mock.calls
       .map((c: any[]) => c[0].data)
       .find((d: any) => d.receiverId === "user-1");
@@ -653,7 +653,7 @@ describe("cancelOrder", () => {
     // same condition - so one order reads the same way whichever path cancelled
     // it.
     processRefund.mockResolvedValue({ refunded: true, message: "refunded" });
-    db.orders.update.mockRejectedValueOnce(new Error("mongo down"));
+    db.orders.updateMany.mockRejectedValueOnce(new Error("mongo down"));
     await run({ ...baseOrder, status: "Paid", paymentMethod: "Credit Card", paymentIntentId: "pi_1" });
     const seller = db.notifications.create.mock.calls
       .map((c: any[]) => c[0].data)
@@ -675,7 +675,7 @@ describe("cancelOrder", () => {
     // "pending", and the write that failed is the one that would have set it. So
     // the buyer must not be told to wait for a confirmation nothing will send.
     processRefund.mockResolvedValue({ refunded: false, pending: true, message: "processing" });
-    db.orders.update.mockRejectedValueOnce(new Error("mongo down"));
+    db.orders.updateMany.mockRejectedValueOnce(new Error("mongo down"));
     await run({ ...baseOrder, status: "Paid", paymentMethod: "Credit Card", paymentIntentId: "pi_1" });
     const buyer = db.notifications.create.mock.calls
       .map((c: any[]) => c[0].data)
@@ -688,7 +688,7 @@ describe("cancelOrder", () => {
   it("does not send the seller to record a refund on an order where nothing was paid", async () => {
     // Cash on delivery, nothing taken: the failed write has no refund to record,
     // so the seller is not given a task that does not exist.
-    db.orders.update.mockRejectedValueOnce(new Error("mongo down"));
+    db.orders.updateMany.mockRejectedValueOnce(new Error("mongo down"));
     await run({ ...baseOrder, status: "Pending", paymentMethod: "Cash on Delivery" });
     const seller = db.notifications.create.mock.calls
       .map((c: any[]) => c[0].data)
@@ -826,7 +826,7 @@ describe("cancelOrder", () => {
 
   it("records no refund status for a cash on delivery order", async () => {
     const { res } = await run({ ...baseOrder, status: "Pending", paymentMethod: "Cash on Delivery" });
-    expect(db.orders.update).toHaveBeenCalledWith(
+    expect(db.orders.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({ data: { refundStatus: null } }),
     );
     expect(res.json.mock.calls[0][0].message).toContain("Nothing was paid online");
@@ -904,5 +904,210 @@ describe("cancelOrder", () => {
     expect((globalThis as any).__logger.warning).toHaveBeenCalledWith(
       expect.stringMatching(/matched nothing to floor/),
     );
+  });
+});
+
+// The provider's own webhook lands while the refund call is in flight, so the record
+// this route writes is priced from a row that has moved since it read it (row 1597).
+describe("the refund record is priced from the row at the write", () => {
+
+/**
+ * Whether a row answers a where document, the way the database would.
+ *
+ * Written out rather than approximated: the write below is an updateMany whose only
+ * defence is its where, so the fake has to be able to say "no" for the same reason the
+ * database would. A condition this does not know throws instead of being ignored - an
+ * ignored arm is a guard that silently stops guarding while the test stays green.
+ */
+const matches = (where: any, row: Record<string, any>): boolean => {
+  if (where === undefined || where === null) return true;
+  if (typeof where !== "object") throw new Error(`not a where document: ${JSON.stringify(where)}`);
+  const present = (field: string) =>
+    Object.prototype.hasOwnProperty.call(row, field) && row[field] !== null && row[field] !== undefined;
+  const fieldMatches = (field: string, condition: any): boolean => {
+    if (condition === null) return !present(field);
+    if (typeof condition !== "object") return row[field] === condition;
+    for (const [op, value] of Object.entries(condition)) {
+      const actual = row[field];
+      switch (op) {
+        case "isSet":
+          if ((value === true) !== present(field)) return false;
+          break;
+        case "not":
+          // `not: null` means "has a value"; `not: x` means "is not x".
+          if (value === null) {
+            if (!present(field)) return false;
+          } else if (actual === value) return false;
+          break;
+        case "in":
+          if (!(value as any[]).includes(actual)) return false;
+          break;
+        case "lt":
+          if (!(actual < (value as number))) return false;
+          break;
+        case "lte":
+          if (!(actual <= (value as number))) return false;
+          break;
+        case "gt":
+          if (!(actual > (value as number))) return false;
+          break;
+        case "gte":
+          if (!(actual >= (value as number))) return false;
+          break;
+        case "equals":
+          if (actual !== value) return false;
+          break;
+        default:
+          throw new Error(`the fake does not know the condition ${op} on ${field}`);
+      }
+    }
+    return true;
+  };
+  return Object.entries(where).every(([key, condition]) => {
+    if (key === "AND") return (condition as any[]).every((part) => matches(part, row));
+    if (key === "OR") return (condition as any[]).some((part) => matches(part, row));
+    if (key === "NOT") return !matches(condition, row);
+    return fieldMatches(key, condition);
+  });
+};
+
+  // findUnique answers with a snapshot, because the route holds the object it read.
+  const holdRow = (initial: Record<string, any>) => {
+    const row: Record<string, any> = { ...initial };
+    db.orders.findUnique.mockImplementation(async () => ({ ...row }));
+    db.orders.updateMany.mockImplementation(async ({ where, data }: any) => {
+      if (!matches(where, row)) return { count: 0 };
+      Object.assign(row, data);
+      return { count: 1 };
+    });
+    db.orders.update.mockImplementation(async ({ data }: any) => {
+      Object.assign(row, data);
+      return { ...row };
+    });
+    return row;
+  };
+
+  const cancel = async () => {
+    const res = makeRes();
+    const next = jest.fn();
+    await cancelOrder({ params: { orderId: oid }, user: { id: "user-1" } } as any, res, next);
+    return { res, next };
+  };
+
+  it("does not price the cap from a figure the webhook has already raised", async () => {
+    const row = holdRow({
+      ...baseOrder,
+      status: "Paid",
+      paymentMethod: "Credit Card",
+      paymentIntentId: "pi_1",
+      refundedMinor: 0,
+      refundSettledMinor: 0,
+    });
+    // The provider answers "no refund" after its own webhook has recorded 40.00 of
+    // this refund as settled on the same row.
+    processRefund.mockImplementation(async () => {
+      row.refundedMinor = 4_000;
+      row.refundSettledMinor = 4_000;
+      return { refunded: false, message: "no payment intent" };
+    });
+
+    const { res } = await cancel();
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    // 100.00 committed, 40.00 already back: 60.00 is what a person still sends.
+    expect(row.refundOwedMinor).toBe(6_000);
+    expect(row.refundSettledBaseMinor).toBe(4_000);
+  });
+
+  // The refusal answers, driven through the fake that evaluates the where: a fake
+  // that cannot say no is how a guard that binds nothing stays green.
+  const logged = () => (globalThis as any).__logger as { error: jest.Mock };
+
+  it("refuses the record when the row already carries a refund somebody else decided", async () => {
+    const row = holdRow({
+      ...baseOrder,
+      status: "Paid",
+      paymentMethod: "Credit Card",
+      paymentIntentId: "pi_1",
+      refundedMinor: 0,
+      refundSettledMinor: 0,
+    });
+    processRefund.mockImplementation(async () => {
+      // A case records the amount it is about to pay while the refund call is in
+      // flight, so the re-read finds this money already decided.
+      row.refundStatus = "manual_pending";
+      row.refundedMinor = 10_000;
+      row.refundSettledMinor = 10_000;
+      return { refunded: false, message: "no payment intent" };
+    });
+
+    const { res } = await cancel();
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(row.refundStatus).toBe("manual_pending");
+    // Nothing of the record was written: the amount owed the provider's answer would
+    // have priced is not on the row.
+    expect(row.refundOwedMinor).toBeUndefined();
+    expect(logged().error).toHaveBeenCalledWith(expect.stringMatching(/records a settled refund/));
+  });
+
+  it("refuses the record when the row moves between the re-read and the write, and does not say it was recorded", async () => {
+    const row = holdRow({
+      ...baseOrder,
+      status: "Paid",
+      paymentMethod: "Credit Card",
+      paymentIntentId: "pi_1",
+      refundedMinor: 0,
+      refundSettledMinor: 0,
+    });
+    processRefund.mockResolvedValue({ refunded: true, message: "Stripe refund issued successfully." });
+    // The provider's webhook settles a partial refund in the microseconds between the
+    // re-read and the write: the figures this record was priced from are no longer the
+    // row's, so the compare-and-set has to miss.
+    db.orders.findUnique.mockImplementation(async (args: any) => {
+      const snapshot = { ...row };
+      if (args?.select?.refundSettledMinor) {
+        row.refundedMinor = 9_000;
+        row.refundSettledMinor = 9_000;
+      }
+      return snapshot;
+    });
+
+    const { res } = await cancel();
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(row.refundOwedMinor).toBeUndefined();
+    expect(logged().error).toHaveBeenCalledWith(expect.stringMatching(/the row moved under the write/));
+    // And the buyer is told the record is missing, not that the refund was issued.
+    const buyer = db.notifications.create.mock.calls
+      .map((call: any[]) => call[0].data)
+      .find((data: any) => data.receiverId === "user-1");
+    expect(buyer.message).toContain("has not been recorded on the order yet");
+    expect(buyer.message).not.toContain("The payment was refunded");
+  });
+
+  it("binds the absence of a status, so a status-only writer cannot slip under the pin", async () => {
+    // No refundStatus on the row at all: the state every order is in until a refund is
+    // queued on it, and the one the where used to leave unbound.
+    const row = holdRow({
+      ...baseOrder,
+      status: "Paid",
+      paymentMethod: "Credit Card",
+      paymentIntentId: "pi_1",
+    });
+    processRefund.mockResolvedValue({ refunded: false, message: "no payment intent" });
+    db.orders.findUnique.mockImplementation(async (args: any) => {
+      const snapshot = { ...row };
+      if (args?.select?.refundSettledMinor) row.refundStatus = "manual";
+      return snapshot;
+    });
+
+    await cancel();
+
+    // The status-only writer's answer is the row's, and this record did not land on
+    // top of it: the amount owed is not on the row.
+    expect(row.refundStatus).toBe("manual");
+    expect(row.refundOwedMinor).toBeUndefined();
+    expect(logged().error).toHaveBeenCalledWith(expect.stringMatching(/the row moved under the write/));
   });
 });

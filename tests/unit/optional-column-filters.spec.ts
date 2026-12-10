@@ -58,6 +58,10 @@ import {
   disputeWritesSweepWhere,
 } from "../../apps/order-service/src/utils/chargeback-writes-sweep";
 import { providerRefundWrite } from "../../apps/order-service/src/utils/reconciliation-refund-write";
+import {
+  refundRecordWhere,
+  sameNumberAsRead,
+} from "../../apps/order-service/src/utils/order-refund-record";
 import { sellerLedgerReversalWhere } from "../../apps/order-service/src/utils/seller-ledger-repair-filters";
 import {
   orphanedFeeWhere,
@@ -634,5 +638,64 @@ describe("the marker a committed dispute decision carries", () => {
     // { field: null } arm is the same filter only by accident of this client's compiling.
     expect(bareNullArms(disputeWritesSweepWhere(cutoff))).toEqual([]);
     expect(bareNullArms(disputeWritesInGraceWhere(cutoff))).toEqual([]);
+  });
+});
+
+describe("the where a refund record is written with", () => {
+  // The write that records a refund is priced from the figures a request read,
+  // and the where is what stops a stale read from landing a record priced from
+  // it: it pins the status the row was re-read in and both figures the record is
+  // capped by. That pin lived inline in the controller, where nothing could walk
+  // it - replacing its absence arm with a bare `{ refundStatus: null }` left the
+  // whole suite green, because the fake transaction answers whatever it is told.
+  //
+  // Both shapes are on the orders collection. Checkout writes `refundStatus: null`
+  // when it creates the order, so a bare null would match those rows, but orders
+  // created before that write carry the column absent, and a bare null matches
+  // neither shape on this client. So the arm is spelled the way unset()
+  // spells it, and this asserts the document exactly rather than checking for the
+  // presence of a clause.
+  it("pins the status it read, and asks for an absent column when the row had none", () => {
+    const where = refundRecordWhere({
+      orderId: "order-1",
+      statusAsRead: null,
+      refundedMinor: 0,
+      refundSettledMinor: null,
+    });
+
+    expect(where).toEqual({
+      id: "order-1",
+      AND: [
+        { OR: [{ refundStatus: null }, { refundStatus: { isSet: false } }] },
+        { refundedMinor: 0 },
+        { OR: [{ refundSettledMinor: null }, { refundSettledMinor: { isSet: false } }] },
+      ],
+    });
+    expect(bareNullArms(where)).toEqual([]);
+  });
+
+  it("binds the status as read when the row had one, and rounds both figures", () => {
+    const where = refundRecordWhere({
+      orderId: "order-2",
+      statusAsRead: "pending",
+      refundedMinor: 4999.6,
+      refundSettledMinor: 2500,
+    });
+
+    expect(where).toEqual({
+      id: "order-2",
+      AND: [{ refundStatus: "pending" }, { refundedMinor: 5000 }, { refundSettledMinor: 2500 }],
+    });
+    expect(bareNullArms(where)).toEqual([]);
+  });
+
+  // The figure arm on its own: absent and zero both price at zero, so a write
+  // pinned to an absent figure that asked for zero would never land, and the
+  // queue would refuse every settle on a row that had never seen a refund.
+  it("keeps an absent figure distinct from a zero one", () => {
+    expect(sameNumberAsRead("refundSettledMinor", null)).toEqual({
+      OR: [{ refundSettledMinor: null }, { refundSettledMinor: { isSet: false } }],
+    });
+    expect(sameNumberAsRead("refundSettledMinor", 0)).toEqual({ refundSettledMinor: 0 });
   });
 });

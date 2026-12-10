@@ -54,6 +54,18 @@ import { MANUAL_REFUND_PROMISE_BUYER, REFUND_WAITING_TIME } from "../../apps/ord
 
 const db = prisma as any;
 
+// The refund record is written pinned to the figures it was priced from (row 1597).
+// The cancellation claim writes the order's status in the same table, so the record
+// write is the one whose data carries a refund status and no order status.
+const refundRecordWrites = () =>
+  db.orders.updateMany.mock.calls.filter(
+    (call: any[]) => call[0]?.data && "refundStatus" in call[0].data && call[0].data.status === undefined,
+  );
+const refundRecordData = () => {
+  const writes = refundRecordWrites();
+  return writes[writes.length - 1]?.[0]?.data;
+};
+
 const makeRes = () => {
   const res: any = {};
   res.status = jest.fn().mockReturnValue(res);
@@ -117,7 +129,11 @@ describe("resolveDeliveryDispute", () => {
     // refund. "A person has to record this" is the only sentence true in both
     // directions, which is what the admin alert is for.
     db.users.findFirst.mockResolvedValue({ id: "admin-1" });
-    db.orders.update.mockRejectedValueOnce(new Error("mongo went away"));
+    // The record write is the only orders.updateMany here that carries no order
+    // status: the claim writes one.
+    db.orders.updateMany.mockImplementation(async ({ data }: any) =>
+      data?.status === undefined ? Promise.reject(new Error("mongo went away")) : { count: 1 },
+    );
 
     const { res } = await run("cancel-refund", {
       ...disputed,
@@ -340,7 +356,7 @@ describe("a card order cancelled for the buyer", () => {
       paymentIntentId: "pi_1",
       total: 250,
     });
-    expect(db.orders.update).toHaveBeenCalledWith({ where: { id: "o1" }, data: { refundStatus: "refunded", refundedMinor: 250_00, refundNote: null, refundOwedMinor: null, refundSettledBaseMinor: null } });
+    expect(refundRecordData()).toEqual({ refundStatus: "refunded", refundedMinor: 250_00, refundNote: null, refundOwedMinor: null, refundSettledBaseMinor: null });
     expect(messageOf()).toContain("the payment was refunded");
     expect(res.json.mock.calls[0][0]).toMatchObject({ resolution: "cancel-refund", refundStatus: "refunded" });
   });
@@ -370,9 +386,7 @@ describe("a card order cancelled for the buyer", () => {
     const { res } = await run("cancel-refund", { ...card, paymentIntentId: null });
 
     expect(res.json.mock.calls[0][0]).toMatchObject({ refundStatus: "manual" });
-    expect(db.orders.update).toHaveBeenCalledWith(
-      expect.objectContaining({ data: expect.objectContaining({ refundStatus: "manual" }) }),
-    );
+    expect(refundRecordData()).toEqual(expect.objectContaining({ refundStatus: "manual" }));
     expect(mockSyncLedger).not.toHaveBeenCalled();
   });
 
@@ -380,7 +394,9 @@ describe("a card order cancelled for the buyer", () => {
     // The writer reads the reversal out of the order's own status, so with the
     // record write failed there is nothing for it to read. The admin alert that
     // already fires for this is the record until a person writes it down.
-    db.orders.update.mockRejectedValue(new Error("mongo down"));
+    db.orders.updateMany.mockImplementation(async ({ data }: any) =>
+      data?.status === undefined ? Promise.reject(new Error("mongo down")) : { count: 1 },
+    );
     await run("cancel-refund", card);
 
     expect(mockSyncLedger).not.toHaveBeenCalled();
@@ -390,7 +406,7 @@ describe("a card order cancelled for the buyer", () => {
     mockProcessRefund.mockRejectedValue(new Error("stripe down"));
     const { res } = await run("cancel-refund", card);
 
-    expect(db.orders.update).not.toHaveBeenCalled();
+    expect(refundRecordWrites()).toHaveLength(0);
     expect(messageOf()).not.toContain("was refunded");
     expect(messageOf()).toContain("did not go through");
     expect(res.json.mock.calls[0][0]).toMatchObject({ refundStatus: "pending" });
@@ -408,7 +424,7 @@ describe("a card order cancelled for the buyer", () => {
     });
     const { res } = await run("cancel-refund", card);
 
-    expect(db.orders.update).not.toHaveBeenCalled();
+    expect(refundRecordWrites()).toHaveLength(0);
     expect(messageOf()).toContain("still settling");
     expect(messageOf()).not.toContain("did not go through");
     expect(res.json.mock.calls[0][0]).toMatchObject({ refundStatus: "pending" });
@@ -451,7 +467,7 @@ describe("a card order cancelled for the buyer", () => {
     mockRefundState.mockResolvedValue("succeeded");
     await run("cancel-refund", card);
 
-    expect(db.orders.update).toHaveBeenCalledWith({ where: { id: "o1" }, data: { refundStatus: "refunded", refundedMinor: 250_00, refundNote: null, refundOwedMinor: null, refundSettledBaseMinor: null } });
+    expect(refundRecordData()).toEqual({ refundStatus: "refunded", refundedMinor: 250_00, refundNote: null, refundOwedMinor: null, refundSettledBaseMinor: null });
   });
 
   it("does not record a refund the provider has accepted but not paid out, and says it is settling", async () => {
@@ -467,7 +483,7 @@ describe("a card order cancelled for the buyer", () => {
 
     const { res } = await run("cancel-refund", card);
 
-    expect(db.orders.update).not.toHaveBeenCalled();
+    expect(refundRecordWrites()).toHaveLength(0);
     expect(messageOf()).toContain("still settling");
     expect(messageOf()).not.toContain("did not go through");
     expect(messageOf()).not.toContain("was refunded");
@@ -478,7 +494,7 @@ describe("a card order cancelled for the buyer", () => {
     mockProcessRefund.mockResolvedValue({ refunded: false, message: "no payment intent" });
     await run("cancel-refund", { ...card, paymentIntentId: null });
 
-    expect(db.orders.update).toHaveBeenCalledWith({ where: { id: "o1" }, data: {
+    expect(refundRecordData()).toEqual({
       refundStatus: "manual",
       refundedMinor: 250_00,
       // The queue shows the provider's own words and what is still to be sent.
@@ -487,7 +503,7 @@ describe("a card order cancelled for the buyer", () => {
       // The marker this cap is measured from, from the row the cap came from: this
       // order has nothing back, so the whole cap is owed (row 1300).
       refundSettledBaseMinor: 0,
-    } });
+    });
     expect(messageOf()).not.toContain("was refunded");
   });
 
@@ -528,7 +544,7 @@ describe("a cash order written in another form", () => {
     await run("cancel-refund", { ...disputed, paymentMethod: "COD" });
 
     expect(mockProcessRefund).not.toHaveBeenCalled();
-    expect(db.orders.update).not.toHaveBeenCalled();
+    expect(refundRecordWrites()).toHaveLength(0);
     const message = db.notifications.create.mock.calls[0][0].data.message as string;
     expect(message).toContain("cash refund is settled by hand");
   });
@@ -619,4 +635,155 @@ describe("row 668: the dispute's refund sentence agrees with the copy module", (
     expect(noticeFor("buyer-1")).not.toContain("its refund is still owed");
     expect(noticeFor("seller-1")).toContain("its refund is still owed");
   });
+});
+
+// The provider's own webhook lands while the refund call is in flight: the row moves
+// between the read at the top of the route and the write that records the outcome.
+// A record priced from the first read counts money that has already gone back.
+describe("the refund record is priced from the row at the write", () => {
+
+/**
+ * Whether a row answers a where document, the way the database would.
+ *
+ * Written out rather than approximated: the write below is an updateMany whose only
+ * defence is its where, so the fake has to be able to say "no" for the same reason the
+ * database would. A condition this does not know throws instead of being ignored - an
+ * ignored arm is a guard that silently stops guarding while the test stays green.
+ */
+const matches = (where: any, row: Record<string, any>): boolean => {
+  if (where === undefined || where === null) return true;
+  if (typeof where !== "object") throw new Error(`not a where document: ${JSON.stringify(where)}`);
+  const present = (field: string) =>
+    Object.prototype.hasOwnProperty.call(row, field) && row[field] !== null && row[field] !== undefined;
+  const fieldMatches = (field: string, condition: any): boolean => {
+    if (condition === null) return !present(field);
+    if (typeof condition !== "object") return row[field] === condition;
+    for (const [op, value] of Object.entries(condition)) {
+      const actual = row[field];
+      switch (op) {
+        case "isSet":
+          if ((value === true) !== present(field)) return false;
+          break;
+        case "not":
+          // `not: null` means "has a value"; `not: x` means "is not x".
+          if (value === null) {
+            if (!present(field)) return false;
+          } else if (actual === value) return false;
+          break;
+        case "in":
+          if (!(value as any[]).includes(actual)) return false;
+          break;
+        case "lt":
+          if (!(actual < (value as number))) return false;
+          break;
+        case "lte":
+          if (!(actual <= (value as number))) return false;
+          break;
+        case "gt":
+          if (!(actual > (value as number))) return false;
+          break;
+        case "gte":
+          if (!(actual >= (value as number))) return false;
+          break;
+        case "equals":
+          if (actual !== value) return false;
+          break;
+        default:
+          throw new Error(`the fake does not know the condition ${op} on ${field}`);
+      }
+    }
+    return true;
+  };
+  return Object.entries(where).every(([key, condition]) => {
+    if (key === "AND") return (condition as any[]).every((part) => matches(part, row));
+    if (key === "OR") return (condition as any[]).some((part) => matches(part, row));
+    if (key === "NOT") return !matches(condition, row);
+    return fieldMatches(key, condition);
+  });
+};
+
+  // findUnique answers with a snapshot, because the route holds the object it read:
+  // a double that handed back the live row would make a stale figure look fresh.
+  const holdRow = (initial: Record<string, any>) => {
+    const row: Record<string, any> = { ...initial };
+    db.orders.findUnique.mockImplementation(async () => ({ ...row }));
+    db.orders.updateMany.mockImplementation(async ({ where, data }: any) => {
+      if (!matches(where, row)) return { count: 0 };
+      Object.assign(row, data);
+      return { count: 1 };
+    });
+    db.orders.update.mockImplementation(async ({ data }: any) => {
+      Object.assign(row, data);
+      return { ...row };
+    });
+    return row;
+  };
+
+  const decide = async () => {
+    const res = makeRes();
+    const next = jest.fn();
+    await resolveDeliveryDispute(
+      { params: { orderId: "o1" }, body: { resolution: "cancel-refund" }, user: { id: "admin-1" } } as any,
+      res,
+      next,
+    );
+    return { res, next };
+  };
+
+  const paidCard = {
+    ...disputed,
+    status: "Paid",
+    paymentMethod: "Credit Card",
+    paymentIntentId: "pi_1",
+    total: 250,
+    refundedMinor: 0,
+    refundSettledMinor: 0,
+  };
+
+  it("does not price the cap from a figure the webhook has already raised", async () => {
+    db.users.findFirst.mockResolvedValue({ id: "admin-1" });
+    const row = holdRow(paidCard);
+    // The provider answers "no refund" after its own webhook has recorded 40.00 of
+    // this refund as settled: the money is back, and the order the route read before
+    // the call says none of it is.
+    mockProcessRefund.mockImplementation(async () => {
+      row.refundedMinor = 4_000;
+      row.refundSettledMinor = 4_000;
+      return { refunded: false, message: "no payment intent" };
+    });
+
+    await decide();
+
+    expect(row.refundStatus).toBe("manual");
+    // 250.00 committed, 40.00 already back: 210.00 is what a person still sends.
+    expect(row.refundOwedMinor).toBe(21_000);
+    // And the marker the next cap is measured from is the one the row holds.
+    expect(row.refundSettledBaseMinor).toBe(4_000);
+  });
+
+  // The three states that mean this money is already somebody else's answer: money
+  // back, the bank's decision about it, and a case that has recorded what it will pay.
+  it.each(["refunded", "disputed", "manual_pending"])(
+    "does not write over a refund the row already records as %s",
+    async (status) => {
+      db.users.findFirst.mockResolvedValue({ id: "admin-1" });
+      const row = holdRow(paidCard);
+      mockProcessRefund.mockImplementation(async () => {
+        row.refundStatus = status;
+        row.refundedMinor = 25_000;
+        row.refundSettledMinor = 25_000;
+        return { refunded: false, message: "no payment intent" };
+      });
+
+      const { res } = await decide();
+
+      // The provider's "no refund" answer is not a reason to write over a record
+      // somebody else made: a person reads the two answers and decides which is true.
+      expect(row.refundStatus).toBe(status);
+      expect(row.refundedMinor).toBe(25_000);
+      // The note the provider's "no refund" answer would have written is not on the row.
+      expect(row.refundNote).not.toBe("no payment intent");
+      expect(res.status).toHaveBeenCalledWith(200);
+    },
+  );
 });

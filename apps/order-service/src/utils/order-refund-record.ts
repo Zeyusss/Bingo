@@ -14,7 +14,50 @@
 // marks: it writes refundedMinor from charge.amount_refunded directly.
 
 import prisma from "@packages/libs/prisma";
+import { unset } from "@packages/libs/mongo/unset";
 import { formatEgp } from "@packages/utils/currency";
+
+/**
+ * A filter term that matches the figure a request read, in both shapes that figure takes:
+ * a number, or a column that is absent rather than zero.
+ *
+ * The difference matters on these rows. `refundSettledMinor` absent and `refundSettledMinor`
+ * 0 both price at zero, but a filter that asks for 0 matches only the second, so a write
+ * pinned to a figure that was absent would never land and the queue would refuse every
+ * settle on a row that had never seen a refund.
+ */
+export const sameNumberAsRead = (field: string, value: number | null | undefined) =>
+  value === null || value === undefined ? unset(field) : { [field]: Math.round(Number(value)) };
+
+/**
+ * The where a route writes its refund record with: the status the row was re-read in, and
+ * the two figures the record is priced from, each pinned to what that read saw.
+ *
+ * It is a pure function rather than a document written inline at the call, because the only
+ * thing standing between a stale read and a wrong cap is the shape of this where - and a
+ * document written inline cannot be walked by optional-column-filters.spec.ts, which is
+ * where a bare null on an optional column is caught. The absence of a status is an arm of
+ * its own: checkout writes `refundStatus: null` on every order it creates (payment.ts, where
+ * the field is set so it exists), so a bare null would match those rows, but the orders
+ * created before that write carry the column absent, and Prisma on Mongo does not match a
+ * plain null against an absent column (packages/libs/mongo/unset.ts). Both shapes are on
+ * this collection, so the clause needs both. The two are one shape to this arm, which is
+ * harmless because they price the same: a row absent at the read and null at the write still
+ * matches, and both price at zero, so only the zero-versus-not-zero boundary is load-bearing.
+ */
+export const refundRecordWhere = (input: {
+  orderId: string;
+  statusAsRead: string | null;
+  refundedMinor: number | null;
+  refundSettledMinor: number | null;
+}): Record<string, any> => ({
+  id: input.orderId,
+  AND: [
+    input.statusAsRead ? { refundStatus: input.statusAsRead } : unset("refundStatus"),
+    sameNumberAsRead("refundedMinor", input.refundedMinor),
+    sameNumberAsRead("refundSettledMinor", input.refundSettledMinor),
+  ],
+});
 
 /** An order's total in minor units, the unit the ledger, the provider and a case decision use. */
 export const orderTotalMinor = (total?: number | null): number =>

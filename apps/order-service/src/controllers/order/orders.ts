@@ -60,6 +60,8 @@ import {
   raiseRefundedMinorToTotal,
   refundRecord,
   settledRefundRecord,
+  refundRecordWhere,
+  sameNumberAsRead,
 } from "../../utils/order-refund-record";
 import {
   planRefundAllocation,
@@ -4732,9 +4734,10 @@ export const resolveDeliveryDispute = async (
       // order.
       if (refundOutcome !== "pending") {
         try {
-          await prisma.orders.update({
-            where: { id: orderId },
-            data: {
+          const recorded = await recordRefundOnOrder(
+            orderId,
+            { refundedMinor: order.refundedMinor, refundSettledMinor: (order as any).refundSettledMinor },
+            ({ refundedMinor, refundSettledMinor }) => ({
               refundStatus: refundOutcome,
               refundedMinor: orderTotalMinor(order.total),
               refundNote:
@@ -4744,18 +4747,27 @@ export const resolveDeliveryDispute = async (
               refundOwedMinor:
                 refundOutcome === "refunded"
                   ? null
-                  : Math.max(
-                      0,
-                      orderTotalMinor(order.total) - Math.round(Number(order.refundedMinor ?? 0))
-                    ),
+                  : Math.max(0, orderTotalMinor(order.total) - refundedMinor),
               // Written with the cap and cleared with it: a base that outlives its cap
               // prices the next cap against a figure from an older obligation (row 1300).
               // Written with the cap and cleared with it, from the same row the cap came
-              // from: a base read separately is a second instant (row 1300).
-              refundSettledBaseMinor:
-                refundOutcome === "refunded" ? null : Math.max(0, Math.round(Number((order as any).refundSettledMinor ?? 0))),
-            },
-          });
+              // from, re-read at the write: a base read separately is a second instant
+              // (row 1300), and the provider's webhook settles money on this row while
+              // the refund call is in flight (row 1597).
+              refundSettledBaseMinor: refundOutcome === "refunded" ? null : refundSettledMinor,
+            }),
+          );
+          if (recorded === "settled-elsewhere") {
+            refundRecorded = false;
+            logger.error(
+              `Order ${order.id}: the provider answered ${refundOutcome}, but the order now records a settled refund. Nothing was written over it; a person decides which is true.`,
+            );
+          } else if (recorded === "moved") {
+            refundRecorded = false;
+            logger.error(
+              `Could not record the refund status of order ${order.id}: the row moved under the write. The refund is ${refundOutcome} at the provider and the order does not say so.`,
+            );
+          }
         } catch (recordError: any) {
           refundRecorded = false;
           logger.error(
@@ -5505,18 +5517,71 @@ export const getRefundsNeedingAttention = async (
 };
 
 /**
- * A filter term that matches the figure a request read, in both shapes that figure takes:
- * a number, or a column that is absent rather than zero.
+ * Write the refund record priced from the row as it is now, not as it was when the
+ * route read it.
  *
- * The difference matters on these rows. `refundSettledMinor` absent and `refundSettledMinor`
- * 0 both price at zero, but a filter that asks for 0 matches only the second, so a write
- * pinned to a figure that was absent would never land and the queue would refuse every
- * settle on a row that had never seen a refund.
+ * A route reads the order, decides what to refund, and asks the provider. That call
+ * takes seconds, and the provider's own webhook can settle money on this row while it
+ * is in flight. The figures this record is built from move with it: what the order has
+ * already committed, and the marker the cap is measured from. Priced from the read at
+ * the top of the route, the cap counts money that has already gone back, so the buyer
+ * is told more is owed than is, and the next writer caps against a stale base
+ * (row 1300, row 1597).
+ *
+ * So the row is re-read here, the record is priced from that read, and the write is
+ * pinned to it - the status and both amounts, the same way the hand-settlement write
+ * below pins its own. Two answers mean the record is not this route's to write, and
+ * both come back as "not recorded", which the caller already treats as money that
+ * moved and the order does not say so:
+ *
+ * - "settled-elsewhere": the row records a settled refund. The provider's answer is
+ *   not a reason to overwrite money somebody else already recorded; a person reads
+ *   the two answers and decides which is true.
+ * - "moved": the row changed between this read and this write, so the figures this
+ *   record was priced from are no longer the row's.
  */
-const sameNumberAsRead = (field: string, value: number | null | undefined) =>
-  value === null || value === undefined
-    ? { OR: [{ [field]: null }, { [field]: { isSet: false } }] }
-    : { [field]: Math.round(Number(value)) };
+const recordRefundOnOrder = async (
+  orderId: string,
+  carried: { refundedMinor?: number | null; refundSettledMinor?: number | null },
+  data: (figures: { refundedMinor: number; refundSettledMinor: number }) => Record<string, unknown>,
+): Promise<"recorded" | "settled-elsewhere" | "moved"> => {
+  const asRead = await prisma.orders
+    .findUnique({
+      where: { id: orderId },
+      select: { refundStatus: true, refundedMinor: true, refundSettledMinor: true },
+    })
+    .catch(() => null);
+  const statusAsRead = asRead ? (asRead.refundStatus ?? null) : null;
+  // The states that mean this money is already somebody else's answer, from the
+  // refund vocabulary in packages/utils/order-status.ts: "refunded" is money back,
+  // "disputed" is the bank's decision about the same money, and "manual_pending" is a
+  // case that has recorded the amount it is about to pay. None of them is a row this
+  // write may price again.
+  if (statusAsRead === "refunded" || statusAsRead === "disputed" || statusAsRead === "manual_pending") {
+    return "settled-elsewhere";
+  }
+  // A read that failed is not a reason to leave the record unwritten: the carried
+  // figures are the ones the route already decided on, and the write is pinned to
+  // them, so a row that moved still refuses it.
+  const refundedAsRead = asRead ? (asRead.refundedMinor ?? null) : (carried.refundedMinor ?? null);
+  const baseAsRead = asRead ? (asRead.refundSettledMinor ?? null) : (carried.refundSettledMinor ?? null);
+  const written = await prisma.orders.updateMany({
+    // The where is exported from order-refund-record.ts so its shape can be asserted
+    // without a database: the status as it was read, bound even when the row has none,
+    // and the two figures the record below is priced from.
+    where: refundRecordWhere({
+      orderId,
+      statusAsRead,
+      refundedMinor: refundedAsRead,
+      refundSettledMinor: baseAsRead,
+    }),
+    data: data({
+      refundedMinor: Math.round(Number(refundedAsRead ?? 0)),
+      refundSettledMinor: Math.round(Number(baseAsRead ?? 0)),
+    }),
+  });
+  return Number(written?.count ?? 0) === 1 ? "recorded" : "moved";
+};
 
 // A person paid the buyer, so the row leaves the queue.
 //
@@ -6739,42 +6804,50 @@ export const cancelOrder = async (
     // a person who has to write the record down.
     let refundRecorded = true;
     try {
-      await prisma.orders.update({
-        where: { id: orderId },
+      const recorded = await recordRefundOnOrder(
+        orderId,
+        { refundedMinor: order.refundedMinor, refundSettledMinor: (order as any).refundSettledMinor },
         // A cash on delivery order records nothing: nothing was ever taken, so a
         // refundedMinor on it would read as money committed that never existed.
-        data: refundStatus
-          ? {
-              refundStatus,
-              refundedMinor: orderTotalMinor(order.total),
-              ...(isCashOnDelivery
-                ? { refundNote: "The buyer paid in cash, so a person has to hand the cash back and record it." }
-                : {}),
-              // What a person still has to send, written with the status. This
-              // is the path that puts a card refund in the queue every day, and
-              // without it every new row lands with no amount recorded. A pending
-              // refund carries it too: a pending refund that stops retrying is
-              // listed by the queue, and the money is not back either.
-              refundOwedMinor:
-                refundStatus === "manual" || refundStatus === "pending"
-                  ? Math.max(
-                      0,
-                      orderTotalMinor(order.total) - Math.round(Number(order.refundedMinor ?? 0))
-                    )
-                  : null,
-              // Written with the cap and cleared with it, from the same row the cap came
-              // from: a base read separately is a second instant (row 1300).
-              refundSettledBaseMinor:
-                refundStatus === "manual" || refundStatus === "pending"
-                  ? Math.max(0, Math.round(Number((order as any).refundSettledMinor ?? 0)))
-                  : null,
-              // A settled refund clears the sentence the cancellation claim wrote
-              // about a refund that was still waiting. Left on the row it outlives
-              // the refund and reads as current on every surface that shows it.
-              ...(refundStatus === "refunded" ? { refundNote: null } : {}),
-            }
-          : { refundStatus },
-      });
+        ({ refundedMinor, refundSettledMinor }) =>
+          refundStatus
+            ? {
+                refundStatus,
+                refundedMinor: orderTotalMinor(order.total),
+                ...(isCashOnDelivery
+                  ? { refundNote: "The buyer paid in cash, so a person has to hand the cash back and record it." }
+                  : {}),
+                // What a person still has to send, written with the status. This
+                // is the path that puts a card refund in the queue every day, and
+                // without it every new row lands with no amount recorded. A pending
+                // refund carries it too: a pending refund that stops retrying is
+                // listed by the queue, and the money is not back either.
+                refundOwedMinor:
+                  refundStatus === "manual" || refundStatus === "pending"
+                    ? Math.max(0, orderTotalMinor(order.total) - refundedMinor)
+                    : null,
+                // Written with the cap and cleared with it, from the same row the cap came
+                // from: a base read separately is a second instant (row 1300).
+                refundSettledBaseMinor:
+                  refundStatus === "manual" || refundStatus === "pending" ? refundSettledMinor : null,
+                // A settled refund clears the sentence the cancellation claim wrote
+                // about a refund that was still waiting. Left on the row it outlives
+                // the refund and reads as current on every surface that shows it.
+                ...(refundStatus === "refunded" ? { refundNote: null } : {}),
+              }
+            : { refundStatus },
+      );
+      if (recorded === "settled-elsewhere") {
+        refundRecorded = false;
+        logger.error(
+          `Order ${order.id}: the order now records a settled refund, so the ${refundStatus} answer was not written over it. A person decides which of the two is true.`,
+        );
+      } else if (recorded === "moved") {
+        refundRecorded = false;
+        logger.error(
+          `Could not record the refund status of order ${order.id}: the row moved under the write. The refund is ${refundStatus ?? "not recorded"} at the provider and the order does not say so.`,
+        );
+      }
     } catch (recordError: any) {
       refundRecorded = false;
       logger.error(
