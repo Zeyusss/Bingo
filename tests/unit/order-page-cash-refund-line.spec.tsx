@@ -264,3 +264,46 @@ it("still prints the failure caveat when the refund line says something else", a
   await waitFor(() => expect(screen.getByText(/did not go through/)).toBeTruthy());
   expect(screen.getByText(/not been able to confirm this refund yet/)).toBeTruthy();
 });
+
+// The case the page's own state branch had no coverage for. Every fixture above omits
+// `state`, so the branch that renders from the fold was reached by nothing, and a gate
+// that suppressed this paragraph on every state-carrying row went out with a commit
+// message that named three suppressions while the code had four.
+//
+// The row is a pending refund whose automatic attempt also failed, with the fold
+// saying so: the status block prints the provider sentence and this paragraph is the
+// only thing that says something failed to record. MONEY_FACT_STATE_LIST has no
+// failure member, so no state's own line can say it.
+it("keeps the failure caveat on an order whose payload carries a state", async () => {
+  route(
+    {
+      ...cashOrder,
+      status: "Paid",
+      paymentMethod: "Credit Card",
+      refundStatus: "pending",
+      refundFailed: true,
+      state: {
+        status: "Paid",
+        deliveryStatus: "Shipped",
+        moneyState: "refund_pending",
+        headline: "shipped",
+        paymentTerms: "prepaid",
+        problemOpen: false,
+        problemResolved: false,
+        caseOpen: false,
+        refundedMinor: 50000,
+        unknownKinds: [],
+      },
+    },
+    "missing",
+  );
+
+  render(<OrderPage />);
+
+  // The fold's own sentence, once, from the status block.
+  await waitFor(() =>
+    expect(screen.getByText(/not been able to confirm this refund yet/)).toBeTruthy(),
+  );
+  // And the failure under it, exactly once.
+  expect(screen.queryAllByText(/did not go through/)).toHaveLength(1);
+});

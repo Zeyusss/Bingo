@@ -243,21 +243,15 @@ export const refundLabel = (status: RefundStatus): string => refundLabelFor(stat
  * them deciding for themselves is how a buyer came to read two stories about one
  * payment on one screen: the orders table printed "Refund issued" for an order the
  * profile card's recent-orders row showed as delivered with nothing said about the
- * money. The precedence is the module's own - a case's refusal first, then the
- * order's refund state, then a failed automatic refund, which the payload carries
- * as a flag rather than as a status.
+ * money.
+ *
+ * The precedence is not decided here any more: it is `refundViewOf`'s, so the list
+ * and the order page cannot answer the same row differently. This function is the
+ * label half of that one answer.
  */
 export const refundWordsFor = (order: OrderRefund): string | null => {
-  // A case on this order decided that no refund is owed. That is the answer,
-  // whatever the order's own status still says: the statuses are written by other
-  // paths that know nothing about the decision, and the decision does not clear
-  // them, so without this a list kept a refund label the decision refused.
-  const refused = caseRefusedLabel(order);
-  if (refused) return refused;
-  const refund = refundStatusOf(order);
-  if (refund) return refundLabel(refund);
-  if (partialRefundOf(order) !== null) return partialRefundLabel;
-  return order?.refundFailed === true ? refundLabel("failed") : null;
+  const view = refundViewOf(order);
+  return view.kind === "silent" ? null : view.label;
 };
 
 /**
@@ -311,3 +305,162 @@ export const partialRefundOf = (order: OrderRefund): number | null => {
  * `refundWordsFor` was written to stop.
  */
 export const partialRefundLabel = "Partially refunded";
+
+/**
+ * Everything a screen needs to describe one order's money, decided once.
+ *
+ * The chain this replaces asked four questions in four places - is it cash, does
+ * the status say something, is there a partial figure, did the automatic refund
+ * fail - and each of the four decided for itself which column was the truth. That
+ * is how the same row could print "Paid" on the page and a refund label in the
+ * list, and how a row whose settled figure reached the order's total with no status
+ * at all printed nothing anywhere while the money had gone back.
+ *
+ * So: one answer, three sources, in this order.
+ *
+ * 1. The case's refusal. A decision that no refund is owed is the answer for the
+ *    order whatever a status still says, and the statuses are written by paths that
+ *    know nothing about the decision. It comes before the cash guard: a cash row
+ *    whose case refused a refund still has a decision to print, and the lists printed
+ *    it until this resolver existed.
+ * 2. Cash silence. A cash order gets no sentence about money moving: nothing went
+ *    through the platform, and the refundStatus a cancel path writes for one
+ *    describes cash the seller is holding.
+ * 3. The settled figure, when it reaches the order's total. Money that moved is the
+ *    strongest fact the row carries, so it outranks a status that says the money has
+ *    not come back - which is the other half of this defect: a row can hold
+ *    manual_pending beside a settled figure at its total, and "the money is still
+ *    owed to you" printed over the full amount coming back is a sentence contradicting
+ *    the figure next to it. "disputed" is deliberately not overridden: that sentence
+ *    is the bank's decision about the payment, not ours about a refund, and promising a
+ *    refund over a clawback is the one thing the copy module forbids outright.
+ * 3. The status, then the partial figure, then a failed automatic refund, then
+ *    silence.
+ */
+export type RefundView =
+  | { kind: "silent" }
+  | { kind: "refused"; label: string; line: string; caveat: string | null }
+  | { kind: "status"; status: RefundStatus; label: string; line: string; caveat: string | null }
+  | { kind: "settled"; label: string; line: string }
+  | { kind: "partial"; label: string; amount: number; caveat: string | null }
+  | { kind: "failed"; label: string; line: string };
+
+/**
+ * How the money went back, for the sentence that has to name a route.
+ *
+ * `refundMethod` is written by one path only (the buyer's detail payload, from the
+ * ledger row it found), so on most rows it is absent - and absent used to fall
+ * through `refundLine`'s parameter default onto the card wording, which promises
+ * five to ten business days on a statement. A row whose money was handed over in
+ * cash cannot inherit that promise by omission, so the default is written here
+ * rather than left to the callee, and a row the payload does mark as hand-paid keeps
+ * the sentence that describes cash in hand.
+ */
+const refundMethodOf = (order: OrderRefund): "card" | "cash" =>
+  order.refundMethod === "cash" ? "cash" : "card";
+
+/** Whether the settled figure reaches the order's total, i.e. all of it came back. */
+const settledInFull = (order: OrderRefund): boolean => {
+  const settled = Number(order.refundSettledMinor ?? 0);
+  if (!Number.isFinite(settled) || settled <= 0) return false;
+  const total = Number(order.total ?? 0);
+  // A total that is missing or zero cannot say what "all of it" is, and a sentence
+  // built on it would claim a whole that was never stated.
+  if (!Number.isFinite(total) || total <= 0) return false;
+  return settled >= Math.round(total * 100);
+};
+
+/**
+ * The states whose sentence says the money has not come back. A settled figure at
+ * the total contradicts every one of them, and the figure is the fact that moved.
+ *
+ * "refunded" and "manual_settled" are absent because they already say the money is
+ * back; "disputed" is absent on purpose - see the type's note.
+ */
+const MONEY_NOT_BACK_STATES: readonly RefundStatus[] = [
+  "pending",
+  "manual",
+  "manual_pending",
+  "unverified",
+  "failed",
+];
+
+/**
+ * The second Refund paragraph a row can carry: an automatic refund that failed to
+ * record while the line above says something else about the money.
+ *
+ * It is decided here, with the line, because the two have to agree: it is suppressed
+ * on the two states that already say the failure (the buyer would read the same
+ * sentence twice) and on the one state whose own sentence forbids it (a chargeback,
+ * where "our team will settle it with you directly" invites a hand payout on top of a
+ * clawback). A row whose money already came back gets none either: the failure
+ * sentence says nothing has come back on the payment method, and on a settled row
+ * that would be false.
+ */
+const failureCaveat = (order: OrderRefund, status: RefundStatus | null): string | null =>
+  order.refundFailed === true && status !== "failed" && status !== "disputed"
+    ? refundLineFor("failed")
+    : null;
+
+/** The caveat a view carries, or null. Kept beside the type so a caller that only
+ * wants the second paragraph does not have to switch on the kind. */
+export const refundCaveatOf = (view: RefundView): string | null =>
+  "caveat" in view ? view.caveat : null;
+
+const settledView = (order: OrderRefund): RefundView => ({
+  kind: "settled",
+  label: refundLabelFor("refunded"),
+  line: refundLineFor("refunded", refundMethodOf(order)),
+});
+
+export const refundViewOf = (order: OrderRefund): RefundView => {
+  // The decision comes first, before the cash guard. A refusal is a decision about the
+  // money, not a sentence about money moving, so a cash row whose case decided no
+  // refund still has an answer worth printing - and the lists printed it until this
+  // resolver took the precedence over.
+  const refused = caseRefusedLine(order);
+  if (refused !== null) {
+    return { kind: "refused", label: "No refund", line: refused, caveat: failureCaveat(order, null) };
+  }
+  // A cash order gets no sentence about money moving from this module: nothing was
+  // paid through the platform, and the refundStatus a cancel path writes for one
+  // describes cash the seller is holding. `partialRefundOf` refuses those rows for
+  // the same reason, from the same guard.
+  if (isCashOnDelivery(order.paymentMethod)) return { kind: "silent" };
+  const status = refundStatusOf(order);
+  const inFull = settledInFull(order);
+  // The figure that moved outranks a status saying it did not. This is the row that
+  // held manual_pending with the settled figure at its total: the status sentence
+  // said the money was still owed and the figure beside it said all of it was back.
+  if (inFull && status !== null && MONEY_NOT_BACK_STATES.includes(status)) {
+    return settledView(order);
+  }
+  if (status) {
+    return {
+      kind: "status",
+      status,
+      label: refundLabelFor(status),
+      line: refundLine(status, refundMethodOf(order)),
+      caveat: failureCaveat(order, status),
+    };
+  }
+  // No status at all and the figure at the total: the shape two writers leave behind
+  // - the CASE_MOVED recovery, which writes the money and the settled marker with no
+  // status, and the admin clear of an unattributed refund, which writes the figure
+  // and no marker until a later named refund lifts it. Before this arm the page said
+  // nothing about that money at all.
+  if (inFull) return settledView(order);
+  const partial = partialRefundOf(order);
+  if (partial !== null) {
+    return {
+      kind: "partial",
+      label: partialRefundLabel,
+      amount: partial,
+      caveat: failureCaveat(order, null),
+    };
+  }
+  if (order.refundFailed === true) {
+    return { kind: "failed", label: refundLabelFor("failed"), line: refundLineFor("failed") };
+  }
+  return { kind: "silent" };
+};

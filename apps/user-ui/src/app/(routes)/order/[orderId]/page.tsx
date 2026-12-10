@@ -6,7 +6,7 @@ import { useParams } from "next/navigation";
 import React, { useEffect, useState } from "react";
 import { toast } from "react-hot-toast";
 import { formatEgp } from "@packages/utils/currency";
-import { caseRefusedLine, orderAfterCancel, partialRefundOf, refundFailedLine, refundLine, refundStatusOf } from "apps/user-ui/src/shared/refund-status";
+import { caseRefusedLine, orderAfterCancel, refundCaveatOf, refundFailedLine, refundStatusOf, refundViewOf } from "apps/user-ui/src/shared/refund-status";
 import { stateCarriesMoneyFact } from "@packages/utils/order-state";
 import {
   REFUSAL_FOLLOW_UP_HREF,
@@ -133,10 +133,9 @@ const page = () => {
 
   const isPendingCod =
     order?.status === "Pending" && /cash on delivery/i.test(order?.paymentMethod || "");
-  // Null unless this order is cancelled, was paid online, and carries a refund
-  // state worth telling the buyer about.
-  // The state goes in, so the folded money state wins over the column inside the
-  // reader rather than at a second gate here.
+  // The order's own row, read for one thing only: whether this page is already telling
+  // the buyer something about the money. The report button's gate reads it, and this
+  // cut changes no control on the page.
   const refundState = order
     ? refundStatusOf({ ...order, state: order.state ?? null })
     : null;
@@ -158,32 +157,42 @@ const page = () => {
   const caseRefused = order ? caseRefusedLine(order) : null;
   // The case's automatic refund failed and the order still reads Paid: there is
   // no refund status to render, so without this the page shows a paid order and
-  // says nothing about money that never came back. It is a caveat under the line
-  // above, never a replacement for it: a buyer who does have a refund state still
-  // has to learn that something failed to record.
-  const refundFailure = order ? refundFailedLine(order) : null;
-  // Part of this order's money has come back and the seven states cannot say so: the
-  // order still reads Paid with no refund status, which is exactly what a partial
-  // refund leaves behind. Null unless money actually moved, so this never speaks for
-  // a pending payout.
-  const partialRefund = order ? partialRefundOf(order) : null;
-  // Two states the caveat must stay out of, because the line above it already
-  // carries the sentence and the caveat is a second Refund paragraph.
+  // says nothing about money that never came back. The paragraph it renders is the
+  // resolver's answer, below - a second Refund line, never a replacement for the
+  // first one.
   //
-  // "failed": refundStatusOf knows that value, so the refund line above already
-  // prints this exact sentence - the buyer would read it twice.
-  //
-  // "disputed": the line above says the buyer's bank has taken the payment back
-  // through a chargeback and there is no refund from us to wait for. The caveat
-  // promises our team will settle it with them directly, which is the sentence
-  // refund-copy.ts says must never sit next to a clawback - and a decision on a
-  // disputed order is reachable through the delivery-dispute path with no freeze
-  // check (row 444).
-  //
-  // A cash order is unaffected: refundStatusOf answers null for it by design, so
-  // its caveat renders as before.
-  const showRefundFailure =
-    refundFailure !== null && refundState !== "failed" && refundState !== "disputed";
+  // One resolver decides what this page says about the money, and the order list reads
+  // the same one. The four arms that used to answer here each decided for themselves
+  // which column was the truth, which is how one row could read Paid on this page and
+  // carry a refund label in the list, and how a settled figure at the order's total with
+  // no status printed nothing at all. Nothing on this screen picks a refund sentence.
+  const refundView = order
+    ? refundViewOf({ ...order, state: order.state ?? null })
+    : ({ kind: "silent" } as const);
+  // A cash order is the one row the resolver does not speak for: nothing went through
+  // the platform, and its money is described by the case row above. The failure flag is
+  // the only money fact such a row can carry here, so it keeps its own read of it.
+  const cashRefundCaveat = cashOrder && order?.refundFailed === true ? refundFailedLine(order) : null;
+  // The second Refund paragraph: a failure the line above does not already describe, or
+  // - when the line above has nothing to say - the failure itself.
+  const refundCaveat =
+    order === null
+      ? null
+      : refundView.kind === "failed"
+        ? refundView.line
+        : (refundCaveatOf(refundView) ?? cashRefundCaveat);
+  // The states whose own money sentence IS the failure sentence. Named one at a time,
+  // and empty today: MONEY_FACT_STATE_LIST carries no failure member, so no state's
+  // line can say a refund failed, and a gate on that category could only ever suppress
+  // this paragraph on rows whose state says nothing about the failure - which is how a
+  // pending row with a failed automatic refund came to lose its caveat. A state added to
+  // the vocabulary later is not in this list until someone writes why it belongs: a
+  // category gate hides the members it grows, an allow-list makes the next person write
+  // the reason.
+  const STATE_MONEY_LINES_THAT_SAY_THE_FAILURE: readonly string[] = [];
+  const stateAlreadySaysTheFailure = STATE_MONEY_LINES_THAT_SAY_THE_FAILURE.includes(
+    String(order?.state?.moneyState ?? ""),
+  );
   // Null unless a card attempt on this order failed and the order is still
   // waiting for the money. See apps/user-ui/src/shared/payment-decline.ts.
   const decline = order ? paymentDeclineOf(order) : null;
@@ -795,12 +804,12 @@ const page = () => {
             <span className="font-semibold">Refund:</span>{" "}
             <span className="font-medium">{cashRefundLine}</span>
           </p>
-        ) : !stateCarriesMoneyFact(order?.state) && refundState ? (
+        ) : !stateCarriesMoneyFact(order?.state) && refundView.kind === "status" ? (
           <p>
             <span className="font-semibold">Refund:</span>{" "}
             <span className="font-medium">
-              {refundLine(refundState, order.refundMethod)}
-              {refundState === "manual" && (
+              {refundView.line}
+              {refundView.status === "manual" && (
                 <>
                   {" "}If you have questions,{" "}
                   <Link href="/contact" className="text-blue-600 underline">
@@ -811,7 +820,16 @@ const page = () => {
               )}
             </span>
           </p>
-        ) : !stateCarriesMoneyFact(order?.state) && partialRefund !== null ? (
+        ) : !stateCarriesMoneyFact(order?.state) && refundView.kind === "settled" ? (
+          // The row whose settled figure reached the order's total with no status
+          // anywhere: the money went back, every arm before this one had nothing to say,
+          // and the page printed Paid and a total. The sentence is the copy module's own
+          // refunded line - the same words a row with the status gets - not new copy.
+          <p>
+            <span className="font-semibold">Refund:</span>{" "}
+            <span className="font-medium">{refundView.line}</span>
+          </p>
+        ) : !stateCarriesMoneyFact(order?.state) && refundView.kind === "partial" ? (
           // The gap the states leave: a partial refund, which reads as a paid order.
           // The sentence carries both figures so the buyer does not have to subtract,
           // and says nothing about the order's fate - the rest of it still stands.
@@ -821,16 +839,16 @@ const page = () => {
             <p>
               <span className="font-semibold">Refund:</span>{" "}
               <span className="font-medium">
-                {partialRefundSentence(formatEgp(partialRefund), formatEgp(order.total))}
+                {partialRefundSentence(formatEgp(refundView.amount), formatEgp(order.total))}
               </span>
             </p>
             <p className="text-xs text-gray-500">{partialRefundNote}</p>
           </>
         ) : null}
-        {showRefundFailure && (
+        {!stateAlreadySaysTheFailure && refundCaveat && (
           <p>
             <span className="font-semibold">Refund:</span>{" "}
-            <span className="font-medium">{refundFailure}</span>
+            <span className="font-medium">{refundCaveat}</span>
           </p>
         )}
         {order.discountAmount > 0 && (
