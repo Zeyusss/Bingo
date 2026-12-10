@@ -25,9 +25,13 @@ const tx = {
 const prisma: any = {
   orders: { findUnique: jest.fn() },
   // Row 221: the case window reads the order's lines and their products' windows. This
-  // fixture's order is written without lines, so the read answers nothing and the platform
-  // default applies - the same window these suites saw before the window was read at all.
-  // A test that wants a seller's own window sets it in its own fixture.
+  // fixture's order is written without lines, so the resolver answers the schema's ceiling
+  // (30 days), not the platform default of 14: a read that cannot name the window gives the
+  // widest one the product could have had. That number decides nothing here only because
+  // these fixtures carry no deliveredAt, so the delivered clock is null and the window stays
+  // open either way - which is exactly why naming the wrong constant in this comment would
+  // sit here until someone adds a delivery date. A test that wants a seller's own window
+  // sets it in its own fixture.
   order_items: { findMany: jest.fn(async () => []) },
   products: { findMany: jest.fn(async () => []) },
 

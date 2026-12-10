@@ -38,6 +38,7 @@ jest.mock("../../apps/order-service/src/utils/case-decision", () => ({
 }));
 
 import { orderReturnWindowDays } from "../../apps/order-service/src/controllers/order/cases";
+import { caseEligibility } from "../../apps/order-service/src/utils/case-rules";
 import { RETURN_WINDOW_MAX_DAYS } from "@packages/utils/return-window";
 
 beforeEach(() => {
@@ -80,4 +81,34 @@ it("answers the ceiling when the order has no lines at all", async () => {
   prisma.order_items.findMany.mockResolvedValueOnce([]);
   await expect(orderReturnWindowDays("order-1")).resolves.toBe(RETURN_WINDOW_MAX_DAYS);
   expect(prisma.products.findMany).not.toHaveBeenCalled();
+});
+
+it("keeps a late delivery inside the window when the product read comes back empty", async () => {
+  // The shape the ceiling buys, and the reason it is worth a case rather than a probe: a
+  // 7-day product estimated for 1 March and delivered 25 days late on 26 March has a real
+  // deadline of 2 April (arrival + 7), while the ceiling puts it at 25 April (arrival + 30).
+  // Asked on 15 April - 20 days after delivery - the true window refuses and the ceiling
+  // allows: thirteen days past the buyer's own deadline, and the difference between a
+  // refusal and a case. The buyer is not being given anything they were promised; they are
+  // being spared a refusal built on a number the read failed to produce.
+  prisma.order_items.findMany.mockResolvedValueOnce([{ productId: "p-gone" }]);
+  prisma.products.findMany.mockResolvedValueOnce([]);
+  const resolved = await orderReturnWindowDays("order-1");
+  expect(resolved).toBe(RETURN_WINDOW_MAX_DAYS);
+
+  const order = {
+    status: "Delivered",
+    refundStatus: null,
+    deliveryStatus: "Delivered",
+    estimatedDeliveryAt: new Date("2026-03-01T00:00:00Z"),
+    deliveredAt: new Date("2026-03-26T00:00:00Z"),
+    createdAt: new Date("2026-02-20T00:00:00Z"),
+  };
+  const helpRequest = { createdAt: new Date("2026-03-01T00:00:00Z"), type: "not_received", caseOpenedAt: null };
+  const askedAt = new Date("2026-04-15T00:00:00Z");
+  const gate = (returnWindowDays: number) =>
+    caseEligibility({ order, helpRequest, openCase: null, decidedCase: null, returnWindowDays, now: askedAt });
+
+  expect(gate(7)).toMatchObject({ allowed: false, reason: "past_window" });
+  expect(gate(resolved)).toMatchObject({ allowed: true });
 });
