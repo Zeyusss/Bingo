@@ -123,17 +123,14 @@ function OffersContent() {
     }
 
     params.set("page", page.toString());
-    // Row 287, hardened the same way /products was after that route threw
-    // "Maximum update depth exceeded" in CI: the write is a no-op when the URL
-    // already says what it would say.
-    //
-    // This route was the one that looped first, and it survived only because its
-    // own writes happened to be byte-canonical. That is luck, not a fixed point:
-    // `categories=Books&page=1&priceRange=0,10000` and the order this page builds
-    // are the same filters and two different strings, so a string comparison says
-    // "changed", the replace re-renders the page, the next array identity re-arms
-    // the effect below, and the guard keeps saying yes. Comparing what each side
-    // means rather than how it is spelled is what makes this a fixed point.
+    // Row 287: the write is a no-op when the URL already says what it would say.
+    // The comparison is by value rather than by string, and what that buys on this
+    // route is one thing: a shared link whose params are in another order than the
+    // page builds them ("page=1&priceRange=0,10000" against
+    // "priceRange=0,10000&page=1") is the same filters, so the link is left alone
+    // instead of being replaced once for nothing. The loop this route threw on
+    // first was armed by array identities in the effect below, and that is fixed
+    // there, not here.
     if (sameFilters(params, searchParams)) return;
     router.replace(`/offers?${params.toString()}`);
   };
