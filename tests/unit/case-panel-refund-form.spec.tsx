@@ -110,12 +110,65 @@ describe("the refund form", () => {
   it("sends the decision with the case's own reason and reports the record, not the promise", async () => {
     await mount(payload());
     postMock.mockResolvedValue({ data: { ok: true } });
+    // The re-read after a full refund answers with the case the route just decided. This
+    // fixture used to keep decidedAt null - a state the route cannot return - and that is
+    // what hid the confirmation: the form unmounts when the case is decided, and the note
+    // went with it.
+    getMock.mockResolvedValue(
+      payload({
+        status: "decided",
+        decidedAt: new Date().toISOString(),
+        decisionOutcome: "full_refund",
+        decisionAmountMinor: 50000,
+      })
+    );
     fireEvent.click(screen.getByText(`Refund ${formatEgp(500)} to the buyer`));
     fireEvent.click(screen.getByText(`Yes, refund ${formatEgp(500)}`));
 
     await waitFor(() => expect(screen.getByText(/The refund was recorded on this case/)).toBeTruthy());
     expect(postMock.mock.calls[0][0]).toBe("/order/api/cases/case-1/decision");
     expect(postMock.mock.calls[0][1]).toEqual({ outcome: "full_refund", reasonCode: "damaged" });
+  });
+
+  it("says the refund was recorded when the re-read fails, not that it was not", async () => {
+    await mount(payload());
+    // The money has moved: the POST resolved. Only the read that follows it fails.
+    postMock.mockResolvedValue({ data: { ok: true } });
+    getMock.mockRejectedValue({ response: { status: 500 } });
+    fireEvent.click(screen.getByText(`Refund ${formatEgp(500)} to the buyer`));
+    fireEvent.click(screen.getByText(`Yes, refund ${formatEgp(500)}`));
+
+    expect(
+      await screen.findByText(/The refund was recorded on this case, and the case could not be re-read/)
+    ).toBeTruthy();
+    // The sentence for a failed write must not be printed over a refund that landed. It was,
+    // because the write and the re-read shared one try block, and "this screen cannot tell
+    // whether the request reached the server" is false of a read that failed after it did.
+    expect(screen.queryByText(/The refund was not recorded/)).toBeNull();
+  });
+
+  it("names the figure the route recorded, not the one this page worked out before the click", async () => {
+    await mount(payload());
+    postMock.mockResolvedValue({ data: { ok: true } });
+    // Another refund landed between the read and the click: the page's own figure is 500,
+    // the decision the route wrote is 120. The sentence may only name the second.
+    getMock.mockResolvedValue(
+      payload({
+        status: "decided",
+        decidedAt: new Date().toISOString(),
+        decisionOutcome: "full_refund",
+        decisionAmountMinor: 12000,
+      })
+    );
+    fireEvent.click(screen.getByText(`Refund ${formatEgp(500)} to the buyer`));
+    fireEvent.click(screen.getByText(`Yes, refund ${formatEgp(500)}`));
+
+    await waitFor(() =>
+      expect(
+        screen.getByText(new RegExp(`The refund was recorded on this case. ${formatEgp(120)}`))
+      ).toBeTruthy()
+    );
+    expect(screen.queryByText(new RegExp(`recorded on this case. ${formatEgp(500)}`))).toBeNull();
   });
 
   it("prints the route's refusal as the route worded it", async () => {
@@ -152,5 +205,14 @@ describe("a case the route will not decide", () => {
   it("draws no refund form when the order's own figures are not on the page", async () => {
     await mount(payload(), { orderTotalMinor: undefined, orderRefundedMinor: undefined });
     expect(screen.queryByText("Refund the buyer")).toBeNull();
+  });
+
+  it("does not say nothing is left to refund when it was never given the figures", async () => {
+    await mount(payload(), { orderTotalMinor: undefined, orderRefundedMinor: undefined });
+    // A remainder of zero and a missing total both made refundOffered false, and the false
+    // branch said nothing was left - a claim about the order made from a figure this page
+    // was never handed. Three states, not two.
+    expect(screen.getByText(/was not given the order's total/)).toBeTruthy();
+    expect(screen.queryByText(/Nothing is left to refund/)).toBeNull();
   });
 });

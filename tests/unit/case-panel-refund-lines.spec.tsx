@@ -127,6 +127,21 @@ describe("the line picker", () => {
     expect(button.disabled).toBe(true);
   });
 
+  it("waits for a line even when an amount is already typed", async () => {
+    await mount(payload());
+    // The other half of the guard. Both "waits for" cases above are disabled by the amount
+    // alone, since neither types one, so dropping the line half of the condition left the
+    // whole suite green - and an amount with no line picked enabled the button and posted
+    // lineIds: [] for the route to refuse as lines_required, which is the refusal this form
+    // exists to keep off the screen.
+    typeAmount("120");
+    expect(screen.getByText("Pick the lines and name the amount that goes back.")).toBeTruthy();
+    const button = screen.getByRole("button", { name: `Refund ${formatEgp(120)} to the buyer` }) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    fireEvent.click(button);
+    expect(postMock).not.toHaveBeenCalled();
+  });
+
   it("keeps the reason above both refunds, because both send it", async () => {
     await mount(payload());
     const reason = screen.getByLabelText(/The reason recorded on the refund/);
@@ -162,6 +177,16 @@ describe("the line picker", () => {
     expect(postMock).not.toHaveBeenCalled();
 
     postMock.mockResolvedValue({ data: { ok: true } });
+    // The re-read answers with the case the route just decided, which is the only state it
+    // can return.
+    getMock.mockResolvedValue(
+      payload({
+        status: "decided",
+        decidedAt: new Date().toISOString(),
+        decisionOutcome: "partial_refund",
+        decisionAmountMinor: 12050,
+      })
+    );
     fireEvent.click(screen.getByText(`Yes, refund ${formatEgp(120.5)}`));
 
     await waitFor(() => expect(screen.getByText(/The refund was recorded on this case/)).toBeTruthy());
@@ -206,6 +231,14 @@ describe("the line picker", () => {
     typeAmount("350");
     fireEvent.click(screen.getByText(`Refund ${formatEgp(350)} to the buyer`));
     postMock.mockResolvedValue({ data: { ok: true } });
+    getMock.mockResolvedValue(
+      payload({
+        status: "decided",
+        decidedAt: new Date().toISOString(),
+        decisionOutcome: "partial_refund",
+        decisionAmountMinor: 35000,
+      })
+    );
     fireEvent.click(screen.getByText(`Yes, refund ${formatEgp(350)}`));
 
     await waitFor(() => expect(screen.getByText(/The refund was recorded on this case/)).toBeTruthy());

@@ -515,19 +515,16 @@ export default function CaseRefundPanel({
     setPosting(true);
     setFailure(null);
     setRefundNote(null);
+    // The write and the re-read are two steps with the money between them, so they are
+    // two try blocks. In one, a good POST followed by a failed GET landed in the catch
+    // and the screen said the refund was not recorded - and the fallback's own words gave
+    // it away, because "this screen cannot tell whether the request reached the server" is
+    // true of a failed POST and false of a failed read after a good one.
     try {
       await axiosInstance.post(`/order/api/cases/${row.id}/decision`, {
         outcome: "full_refund",
         reasonCode: refundReason ?? row.type ?? null,
       });
-      const res = await axiosInstance.get(`/order/api/cases/${orderId}`);
-      setRow(res?.data?.case ?? row);
-      setOrderStamp(res?.data?.orderStamp ?? null);
-      setOrderRefundStatus(res?.data?.orderRefundStatus ?? null);
-      setRefundNote(
-        `The refund was recorded on this case. ${refundable ?? "The rest of the order"} goes back to the buyer through the payment provider they paid with.`
-      );
-      setRefunding(false);
     } catch (err: any) {
       // The route's own sentence. On this arm it is the one that names the ceiling,
       // the dispute or the amount already given back, and a paraphrase would lose
@@ -535,6 +532,36 @@ export default function CaseRefundPanel({
       setFailure(
         err?.response?.data?.message ||
           "The refund was not recorded. Check the case and the payment provider before trying again: this screen cannot tell whether the request reached the server."
+      );
+      setPosting(false);
+      return;
+    }
+    // Past this line the money has moved, and nothing below may be reported as a refund
+    // that did not happen.
+    setRefunding(false);
+    setRefundNote(
+      `The refund was recorded on this case. ${refundable ?? "The rest of the order"} goes back to the buyer through the payment provider they paid with.`
+    );
+    try {
+      const res = await axiosInstance.get(`/order/api/cases/${orderId}`);
+      const fresh = res?.data?.case ?? row;
+      setRow(fresh);
+      setOrderStamp(res?.data?.orderStamp ?? null);
+      setOrderRefundStatus(res?.data?.orderRefundStatus ?? null);
+      // The figure the route recorded, not the one this page worked out before the click:
+      // another refund can land between the read and the click, and then the route refunds
+      // the smaller true remainder while the sentence names the larger stale one.
+      const recordedMinor = readMinor(fresh?.decisionAmountMinor);
+      setRefundNote(
+        `The refund was recorded on this case. ${
+          recordedMinor !== null && recordedMinor !== undefined
+            ? formatEgp(recordedMinor / 100)
+            : (refundable ?? "The rest of the order")
+        } goes back to the buyer through the payment provider they paid with.`
+      );
+    } catch {
+      setRefundNote(
+        "The refund was recorded on this case, and the case could not be re-read: the figures on this screen are the ones from before it. Reload the page to see the decision."
       );
     } finally {
       setPosting(false);
@@ -551,6 +578,8 @@ export default function CaseRefundPanel({
     setPosting(true);
     setFailure(null);
     setPartNote(null);
+    // Split for the same reason as the full refund above: a failed re-read after a good
+    // POST is not a refund that did not happen.
     try {
       await axiosInstance.post(`/order/api/cases/${row.id}/decision`, {
         outcome: "partial_refund",
@@ -558,20 +587,37 @@ export default function CaseRefundPanel({
         lineIds: pickedLines,
         reasonCode: refundReason ?? row.type ?? null,
       });
-      const res = await axiosInstance.get(`/order/api/cases/${orderId}`);
-      setRow(res?.data?.case ?? row);
-      setOrderStamp(res?.data?.orderStamp ?? null);
-      setOrderRefundStatus(res?.data?.orderRefundStatus ?? null);
-      setPartNote(
-        `The refund was recorded on this case. ${formatEgp(partMinor / 100)} goes back to the buyer through the payment provider they paid with.`
-      );
-      setRefundingPart(false);
-      setPickedLines([]);
-      setPartAmount("");
     } catch (err: any) {
       setFailure(
         err?.response?.data?.message ||
           "The refund was not recorded. Check the case and the payment provider before trying again: this screen cannot tell whether the request reached the server."
+      );
+      setPosting(false);
+      return;
+    }
+    setRefundingPart(false);
+    setPartNote(
+      `The refund was recorded on this case. ${formatEgp(partMinor / 100)} goes back to the buyer through the payment provider they paid with.`
+    );
+    try {
+      const res = await axiosInstance.get(`/order/api/cases/${orderId}`);
+      const fresh = res?.data?.case ?? row;
+      setRow(fresh);
+      setOrderStamp(res?.data?.orderStamp ?? null);
+      setOrderRefundStatus(res?.data?.orderRefundStatus ?? null);
+      setPickedLines([]);
+      setPartAmount("");
+      const recordedMinor = readMinor(fresh?.decisionAmountMinor);
+      setPartNote(
+        `The refund was recorded on this case. ${
+          recordedMinor !== null && recordedMinor !== undefined
+            ? formatEgp(recordedMinor / 100)
+            : formatEgp(partMinor / 100)
+        } goes back to the buyer through the payment provider they paid with.`
+      );
+    } catch {
+      setPartNote(
+        "The refund was recorded on this case, and the case could not be re-read: the figures on this screen are the ones from before it. Reload the page to see the decision."
       );
     } finally {
       setPosting(false);
@@ -644,7 +690,9 @@ export default function CaseRefundPanel({
             No decision has been made on this case yet.{" "}
             {refundOffered
               ? "A refund of the buyer's money is recorded from this screen, and so are the two closes that pay nobody. Whichever you choose decides the case."
-              : "Nothing is left to refund on this order, so the two closes that pay nobody are the decisions this screen can record."}
+              : refundableMinor === null
+                ? "This screen was not given the order's total, so it cannot say whether anything is left to refund. The two closes that pay nobody are what it can record."
+                : "Nothing is left to refund on this order: everything the buyer paid has already gone back, so the two closes that pay nobody are the decisions this screen can record."}
           </p>
         ) : closedWithoutMoney ? (
           <p className="text-sm text-gray-400 mb-4">
@@ -983,11 +1031,6 @@ export default function CaseRefundPanel({
                         Refund {partFigure ?? "these lines"} to the buyer
                       </button>
                     )}
-                    {partNote && (
-                      <p className="text-sm text-emerald-300 mt-3" role="status">
-                        {partNote}
-                      </p>
-                    )}
                   </div>
                 )}
 
@@ -1041,12 +1084,24 @@ export default function CaseRefundPanel({
                 </div>
               </>
             )}
-            {refundNote && (
-              <p className="text-sm text-emerald-300 mt-3" role="status">
-                {refundNote}
-              </p>
-            )}
           </div>
+        )}
+
+        {/* Both refund notes, and the reopen note, sit outside the blocks that produce them.
+            They used to live inside the refund form, which is drawn only while the case is
+            undecided - so the moment the re-read returned the decided case the route had just
+            written, the form unmounted and took the confirmation with it: after a successful
+            refund the screen said nothing at all. A note about money that has moved may not
+            depend on the state that money changed. */}
+        {refundNote && (
+          <p className="text-sm text-emerald-300 mt-3" role="status">
+            {refundNote}
+          </p>
+        )}
+        {partNote && (
+          <p className="text-sm text-emerald-300 mt-3" role="status">
+            {partNote}
+          </p>
         )}
 
         {/* Outside the decided-case block on purpose: a successful reopen clears decidedAt,
