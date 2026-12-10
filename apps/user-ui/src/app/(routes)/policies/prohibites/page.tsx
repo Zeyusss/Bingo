@@ -260,7 +260,7 @@ export default function Home() {
    <p className="text-gray-500  mb-3 ml-4 text-[18px]">-
    We respect the law and expect Bingo sellers to respect the law as well.
   </p>
-< strong className="text-gray-700 ml-4 font-bold text-[18px]">More Details:</strong>
+<strong className="text-gray-700 ml-4 font-bold text-[18px]">More Details:</strong>
   <p className="text-gray-500  mb-3 ml-4">- Illegal items, items that promote illegal activity, and stolen items are not allowed on Bingo. Neither are certain items that are subject to complex legal regulations <br/> &nbsp;&nbsp;or registration systems. We require sellers to follow all applicable laws for the items they list. Listings may be unavailable for users in regions where the item is<br /> &nbsp; restricted to purchase or sell.</p>
 <p className="text-gray-500 ml-4">- Because Bingo is an Egyptian team, it’s important to abide by the laws of the markets in which you are selling. What is legal in one country may be illegal in another.   <br /> &nbsp;&nbsp;&nbsp;All forms of illegal activity are strictly prohibited. This includes, but is not limited to the sale of:</p>
 
@@ -340,7 +340,7 @@ export default function Home() {
   If you are selling<br /> &nbsp; mature content, we ask that you be respectful of differing sensibilities
   by listing and tagging your items properly.
 </p><br />
-< strong className="text-gray-700 ml-4 font-bold text-[18px]">More Details:</strong>
+<strong className="text-gray-700 ml-4 font-bold text-[18px]">More Details:</strong>
       <p className="text-gray-500 ml-4">
   -We prohibit items which are not aligned with Bingo’s brand and values,
   or which carry legal or other restrictions.
