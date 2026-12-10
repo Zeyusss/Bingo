@@ -147,7 +147,17 @@ export const cancelRefundPriceArms = (order: {
 
 export type CancelClaimResult = {
   salesRestored: Set<string>;
-  releasedRedemptions: { couponId: string; createdAt: Date }[];
+  /**
+   * The rows the cancel released, with what the undo needs to put each one back: the
+   * id it was stored under and the dedupe key it carried, so a legacy row comes back
+   * without a key it never had.
+   */
+  releasedRedemptions: {
+    id: string;
+    couponId: string;
+    createdAt: Date;
+    dedupeKey: string | null;
+  }[];
 };
 
 export type CancelClaimOptions = {

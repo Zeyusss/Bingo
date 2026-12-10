@@ -1,8 +1,13 @@
-// A delete that leaves redemption rows, buyer allowances or claim rows pointing
-// at an id that is gone says so in one log line, and deletes exactly as before:
-// no refusal, no seller-facing copy, no warning dialog. The line exists so that
-// the next "why can this buyer use the code again" is a read rather than an
-// investigation.
+// A delete that would leave redemption rows, buyer allowances or claim rows
+// pointing at an id that is gone does not delete: it deactivates. The row stays
+// so those rows keep meaning something, its text is released so the seller can
+// run the same code again as a new campaign, and one log line says what was kept
+// and what the text became.
+//
+// The two arms are the point of this suite. With nothing pointing at the code the
+// row goes, exactly as before; with anything pointing at it the row survives. A
+// route that deactivated everything, or deleted everything, passes one arm and
+// fails the other.
 //
 // The findUnique fake honours `select`, because the line is only worth anything
 // with the code text on it: drop `discountCode` from the select in the route and
@@ -11,6 +16,7 @@
 // that, so it returns exactly what was asked for.
 const findUnique = jest.fn();
 const del = jest.fn();
+const update = jest.fn();
 const countRedemptions = jest.fn();
 const countAllowances = jest.fn();
 const countClaims = jest.fn();
@@ -33,6 +39,7 @@ jest.mock("@packages/libs/prisma", () => ({
     discount_codes: {
       findUnique: async (args: any) => pick(await findUnique(args), args?.select),
       delete: del,
+      update,
     },
     coupon_redemptions: { count: countRedemptions },
     coupon_user_usage: { count: countAllowances },
@@ -60,12 +67,13 @@ beforeEach(() => {
   jest.clearAllMocks();
   findUnique.mockResolvedValue({ id, sellerId: "seller-A", discountCode: "SAVE10" });
   del.mockResolvedValue({});
+  update.mockResolvedValue({});
   countRedemptions.mockResolvedValue(0);
   countAllowances.mockResolvedValue(0);
   countClaims.mockResolvedValue(0);
 });
 
-it("says what the delete leaves behind, and deletes as before", async () => {
+it("keeps the row and releases its text when rows point at the code", async () => {
   countRedemptions.mockResolvedValue(3);
   countAllowances.mockResolvedValue(2);
   countClaims.mockResolvedValue(1);
@@ -78,21 +86,47 @@ it("says what the delete leaves behind, and deletes as before", async () => {
       select: expect.objectContaining({ discountCode: true }),
     }),
   );
-  expect(del).toHaveBeenCalledWith({ where: { id } });
+  // The row survives: nothing is deleted, and it is marked and re-texted in one
+  // write. A delete here is the defect this suite exists for - the rows that
+  // point at this id would outlive it.
+  expect(del).not.toHaveBeenCalled();
+  expect(update).toHaveBeenCalledTimes(1);
+  const write = update.mock.calls[0][0];
+  expect(write.where).toEqual({ id });
+  expect(write.data.deactivatedAt).toBeInstanceOf(Date);
+  expect(write.data.discountCode).toBe(`deleted:${id}`);
   expect(res.status).toHaveBeenCalledWith(200);
+  // The seller is told what happened to the code, not that a row survived.
+  expect(res.json.mock.calls[0][0].message).toContain("It stops working now");
   expect(log().info).toHaveBeenCalledTimes(1);
   const line = log().info.mock.calls[0][0] as string;
   expect(line).toContain("SAVE10");
+  expect(line).toContain("deactivated");
+  expect(line).toContain(`released as deleted:${id}`);
   expect(line).toContain("redemption rows 3");
   expect(line).toContain("buyer allowances 2");
   expect(line).toContain("claim rows 1");
 });
 
-it("says nothing when there is nothing left behind", async () => {
+it("deletes the row when nothing points at the code", async () => {
   const { res } = await run();
 
+  expect(del).toHaveBeenCalledWith({ where: { id } });
+  expect(update).not.toHaveBeenCalled();
   expect(res.status).toHaveBeenCalledWith(200);
   expect(log().info).not.toHaveBeenCalled();
+});
+
+it("retries the release once when another code already holds the retired text", async () => {
+  countRedemptions.mockResolvedValue(1);
+  update.mockRejectedValueOnce(Object.assign(new Error("duplicate"), { code: "P2002" }));
+
+  const { res } = await run();
+
+  expect(update).toHaveBeenCalledTimes(2);
+  const second = update.mock.calls[1][0];
+  expect(second.data.discountCode.startsWith(`deleted:${id}:`)).toBe(true);
+  expect(res.status).toHaveBeenCalledWith(200);
 });
 
 it("reads nothing and says nothing when the code is not the seller's", async () => {
@@ -100,6 +134,7 @@ it("reads nothing and says nothing when the code is not the seller's", async () 
 
   expect(next.mock.calls[0][0].statusCode).toBe(403);
   expect(del).not.toHaveBeenCalled();
+  expect(update).not.toHaveBeenCalled();
   expect(countRedemptions).not.toHaveBeenCalled();
   expect(log().info).not.toHaveBeenCalled();
 });
