@@ -12,6 +12,8 @@ import {
   REFUND_LIMIT_DAYS,
   returnWindowDaysOf,
 } from "@packages/utils/return-window";
+// The window shuts at the end of a Cairo day, and Cairo's offset is not a constant.
+import { BUSINESS_TIME_ZONE, businessDayWindow } from "@packages/utils/day-window";
 
 // The window and its default live in packages/utils/return-window, because
 // product-service returns the same effective number to a buyer. Re-exported from
@@ -244,6 +246,22 @@ export type Eligibility = {
  * leaves the window open rather than silently expired - the same answer the estimate-only
  * rule gave with nothing to count from.
  */
+/**
+ * The last moment of the day the window runs out on, in Cairo.
+ *
+ * The stored dates are midday UTC, so the arithmetic lands at 14:00 Cairo on the day the
+ * buyer is shown. Closing the window there refused a buyer who read "the last day to open
+ * one is 9 April" in the morning and came back that evening: the date was honest about
+ * which day and false about how much of it, which is the worst direction for this to be
+ * wrong in. The policy pages say "within 30 days after the estimated delivery date", and a
+ * day is a day, so the window shuts at the end of that day rather than at the instant the
+ * storage convention happened to produce.
+ *
+ * Cairo rather than UTC because the printed date is the Cairo date - midday UTC is 14:00 in
+ * Cairo, the same calendar day - and because the buyer reading it is there. The offset is
+ * read from the timezone database at the instant that matters, so the summer offset does not
+ * need remembering (packages/utils/day-window.ts explains why a hardcoded +2 is wrong).
+ */
 export const caseWindowClosesAt = (input: {
   estimatedDeliveryAt?: Date | null;
   deliveredAt?: Date | null;
@@ -259,11 +277,42 @@ export const caseWindowClosesAt = (input: {
     : null;
   const open = Math.max(estimateAt ?? -Infinity, deliveredAt ?? -Infinity);
   if (!Number.isFinite(open)) return null;
+  // The window's own last day, and then the end of that day in Cairo.
+  const closesAt = businessDayWindow(new Date(open), BUSINESS_TIME_ZONE).end;
+  // The refund limit stays a ceiling at its own instant and is never stretched to a day's
+  // end: it is a money rule about when a refund can still be paid, not part of the window,
+  // and the route refuses on it separately. When it binds, the buyer is refused there
+  // whatever this says, so the honest answer is the earlier of the two.
   const limitAt = input.placedAt
     ? input.placedAt.getTime() + REFUND_LIMIT_DAYS * DAY
     : null;
-  return new Date(limitAt === null ? open : Math.min(open, limitAt));
+  return limitAt === null ? closesAt : new Date(Math.min(closesAt.getTime(), limitAt));
 };
+
+/**
+ * The closing date for one order, from the order row and the product's window.
+ *
+ * The one place the deadline is worked out. The gate below reads it to decide whether the
+ * window has passed, and the help route answers the buyer's screen with it, so the date a
+ * buyer reads and the date that refuses them are one fact: a change to the window moves
+ * the page with it, without anyone remembering to look for a second copy of the number.
+ */
+export const caseWindowClosesAtForOrder = (
+  order?:
+    | {
+        estimatedDeliveryAt?: Date | null;
+        deliveredAt?: Date | null;
+        createdAt?: Date | null;
+      }
+    | null,
+  returnWindowDays?: number | null,
+): Date | null =>
+  caseWindowClosesAt({
+    estimatedDeliveryAt: order?.estimatedDeliveryAt ?? null,
+    deliveredAt: order?.deliveredAt ?? null,
+    returnWindowDays: returnWindowDays ?? null,
+    placedAt: order?.createdAt ?? null,
+  });
 
 /**
  * Whether a case may open now. Every refusal names its reason, because the buyer
@@ -402,12 +451,7 @@ export const caseEligibility = (input: {
     if (now.getTime() > limitAt) return { allowed: false, reason: "past_refund_limit" };
   }
   // Then the window, which is the later of the two clocks and already carries the cap.
-  const closesAt = caseWindowClosesAt({
-    estimatedDeliveryAt: order?.estimatedDeliveryAt ?? null,
-    deliveredAt: order?.deliveredAt ?? null,
-    returnWindowDays: input.returnWindowDays ?? null,
-    placedAt: order?.createdAt ?? null,
-  });
+  const closesAt = caseWindowClosesAtForOrder(order, input.returnWindowDays ?? null);
   if (closesAt && now.getTime() > closesAt.getTime()) {
     return { allowed: false, reason: "past_window" };
   }

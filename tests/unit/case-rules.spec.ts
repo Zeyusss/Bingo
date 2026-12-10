@@ -8,6 +8,7 @@ import {
   caseHoldsTheMoney,
   caseRefundKey,
   caseUnlockAt,
+  caseWindowClosesAtForOrder,
   noCaseHoldsTheMoney,
   returnWindowDaysOf,
   validateDecision,
@@ -382,6 +383,69 @@ describe("a case is per order, not per request", () => {
     const byOrder = caseEligibility({ order, helpRequest: unlockedRequest, openCase: { id: "case-1" }, now });
 
     expect(byOrder.reason).toBe(byFlag.reason);
+  });
+});
+
+describe("the window closes at the end of the day the buyer is shown", () => {
+  // The buyer's case page prints the last day the window is open, and it prints the answer
+  // from this function rather than working out a date of its own. The stored dates are
+  // midday UTC, so the arithmetic lands at 14:00 Cairo: closing the window there refused a
+  // buyer who read "the last day to open one is 9 April" in the morning and came back that
+  // evening. The date was honest about which day and false about how much of it.
+  const paid = { status: "Paid", refundStatus: null, fundsFrozenAt: null };
+  const help = { createdAt: at("2026-03-01T09:00:00Z"), type: "damaged", caseOpenedAt: null };
+
+  it("is the end of the estimate's day, not the instant the arithmetic lands on", () => {
+    // 10 March midday UTC + 30 days is 9 April at 14:00 Cairo; the window runs to the end
+    // of that day, which is 21:59:59.999Z at Cairo's winter offset.
+    expect(
+      caseWindowClosesAtForOrder({ ...paid, estimatedDeliveryAt: at("2026-03-10T12:00:00Z") }, null)?.toISOString(),
+    ).toBe("2026-04-09T21:59:59.999Z");
+  });
+
+  it("reads the offset from the timezone database, so the summer day ends an hour earlier in UTC", () => {
+    // Egypt is +3 from the last Friday in April. A hardcoded +2 would put the end of 30 June
+    // at 22:00 Cairo and leave an hour of the printed day closed.
+    expect(
+      caseWindowClosesAtForOrder({ ...paid, estimatedDeliveryAt: at("2026-05-31T12:00:00Z") }, null)?.toISOString(),
+    ).toBe("2026-06-30T20:59:59.999Z");
+  });
+
+  it("moves to the arrival when a late delivery would otherwise shorten the window", () => {
+    expect(
+      caseWindowClosesAtForOrder(
+        {
+          ...paid,
+          estimatedDeliveryAt: at("2026-03-01T12:00:00Z"),
+          deliveredAt: at("2026-03-26T12:00:00Z"),
+        },
+        7,
+      )?.toISOString(),
+    ).toBe("2026-04-02T21:59:59.999Z");
+  });
+
+  it("is null, not a date, when there is nothing to count from", () => {
+    expect(caseWindowClosesAtForOrder({ ...paid, estimatedDeliveryAt: null }, null)).toBeNull();
+  });
+
+  it("allows the case at 23:59:59.999 Cairo on that day and refuses it at 00:00:00 the next", () => {
+    // The real boundary, at millisecond granularity. A spec that only checked "a day later"
+    // passed while the gate refused ten hours early, which is the failure this replaces.
+    const order = { ...paid, estimatedDeliveryAt: at("2026-03-10T12:00:00Z") };
+    const closesAt = caseWindowClosesAtForOrder(order, null)!;
+    const cairoClock = new Intl.DateTimeFormat("en-GB", {
+      timeZone: "Africa/Cairo",
+      hour12: false,
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+    }).format(closesAt);
+
+    expect(cairoClock).toBe("23:59:59");
+    expect(caseEligibility({ order, helpRequest: help, now: closesAt }).allowed).toBe(true);
+    expect(
+      caseEligibility({ order, helpRequest: help, now: new Date(closesAt.getTime() + 1) }).reason,
+    ).toBe("past_window");
   });
 });
 

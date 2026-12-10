@@ -15,6 +15,7 @@ import {
   adminRequestDueAt,
   caseEligibility,
   caseUnlockAt,
+  caseWindowClosesAtForOrder,
   canTransition,
   buyerReasonSentence,
   BUYER_REASON_SENTENCES,
@@ -213,7 +214,20 @@ export const getHelpRequest = async (req: Request, res: Response, next: NextFunc
       where: { orderId: order.id },
       orderBy: { createdAt: "desc" },
     });
-    if (!helpRequest) return res.status(200).json({ helpRequest: null, unlockAt: null, canOpenCase: false });
+    // Read before the branch, because the deadline is a fact about the order rather
+    // than about the ask: a buyer who has not messaged the seller yet is the one who
+    // most needs the date, and the page prints it instead of an empty space.
+    const returnWindowDays = await orderReturnWindowDays(order.id);
+    // The deadline, from the rule that refuses the case rather than a second sum here.
+    const closesAt = caseWindowClosesAtForOrder(order, returnWindowDays);
+    if (!helpRequest) {
+      return res.status(200).json({
+        helpRequest: null,
+        unlockAt: null,
+        canOpenCase: false,
+        closesAt,
+      });
+    }
 
     // Read before the rule, not after: an open case on the order refuses another
     // one whatever the request's own flag says, and the answer the buyer reads has
@@ -227,7 +241,6 @@ export const getHelpRequest = async (req: Request, res: Response, next: NextFunc
       where: { orderId: order.id, status: { in: ["decided", "closed"] } },
       orderBy: { decidedAt: "desc" },
     });
-    const returnWindowDays = await orderReturnWindowDays(order.id);
     const eligibility = caseEligibility({
       order,
       helpRequest,
@@ -244,6 +257,8 @@ export const getHelpRequest = async (req: Request, res: Response, next: NextFunc
       // The buyer's sentence for that reason, written once beside the reason
       // itself rather than again in each screen that shows it.
       reasonSentence: buyerReasonSentence(eligibility.reason),
+      // Row 221's window: the buyer holding the order reads the date the gate applies.
+      closesAt,
       // Only a locked case is waiting for a date. Every other refusal is waiting for
       // something else - the carrier, an admin, a new order - and the stored
       // caseUnlockedAt (max of the seller's 48 hours and the estimate) would show a

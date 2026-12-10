@@ -36,6 +36,10 @@ type HelpState = {
   unlockAt: string | null;
   // Written by the server beside the reason, so this page shows the one copy.
   reasonSentence?: string | null;
+  // The last day the case window is open on this order (row 221). The server computes
+  // it with the same rule that refuses the case, so the date printed here and the date
+  // enforced there are one fact.
+  closesAt?: string | null;
 };
 
 const dateWords = (iso: string) =>
@@ -116,6 +120,29 @@ const caseSentence = (
   }
 };
 
+// Whether the window the server answered with has already closed.
+//
+// Read from the date, not from the refusal's reason. The rule answers a date whenever one
+// can be counted from, so a buyer waiting on a carrier has a deadline running just as much
+// as one who can open a case today, and the page must not decide by hand which refusals
+// are worth a date. The tense is the only thing the date decides.
+const windowHasPassed = (closesAt: string): boolean => new Date(closesAt).getTime() < Date.now();
+
+// The last day the window is open, in the buyer's own terms.
+//
+// Read from the server's closesAt and never computed here: the number is the rule's own, so
+// a change to the window moves this line with it. It prints wherever the rule returns a
+// date and nowhere it returns null, which is the rule's own answer to "is there anything to
+// count from". A buyer who has already ordered can open this screen days later, so the
+// closed window is a sentence with the date in it and not an empty space.
+const deadlineLine = (help: HelpState | null): string | null => {
+  if (!help?.closesAt) return null;
+  const date = dateWords(help.closesAt);
+  return windowHasPassed(help.closesAt)
+    ? `The last day to open one was ${date}.`
+    : `The last day to open one is ${date}.`;
+};
+
 const page = () => {
   const params = useParams();
   const orderId = params.orderId as string;
@@ -151,6 +178,7 @@ const page = () => {
           reason: res.data?.reason ?? null,
           unlockAt: res.data?.unlockAt ?? null,
           reasonSentence: res.data?.reasonSentence ?? null,
+          closesAt: res.data?.closesAt ?? null,
         };
         setHelp(state);
         // The case is read only when the request says one exists, and its own
@@ -286,12 +314,28 @@ const page = () => {
       ) : !help?.helpRequest ? (
         // Nothing has been asked, so there is nothing about cases to say. The
         // order page is where an ask starts.
-        <p className="text-sm text-gray-700">You have not asked the seller about this order.</p>
+        <div>
+          <p className="text-sm text-gray-700">You have not asked the seller about this order.</p>
+          {help?.closesAt ? (
+            // Before the ask, the deadline is still running: the buyer who has not
+            // messaged the seller yet is the one the date matters most to. The tense is
+            // the date's, so a buyer who comes back after it has passed is not told a
+            // window is open when it is not.
+            <p className="mt-2 text-sm text-gray-700">
+              {windowHasPassed(help.closesAt)
+                ? `A case could be opened until ${dateWords(help.closesAt)}.`
+                : `A case can be opened until ${dateWords(help.closesAt)}.`}
+            </p>
+          ) : null}
+        </div>
       ) : help.canOpenCase ? (
         <div className="rounded-lg border border-gray-200 bg-white p-4">
           <p className="text-sm text-gray-800">
             The seller has had their window to answer. You can open a case now.
           </p>
+          {deadlineLine(help) ? (
+            <p className="mt-2 text-sm text-gray-700">{deadlineLine(help)}</p>
+          ) : null}
           <button
             onClick={openCase}
             disabled={opening}
@@ -313,6 +357,12 @@ const page = () => {
             <p className="mt-2 text-sm text-gray-700">You can open a case on {dateWords(help.unlockAt)}.</p>
           ) : help.reasonSentence ? (
             <p className="mt-2 text-sm text-gray-700">{help.reasonSentence}</p>
+          ) : null}
+          {deadlineLine(help) ? (
+            // Beside the refusal, whatever the refusal is: a buyer waiting on the carrier
+            // or on the seller's window has the same deadline running, and the line prints
+            // whenever the rule answered a date.
+            <p className="mt-2 text-sm text-gray-700">{deadlineLine(help)}</p>
           ) : null}
           {help.helpRequest.sellerFirstReplyAt ? (
             // The answer itself lives in the conversation the notification opened;

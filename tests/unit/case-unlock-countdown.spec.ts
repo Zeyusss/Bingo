@@ -145,3 +145,41 @@ it("shows no countdown when there is no delivery date at all", async () => {
   expect(body.reason).toBe("no_estimate");
   expect(body.unlockAt).toBeNull();
 });
+
+// The page states the last day the window is open, and the date comes off this payload
+// rather than from a second computation in the screen.
+it("answers with the last day the case window is open", async () => {
+  const estimate = at(2 * DAY);
+  prisma.orders.findUnique.mockResolvedValue({ ...order, estimatedDeliveryAt: estimate, deliveryStatus: "Delivered" });
+  // The ask is three days old, so the seller's 48 hours are up and the case is open.
+  prisma.help_requests.findFirst.mockResolvedValue(helpRequest(at(3 * DAY)));
+
+  const body = await read();
+
+  expect(body.canOpenCase).toBe(true);
+  // The end of the printed day in Cairo, not estimate + 30 days: the route answers what the
+  // rule says, and the rule closes the window at the end of the day it names.
+  const cairoDay = (d: Date) =>
+    new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Cairo", year: "numeric", month: "2-digit", day: "2-digit" }).format(d);
+  const cairoClock = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Africa/Cairo",
+    hour12: false,
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  }).format(body.closesAt);
+  expect(cairoDay(body.closesAt)).toBe(cairoDay(new Date(estimate.getTime() + 30 * DAY)));
+  expect(cairoClock).toBe("23:59:59");
+});
+
+it("states the deadline even when the buyer has not asked yet", async () => {
+  const estimate = at(2 * DAY);
+  prisma.orders.findUnique.mockResolvedValue({ ...order, estimatedDeliveryAt: estimate, deliveryStatus: "Delivered" });
+  prisma.help_requests.findFirst.mockResolvedValue(null);
+
+  const body = await read();
+
+  expect(body.helpRequest).toBeNull();
+  // The window is a fact about the order, not about the ask: it is already running.
+  expect(body.closesAt.getTime()).toBeGreaterThan(estimate.getTime());
+});

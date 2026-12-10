@@ -37,7 +37,9 @@ it("a late delivery widens the window past estimate + 30 when the product's retu
   // delivered clock closes on 16 February, past the estimate's 9 February. The old rule
   // refused this buyer on 10 February, ten days after the parcel turned up.
   const order = { estimatedDeliveryAt: at("2026-01-10T00:00:00Z"), deliveredAt: at("2026-02-09T00:00:00Z"), createdAt: at("2026-01-01T00:00:00Z") };
-  expect(caseWindowClosesAt({ ...order, returnWindowDays: 7, placedAt: order.createdAt })?.toISOString()).toBe("2026-02-16T00:00:00.000Z");
+  // The end of 16 February in Cairo, not the instant the arithmetic landed on: the window
+  // closes at the end of the day the buyer is shown.
+  expect(caseWindowClosesAt({ ...order, returnWindowDays: 7, placedAt: order.createdAt })?.toISOString()).toBe("2026-02-16T21:59:59.999Z");
   expect(eligibilityAt("2026-02-12T00:00:00Z", order, 7).allowed).toBe(true);
   // And it still closes, on the delivered clock rather than never.
   expect(eligibilityAt("2026-02-17T00:00:00Z", order, 7)).toMatchObject({ allowed: false, reason: "past_window" });
@@ -45,7 +47,7 @@ it("a late delivery widens the window past estimate + 30 when the product's retu
 
 it("a 30-day product delivered on time closes at delivery + 30, not later", () => {
   const order = { estimatedDeliveryAt: at("2026-01-10T00:00:00Z"), deliveredAt: at("2026-01-10T00:00:00Z"), createdAt: at("2026-01-01T00:00:00Z") };
-  expect(caseWindowClosesAt({ ...order, returnWindowDays: 30, placedAt: order.createdAt })?.toISOString()).toBe("2026-02-09T00:00:00.000Z");
+  expect(caseWindowClosesAt({ ...order, returnWindowDays: 30, placedAt: order.createdAt })?.toISOString()).toBe("2026-02-09T21:59:59.999Z");
   expect(eligibilityAt("2026-02-08T12:00:00Z", order, 30).allowed).toBe(true);
   expect(eligibilityAt("2026-02-10T00:00:00Z", order, 30)).toMatchObject({ allowed: false, reason: "past_window" });
 });
@@ -64,7 +66,7 @@ it("the 180-day limit refuses a case the window would still allow", () => {
 
 it("without a delivery date the window is estimate + 30, as it was", () => {
   const order = { estimatedDeliveryAt: at("2026-01-10T00:00:00Z"), deliveredAt: null, createdAt: at("2026-01-01T00:00:00Z") };
-  expect(caseWindowClosesAt({ ...order, returnWindowDays: 30, placedAt: order.createdAt })?.toISOString()).toBe("2026-02-09T00:00:00.000Z");
+  expect(caseWindowClosesAt({ ...order, returnWindowDays: 30, placedAt: order.createdAt })?.toISOString()).toBe("2026-02-09T21:59:59.999Z");
   expect(eligibilityAt("2026-02-10T00:00:00Z", order, 30)).toMatchObject({ allowed: false, reason: "past_window" });
 });
 

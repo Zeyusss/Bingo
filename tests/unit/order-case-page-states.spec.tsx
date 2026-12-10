@@ -368,3 +368,122 @@ it("says nothing about the money when a cash case row has no refund status of it
   // No state, no sentence: the page does not guess where the money is.
   expect(screen.queryByText(/Refund:/)).toBeNull();
 });
+
+// A buyer holding the order could not see when their case window closes: the case page
+// said when a case unlocks and never when the window shuts.
+// The date is the server's closesAt, computed by the rule that refuses the case, so the
+// page cannot print one date while the gate applies another. It appears in the states
+// where the date is still the buyer's to act on, and as a sentence once it has passed.
+// Relative, the way the countdown spec does it: a hardcoded date turns these red on its own
+// anniversary for a reason that has nothing to do with the code. The instants are the shape
+// the rule answers with - the end of a Cairo day - and the page prints them in UTC.
+const DAY_MS = 24 * 60 * 60 * 1000;
+const CLOSES = new Date(Date.now() + 10 * DAY_MS).toISOString().replace(/T.*/, "T21:59:59.999Z");
+const CLOSED_ON = new Date(Date.now() - 30 * DAY_MS).toISOString().replace(/T.*/, "T21:59:59.999Z");
+const printed = (iso: string) =>
+  new Date(iso).toLocaleDateString("en-GB", { timeZone: "UTC", day: "numeric", month: "short", year: "numeric" });
+
+it("prints the last day the window is open beside the day it unlocks", async () => {
+  serve({ ...ASK, closesAt: CLOSES });
+
+  render(<CasePage />);
+
+  await waitFor(() => expect(screen.getByText("You can open a case on 3 Dec 2026.")).toBeTruthy());
+  expect(screen.getByText(`The last day to open one is ${printed(CLOSES)}.`)).toBeTruthy();
+});
+
+it("prints the last day when the case can be opened now", async () => {
+  serve({ ...ASK, canOpenCase: true, reason: null, unlockAt: null, closesAt: CLOSES });
+
+  render(<CasePage />);
+
+  await waitFor(() =>
+    expect(screen.getByText(`The last day to open one is ${printed(CLOSES)}.`)).toBeTruthy()
+  );
+});
+
+it("says the day the window closed, in a sentence, once it has passed", async () => {
+  serve({
+    ...ASK,
+    reason: "past_window",
+    unlockAt: null,
+    reasonSentence: "The window for opening a case on this order has closed.",
+    closesAt: CLOSED_ON,
+  });
+
+  render(<CasePage />);
+
+  await waitFor(() =>
+    expect(screen.getByText("The window for opening a case on this order has closed.")).toBeTruthy()
+  );
+  expect(screen.getByText(`The last day to open one was ${printed(CLOSED_ON)}.`)).toBeTruthy();
+  expect(screen.queryByRole("button")).toBeNull();
+});
+
+it("states the deadline before the buyer has asked, because it is already running", async () => {
+  serve({
+    helpRequest: null,
+    openCase: null,
+    canOpenCase: false,
+    reason: "no_help_request",
+    unlockAt: null,
+    closesAt: CLOSES,
+  });
+
+  render(<CasePage />);
+
+  await waitFor(() =>
+    expect(screen.getByText(`A case can be opened until ${printed(CLOSES)}.`)).toBeTruthy()
+  );
+});
+
+it("prints the deadline to a buyer whose parcel the carrier still holds", async () => {
+  // The state the line exists for: the window runs down while the buyer waits on the
+  // carrier, so the date prints there too. No refusal is excluded by hand - the rule
+  // answers a date whenever one can be counted from, and the page prints it.
+  serve({
+    ...ASK,
+    reason: "in_transit",
+    unlockAt: null,
+    reasonSentence: "The carrier still has this parcel, so a case cannot open yet.",
+    closesAt: CLOSES,
+  });
+
+  render(<CasePage />);
+
+  await waitFor(() =>
+    expect(
+      screen.getByText("The carrier still has this parcel, so a case cannot open yet.")
+    ).toBeTruthy()
+  );
+  expect(screen.getByText(`The last day to open one is ${printed(CLOSES)}.`)).toBeTruthy();
+});
+
+it("prints no date when the rule has none to give", async () => {
+  // closesAt is null exactly when nothing can be counted from (no estimate, no arrival),
+  // and then there is no sentence to print: the page does not invent one.
+  serve({ ...ASK, closesAt: null });
+
+  render(<CasePage />);
+
+  await waitFor(() => expect(screen.getByText(/You can open a case on/)).toBeTruthy());
+  expect(screen.queryByText(/last day to open/i)).toBeNull();
+  expect(screen.queryByText(/can be opened until/i)).toBeNull();
+});
+
+it("says the deadline in the past tense before the ask, once it has passed", async () => {
+  serve({
+    helpRequest: null,
+    openCase: null,
+    canOpenCase: false,
+    reason: "no_help_request",
+    unlockAt: null,
+    closesAt: CLOSED_ON,
+  });
+
+  render(<CasePage />);
+
+  await waitFor(() =>
+    expect(screen.getByText(`A case could be opened until ${printed(CLOSED_ON)}.`)).toBeTruthy()
+  );
+});

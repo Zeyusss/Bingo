@@ -84,11 +84,11 @@ describe("the product page's return promise", () => {
     // On time: the estimate's 30 days decide.
     expect(
       caseWindowClosesAt({ estimatedDeliveryAt: estimate, deliveredAt: estimate, returnWindowDays: 7, placedAt })?.toISOString(),
-    ).toBe("2026-02-09T00:00:00.000Z");
+    ).toBe("2026-02-09T21:59:59.999Z");
     // Late by 25 days: the arrival plus the window still grants time past the estimate's 30.
     expect(
       caseWindowClosesAt({ estimatedDeliveryAt: estimate, deliveredAt: new Date("2026-02-04T00:00:00Z"), returnWindowDays: 7, placedAt })?.toISOString(),
-    ).toBe("2026-02-11T00:00:00.000Z");
+    ).toBe("2026-02-11T21:59:59.999Z");
     // Nothing opens past the refund limit, however late the parcel was.
     expect(
       caseWindowClosesAt({ estimatedDeliveryAt: estimate, deliveredAt: new Date("2026-07-25T00:00:00Z"), returnWindowDays: 30, placedAt })?.toISOString(),
