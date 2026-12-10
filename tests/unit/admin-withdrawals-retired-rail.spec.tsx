@@ -93,25 +93,24 @@ it("counts them over the whole queue, not over the page", async () => {
   serve([row()], { count: 3, types: ["stripe_connect"] });
   renderPage();
   await waitFor(() =>
-    expect(screen.getByText(/These 3 requests are on Stripe Connect, which we no longer pay. No payout here is sent automatically for any destination: you settle them and record the reference as usual. None of them can go through their rail at all, so settle them by hand, or close them out with the action on the row./)).toBeTruthy(),
+    expect(screen.getByText(/These 3 requests are on Stripe Connect, which we no longer pay. None of them can go through their rail at all. No payout here is sent automatically for any destination. Use the actions on each request. If you pay an approved request outside Bingo, record the payment reference here./)).toBeTruthy(),
   );
 });
 
-it("tells the admin the row can still be settled by hand", async () => {
-  // The banner used to end by saying the row could not be paid from this screen, which was
-  // false on the one screen that can record the hand payment and would have read as a
-  // dead end on money that is already approved.
+it("tells the admin what to do outside Bingo, once a request is approved", async () => {
+  // The banner used to end by telling an admin to settle every row it counted by hand and
+  // record the reference, which is not something a row still waiting for a decision can do.
+  // The outside-payment sentence is scoped to an approved request instead, and every row the
+  // count covers is told that the row's own actions are where it moves.
   serve([row()], { count: 1, types: ["stripe_connect"] });
   renderPage();
-  await waitFor(() => expect(screen.getByText(/This request is on Stripe Connect, which we no longer pay. No payout here is sent automatically for any destination: you settle it and record the reference as usual. It cannot go through its rail at all, so settle it by hand, or close it out with the action on the row./)).toBeTruthy());
-  // What the sentence claims matters as much as what it offers. It used to say nothing
-  // could be sent to that destination automatically, which gave the retired rail as the
-  // reason for something true of every rail here - no payout leaves this system on its own -
-  // and an admin could read it backwards, that a live rail pays itself.
-  // Every clause of it is checkable against the tree. The middle one is the claim the old
-  // copy got wrong: it gave the retired rail as the reason for something true of every rail
-  // here, so an admin could read it backwards, that a live rail pays itself.
-  expect(screen.getByText(/This request is on Stripe Connect, which we no longer pay. No payout here is sent automatically for any destination: you settle it and record the reference as usual. It cannot go through its rail at all, so settle it by hand, or close it out with the action on the row./)).toBeTruthy();
+  await waitFor(() => expect(screen.getByText(/This request is on Stripe Connect, which we no longer pay. It cannot go through its rail at all. No payout here is sent automatically for any destination. Use the actions on each request. If you pay an approved request outside Bingo, record the payment reference here./)).toBeTruthy());
+  // What the sentence claims matters as much as what it offers. Every clause is checkable
+  // against the tree: the rail refuses the row, no payout leaves this system on its own for
+  // any destination, and the row's own actions are where it moves. The universal claim is
+  // the one the copy before that got wrong, giving the retired rail as the reason for
+  // something true of every rail, which read backwards as a live rail paying itself.
+  expect(screen.getByText(/This request is on Stripe Connect, which we no longer pay. It cannot go through its rail at all. No payout here is sent automatically for any destination. Use the actions on each request. If you pay an approved request outside Bingo, record the payment reference here./)).toBeTruthy();
   expect(screen.getByText(/No payout here is sent automatically for any destination/)).toBeTruthy();
   expect(screen.getByText(/It cannot go through its rail at all/)).toBeTruthy();
   // And the control that does it is still there.
@@ -133,7 +132,7 @@ it("says one sentence over a count that mixes a pending row and an approved one"
     { count: 2, types: ["stripe_connect"] },
   );
   renderPage();
-  await waitFor(() => expect(screen.getByText(/These 2 requests are on Stripe Connect, which we no longer pay. No payout here is sent automatically for any destination: you settle them and record the reference as usual. None of them can go through their rail at all, so settle them by hand, or close them out with the action on the row./)).toBeTruthy());
+  await waitFor(() => expect(screen.getByText(/These 2 requests are on Stripe Connect, which we no longer pay. None of them can go through their rail at all. No payout here is sent automatically for any destination. Use the actions on each request. If you pay an approved request outside Bingo, record the payment reference here./)).toBeTruthy());
 
   const approved = screen.getByText("Zagazig Paper Co").closest("tr") as HTMLElement;
   expect(within(approved).getByText("Mark paid")).toBeTruthy();
@@ -152,7 +151,7 @@ it("names no control on an approved row that row does not have", async () => {
   // An approved row is the one this banner exists for, and it has no Decline at all.
   serve([row({ id: "wr_1", status: "approved" })], { count: 1, types: ["stripe_connect"] });
   renderPage();
-  await waitFor(() => expect(screen.getByText(/This request is on Stripe Connect, which we no longer pay. No payout here is sent automatically for any destination: you settle it and record the reference as usual. It cannot go through its rail at all, so settle it by hand, or close it out with the action on the row./)).toBeTruthy());
+  await waitFor(() => expect(screen.getByText(/This request is on Stripe Connect, which we no longer pay. It cannot go through its rail at all. No payout here is sent automatically for any destination. Use the actions on each request. If you pay an approved request outside Bingo, record the payment reference here./)).toBeTruthy());
 
   const approved = screen.getByText("Zagazig Paper Co").closest("tr") as HTMLElement;
   expect(within(approved).getByText("Mark paid")).toBeTruthy();
@@ -163,15 +162,16 @@ it("names no control on an approved row that row does not have", async () => {
 it("says the same thing about a request nobody has decided yet", async () => {
   // The count is `status in [pending, approved]` on a retired rail, so the rows it counts
   // include one still waiting for a decision. The sentence must not claim an approval nobody
-  // gave - and the instruction has to be one a pending row can follow: it offers Approve and
-  // Decline, and Pay is defined from approved, so "pay it" would send the admin to a control
-  // that is not there.
+  // gave - and it must not send a pending row to a payment it cannot make: the row offers
+  // Approve and Decline, and Pay is defined from approved. The outside-payment sentence says
+  // "an approved request" for exactly that reason, and "the actions on each request" is true
+  // of both rows.
   serve([row({ status: "pending", decidedAt: null })], { count: 1, types: ["stripe_connect"] });
   renderPage();
   await waitFor(() =>
     expect(
       screen.getByText(
-        /This request is on Stripe Connect, which we no longer pay. No payout here is sent automatically for any destination: you settle it and record the reference as usual. It cannot go through its rail at all, so settle it by hand, or close it out with the action on the row./,
+        /This request is on Stripe Connect, which we no longer pay. It cannot go through its rail at all. No payout here is sent automatically for any destination. Use the actions on each request. If you pay an approved request outside Bingo, record the payment reference here./,
       ),
     ).toBeTruthy(),
   );
@@ -189,7 +189,7 @@ it("names the rail the way a person reads it, never the stored value", async () 
   // is the kind of thing that makes a product look unfinished.
   serve([row()], { count: 1, types: ["stripe_connect"] });
   renderPage();
-  await waitFor(() => expect(screen.getByText(/This request is on Stripe Connect, which we no longer pay. No payout here is sent automatically for any destination: you settle it and record the reference as usual. It cannot go through its rail at all, so settle it by hand, or close it out with the action on the row./)).toBeTruthy());
+  await waitFor(() => expect(screen.getByText(/This request is on Stripe Connect, which we no longer pay. It cannot go through its rail at all. No payout here is sent automatically for any destination. Use the actions on each request. If you pay an approved request outside Bingo, record the payment reference here./)).toBeTruthy());
 
   // Never the stored value: "stripe_connect" is the database's name for the rail.
   expect(screen.queryByText(/stripe_connect/)).toBeNull();
@@ -219,7 +219,7 @@ it("keeps the empty sentence for the one state that reads it", async () => {
 it("asks the server for just those rows when the admin presses the way in", async () => {
   serve([row()], { count: 1, types: ["stripe_connect"] });
   renderPage();
-  await waitFor(() => expect(screen.getByText(/This request is on Stripe Connect, which we no longer pay. No payout here is sent automatically for any destination: you settle it and record the reference as usual. It cannot go through its rail at all, so settle it by hand, or close it out with the action on the row./)).toBeTruthy());
+  await waitFor(() => expect(screen.getByText(/This request is on Stripe Connect, which we no longer pay. It cannot go through its rail at all. No payout here is sent automatically for any destination. Use the actions on each request. If you pay an approved request outside Bingo, record the payment reference here./)).toBeTruthy());
 
   fireEvent.click(screen.getByText("Show only those rows"));
   await waitFor(() =>

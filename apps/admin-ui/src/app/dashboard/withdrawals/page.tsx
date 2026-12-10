@@ -405,18 +405,24 @@ const WithdrawalsQueuePage = () => {
   // The instruction names no control, and that is deliberate. The controls differ by state -
   // Approve and Decline on a pending row, Mark paid and Payout failed on an approved one, and
   // `decline` accepts only pending, so an approved row has no Decline at all - while this is
-  // ONE render over a count that mixes both states. "The action on the row" is true of every
+  // ONE render over a count that mixes both states. "The actions on the row" is true of every
   // row the count covers and does not promise a control that row does not have. Earlier drafts
-  // said "or decline it", which named a control absent from the row this banner exists for,
-  // and then "settle it another way and record it", which is only available once approved.
+  // said "or decline it", which named a control absent from the row this banner exists for.
+  //
+  // The manual-payment instruction is scoped to an approved request, because payment is not
+  // available on a row that is still waiting: the copy used to tell an admin to settle every
+  // row it counted and record the reference, including the pending one where neither is
+  // possible yet. What the banner can say of every row it counts is that nothing here pays
+  // itself and that the row's own actions are where it moves; what an admin does outside Bingo
+  // is said only of the row that is approved.
   const retiredRailLabels = RETIRED_DESTINATION_TYPES.map(destinationLabel).join(" or ");
   const retiredRailIs = "which we no longer pay";
   const retiredRailSentence =
     retiredRailCount === 0
       ? "No request is waiting on a retired rail now."
       : retiredRailCount === 1
-        ? `This request is on ${retiredRailLabels}, ${retiredRailIs}. No payout here is sent automatically for any destination: you settle it and record the reference as usual. It cannot go through its rail at all, so settle it by hand, or close it out with the action on the row.`
-        : `These ${retiredRailCount} requests are on ${retiredRailLabels}, ${retiredRailIs}. No payout here is sent automatically for any destination: you settle them and record the reference as usual. None of them can go through their rail at all, so settle them by hand, or close them out with the action on the row.`;
+        ? `This request is on ${retiredRailLabels}, ${retiredRailIs}. It cannot go through its rail at all. No payout here is sent automatically for any destination. Use the actions on each request. If you pay an approved request outside Bingo, record the payment reference here.`
+        : `These ${retiredRailCount} requests are on ${retiredRailLabels}, ${retiredRailIs}. None of them can go through their rail at all. No payout here is sent automatically for any destination. Use the actions on each request. If you pay an approved request outside Bingo, record the payment reference here.`;
   const tableRows = showingPaid ? paidRows : rows;
   const tableBusy = showingPaid ? paidQueue.isLoading : queue.isLoading;
   const tableFailed = showingPaid ? paidQueue.isError : queue.isError;
