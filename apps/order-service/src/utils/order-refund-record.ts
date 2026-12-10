@@ -80,6 +80,51 @@ export const settledMarkerFor = (input: {
 };
 
 /**
+ * How much of an order's committed refund has actually moved.
+ *
+ * `refundSettledMinor` is the answer and the only column that is: `refundedMinor` counts
+ * money committed, and a decision writes the amount it is about to pay before anything
+ * leaves. So the marker, and nothing else, is what a reader may treat as settled.
+ *
+ * The one shape with no marker is a row written before the column existed, and its status
+ * is the only evidence on it. That evidence is not this function's invention: it is the
+ * rule `settledMarkerFor` above already writes with, where a row whose status says the
+ * refund settled gets its whole committed total as the marker, because that is what the
+ * status meant when it was the only field there was. This is the rule in one place for the
+ * hold decision and for the writer, so the two cannot answer differently about a row neither
+ * of them wrote: a missing marker is unknown, and on a status of `refunded` the unknown is
+ * the whole committed figure.
+ *
+ * It is not the rule for every reader of the column. The readers that price a figure from it
+ * today are `refundRecordOutcome` in reconciliation-money.ts, and the expiry sweep's own
+ * pricing in `settlePendingRefund` in settle-pending-refund.ts, in its day-old branch and its
+ * cash branch. They read the raw column and answer 0 for a markerless row. On the statuses
+ * they see, 0 is the true answer, so they agree with this function today - and the day this
+ * rule widens to another status they keep answering 0 and nothing fails.
+ *
+ * Three more read it without pricing a figure from it, and none of them is wrong today:
+ * `settleManualRefund` in case-decision.ts hands it to caseHandRefundPrice, which answers
+ * "unprovable" for a markerless refunded row rather than mispricing it; `decideCase` in the
+ * same file takes it as the figure a hand payout has already paid; and `cancelOrderClaim` in
+ * order-cancel.ts writes it as a settled base. Named rather than widened: widening a reader
+ * changes what a person is shown, which is its own case and its own patch.
+ */
+export const settledMinorOf = (order: {
+  refundSettledMinor?: number | null;
+  refundStatus?: string | null;
+  refundedMinor?: number | null;
+}): number => {
+  const marker = order.refundSettledMinor;
+  if (marker !== null && marker !== undefined) {
+    return Math.max(0, Math.round(Number(marker)));
+  }
+  if (order.refundStatus === "refunded") {
+    return Math.max(0, Math.round(Number(order.refundedMinor ?? 0)));
+  }
+  return 0;
+};
+
+/**
  * How much of the money that really moved belongs on `refundedMinor`.
  *
  * The column carries two kinds of figure and only one of them is money that has moved:

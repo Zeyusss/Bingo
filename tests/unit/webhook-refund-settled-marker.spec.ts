@@ -559,3 +559,171 @@ describe("a provider refund on an order that already carries the money", () => {
     expect(await real.heldMinorForShop("shop-1")).toBe(0);
   });
 });
+
+describe("a row that carries the record but not the marker", () => {
+  it("does not hold a payment whose markerless row says the refund settled", async () => {
+    // The row was written before `refundSettledMinor` existed: it records 200.00
+    // refunded, its status says the refund settled, and the marker column is null
+    // because there was no column to write. The charge reports the same 200.00 with
+    // no order named, which is a replay of money this row already holds and already
+    // settled. Reading the null marker as zero settled says the opposite of what the
+    // status says, so the pool looked covered only by a reservation and the payment
+    // was held - a false 409 on every case on it, and a person told to check a
+    // payment that is in order.
+    const legacy = decisionRow({
+      refundedMinor: 20000,
+      refundSettledMinor: null,
+      refundSettledBaseMinor: null,
+      refundOwedMinor: null,
+      refundStatus: "refunded",
+    });
+    const { rows } = orderRows([legacy, siblingRow({ total: 100 })]);
+
+    await run(partialCharge(20000, [{ id: "re_1", amount: 20000, status: "succeeded", metadata: {} }]));
+
+    expect(rows.o1.refundUnattributedAt).toBeUndefined();
+    expect(rows.o2.refundUnattributedAt).toBeUndefined();
+    // The rule reads the row; it does not invent the column it is missing.
+    expect(rows.o1.refundSettledMinor).toBeNull();
+    expect(rows.o1.refundedMinor).toBe(20000);
+    expect(rows.o1.refundStatus).toBe("refunded");
+  });
+
+  it("does not hold a payment whose record is ahead of the charge once that money settled", async () => {
+    // A decision reserved 200.00 on a 300.00 order and 50.00 of it has since arrived.
+    // The charge reports 50.00 with no order named, which is that money arriving again
+    // as an event: it is already recorded and already settled, so there is nothing to
+    // place and nothing to hold. Requiring the two totals to be equal held it anyway,
+    // because the record is ahead of the charge - which is the opposite of a gap.
+    const { rows } = orderRows([
+      decisionRow({ refundedMinor: 20000, refundSettledMinor: 5000, refundOwedMinor: 20000 }),
+      siblingRow({ total: 100 }),
+    ]);
+
+    await run(partialCharge(5000, [{ id: "re_1", amount: 5000, status: "succeeded", metadata: {} }]));
+
+    expect(rows.o1.refundUnattributedAt).toBeUndefined();
+    expect(rows.o2.refundUnattributedAt).toBeUndefined();
+    expect(rows.o1.refundSettledMinor).toBe(5000);
+    expect(rows.o1.refundedMinor).toBe(20000);
+  });
+
+  it("accounts for the pool from settled record money the row has no marker for", async () => {
+    // o1 was written before the settled column existed: it records 200.00 and its status
+    // says the refund settled, with no marker. o2 records nothing. The charge says 250.00
+    // moved with no order named, so 200.00 of it is the money o1 already holds and 50.00
+    // is new.
+    //
+    // Read from the raw column, o1's settled 200.00 counts as nothing, the pool looks
+    // covered by nothing, and both orders are stamped unattributed - the false hold this
+    // change exists to remove. Read through settledMinorOf, the pool is covered by the
+    // 200.00 that settled and the remaining 50.00 is placed onto the orders, so every unit
+    // of the charge is either placed or covered.
+    //
+    // The last assertion is why the suppressed mark is the right answer rather than a hole:
+    // after the write the record equals the charge exactly. A mark would say money moved
+    // that no order accounts for, and nothing is left unaccounted for.
+    const { rows } = orderRows([
+      decisionRow({
+        total: 500,
+        refundedMinor: 20000,
+        refundSettledMinor: null,
+        refundSettledBaseMinor: null,
+        refundOwedMinor: null,
+        refundStatus: "refunded",
+      }),
+      siblingRow({ total: 200 }),
+    ]);
+
+    await run(partialCharge(25000, [{ id: "re_1", amount: 25000, status: "succeeded", metadata: {} }]));
+
+    expect(rows.o1.refundUnattributedAt).toBeUndefined();
+    expect(rows.o2.refundUnattributedAt).toBeUndefined();
+    // The 50.00 the charge has over the record is placed onto the orders, on top of the
+    // 200.00 already there, so the two rows together record exactly what the charge says
+    // moved. The split between them is the planner's own (refund-allocation.ts), not this
+    // case's subject.
+    expect(Number(rows.o1.refundedMinor) + Number(rows.o2.refundedMinor)).toBe(25000);
+  });
+
+  it("still holds when the settled record does not reach the money it could not place", async () => {
+    // The control for the case above, and the reason settled money cannot blanket-suppress
+    // the hold: o1 records its whole total and settled it, so no order has room, and the
+    // charge says 250.00 moved with no order named. 200.00 of that is the money o1 holds;
+    // the other 50.00 fits nowhere and no settled figure reaches it, so the payment is held.
+    // 400.00 moved with no order named, both orders already record their own totals, and
+    // only 200.00 of that record settled: the other 200.00 is a decision's reservation. The
+    // settled figure reaches half the pool, so the other half is money no order accounts
+    // for and the payment is held.
+    const { rows } = orderRows([
+      decisionRow({
+        total: 200,
+        refundedMinor: 20000,
+        refundSettledMinor: null,
+        refundSettledBaseMinor: null,
+        refundOwedMinor: null,
+        refundStatus: "refunded",
+      }),
+      decisionRow({ id: "o2", total: 400, refundedMinor: 20000, refundSettledMinor: 0, refundOwedMinor: 20000 }),
+    ]);
+
+    await run(partialCharge(40000, [{ id: "re_1", amount: 40000, status: "succeeded", metadata: {} }]));
+
+    expect(rows.o1.refundUnattributedAt).toBeInstanceOf(Date);
+    expect(rows.o2.refundUnattributedAt).toBeInstanceOf(Date);
+    expect(rows.o1.refundedMinor).toBe(20000);
+    expect(rows.o2.refundedMinor).toBe(20000);
+  });
+
+  it("does not hold a record ahead of the charge when its settled money has no marker", async () => {
+    // The shape that separates the two halves of the fix, and the only one that does. o1 was
+    // written before the settled column existed: it records 200.00 and its status says the
+    // refund settled, with no marker. The charge reports 50.00 with no order named, which is
+    // money already inside that record.
+    //
+    // The plan cannot answer this one: a record ahead of the charge covers no pool at all
+    // (refund-allocation.ts:283-288 answers 0 when the record exceeds the charge, because the
+    // excess explains nothing), so unallocatedMinor stands at 50.00 whatever the settled figure
+    // is. What decides it is the settled total the handler sums, read through settledMinorOf:
+    // 200.00 of the record has moved, which is more than the 50.00 the charge reports, so the
+    // charge is a replay. Read from the raw column that total is 0 and both orders are held.
+    const { rows } = orderRows([
+      decisionRow({
+        total: 300,
+        refundedMinor: 20000,
+        refundSettledMinor: null,
+        refundSettledBaseMinor: null,
+        refundOwedMinor: null,
+        refundStatus: "refunded",
+      }),
+      siblingRow({ total: 100 }),
+    ]);
+
+    await run(partialCharge(5000, [{ id: "re_1", amount: 5000, status: "succeeded", metadata: {} }]));
+
+    expect(rows.o1.refundUnattributedAt).toBeUndefined();
+    expect(rows.o2.refundUnattributedAt).toBeUndefined();
+    // The rule reads the row; it does not invent the column it is missing, and nothing was
+    // placed, so no marker is written either.
+    expect(rows.o1.refundSettledMinor).toBeNull();
+    expect(rows.o1.refundedMinor).toBe(20000);
+  });
+
+  it("still holds a payment whose record is ahead of the charge but unsettled", async () => {
+    // The control for the case above, and the reason the rule is "settled up to the
+    // charge" rather than "record ahead": the identical row with none of the money
+    // arrived. The charge's 50.00 is inside the record as a reservation, and a case on
+    // that order must not decide a payout over money the provider already returned.
+    const { rows } = orderRows([
+      decisionRow({ refundedMinor: 20000, refundSettledMinor: 0, refundOwedMinor: 20000 }),
+      siblingRow({ total: 100 }),
+    ]);
+
+    await run(partialCharge(5000, [{ id: "re_1", amount: 5000, status: "succeeded", metadata: {} }]));
+
+    expect(rows.o1.refundUnattributedAt).toBeInstanceOf(Date);
+    expect(rows.o2.refundUnattributedAt).toBeInstanceOf(Date);
+    expect(rows.o1.refundedMinor).toBe(20000);
+    expect(rows.o1.refundSettledMinor).toBe(0);
+  });
+});

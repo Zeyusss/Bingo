@@ -1034,9 +1034,13 @@ describe("charge.refunded", () => {
     // The settled marker is what makes this a replay rather than a reservation, and
     // the row has to carry it: the webhook records the marker on the same guarded
     // write as the figure (orders.ts:2528), so a refund it recorded always leaves
-    // one. A row carrying the figure with no marker is a case decision's reservation,
-    // or a row written before the column existed, and a pool only a reservation
-    // covers is held rather than priced as covered (refund-allocation.ts:274-287).
+    // one. A row carrying the figure with no marker is one of two shapes, and they are
+    // not the same question: a case decision's reservation (a marker of 0, money
+    // committed and not moved) is held rather than priced as covered
+    // (refund-allocation.ts:274-287), while a row written before the column existed is
+    // read by its status, which is the rule its own writer uses (settledMinorOf,
+    // order-refund-record.ts). Both are pinned in webhook-refund-settled-marker.spec.ts
+    // under "a row that carries the record but not the marker".
     db.orders.findMany.mockResolvedValue([
       { ...order, id: "o1", total: 250, refundedMinor: 20000, refundSettledMinor: 20000 },
     ]);

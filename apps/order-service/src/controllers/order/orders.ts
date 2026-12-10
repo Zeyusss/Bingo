@@ -23,7 +23,7 @@ import { stampedOrderStatuses } from "../../utils/reconciliation-statuses";
 import { heldUnitsByProduct, releaseReservation } from "../../utils/stock-reservation";
 import { couponLimitRefusal, giveBackCouponUse, retakeCouponUse } from "../../utils/coupon-claim";
 import { redemptionAlreadyRecorded, redemptionDedupeKey } from "../../utils/coupon-redemption";
-import { settledMarkerFor } from "../../utils/order-refund-record";
+import { settledMarkerFor, settledMinorOf } from "../../utils/order-refund-record";
 import { recordReconciliation, refundIsUnsettled } from "../../utils/reconciliation-queue";
 import { unset } from "@packages/libs/mongo/unset";
 import { closeSupersededExpiryWorkItem } from "../../utils/order-expiry-escalation";
@@ -2413,7 +2413,7 @@ export const createOrder = async (
             id: order.id,
             totalMinor: orderTotalMinor(order.total),
             refundedMinor: Math.round(Number(order.refundedMinor ?? 0)),
-            settledMinor: Math.round(Number((order as any).refundSettledMinor ?? 0)),
+            settledMinor: settledMinorOf(order),
             createdAt: (order as any).createdAt ?? new Date(0),
           }));
         // Each order's own total, for deciding when a partial-refund event has in
@@ -2673,11 +2673,35 @@ export const createOrder = async (
         // The accumulator is declared because the values are `number | null`: an
         // untyped reduce infers its accumulator from them, and the sum then reads as
         // nullable everywhere below. The null is handled in the body, where it belongs.
-        const settledTotal = [...markerById.values()].reduce<number>(
-          (sum, value) => sum + Math.max(0, Math.round(Number(value ?? 0))),
+        //
+        // Each order is read through the same rule its writer uses, not through the raw
+        // column: a row written before the column existed carries no marker, and reading
+        // it as zero settled says the opposite of what its status says. That row then
+        // looked like a reservation covering a pool, and the payment was marked
+        // unattributed for a refund the row had already recorded and settled.
+        const settledTotal = refundedOrders.reduce<number>(
+          (sum, order) =>
+            sum +
+            settledMinorOf({
+              refundSettledMinor: markerById.get(order.id) ?? null,
+              refundStatus: statusById.get(order.id) ?? null,
+              refundedMinor: order.refundedMinor,
+            }),
           0
         );
-        const recordIsSettled = recordedTotal === refundedMinor && settledTotal >= recordedTotal;
+        // The record covers the charge's money when it holds at least as much as the charge
+        // says moved, and that cover is proven only up to what settled. A pool covered
+        // entirely by reservations is still an unattributed payment that happens to add up.
+        // A record AHEAD of the charge (recordedTotal > refundedMinor) needs no cover from
+        // the pool: the charge's money is already inside it, and what makes it explained is
+        // that much of it having settled. Requiring the two totals to be equal held a
+        // payment for having recorded too much, which is the opposite of a gap.
+        const coveredMinor = Math.min(recordedTotal, refundedMinor);
+        // Both figures come from a read taken before the writes below, not from a lock: a
+        // settlement landing in between can leave a mark on a payment that is settled by the
+        // time this runs. Older than this change and unchanged in kind - the mark is a person's
+        // signal, not a money write, and it is cleared by hand.
+        const recordIsSettled = recordedTotal >= refundedMinor && settledTotal >= coveredMinor;
         const unplacedUnexplained = plan ? plan.unallocatedMinor > 0 && !recordIsSettled : false;
         const markUnattributed = writeConflict || !plan || unaccountedMinor > 0 || unplacedUnexplained;
 
