@@ -475,6 +475,38 @@ describe("what a refused claim on an order says", () => {
     expect(caseOrderRefusal({ status: "Paid", openCaseId: "case-1" }, "case-1")).toBe("closed");
   });
 
+  it("puts the arm's sentence on the refusal the caller throws", async () => {
+    // The sentence reaches a person through the error, so it is the error's message this
+    // pins: a constructor that answered a fixed string would leave every reason assertion
+    // above green and the admin reading the wrong sentence.
+    const row: Record<string, any> = {
+      id: oid,
+      status: "Paid",
+      refundStatus: "pending",
+      fundsFrozenAt: null,
+      openCaseId: null,
+    };
+    const refusedTx: any = {
+      order_cases: { updateMany: jest.fn(async () => ({ count: 1 })), update: jest.fn() },
+      orders: {
+        findUnique: jest.fn(async () => ({ ...row })),
+        updateMany: jest.fn(async () => ({ count: 0 })),
+      },
+    };
+
+    const error = await setFundsFrozen({
+      orderId: oid,
+      caseId: "case-1",
+      frozen: true,
+      now: new Date(),
+      tx: refusedTx,
+    }).catch((e: any) => e);
+
+    expect(error).toMatchObject({ code: "CASE_ORDER_HELD", reason: "refund-pending" });
+    expect(error.message).toContain("refund pending");
+    expect(error.message).not.toContain("another open case");
+  });
+
   it("gives each arm its own sentence, and only the first blames another case", () => {
     const held = caseOrderHeldMessage("o1", "case-1", "held-by-another-case");
     const cancelled = caseOrderHeldMessage("o1", "case-1", "cancelled");
@@ -547,5 +579,50 @@ describe("the freeze on an order whose refund is already queued", () => {
       setFundsFrozen({ orderId: oid, caseId: "case-1", frozen: true, now: new Date(), tx }),
     ).resolves.toBe(true);
     expect(row.openCaseId).toBe("case-1");
+  });
+});
+
+// The fallback is the arm nobody can name: the row moved again between the claim and the read
+// that asks why. Its sentence is the one a person reads in that case, so it is the sentence
+// this pins - "names all three" is otherwise a claim about a string no test reads.
+describe("the fallback sentence for a row that moved again", () => {
+  it("names the three states instead of picking one", () => {
+    const fallback = caseOrderHeldMessage("o1", "case-1", "closed");
+
+    expect(fallback).toContain("another case");
+    expect(fallback).toContain("Cancelled");
+    expect(fallback).toContain("refund");
+    // Not one of the three arm sentences wearing the fallback's name.
+    const arms = (["held-by-another-case", "cancelled", "refund-pending"] as const).map((reason) =>
+      caseOrderHeldMessage("o1", "case-1", reason),
+    );
+    expect(arms).not.toContain(fallback);
+  });
+
+  it("is what a refusal carries when the read that asks why cannot answer", async () => {
+    // A client that cannot answer the question is the second way to reach the fallback. The
+    // catch is what keeps that from becoming a 500 with no sentence at all.
+    const txRead: any = {
+      order_cases: { updateMany: jest.fn(async () => ({ count: 0 })), update: jest.fn() },
+      orders: {
+        updateMany: jest.fn(async () => ({ count: 0 })),
+        findUnique: jest.fn(async () => {
+          throw new Error("client is not available");
+        }),
+      },
+    };
+
+    const error = await setFundsFrozen({
+      orderId: oid,
+      caseId: "case-1",
+      frozen: true,
+      now: new Date(),
+      tx: txRead,
+    }).catch((e: any) => e);
+
+    expect(error).toMatchObject({ code: "CASE_ORDER_HELD", reason: "closed" });
+    expect(error.message).toContain("another case");
+    expect(error.message).toContain("Cancelled");
+    expect(error.message).toContain("refund");
   });
 });
