@@ -77,10 +77,28 @@ describe("a double that reads its argument", () => {
   });
 
   it("refuses an operator it does not evaluate instead of matching every row", () => {
+    // `has` is a list operator this double has no rows to answer: it still throws rather
+    // than matching, which is the defect the case is about. The string filters that used
+    // to sit here are evaluated now, and the case below measures them.
     const db = prismaDouble(SCHEMA, seed());
     return expect(
-      db.client.orders.count({ where: { status: { contains: "ai" } } }),
-    ).rejects.toThrow(/does not implement the `contains` operator/);
+      db.client.orders.count({ where: { status: { has: "ai" } } }),
+    ).rejects.toThrow(/does not implement the `has` operator/);
+  });
+
+  it("evaluates contains, startsWith and endsWith, and folds case only when asked", async () => {
+    const db = prismaDouble(SCHEMA, seed());
+    // Measured before the string filters existed: every one of these threw, so a route
+    // whose search box is `contains` could not be driven through the double at all.
+    expect(await db.client.orders.count({ where: { status: { contains: "anc" } } })).toBe(1);
+    expect(await db.client.orders.count({ where: { status: { contains: "ANC" } } })).toBe(0);
+    expect(
+      await db.client.orders.count({ where: { status: { contains: "ANC", mode: "insensitive" } } }),
+    ).toBe(1);
+    expect(await db.client.orders.count({ where: { status: { startsWith: "Canc" } } })).toBe(1);
+    expect(await db.client.orders.count({ where: { status: { endsWith: "led" } } })).toBe(1);
+    expect(await db.client.orders.count({ where: { status: { endsWith: "aid" } } })).toBe(1);
+    expect(await db.client.orders.count({ where: { status: { endsWith: "AID" } } })).toBe(0);
   });
 
   it("honours NOT, so a negated filter excludes the row it names", async () => {
@@ -244,17 +262,28 @@ describe("query arguments the double does not implement", () => {
     ],
   };
 
-  it("refuses skip rather than answering the rows a real client would have skipped", async () => {
+  it("pages with skip, offset first and limit second", async () => {
     const db = prismaDouble(schema, seed);
-    await expect(db.client.orders.findMany({ skip: 2 })).rejects.toThrow(
-      /does not implement the `skip` query argument/,
-    );
-    // findFirst and count take the same argument, so they refuse it for the same reason.
+    // Measured on this three-row seed before the offset was implemented: `skip: 2` threw, so
+    // the one case in the repo that asks for a page other than the first could only be
+    // written against a hand-written fake - and the assertion that the page size is clamped
+    // could not see the clamping.
+    expect((await db.client.orders.findMany({ skip: 2 })).map((row: any) => row.id)).toEqual(["o3"]);
+    expect((await db.client.orders.findMany({ skip: 1, take: 1 })).map((row: any) => row.id)).toEqual(["o2"]);
+    expect((await db.client.orders.findMany({ skip: 0, take: 2 })).map((row: any) => row.id)).toEqual(["o1", "o2"]);
+    // Past the end is an empty page, not the first page: the defect an ignoring double has.
+    expect(await db.client.orders.findMany({ skip: 9 })).toEqual([]);
+  });
+
+  it("refuses skip where the answer is one row or one number", async () => {
+    const db = prismaDouble(schema, seed);
+    // findFirst and count cannot honour an offset without changing what they answer, so they
+    // refuse it rather than ignore it - the same rule as the operators above.
     await expect(db.client.orders.findFirst({ skip: 1 })).rejects.toThrow(
-      /does not implement the `skip` query argument/,
+      /does not implement `skip` on `findFirst`/,
     );
     await expect(db.client.orders.count({ skip: 1 })).rejects.toThrow(
-      /does not implement the `skip` query argument/,
+      /does not implement `skip` on `count`/,
     );
   });
 
@@ -282,6 +311,52 @@ describe("query arguments the double does not implement", () => {
     await expect(db.client.orders.count({ distinct: ["status"] })).rejects.toThrow(
       /does not implement the `distinct` query argument/,
     );
+  });
+});
+
+describe("relations the row carries", () => {
+  // A seller list filters on `user: { name: { contains } }` and selects the buyer down to
+  // the fields it may see. Both used to throw: the filter because relations were refused
+  // outright, the select because a nested select was passed through whole, which handed
+  // the case the buyer's email under a select that never asked for it.
+  const schema = { orders: ["id", "shop", "user"], shops: ["id", "name", "sellerId"], users: ["id", "name", "email"] };
+  const seed = () => ({
+    orders: [
+      { id: "o1", shop: { id: "s1", name: "The Shop", sellerId: "seller-1" }, user: { id: "u1", name: "Buyer One", email: "buyer@example.com" } },
+      { id: "o2", shop: { id: "s1", name: "Other", sellerId: "seller-2" }, user: { id: "u2", name: "Someone Else", email: "else@example.com" } },
+    ],
+    shops: [],
+    users: [],
+  });
+
+  it("answers a filter on a relation the row carries", async () => {
+    const db = prismaDouble(schema, seed());
+    expect(
+      await db.client.orders.count({ where: { user: { name: { contains: "buyer", mode: "insensitive" } } } }),
+    ).toBe(1);
+    expect(await db.client.orders.count({ where: { shop: { name: "Other" } } })).toBe(1);
+    expect(await db.client.orders.count({ where: { shop: { name: "Neither" } } })).toBe(0);
+  });
+
+  it("refuses a relation filter on a row that carries no related row", async () => {
+    const db = prismaDouble(schema, { orders: [{ id: "o1", user: null }], shops: [], users: [] });
+    await expect(
+      db.client.orders.count({ where: { user: { name: { contains: "x" } } } }),
+    ).rejects.toThrow(/cannot evaluate a filter on `user`/);
+  });
+
+  it("projects a nested select instead of passing the relation through whole", async () => {
+    const db = prismaDouble(schema, seed());
+    const rows = await db.client.orders.findMany({
+      select: { id: true, user: { select: { name: true } } },
+    });
+    // The address is not in the answer because the select did not ask for it, which is the
+    // only reason the seller-facing case on top of this is a guard rather than a hope.
+    expect(rows).toEqual([
+      { id: "o1", user: { name: "Buyer One" } },
+      { id: "o2", user: { name: "Someone Else" } },
+    ]);
+    expect(JSON.stringify(rows)).not.toContain("buyer@example.com");
   });
 });
 

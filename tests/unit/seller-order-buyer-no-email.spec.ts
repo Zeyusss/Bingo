@@ -69,49 +69,62 @@ jest.mock("@packages/middleware/authorizeRoles", () => ({
 
 const BUYER_EMAIL = "buyer@example.com";
 
+// The row the database would hand back if the query asked for everything: the answer must
+// not carry the address even then. The row store is the shared double, seeded with this row
+// and the shop, so the query's where and select are the double's - an undeclared field or an
+// operator it cannot evaluate throws instead of being answered by a Proxy.
+jest.mock("@packages/libs/prisma", () => {
+  const client: any = {};
+  return { __esModule: true, default: client, prisma: client };
+});
+
+// The fields the route's own queries name, declared so the double can refuse the rest.
+const SCHEMA = {
+  orders: [
+    "id", "shopId", "userId", "user", "items", "shop", "status", "deliveryStatus",
+    "estimatedDeliveryAt", "estimatedDeliverySource", "total", "discountAmount",
+    "createdAt", "paymentMethod", "refundStatus", "isDeleted", "deletedAt",
+  ],
+  shops: ["id", "sellerId", "name", "slug", "isDeleted"],
+  order_items: ["productId", "quantity", "price", "selectedOptions", "personalizationData"],
+  users: ["id", "name", "avatar"],
+  images: ["id", "url"],
+};
+
 const orderRows = [
   {
     id: "order-1",
+    shopId: "shop-1",
+    isDeleted: false,
     status: "Paid",
     deliveryStatus: "Ordered",
     total: 500,
     createdAt: new Date("2026-12-01T10:00:00Z"),
-    // The row the database would hand back if the query asked for everything:
-    // the answer must not carry the address even then.
     user: { id: "buyer-1", name: "Buyer One", email: BUYER_EMAIL, avatar: null },
     items: [],
   },
 ];
-const ordersFindMany = jest.fn(async () => orderRows);
-const ordersCount = jest.fn(async () => orderRows.length);
-jest.mock("@packages/libs/prisma", () => {
-  const model = (name: string) =>
-    new Proxy(
-      {},
-      {
-        get: (_t, method: string) => {
-          if (name === "orders" && method === "findMany") return ordersFindMany;
-          if (name === "orders" && method === "count") return ordersCount;
-          if (name === "shops" && method === "findUnique") return async () => ({ id: "shop-1" });
-          return async () => null;
-        },
-      },
-    );
-  return {
-    __esModule: true,
-    default: new Proxy(
-      {},
-      {
-        get: (_t, name: string) =>
-          name === "$transaction" ? (work: any) => work({}) : model(name),
-      },
-    ),
-  };
-});
+
+let double: ReturnType<typeof prismaDouble>;
+
+const install = () => {
+  double = prismaDouble(SCHEMA, {
+    orders: orderRows.map((row) => ({ ...row })),
+    shops: [{ id: "shop-1", sellerId: "seller-1", name: "Shop" }],
+  });
+  for (const key of Object.keys(prismaMock as any)) delete (prismaMock as any)[key];
+  Object.assign(prismaMock as any, double.client);
+};
+
+/** The findMany calls the route made, as the double recorded them. */
+const findManyCalls = () =>
+  double.calls.filter((call) => call.model === "orders" && call.op === "findMany");
 
 import http from "node:http";
 import express from "express";
+import prismaMock from "@packages/libs/prisma";
 import router from "../../apps/order-service/src/routes/order.routes";
+import { prismaDouble } from "../helpers/prisma-double";
 import { orderSellerBuyerSelect } from "../../apps/order-service/src/controllers/order/orders";
 
 let server: http.Server;
@@ -131,6 +144,7 @@ afterAll(async () => {
 });
 
 beforeEach(() => {
+  install();
   jest.clearAllMocks();
 });
 
@@ -148,11 +162,10 @@ describe("row 350: a seller does not see the buyer's email", () => {
     );
 
     expect(response.status).toBe(200);
-    expect(ordersFindMany).toHaveBeenCalledTimes(1);
-    // The mock takes no declared arguments, so its call tuple is typed empty; the
-    // shape read here is the one the router passes, stated once instead of cast twice.
-    const calls = ordersFindMany.mock.calls as unknown as [{ where?: unknown }][];
-    const where = calls[0]?.[0]?.where;
+    const calls = findManyCalls();
+    expect(calls).toHaveLength(1);
+    // The shape read here is the one the router passes, from the double's own record.
+    const where = calls[0]?.args?.where;
     // Whatever the search builds, none of it is a match on the buyer's address.
     expect(JSON.stringify(where)).not.toContain("email");
   });

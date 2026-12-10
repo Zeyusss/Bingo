@@ -96,7 +96,26 @@ export type PrismaDouble = {
 const OPERATORS = ["increment", "decrement", "multiply", "divide", "set", "push", "pull", "unset"] as const;
 
 /** The filter operators this double evaluates. Anything else throws. */
-const WHERE_OPERATORS = ["in", "notIn", "isSet", "equals", "not", "lt", "lte", "gt", "gte"] as const;
+const WHERE_OPERATORS = [
+  "in",
+  "notIn",
+  "isSet",
+  "equals",
+  "not",
+  "lt",
+  "lte",
+  "gt",
+  "gte",
+  // String filters. A seller list's search box is `contains` on a name, and a double
+  // that refused it made the search arm of a route impossible to drive: the case got a
+  // 500 from the instrument and could not tell it from the defect it was guarding.
+  "contains",
+  "startsWith",
+  "endsWith",
+] as const;
+
+/** `mode: "insensitive"` modifies the string filters above; it is not an operator. */
+const SCALAR_MODIFIERS = ["mode"] as const;
 
 /** Relation filters: not implemented, and refused rather than ignored. */
 const RELATION_OPERATORS = ["some", "every", "none", "is", "isNot"] as const;
@@ -145,20 +164,28 @@ const fail = (message: string): never => {
 };
 
 /**
- * Query arguments the double does not implement. `skip`, `cursor` and `distinct` change
- * which rows come back, so answering them as though they were absent is a lie the caller
- * cannot see: `findMany({ skip: 2 })` would return the rows a real client skips, and a
- * paging case would be green on a read that never paged. Refused the way `contains` is.
+ * Query arguments the double does not implement. `cursor` and `distinct` change which rows
+ * come back, so answering them as though they were absent is a lie the caller cannot see:
+ * a `cursor` read would return the rows a real client starts from, and a `distinct` read
+ * would return duplicates a real client folds. Refused the way `contains` is.
  */
-const UNIMPLEMENTED_QUERY_ARGS = ["skip", "cursor", "distinct"] as const;
+const UNIMPLEMENTED_QUERY_ARGS = ["cursor", "distinct"] as const;
 
-const checkQueryArgs = (args: any): void => {
+const checkQueryArgs = (args: any, op: "findMany" | "findFirst" | "count"): void => {
   for (const key of UNIMPLEMENTED_QUERY_ARGS) {
     if (args && args[key] !== undefined) {
       fail(
         `the double does not implement the \`${key}\` query argument: it would have to page or de-duplicate the rows, and answering without doing so is a read the case never made`,
       );
     }
+  }
+  // `skip` pages, and only `findMany` pages here. `findFirst` answers one row and `count`
+  // answers a number, so an offset on either would change the answer, and ignoring it
+  // would be the same lie one function along.
+  if (op !== "findMany" && args && args.skip !== undefined) {
+    fail(
+      `the double does not implement \`skip\` on \`${op}\`: it answers one row (or a number), so an offset would change the answer and ignoring it would be a read the case never made`,
+    );
   }
 };
 
@@ -237,7 +264,34 @@ export const prismaDouble = (
     for (const [field, condition] of Object.entries(where)) {
       if (field === "AND" || field === "OR" || field === "NOT") continue;
       const value = row[field];
+      // A relation filter (`user: { name: { contains } }`) is answered against the
+      // relation as the row carries it, which is the shape a nested select returns. It
+      // used to throw for every relation, and the alternative - ignoring it - is the
+      // match-everything defect this helper exists to remove. When the row carries no
+      // such object the double cannot answer, and it says so rather than guessing.
       if (condition && typeof condition === "object" && !Array.isArray(condition)) {
+        const keys = Object.keys(condition as any);
+        const isOperatorMap = keys.every(
+          (key) =>
+            (WHERE_OPERATORS as readonly string[]).includes(key) ||
+            (RELATION_OPERATORS as readonly string[]).includes(key) ||
+            (SCALAR_MODIFIERS as readonly string[]).includes(key),
+        );
+        if (!isOperatorMap && keys.length > 0) {
+          if (value && typeof value === "object" && !Array.isArray(value)) {
+            if (!matches(value as Row, condition)) return false;
+            continue;
+          }
+          // A relation the row does not carry cannot be answered. A scalar still falls
+          // through to the operator check below, which names the operator that is not
+          // implemented instead of blaming the row.
+          if (value === null || value === undefined) {
+            fail(
+              `the double cannot evaluate a filter on \`${field}\`: the row carries no related row. ` +
+                `Seed the relation as an object, or filter on a scalar.`,
+            );
+          }
+        }
         const c: any = condition;
         // Anything this double does not implement throws rather than matching. A
         // filter it silently ignored would match every row, which is the defect this
@@ -251,6 +305,7 @@ export const prismaDouble = (
                 `relations are not resolved by this helper (see tests/helpers/README.md)`,
             );
           }
+          if ((SCALAR_MODIFIERS as readonly string[]).includes(operator)) continue;
           if (!(WHERE_OPERATORS as readonly string[]).includes(operator)) {
             fail(
               `the double does not implement the \`${operator}\` operator on \`${field}\`; ` +
@@ -258,6 +313,15 @@ export const prismaDouble = (
             );
           }
         }
+        const folded = c.mode === "insensitive" && typeof value === "string";
+        const hay = folded ? value.toLowerCase() : value;
+        const needleOf = (one: unknown) => (folded && typeof one === "string" ? one.toLowerCase() : one);
+        if ("contains" in c && !(typeof hay === "string" && hay.includes(needleOf(c.contains) as string)))
+          return false;
+        if ("startsWith" in c && !(typeof hay === "string" && hay.startsWith(needleOf(c.startsWith) as string)))
+          return false;
+        if ("endsWith" in c && !(typeof hay === "string" && hay.endsWith(needleOf(c.endsWith) as string)))
+          return false;
         if ("in" in c && !c.in.includes(value)) return false;
         if ("notIn" in c && c.notIn.includes(value)) return false;
         if ("isSet" in c) {
@@ -284,8 +348,20 @@ export const prismaDouble = (
     const out: Row = {};
     for (const [field, wanted] of Object.entries(select)) {
       if (wanted === false) continue;
-      if (wanted && typeof wanted === "object") out[field] = row[field];
-      else if (field in row) out[field] = row[field];
+      if (wanted && typeof wanted === "object") {
+        const inner: any = (wanted as any).select;
+        const held = row[field];
+        // A select on a relation projects the related row too. Passing it through whole
+        // answered with the buyer's email under a select that never asked for it, which
+        // is the leak a seller-facing guard is about, handed back by the instrument.
+        if (!inner || typeof inner !== "object" || held === null || held === undefined) {
+          out[field] = held;
+        } else if (Array.isArray(held)) {
+          out[field] = held.map((one: any) => project(one, inner));
+        } else {
+          out[field] = project(held as Row, inner);
+        }
+      } else if (field in row) out[field] = row[field];
     }
     return out;
   };
@@ -344,7 +420,7 @@ export const prismaDouble = (
         return row ? project(row, args?.select) : null;
       },
       findFirst: async (args: any = {}) => {
-        checkQueryArgs(args);
+        checkQueryArgs(args, "findFirst");
         checkFields(model, args?.where, "where");
         checkFields(model, args?.select, "select");
         entry("findFirst", args);
@@ -352,7 +428,7 @@ export const prismaDouble = (
         return row ? project(row, args?.select) : null;
       },
       findMany: async (args: any = {}) => {
-        checkQueryArgs(args);
+        checkQueryArgs(args, "findMany");
         checkFields(model, args?.where, "where");
         checkFields(model, args?.select, "select");
         entry("findMany", args);
@@ -368,11 +444,16 @@ export const prismaDouble = (
             return direction === "desc" ? -cmp : cmp;
           });
         }
+        // Prisma applies the offset before the limit, and this double pages in the same
+        // order: the rows a real client would have skipped are the rows it skips. Without
+        // this a page-3 case could only be written against a fake, which is where the
+        // assertion that the page size is clamped stops being able to see the clamping.
+        if (typeof args?.skip === "number" && args.skip > 0) found = found.slice(args.skip);
         if (typeof args?.take === "number") found = found.slice(0, args.take);
         return found.map((r) => project(r, args?.select));
       },
       count: async (args: any = {}) => {
-        checkQueryArgs(args);
+        checkQueryArgs(args, "count");
         checkFields(model, args?.where, "where");
         entry("count", args);
         return table().filter((r) => matches(r, args?.where)).length;
