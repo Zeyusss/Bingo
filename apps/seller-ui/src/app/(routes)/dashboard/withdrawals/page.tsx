@@ -17,8 +17,13 @@ import axiosInstance from "../../../../utils/axiosInstance";
 import { formatEgp } from "@packages/utils/currency";
 import { coolingSentence, destinationVerificationWait } from "@packages/utils/seller-payout-destinations";
 import { withdrawalCeiling } from "@packages/utils/seller-withdrawal-ceiling";
-import { SETTLEMENT_WINDOW_SOURCE_BY_TYPE } from "@packages/utils/seller-withdrawal";
+import {
+  SETTLEMENT_WINDOW_SOURCE_BY_TYPE,
+  SETTLEMENT_WINDOW_BY_TYPE,
+} from "@packages/utils/seller-withdrawal";
 import { storedDirectionOf } from "@packages/utils/withdrawal-direction";
+import type { SettlementPromise } from "@packages/utils/seller-withdrawal";
+import { BUSINESS_TIME_ZONE } from "@packages/utils/day-window";
 
 /**
  * The rows behind the figures. `getSellerWallet` already sends the last page of the same
@@ -56,6 +61,124 @@ export const dayLabelOf = (value?: string | null): string => {
   if (!match) return "";
   const month = MONTHS[Number(match[2]) - 1];
   return month ? `${Number(match[3])} ${month} ${match[1]}` : "";
+};
+
+/** The civil day a stored timestamp names, as `YYYY-MM-DD`, read the same way `dayLabelOf`
+ * reads it. Comparisons are made between these strings, never between Dates: two instants
+ * that are the same Cairo day are different UTC days, and this is the day the seller lives in. */
+const civilDayOf = (value?: string | null): string | null => {
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(value ?? ""));
+  return match ? `${match[1]}-${match[2]}-${match[3]}` : null;
+};
+
+const addDays = (iso: string, days: number): string => {
+  const [y, m, d] = iso.split("-").map(Number);
+  return new Date(Date.UTC(y, m - 1, d + days)).toISOString().slice(0, 10);
+};
+
+/** Friday and Saturday, which is the weekend these rails keep. */
+const isWeekend = (iso: string): boolean => {
+  const [y, m, d] = iso.split("-").map(Number);
+  const day = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+  return day === 5 || day === 6;
+};
+
+/**
+ * The day `days` working days after a day, counting from the next day.
+ *
+ * The promise says business days and the seller reads a date, so something has to count them,
+ * and counting calendar days would print a day earlier than the rail promises on every promise
+ * that crosses a weekend. Friday and Saturday are the weekend here.
+ *
+ * It knows nothing about public holidays. A window that spans Eid, or any national holiday,
+ * lands a day or two early - the same direction of error the promise always had, named here
+ * rather than fixed: a holiday calendar needs a source of truth for Egyptian bank holidays that
+ * nobody has to maintain by hand, and that is its own piece of work rather than a line in this
+ * function.
+ */
+export const businessDaysAfter = (iso: string, days: number): string => {
+  let out = iso;
+  let left = Math.max(0, Math.floor(Number(days) || 0));
+  while (left > 0) {
+    out = addDays(out, 1);
+    if (!isWeekend(out)) left -= 1;
+  }
+  return out;
+};
+
+/** The promise a stored sentence came from, by matching the sentence itself. */
+export const promiseForLabel = (label?: string | null): SettlementPromise | null => {
+  const wanted = String(label ?? "");
+  if (!wanted) return null;
+  for (const promise of Object.values(SETTLEMENT_WINDOW_BY_TYPE)) {
+    if (promise && promise.label === wanted) return promise;
+  }
+  return null;
+};
+
+/**
+ * The day an approval's promise falls due, from the day it was made.
+ *
+ * Null when the promise is one of the cut-off channels: whether Egypt Post settles tomorrow or
+ * the day after depends on the hour the request was submitted, and the row carries a decision
+ * time rather than that hour. A date invented there would be a promise the channel did not
+ * make, so the sentence is printed anchored to the day it was given instead.
+ */
+export const promiseDueDay = (
+  promise: SettlementPromise | null,
+  promisedAt?: string | null,
+): string | null => {
+  const start = civilDayOf(promisedAt);
+  if (!start || !promise) return null;
+  switch (promise.kind) {
+    case "working_days":
+      return businessDaysAfter(start, promise.days ?? 0);
+    case "instant":
+      return start;
+    case "hours":
+      // A few hours from an evening approval lands the next morning, so the day it can still
+      // arrive on is the next one. Not the same day: that would call a payout overdue at
+      // midnight on a promise that had hours left to run.
+      return addDays(start, 1);
+    default:
+      return null;
+  }
+};
+
+/**
+ * What an approved request tells the seller about when the money lands.
+ *
+ * It used to print the admin's sentence alone - "Arrives within 3 business days" - which is a
+ * duration with no start, so a row approved a week ago read exactly as it did the hour it was
+ * approved and never admitted the window had passed. The day it is due fixes that; past the
+ * day, the line says what is true rather than letting a promise quietly turn into a reproach.
+ *
+ * `today` is the Cairo civil day, passed in so the case can pin the reading without waiting for
+ * a clock. The comparison is between civil days, so a device whose clock is minutes off does not
+ * flip a row.
+ */
+export const promiseLine = (
+  row: { settlementExpectation?: string | null; decidedAt?: string | null },
+  today: string,
+): { text: string; overdue: boolean } | null => {
+  const label = String(row.settlementExpectation ?? "");
+  if (!label) return null;
+  const due = promiseDueDay(promiseForLabel(label), row.decidedAt);
+  if (!due) {
+    const promisedOn = civilDayOf(row.decidedAt);
+    return {
+      text: promisedOn ? `Promised ${dayLabelOf(promisedOn)} \u00b7 ${label}` : label,
+      overdue: false,
+    };
+  }
+  const dueLabel = dayLabelOf(due);
+  if (today > due) {
+    return {
+      text: `It was due by ${dueLabel} and it has not arrived. It stays approved and the amount stays set aside.`,
+      overdue: true,
+    };
+  }
+  return { text: `Arrives by ${dueLabel}`, overdue: false };
 };
 
 export const statementLabelOf = (type?: string | null): string => {
@@ -241,6 +364,9 @@ type Withdrawal = {
   methodMasked?: string;
   requestedAt?: string;
   decisionNote?: string | null;
+  // When the request was decided. The approval's promise is a duration counted from this day,
+  // so without it the screen could only print the duration. The endpoint has always sent it.
+  decidedAt?: string | null;
   payRefusedAt?: string | null;
   settlementExpectation?: string | null;
   payoutReference?: string | null;
@@ -423,6 +549,9 @@ const WithdrawalsPage = () => {
   });
 
   const open = wallet.data?.withdrawalsOpen === true;
+  // The Cairo civil day, read once: every date on this screen is the seller's day, and two rows
+  // on one screen cannot disagree about what day it is.
+  const today = new Date().toLocaleDateString("en-CA", { timeZone: BUSINESS_TIME_ZONE });
   // Already net of what this seller has asked for and nobody has decided: the endpoint does
   // that subtraction once. Subtracting the pending sum again here would offer less than the
   // request route allows, which is the same bug pointing the other way.
@@ -983,6 +1112,12 @@ const WithdrawalsPage = () => {
                           label: row.status,
                           className: "bg-gray-100 text-gray-600 ring-gray-200",
                         });
+                // What this row tells the seller about when the money lands. Only an approval that
+                // has been neither paid nor refused carries one: a paid row says what arrived and a
+                // refused row says why it did not, and a promise beside either would be a second
+                // answer to a question already answered.
+                const promise =
+                  row.status === "approved" && !row.payRefusedAt ? promiseLine(row, today) : null;
                 return (
                   <React.Fragment key={row.id}>
                   <tr className="flex flex-col border-b border-gray-50 px-4 py-4 last:border-0 md:table-row md:px-0 md:py-0">
@@ -1072,8 +1207,14 @@ const WithdrawalsPage = () => {
                           {row.decisionNote ?? "The bank sent the transfer back."}
                         </p>
                       ) : null}
-                      {row.status === "approved" && !row.payRefusedAt && row.settlementExpectation ? (
-                        <p className="mt-1 text-xs text-gray-500">{row.settlementExpectation}</p>
+                      {promise ? (
+                        <p
+                          className={`mt-1 max-w-xs text-xs ${
+                            promise.overdue ? "font-medium text-amber-700" : "text-gray-500"
+                          }`}
+                        >
+                          {promise.text}
+                        </p>
                       ) : null}
                       {/* What a paid seller needs to match the money to their own wallet or
                           bank: when it went and the rail's reference. The endpoint has sent
