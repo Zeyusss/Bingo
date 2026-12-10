@@ -30,7 +30,29 @@ import { RedisRateLimitStore } from "@packages/libs/redis/rate-limit-store";
  * chains cannot drift apart; only the `rateLimit(...)` call is repeated.
  */
 export const SELLER_PUBLIC_READ_STORE = "seller-public-reads";
-export const SELLER_PUBLIC_READ_MAX = 120;
+
+/**
+ * The ceiling, readable from the deploy environment with 120 as the default.
+ *
+ * One bucket covers all four routes and a shop page view costs three reads, four
+ * when the reviews tab loads, so 120 a minute is about forty page views a minute
+ * for one address. That is the right default for one shopper and the wrong number
+ * for a shared address: an office, a campus or a carrier NAT puts everyone behind
+ * one address into this one bucket, and forty pages a minute between them is a
+ * refusal that reads as "you are too fast" to somebody who is not. The number is a
+ * deploy knob for that reason - an operator meeting that complaint raises it here
+ * without another PR - and it stays a shared bucket, because a per-shop key would
+ * hand a crawler rotating shop ids a fresh allowance per shop.
+ *
+ * A value that is not a positive integer falls back to the default rather than
+ * turning the ceiling into NaN, which express-rate-limit would read as no limit.
+ */
+const readCeiling = (raw: string | undefined): number => {
+  const parsed = Number(raw);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : 120;
+};
+
+export const SELLER_PUBLIC_READ_MAX = readCeiling(process.env.RATE_LIMIT_SELLER_PUBLIC_READS_MAX);
 
 export const sellerPublicReadOptions = (max: number = SELLER_PUBLIC_READ_MAX) => ({
   windowMs: 60 * 1000,

@@ -128,6 +128,40 @@ it("refuses the request over the ceiling and lets the ones under it through", as
   expect(refused.headers.get("ratelimit-limit")).toBe("3");
 });
 
+it("reads the ceiling from RATE_LIMIT_SELLER_PUBLIC_READS_MAX, and falls back to 120 when it cannot", () => {
+  // The number is a deploy knob because one bucket covers four routes and a shop
+  // page view costs three reads: a shared address - an office, a campus, a carrier
+  // NAT - gets about forty page views a minute between everyone behind it. An
+  // operator raising it must not be able to turn the ceiling into NaN, which
+  // express-rate-limit reads as no limit at all.
+  const reload = (): number => {
+    let value = 0;
+    jest.isolateModules(() => {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const fresh = require("../../apps/seller-service/src/middleware/publicReadLimiter") as {
+        SELLER_PUBLIC_READ_MAX: number;
+      };
+      value = fresh.SELLER_PUBLIC_READ_MAX;
+    });
+    return value;
+  };
+
+  const previous = process.env.RATE_LIMIT_SELLER_PUBLIC_READS_MAX;
+  try {
+    process.env.RATE_LIMIT_SELLER_PUBLIC_READS_MAX = "240";
+    expect(reload()).toBe(240);
+    process.env.RATE_LIMIT_SELLER_PUBLIC_READS_MAX = "not a number";
+    expect(reload()).toBe(120);
+    process.env.RATE_LIMIT_SELLER_PUBLIC_READS_MAX = "0";
+    expect(reload()).toBe(120);
+    delete process.env.RATE_LIMIT_SELLER_PUBLIC_READS_MAX;
+    expect(reload()).toBe(120);
+  } finally {
+    if (previous === undefined) delete process.env.RATE_LIMIT_SELLER_PUBLIC_READS_MAX;
+    else process.env.RATE_LIMIT_SELLER_PUBLIC_READS_MAX = previous;
+  }
+});
+
 it("gives two client addresses separate buckets", async () => {
   // The guarantee is per address, not the shape of one key string: a crawler that
   // has spent its allowance must not be able to spend anyone else's.
@@ -145,6 +179,24 @@ it("gives two client addresses separate buckets", async () => {
       `ratelimit:${SELLER_PUBLIC_READ_STORE}:198.51.100.9`,
     ]),
   );
+});
+
+it("folds two addresses inside one IPv6 /56 into one bucket, which is what bounds a rotating client", async () => {
+  // ipKeyGenerator's second argument is the only thing bounding an IPv6 caller: a
+  // subscriber typically holds a /64, so a /56 is one bucket per subscriber and a
+  // /128 would be a fresh bucket per address, which is no bound at all for a client
+  // that rotates. 2001:db8:1234:5600::1 and 2001:db8:1234:56ff::1 share the /56.
+  const { server, base } = await boot(1);
+  open.push(server);
+
+  expect((await get(base, "/api/get-seller/s1", "2001:db8:1234:5600::1")).status).toBe(200);
+  // Same /56, different address, and the allowance is already spent.
+  expect((await get(base, "/api/get-seller/s1", "2001:db8:1234:56ff::1")).status).toBe(429);
+  // Both requests landed on one key, which is the fold working rather than two
+  // buckets that happened to refuse.
+  expect(new Set(incremented.slice(0, 2)).size).toBe(1);
+  // A different /56 still has its own allowance.
+  expect((await get(base, "/api/get-seller/s1", "2001:db8:1234:5700::1")).status).toBe(200);
 });
 
 it("counts a proxied request as the shopper the gateway forwarded, not as the gateway", async () => {
@@ -204,16 +256,31 @@ it("mounts the limiter on all four routes in the route file", () => {
     .filter((line) => line.startsWith("router.get("))
     .map((line) => line.trim());
 
-  for (const path of [
-    "/get-seller/:id",
-    "/get-seller-products/:id",
-    "/get-seller-events/:id",
-    "/get-reviews/:id",
-  ]) {
+  // Position, not presence. `router.get(path, handler, rateLimit(...))` still
+  // contains the call, still passes every case above, and is not a limiter at all:
+  // the controller ends the response before express-rate-limit decides. So the
+  // assertion is that the limiter's index in the chain precedes the handler's.
+  const PUBLIC_READS = [
+    { path: "/get-seller/:id", handler: "getSellerInfo" },
+    { path: "/get-seller-products/:id", handler: "getSellerProducts" },
+    { path: "/get-seller-events/:id", handler: "getSellerEvents" },
+    { path: "/get-reviews/:id", handler: "getShopReviews" },
+  ];
+
+  for (const { path, handler } of PUBLIC_READS) {
     const route = routes.find((line) => line.includes(`"${path}"`));
-    expect({ path, route }).toEqual({
+    expect(route).toBeDefined();
+    const chain = route as string;
+    const limiterAt = chain.indexOf("rateLimit(sellerPublicReadOptions())");
+    const handlerAt = chain.indexOf(handler);
+    expect({ path, limiterPresent: limiterAt >= 0, handlerPresent: handlerAt >= 0 }).toEqual({
       path,
-      route: expect.stringContaining(`rateLimit(sellerPublicReadOptions())`),
+      limiterPresent: true,
+      handlerPresent: true,
+    });
+    expect({ path, limiterBeforeHandler: limiterAt < handlerAt }).toEqual({
+      path,
+      limiterBeforeHandler: true,
     });
   }
 
