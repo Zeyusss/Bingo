@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { Button } from "./ui/Button";
 import { formatEgp } from "@packages/utils/currency";
+import { formatDay } from "@packages/utils/date";
 
 const RecentOrdersTable: React.FC = () => {
   const { data, isLoading, error, refetch } = useRecentOrders();
@@ -177,9 +178,7 @@ const RecentOrdersTable: React.FC = () => {
                     </td>
                     <td className="py-3 px-4">
                       <span className="text-sm text-gray-600">
-                        {order.createdAt
-                          ? new Date(order.createdAt).toLocaleDateString()
-                          : "N/A"}
+                        {order.createdAt ? formatDay(order.createdAt) : "N/A"}
                       </span>
                     </td>
                     <td className="py-3 px-4">
@@ -221,9 +220,7 @@ const RecentOrdersTable: React.FC = () => {
                       {formatEgp(order.total || 0)}
                     </div>
                     <div className="text-xs text-gray-500">
-                      {order.createdAt
-                        ? new Date(order.createdAt).toLocaleDateString()
-                        : "N/A"}
+                      {order.createdAt ? formatDay(order.createdAt) : "N/A"}
                     </div>
                   </div>
                   <div className="mt-3 pt-3 border-t border-gray-200">

@@ -12,6 +12,7 @@ import Pagination from 'apps/seller-ui/src/shared/components/pagination/Paginati
 import FilterControls from 'apps/seller-ui/src/shared/components/filters/FilterControls'
 import { usePaginationAndFilters } from 'apps/seller-ui/src/hooks/usePaginationAndFilters'
 import { formatEgp } from "@packages/utils/currency";
+import { formatDay } from "@packages/utils/date";
 import { DELIVERY_STATUSES, deliveryClassOf } from "@packages/utils/delivery-status";
 import { ORDER_STATUSES, orderStatusLabel } from "@packages/utils/order-status";
 import { shortOrderId } from "apps/seller-ui/src/shared/utils/short-order-id";
@@ -132,8 +133,11 @@ const OrdersTable = () => {
       accessorKey: "createdAt",
       header: "Date",
       cell: ({ row }: any) => {
-        const date = new Date(row.original.createdAt).toLocaleDateString()
-        return <span className="text-gray-700 text-sm">{date}</span>
+        return (
+          <span className="text-gray-700 text-sm">
+            {formatDay(row.original.createdAt)}
+          </span>
+        )
       },
     },
     {

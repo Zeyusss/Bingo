@@ -25,6 +25,7 @@ import useSeller from "../../../hooks/useSeller";
 import { useQuery } from "@tanstack/react-query";
 import enhancedAxiosInstance from "../../../utils/axiosInstance";
 import { useRouter } from "next/navigation";
+import { formatDay } from "@packages/utils/date";
 
 // Notifications Component
 function NotificationsPanel({
@@ -293,11 +294,11 @@ function DashboardContent() {
                       <div className="flex items-center space-x-4 text-sm text-green-600 font-[Work Sans]">
                         <div className="flex items-center space-x-1">
                           <span className="font-medium">Submitted:</span>
-                          <span>{seller?.verificationSubmittedAt ? new Date(seller.verificationSubmittedAt).toLocaleDateString() : "8/11/2025"}</span>
+                          <span>{seller?.verificationSubmittedAt ? formatDay(seller.verificationSubmittedAt) : "—"}</span>
                         </div>
                         <div className="flex items-center space-x-1">
                           <span className="font-medium">Reviewed:</span>
-                          <span>{seller?.verificationApprovedAt ? new Date(seller.verificationApprovedAt).toLocaleDateString() : "8/12/2025"}</span>
+                          <span>{seller?.verificationApprovedAt ? formatDay(seller.verificationApprovedAt) : "—"}</span>
                         </div>
                         <div className="flex items-center space-x-1">
                           <CheckCircle2 className="w-4 h-4 text-green-500" />

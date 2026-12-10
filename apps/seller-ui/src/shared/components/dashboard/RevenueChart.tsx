@@ -11,6 +11,7 @@ import { Skeleton } from "./ui/Skeleton";
 import { useRevenueData } from "../../../hooks/useDashboardData";
 import { TrendingUp, DollarSign } from "lucide-react";
 import { formatEgp, formatEgpCompact } from "@packages/utils/currency";
+import { formatDayShort } from "@packages/utils/date";
 
 // The label and the request read the same constant, so the card cannot name a
 // window it did not fetch. It said "Last 6 months" over a 30-day series; the
@@ -68,6 +69,17 @@ const RevenueChart: React.FC = () => {
       0
     ) || 0;
 
+  // One label every few points. Thirty ISO dates at 13px do not fit across a card
+  // this wide however far they are rotated, and a rotated axis whose labels collide
+  // is harder to read than a shorter axis that does not: the seller needs to know
+  // which day a dip happened, not that every day has a tick. The step comes from the
+  // series, so a 7-day window keeps every label and a 90-day window shows about eight.
+  const points: any[] = data?.[0]?.data ?? [];
+  const tickStep = Math.max(1, Math.ceil(points.length / 8));
+  const tickValues = points
+    .filter((_: any, index: number) => index % tickStep === 0)
+    .map((point: any) => point.x);
+
   return (
     <Card className="h-full hover:shadow-lg transition-shadow duration-200">
       <CardHeader>
@@ -91,7 +103,7 @@ const RevenueChart: React.FC = () => {
         <div className="h-80">
           <ResponsiveLine
             data={data || []}
-            margin={{ top: 30, right: 30, bottom: 60, left: 80 }}
+            margin={{ top: 30, right: 30, bottom: 60, left: 104 }}
             xScale={{ type: "point" }}
             yScale={{
               type: "linear",
@@ -108,9 +120,12 @@ const RevenueChart: React.FC = () => {
             axisBottom={{
               tickSize: 0,
               tickPadding: 8,
-              // Day labels at zero rotation ran into each other on a narrow card,
-              // which is what made the axis unreadable.
-              tickRotation: -35,
+              // The labels are short and thinned, so they sit flat: rotation was the
+              // workaround for full dates at every point, and it cost more height
+              // than it bought in legibility.
+              tickRotation: 0,
+              tickValues,
+              format: (value: any) => formatDayShort(value),
               legend: "Day",
               legendOffset: 40,
               legendPosition: "middle",
@@ -120,7 +135,11 @@ const RevenueChart: React.FC = () => {
               tickPadding: 12,
               tickRotation: 0,
               legend: "Revenue",
-              legendOffset: -60,
+              // The rotated title sat on top of the 500-800 EGP labels: at left:80 and
+              // -60 the title's strip overlapped 13px of the widest tick, which is the
+              // band the seller reads most often. The margin and the offset move together
+              // so the title clears the widest label ("1,000 EGP", 64px).
+              legendOffset: -88,
               legendPosition: "middle",
               format: (value: number) => formatEgpCompact(value),
             }}
