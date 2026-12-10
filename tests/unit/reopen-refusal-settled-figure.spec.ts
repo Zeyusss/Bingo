@@ -253,3 +253,37 @@ describe("the reopen route on the two shapes the release depends on", () => {
     expect(prisma.__tx.order_cases.updateMany).not.toHaveBeenCalled();
   });
 });
+
+// The latch: `refundSettledMinor` only ever rises (order-refund-record.ts:62-80 is the one
+// writer and it increments), while `refundedMinor` comes back down on the writes that
+// release a reservation. So an order that settled one cycle keeps a settled figure that
+// nothing clears, and the refusal below is priced from it order-wide: a later case whose
+// own money never moved is refused for the life of the row, and the way out of that
+// refusal is a reversal path that does not exist (cases.ts, the comment on the figure
+// arm). These cases pin that behaviour rather than change it - the row they belong to is
+// "the settled marker latches", and it is recorded as accepted, not fixed.
+describe("the settled figure latches: a released cycle still refuses every later reopen", () => {
+  it("shape 7: a settled figure with the cap fully released still refuses", async () => {
+    // 30.00 went back in an earlier cycle; the reservation that carried it has since been
+    // released, so the order records 0 as refunded and 3000 as settled. The cap is the
+    // column the old arithmetic read, and it now reads zero - the settled figure is the
+    // only thing left that refuses, which is the latch.
+    const refusal = await refusalFor(
+      orderRow({ refundedMinor: 0, refundSettledMinor: 3000, refundStatus: "manual_pending" }),
+      caseRow({ refundStatus: null, decisionAmountMinor: 0 }),
+    );
+    expect(refusal?.code).toBe("CASE_MONEY_OUT");
+    expect(String(refusal?.detail)).toContain("3000");
+  });
+
+  it("shape 7b: the refusal does not depend on the order's refund status", async () => {
+    // Same row with the status arm switched off, so the figure alone has to answer. A
+    // reader who narrows the refusal to rows that also carry a refunded status lets this
+    // shape through on money that already went back.
+    const refusal = await refusalFor(
+      orderRow({ refundedMinor: 0, refundSettledMinor: 3000, refundStatus: null }),
+      caseRow({ refundStatus: null, decisionAmountMinor: 0 }),
+    );
+    expect(refusal?.code).toBe("CASE_MONEY_OUT");
+  });
+});

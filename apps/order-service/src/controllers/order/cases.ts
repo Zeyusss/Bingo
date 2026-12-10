@@ -943,6 +943,15 @@ export const decide = async (req: Request, res: Response, next: NextFunction) =>
  * two cannot drift. Read-only: it writes nothing, and the route calls it with its own
  * transaction's client so the answer cannot come from outside the transaction.
  */
+// The settled figure the refusal below prices from only ever rises: order-refund-record.ts:62-80
+// is its one writer and it increments, while the cap beside it comes back down whenever a
+// reservation is released (the chargeback close in case-decision.ts, the reconciliation and
+// orders writes, the release in order-refund-record.ts). So a row that settled once refuses a
+// reopen for the rest of its life, even when the case asking has moved no money of its own -
+// the "settled marker latches" row, found through the reviewer at d72db7f3.
+// Accepted and recorded rather than fixed: the refusal is the safe direction, and the only way
+// out of it would be a reversal path, which does not exist. tests/unit/reopen-refusal-settled-figure.spec.ts
+// pins the shape (shapes 7 and 7b) so it stays a decision and does not drift into a bug report.
 export type ReopenRefusal = {
   code: "CASE_MONEY_OUT" | "CASE_EARNING_UNKNOWN" | "CASE_SELLER_DEBT";
   detail: string;
