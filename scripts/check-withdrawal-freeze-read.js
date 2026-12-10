@@ -45,10 +45,16 @@ const W = "apps/order-service/src/controllers/order";
 // as not there - the site-3 shape on the same column.
 const ALLOW = [
   {
-    match: `${W}/withdrawals.ts:455`,
+    match: `${W}/withdrawals.ts:474`,
     exempts: 1,
     reason:
       "the admin queue builds its set inline (paid ? \"paid\" : in [pending, approved]), so a withdrawal in a state nobody has classified appears in neither the waiting queue nor the paid history - money committed and invisible to every operator. This is the one exemption here that is a live defect rather than a deferred class question. Deferred to row 1208, which also has to change tests/unit/admin-withdrawal-queue-paid-scope.spec.ts:94, because that spec asserts the two-state set and a fix that leaves it alone reads as a regression against a green test",
+  },
+  {
+    match: `${W}/withdrawals.ts:573`,
+    exempts: 1,
+    reason:
+      "the retired-rail count the admin queue prints beside the list: how many waiting requests sit on a rail we no longer pay on, counted over the whole queue rather than the page, because the rows it counts are the ones the screen was not given. It carries the queue's own set rather than the builder on purpose. A badge that counted the complement of FINISHED_WITHDRAWAL_STATES would say three over a list that can show one, because the list it sits above is the read at line 474 and that read is still the row 1208 defect. Guarding this read alone would make the badge disagree with the list it labels; row 1208 moves both onto the builder in one change, which is why this is deferred to it rather than fixed here",
   },
   {
     match: `${W}/withdrawals.ts`,
@@ -207,8 +213,14 @@ const report = (result, { json = false } = {}) => {
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
   } else {
     const exempt = result.calls.filter((call) => call.filtersStatus && !call.usesBuilder).length;
+    // Two numbers, and they are not the same one. `exempt` counts the reads that actually
+    // need an entry; `declared` sums what the entries promise. They agree on a green run and
+    // disagree on a red one, which is exactly when a reader needs to see which is which: the
+    // first version of this line called the count of reads "declared", so a red that was one
+    // entry covering three reads read as a missing entry.
+    const declared = ALLOW.reduce((total, entry) => total + entry.exempts, 0);
     process.stdout.write(
-      `withdrawal freeze read: ${result.files.length} file(s) read, ${result.calls.length} read(s) of withdrawal_requests, ${exempt} exempt read(s) declared in ${ALLOW.length} entr(ies)\n`,
+      `withdrawal freeze read: ${result.files.length} file(s) read, ${result.calls.length} read(s) of withdrawal_requests, ${exempt} exempt read(s) found against ${declared} declared in ${ALLOW.length} entr(ies)\n`,
     );
     for (const call of result.calls) {
       const kind = call.usesBuilder ? "shared builder" : call.filtersStatus ? "own status set" : "by id, out of scope";

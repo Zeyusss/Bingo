@@ -11,6 +11,10 @@ import {
   settlementChoicesFor,
 } from "@packages/utils/seller-withdrawal";
 import {
+  RETIRED_DESTINATION_TYPES,
+  isRetiredDestination,
+} from "@packages/utils/seller-payout-retired";
+import {
   Button,
   Input,
   Modal,
@@ -229,15 +233,24 @@ const WithdrawalsQueuePage = () => {
   // Which queue the table is showing. Deciding is what this screen is for, so the waiting
   // queue is the default; the paid rows are where a request goes when it leaves that queue.
   const [scope, setScope] = useState<"waiting" | "paid">("waiting");
+  // A request on a rail we no longer pay on cannot be settled, and nothing else on this
+  // screen says so. The filter is a server read, not a filter over the hundred rows this
+  // page holds: the rows it exists for are the ones nobody scrolls to.
+  const [retiredOnly, setRetiredOnly] = useState(false);
 
   const queue = useQuery({
-    queryKey: ["admin-withdrawal-queue"],
+    queryKey: ["admin-withdrawal-queue", retiredOnly],
     queryFn: async () => {
-      const res = await axiosInstance.get("/order/api/admin/seller-withdrawals");
+      const res = await axiosInstance.get(
+        `/order/api/admin/seller-withdrawals${retiredOnly ? "?rail=retired" : ""}`,
+      );
       return {
         rows: (res.data?.withdrawals ?? []) as QueueRow[],
         asOf: (res.data?.figuresAsOf ?? null) as string | null,
         hasMore: res.data?.hasMore === true,
+        // Counted over the whole waiting queue by the route, so this number can say "there
+        // are three" when none of the three is in the page the screen was given.
+        retiredRailCount: Math.max(0, Math.round(Number(res.data?.retiredRail?.count ?? 0))),
       };
     },
   });
@@ -339,6 +352,7 @@ const WithdrawalsQueuePage = () => {
   // re-reads them, so the screen says when - a stale figure that looks current is worse than
   // one that is marked as old.
   const figuresAsOf = queue.data?.asOf ?? null;
+  const retiredRailCount = queue.data?.retiredRailCount ?? 0;
   // A bare time reads as today's on a tab left open overnight, which is the wrong impression
   // on a money screen, so the date appears whenever the read was not today.
   const figuresAsOfLabel = figuresAsOf
@@ -461,6 +475,34 @@ const WithdrawalsQueuePage = () => {
           reconciliation queue, and it is one DOM in both states - the header is the only thing
           that goes, each line carries its label in its place, and every row still holds
           exactly one set of controls. */}
+      {/* The rail a request sits on can be retired under it: `stripe_connect` was retired on
+          8 Dec 2026, a new request on it is refused, and an existing one is touched by
+          nothing - not the decide path, not the seller's list, not the pay path, not the
+          notifications. So the row waits at approved with no rail behind it, and the only
+          reason it would ever be paid is that someone noticed. The count is the whole
+          queue's, and the button is the way to the rows themselves, because a marker an
+          admin has to scroll to is a marker nobody reads. */}
+      {!showingPaid && (retiredRailCount > 0 || retiredOnly) ? (
+        <div
+          role="status"
+          className="mt-6 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900"
+        >
+          <p>
+            {retiredRailCount === 0
+              ? "No request is waiting on a retired rail now."
+              : `${retiredRailCount} ${retiredRailCount === 1 ? "request waits" : "requests wait"} on a rail we no longer pay (${RETIRED_DESTINATION_TYPES.join(", ")}). Nothing can be sent to ${retiredRailCount === 1 ? "that destination" : "those destinations"}, so ${retiredRailCount === 1 ? "it" : "they"} cannot be paid from this screen. Decide ${retiredRailCount === 1 ? "it" : "them"} here and tell the seller to choose another destination.`}
+          </p>
+          <button
+            type="button"
+            aria-pressed={retiredOnly}
+            onClick={() => setRetiredOnly((on) => !on)}
+            className="mt-2 cursor-pointer rounded-lg border border-amber-300 bg-white px-3 py-1 text-xs font-medium text-amber-900 hover:border-amber-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-700 focus-visible:ring-offset-2"
+          >
+            {retiredOnly ? "Show the whole queue" : "Show only those rows"}
+          </button>
+        </div>
+      ) : null}
+
       <div className="mt-6 rounded-2xl border border-gray-200 bg-white shadow-sm max-[1199px]:border-0 max-[1199px]:bg-transparent max-[1199px]:shadow-none">
         <Table containerClassName="max-[1199px]:!bg-none" className="max-[1199px]:block">
           <TableHeader className="max-[1199px]:hidden">
@@ -587,6 +629,17 @@ const WithdrawalsQueuePage = () => {
                   </span>
                   <div className="capitalize">{(row.methodType ?? "—").replace(/_/g, " ")}</div>
                   <div className="text-xs text-gray-400">{row.methodMasked ?? ""}</div>
+                  {/* The row's own snapshot of the destination type, which is what the send
+                      path reads too: editing the destination cannot make a retired rail look
+                      live on a request that is already waiting. */}
+                  {isRetiredDestination(row.methodType) ? (
+                    <div
+                      className="mt-1 inline-block rounded bg-amber-100 px-1.5 py-0.5 text-[11px] font-medium text-amber-900"
+                      title={`${row.methodType} was retired, so no payout can be sent to this destination.`}
+                    >
+                      Rail retired
+                    </div>
+                  ) : null}
                   {/* The name on the account. The masked number says where the money goes and
                       never who owns it, so without this line the screen that releases money
                       asked someone to send it to an account they could not see the owner of. */}

@@ -41,7 +41,12 @@ const pick = (row: Record<string, any>, select?: Record<string, boolean>) =>
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
-    withdrawal_requests: { findMany: jest.fn(async (args: any) => [pick(paidRow, args.select)]) },
+    withdrawal_requests: {
+      findMany: jest.fn(async (args: any) => [pick(paidRow, args.select)]),
+      // The queue counts the requests waiting on a retired rail over the whole table, not
+      // over the page it returns, so the handler asks this and the double answers it.
+      count: jest.fn(async () => 0),
+    },
     shops: { findMany: jest.fn(async (args: any) => [pick({ id: "shop1", name: "Nour Crafts" }, args.select)]) },
     sellers: { findMany: jest.fn(async (args: any) => [pick({ id: "sel1", name: "Nour" }, args.select)]) },
     seller_payout_methods: { findMany: jest.fn(async (args: any) => [pick(method, args.select)]) },

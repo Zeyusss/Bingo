@@ -30,6 +30,8 @@ jest.mock("@packages/libs/prisma", () => ({
   default: {
     withdrawal_requests: {
       findMany: jest.fn(async (args: any) => [pick(pending, args.select)]),
+      // The queue asks how many requests wait on a retired rail, over the whole table.
+      count: jest.fn(async () => 0),
     },
     shops: { findMany: jest.fn(async (args: any) => [pick({ id: "shop1", name: "Nour Crafts" }, args.select)]) },
     sellers: { findMany: jest.fn(async (args: any) => [pick({ id: "sel1", name: "Nour" }, args.select)]) },

@@ -19,7 +19,8 @@ jest.mock("@packages/libs/prisma", () => ({
       updateMany: jest.fn(),
     },
     seller_payout_audit: { create: jest.fn() },
-    withdrawal_requests: { findMany: jest.fn() },
+    // The admin queue asks how many requests wait on a retired rail, over the whole table.
+    withdrawal_requests: { findMany: jest.fn(), count: jest.fn(async () => 0) },
     notifications: { create: jest.fn() },
     payout_default_guards: { create: jest.fn(), updateMany: jest.fn() },
     $transaction: jest.fn(),

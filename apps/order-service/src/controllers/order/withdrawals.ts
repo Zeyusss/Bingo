@@ -1,5 +1,6 @@
 import { Response } from "express";
 import { formatEgp } from "@packages/utils/currency";
+import { RETIRED_DESTINATION_TYPES } from "@packages/utils/seller-payout-retired";
 import prisma from "@packages/libs/prisma";
 import { sendApiError } from "@packages/error-handler/send-api-error";
 import { walletBalanceOf } from "@packages/utils/seller-ledger";
@@ -452,8 +453,34 @@ export const adminWithdrawalQueue = async (req: any, res: Response, next: any) =
       return sendApiError(res, 400, `Unknown queue scope "${scope}". Use waiting or paid.`);
     }
     const paid = scope === "paid";
+    // A rail we no longer pay on is a request nobody can settle, and the row is invisible
+    // to the queue unless it happens to fall in the hundred oldest: nothing in the decide
+    // path, the seller list, the pay path or the notifications reads retirement, so a
+    // request approved on a retired rail sits there until a person scrolls to it. The
+    // filter is here rather than on the screen because a screen-side filter over the
+    // hundred rows it was given can only find the rows an admin can already see.
+    const rail = String(req.query?.rail ?? "").trim().toLowerCase();
+    if (rail && rail !== "retired") {
+      return sendApiError(res, 400, `Unknown rail filter "${rail}". Use retired.`);
+    }
+    if (rail === "retired" && paid) {
+      return sendApiError(
+        res,
+        400,
+        "The retired-rail filter reads the waiting queue. Settled rows are not waiting on anything.",
+      );
+    }
+    const retiredRail = rail === "retired";
     const rows = await prisma.withdrawal_requests.findMany({
-      where: paid ? { status: "paid" } : { status: { in: ["pending", "approved"] } },
+      where: paid
+        ? { status: "paid" }
+        : {
+            status: { in: ["pending", "approved"] },
+            // Read by the row's own snapshot of the destination type, which is what the
+            // send path reads too: editing the destination after the request cannot make
+            // a retired rail look live on a row that is already waiting.
+            ...(retiredRail ? { methodType: { in: [...RETIRED_DESTINATION_TYPES] } } : {}),
+          },
       // Waiting rows are oldest first, because the oldest request has waited longest. A
       // settled row is read the other way round: what was paid last is the row an admin
       // checks against a bank line, so the paid scope reads newest first.
@@ -538,11 +565,24 @@ export const adminWithdrawalQueue = async (req: any, res: Response, next: any) =
         }),
       );
     }
+    // How many waiting requests are on a retired rail, counted over the whole queue and not
+    // the page: this is the number that has to be able to say "there are three" when none of
+    // the three is in the hundred the screen was given.
+    const retiredRailCount = paid
+      ? null
+      : await prisma.withdrawal_requests.count({
+          where: { status: { in: ["pending", "approved"] }, methodType: { in: [...RETIRED_DESTINATION_TYPES] } },
+        });
     return res.status(200).json({
       success: true,
       // Which queue this is, so the screen that asked for paid rows cannot print them under
       // the heading of the waiting ones.
       scope,
+      // Null on the paid scope: a settled row is not waiting on a rail.
+      retiredRail:
+        retiredRailCount === null
+          ? null
+          : { count: retiredRailCount, types: [...RETIRED_DESTINATION_TYPES] },
       withdrawals: attachDestinationFacts(
         attachShopFigures(withShopAndSellerNames(page, shops, sellers), figuresByShop),
         methods,
