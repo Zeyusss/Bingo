@@ -6,7 +6,7 @@ import axiosInstance from 'apps/user-ui/src/utils/axiosInstance';
 import {ArrowUpRight} from "lucide-react";
 import {useRouter} from "next/navigation";
 import { formatEgp } from "@packages/utils/currency";
-import { refundWordsFor } from "apps/user-ui/src/shared/refund-status";
+import { refundWordInsteadOfPaid, refundWordsFor } from "apps/user-ui/src/shared/refund-status";
 
 // The refund words for a row come from the shared module, not from here: the
 // profile card's recent-orders row prints the same words, and two lists deciding
@@ -33,11 +33,18 @@ const OrdersTable = () => {
             cell : (info:any) => {
                 const order = info.row.original;
                 const refundWords = refundWordsFor(order);
+                // A refunded row read "Paid" here with "Refund issued" underneath it: the same
+                // two answers the order page had, one line apart. The word and the rule come
+                // from refund-status.ts, so the list and the page cannot say different things.
+                const word = refundWordInsteadOfPaid(order, order.status) ?? order.status;
+                // The refund line is only printed when it is a second fact rather than the
+                // same word twice.
+                const second = refundWords && refundWords !== word ? refundWords : null;
                 return (
                     <div className="flex flex-col gap-0.5">
-                        <span>{info.getValue()}</span>
-                        {refundWords && (
-                            <span className="text-xs text-gray-600">{refundWords}</span>
+                        <span>{word}</span>
+                        {second && (
+                            <span className="text-xs text-gray-600">{second}</span>
                         )}
                     </div>
                 );
@@ -80,6 +87,8 @@ const OrdersTable = () => {
         {table.getRowModel().rows.map((row)=>{
             const order = row.original;
             const refundWords = refundWordsFor(order);
+            const word = refundWordInsteadOfPaid(order, order.status) ?? order.status;
+            const second = refundWords && refundWords !== word ? refundWords : null;
             return (
                 <div key={row.id} className='border border-gray-200 rounded-md p-3 flex flex-col gap-1 text-sm'>
                     <div className='flex items-center justify-between'>
@@ -87,11 +96,11 @@ const OrdersTable = () => {
                         <span className='text-xs text-gray-500'>{new Date(order.createdAt)?.toLocaleDateString()}</span>
                     </div>
                     <div className='flex items-center justify-between'>
-                        <span>{order.status}</span>
+                        <span>{word}</span>
                         <span className='font-medium'>{formatEgp(order.total)}</span>
                     </div>
-                    {refundWords && (
-                        <span className='text-xs text-gray-600'>{refundWords}</span>
+                    {second && (
+                        <span className='text-xs text-gray-600'>{second}</span>
                     )}
                     <button
                         onClick={()=>router.push(`/order/${order.id}`)}
