@@ -808,11 +808,27 @@ export const openCase = async (req: Request, res: Response, next: NextFunction) 
         return sendApiError(res, 409, "This order already has a case open.");
       }
       if (isWriteConflict(error)) {
-        // Conflicted twice, so the document is being written right now by
-        // someone else. If it is claimed, the case is theirs; if it is not,
-        // there is no answer here to give and the failure is a real one.
-        const after = await prisma.help_requests.findUnique({ where: { id: helpRequest!.id } });
+        // Conflicted twice, so the document is being written right now by someone
+        // else - and the loser has to wait for that someone to commit before it can
+        // say who won. A conflict aborts the loser *before* the winner commits, so a
+        // single read here can still show the request unclaimed while the winner's
+        // case is about to exist, and that read turned a refusal into a 500 for the
+        // losing request. readAnswerState is the same wait the seller's answer uses
+        // on the same document, for the same reason: three reads a few milliseconds
+        // apart, and a read that finds nothing is what makes a failure safe to report.
+        const after = await readAnswerState(prisma, helpRequest!.id);
         if (after?.caseOpenedAt) {
+          return sendApiError(res, 409, "This order already has a case open.");
+        }
+        // The winner can also have claimed the order through a different ask of it:
+        // the request flag covers one ask, and the buyer asked about the order. The
+        // question this answers is "is there a case on my order", which is the one
+        // the buyer asked, not "did this particular request get claimed".
+        const openOnOrder = await prisma.order_cases.findFirst({
+          where: { orderId: order.id, status: { in: ["open", "awaiting_seller"] } },
+          orderBy: { openedAt: "asc" },
+        });
+        if (openOnOrder) {
           return sendApiError(res, 409, "This order already has a case open.");
         }
         throw error;

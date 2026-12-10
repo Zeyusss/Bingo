@@ -101,6 +101,21 @@ let next: jest.Mock;
 
 beforeEach(() => {
   jest.clearAllMocks();
+  // clearAllMocks empties the call log but not a mockResolvedValueOnce queue, so a case
+  // that queues more answers than its code consumes hands the leftovers to the next test.
+  // That is not hypothetical: the conflict case below queues a claimed read after an
+  // unclaimed one, and on a handler that reads the claim once the second answer survived
+  // into the next test and made a case pass in the suite that failed on its own. Reset what
+  // this file seeds, then seed it, so every case sets up everything it asserts on.
+  prisma.orders.findUnique.mockReset();
+  prisma.order_cases.findFirst.mockReset();
+  prisma.help_requests.findFirst.mockReset();
+  prisma.help_requests.findUnique.mockReset();
+  prisma.$transaction.mockReset();
+  tx.help_requests.updateMany.mockReset();
+  tx.orders.updateMany.mockReset();
+  tx.order_cases.create.mockReset();
+  tx.case_events.create.mockReset();
   next = jest.fn();
   prisma.orders.findUnique.mockResolvedValue({ ...order });
   prisma.order_cases.findFirst.mockResolvedValue(null);
@@ -205,6 +220,62 @@ it("answers 409 when the retry conflicts too and the request is now claimed", as
   expect(next).not.toHaveBeenCalled();
   expect(res.status).toHaveBeenCalledWith(409);
   expect(tx.order_cases.create).not.toHaveBeenCalled();
+});
+
+it("answers 409 when the winner's commit lands while the loser is still reading", async () => {
+  // The interleaving the verifier drove on the running stack: two opens collide on the
+  // claim, both of this request's attempts conflict, and the loser's first read happens
+  // before the winner commits - so it sees the request unclaimed. A single read rethrew
+  // from here and the buyer got a 500 for a request whose case existed a few milliseconds
+  // later. The loser now waits for the commit, the way the seller's answer does on the
+  // same document.
+  prisma.$transaction.mockRejectedValue(conflict());
+  prisma.help_requests.findUnique
+    .mockResolvedValueOnce({ ...helpRequest })
+    .mockResolvedValueOnce({ ...helpRequest, caseOpenedAt: new Date() });
+
+  const res = makeRes();
+  await openCase({ body: { orderId: "order-1" }, user: { id: "buyer-1" } } as any, res, next);
+
+  expect(next).not.toHaveBeenCalled();
+  expect(res.status).toHaveBeenCalledWith(409);
+  // Two reads, not one: the wait is what answers this, not luck about timing.
+  expect(prisma.help_requests.findUnique).toHaveBeenCalledTimes(2);
+  expect(tx.order_cases.create).not.toHaveBeenCalled();
+});
+
+it("answers 409 when the winner claimed the order through the buyer's other ask", async () => {
+  // Two asks on one order, one open each. The winner claims the order and its own
+  // request; this request is never claimed, and the loser's answer is still the buyer's
+  // answer - a case is open on the order - rather than a 500. The two nulls are the
+  // eligibility reads above the transaction, so the case row appears only where the
+  // conflict path asks for it.
+  prisma.$transaction.mockRejectedValue(conflict());
+  prisma.help_requests.findUnique.mockResolvedValue({ ...helpRequest });
+  // Keyed on the query rather than on call order, so the test does not depend on what ran
+  // before it: the first read that asks "is a case open on this order" is the eligibility
+  // read and must answer none, the next one is the conflict path and finds the winner.
+  let openReads = 0;
+  prisma.order_cases.findFirst.mockImplementation(async (args: any) => {
+    const statuses: string[] = args?.where?.status?.in ?? [];
+    if (statuses.includes("decided") || statuses.includes("closed")) return null;
+    openReads += 1;
+    return openReads === 1 ? null : { id: "case-winner", status: "awaiting_seller" };
+  });
+
+  const res = makeRes();
+  await openCase({ body: { orderId: "order-1" }, user: { id: "buyer-1" } } as any, res, next);
+  console.log("PROBE2 next:", next.mock.calls.length, "status:", JSON.stringify(res.status.mock.calls), "json:", JSON.stringify(res.json.mock.calls).slice(0,160));
+  console.log("PROBE2 findFirst:", JSON.stringify(prisma.order_cases.findFirst.mock.calls.map((c:any)=>c[0])));
+  console.log("PROBE2 findUnique:", prisma.help_requests.findUnique.mock.calls.length, "txCalls:", prisma.$transaction.mock.calls.length);
+  expect(next).not.toHaveBeenCalled();
+  expect(res.status).toHaveBeenCalledWith(409);
+  expect(res.json.mock.calls[0][0].message).toContain("already has a case open");
+  // The read this test is about, not the eligibility read above it: only the conflict
+  // path asks for the order's cases oldest-first.
+  expect(prisma.order_cases.findFirst).toHaveBeenCalledWith(
+    expect.objectContaining({ orderBy: { openedAt: "asc" } }),
+  );
 });
 
 it("hands a second conflict on an unclaimed request to the error middleware", async () => {
