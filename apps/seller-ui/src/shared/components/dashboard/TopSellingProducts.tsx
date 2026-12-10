@@ -36,7 +36,7 @@ import { formatEgp } from "@packages/utils/currency";
 // figure cannot end up describing the same number two ways.
 const basisFor = (refundsTotal: number) =>
   refundsTotal > 0
-    ? "paid orders, net of refunds"
+    ? "paid orders, net of refunds, before recorded chargeback losses"
     : "paid orders";
 
 // The per-product figures are the one place on this card where a number is not

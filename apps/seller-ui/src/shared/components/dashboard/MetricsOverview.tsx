@@ -77,6 +77,23 @@ export const MetricsOverview: React.FC = () => {
       // read "All time earnings" over a gross sum, and after the sum was netted it
       // still gave no reason for being smaller than the totals on the payments
       // page (row 407).
+      //
+      // It is still not earnings. The figure is net of refunds and chargeback
+      // losses and inclusive of the platform fee (`reportedRevenueOf` in
+      // packages/utils/order-status.ts), while the payments page prints the same
+      // total, the fee beside it, and "Your earnings (after refunds)" below.
+      // "All time earnings" was only ever the no-refund fallback, and it named
+      // money the platform had already taken its fee from: on three ordinary paid
+      // orders the dashboard read 2,700.00 as earnings and the seller is paid
+      // 2,430.00 (row 1820). Every branch says which side of the fee it is on now;
+      // the figure itself is untouched, because this payload carries no fee to
+      // subtract.
+      //
+      // The deduction is not refunds alone: `refundsTotal` is gross minus
+      // `totalRevenue` (dashboardData.ts), and `reportedRevenueOf` subtracts a
+      // chargeback loss too, so a 300.00 deduction can be 200.00 refunded and
+      // 100.00 lost. The payload does not separate them, so the noun covers both
+      // rather than calling a loss a refund - that split is its own row.
       title: "Total Revenue",
       value: formatEgp(stats?.totalRevenue || 0),
       // A negative figure is a refund that came out of money the shop never took
@@ -85,10 +102,10 @@ export const MetricsOverview: React.FC = () => {
       // so the number is explained rather than left to be worked out (row 840).
       description:
         (stats?.totalRevenue || 0) < 0 && stats?.refundsTotal
-          ? `refunds ${formatEgp(stats.refundsTotal)} on ${formatEgp((stats?.totalRevenue || 0) + stats.refundsTotal)} of orders`
+          ? `refunds and chargebacks ${formatEgp(stats.refundsTotal)} on ${formatEgp((stats?.totalRevenue || 0) + stats.refundsTotal)} of orders, before fees`
           : stats?.refundsTotal
-            ? `All time, net of ${formatEgp(stats.refundsTotal)} refunds`
-            : "All time earnings",
+            ? `All time, net of ${formatEgp(stats.refundsTotal)} in refunds and chargebacks, before fees`
+            : "All time, after refunds, before fees",
       // Beside the revenue, not inside it: a chargeback has taken nothing yet.
       note: stats?.atRiskTotal
         ? `${formatEgp(stats.atRiskTotal)} at risk in open chargebacks`
@@ -101,9 +118,14 @@ export const MetricsOverview: React.FC = () => {
       // user (row 409). The description says which population it counts, so a
       // rate above 100% reads as what it is - the denominator missing traffic -
       // rather than as a perfect score.
+      //
+      // The numerator is orders worth money after refunds, not a count of paid
+      // orders: `netRevenueOf(order) > 0` in dashboardData.ts drops a fully
+      // refunded order that is still Paid, so the description claimed a count the
+      // number is not (row 737).
       title: "Conversion Rate",
       value: `${stats?.conversionRate || 0}%`,
-      description: "Paid orders per signed-in visitor",
+      description: "Orders worth money after refunds, per signed-in visitor",
       icon: <TrendingUp className="h-5 w-5" />,
     },
     {

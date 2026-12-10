@@ -42,7 +42,9 @@ it("says nothing about risk when no chargeback is open", () => {
 
   expect(text()).toContain("Total Revenue");
   expect(text()).toContain("100.00 EGP");
-  expect(text()).toContain("All time earnings");
+  // The label moved with row 1820: this figure still carries the platform fee, so
+  // it is not earnings. The case's own subject is unchanged - no at-risk line.
+  expect(text()).toContain("All time, after refunds, before fees");
   expect(text()).not.toContain("at risk");
 });
 
@@ -66,6 +68,6 @@ it("says why a negative revenue is negative", () => {
   render(<MetricsOverview />);
 
   expect(text()).toContain("-20.00 EGP");
-  expect(text()).toContain("refunds 120.00 EGP on 100.00 EGP of orders");
+  expect(text()).toContain("refunds and chargebacks 120.00 EGP on 100.00 EGP of orders");
   expect(text()).not.toContain("net of 120.00 EGP refunds");
 });

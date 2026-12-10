@@ -99,10 +99,10 @@ describe("the revenue card names the refunds", () => {
     const html = renderToStaticMarkup(React.createElement(MetricsOverview));
 
     expect(visibleText(html)).toContain("1,000.00 EGP");
-    expect(visibleText(html)).toContain("net of 400.00 EGP refunds");
+    expect(visibleText(html)).toContain("net of 400.00 EGP in refunds and chargebacks, before fees");
   });
 
-  it("keeps the plain label when nothing did", () => {
+  it("claims no amount when nothing came back, and never calls the gross earnings", () => {
     stats = {
       totalProducts: 1,
       activeListings: 1,
@@ -113,8 +113,13 @@ describe("the revenue card names the refunds", () => {
       averageRating: 0,
     };
     const html = renderToStaticMarkup(React.createElement(MetricsOverview));
+    const text = visibleText(html);
 
-    expect(html).toContain("All time earnings");
-    expect(html).not.toContain("refunds");
+    // The behaviour this case pins is unchanged: with nothing refunded there is no
+    // amount to name. Only the label moved - it used to read "All time earnings",
+    // which this figure is not (row 1820: it includes the platform fee).
+    expect(text).toContain("All time, after refunds, before fees");
+    expect(text).not.toContain("net of");
+    expect(text).not.toContain("earnings");
   });
 });

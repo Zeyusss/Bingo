@@ -65,7 +65,7 @@ beforeEach(() => {
 it("says the figure is net of an allocated refund, and names no amount", () => {
   render(<TopSellingProducts />);
 
-  expect(screenText()).toContain("Total revenue (paid orders, net of refunds)");
+  expect(screenText()).toContain("Total revenue (paid orders, net of refunds, before recorded chargeback losses)");
   expect(screenText()).toContain("750 EGP");
 });
 
@@ -75,7 +75,7 @@ it("labels the panel's total the same way as the header", () => {
   // A header that names the refunds over a panel that does not is the same
   // half-honest card in a different spot.
   const named =
-    screenText().split("Total revenue (paid orders, net of refunds)").length - 1;
+    screenText().split("Total revenue (paid orders, net of refunds, before recorded chargeback losses)").length - 1;
   expect(named).toBeGreaterThanOrEqual(2);
 });
 
@@ -83,7 +83,7 @@ it("does not leave the best-seller figure reading a different basis", () => {
   render(<TopSellingProducts />);
 
   expect(screenText()).toContain(
-    "Best seller revenue (paid orders, net of refunds)",
+    "Best seller revenue (paid orders, net of refunds, before recorded chargeback losses)",
   );
 });
 

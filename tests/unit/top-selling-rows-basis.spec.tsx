@@ -54,7 +54,7 @@ describe("TopSellingProducts row basis", () => {
     render(<TopSellingProducts />);
     const label = caption();
     expect(label?.textContent ?? "").toContain(
-      "paid orders, net of refunds",
+      "paid orders, net of refunds, before recorded chargeback losses",
     );
   });
 
