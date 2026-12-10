@@ -74,11 +74,55 @@ export const statementLabelOf = (type?: string | null): string => {
   }
 };
 
-/** Signed the way the balance moved: a credit adds, a debit takes. */
+/**
+ * Which of the two movements this row records - or neither.
+ *
+ * The column has no closed set of values in the schema, and the writer refuses anything but
+ * "credit" and "debit" (`ledgerDirectionOf`, packages/utils/seller-ledger.ts:119, called at
+ * seller-ledger-write.ts:110), so a value this screen does not recognise is a row that did not
+ * come from that writer. The screen then says it does not know instead of picking: the old test
+ * treated everything that was not exactly "debit" as a credit, so a row reading "Debit" or
+ * "transfer" was signed with a plus and painted in the credit green - a claim about the money,
+ * made by a value nobody checked.
+ *
+ * Exact match, and no trimming: the writer's refusal is exact too, so a padded " debit " is not
+ * a debit this screen should vouch for either.
+ */
+export type StatementDirection = "credit" | "debit" | "unknown";
+
+export const statementDirectionOf = (value?: string | null): StatementDirection => {
+  if (value === "credit") return "credit";
+  if (value === "debit") return "debit";
+  return "unknown";
+};
+
+/** The sign each direction takes. An unknown one takes none: it is not a claim either way. */
+const STATEMENT_SIGN: Record<StatementDirection, string> = {
+  credit: "+",
+  debit: "-",
+  unknown: "",
+};
+
+/**
+ * The ink each direction wears. An unknown row is muted rather than wearing either ink, because
+ * a colour that reads as a credit while the sign says nothing is the same claim in a second
+ * channel - and the seller reads the colour before the sign.
+ */
+const STATEMENT_TONE: Record<StatementDirection, string> = {
+  credit: "text-emerald-700",
+  debit: "text-gray-900",
+  unknown: "text-gray-500",
+};
+
+/** Signed the way the balance moved: a credit adds, a debit takes, an unknown adds nothing. */
 export const statementAmountOf = (row: StatementRow, currency: string): string => {
   const minor = Math.abs(Math.round(Number(row.amountMinor ?? 0)));
-  return `${String(row.direction ?? "") === "debit" ? "-" : "+"}${formatEgp((minor) / 100)}`;
+  return `${STATEMENT_SIGN[statementDirectionOf(row.direction)]}${formatEgp((minor) / 100)}`;
 };
+
+/** The class the amount wears, read from the same three-way test as the sign. */
+export const statementToneOf = (row: StatementRow): string =>
+  STATEMENT_TONE[statementDirectionOf(row.direction)];
 
 /**
  * Whether this saved destination sits on a rail the marketplace has retired.
@@ -676,13 +720,7 @@ const WithdrawalsPage = () => {
                       {note ? ` · ${note}` : ""}
                     </p>
                   </div>
-                  <span
-                    className={
-                      String(row.direction ?? "") === "debit"
-                        ? "flex-none text-sm font-medium text-gray-900"
-                        : "flex-none text-sm font-medium text-emerald-700"
-                    }
-                  >
+                  <span className={`flex-none text-sm font-medium ${statementToneOf(row)}`}>
                     {statementAmountOf(row, currency)}
                   </span>
                 </li>

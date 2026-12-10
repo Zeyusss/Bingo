@@ -22,7 +22,7 @@ import React from "react";
 import { render, waitFor, cleanup, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import axiosInstance from "apps/seller-ui/src/utils/axiosInstance";
-import WithdrawalsPage from "../../apps/seller-ui/src/app/(routes)/dashboard/withdrawals/page";
+import WithdrawalsPage, { statementDirectionOf } from "../../apps/seller-ui/src/app/(routes)/dashboard/withdrawals/page";
 
 const http = axiosInstance as any;
 
@@ -139,4 +139,53 @@ it("does not break on a response that carries no statement at all", async () => 
   expect(screen.getAllByText("0.00 EGP").length).toBe(1);
   expect(screen.getByText(/Nothing of yours is waiting on us/)).toBeTruthy();
   expect(screen.getByText(/Nothing has moved yet/)).toBeTruthy();
+});
+
+// Row 1144. The direction column has no closed set in the schema, and the old test read
+// everything that was not exactly "debit" as a credit - so a row it did not understand was
+// signed with a plus and painted in the credit green. The screen now says it does not know:
+// no sign, and an ink that is neither the credit green nor the debit's full-strength grey.
+it("does not sign or colour a movement whose direction it cannot read", async () => {
+  serve({
+    availableMinor: 0,
+    owedMinor: 0,
+    statement: [
+      { at: "2026-12-14T09:00:00.000Z", type: "sale_earning", direction: "credit", amountMinor: 45000, memo: null, orderId: "order_1" },
+      { at: "2026-12-12T09:00:00.000Z", type: "sale_reversal", direction: "debit", amountMinor: 18000, memo: null, orderId: "order_1" },
+      // Three shapes that are not a direction the writer can produce: a capitalised one, a
+      // padded one, and one from some other vocabulary.
+      { at: "2026-12-11T09:00:00.000Z", type: "sale_reversal", direction: "Debit", amountMinor: 1200, memo: null, orderId: "order_1" },
+      { at: "2026-12-10T09:00:00.000Z", type: "sale_reversal", direction: " debit ", amountMinor: 1300, memo: null, orderId: "order_1" },
+      { at: "2026-12-09T09:00:00.000Z", type: "sale_reversal", direction: "transfer", amountMinor: 1400, memo: null, orderId: "order_1" },
+      { at: "2026-12-08T09:00:00.000Z", type: "sale_reversal", direction: null, amountMinor: 1500, memo: null, orderId: "order_1" },
+    ],
+  });
+
+  renderPage();
+
+  await waitFor(() => expect(screen.getByText("Order earned")).toBeTruthy());
+
+  // The two directions the writer does produce keep their sign and their ink.
+  const credit = screen.getByText("+450.00 EGP");
+  const debit = screen.getByText("-180.00 EGP");
+  expect(credit.className).toContain("text-emerald-700");
+  expect(debit.className).toContain("text-gray-900");
+
+  // Everything else is printed without a sign, and in neither of those inks.
+  for (const amount of ["12.00 EGP", "13.00 EGP", "14.00 EGP", "15.00 EGP"]) {
+    const row = screen.getByText(amount);
+    expect(row.className).toContain("text-gray-500");
+    expect(row.className).not.toContain("text-emerald-700");
+    expect(row.className).not.toContain("text-gray-900");
+  }
+  // The plus form of the same figure must not exist: a sign is a claim, not a default.
+  expect(screen.queryByText("+12.00 EGP")).toBeNull();
+});
+
+it("reads only the two directions the ledger writer can produce", () => {
+  expect(statementDirectionOf("credit")).toBe("credit");
+  expect(statementDirectionOf("debit")).toBe("debit");
+  for (const value of ["Debit", "CREDIT", " debit ", "", "transfer", null, undefined]) {
+    expect(statementDirectionOf(value as any)).toBe("unknown");
+  }
 });
