@@ -107,26 +107,34 @@ const db = prismaDouble(
   count has.
 
 **What the double refuses, and why that is the point.** Any filter operator it does not
-evaluate - `contains`, `startsWith`, `mode`, `has`, `hasSome` - throws instead of matching,
-and so does every relation filter (`some`, `every`, `none`, `is`, `isNot`). A double that
-ignored them would match every row for a condition nothing checked, which is the defect this
-helper exists to remove wearing the opposite face: the old fake answered whatever the test
-handed it, and this one would answer yes to a query it never evaluated, while looking like
-Prisma. `NOT` is evaluated, not skipped.
+evaluate - `has`, `hasSome`, `search` - throws instead of matching, and so does every relation
+operator (`some`, `every`, `none`, `is`, `isNot`). A double that ignored them would match
+every row for a condition nothing checked, which is the defect this helper exists to remove
+wearing the opposite face: the old fake answered whatever the test handed it, and this one
+would answer yes to a query it never evaluated, while looking like Prisma. `NOT` is
+evaluated, not skipped, and so are `contains`, `startsWith` and `endsWith`, with
+`mode: "insensitive"` folding case.
 
-Query arguments are held to the same rule. `orderBy` and `take` are evaluated; `skip`,
-`cursor` and `distinct` are not implemented, so a call that asks for one throws instead of
-answering the rows a real client would have paged or de-duplicated. Answering those would be
-the same lie one level up - a paging spec green on a read that never paged - and a document
-that promises more than the code does is the defect this file is written against.
+A filter on a relation field - `user: { name: { contains: "buyer" } }` - is answered against
+the related row the seed carries under that name, which is the shape a nested select returns.
+When the seeded row carries no such row, the double throws rather than guessing. It never
+joins: a relation the seed does not carry is absent, not fetched.
 
-**Two stated limits.** Relations are not resolved: a nested `select` or `include` returns the
-value the seeded row carries under that name, and a nested field is checked against every
-field any declared model has, not against the related model's own list, because the schema
-does not declare relations. So a nested field that exists on some other model passes the
-check, and no suite can exercise a relation read through this double - seed the shape the row
-carries instead, and test the relation itself against a real database or the service that
-owns it.
+Query arguments are held to the same rule. `orderBy` and `take` are evaluated, and so is
+`skip: 0`, because a first page skips nothing and refusing it made every list handler in the
+repo unreachable from a case. A non-zero `skip`, `cursor` and `distinct` are not implemented,
+so a call that asks for one throws instead of answering the rows a real client would have
+paged or de-duplicated. Answering those would be the same lie one level up - a paging spec
+green on a read that never paged - and a document that promises more than the code does is
+the defect this file is written against.
+
+**Two stated limits.** A nested `select` is applied to the related row the seed carries, so a
+field it does not name is absent from the answer; a nested field is still checked against
+every field any declared model has, not against the related model's own list, because the
+schema does not declare relations, so a nested field that exists on some other model passes
+the check. And the double does not resolve relations itself: a suite that needs a relation
+read has to seed the shape the row carries, and test the join against a real database or the
+service that owns it.
 
 ### The bar for migrating a case onto it
 
