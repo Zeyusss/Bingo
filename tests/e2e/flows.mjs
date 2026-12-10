@@ -2765,9 +2765,19 @@ await check("admin seller and slider routes answer 400 or 404 instead of 500 for
   const missingPut = await call("PUT", `/admin/api/sellers/${missingId}`, { jar: adminJar, body: { name: "x" } });
   const missingRestore = await call("PATCH", `/admin/api/sellers/${missingId}/restore`, { jar: adminJar });
   expect(missingPut.status === 404 && missingRestore.status === 404, `unknown seller ids got ${missingPut.status},${missingRestore.status}`);
-  const badDate = await call("POST", "/admin/api/sliders", { jar: adminJar, body: { title: "t", imageUrl: "https://example.com/a.webp", startDate: "not-a-date" } });
+  // The image URL has to be one the storefront can render, or the write path refuses the
+  // body before anything looks for the row and the two checks below stop testing what they
+  // name. `example.com` was that shape: a host outside the allowlist made the missing-row
+  // PUT answer 400 "Image URL must be on a host the storefront can display", so the 404 this
+  // flow exists to pin was never reached and the flow went red on a product that was right.
+  const renderable = "https://ik.imagekit.io/dummy/a.webp";
+  const badDate = await call("POST", "/admin/api/sliders", { jar: adminJar, body: { title: "t", imageUrl: renderable, startDate: "not-a-date" } });
   expectStatus(badDate, [400], "slider with an unreadable startDate");
-  const missingSlider = await call("PUT", `/admin/api/sliders/${missingId}`, { jar: adminJar, body: { title: "t", imageUrl: "https://example.com/a.webp" } });
+  // The status alone cannot say which rule answered: this call passed for the wrong reason
+  // once already, when the host rule refused the body and the date was never read. So the
+  // sentence has to name the field the request was built to break.
+  expect(/startDate/i.test(String(badDate.json?.message ?? "")), `the date refusal must name startDate, it read: ${badDate.json?.message}`);
+  const missingSlider = await call("PUT", `/admin/api/sliders/${missingId}`, { jar: adminJar, body: { title: "t", imageUrl: renderable } });
   expectStatus(missingSlider, [404], "updating a slider that does not exist");
 });
 
