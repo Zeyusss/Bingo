@@ -381,7 +381,8 @@ export const refundStillOwedMinor = (order: {
  * last settle is stamped after the decision, some of the money moved afterwards by an
  * amount the row does not record, and neither the whole decision nor the
  * marker-subtracted figure is honest: that row is `unprovable`, and both callers refuse
- * rather than price it.
+ * rather than price it. A row whose status says refunded with no marker is unprovable
+ * for the same reason one step earlier: the money is recorded nowhere on it.
  */
 export type CaseHandRefundPrice =
   | { kind: "owed"; owedMinor: number }
@@ -390,6 +391,7 @@ export type CaseHandRefundPrice =
   | { kind: "unprovable" };
 
 export const caseHandRefundPrice = (row: {
+  status?: string | null;
   decisionMinor?: number | null;
   settledMinor?: number | null;
   settledBaseMinor?: number | null;
@@ -399,6 +401,20 @@ export const caseHandRefundPrice = (row: {
   const decisionMinor = Math.max(0, Math.round(Number(row.decisionMinor ?? 0)));
   if (decisionMinor <= 0) return { kind: "no_decision" };
   const settledMinor = Math.max(0, Math.round(Number(row.settledMinor ?? 0)));
+  // A row whose status says the refund settled and whose marker is absent records the
+  // outcome and not the money. Two writers leave that shape: `refundRecord(true, total)`
+  // writes "refunded" with the committed figure and no marker (orders.ts:1205, 1244,
+  // 1344, 2568 and shared.ts:444), and the lifecycle sweep writes it the same way when
+  // the provider confirms a refund (settle-pending-refund.ts:292 and :461). The marker
+  // is the figure everything below subtracts, so an absent one reads as zero and prices
+  // the whole decision as still owed - on a refund the provider has already paid, which
+  // pays it twice. Refusing sends the row to a person, who can see at the provider what
+  // moved; there is no figure this function can name that would not be a guess.
+  //
+  // "disputed" is deliberately not in this guard. An open dispute is refused before a
+  // payout is priced at all (handPayoutBlockedByDispute, case-decision.ts:497), so the
+  // only question here is about a refund that is done.
+  if (row.status === "refunded" && settledMinor === 0) return { kind: "unprovable" };
   const baseRecorded = row.settledBaseMinor !== null && row.settledBaseMinor !== undefined;
   let baselineMinor: number;
   if (baseRecorded) {

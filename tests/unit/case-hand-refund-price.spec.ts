@@ -10,6 +10,8 @@
 //   - a decision that did not, whose last settle is stamped after the decision: some
 //     money moved afterwards by an amount the row does not record, and neither the
 //     whole decision nor the marker-subtracted figure is honest.
+import { readFileSync } from "fs";
+import { join } from "path";
 import { caseHandRefundPrice } from "../../packages/utils/order-status";
 
 const DECIDED = "2026-12-09T06:00:00.000Z";
@@ -95,6 +97,82 @@ describe("a row written before the base existed", () => {
         decidedAt: null,
       }),
     ).toEqual({ kind: "unprovable" });
+  });
+});
+
+describe("a row whose status says the refund settled and which records no marker", () => {
+  it("cannot be priced, because the money the provider paid is nowhere on the row", () => {
+    // The double pay this closes, in the order a person would hit it: a 300.00 order, a
+    // case that decided 300.00, then the provider refunds it - through the refund job or
+    // the lifecycle sweep, both of which write "refunded" and the committed figure and
+    // leave the marker empty (refundRecord's settled arm, order-refund-record.ts:44, and
+    // settle-pending-refund.ts:292). A person then settles the case by hand.
+    //
+    // Read as zero, the marker made this function answer "owed 30000", so the payout sent
+    // the whole 300.00 again over the provider's 300.00: 600.00 on a 300.00 order, with
+    // nothing on the row to show it. It answers unprovable instead, and both callers
+    // refuse and leave the row to a person.
+    const row = {
+      status: "refunded",
+      refundedMinor: 30000,
+      refundOwedMinor: null,
+      refundSettledMinor: null,
+      refundSettledBaseMinor: null,
+      refundSettledAt: null,
+    };
+    expect(
+      caseHandRefundPrice({
+        status: row.status,
+        decisionMinor: 30000,
+        settledMinor: row.refundSettledMinor,
+        settledBaseMinor: row.refundSettledBaseMinor,
+        settledAt: row.refundSettledAt,
+        decidedAt: DECIDED,
+      }),
+    ).toEqual({ kind: "unprovable" });
+  });
+
+  it("prices the decision as covered once the marker says what moved", () => {
+    // The row after the webhook wrote the marker on a decision that recorded its base:
+    // 300.00 settled against a base of 0, so the whole decision is already back.
+    expect(
+      caseHandRefundPrice({
+        status: "refunded",
+        decisionMinor: 30000,
+        settledMinor: 30000,
+        settledBaseMinor: 0,
+        settledAt: null,
+        decidedAt: DECIDED,
+      }),
+    ).toEqual({ kind: "covered", settledSinceDecisionMinor: 30000 });
+  });
+
+  it("still prices a queued refund whose money has not moved", () => {
+    // The normal hand payout, and the reason the guard is keyed on the status rather than
+    // on an absent marker alone: a reserved row with nothing settled is the shape every
+    // decision leaves behind, and it owes the whole decision.
+    expect(
+      caseHandRefundPrice({
+        status: "manual_pending",
+        decisionMinor: 30000,
+        settledMinor: 0,
+        settledBaseMinor: 0,
+        settledAt: null,
+        decidedAt: DECIDED,
+      }),
+    ).toEqual({ kind: "owed", owedMinor: 30000 });
+  });
+
+  it("keeps the row shape the writer actually leaves", () => {
+    // The row above is not invented: this is the settled arm of refundRecord, which
+    // clears the reservation and the base and writes no marker. If that arm starts
+    // writing the marker, this case says so and the guard above can go.
+    const source = readFileSync(
+      join(__dirname, "../../apps/order-service/src/utils/order-refund-record.ts"),
+      "utf8",
+    );
+    expect(source).toContain("refundOwedMinor: null, refundSettledBaseMinor: null, refundNote: null");
+    expect(source).not.toMatch(/refunded \? \{[^}]*refundSettledMinor/);
   });
 });
 

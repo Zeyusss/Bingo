@@ -760,6 +760,7 @@ export const settleManualRefund = async (input: {
     // is comes from the base the decision recorded, and on a row written before the base
     // existed from the order's last settle stamp against the case's decidedAt.
     const price = caseHandRefundPrice({
+      status: fresh?.refundStatus,
       decisionMinor: amountMinor,
       settledMinor: fresh?.refundSettledMinor,
       settledBaseMinor: fresh?.refundSettledBaseMinor,

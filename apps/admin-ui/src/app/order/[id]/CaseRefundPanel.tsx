@@ -158,6 +158,7 @@ export default function CaseRefundPanel({ orderId, orderRef, orderStatus }: { or
     settledMinor === undefined
       ? null
       : caseHandRefundPrice({
+          status: row.refundStatus,
           decisionMinor,
           settledMinor,
           settledBaseMinor: baseMinor,
