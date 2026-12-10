@@ -80,6 +80,52 @@ export const settledMarkerFor = (input: {
 };
 
 /**
+ * How much of the money that really moved belongs on `refundedMinor`.
+ *
+ * The column carries two kinds of figure and only one of them is money that has moved:
+ * a decision records the amount it is about to pay as a reservation before anything
+ * leaves, and the money then arrives later, from the provider or by hand. When it
+ * arrives, the row already counts it - the reservation is that amount - so adding it
+ * again counts the same money twice. The order then says more came back than did, the
+ * seller's revenue subtracts the larger figure, and the cap a later decision reads
+ * (the order total minus `refundedMinor`) is short by the same amount.
+ *
+ * The row can tell the two cases apart, and this is the fact that separates them: a
+ * live commitment covering the money that moved, which is a cap (`refundOwedMinor`)
+ * whose base plus settled shows the money inside the decision. On that shape the
+ * committed column does not grow, and the part of the movement that falls outside the
+ * obligation - if any - is still added, because that part no commitment ever counted.
+ *
+ * Two fallbacks, both of them today's arithmetic on purpose:
+ *
+ * - No cap on the row means no commitment, so the add is the only record of the money.
+ *   This is every refund on an order that never had a decision.
+ * - A cap with no base was written before `refundSettledBaseMinor` existed, and the
+ *   obligation it covers cannot be reconstructed from the row. Those rows keep
+ *   adding, because a wrong absorption under-records money that really left.
+ */
+export const committedRefundDelta = (input: {
+  movedMinor: number;
+  owedMinor: number | null | undefined;
+  settledBaseMinor: number | null | undefined;
+  settledBeforeMinor: number | null | undefined;
+}): { committedMinor: number; insideCommitmentMinor: number } => {
+  const moved = Math.max(0, Math.round(Number(input.movedMinor ?? 0)));
+  const owed = Math.max(0, Math.round(Number(input.owedMinor ?? 0)));
+  if (moved === 0 || owed === 0) return { committedMinor: moved, insideCommitmentMinor: 0 };
+  if (input.settledBaseMinor === null || input.settledBaseMinor === undefined) {
+    return { committedMinor: moved, insideCommitmentMinor: 0 };
+  }
+  // What the decision committed: the money already settled when it was taken, plus the
+  // cap. What is left of it is the room this movement can occupy.
+  const obligation = Math.max(0, Math.round(Number(input.settledBaseMinor))) + owed;
+  const settledBefore = Math.max(0, Math.round(Number(input.settledBeforeMinor ?? 0)));
+  const room = Math.max(0, obligation - settledBefore);
+  const inside = Math.min(moved, room);
+  return { committedMinor: moved - inside, insideCommitmentMinor: inside };
+};
+
+/**
  * `refundedMinor` has exactly one writer shape, and this is it.
  *
  * The column is a running total, and three callers add to it: a case decision, a
@@ -118,11 +164,30 @@ export const recordRefundedMinor = async (input: {
 }): Promise<RefundedMinorOutcome> => {
   const fresh = await input.tx.orders.findUnique({
     where: { id: input.orderId },
-    select: { refundedMinor: true, refundStatus: true, refundSettledMinor: true },
+    select: {
+      refundedMinor: true,
+      refundStatus: true,
+      refundSettledMinor: true,
+      // The commitment, and the base its cap was measured from: what decides whether the
+      // money about to be recorded is already counted here. See committedRefundDelta.
+      refundOwedMinor: true,
+      refundSettledBaseMinor: true,
+    },
   });
   const alreadyRefunded = Math.max(0, Math.round(Number(fresh?.refundedMinor ?? 0)));
   const remaining = Math.max(0, input.orderTotalMinor - alreadyRefunded);
-  const overTotal = alreadyRefunded + input.amountMinor > input.orderTotalMinor;
+  // Money that arrived against a commitment the row already carries is already in
+  // `refundedMinor`. Only what falls outside it is added; the settled marker below still
+  // rises by everything that moved, because all of it moved.
+  const { committedMinor } = input.moneyMoved
+    ? committedRefundDelta({
+        movedMinor: input.amountMinor,
+        owedMinor: fresh?.refundOwedMinor ?? null,
+        settledBaseMinor: fresh?.refundSettledBaseMinor ?? null,
+        settledBeforeMinor: fresh?.refundSettledMinor ?? null,
+      })
+    : { committedMinor: Math.max(0, Math.round(Number(input.amountMinor ?? 0))) };
+  const overTotal = alreadyRefunded + committedMinor > input.orderTotalMinor;
 
   // A clear that adds nothing is only unmarking the order: an increment of zero is
   // a no-op, so there is no amount to cap. Refusing it with "already refunded in
@@ -154,7 +219,7 @@ export const recordRefundedMinor = async (input: {
     data: {
       // An increment, never an assignment: it can only add to what the order has
       // already refunded, whoever else is writing.
-      refundedMinor: unset ? input.amountMinor : { increment: input.amountMinor },
+      refundedMinor: unset ? committedMinor : { increment: committedMinor },
       // The settled marker rides this same guarded write, under this same condition: a
       // refund that moved and a refund that was only committed differ by this field and
       // by nothing else, so writing them apart is how they drift.
@@ -163,7 +228,7 @@ export const recordRefundedMinor = async (input: {
             currentMarker: fresh?.refundSettledMinor ?? null,
             statusBefore: fresh?.refundStatus ?? null,
             amountMovedMinor: input.amountMinor,
-            committedTotalAfterMinor: alreadyRefunded + input.amountMinor,
+            committedTotalAfterMinor: alreadyRefunded + committedMinor,
             now: new Date(),
           })
         : {}),
@@ -173,7 +238,7 @@ export const recordRefundedMinor = async (input: {
   if (written?.count === 0) {
     return { ok: false, reason: "conflict", alreadyRefunded, remaining };
   }
-  return { ok: true, refundedTotal: alreadyRefunded + input.amountMinor, overTotal };
+  return { ok: true, refundedTotal: alreadyRefunded + committedMinor, overTotal };
 };
 
 /**
