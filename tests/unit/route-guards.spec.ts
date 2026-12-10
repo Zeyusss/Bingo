@@ -13,6 +13,7 @@ import { stripComments } from "../../scripts/lib/strip-comments";
 import os from "os";
 import path from "path";
 import {
+  BASIS_WAIVERS,
   checkRouteGuards,
   checkNotFoundHandlers,
   unscopedWrites,
@@ -567,7 +568,50 @@ describe("every route carries its guard", () => {
       });
     });
 
-    describe("a reason that leans on a guard has to say so in `guard` (row 288)", () => {
+    describe("an ALLOWED entry waives the identity rules it answers and nothing else", () => {
+  // Row 1691 follow-up, measured by the keeper by deletion: one valid entry
+  // silenced eight rule ids, five of them the CSRF family. A seller route with
+  // userCsrf deleted passed the run while its entry existed and failed without
+  // it. The waiver is now a function of the basis, and this pins the half of
+  // that decision a reader cannot see from the rule bodies: no basis may waive
+  // a CSRF rule, so the register in CSRF_NO_COOKIE_WRITES stays load-bearing.
+  const CSRF_RULES = [
+    "missing-csrf",
+    "csrf-role-mismatch",
+    "csrf-any-too-wide",
+    "csrf-issuer-on-write",
+    "csrf-position",
+    "csrf-unscoped-write",
+  ];
+  const IDENTITY = ["mount-guard", "path-guard", "unguarded-route"];
+
+  it("no basis waives a CSRF rule", () => {
+    for (const [basis, rules] of Object.entries(BASIS_WAIVERS)) {
+      const waived = (rules as string[]).filter((r) => CSRF_RULES.includes(r));
+      expect({ basis, waived }).toEqual({ basis, waived: [] });
+    }
+  });
+
+  it("guarded waives the mount and path rules and not unguarded-route", () => {
+    // The basis means "this route carries a real guard and the mount rule wants
+    // a different one"; it does not mean "the route has no guard".
+    expect(BASIS_WAIVERS.guarded.slice().sort()).toEqual(["mount-guard", "path-guard"]);
+  });
+
+  it("every basis waives only the identity rules", () => {
+    for (const [basis, rules] of Object.entries(BASIS_WAIVERS)) {
+      for (const rule of rules as string[]) {
+        expect({ basis, rule, identity: IDENTITY.includes(rule) }).toEqual({
+          basis,
+          rule,
+          identity: true,
+        });
+      }
+    }
+  });
+});
+
+describe("a reason that leans on a guard has to say so in `guard` (row 288)", () => {
       const read = (reason: string, extra: object = {}) => ({
         method: "GET",
         path: "/product/api/private-thing",

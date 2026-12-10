@@ -222,6 +222,38 @@ const BASES = {
   "signed-link-write": { methods: ["POST"], guard: false },
   guarded: { methods: null, guard: true },
 };
+// What a valid ALLOWED entry is allowed to waive, by exact rule id.
+//
+// An entry answers one question - "this route carries no identity guard, and
+// here is why that is safe" - so it waives the identity rules that ask it and
+// nothing else. Before this map existed the entry short-circuited every rule
+// below it, and the keeper measured what that covered by deletion: eight rule
+// ids went quiet behind one valid entry, five of them the CSRF family. A seller
+// route with userCsrf swapped for sellerCsrf, or with the check after the
+// controller, passed the run while the entry existed and failed without it.
+//
+// The CSRF family is deliberately absent from every basis: no entry may waive
+// it. A write that carries no cookie to ride says so in CSRF_NO_COOKIE_WRITES,
+// which is the register that rule reads, and that register is now the only way
+// past it.
+const IDENTITY_RULES = ["mount-guard", "path-guard", "unguarded-route"];
+const BASIS_WAIVERS = {
+  "no-session": IDENTITY_RULES,
+  "signed-webhook": IDENTITY_RULES,
+  "public-read": IDENTITY_RULES,
+  "signed-link": IDENTITY_RULES,
+  "signed-link-write": IDENTITY_RULES,
+  // The BASES comment is the spec: "guarded needs `guard`, and that guard must
+  // be on the route. It waives only the mount and path rules; the guard stands
+  // in for them." So it waives those two and not unguarded-route. That is a
+  // no-op on the tree this landed against - the twelve `guarded` entries are
+  // buyer routes on the seller and admin mounts, and all twelve raise mount-guard
+  // and none raises unguarded-route - but a route that lost its guard and kept
+  // its entry now fails, which is what the entry's own sentence says should
+  // happen.
+  guarded: ["mount-guard", "path-guard"],
+};
+
 // The only routes a no-session entry may name: sign-up, sign-in, password reset
 // and session plumbing, where the caller has no session by definition. A write
 // that is merely unguarded is not on this list, so deleting a guard from a buyer
@@ -1769,7 +1801,9 @@ function checkRouteGuards(
       });
     }
     // An entry that does not hold up (entryProblems) waives nothing, so the
-    // route is judged as if it were not listed.
+    // route is judged as if it were not listed. A valid one no longer skips the
+    // rules below: each violation is filtered at the end by BASIS_WAIVERS, so a
+    // rule added later is not silently waived by an entry that predates it.
     const waived = allowance && entryProblems(allowance, root).length === 0;
 
     // 4 first: no entry waives middleware that is neither a guard nor a helper.
@@ -1780,7 +1814,6 @@ function checkRouteGuards(
         message: `${route.method} ${route.path} carries ${route.otherMiddleware.join(", ")}, which is neither a known guard nor a known helper`,
       });
     }
-    if (waived) continue;
 
     // 1. Nothing on a role mount escapes its role.
     for (const rule of MOUNT_RULES) {
@@ -1967,7 +2000,17 @@ function checkRouteGuards(
     }
   });
 
-  return { routes, violations };
+  // The waiver is rule-specific, applied once over everything the rules above
+  // produced. Anything outside BASIS_WAIVERS is reported even when the route
+  // carries a valid entry, which is the whole point of the change.
+  const waivedByEntry = (violation) => {
+    if (!violation.route || !violation.rule) return false;
+    const entry = allowed.find((a) => matches(a, violation.route));
+    if (!entry || entryProblems(entry, root).length > 0) return false;
+    return (BASIS_WAIVERS[entry.basis] || []).includes(violation.rule);
+  };
+
+  return { routes, violations: violations.filter((v) => !waivedByEntry(v)) };
 }
 
 // ---------------------------------------------------------------------------
@@ -2043,6 +2086,7 @@ module.exports = {
   deadCsrfExemptions,
   CSRF_SCOPED_FILES,
   CSRF_NO_COOKIE_WRITES,
+  BASIS_WAIVERS,
   carriesLimiter,
   gatewayLimiterMounts,
   limiterBucketProblems,
