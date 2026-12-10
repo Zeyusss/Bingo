@@ -1007,7 +1007,14 @@ export const openCase = async (req: Request, res: Response, next: NextFunction) 
           where: { orderId: order.id, status: { in: ["open", "awaiting_seller"] } },
           orderBy: { openedAt: "asc" },
         });
-        if (existing) return res.status(200).json({ case: existing });
+        // No case was created here, so the photos this request uploaded are nobody's
+        // evidence: the winner's case carries its own. Give them back before either
+        // answer leaves, because both are a return and neither reaches the catch below.
+        if (existing) {
+          await discardUploadedPhotos();
+          return res.status(200).json({ case: existing });
+        }
+        await discardUploadedPhotos();
         return sendApiError(res, 409, "This order already has a case open.");
       }
       // The freeze inside this transaction claims the order's mark, so this path

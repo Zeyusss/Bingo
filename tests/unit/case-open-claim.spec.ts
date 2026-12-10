@@ -66,6 +66,7 @@ jest.mock("@packages/libs/imagekit/case-photos", () => ({
   uploadCasePhoto: jest.fn(async () => ({ fileId: "file-1", path: "/case_photos/p1.webp" })),
   deleteCasePhoto: jest.fn(async () => true),
 }));
+import { deleteCasePhoto } from "@packages/libs/imagekit/case-photos";
 import { openCase } from "../../apps/order-service/src/controllers/order/cases";
 
 const { setFundsFrozen } = require("../../apps/order-service/src/utils/case-decision");
@@ -381,13 +382,35 @@ describe("one order, two asks", () => {
     });
   });
 
+  it("gives the uploaded photos back when the refused create answers with the winner's case", async () => {
+    const won = { id: "case-won", orderId: "order-1", status: "awaiting_seller" };
+    tx.order_cases.create.mockRejectedValue(Object.assign(new Error("E11000 duplicate key"), { code: "P2002" }));
+    prisma.order_cases.findFirst.mockImplementation(async () =>
+      tx.order_cases.create.mock.calls.length > 0 ? won : null,
+    );
+    const res = makeRes();
+    const remove = deleteCasePhoto as jest.Mock;
+    remove.mockClear();
+
+    await openCase({ user: { id: "buyer-1" }, body: { orderId: "order-1", photos: [{ fileId: "f1", path: "/case_photos/p1.webp" }] } } as any, res, next);
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    // The 200 hands back the winner's case, which carries its own photos. The bytes this
+    // request uploaded belong to no row, so they go back instead of being left behind.
+    expect(remove).toHaveBeenCalledWith("f1");
+  });
+
   it("still refuses with the sentence when the refused create left no open case to return", async () => {
     tx.order_cases.create.mockRejectedValue(Object.assign(new Error("E11000 duplicate key"), { code: "P2002" }));
     prisma.order_cases.findFirst.mockResolvedValue(null);
+    const remove = deleteCasePhoto as jest.Mock;
+    remove.mockClear();
     const res = makeRes();
 
     await openCase({ user: { id: "buyer-1" }, body: { orderId: "order-1", photos: [{ fileId: "f1", path: "/case_photos/p1.webp" }] } } as any, res, next);
 
     expect(res.status).toHaveBeenCalledWith(409);
     expect(res.json.mock.calls[0][0].message).toContain("already has a case open");
+    // Same arm, same return: the refusal leaves no case, so the photos go back here too.
+    expect(remove).toHaveBeenCalledWith("f1");
   });
