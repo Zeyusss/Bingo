@@ -83,6 +83,15 @@ export type ClosedDisputeWritesInput = {
 export type ClosedDisputeWritesResult = {
   /** Orders whose refund state this write set to "disputed". The notices are counted from it. */
   blocked: number;
+  /**
+   * The orders whose refund state this write actually changed, by id.
+   *
+   * Row 1636. On a win this is the list of orders whose loss this dispute cleared - the only
+   * orders a re-opened refund obligation may be re-opened for. A scan over "sessions with a
+   * drained obligation" would reach sessions this dispute never touched, and re-opening one of
+   * those would pay a refund on a loss that is still standing.
+   */
+  blockedOrderIds: string[];
   /** The orders the wallet sync ran for, and whose seller, so the notice can read them back. */
   synced: Array<{ id: string; sellerId: string | null }>;
 };
@@ -175,6 +184,8 @@ export const applyClosedDisputeWrites = async (
   // the fact is the `chargeback_opened` event the handler writes per order before it reaches
   // this function - and the write below only moves the column the shipping guard reads.
   let blockedCount = 0;
+  // Row 1636: the ids behind `blocked`, kept so a caller can act on exactly those orders.
+  const blockedOrderIds: string[] = [];
   if (decision === "open") {
     const changed = await prisma.orders.updateMany({
       where: {
@@ -258,7 +269,10 @@ export const applyClosedDisputeWrites = async (
           data: { refundStatus: won ? null : "disputed", updatedAt: now },
         },
       );
-      if (claimed.count === 1) blockedOrders.push(disputed.id);
+      if (claimed.count === 1) {
+        blockedOrders.push(disputed.id);
+        blockedOrderIds.push(disputed.id);
+      }
     }
     blockedCount = blockedOrders.length;
   }
@@ -287,7 +301,7 @@ export const applyClosedDisputeWrites = async (
     synced.push({ id: disputed.id, sellerId: disputed.shop?.sellerId ?? null });
   }
 
-  return { blocked: blockedCount, synced };
+  return { blocked: blockedCount, blockedOrderIds, synced };
 };
 
 /**

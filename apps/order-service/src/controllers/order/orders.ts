@@ -88,6 +88,7 @@ import {
   applyClosedDisputeWrites,
   markDisputeOrdersWritten,
 } from "../../utils/chargeback-order-writes";
+import { reopenRefundObligationForClearedLoss } from "../../utils/refund-obligation-reopen";
 import {
   chargebackReinstatedDetail,
   readReinstatedWallets,
@@ -2035,7 +2036,7 @@ export const createOrder = async (
       // drift until the repair writes something the handler never would. Their order is
       // the original one and it is load-bearing - the wallet sync is planned from the
       // columns the two writes above it set.
-      const { blocked, synced } = await applyClosedDisputeWrites({
+      const { blocked, blockedOrderIds, synced } = await applyClosedDisputeWrites({
         intentId,
         dispute,
         // Read off `disputeState`, which is the one place this handler maps the provider's
@@ -2072,6 +2073,46 @@ export const createOrder = async (
       // Everything the decision gated has landed, so a throw from here on - the notices, the
       // processed marker - is not a decided-but-unapplied close and must not be queued as one.
       closedDecisionAwaitingWrites = null;
+      // Row 1636. A reinstatement clears the order's refund state and syncs the seller's
+      // wallet, and that was the whole of it: the refund the loss interrupted had nothing to
+      // re-open it, so the buyer kept waiting for money nobody would send. The obligation row
+      // the loss stranded is re-opened here - only for the orders this decision actually
+      // cleared, only when the drain could still close them, and only once per dispute, which
+      // is what the dispute id inside the claim buys.
+      //
+      // This arm is not atomic, and the window is stated rather than papered over. The win
+      // writes above have committed; if this re-open throws, the orders are cleared and the
+      // obligation is still drained, and no redelivery of this event re-derives it - the Redis
+      // marker makes Stripe's retry a no-op. That case is not left to a log line: it goes on
+      // the reconciliation queue, the list a person actually works, and the refund queue owns
+      // it from there. A person re-opens the row and the drain does the rest.
+      if (reinstated && blockedOrderIds.length > 0) {
+        try {
+          const reopened = await reopenRefundObligationForClearedLoss(prisma, {
+            orderIds: blockedOrderIds,
+            disputeId: dispute.id,
+            now,
+          });
+          if (reopened.reopened.length > 0 || reopened.skipped.length > 0) {
+            const sessions = reopened.reopened
+              .map((row) => `${row.sessionId}: ${row.outcome}`)
+              .join(", ");
+            logger.warning(
+              `[stripe] dispute ${dispute.id} reinstated on payment ${intentId}: re-opened the refund obligation for ${reopened.reopened.length} session(s) (${sessions || "none"}), left ${reopened.skipped.length} order(s) alone.`
+            );
+          }
+        } catch (reopenError: any) {
+          logger.error(
+            `[stripe] dispute ${dispute.id} reinstated on payment ${intentId}: the win writes landed but the refund obligation could not be re-opened (${reopenError?.message}). The refund the loss abandoned is still stranded and a person has to pick it up.`
+          );
+          await recordReconciliation({
+            eventId: event.id,
+            intentId,
+            kind: "refund-obligation-reopen-missed",
+            orderIds: blockedOrderIds,
+          });
+        }
+      }
       const total = disputedOrders
         .filter((order) => !DISPUTE_SETTLED_OR_OWED_STATES.has(order.refundStatus ?? ""))
         .reduce((sum, order) => sum + Number(order.total ?? 0), 0);

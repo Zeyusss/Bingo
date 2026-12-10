@@ -26,6 +26,7 @@ import { receiptSweepQuery, receiptSweepWhere } from '../../apps/order-service/s
 // So the wheres are pure exported functions and this file asserts their clause
 // shape without a database. A mocked prisma can never prove what a filter means.
 import { notDeletedOptional, unset } from "../../packages/libs/mongo/unset";
+import { notReopenedFor } from "../../apps/order-service/src/utils/refund-obligation-reopen";
 import {
   recoveryEmailBackoffMs,
   recoveryEmailClaimWhere,
@@ -727,5 +728,26 @@ describe("the arms a cancellation carries when it prices a refund", () => {
       cancelRefundPriceArms({ status: "Paid", chargebackLostAt: new Date("2026-01-01T00:00:00Z"), refundedMinor: 0 }),
     ).toEqual([]);
     expect(cancelRefundPriceArms({ status: "Paid", chargebackLostMinor: 25000, refundedMinor: 0 })).toEqual([]);
+  });
+});
+
+// Row 1636. The claim that re-opens a refund obligation after a reversed loss asks whether
+// this dispute has already re-opened the row. `reopenedByDisputeIds` is an array with a
+// default, so a row written before the field existed has it absent - and on Mongo a bare
+// negation matches nothing there. That is the silent shape this file exists for: the claim
+// would match no existing row, the re-open would do nothing, and nothing would say so.
+describe("the re-open claim's already-reopened filter", () => {
+  it("keeps both the absent arm and the not-contains arm", () => {
+    expect(notReopenedFor("dp_1")).toEqual({
+      OR: [
+        { reopenedByDisputeIds: { isSet: false } },
+        { NOT: { reopenedByDisputeIds: { has: "dp_1" } } },
+      ],
+    });
+  });
+
+  it("names the dispute it is asked about, not a fixed one", () => {
+    expect(JSON.stringify(notReopenedFor("dp_2"))).toContain("dp_2");
+    expect(JSON.stringify(notReopenedFor("dp_2"))).not.toContain("dp_1");
   });
 });

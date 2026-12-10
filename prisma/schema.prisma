@@ -1728,6 +1728,13 @@ model refund_obligations {
   // drained | nothing_owed | held, the drain's own answer, kept so a decision
   // that found nothing to do is not read later as one that moved money.
   drainOutcome     String?
+  // Row 1636. A loss can strand this row: the order it would have closed went to
+  // "disputed", the drain found nothing to close, and a reinstated loss is the only event
+  // that can hand the money back. These two record the re-open, and the dispute id is the
+  // idempotency key: a redelivery of the same reinstatement finds its id already in the list
+  // and does nothing, so the arm does not have to remember whether it has run.
+  reopenedAt          DateTime?
+  reopenedByDisputeIds String[] @default([])
 }
 
 // The row a person owes a decision on.
