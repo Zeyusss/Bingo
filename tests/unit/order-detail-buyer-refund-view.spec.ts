@@ -1,0 +1,66 @@
+// What the buyer's order detail is allowed to know about a refund.
+//
+// The buyer's page can only say that part of an order came back if the payload carries
+// a figure for it, and until this view existed the buyer's detail carried no refund
+// amount at all - the seller's view held every one of them. The figure that goes to the
+// buyer is the SETTLED amount, money that actually moved, and only that one: the
+// committed figure can be non-zero while a payout is still pending, and the rest of the
+// seller's view is the shop's business, not the buyer's.
+// The controller's module graph reaches the database client and the queue clients at
+// import time; none of the readers below touch them.
+jest.mock("@packages/libs/prisma", () => {
+  const prisma: any = {};
+  return { __esModule: true, default: prisma, prisma, PrismaClient: class {} };
+});
+
+// The controller's module graph builds a Stripe client at import time, so the key has
+// to exist before the require below; an import statement would be hoisted above this.
+process.env.STRIPE_SECRET_KEY = process.env.STRIPE_SECRET_KEY || "sk_test_placeholder";
+process.env.DATABASE_URL = process.env.DATABASE_URL || "postgresql://u:p@localhost:5432/db";
+
+const {
+  orderDetailLineView,
+  orderDetailSelect,
+  orderListSelect,
+}: typeof import("../../apps/order-service/src/controllers/order/orders") = require("../../apps/order-service/src/controllers/order/orders");
+
+const SELLER_ONLY = [
+  "refundedMinor",
+  "refundSettledBaseMinor",
+  "refundOwedMinor",
+  "refundUnattributedAt",
+];
+
+it("gives the buyer the settled refund figure", () => {
+  expect(orderDetailLineView("buyer").refundSettledMinor).toBe(true);
+  // The select and the response are the same view, so a page cannot read a field the
+  // query never asked for.
+  expect(orderDetailSelect("buyer").refundSettledMinor).toBe(true);
+});
+
+it("gives the buyer's list the same figure, and only that one", () => {
+  const list = orderListSelect() as Record<string, unknown>;
+  expect(list.refundSettledMinor).toBe(true);
+  for (const field of SELLER_ONLY) {
+    expect(list[field]).toBeUndefined();
+  }
+});
+
+it("keeps the seller's other refund figures away from the buyer", () => {
+  const buyer = orderDetailLineView("buyer") as Record<string, unknown>;
+  for (const field of SELLER_ONLY) {
+    expect(buyer[field]).toBeUndefined();
+  }
+  // The committed figure in particular: it counts a decision's reservation, so a
+  // pending payout would read on the buyer's page as money already returned.
+  expect(buyer.refundedMinor).toBeUndefined();
+});
+
+it("leaves the seller's and the admin's views as they were", () => {
+  const seller = orderDetailLineView("seller") as Record<string, unknown>;
+  expect(seller.refundedMinor).toBe(true);
+  expect(seller.refundSettledMinor).toBe(true);
+  const admin = orderDetailLineView("admin") as Record<string, unknown>;
+  expect(admin.refundedMinor).toBe(true);
+  expect(admin.refundSettledMinor).toBeUndefined();
+});

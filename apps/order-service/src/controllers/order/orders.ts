@@ -3664,6 +3664,15 @@ const ORDER_ADMIN_CHARGEBACK_LOSS_VIEW = { chargebackLostAt: true } as const;
 // own record.
 const ORDER_ADMIN_REFUND_VIEW = { refundedMinor: true } as const;
 
+// What the buyer's own page needs to say that part of an order came back. The seven
+// refund states are whole-order words: none of them describes an order that still reads
+// Paid while some of its money has been returned, which is the shape a partial refund
+// leaves behind. The one figure that sentence needs is the SETTLED amount - money that
+// actually moved. `refundedMinor` is not it: it counts a decision's commitment from the
+// moment the decision is made, so a payout still pending would read as money in the
+// buyer's hand before anything moved. No other refund field goes to the buyer.
+const ORDER_BUYER_REFUND_VIEW = { refundSettledMinor: true } as const;
+
 /**
  * The line view the order DETAIL answers with: the audience's own fields, plus
  * the refund figures the seller's page prints, and the bank's loss record and the
@@ -3672,6 +3681,7 @@ const ORDER_ADMIN_REFUND_VIEW = { refundedMinor: true } as const;
  */
 export const orderDetailLineView = (audience: OrderAudience): Record<string, true> => ({
   ...orderLineView(audience),
+  ...(audience === "buyer" ? ORDER_BUYER_REFUND_VIEW : {}),
   ...(audience === "seller" ? ORDER_SELLER_REFUND_VIEW : {}),
   ...(audience === "admin" ? { ...ORDER_ADMIN_CHARGEBACK_LOSS_VIEW, ...ORDER_ADMIN_REFUND_VIEW } : {}),
 });
@@ -3686,10 +3696,18 @@ export const orderDetailSelect = (audience: OrderAudience) => ({
   items: { select: orderItemView(audience) },
 });
 
-/** The list query: one row per order, no line items and no address. */
+/**
+ * The list query: one row per order, no line items and no address.
+ *
+ * The settled refund figure rides here for the buyer's list only - both call sites are
+ * `getUserOrders`, scoped to the signed-in buyer - because a list row that says "Paid"
+ * for an order whose own page shows money back is two answers about one payment. No
+ * other refund field goes to the list.
+ */
 export const orderListSelect = () => ({
   ...ORDER_LINE_VIEW,
   ...ORDER_SESSION_VIEW,
+  ...ORDER_BUYER_REFUND_VIEW,
 });
 
 // The admin order search's buyer and shop: the name the column prints and the

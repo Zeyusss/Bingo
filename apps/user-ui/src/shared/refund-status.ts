@@ -31,6 +31,14 @@ type OrderRefund = {
    */
   refundMethod?: "card" | "cash" | null;
   /**
+   * Money that actually went back to the buyer, in piastres, from the buyer's own
+   * detail payload. Not `refundedMinor`: that counts a decision's commitment from the
+   * moment the decision is made, before any payout moves.
+   */
+  refundSettledMinor?: number | null;
+  /** What the buyer paid for the order, in EGP. The sentence quotes it as the whole. */
+  total?: number | null;
+  /**
    * The case's automatic refund failed. The order can still read Paid with no
    * refund status at all in that case, so this is the only thing on the payload
    * that can carry the line - it is not a fourth refund status.
@@ -192,6 +200,8 @@ export const caseRefusedLabel = (order: OrderRefund): string | null =>
 /** A short label, for the order list. */
 export const refundLabel = (status: RefundStatus): string => refundLabelFor(status);
 
+
+
 /**
  * The refund words for one order, or null when there is nothing true to say about
  * a refund on it.
@@ -213,5 +223,54 @@ export const refundWordsFor = (order: OrderRefund): string | null => {
   if (refused) return refused;
   const refund = refundStatusOf(order);
   if (refund) return refundLabel(refund);
+  if (partialRefundOf(order) !== null) return partialRefundLabel;
   return order?.refundFailed === true ? refundLabel("failed") : null;
 };
+
+/**
+ * How much of a paid order's money has come back, in EGP, or null.
+ *
+ * The gap this fills: a partial refund leaves the order reading Paid with no refund
+ * status, so `refundStatusOf` answers null and the page printed a total and no money
+ * line at all while part of that money was already back with the buyer.
+ *
+ * `refundSettledMinor`, not `refundedMinor`: the committed figure counts a decision's
+ * reservation from the moment the decision is made, so it can be non-zero while
+ * nothing has moved - and this sentence says money came back. The buyer's payloads
+ * carry the settled figure only (ORDER_BUYER_REFUND_VIEW in the order service).
+ *
+ * Null in the three cases where the sentence would be wrong or would duplicate one
+ * already on the page: a cash order (nothing was sent online), a row the seven states
+ * describe (that sentence owns the slot), and a case that refused the refund (the
+ * refusal line is the row's answer, and a money line beside it reads as a second
+ * outcome on the same order).
+ */
+export const partialRefundOf = (order: OrderRefund): number | null => {
+  if (isCashOnDelivery(order.paymentMethod)) return null;
+  if (refundStatusOf(order) !== null) return null;
+  if (caseRefusedLine(order) !== null) return null;
+  const settled = Number(order.refundSettledMinor ?? 0);
+  if (!Number.isFinite(settled) || settled <= 0) return null;
+  // The payload counts piastres and the page prints EGP. Rounding to the piastre keeps
+  // a stray float off a money line, the rule order-payment-summary's toEgp uses.
+  const amount = Math.round(settled) / 100;
+  // A settled figure at the order's total is not part of it: "500.00 EGP of 500.00 EGP
+  // returned to you" is arithmetic on a money line. The allocation path that splits one
+  // provider refund across orders promotes such an order to "refunded" itself
+  // (orders.ts:2559-2582, gated on addedMinor > 0 and every refund id settled), so the
+  // shape that reaches here is the marker-only allocation, whose figure is a case's
+  // reservation and whose status the writer deliberately leaves to the case
+  // (orders.ts:2553-2558). That row needs a whole-order sentence this page does not
+  // have; until it does, silence is better than a fraction that adds up to one.
+  const total = Number(order.total ?? 0);
+  if (Number.isFinite(total) && total > 0 && amount >= total) return null;
+  return amount;
+};
+
+/**
+ * The short label for a list row whose order has money back. Beside `caseRefusedLabel`'s
+ * "No refund" and the states' own labels, because a list that says "Paid" for an order
+ * whose detail page shows money back is two stories about one payment - the same defect
+ * `refundWordsFor` was written to stop.
+ */
+export const partialRefundLabel = "Partially refunded";

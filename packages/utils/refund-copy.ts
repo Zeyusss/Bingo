@@ -255,3 +255,21 @@ export const noRefundSentence = (reason?: string | null): string => {
   return clause ? `${sentence.slice(0, -1)}: ${clause}.` : sentence;
 };
 
+/**
+ * The sentence for money that has come back on an order that still reads Paid.
+ *
+ * The seven refund states are whole-order words, and a partial refund leaves the
+ * order with no refund status at all: part of the money went back and the rest of
+ * the order stands. So this sentence carries the two figures and says nothing about
+ * the order's fate - not cancelled, not returned - because a partial refund decides
+ * neither, and a buyer who reads "cancelled" here stops waiting for the rest.
+ *
+ * Short on purpose. The line above it already says "Total Paid", so "you paid for
+ * this order" repeats it, and the label already says "Refund:", so "has been
+ * refunded" repeats that; on a money line a buyer reads once, every word they have
+ * to parse is a word that can mislead. "Returned" puts the tense where it belongs:
+ * the money has already gone back, not on its way. Both arguments arrive formatted
+ * by the screen's currency helper, so this module stays out of money formatting.
+ */
+export const partialRefundSentence = (settled: string, total: string): string =>
+  `${settled} of ${total} returned to you.`;

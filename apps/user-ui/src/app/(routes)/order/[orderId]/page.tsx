@@ -6,13 +6,14 @@ import { useParams } from "next/navigation";
 import React, { useEffect, useState } from "react";
 import { toast } from "react-hot-toast";
 import { formatEgp } from "@packages/utils/currency";
-import { caseRefusedLine, orderAfterCancel, refundFailedLine, refundLine, refundStatusOf } from "apps/user-ui/src/shared/refund-status";
+import { caseRefusedLine, orderAfterCancel, partialRefundOf, refundFailedLine, refundLine, refundStatusOf } from "apps/user-ui/src/shared/refund-status";
 import {
   REFUSAL_FOLLOW_UP_HREF,
   REFUSAL_FOLLOW_UP_LEAD,
   REFUSAL_FOLLOW_UP_LINK,
   caseCashRefundLineFor,
   orderCashRefundLineFor,
+  partialRefundSentence,
 } from "@packages/utils/refund-copy";
 import { isCashOnDelivery } from "@packages/utils/payment-method";
 import { orderStatusLabel } from "@packages/utils/order-status";
@@ -133,6 +134,11 @@ const page = () => {
   // above, never a replacement for it: a buyer who does have a refund state still
   // has to learn that something failed to record.
   const refundFailure = order ? refundFailedLine(order) : null;
+  // Part of this order's money has come back and the seven states cannot say so: the
+  // order still reads Paid with no refund status, which is exactly what a partial
+  // refund leaves behind. Null unless money actually moved, so this never speaks for
+  // a pending payout.
+  const partialRefund = order ? partialRefundOf(order) : null;
   // Two states the caveat must stay out of, because the line above it already
   // carries the sentence and the caveat is a second Refund paragraph.
   //
@@ -742,6 +748,16 @@ const page = () => {
                   .
                 </>
               )}
+            </span>
+          </p>
+        ) : partialRefund !== null ? (
+          // The gap the states leave: a partial refund, which reads as a paid order.
+          // The sentence carries both figures so the buyer does not have to subtract,
+          // and says nothing about the order's fate - the rest of it still stands.
+          <p>
+            <span className="font-semibold">Refund:</span>{" "}
+            <span className="font-medium">
+              {partialRefundSentence(formatEgp(partialRefund), formatEgp(order.total))}
             </span>
           </p>
         ) : null}
