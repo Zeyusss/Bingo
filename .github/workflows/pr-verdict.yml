@@ -1,0 +1,71 @@
+# Fails a pull request whose body carries no verdict naming the head being merged.
+#
+# #1332 merged with no review and nothing objected: no branch protection, no required
+# check, and the PR body's own conditions were the only gate - a promise in prose. This
+# makes the promise mechanical.
+#
+# It re-fetches the pull request head at check time and compares the verdict against that
+# sha and that commit's tree, never against the one the event payload carried, so a
+# force-push between the event and the check still invalidates a verdict that named the old
+# tree. `edited` is in the trigger list so that adding the verdict line re-runs the check
+# without a new commit.
+#
+# What it compares is the PRE-MERGE head. It cannot see the tree that lands: a rebase-merge
+# rewrites the objects, and a conflict resolved at merge time changes the tree with no
+# re-check. So a green check is evidence that someone wrote a verdict on a pushed tree, not
+# proof about the tree that merges.
+#
+# Until this job is a required status check on the branch, it reports rather than blocks.
+# It is the mechanical half; the other half is marking it required - and that happens only
+# after this has been seen to pass on a good body and fail on a bad one on real pull
+# requests. A required check that has never run is a way to block every merge with a bug.
+#
+# Fork pull requests are out of scope deliberately: this repository takes none, and a fork
+# path that has never run is more likely to block a legitimate contributor than to let a
+# bad merge through. If forks are ever accepted, the refs/pull/<n>/head fetch has to be
+# exercised from a fork before this is trusted - do not assume it works because it reads
+# as though it should.
+name: pr-verdict
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+
+jobs:
+  verdict:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Fetch the pull request head and base as this check will see them
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin \
+            "+refs/pull/${PR_NUMBER}/head:refs/remotes/origin/pr-head" \
+            "+refs/heads/${BASE_REF}:refs/remotes/origin/pr-base"
+      - name: Write the body, the head and the commit list the gate reads
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$PR_BODY" > /tmp/pr-body.txt
+          git rev-parse refs/remotes/origin/pr-head > /tmp/pr-head.txt
+          git rev-parse "refs/remotes/origin/pr-head^{tree}" > /tmp/pr-head-tree.txt
+          git rev-list refs/remotes/origin/pr-base..refs/remotes/origin/pr-head > /tmp/pr-commits.txt
+          echo "head being merged: $(cat /tmp/pr-head.txt) (tree $(cat /tmp/pr-head-tree.txt))"
+          echo "commits in this pull request: $(wc -l < /tmp/pr-commits.txt)"
+      - name: The verdict must name the head being merged
+        run: |
+          set -euo pipefail
+          node scripts/pr-verdict-gate.mjs \
+            --body-file /tmp/pr-body.txt \
+            --head "$(cat /tmp/pr-head.txt)" \
+            --head-tree "$(cat /tmp/pr-head-tree.txt)" \
+            --commits-file /tmp/pr-commits.txt
