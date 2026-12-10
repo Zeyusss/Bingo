@@ -24,13 +24,14 @@
 // the shop owes.
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
-  default: { orders: { findMany: jest.fn() } },
+  default: { orders: { findMany: jest.fn() }, ledger_entries: { findFirst: jest.fn() } },
 }));
 
 import prisma from "@packages/libs/prisma";
 import { orderMoneyOf } from "@packages/utils/order-money";
 import { earningEntryFor } from "@packages/utils/seller-ledger";
-import { paidDirectlyToSellerMinor } from "../../apps/order-service/src/utils/seller-ledger-write";
+import { platformFeeMinorUnits, splitSessionFee } from "@packages/utils/platform-fee";
+import { feeUnknownForShop, paidDirectlyToSellerMinor } from "../../apps/order-service/src/utils/seller-ledger-write";
 
 // Shop A's order: 10.00 charged after a 990.00 coupon, carrying 50.00 of the session's
 // fee, so its share is larger than its own charge.
@@ -117,5 +118,137 @@ describe("an order that earned normally", () => {
     const entry = earningEntryFor(ordinaryOrder() as any);
     expect(entry!.direction).toBe("credit");
     expect(entry!.amountMinor).toBe(4750);
+  });
+});
+
+// The session the issue was measured on, driven through the arithmetic the checkout uses
+// rather than through shares typed by hand.
+//
+// The carry is in the tree since 010e07d8: a share larger than the order's charge reaches
+// the ledger as a debit. What was never pinned is the seam the issue warns about - "do not
+// clamp the per-order share at the order's own charge: it moves the missing 100 onto the
+// platform silently, still leaves the sum wrong (900 + 0 against 800), and looks right on
+// every screen". A clamp there keeps the session's total balanced, so an assertion on the
+// sum cannot see it: the per-row share and the per-row direction are what fail. Those are
+// the assertions doing the work in the cases below, and the sum is the second check.
+
+const sessionOf = (
+  rows: Array<{ id: string; total: number; discountAmount: number }>,
+  chargeEgp: number,
+  preCouponEgp: number,
+) => {
+  // The checkout's own fee: the rate on the pre-coupon total, capped at the charge.
+  const feeMinor = Math.min(platformFeeMinorUnits(preCouponEgp, 0.1), Math.round(chargeEgp * 100));
+  return { feeMinor, shares: splitSessionFee(rows, feeMinor, preCouponEgp) };
+};
+
+const sessionOrder = (
+  row: { id: string; total: number; discountAmount: number },
+  share: { feeMinor: number },
+  over: Record<string, any> = {},
+) =>
+  smallChargedOrder({
+    id: row.id,
+    total: row.total,
+    discountAmount: row.discountAmount,
+    platformFeeMinor: share.feeMinor,
+    ...over,
+  });
+
+const heldBySignedEntries = (entries: Array<{ direction: string; amountMinor: number } | null>) =>
+  entries.reduce(
+    (sum, entry) => sum + (entry!.direction === "debit" ? -entry!.amountMinor : entry!.amountMinor),
+    0,
+  );
+
+describe("a 100% code on one shop of two", () => {
+  // The issue's own measurement: 2,000.00 of cart before a 1,000.00 code on one shop, so
+  // the buyer pays 1,000.00, the session fee is 200.00, and each shop carries 100.00 of it
+  // because each was worth 1,000.00 before its coupon.
+  const rows = [
+    { id: "order-free", total: 0, discountAmount: 1000 },
+    { id: "order-plain", total: 1000, discountAmount: 0 },
+  ];
+  const { feeMinor, shares } = sessionOf(rows, 1000, 2000);
+
+  it("writes the coded row its whole share rather than clamping it to what the row charged", () => {
+    expect(feeMinor).toBe(20000);
+    expect(shares).toEqual([
+      { id: "order-free", feeMinor: 10000 },
+      { id: "order-plain", feeMinor: 10000 },
+    ]);
+  });
+
+  it("carries the coded row as a debit, and the two rows add up to the money that exists", () => {
+    const entries = rows.map((row, index) => earningEntryFor(sessionOrder(row, shares[index]) as any));
+
+    expect(entries[0]).toMatchObject({
+      entryType: "sale_earning",
+      direction: "debit",
+      amountMinor: 10000,
+    });
+    expect(entries[1]).toMatchObject({
+      entryType: "sale_earning",
+      direction: "credit",
+      amountMinor: 90000,
+    });
+
+    // 1,000.00 collected and 200.00 of fee leaves 800.00 for the shops, which is what the
+    // two rows say once the debit is signed.
+    expect(heldBySignedEntries(entries)).toBe(80000);
+  });
+});
+
+describe("a 100% code on the middle shop of three", () => {
+  // Two rows cannot tell a correct weight from a wrong one: whatever the weights are, the
+  // remainder lands on the last row and the array comes out plausible. Three rows with the
+  // code in the middle can, and the middle row is also where a clamp would hide.
+  const rows = [
+    { id: "a", total: 300, discountAmount: 0 },
+    { id: "z", total: 0, discountAmount: 700 },
+    { id: "c", total: 400, discountAmount: 0 },
+  ];
+  const { feeMinor, shares } = sessionOf(rows, 700, 1400);
+
+  it("gives the coded row its pre-coupon weight of the fee", () => {
+    expect(feeMinor).toBe(14000);
+    expect(shares).toEqual([
+      { id: "a", feeMinor: 3000 },
+      { id: "z", feeMinor: 7000 },
+      { id: "c", feeMinor: 4000 },
+    ]);
+  });
+
+  it("carries the middle row as the debit, and the three rows still add to the money that exists", () => {
+    const entries = rows.map((row, index) => earningEntryFor(sessionOrder(row, shares[index]) as any));
+
+    expect(entries[0]).toMatchObject({ direction: "credit", amountMinor: 27000 });
+    expect(entries[1]).toMatchObject({ direction: "debit", amountMinor: 7000 });
+    expect(entries[2]).toMatchObject({ direction: "credit", amountMinor: 36000 });
+
+    // 700.00 collected less the 140.00 fee.
+    expect(heldBySignedEntries(entries)).toBe(56000);
+  });
+});
+
+describe("the report that hunts a fee nobody recorded", () => {
+  it("does not list a zeroed order whose fee was recorded", async () => {
+    // The second half of the issue: because the fee reader answered null for a zero total,
+    // this report listed a zeroed order as a fee nobody recorded and sent someone after a
+    // repair the order did not need. The control is in the same read, so a report that
+    // simply returned nothing cannot pass this.
+    (prisma as any).ledger_entries.findFirst.mockResolvedValue({
+      createdAt: new Date("2026-12-08T00:00:00Z"),
+    });
+    (prisma as any).orders.findMany.mockResolvedValue([
+      sessionOrder({ id: "o-zero", total: 0, discountAmount: 1000 }, { feeMinor: 100 }),
+      sessionOrder(
+        { id: "o-unrecorded", total: 500, discountAmount: 0 },
+        { feeMinor: 0 },
+        { platformFeeRecordedAt: null },
+      ),
+    ]);
+
+    expect(await feeUnknownForShop("shop-1")).toEqual({ count: 1, orderIds: ["o-unrecorded"] });
   });
 });
