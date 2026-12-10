@@ -42,6 +42,11 @@ jest.mock("@packages/libs/redis", () => ({
       if (store.has(k)) expiresAt.set(k, now() + Number(seconds) * 1000);
       return 1;
     }),
+    ttl: jest.fn(async (k: string) => {
+      const at = expiresAt.get(k);
+      if (at === undefined) return store.has(k) ? -1 : -2;
+      return Math.max(0, Math.ceil((at - now()) / 1000));
+    }),
     del: jest.fn(async (...keys: string[]) => {
       let n = 0;
       for (const k of keys) {
@@ -91,31 +96,145 @@ describe("OTP", () => {
     await expect(verifyUserRegistrationOtp(email, "123456")).rejects.toThrow("Invalid or expired OTP");
   });
 
-  it("counts wrong tries and locks on the third", async () => {
+  it("counts wrong tries and clears the code at the cap", async () => {
     store.set(`otp:default:${email}`, "123456");
-    await expect(verifyUserRegistrationOtp(email, "000000")).rejects.toThrow("2 attempts remaining");
-    await expect(verifyUserRegistrationOtp(email, "000001")).rejects.toThrow("1 attempts remaining");
-    await expect(verifyUserRegistrationOtp(email, "000002")).rejects.toThrow("maximum number of OTP attempts");
-    // The lock lands on the scoped key checkOtpRestrictions reads; the old
-    // unscoped otp_lock:<email> write was dead and nothing enforced it.
-    expect(store.get(`otp_lock:default:${email}:unknown`)).toBe("locked");
+    // Two addresses, because one is now held to its own two wrong guesses and can no
+    // longer walk the code's count to the cap on its own.
+    await expect(verifyUserRegistrationOtp(email, "000000", "default", "1.2.3.4")).rejects.toThrow("2 attempts remaining");
+    await expect(verifyUserRegistrationOtp(email, "000001", "default", "5.6.7.8")).rejects.toThrow("1 attempts remaining");
+    await expect(verifyUserRegistrationOtp(email, "000002", "default", "7.7.7.7")).rejects.toThrow("maximum number of OTP attempts");
+    // The lock lands on the scoped key checkOtpRestrictions reads, for the address
+    // that crossed the cap; the old unscoped otp_lock:<email> write was dead and
+    // nothing enforced it.
+    expect(store.get(`otp_lock:default:${email}:7.7.7.7`)).toBe("locked");
     expect(store.has(`otp:default:${email}`)).toBe(false);
   });
 
   it("the verify lock blocks requesting a fresh code", async () => {
     store.set(`otp:register:${email}`, "123456");
-    for (const wrong of ["000000", "000001", "000002"]) {
-      await expect(
-        verifyUserRegistrationOtp(email, wrong, "register", "1.2.3.4"),
-      ).rejects.toThrow();
-    }
     await expect(
-      checkOtpRestrictions(email, "register", "1.2.3.4"),
-    ).rejects.toThrow("after 30min");
-    // A different visitor of the same inbox is not locked out by the attacker.
+      verifyUserRegistrationOtp(email, "000000", "register", "1.2.3.4"),
+    ).rejects.toThrow("2 attempts remaining");
+    await expect(
+      verifyUserRegistrationOtp(email, "000001", "register", "1.2.3.4"),
+    ).rejects.toThrow("1 attempts remaining");
+    await expect(
+      verifyUserRegistrationOtp(email, "000002", "register", "5.6.7.8"),
+    ).rejects.toThrow("maximum number of OTP attempts");
+    // The lock is on the address that crossed the cap.
     await expect(
       checkOtpRestrictions(email, "register", "5.6.7.8"),
+    ).rejects.toThrow("after 30min");
+    // The address that only spent its own two guesses is not locked out, and a
+    // different visitor of the same inbox is not locked out by the attacker.
+    await expect(
+      checkOtpRestrictions(email, "register", "1.2.3.4"),
     ).resolves.toBeUndefined();
+    await expect(
+      checkOtpRestrictions(email, "register", "9.9.9.9"),
+    ).resolves.toBeUndefined();
+  });
+
+  describe("guesses at a live code", () => {
+    // The attempt counter carries no caller address, and the lock the third wrong
+    // guess sets is written on the guesser's own address key. So three guesses from
+    // anywhere destroyed the code its owner was holding, the guesser was the only
+    // one locked out, and nothing stopped a second round.
+    it("one address cannot clear a live code, however many times it guesses", async () => {
+      store.set(`otp:register:${email}`, "123456");
+
+      for (const wrong of ["000000", "000001", "000002", "000003", "000004"]) {
+        await expect(
+          verifyUserRegistrationOtp(email, wrong, "register", "1.2.3.4"),
+        ).rejects.toThrow();
+      }
+
+      // The code the owner is holding is still there, and still opens the account.
+      expect(store.has(`otp:register:${email}`)).toBe(true);
+      await expect(
+        verifyUserRegistrationOtp(email, "123456", "register", "9.9.9.9"),
+      ).resolves.toBeUndefined();
+    });
+
+    it("the address that spent its guesses cannot spend the code's own allowance", async () => {
+      store.set(`otp:register:${email}`, "123456");
+
+      for (const wrong of ["000000", "000001", "000002", "000003"]) {
+        await expect(
+          verifyUserRegistrationOtp(email, wrong, "register", "1.2.3.4"),
+        ).rejects.toThrow();
+      }
+
+      // Two guesses against the code, not four: the refused ones moved nothing, so
+      // another address's first guess is still the code's third and clears it.
+      await expect(
+        verifyUserRegistrationOtp(email, "000009", "register", "5.6.7.8"),
+      ).rejects.toThrow("maximum number of OTP attempts");
+      expect(store.has(`otp:register:${email}`)).toBe(false);
+    });
+
+    it("a code issued after one was cleared starts at zero attempts", async () => {
+      // The counter got its 300 seconds at the first guess and was never reset when
+      // a code was issued, so the code that replaced a cleared one inherited the
+      // count and died on its first wrong guess.
+      store.set(`otp:register:${email}`, "123456");
+      await expect(
+        verifyUserRegistrationOtp(email, "000000", "register", "1.2.3.4"),
+      ).rejects.toThrow("2 attempts remaining");
+      await expect(
+        verifyUserRegistrationOtp(email, "000001", "register", "1.2.3.4"),
+      ).rejects.toThrow("1 attempts remaining");
+      await expect(
+        verifyUserRegistrationOtp(email, "000002", "register", "5.6.7.8"),
+      ).rejects.toThrow("maximum number of OTP attempts");
+
+      // A fresh code, at an address that never guessed at it.
+      store.set(`otp:register:${email}`, "654321");
+      await expect(
+        verifyUserRegistrationOtp(email, "000000", "register", "5.6.7.8"),
+      ).rejects.toThrow("2 attempts remaining");
+      expect(store.get(`otp:register:${email}`)).toBe("654321");
+    });
+
+    it("a resend does not hand this address a fresh allowance", async () => {
+      // SP 800-63B, Sec. 3.1.3.2: generating a new secret must not reset the failed
+      // count. Otherwise an address clears its own allowance by forcing a resend, and
+      // the send routes are unauthenticated.
+      store.set(`otp:register:${email}`, "123456");
+      await expect(
+        verifyUserRegistrationOtp(email, "000000", "register", "1.2.3.4"),
+      ).rejects.toThrow("2 attempts remaining");
+      await expect(
+        verifyUserRegistrationOtp(email, "000001", "register", "1.2.3.4"),
+      ).rejects.toThrow("1 attempts remaining");
+
+      // The code is gone and a new one was issued to the same address.
+      store.set(`otp:register:${email}`, "654321");
+      await expect(
+        verifyUserRegistrationOtp(email, "000000", "register", "1.2.3.4"),
+      ).rejects.toThrow("Too many incorrect attempts");
+      // The new code is untouched, and another address can still use it.
+      expect(store.get(`otp:register:${email}`)).toBe("654321");
+      await expect(
+        verifyUserRegistrationOtp(email, "654321", "register", "9.9.9.9"),
+      ).resolves.toBeUndefined();
+    });
+
+    it("a correct code still works after this address mistyped twice", async () => {
+      store.set(`otp:register:${email}`, "123456");
+      await expect(
+        verifyUserRegistrationOtp(email, "000000", "register", "1.2.3.4"),
+      ).rejects.toThrow("2 attempts remaining");
+      await expect(
+        verifyUserRegistrationOtp(email, "000001", "register", "1.2.3.4"),
+      ).rejects.toThrow("1 attempts remaining");
+
+      // What the caller holds is not refused for having been careless: the
+      // per-address limit bounds wrong guesses, not attempts.
+      await expect(
+        verifyUserRegistrationOtp(email, "123456", "register", "1.2.3.4"),
+      ).resolves.toBeUndefined();
+    });
   });
 
   it("a code for one purpose cannot be used at another", async () => {

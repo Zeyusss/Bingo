@@ -159,11 +159,44 @@ export const trackOtpRequests = async (
 
 const MAX_OTP_ATTEMPTS = 3;
 
+// One address may not spend a code's whole allowance. After this many wrong guesses
+// from the same address it is refused before the code's own count moves, so a single
+// caller cannot clear a code however many times it asks, and the refusal costs the
+// code nothing. A correct guess is never refused by this: the limit bounds wrong
+// guesses, so someone who mistyped twice can still enter the code they were sent.
+const MAX_WRONG_ATTEMPTS_PER_CALLER = 2;
+
 const sameCode = (a: string, b: string) => {
   const hash = (value: string) =>
     crypto.createHash("sha256").update(String(value)).digest();
   return crypto.timingSafeEqual(hash(a), hash(b));
 };
+
+// A code's generation, named by the code itself and not by the address or the clock.
+// Both attempt counters hang off it, so a code issued after this one starts at zero
+// attempts however long the counters for the old one live: the delete of a cleared
+// code cannot be followed by a fresh one that inherits the count and dies on its
+// first wrong guess.
+const otpGeneration = (code: string) =>
+  crypto.createHash("sha256").update(String(code)).digest("hex").slice(0, 16);
+
+const otpFailedAttemptsKey = (
+  scope: string,
+  email: string,
+  generation: string,
+) => `otp_failed_attempts:${scope}:${email}:${generation}`;
+
+// This one deliberately does NOT carry the generation, and its window is longer than a
+// code's life. SP 800-63B, Sec. 3.1.3.2: "Generating a new authentication secret SHALL
+// NOT reset the failed authentication count" - an address that could clear its own count
+// by forcing a resend would get a fresh allowance per code, and the send routes are
+// unauthenticated, so forcing one costs it a send from its own bucket and nothing else.
+const otpCallerAttemptsKey = (scope: string, email: string, ip: string) =>
+  `otp_caller_attempts:${scope}:${email}:${ip || "unknown"}`;
+
+// How long one address's wrong guesses are remembered. Longer than a code lives, so a
+// resend does not hand the same address a new allowance.
+const CALLER_GUESS_WINDOW_SECONDS = 900;
 
 export const verifyUserRegistrationOtp = async (
   email: string,
@@ -181,36 +214,68 @@ export const verifyUserRegistrationOtp = async (
     throw new ValidationError("Invalid or expired OTP");
   }
 
-  // Count the try first, so a burst of parallel guesses is still limited.
-  // Attempts are counted per purpose too: guessing at a registration code
-  // must not burn the victim's live password-reset code.
-  const failedAttemptsKey = `otp_failed_attempts:${scope}:${email}`;
-  const attempts = await redis.incr(failedAttemptsKey);
-  if (attempts === 1) {
-    await redis.expire(failedAttemptsKey, 300);
+  // A correct code is accepted whatever this address has typed before. Counting the
+  // guess before comparing it, as this used to, is what let a wrong guess from one
+  // address move the shared count toward the cap, and what would refuse a code its
+  // owner holds because they had been careless.
+  if (sameCode(cachedOtp, String(otp ?? ""))) {
+    // DEL tells us whether this request is the one that used the code.
+    const used = await redis.del(otpStoreKey);
+    const generation = otpGeneration(cachedOtp);
+    await redis.del(otpFailedAttemptsKey(scope, email, generation));
+    await redis.del(otpCallerAttemptsKey(scope, email, ip));
+    if (used === 0) {
+      throw new ValidationError("Invalid or expired OTP");
+    }
+    return;
   }
 
-  if (!sameCode(cachedOtp, String(otp ?? ""))) {
-    if (attempts >= MAX_OTP_ATTEMPTS) {
-      // Lock the SAME scoped key checkOtpRestrictions reads, so requesting a
-      // fresh code is blocked for 30 minutes after three wrong guesses.
-      await redis.set(otpKey("lock", scope, email, ip), "locked", "EX", 1800);
-      await redis.del(otpStoreKey);
-      throw new ValidationError(
-        "You have exceeded the maximum number of OTP attempts. Please try again after 30 minutes.",
-      );
-    }
+  // The code's own count hangs off the code's generation and expires with the slot, so
+  // a code issued after this one starts at zero attempts. The address's allowance is
+  // deliberately the other way round, for the reason given at otpCallerAttemptsKey.
+  const generation = otpGeneration(cachedOtp);
+  const failedAttemptsKey = otpFailedAttemptsKey(scope, email, generation);
+  const callerAttemptsKey = otpCallerAttemptsKey(scope, email, ip);
+  // The code's own count lives as long as the code; the address's allowance spans
+  // resends. sendOtp is the only writer of this slot and every claim carries EX 300, so
+  // this read is the code's remaining life; the floor of one second only bites in the
+  // race where the slot went between the read and here, and in that race the code it
+  // counts is already gone.
+  const counterTtl = Math.max(await redis.ttl(otpStoreKey), 1);
+
+  // This address's own allowance first: a caller that has spent it is refused here,
+  // before the code's count moves, so it never reaches the cap below and never
+  // clears anything. The attempt is counted before it is judged, so a burst of
+  // parallel guesses from one address cannot all slip under it.
+  const callerAttempts = await redis.incr(callerAttemptsKey);
+  if (callerAttempts === 1) {
+    await redis.expire(callerAttemptsKey, CALLER_GUESS_WINDOW_SECONDS);
+  }
+  if (callerAttempts > MAX_WRONG_ATTEMPTS_PER_CALLER) {
     throw new ValidationError(
-      `Incorrect OTP. ${MAX_OTP_ATTEMPTS - attempts} attempts remaining.`,
+      "Too many incorrect attempts at this code from here. Enter the code that was sent to you.",
     );
   }
 
-  // DEL tells us whether this request is the one that used the code.
-  const used = await redis.del(otpStoreKey);
-  await redis.del(failedAttemptsKey);
-  if (used === 0) {
-    throw new ValidationError("Invalid or expired OTP");
+  // Then the code's own count, which is what a code can never exceed from anywhere:
+  // attempts are counted per purpose too, so guessing at a registration code must not
+  // burn the victim's live password-reset code.
+  const attempts = await redis.incr(failedAttemptsKey);
+  if (attempts === 1) {
+    await redis.expire(failedAttemptsKey, counterTtl);
   }
+  if (attempts >= MAX_OTP_ATTEMPTS) {
+    // Lock the SAME scoped key checkOtpRestrictions reads, so requesting a fresh code
+    // is blocked for 30 minutes after the code has been cleared.
+    await redis.set(otpKey("lock", scope, email, ip), "locked", "EX", 1800);
+    await redis.del(otpStoreKey);
+    throw new ValidationError(
+      "You have exceeded the maximum number of OTP attempts. Please try again after 30 minutes.",
+    );
+  }
+  throw new ValidationError(
+    `Incorrect OTP. ${MAX_OTP_ATTEMPTS - attempts} attempts remaining.`,
+  );
 };
 
 // Returns whether a mail actually went out. A refusal (the address already holds a
