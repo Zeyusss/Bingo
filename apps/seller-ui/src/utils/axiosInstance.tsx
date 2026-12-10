@@ -3,7 +3,7 @@ import { requestManager, RequestOptions } from './requestManager';
 import { refreshRecoveryMessage, refreshWasRefused } from '@packages/utils/http/refresh-outcome';
 import { clearSessionRecoveryNotice, setSessionRecoveryNotice } from './session-recovery';
 import { CSRF_HEADER, csrfHeadersFor, isCsrfFailure, withCsrfRetry } from '@packages/libs/auth/csrf-client';
-import { claimReauthReplay, reauthReasonOf, requestReauth } from './reauth-prompt';
+import { claimReauthReplay, markReauthDeclined, reauthReasonOf, requestReauth } from './reauth-prompt';
 
 
 declare module 'axios' {
@@ -151,6 +151,10 @@ axiosInstance.interceptors.response.use(
     if (claimReauthReplay(error, originalRequest)) {
       const confirmed = await requestReauth(reauthReasonOf(error));
       if (confirmed) return axiosInstance(originalRequest);
+      // Declined: the refusal has been answered by the seller's own cancel, so the caller
+      // must not report it as an error beside the prompt that just closed.
+      markReauthDeclined(error);
+      return Promise.reject(error);
     }
 
     const is401 = error.response?.status === 401;

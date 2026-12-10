@@ -78,3 +78,19 @@ export const settleReauth = (confirmed: boolean): void => {
 
 /** Read-only view, for the interceptor's own checks and for a spec. */
 export const reauthPromptIsOpen = (): boolean => state.open;
+
+/**
+ * The seller answered the prompt by declining.
+ *
+ * A refusal the prompt has already answered is not an error to report: the page that made
+ * the call must not put the route's sentence in a toast beside the prompt the seller just
+ * dismissed. Marked on the rejected error so every caller can tell this refusal from one
+ * the seller never saw, without reading the prompt's state after the fact.
+ */
+const DECLINED = "__reauthDeclined";
+
+export const markReauthDeclined = (error: any): void => {
+  if (error && typeof error === "object") error[DECLINED] = true;
+};
+
+export const reauthWasDeclined = (error: any): boolean => Boolean(error?.[DECLINED]);

@@ -41,7 +41,7 @@ jest.mock("@packages/utils/http/refresh-outcome", () => ({
 }));
 
 import "apps/seller-ui/src/utils/axiosInstance";
-import { settleReauth, subscribeReauthPrompt } from "apps/seller-ui/src/utils/reauth-prompt";
+import { reauthWasDeclined, settleReauth, subscribeReauthPrompt } from "apps/seller-ui/src/utils/reauth-prompt";
 
 const responseError = () => {
   const entry = mockHandlers.response[0];
@@ -140,4 +140,30 @@ it("does not open a second prompt when another refusal arrives while the first i
   expect(b.status).toBe("rejected");
   expect(mockInstanceCall).toHaveBeenCalledTimes(1);
   unsubscribe();
+});
+
+// The seller cancels the prompt. The refusal has been answered, so the page that made the
+// call must not report it: the withdrawals page put the route's own sentence in a toast
+// beside the prompt it had just dismissed, and a seller reads that as a page that is stuck.
+it("marks a refusal the seller declined, so the page can stay quiet about it", async () => {
+  const config: any = { url: "/withdrawals/api/seller/withdrawals", method: "post", headers: {} };
+  const pending = responseError()(refusalFor(config));
+  pending.catch(() => {});
+  settleReauth(false);
+
+  const rejected: any = await pending.catch((e: any) => e);
+  expect(reauthWasDeclined(rejected)).toBe(true);
+  expect(mockInstanceCall).not.toHaveBeenCalled();
+});
+
+it("does not mark a refusal the seller never saw, or one that survived a confirmation", async () => {
+  // Never prompted: a second 403 on the same request after a confirmation is a real
+  // refusal, and the page is the only thing that can tell the seller about it.
+  const config: any = { url: "/withdrawals/api/seller/withdrawals", method: "post", headers: {} };
+  const first = responseError()(refusalFor(config));
+  settleReauth(true);
+  await first;
+
+  const second: any = await responseError()(refusalFor(config)).catch((e: any) => e);
+  expect(reauthWasDeclined(second)).toBe(false);
 });

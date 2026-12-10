@@ -24,6 +24,7 @@ import { render, waitFor, cleanup, fireEvent } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { toast } from "react-hot-toast";
 import axiosInstance from "apps/seller-ui/src/utils/axiosInstance";
+import { markReauthDeclined } from "apps/seller-ui/src/utils/reauth-prompt";
 import WithdrawalsPage, {
   cancelToastOf,
   shortfallSentenceOf,
@@ -185,5 +186,68 @@ describe("the withdrawals page toast after a cancel", () => {
       { availableMinor: 120000 + AMOUNT + 200000 },
     );
     expect(text).toBe("Request cancelled.");
+  });
+});
+
+// The other toast on this page. Everything above is about the success toast's claim on the
+// money; this block is about the error toast a money route's re-auth refusal raised after the
+// seller had already answered it by cancelling the password prompt. The interceptor marks the
+// rejection when the prompt's answer is no (markReauthDeclined, reauth-prompt.ts), and the page
+// must not put the route's sentence in a red toast beside the prompt it just closed. Both of the
+// page's money catches are covered here, because the guard is written twice and a fix that
+// reaches one of them is the same defect on the other. It runs on the harness above rather than
+// a second mount, and it imports the real mark so this spec fails if the page ever guards on a
+// flag the interceptor does not set.
+const errorToast = (toast as any).error as jest.Mock;
+const REFUSAL = "Confirm your password before changing where your money is sent.";
+
+const refused = (declined: boolean) => {
+  const error: any = new Error(REFUSAL);
+  error.response = { status: 403, data: { code: "REAUTH_REQUIRED", message: REFUSAL } };
+  if (declined) markReauthDeclined(error);
+  return error;
+};
+
+// `action` picks which of the page's two money calls is refused: the request itself, or the
+// cancel of the row below it.
+const refuseAfter = async (action: "request" | "cancel", declined: boolean) => {
+  const utils = await mount({ availableMinor: 120000 }, { availableMinor: 120000 });
+  http.post.mockImplementation(() => Promise.reject(refused(declined)));
+  if (action === "request") {
+    const input = utils.container.querySelector('input[placeholder="0.00"]') as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "100" } });
+  }
+  const label = action === "request" ? "Request withdrawal" : "Cancel";
+  const button = Array.from(utils.container.querySelectorAll("button")).find(
+    (node) => node.textContent?.trim() === label,
+  );
+  expect(button).toBeTruthy();
+  fireEvent.click(button!);
+  await waitFor(() => expect(http.post).toHaveBeenCalled());
+  // The mutation has settled by here; a toast raised from onError would already be recorded.
+  await new Promise((resolve) => setTimeout(resolve, 50));
+};
+
+describe("a re-auth refusal (REAUTH_REQUIRED) whose password prompt the seller declined", () => {
+  it("raises no error toast on the cancel, because the prompt's answer was already the cancel", async () => {
+    await refuseAfter("cancel", true);
+    expect(errorToast).not.toHaveBeenCalled();
+  });
+
+  it("still raises the page's sentence for a cancel refusal the seller never answered", async () => {
+    await refuseAfter("cancel", false);
+    expect(errorToast).toHaveBeenCalledTimes(1);
+    expect(String(errorToast.mock.calls[0][0])).toBe(REFUSAL);
+  });
+
+  it("raises no error toast on the request itself, which is the screen the seller actually saw", async () => {
+    await refuseAfter("request", true);
+    expect(errorToast).not.toHaveBeenCalled();
+  });
+
+  it("still raises the page's sentence for a request refusal the seller never answered", async () => {
+    await refuseAfter("request", false);
+    expect(errorToast).toHaveBeenCalledTimes(1);
+    expect(String(errorToast.mock.calls[0][0])).toBe(REFUSAL);
   });
 });

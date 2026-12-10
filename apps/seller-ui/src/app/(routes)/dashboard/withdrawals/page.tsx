@@ -2,6 +2,7 @@
 import React, { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "react-hot-toast";
+import { reauthWasDeclined } from "apps/seller-ui/src/utils/reauth-prompt";
 import {
   ArrowUpRight,
   Banknote,
@@ -573,7 +574,11 @@ const WithdrawalsPage = () => {
       queryClient.invalidateQueries({ queryKey: ["seller-wallet"] });
     },
     onError: (error: any) => {
-      toast.error(error?.response?.data?.message ?? "The request was not sent.");
+      // The password prompt answered this refusal; a toast repeating its sentence
+      // beside the prompt the seller just cancelled reads as a page that is stuck.
+      if (!reauthWasDeclined(error)) {
+        toast.error(error?.response?.data?.message ?? "The request was not sent.");
+      }
     },
   });
 
@@ -628,7 +633,9 @@ const WithdrawalsPage = () => {
       );
     },
     onError: (error: any) => {
-      toast.error(error?.response?.data?.message ?? "The request was not cancelled.");
+      if (!reauthWasDeclined(error)) {
+        toast.error(error?.response?.data?.message ?? "The request was not cancelled.");
+      }
     },
   });
 
