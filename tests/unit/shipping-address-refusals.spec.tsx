@@ -179,3 +179,108 @@ it("leaves a rate-limit refusal to the toast and adds nothing to the card", asyn
   await new Promise((resolve) => setTimeout(resolve, 0));
   expect(screen.queryByRole("alert")).toBeNull();
 });
+
+// A refusal that reached the server is not a server the screen could not reach. The
+// fallback used to be one string for both, so a 500 with an empty body - and a 401 -
+// printed "We could not reach the server" over a server that had just answered.
+it("says the server refused the delete when the answer carries no sentence", async () => {
+  http.delete.mockRejectedValue({ response: { status: 500, data: {} } });
+  mount();
+  await screen.findByText("1 Nile St");
+
+  fireEvent.click(actionsOf("1 Nile St").delete);
+
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).toMatch(/refused the delete/);
+  expect(alert.textContent).not.toMatch(/could not reach the server/);
+  // The reload advice belongs to the case where the connection really dropped, so it
+  // is not printed over a server that answered.
+  expect(alert.textContent).not.toMatch(/reload the page/);
+});
+
+it("tells a buyer whose session ended that it ended, and offers the way back in", async () => {
+  // A 401 is the one answer that says what happened to the session. Reloading cannot
+  // fix it - the page comes back the same and the next press fails the same way - so
+  // the card must not advise a reload, and must offer the sign-in instead.
+  http.delete.mockRejectedValue({ response: { status: 401, data: {} } });
+  mount();
+  await screen.findByText("1 Nile St");
+
+  fireEvent.click(actionsOf("1 Nile St").delete);
+
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).toMatch(/session has ended/);
+  expect(alert.textContent).not.toMatch(/could not reach the server/);
+  expect(alert.textContent).not.toMatch(/reload the page/);
+  expect(within(alert).getByRole("link", { name: "Sign in" }).getAttribute("href")).toBe("/login");
+});
+
+it("treats a 403 as a refusal the server made, not as a session that ended", async () => {
+  http.delete.mockRejectedValue({ response: { status: 403, data: {} } });
+  mount();
+  await screen.findByText("1 Nile St");
+
+  fireEvent.click(actionsOf("1 Nile St").delete);
+
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).toMatch(/refused the delete/);
+  expect(alert.textContent).not.toMatch(/could not reach the server/);
+  expect(alert.textContent).not.toMatch(/session has ended/);
+});
+
+// The client retries a 5xx, so the last writer used to win across cards: a slow retry
+// of a delete on one card landed after a delete on another and took the single slot,
+// leaving the card whose refusal carried a real sentence with nothing printed.
+it("keeps each card's refusal in its own slot when a slow answer lands last", async () => {
+  const slow: any = {};
+  const fast: any = {};
+  slow.promise = new Promise((_res, rej) => (slow.reject = rej));
+  fast.promise = new Promise((_res, rej) => (fast.reject = rej));
+  http.delete.mockImplementation((url: string) => (url.includes("a1") ? slow.promise : fast.promise));
+
+  mount();
+  await screen.findByText("1 Nile St");
+
+  fireEvent.click(actionsOf("1 Nile St").delete);
+  fireEvent.click(actionsOf("2 Tahrir St").delete);
+
+  fast.reject(refusal(404, "Address not found or unauthorized"));
+  await waitFor(() =>
+    expect(cardFor("2 Tahrir St").textContent).toMatch(/Address not found or unauthorized/),
+  );
+
+  slow.reject({ response: { status: 500, data: {} } });
+  await waitFor(() => expect(cardFor("1 Nile St").textContent).toMatch(/refused the delete/));
+
+  // Both cards say their own thing: the late answer wrote its own slot and no other.
+  expect(cardFor("2 Tahrir St").textContent).toMatch(/Address not found or unauthorized/);
+  expect(cardFor("2 Tahrir St").textContent).not.toMatch(/refused the delete/);
+});
+
+// And a success on one card must not clear another card's message, which the single
+// slot did on every successful write.
+it("does not let one card's success clear another card's refusal", async () => {
+  const failing: any = {};
+  const succeeding: any = {};
+  failing.promise = new Promise((_res, rej) => (failing.reject = rej));
+  succeeding.promise = new Promise((res) => (succeeding.resolve = res));
+  http.delete.mockImplementation((url: string) =>
+    url.includes("a2") ? failing.promise : succeeding.promise,
+  );
+
+  mount();
+  await screen.findByText("2 Tahrir St");
+
+  fireEvent.click(actionsOf("2 Tahrir St").delete);
+  failing.reject(refusal(404, "Address not found or unauthorized"));
+  await waitFor(() =>
+    expect(cardFor("2 Tahrir St").textContent).toMatch(/Address not found or unauthorized/),
+  );
+
+  fireEvent.click(actionsOf("1 Nile St").delete);
+  succeeding.resolve({ data: { success: true } });
+  await waitFor(() => expect(http.delete).toHaveBeenCalledTimes(2));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+
+  expect(cardFor("2 Tahrir St").textContent).toMatch(/Address not found or unauthorized/);
+});

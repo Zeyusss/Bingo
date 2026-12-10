@@ -3,20 +3,40 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import axiosInstance from "apps/user-ui/src/utils/axiosInstance";
 import { countries } from "apps/user-ui/src/utils/countries";
 import { Plus, X, MapPin, Edit, Trash2 } from "lucide-react";
-import React, { useState } from "react";
+import Link from "next/link";
+import React, { useRef, useState } from "react";
 import { useForm } from "react-hook-form";
 
 // Row 1475. What a buyer reads when one of the address writes fails without an
-// answer to repeat: the request never reached the server, or the answer was lost on
-// the way back, so the screen cannot say whether the write happened. Each one says
-// that rather than claiming nothing changed. A refusal that did reach the server
-// carries its own sentence, and that is what is shown instead.
+// answer to repeat. Three cases, because the screen can tell them apart and used to
+// report all of them as the first:
+//
+//   - no answer at all: the request never reached the server, or the answer was lost on
+//     the way back, so the reload advice is honest and stays;
+//   - the server answered and refused with nothing to repeat - a 500 with an empty
+//     body, a 502, a 400 with an empty body. It was reached, so the screen must not say
+//     it was not, and reloading is still worth a try;
+//   - the session ended (401). That is the one thing a 401 does tell the screen, and it
+//     is the case where reloading cannot help: the page comes back the same and the
+//     next press fails the same way. So the card says the session ended and offers the
+//     way back in, which is the only thing it can honestly do about it.
 const EDIT_NOT_SAVED =
   "We could not reach the server. The address may not have been changed, so reload the page before trying again.";
 const DELETE_MAYBE_DELETED =
   "We could not reach the server. The address may already be deleted, so reload the page before trying again.";
 const DEFAULT_MAYBE_UNCHANGED =
   "We could not reach the server. The default address may not have changed, so reload the page before trying again.";
+const EDIT_REFUSED =
+  "The server refused the change, so the address may not have been changed. Try again.";
+const DELETE_REFUSED =
+  "The server refused the delete, so the address may already be deleted. Try again.";
+const DEFAULT_REFUSED =
+  "The server refused the change, so the default address may not have changed. Try again.";
+const SESSION_ENDED =
+  "Your session has ended, so the request was refused. Sign in again and then retry.";
+
+/** What a failed write prints, and whether the buyer needs a way back in. */
+type RefusalSurface = { text: string; signIn?: boolean };
 
 interface ShippingAddressSectionProps {
   onSelectAddress?: (id: string) => void;
@@ -85,15 +105,50 @@ const ShippingAddressSection: React.FC<ShippingAddressSectionProps> = ({
   // is nothing to repeat. A 429 is left to the interceptor's toast, which already says
   // the request was not sent: a second sentence saying the same thing on a card that
   // has nothing else to say is noise.
-  const refusalSentence = (error: any, fallback: string) => {
+  const refusalSentence = (
+    error: any,
+    fallback: { refused: string; unreachable: string }
+  ): RefusalSurface | null => {
     if (error?.response?.status === 429) return null;
+    const status = error?.response?.status;
     const message = (error?.response?.data as { message?: unknown } | undefined)?.message;
-    return typeof message === "string" && message.trim() ? message.trim() : fallback;
+    // A 401 is the one answer that says what happened to the session, so it is its own
+    // case and it keeps the way back in even when the body carries a sentence: the
+    // server's own words plus a sign-in link is more use than either alone.
+    if (status === 401) return { text: SESSION_ENDED, signIn: true };
+    if (typeof message === "string" && message.trim()) return { text: message.trim() };
+    // Nothing to repeat, so the screen says only what it knows: an error carrying a
+    // response is a server that answered and refused, and one without is a request
+    // that never got an answer.
+    return { text: error?.response ? fallback.refused : fallback.unreachable };
   };
-  // The modal, for an edit that was refused; and the card that was acted on, keyed by
-  // its id so one card's refusal cannot print on another.
-  const [editError, setEditError] = useState<string | null>(null);
-  const [cardError, setCardError] = useState<{ id: string; message: string } | null>(null);
+  // The modal, for an edit that was refused; and one message per card, keyed by the
+  // card's id. One slot for all of them was a last-writer-wins race: the client retries
+  // a 5xx, so a slow retry of a delete on one card landed after a delete on another and
+  // took the slot, leaving the card whose refusal carried a real sentence with nothing
+  // printed and the other one showing a hedge for an action two seconds old. A success
+  // cleared the slot the same way, so it could erase a different card's message.
+  const [editError, setEditError] = useState<RefusalSurface | null>(null);
+  const [cardErrors, setCardErrors] = useState<Record<string, RefusalSurface>>({});
+  // Which request is the latest one per card. A response is only allowed to write a
+  // card's slot if it belongs to that card's most recent request, so a late answer for
+  // an earlier press cannot print over a later one - and the answer to the later press
+  // is the one the buyer is waiting on.
+  const latestRequestByCard = useRef<Record<string, number>>({});
+  const nextRequestSeq = (id: string) => {
+    const next = (latestRequestByCard.current[id] ?? 0) + 1;
+    latestRequestByCard.current[id] = next;
+    return next;
+  };
+  const isLatestRequest = (id: string, seq: number) =>
+    latestRequestByCard.current[id] === seq;
+  const setCardMessage = (id: string, message: RefusalSurface | null) =>
+    setCardErrors((current) => {
+      const next = { ...current };
+      if (message) next[id] = message;
+      else delete next[id];
+      return next;
+    });
 
   const { mutate: editAddressMutate } = useMutation({
     mutationFn: async ({ addressId, ...payload }: any) => {
@@ -101,7 +156,7 @@ const ShippingAddressSection: React.FC<ShippingAddressSectionProps> = ({
       return res.data.address;
     },
     onError: (error: any) => {
-      setEditError(refusalSentence(error, EDIT_NOT_SAVED));
+      setEditError(refusalSentence(error, { refused: EDIT_REFUSED, unreachable: EDIT_NOT_SAVED }));
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["shipping-addresses"] });
@@ -113,16 +168,21 @@ const ShippingAddressSection: React.FC<ShippingAddressSectionProps> = ({
   });
 
   const { mutate: deleteAddress } = useMutation({
-    mutationFn: async (id: string) => {
+    mutationFn: async ({ id }: { id: string; seq: number }) => {
       await axiosInstance.delete(`/api/delete-address/${id}`);
     },
-    onError: (error: any, id: string) => {
-      const message = refusalSentence(error, DELETE_MAYBE_DELETED);
-      setCardError(message ? { id, message } : null);
+    onError: (error: any, { id, seq }) => {
+      if (!isLatestRequest(id, seq)) return;
+      setCardMessage(
+        id,
+        refusalSentence(error, { refused: DELETE_REFUSED, unreachable: DELETE_MAYBE_DELETED })
+      );
     },
-    onSuccess: (_data, id) => {
+    onSuccess: (_data, { id, seq }) => {
       queryClient.invalidateQueries({ queryKey: ["shipping-addresses"] });
-      setCardError(null);
+      // Only this card's slot, and only if this is still its latest request: a success
+      // on one card must not clear a message another card is showing.
+      if (isLatestRequest(id, seq)) setCardMessage(id, null);
       // The caller may be holding this id as the delivery address for a
       // checkout; leaving it selected sent a dead id to the server.
       onAddressDeleted?.(id);
@@ -130,17 +190,20 @@ const ShippingAddressSection: React.FC<ShippingAddressSectionProps> = ({
   });
 
   const { mutate: setDefaultAddress } = useMutation({
-    mutationFn: async (id: string) => {
+    mutationFn: async ({ id }: { id: string; seq: number }) => {
       const res = await axiosInstance.put(`/api/set-default-address/${id}`);
       return res.data;
     },
-    onError: (error: any, id: string) => {
-      const message = refusalSentence(error, DEFAULT_MAYBE_UNCHANGED);
-      setCardError(message ? { id, message } : null);
+    onError: (error: any, { id, seq }) => {
+      if (!isLatestRequest(id, seq)) return;
+      setCardMessage(
+        id,
+        refusalSentence(error, { refused: DEFAULT_REFUSED, unreachable: DEFAULT_MAYBE_UNCHANGED })
+      );
     },
-    onSuccess: () => {
+    onSuccess: (_data, { id, seq }) => {
       queryClient.invalidateQueries({ queryKey: ["shipping-addresses"] });
-      setCardError(null);
+      if (isLatestRequest(id, seq)) setCardMessage(id, null);
     },
   });
 
@@ -244,7 +307,7 @@ const ShippingAddressSection: React.FC<ShippingAddressSectionProps> = ({
                   <button
                     onClick={(event) => {
                       event.stopPropagation();
-                      setDefaultAddress(address.id);
+                      setDefaultAddress({ id: address.id, seq: nextRequestSeq(address.id) });
                     }}
                     className="text-sm text-blue-600 hover:text-blue-800 transition-colors"
                     disabled={address.isDefault}
@@ -263,7 +326,7 @@ const ShippingAddressSection: React.FC<ShippingAddressSectionProps> = ({
                   <button
                     onClick={(event) => {
                       event.stopPropagation();
-                      deleteAddress(address.id);
+                      deleteAddress({ id: address.id, seq: nextRequestSeq(address.id) });
                     }}
                     className="text-gray-400 hover:text-red-600 transition-colors"
                   >
@@ -274,12 +337,17 @@ const ShippingAddressSection: React.FC<ShippingAddressSectionProps> = ({
 
               {/* Row 1475: a delete or set-default the server refused says so on the
                   card it was pressed on, not in a toast that is gone before it is read. */}
-              {cardError && cardError.id === address.id && (
+              {cardErrors[address.id] && (
                 <p
                   role="alert"
                   className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700"
                 >
-                  {cardError.message}
+                  {cardErrors[address.id].text}{" "}
+                  {cardErrors[address.id].signIn && (
+                    <Link href="/login" className="font-medium underline">
+                      Sign in
+                    </Link>
+                  )}
                 </p>
               )}
 
@@ -475,7 +543,12 @@ const ShippingAddressSection: React.FC<ShippingAddressSectionProps> = ({
                   role="alert"
                   className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700"
                 >
-                  {editError}
+                  {editError.text}{" "}
+                  {editError.signIn && (
+                    <Link href="/login" className="font-medium underline">
+                      Sign in
+                    </Link>
+                  )}
                 </p>
               )}
               <div className="flex gap-3 pt-4">
