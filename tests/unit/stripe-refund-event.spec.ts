@@ -673,6 +673,101 @@ describe("charge.refunded", () => {
     expect(db.notifications.create).not.toHaveBeenCalled();
   });
 
+  it("does not mark the orders refunded when the charge reads refunded in full and its only refund failed", async () => {
+    // The shape no case had: a charge whose figure says refunded in full, with a failed
+    // refund as the only thing behind that figure. Every case on this path before this one
+    // put a pending refund there, or a succeeded one, so a predicate that answered "settled"
+    // for failed was never contradicted - the assertion was right and the fixture was absent.
+    // The charge still counts the refund in amount_refunded, because it counted it when
+    // the refund was created - the same window the pending case above is about. The list
+    // now says it failed, so the money never reached the buyer. Read as "not in flight"
+    // that status promoted the orders to refunded, stopped every watcher, and left the
+    // buyer's money with the platform while nobody was looking at the payment.
+    db.orders.findMany.mockResolvedValue([{ ...order, status: "Cancelled" }]);
+    charges.retrieve.mockResolvedValue({
+      id: "ch_1",
+      refunds: { data: [{ id: "re_1", amount: 25000, status: "failed", metadata: {} }], has_more: false },
+    });
+    await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 25000, currency: "egp" });
+
+    const writes = db.orders.updateMany.mock.calls.map((c: any) => c[0]);
+    expect(writes.some((w: any) => w.data?.refundStatus === "refunded")).toBe(false);
+    const orderWrite = writes.find((w: any) => w.data?.refundStatus);
+    expect(orderWrite.data.refundStatus).toBe("pending");
+    // Nothing is recorded as refunded: it is what a case decision caps itself at.
+    expect(orderWrite.data.refundedMinor).toBeUndefined();
+    // The note says what happened and what happens next. It does not send anyone to
+    // confirm the refund at the provider, which is advice for a refund on its way, and it
+    // does not say the retries are spent either: the sweep re-issues this row's refund and
+    // overwrites the note with the provider's last words on every failed attempt, so a
+    // sentence about what to do once they are spent would be advice for a state this
+    // handler cannot see.
+    expect(String(orderWrite.data.refundNote)).toMatch(/did not go through at the provider/i);
+    expect(String(orderWrite.data.refundNote)).toMatch(/refund sweep retries it/i);
+    expect(String(orderWrite.data.refundNote)).not.toMatch(/confirm it at the payment provider/i);
+    expect(String(orderWrite.data.refundNote)).not.toMatch(/another way to pay/i);
+    // The buyer is not told their money is back, because it is not.
+    const buyerNotices = db.notifications.create.mock.calls.filter(
+      (c: any) => c[0].data.title === "Your payment was refunded",
+    );
+    expect(buyerNotices).toHaveLength(0);
+    // And the admin is told the step that works rather than one that cannot.
+    const adminMessage = db.notifications.create.mock.calls
+      .map((c: any) => String(c[0].data.message ?? ""))
+      .join(" ");
+    expect(adminMessage).toMatch(/did not go through at the provider/i);
+    expect(adminMessage).toMatch(/sweep retries a cancelled order/i);
+    expect(adminMessage).not.toMatch(/keeps checking until the provider settles it/i);
+    expect(adminMessage).not.toMatch(/another way to pay/i);
+  });
+
+  it("still marks the orders refunded when a failed refund sits beside a full success", async () => {
+    // The control for the case above, and the reason the gate reads money rather than
+    // statuses: a charge can carry a failed refund for ever and still have every unit of
+    // its money returned by a later refund. A status test would block it for the rest of
+    // its life, which is the false positive reconciliation-sweep.spec.ts:228 exists to
+    // prevent in the queue.
+    db.orders.findMany.mockResolvedValue([{ ...order, status: "Cancelled" }]);
+    charges.retrieve.mockResolvedValue({
+      id: "ch_1",
+      refunds: {
+        data: [
+          { id: "re_bad", amount: 25000, status: "failed", metadata: {} },
+          { id: "re_ok", amount: 25000, status: "succeeded", metadata: {} },
+        ],
+        has_more: false,
+      },
+    });
+    await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 25000, currency: "egp" });
+
+    const writes = db.orders.updateMany.mock.calls.map((c: any) => c[0]);
+    expect(writes.some((w: any) => w.data?.refundStatus === "refunded")).toBe(true);
+  });
+
+  it("parks a paid order on the manual state, with the failed sentence and no confirm-it tail", async () => {
+    // The other half of the same branch. A cancelled order is watched by the
+    // reconciliation job and gets the retry sentence; a paid one is not, so nothing will
+    // pick this refund up again and a person has to settle it. Neither gets the generic
+    // "confirm it at the payment provider" tail: there is nothing at the provider to
+    // confirm on a refund that did not go through.
+    db.orders.findMany.mockResolvedValue([{ ...order, status: "Paid" }]);
+    charges.retrieve.mockResolvedValue({
+      id: "ch_1",
+      refunds: { data: [{ id: "re_1", amount: 25000, status: "failed", metadata: {} }], has_more: false },
+    });
+    await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 25000, currency: "egp" });
+
+    const orderWrite = db.orders.updateMany.mock.calls
+      .map((c: any) => c[0])
+      .find((w: any) => w.data?.refundStatus);
+    expect(orderWrite.data.refundStatus).toBe("manual");
+    expect(String(orderWrite.data.refundNote)).toMatch(
+      /Nothing retries a refund on an order that was not cancelled/i,
+    );
+    expect(String(orderWrite.data.refundNote)).not.toMatch(/confirm it at the payment provider/i);
+    expect(String(orderWrite.data.refundNote)).not.toMatch(/refund sweep retries it/i);
+  });
+
   it("does not count a failed or canceled refund as money returned", async () => {
     // Stripe leaves these out of amount_refunded; counting them here would place
     // money the buyer never got.

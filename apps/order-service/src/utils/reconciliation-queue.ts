@@ -143,14 +143,36 @@ export type MoneyState = "refunded" | "not_taken" | "held" | "unknown";
  *   anything else     a status this code does not know, which is not treated as
  *                     settled either: an unknown answer is not "the money is back".
  *
- * One function, because two readers ask it: the reconciliation queue decides what
- * to escalate from it, and the charge.refunded webhook decides whether an order may
- * be marked refunded from it. Two copies would eventually disagree about a status
- * neither had seen when it was written.
+ * The queue decides what to escalate from this. The charge.refunded webhook asks
+ * `refundSettlementOf` below instead, because "not in flight" is not the same answer
+ * as "the money moved": a failed refund is settled and never arrived, and reading it
+ * as settled is how money the buyer never received came to be treated as returned.
+ * The status table is written once here and both readers read it, so a status neither
+ * of them had seen when it was written cannot be answered two different ways.
  */
 export const refundIsUnsettled = (refund: any): boolean => {
   const status = refund?.status;
   return status !== "succeeded" && status !== "failed" && status !== "canceled";
+};
+
+/** Where a refund's money is: moved, on its way, or never moving. */
+export type RefundSettlement = "moved" | "in_flight" | "not_moved";
+
+/**
+ * The status table above, split where the money question needs it.
+ *
+ * `refundIsUnsettled` answers "is this still holding money", and for that a failed
+ * refund and a succeeded one are the same answer. The promotion gate needs the
+ * different question - did this refund put money back - and for that they are
+ * opposite answers. A status neither reader has seen falls into "in_flight": the
+ * answer that keeps money counted as outstanding rather than the one that marks it
+ * returned.
+ */
+export const refundSettlementOf = (refund: any): RefundSettlement => {
+  const status = refund?.status;
+  if (status === "succeeded") return "moved";
+  if (status === "failed" || status === "canceled") return "not_moved";
+  return "in_flight";
 };
 
 export const moneyStateOfCharge = (charge: any, refunds: any[]): MoneyState => {

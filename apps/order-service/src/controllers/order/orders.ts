@@ -24,7 +24,11 @@ import { heldUnitsByProduct, releaseReservation } from "../../utils/stock-reserv
 import { couponLimitRefusal, giveBackCouponUse, retakeCouponUse } from "../../utils/coupon-claim";
 import { redemptionAlreadyRecorded, redemptionDedupeKey } from "../../utils/coupon-redemption";
 import { settledMarkerFor, settledMinorOf } from "../../utils/order-refund-record";
-import { recordReconciliation, refundIsUnsettled } from "../../utils/reconciliation-queue";
+import {
+  recordReconciliation,
+  refundIsUnsettled,
+  refundSettlementOf,
+} from "../../utils/reconciliation-queue";
 import { unset } from "@packages/libs/mongo/unset";
 import { closeSupersededExpiryWorkItem } from "../../utils/order-expiry-escalation";
 import {
@@ -2204,7 +2208,32 @@ export const createOrder = async (
             .map((refund: any) => String(refund?.status ?? "unknown"))
         ),
       ];
-      const settledInFull = fullyRefunded && refundsNow !== null && unsettledStatuses.length === 0;
+      // Failed and canceled refunds, the statuses no provider will settle: the money did
+      // not move and will not move by itself. They are not in `unsettledStatuses`, which
+      // is why the gate below cannot be a test on that list.
+      const failedStatuses = [
+        ...new Set(
+          (refundsNow ?? [])
+            .filter((refund: any) => refundSettlementOf(refund) === "not_moved")
+            .map((refund: any) => String(refund?.status ?? "unknown"))
+        ),
+      ];
+      // Money, not statuses. The charge's figure is what Stripe says came back, and this
+      // gate opens when the refunds that actually moved cover it. Counting statuses
+      // instead marked the orders refunded on a charge whose only refund had failed -
+      // "not in flight" read as "settled" - and the money never reached the buyer. The
+      // money test also keeps the shape that made the queue's own case necessary
+      // (reconciliation-sweep.spec.ts:228): a charge whose failed refund was followed by
+      // a full success still settles, because the succeeded refunds cover it.
+      const movedRefundMinor = (refundsNow ?? [])
+        .filter((refund: any) => refundSettlementOf(refund) === "moved")
+        .reduce((sum: number, refund: any) => sum + Math.round(Number(refund?.amount ?? 0)), 0);
+      // An empty list is left as it was: this change is about a refund the list does
+      // contain and that did not move, not about the charge whose list arrived empty.
+      const settledInFull =
+        fullyRefunded &&
+        refundsNow !== null &&
+        (refundsNow.length === 0 || movedRefundMinor >= Math.round(refundedMinor));
 
       if (settledInFull) {
         // Every order on the payment was refunded in full, so each one's own total
@@ -2306,6 +2335,22 @@ export const createOrder = async (
         // finish, and the order is blocked from shipping either way. refundedMinor
         // is deliberately not written - it is what a case decision caps itself at,
         // and the money has not moved.
+        // A refund that did not go through is not a refund on its way, and what happens to
+        // it next depends on who is watching the row. A cancelled order's row is the one the
+        // refund sweep selects: settlePendingRefund asks refundAlreadyIssued with no options,
+        // so processRefund takes its repair arm and issues the refund again on the same card
+        // under a repair idempotency key, and the day-old branch hands the payment to a person
+        // if that keeps failing. A refund on an order that was not cancelled has no sweep
+        // behind it, so a person is the only thing that will settle it.
+        //
+        // Neither sentence says "contact the buyer for another way to pay". That is the
+        // advice for the state after the retries are spent, and nothing here can tell that
+        // state from the first failure - the sweep overwrites this note with the provider's
+        // last words on each failed attempt, and prefixes what survives when it hands over.
+        const failedWhy = (watched: boolean) =>
+          watched
+            ? `A refund on this payment did not go through at the provider (${failedStatuses.join(", ")}), so the money has not reached the buyer. The refund sweep retries it on its backoff, and a payment it keeps failing on comes to a person with this note attached.`
+            : `A refund on this payment did not go through at the provider (${failedStatuses.join(", ")}), so the money has not reached the buyer. Nothing retries a refund on an order that was not cancelled, so a person has to settle this payment.`;
         const why =
           refundsNow === null
             ? "Stripe reports this payment refunded in full, but its refund list could not be read, so the money is not recorded as back."
@@ -2348,9 +2393,15 @@ export const createOrder = async (
             },
             data: {
               refundStatus: watchedByTheJob ? "pending" : "manual",
-              refundNote: watchedByTheJob
-                ? why
-                : `${why} A person has to confirm it at the payment provider before this order is settled.`,
+              // The "confirm it at the provider" tail is for a refund that is still on its
+              // way. A refund that did not go through has nothing at the provider to
+              // confirm, so it gets the sentence that names what will actually happen to it.
+              refundNote:
+                failedStatuses.length > 0
+                  ? failedWhy(watchedByTheJob)
+                  : watchedByTheJob
+                    ? why
+                    : `${why} A person has to confirm it at the payment provider before this order is settled.`,
               ...(owesNothingYet
                 ? {
                     refundOwedMinor: Math.max(
@@ -2873,7 +2924,14 @@ export const createOrder = async (
 
       const detail = settledInFull
         ? `Stripe refunded ${amount} ${String(charge.currency ?? "").toUpperCase()} on payment ${intentId}. ${changed.count} order(s) are marked refunded and blocked from shipping.`
-        : fullyRefunded
+        : fullyRefunded && failedStatuses.length > 0
+          ? // A refund that did not go through is not waiting on anything, but it is not
+            // finished either: the sweep re-issues a cancelled order's refund under a repair
+            // key and hands the payment over after a day if that keeps failing, while a
+            // refund on an order that was not cancelled has nothing behind it. Said as what
+            // happens rather than as advice for a state this handler cannot see.
+            `Stripe reports ${amount} ${String(charge.currency ?? "").toUpperCase()} refunded in full on payment ${intentId}, but a refund on it did not go through at the provider (${failedStatuses.join(", ")}), so the money has not reached the buyer. ${confirmedByAPerson > 0 ? `${confirmedByAPerson} order(s) are in the refund queue for a person. ` : ""}No order is marked refunded, and all of them are blocked from shipping. The refund sweep retries a cancelled order's refund and hands the payment to a person after a day if it keeps failing; a refund on an order that was not cancelled has nothing retrying it.`
+          : fullyRefunded
           ? `Stripe reports ${amount} ${String(charge.currency ?? "").toUpperCase()} refunded in full on payment ${intentId}, but ${refundsNow === null ? "its refund list could not be read" : `the refund is still ${unsettledStatuses.join(", ")}`}. ${settledByTheJob > 0 ? `${settledByTheJob} cancelled order(s) are waiting on the reconciliation job, which keeps checking until the provider settles it. ` : ""}${confirmedByAPerson > 0 ? `${confirmedByAPerson} order(s) are in the refund queue for a person to confirm at the provider. ` : ""}No order is marked refunded, and all of them are blocked from shipping.`
           : placedOn.length > 0
           ? `Stripe refunded ${amount} of the ${expected} this payment was worth (payment ${intentId}), and it is recorded across order ${placedOn.join(", ")}, in proportion to what each order was worth. That is less than the payment's total, so no order is marked refunded and a case can still refund what is left.${unplacedSentence}${markedUnattributed ? " The payment is marked unattributed, so a case on it is on hold until someone clears the mark." : ""}`
