@@ -200,8 +200,6 @@ export const caseRefusedLabel = (order: OrderRefund): string | null =>
 /** A short label, for the order list. */
 export const refundLabel = (status: RefundStatus): string => refundLabelFor(status);
 
-
-
 /**
  * The refund words for one order, or null when there is nothing true to say about
  * a refund on it.
@@ -262,8 +260,12 @@ export const partialRefundOf = (order: OrderRefund): number | null => {
   // reservation and whose status the writer deliberately leaves to the case
   // (orders.ts:2553-2558). That row needs a whole-order sentence this page does not
   // have; until it does, silence is better than a fraction that adds up to one.
+  // A total that is missing or zero cannot support "X of Y": the sentence would read
+  // "X of 0 returned to you". Unreachable through ORDER_LINE_VIEW today, because total is
+  // in the buyer's projection, but a payload without it must not become arithmetic.
   const total = Number(order.total ?? 0);
-  if (Number.isFinite(total) && total > 0 && amount >= total) return null;
+  if (!Number.isFinite(total) || total <= 0) return null;
+  if (amount >= total) return null;
   return amount;
 };
 

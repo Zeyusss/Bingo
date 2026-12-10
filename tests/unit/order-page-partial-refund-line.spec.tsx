@@ -130,6 +130,18 @@ it("says nothing when no money has moved", async () => {
   expect(screen.queryByText(/Refund:/)).toBeNull();
 });
 
+// A payload with no total cannot support "X of Y": the sentence would read "150 EGP of
+// 0 EGP returned to you". total is in the buyer's projection today, so this is a guard,
+// not a live shape.
+it("says nothing when the order has no total to quote", async () => {
+  route({ ...partlyRefunded, total: 0 });
+
+  render(<OrderPage />);
+
+  await waitFor(() => expect(screen.getByText("Total Paid")).toBeTruthy());
+  expect(screen.queryByText(/returned to you/)).toBeNull();
+});
+
 it("says nothing about a cash order, whose money never went online", async () => {
   route({ ...partlyRefunded, paymentMethod: "Cash on delivery" });
 

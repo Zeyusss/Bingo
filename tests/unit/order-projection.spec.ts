@@ -195,6 +195,17 @@ const BUYER_KEYS = [
   "total",
 ].sort();
 
+// Row 1718: the one refund figure the buyer's page reads, and the reason it is that one.
+//
+// A partial refund leaves the order reading Paid with no refundStatus, so the buyer's
+// page has nothing to describe the money that came back and printed a total and silence.
+// The figure it is given is the SETTLED amount - money that actually moved - and not
+// refundedMinor, which counts a decision's commitment from the moment the decision is
+// made: handed that one, the page would say money came back before any had. It is a
+// separate list rather than a member of BUYER_KEYS because STAFF_KEYS is derived from
+// BUYER_KEYS and the admin's detail deliberately does not carry it.
+const BUYER_REFUND_KEYS = ["refundSettledMinor"];
+
 const STAFF_KEYS = BUYER_KEYS.filter(
   (key) =>
     key !== "sessionId" &&
@@ -288,7 +299,7 @@ describe("the order a buyer gets", () => {
   it("is exactly the fields the buyer's page renders", async () => {
     const order = await runDetail("user");
 
-    expect(Object.keys(order).sort()).toEqual(BUYER_KEYS);
+    expect(Object.keys(order).sort()).toEqual([...BUYER_KEYS, ...BUYER_REFUND_KEYS].sort());
   });
 
   it("says the refund was cash when the settlement row exists, and that it failed when the case says so", async () => {
@@ -450,9 +461,21 @@ describe("the order a seller gets", () => {
     expect(order.refundOwedMinor).toBe(25000);
   });
 
-  it("does not hand the refund figures to the buyer, and hands the admin only the committed one", async () => {
+  // Row 1718 moved one word of this policy on purpose, so it is restated rather than
+  // loosened: the buyer gets the settled figure and none of the other refund figures,
+  // the seller gets the whole list, and the admin keeps the committed one. Deleting this
+  // case instead would let the next patch hand the buyer refundedMinor - the field that
+  // counts a commitment as money already moved - with nothing to stop it.
+  it("gives the buyer the settled figure and no other refund figure, and hands the admin only the committed one", async () => {
     const buyer = await runDetail("user");
-    for (const key of SELLER_REFUND_KEYS) expect(buyer).not.toHaveProperty(key);
+    expect(buyer).toHaveProperty("refundSettledMinor");
+    for (const key of SELLER_REFUND_KEYS.filter((key) => key !== "refundSettledMinor")) {
+      expect(buyer).not.toHaveProperty(key);
+    }
+
+    // The seller's page prices all of them, so all of them travel.
+    const seller = await runDetail("seller");
+    for (const key of SELLER_REFUND_KEYS) expect(seller).toHaveProperty(key);
 
     const admin = await runDetail("admin");
     // The loss timestamp and the committed figure are the admin's (row 1354); the settled,
@@ -607,8 +630,12 @@ describe("the buyer's order list", () => {
   it("sends exactly the list fields even when the row is wider", async () => {
     const orders = await runList();
 
+    // refundSettledMinor rides the buyer's list from row 1718: a row that says "Paid"
+    // for an order whose own page shows money back is two answers about one payment, and
+    // the list label needs the figure to know which order that is. No other refund
+    // figure travels on a list.
     expect(Object.keys(orders[0]).sort()).toEqual(
-      ["createdAt", "deliveryStatus", "discountAmount", "estimatedDeliveryAt", "estimatedDeliverySource", "id", "paymentMethod", "refundFailed", "refundStatus", "sessionId", "status", "total"].sort(),
+      ["createdAt", "deliveryStatus", "discountAmount", "estimatedDeliveryAt", "estimatedDeliverySource", "id", "paymentMethod", "refundFailed", "refundSettledMinor", "refundStatus", "sessionId", "status", "total"].sort(),
     );
   });
 });
