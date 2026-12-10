@@ -4,6 +4,7 @@ import { ValidationError, NotFoundError } from "@packages/error-handler";
 import { imagekit } from "@packages/libs/imagekit";
 import { isValidImageBase64 } from "@packages/libs/validation/validateImageBase64";
 import { pathParam } from "@packages/middleware/params";
+import { sliderImageUrlError } from "@packages/utils/slider-image-hosts";
 
 const parseOptionalDate = (value: any, field: string) => {
   if (value === undefined || value === null || value === "") return null;
@@ -15,7 +16,7 @@ const parseOptionalDate = (value: any, field: string) => {
 };
 
 
-const checkSliderFields = (
+export const checkSliderFields = (
   body: any,
 ): string | null => {
   if (
@@ -24,8 +25,14 @@ const checkSliderFields = (
     body.title.length > 150
   )
     return "Title must be 1-150 characters";
-  if (typeof body.imageUrl !== "string" || !body.imageUrl.trim())
-    return "Image URL is required";
+  // Two rules, and they fail differently. "Is it a URL at all" is the same test linkUrl and
+  // buttonUrl below already get, and it is what stops a javascript: value or a bare path being
+  // stored as an image. "Is its host one the storefront can render" is the rule that was
+  // missing entirely: next/image refuses any host outside the storefront's remotePatterns, and
+  // nothing on this path consulted it, so a URL this service accepted could take the home page
+  // down. Both live beside the list itself so a host cannot be added in one place only.
+  const imageError = sliderImageUrlError(body.imageUrl);
+  if (imageError) return imageError;
   if (body.description !== undefined && body.description !== null &&
       (typeof body.description !== "string" || body.description.length > 500))
     return "Description must be at most 500 characters";

@@ -900,7 +900,12 @@ const SliderManagement = () => {
                         alt="Slider preview"
                         className="w-full h-full object-cover"
                         onError={(e: any) => {
-                          e.currentTarget.src = "https://images.unsplash.com/photo-1441986300917-64674bd600d8?w=800&h=400&fit=crop";
+                          // A local placeholder, not a remote one. The fallback used to be an
+                          // unsplash URL, which admin-ui's own images.remotePatterns do not
+                          // allow - so the thing that shows when an image fails was itself an
+                          // image this app has no permission to load. The other preview on this
+                          // form already falls back to this file.
+                          e.currentTarget.src = "/placeholder-image.jpg";
                         }}
                       />
                       {formData.title && (
