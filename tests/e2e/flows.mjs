@@ -202,13 +202,21 @@ const expectStatus = (r, ok, label) =>
 // when it happens.
 //
 // The run id is unique per run by construction (every fixture identity above already depends
-// on it), so it seeds the six digits and the counter walks forward from there: two fixtures
-// in one run cannot share a number, whatever else happens. The mix is a multiply-xor rather
-// than a sum, because run ids are milliseconds in base 36 and adjacent runs differ in their
-// last character - a sum leaves two runs a millisecond apart starting a few numbers apart,
-// which is the collision again for any run with more than a handful of fixtures. Measured
-// over forty consecutive run ids, the smallest gap between two runs' starting points is
-// 104,760 in the million these six digits hold.
+// on it), so it seeds the six digits and the counter walks forward from there. That is a
+// guarantee WITHIN a run - every fixture takes a fresh seq, so two fixtures in one run cannot
+// share a number whatever the seed - and a probability ACROSS runs, not a guarantee: two runs
+// whose seeds land within about five of each other collide, at roughly k squared over two
+// million for k fixtures, which is about what the draw it replaces costs. The mix is a
+// multiply-xor rather than a sum, because run ids are milliseconds in base 36 and adjacent
+// runs differ in their last character, so a sum starts them a few numbers apart - the
+// collision again, for any run with more than a handful of fixtures.
+//
+// No figure here, deliberately. Over the forty consecutive run ids in the 8-10 December log
+// the smallest gap between two runs' starting points was 104,760, but that is an observation
+// about that sample rather than a property of the mix: resampled at one-minute spacing the
+// same measurement finds gaps of ten, and two thousand run ids a minute apart produce two
+// identical starting points. A number that reads as a guarantee is the thing this comment is
+// here to stop people believing.
 const phoneStart = (() => {
   let h = 0x811c9dc5;
   for (const ch of String(run)) {
