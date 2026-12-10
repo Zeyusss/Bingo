@@ -35,6 +35,11 @@ jest.mock("@packages/libs/prisma", () => ({
       deleteMany: jest.fn().mockResolvedValue({ count: 1 }),
       findFirst: jest.fn().mockResolvedValue(null),
     },
+    // Row 1636: the reinstatement arm re-opens the session's refund obligation, which reads
+    // the cases opened on the eligible orders and claims the obligation row. Both are on the
+    // double so the arm can run rather than fail into its catch and record a missed re-open.
+    order_cases: { findMany: jest.fn().mockResolvedValue([]) },
+    refund_obligations: { updateMany: jest.fn() },
     users: { findUnique: jest.fn(), findFirst: jest.fn() },
     notifications: { create: jest.fn() },
     // Row 1455: the reinstatement notice is built from what the wallet holds, so the
@@ -53,6 +58,14 @@ jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
 }));
 // The seller's wallet is the third thing a contradicting closed event must not touch.
 // Every other export of the writer stays real; only the sync is a spy.
+// Row 1636: the re-open claims the obligation row and then hands it to the drain. The drain
+// has its own spec; what these cases are about is whether the arm runs and what it writes, so
+// only the drain is a spy and the eligibility predicate beside it stays real.
+jest.mock("../../apps/order-service/src/utils/refund-obligations", () => ({
+  ...jest.requireActual("../../apps/order-service/src/utils/refund-obligations"),
+  drainRefundObligationBySession: jest.fn(async () => ({ outcome: "queued" })),
+}));
+
 jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
   ...jest.requireActual("../../apps/order-service/src/utils/seller-ledger-write"),
   syncSellerLedgerQuietly: jest.fn(),
@@ -108,6 +121,11 @@ beforeEach(() => {
   cache.set.mockResolvedValue("OK");
   db.orders.findMany.mockResolvedValue([order]);
   db.orders.updateMany.mockResolvedValue({ count: 1 });
+  // The event writer's courtesy read, back to the module mock's own default. clearAllMocks
+  // keeps implementations, so a case that says "this fact is already on the log" would
+  // otherwise hand that answer to every case after it - and a close that reads its own
+  // event as already recorded claims nothing.
+  db.order_events.findUnique.mockResolvedValue(null);
   db.users.findFirst.mockResolvedValue({ id: "admin-1" });
   // No dispute record yet, unless a case says what the row already holds. Set here rather
   // than in the module mock: clearAllMocks drops the calls but not the implementation, so
@@ -125,6 +143,9 @@ beforeEach(() => {
   db.chargeback_disputes.updateMany.mockImplementation(async (args: any) => ({
     count: args?.where?.orderId ? 1 : 0,
   }));
+  // The obligation claim matches the drained row it names. A case that wants the claim to
+  // miss answers zero itself.
+  db.refund_obligations.updateMany.mockResolvedValue({ count: 1 });
 });
 
 // An order already refunded on this payment keeps that state, and so does one
@@ -1683,5 +1704,70 @@ describe("chargeback_opened on the order's own log", () => {
     await run("charge.dispute.created", { id: "dp_9", payment_intent: "pi_1", amount: 25000, currency: "egp" });
 
     expect(db.order_events.create).not.toHaveBeenCalled();
+  });
+});
+
+// Row 1636. The re-open itself has its own spec; what nothing covered was the call site - the
+// arm in orders.ts that decides whether it runs at all. Deleting that arm, or dropping the
+// `reinstated` half of its condition, left every chargeback suite green, so the cut was
+// unverified at the one point where it acts.
+describe("a reinstatement re-opens the refund obligation the loss stranded (row 1636)", () => {
+  // A pending order with a session, which is what the drain can close: the arm's own
+  // eligibility read has to admit it, or these cases would pass on an empty list rather than
+  // on the arm.
+  const pendingOrder = {
+    id: "o1",
+    total: 250,
+    status: "pending_payment",
+    refundStatus: null,
+    sessionId: "cs_1",
+    shop: { sellerId: "seller-1" },
+  };
+
+  const claim = () => db.refund_obligations.updateMany.mock.calls.map((call: any) => call[0]);
+
+  it("claims the drained obligation row, holds it, and records the dispute that re-opened it", async () => {
+    db.orders.findMany.mockResolvedValue([pendingOrder]);
+
+    await run("charge.dispute.funds_reinstated", {
+      id: "dp_1",
+      payment_intent: "pi_1",
+      status: "lost",
+      amount: 25000,
+      currency: "egp",
+    });
+
+    const claims = claim();
+    expect(claims).toHaveLength(1);
+    expect(claims[0].where).toMatchObject({ sessionId: "cs_1", status: "drained" });
+    expect(claims[0].data).toMatchObject({
+      status: "held",
+      reopenedByDisputeIds: { push: "dp_1" },
+    });
+    expect(claims[0].data.reopenedAt).toBeInstanceOf(Date);
+  });
+
+  it("does not re-open anything on a loss, even with an order the drain's own criteria admit", async () => {
+    // The row here is left as the read returns it, so the order still looks closeable when the
+    // loss is applied. That is deliberate: it makes the case about the arm's `reinstated`
+    // condition rather than about the store. In a real store the loss also writes
+    // refundStatus "disputed", which refundCloseable does not admit - a second defence, and
+    // the reason this one has to be pinned here or it is untested.
+    db.orders.findMany.mockResolvedValue([pendingOrder]);
+
+    await run("charge.dispute.closed", {
+      id: "dp_1",
+      payment_intent: "pi_1",
+      status: "lost",
+      amount: 25000,
+    });
+
+    expect(claim()).toHaveLength(0);
+    // And the arm did not even reach the eligibility read: no second orders read carrying the
+    // drain's own status filter, which is the first thing the re-open does.
+    const eligibilityReads = db.orders.findMany.mock.calls.filter((call: any[]) =>
+      JSON.stringify(call[0]?.where ?? {}).includes("pending_payment"),
+    );
+    expect(eligibilityReads).toHaveLength(0);
   });
 });

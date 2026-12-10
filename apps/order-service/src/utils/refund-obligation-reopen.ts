@@ -1,0 +1,154 @@
+import {
+  drainRefundObligationBySession,
+  refundCloseable,
+} from "./refund-obligations";
+import { noCaseHoldsTheMoney } from "./case-rules";
+
+// Row 1636. A loss can leave a refund with no path back, and this is the path.
+//
+// The shape of the hole: a session's refund obligation is drained when the drain closes the
+// session's orders into a queued refund. If a chargeback takes the money first, the order's
+// refund state becomes "disputed" and the drain writes nothing to it. `charge.dispute.
+// funds_reinstated` is then the only event that hands the money back - it clears the order's
+// refund state to null (chargeback-order-writes.ts:258) and syncs the seller's wallet - and
+// it stops there: nothing re-opens the obligation row and nothing re-runs the drain, so the
+// buyer's refund that the loss interrupted is never sent.
+//
+// So this re-opens the row and lets the drain price it. It adds no refund path: the drain is
+// the same function a case decision and the lifecycle job call, and it is the only thing here
+// that closes an order or queues a refund.
+//
+// Why the drain on a re-opened row is not a second credit for the same money: the seller-side
+// ledger writes are keyed once per dispute. A loss writes a `chargeback_loss` debit under
+// `order:<id>:chargeback:<disputeId>`, the reinstatement writes a `chargeback_won` credit under
+// the same key with `:won`, for the debit actually recorded rather than the face value of the
+// refund. The drain itself writes no ledger row and no provider request; only when the buyer's
+// refund settles does the settle path write its `sale_reversal` debit, which reduces the sale
+// earning and does not repay the chargeback credit.
+//
+// Why it is idempotent by construction rather than guarded by a flag: the claim below only
+// matches a row that is still `drained` AND whose `reopenedByDisputeIds` does not already carry
+// this dispute. A redelivery of the same reinstatement finds its id there and writes nothing.
+// Eligibility is not "drained and still unrefunded" - that would select an order whose refund
+// is already queued and waiting on the provider, and it would select an order the drain left
+// alone last time (a cased one, or one a guarded write refused) and re-open it on every
+// delivery. It is bound to the orders this decision actually cleared, and to the drain's own
+// criteria on those orders.
+
+/**
+ * "This session's obligation has not already been re-opened for this dispute."
+ *
+ * Two arms, because on Mongo a field that was never written is absent rather than empty and
+ * Prisma does not match a negation against an absent field (packages/libs/mongo/unset.ts).
+ * `reopenedByDisputeIds` is defaulted on new writes, so the absent rows are exactly the ones
+ * written before the field existed - and a drained row from before tonight is precisely what a
+ * reinstatement is here to rescue. One arm alone would make this cut a no-op on every
+ * obligation that already exists, which is the failure mode that file is written about: the
+ * query runs, matches nothing, and the feature silently does nothing.
+ */
+export const notReopenedFor = (disputeId: string) => ({
+  OR: [
+    { reopenedByDisputeIds: { isSet: false } },
+    { NOT: { reopenedByDisputeIds: { has: disputeId } } },
+  ],
+});
+
+export type ReopenResult = {
+  /** The sessions whose obligation this call re-opened, and what the drain said. */
+  reopened: Array<{ sessionId: string; outcome: string }>;
+  /** The orders this call left alone, and why, so a reader is not left to infer it. */
+  skipped: Array<{ orderId: string; why: string }>;
+};
+
+export const reopenRefundObligationForClearedLoss = async (
+  db: any,
+  input: {
+    /** The orders whose refund state this dispute's win cleared. Never a scan. */
+    orderIds: string[];
+    /** The dispute being reinstated. The idempotency key for the re-open. */
+    disputeId: string;
+    now?: Date;
+  },
+): Promise<ReopenResult> => {
+  const now = input.now ?? new Date();
+  const result: ReopenResult = { reopened: [], skipped: [] };
+  const orderIds = [...new Set((input.orderIds ?? []).filter(Boolean))];
+  if (orderIds.length === 0) return result;
+
+  // The drain's own criteria, asked here as well as inside the drain. Here so a session with
+  // nothing the drain could close is not re-opened at all: re-opening it would leave a row
+  // that says "held" over money no drain will ever move.
+  const cleared = await db.orders.findMany({
+    where: {
+      id: { in: orderIds },
+      status: { in: ["pending_payment", "abandoned"] },
+      AND: [...noCaseHoldsTheMoney().AND, refundCloseable],
+    },
+    select: { id: true, sessionId: true },
+  });
+  const eligible: Array<{ id: string; sessionId: string }> = (cleared ?? []).filter(
+    (row: any) => row && row.sessionId,
+  );
+  const eligibleIds = new Set(eligible.map((row) => row.id));
+  for (const orderId of orderIds) {
+    if (!eligibleIds.has(orderId)) {
+      result.skipped.push({
+        orderId,
+        why: "the order is not one the drain may close: it is not pending_payment or abandoned, a case holds it, or its refund is already decided",
+      });
+    }
+  }
+
+  // A case that was ever opened on an order keeps it: the drain excludes those too, and a
+  // case's own decision is what settles that order's money.
+  const casedIds = eligible.length
+    ? (
+        await db.order_cases.findMany({
+          where: { orderId: { in: eligible.map((row) => row.id) } },
+          select: { orderId: true },
+        })
+      ).map((row: any) => row.orderId)
+    : [];
+
+  const sessions = new Map<string, string[]>();
+  for (const row of eligible) {
+    if (casedIds.includes(row.id)) {
+      result.skipped.push({
+        orderId: row.id,
+        why: "a case was opened on this order, so its money is the case's to settle",
+      });
+      continue;
+    }
+    sessions.set(row.sessionId, [...(sessions.get(row.sessionId) ?? []), row.id]);
+  }
+
+  for (const sessionId of sessions.keys()) {
+    // The claim. One conditional write decides which delivery re-opens this session, and the
+    // dispute id inside it is what makes a redelivery a no-op rather than a second drain.
+    const claimed = await db.refund_obligations.updateMany({
+      where: {
+        sessionId,
+        status: "drained",
+        ...notReopenedFor(input.disputeId),
+      },
+      data: {
+        status: "held",
+        reopenedAt: now,
+        reopenedByDisputeIds: { push: input.disputeId },
+      },
+    });
+    if (claimed?.count !== 1) {
+      for (const orderId of sessions.get(sessionId) ?? []) {
+        result.skipped.push({
+          orderId,
+          why: "the session's obligation is not a drained row this dispute has not already re-opened",
+        });
+      }
+      continue;
+    }
+    const drained = await drainRefundObligationBySession(db, { sessionId, now });
+    result.reopened.push({ sessionId, outcome: drained.outcome });
+  }
+
+  return result;
+};
