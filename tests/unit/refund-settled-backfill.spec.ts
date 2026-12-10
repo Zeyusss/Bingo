@@ -27,7 +27,11 @@ const {
   STAMP_ENTRY_TYPES,
   QUEUED,
   main,
+  runCli,
 } = require("../../scripts/backfill-refund-settled.js");
+
+import { spawnSync } from "node:child_process";
+import path from "node:path";
 
 const order = (over: any = {}) => ({
   id: "order-1",
@@ -35,19 +39,73 @@ const order = (over: any = {}) => ({
   refundedMinor: 300_00,
   refundSettledMinor: null,
   refundSettledAt: null,
+  // Every live row Prisma hands back carries it, and the read filters on it.
+  isDeleted: false,
   ...over,
 });
 
 const at = new Date("2026-12-05T10:00:00.000Z");
 
-// A client shaped like the two reads and the one write this pass makes. `updateMany`
-// answers one matched row unless a case says otherwise.
+// The read's own clause, applied to a row.
+//
+// A fake that answers `findMany` with whatever rows it was handed exercises no filter, and
+// that is how three mutations of `rowsWhere()` - dropping `refundedMinor: { gt: 0 }`,
+// dropping `isDeleted: false`, and changing the `refunded` literal - survived this whole
+// file. This one applies the clause to the rows, so a row the read should not return changes
+// what the pass counts, and it throws on a clause it does not understand in full: a filter
+// that changes shape has to fail here rather than pass because the fake stopped looking.
+const matchesClause = (field: string, clause: any, row: any): boolean => {
+  if (field === "OR" || field === "AND") {
+    if (!Array.isArray(clause)) throw new Error(`the fake does not understand ${field}: ${JSON.stringify(clause)}`);
+    const matched = clause.map((arm: any) => matchesWhere(arm, row));
+    return field === "OR" ? matched.some(Boolean) : matched.every(Boolean);
+  }
+  const value = row[field];
+  // The three arms of markerMissingWhere are three different rows, not three spellings of
+  // one: an explicit null, a key that was never written, and the zero the old arithmetic
+  // left. So `field: null` matches the explicit null and `{ isSet: false }` matches the
+  // absent key, and a row carrying neither is what proves the second arm is filtering.
+  if (clause === null) return value === null;
+  if (typeof clause === "object") {
+    // One operator per clause, and only the ones the pass uses. A clause carrying two - the
+    // reviewer's `{ gt: 0, lt: 0 }` is a filter Prisma honours and that matches nothing -
+    // used to apply whichever operator came first and pass. Refusing the shape is the point:
+    // an operator the fake does not apply must not read as an operator it does.
+    const operators = Object.keys(clause);
+    if (operators.length !== 1) {
+      throw new Error(
+        `the fake applies exactly one operator per clause; ${field} carries ${operators.length}: ${JSON.stringify(clause)}`
+      );
+    }
+    const [operator] = operators;
+    if (operator === "gt") return typeof value === "number" && value > clause.gt;
+    if (operator === "isSet") return clause.isSet ? value !== undefined : value === undefined;
+    throw new Error(`the fake does not understand the operator ${operator} on ${field}: ${JSON.stringify(clause)}`);
+  }
+  if (typeof clause === "string" || typeof clause === "number" || typeof clause === "boolean") return value === clause;
+  throw new Error(`the fake does not understand the clause on ${field}: ${JSON.stringify(clause)}`);
+};
+
+// A row whose marker key was never written. `order()` always sets it and `over` can only
+// replace a value, so without this the read's absent arm matches nothing the fake can build.
+const orderWithoutMarker = (over: any = {}) => {
+  const row: any = order(over);
+  delete row.refundSettledMinor;
+  return row;
+};
+
+const matchesWhere = (where: any, row: any): boolean =>
+  Object.entries(where).every(([field, clause]) => matchesClause(field, clause, row));
+
+// A client shaped like the two reads and the one write this pass makes. `findMany` answers
+// from `rows` through the where it was given; `updateMany` answers one matched row unless a
+// case says otherwise.
 const fakeClient = (
   rows: any[],
   movement: any = { createdAt: at },
   updateMany = jest.fn(async () => ({ count: 1 }))
 ) => ({
-  orders: { findMany: jest.fn(async () => rows), updateMany },
+  orders: { findMany: jest.fn(async ({ where }: any) => rows.filter((row) => matchesWhere(where, row))), updateMany },
   ledger_entries: { findFirst: jest.fn(async () => movement) },
   $disconnect: jest.fn(async () => undefined),
 });
@@ -198,6 +256,74 @@ describe("backfill-refund-settled: the guard the write runs under", () => {
   });
 });
 
+describe("backfill-refund-settled: the read is the filter, not the fake", () => {
+  // The pass's own claim is "this reads only settled, undeleted rows with committed money".
+  // These cases hold it to that by driving `main` over a mixed table: every row the read
+  // should not return is one the fake would have handed over before, and it changes the
+  // counts and the report's first line when it gets through.
+  it("reads only settled, undeleted rows with committed money", async () => {
+    const client = fakeClient([
+      order({ id: "order-settled" }),
+      order({ id: "order-zero-committed", refundedMinor: 0 }),
+      order({ id: "order-deleted", isDeleted: true }),
+      order({ id: "order-pending", refundStatus: "pending" }),
+      order({ id: "order-already-marked", refundSettledMinor: 150_00 }),
+    ]);
+    const logged: string[] = [];
+    const result = await main({ apply: false, prisma: client as any, log: (line: string) => logged.push(line) });
+
+    // One row out of five came back, and the report says one.
+    expect(logged[0]).toBe("1 settled order(s) with no settled marker (report only, --apply writes)");
+    expect(result).toEqual({ written: 1, skipped: 0, failed: 0 });
+    expect(logged.some((line) => line.includes("would write order-settled"))).toBe(true);
+
+    // A row the read let through would be named in the log even as a skip, so naming its
+    // absence is naming the filter's work rather than the fixture's silence.
+    const named = logged.join("\n");
+    for (const id of ["order-zero-committed", "order-deleted", "order-pending", "order-already-marked"]) {
+      expect(named).not.toContain(id);
+    }
+  });
+
+  it("writes under the guard only for the row the read returned", async () => {
+    const client = fakeClient([order({ id: "order-settled" }), order({ id: "order-deleted", isDeleted: true })]);
+    const result = await main({ apply: true, prisma: client as any, log: quiet });
+
+    expect(result).toEqual({ written: 1, skipped: 0, failed: 0 });
+    expect(client.orders.updateMany).toHaveBeenCalledTimes(1);
+    const [args] = (client.orders.updateMany as jest.Mock).mock.calls[0];
+    expect(args.where.id).toBe("order-settled");
+  });
+
+  it("reads a row whose marker key was never written, not only one set to null", async () => {
+    // The other half of the absent arm: `{ refundSettledMinor: null }` answers for the
+    // explicit null, and `{ refundSettledMinor: { isSet: false } }` is the only arm that
+    // answers for a row where the key was never written. Without this row that arm is text
+    // in the query that no case can fail.
+    const client = fakeClient([
+      orderWithoutMarker({ id: "order-absent-marker" }),
+      order({ id: "order-priced", refundSettledMinor: 150_00 }),
+    ]);
+    const result = await main({ apply: true, prisma: client as any, log: quiet });
+
+    expect(result).toEqual({ written: 1, skipped: 0, failed: 0 });
+    expect(client.orders.updateMany).toHaveBeenCalledTimes(1);
+    expect((client.orders.updateMany as jest.Mock).mock.calls[0][0].where.id).toBe("order-absent-marker");
+  });
+
+  it("reads a row whose marker is the zero the old arithmetic left, and not a priced one", async () => {
+    const client = fakeClient([
+      order({ id: "order-zero-marker", refundSettledMinor: 0 }),
+      order({ id: "order-priced", refundSettledMinor: 150_00 }),
+    ]);
+    const result = await main({ apply: true, prisma: client as any, log: quiet });
+
+    expect(result).toEqual({ written: 1, skipped: 0, failed: 0 });
+    expect(client.orders.updateMany).toHaveBeenCalledTimes(1);
+    expect((client.orders.updateMany as jest.Mock).mock.calls[0][0].where.id).toBe("order-zero-marker");
+  });
+});
+
 describe("backfill-refund-settled: the pass itself", () => {
   it("writes nothing when it is report-only", async () => {
     const client = fakeClient([order()]);
@@ -286,5 +412,103 @@ describe("backfill-refund-settled: the command line decides whether it writes", 
     const client = fakeClient([order()]);
     await main({ apply: true, prisma: client as any, log: quiet });
     expect(client.orders.updateMany).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("backfill-refund-settled: a command line that is not the documented one is refused", () => {
+  // Every spelling below used to read as "no --apply", so the pass printed
+  // "(report only, --apply writes)" and exited 0 - and a wrapper checking $? called a
+  // typo'd write a successful report. The opposite spellings, `--apply --dryrun` and
+  // `--apply --dry-run=true`, wrote. A refusal has to name the token, because the operator
+  // has to be able to see which character was wrong.
+  const originalArgv = process.argv;
+  afterEach(() => {
+    process.argv = originalArgv;
+  });
+
+  const base = ["node", "scripts/backfill-refund-settled.js"];
+  const typos = ["--apply=true", "--APPLY", "--aply", "-a", "--no-apply", "apply", "--", "--dryrun", "--dry-run=true"];
+
+  const refusal = (argv: string[]) => {
+    try {
+      applyFromArgv(argv);
+    } catch (error: any) {
+      return error;
+    }
+    return null;
+  };
+
+  it.each(typos)("refuses %s and names it", (token) => {
+    const error = refusal([...base, token]);
+    expect(error).not.toBeNull();
+    expect(error.tokens).toEqual([token]);
+    expect(error.message).toContain(JSON.stringify(token));
+  });
+
+  it("refuses a dry run spelled --dryrun even beside --apply, rather than writing", () => {
+    const error = refusal([...base, "--apply", "--dryrun"]);
+    expect(error).not.toBeNull();
+    expect(error.tokens).toEqual(["--dryrun"]);
+    expect(error.message).toContain('"--dryrun"');
+  });
+
+  it("accepts exactly the two documented tokens, in either order", () => {
+    expect(applyFromArgv([...base, "--apply"])).toBe(true);
+    expect(applyFromArgv([...base, "--dry-run"])).toBe(false);
+    expect(applyFromArgv([...base, "--apply", "--dry-run"])).toBe(false);
+    expect(applyFromArgv([...base, "--dry-run", "--apply"])).toBe(false);
+    expect(applyFromArgv(base)).toBe(false);
+  });
+});
+
+describe("backfill-refund-settled: the exit status says whether it wrote", () => {
+  // The reason the whole finding matters: a wrapper reads the process status, not this
+  // module. 0 has to mean "it wrote" and the report has to be a number of its own.
+  const base = ["node", "scripts/backfill-refund-settled.js"];
+  const quietError = () => undefined;
+  const ran = (result: any) => async () => result;
+
+  it("exits 0 when it wrote, 2 when it only reported, 1 when a row failed", async () => {
+    const wrote = await runCli({ argv: [...base, "--apply"], run: ran({ written: 1, skipped: 0, failed: 0 }), log: quiet, error: quietError });
+    const reported = await runCli({ argv: base, run: ran({ written: 1, skipped: 0, failed: 0 }), log: quiet, error: quietError });
+    const failed = await runCli({ argv: [...base, "--apply"], run: ran({ written: 0, skipped: 0, failed: 1 }), log: quiet, error: quietError });
+
+    expect(wrote).toBe(0);
+    expect(reported).toBe(2);
+    expect(failed).toBe(1);
+    // The two a caller has to tell apart are not the same number.
+    expect(reported).not.toBe(wrote);
+  });
+
+  it("hands the parsed apply to the pass, and --dry-run still beats --apply there", async () => {
+    const seen: boolean[] = [];
+    const run = jest.fn(async ({ apply }: { apply: boolean }) => {
+      seen.push(apply);
+      return { written: 0, skipped: 0, failed: 0 };
+    });
+    await runCli({ argv: [...base, "--apply"], run, log: quiet, error: quietError });
+    await runCli({ argv: [...base, "--apply", "--dry-run"], run, log: quiet, error: quietError });
+
+    expect(seen).toEqual([true, false]);
+  });
+
+  it("refuses a typo without running the pass, and says which token", async () => {
+    const run = jest.fn(ran({ written: 1, skipped: 0, failed: 0 }));
+    const said: string[] = [];
+    const code = await runCli({ argv: [...base, "--aply"], run, log: quiet, error: (line: string) => said.push(line) });
+
+    expect(run).not.toHaveBeenCalled();
+    expect(code).toBe(3);
+    expect(said.join("\n")).toContain("--aply");
+  });
+
+  it("exits 3, not 0, when the script itself is run with a typo", () => {
+    // The end-to-end half: the number the shell sees, from the process a wrapper runs.
+    const result = spawnSync(process.execPath, ["scripts/backfill-refund-settled.js", "--aply"], {
+      cwd: path.join(__dirname, "../.."),
+      encoding: "utf8",
+    });
+    expect(result.status).toBe(3);
+    expect(result.stderr).toContain("--aply");
   });
 });

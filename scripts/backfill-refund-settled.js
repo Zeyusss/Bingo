@@ -63,6 +63,21 @@
 // money column does not write because someone ran it to look, and the flag an operator
 // reaches for when they mean to look has to be the one that cannot write.
 //
+// The command line is read strictly. `--apply` and `--dry-run` are the only arguments, and
+// anything else is refused by name, with nothing read and nothing written: `--apply=true`,
+// `--APPLY`, `--aply`, `-a`, `--no-apply`, a bare `apply`, a stray `--`, `--dryrun` and
+// `--dry-run=true` all used to read as "no --apply", so a typo'd write printed
+// "(report only, --apply writes)" and exited 0, and a wrapper checking $? called the typo a
+// successful report. The other way round, `--apply --dryrun` and `--apply --dry-run=true`
+// wrote. Guessing what an operator meant is worse than refusing to guess.
+//
+// The exit status says which of the two ran, so no caller has to read the log to tell them
+// apart:
+//   0  --apply ran and no row failed (it wrote, or there was nothing left to write)
+//   1  a row failed, or the pass itself threw
+//   2  report only: nothing was written
+//   3  the command line was refused: nothing ran
+//
 // Safe to run more than once: the read selects only rows with an absent or zero marker, and
 // every write is guarded on the row still being the one that was read - not deleted, still
 // refunded, the committed total unchanged, the marker still absent or zero, and the stamp
@@ -71,7 +86,7 @@
 //
 // A row that throws does not end the pass: it is counted, named, and the run continues, so
 // the operator gets "what landed" as a number rather than a stack trace over a half-written
-// table. Any failure at all exits non-zero.
+// table. Any failure at all exits 1.
 
 const { PrismaClient } = require("@prisma/client");
 
@@ -170,17 +185,55 @@ const writeWhere = (order, plan = {}) => {
   };
 };
 
+// What the process exits with. 0 and 2 are the pair a wrapper has to tell apart: before this
+// both were 0, so "it wrote" and "it only reported" were the same answer to $?.
+const EXIT_CODES = Object.freeze({ wrote: 0, failed: 1, reported: 2, refused: 3 });
+
+// The only two arguments this script takes. Nothing else is a spelling of either of them.
+const ACCEPTED_ARGUMENTS = ["--apply", "--dry-run"];
+
+/**
+ * The command line, read strictly.
+ *
+ * `argv` is `process.argv`-shaped: its first two entries are the runtime and the script, so
+ * only what follows them is read. A token that is not exactly `--apply` or `--dry-run` is
+ * refused rather than ignored - a mistyped `--apply` must not come back as "no --apply",
+ * because that answer is indistinguishable from a report someone asked for.
+ */
+const parseArgv = (argv = process.argv) => {
+  const tokens = argv.slice(2);
+  const refused = tokens.filter((token) => !ACCEPTED_ARGUMENTS.includes(token));
+  const accepted = tokens.filter((token) => ACCEPTED_ARGUMENTS.includes(token));
+  // `--apply` is the only thing that writes, and `--dry-run` beats it: an operator who asked
+  // to look at the pass gets a report even if both flags are on the same line.
+  return { refused, apply: accepted.includes("--apply") && !accepted.includes("--dry-run") };
+};
+
+/** A refused command line. Carries the tokens, so a caller can name every one of them. */
+class RefusedArgument extends Error {
+  constructor(tokens) {
+    super(
+      `refusing ${tokens.map((token) => JSON.stringify(token)).join(", ")}: ` +
+        `the only arguments are ${ACCEPTED_ARGUMENTS.join(" and ")}`
+    );
+    this.name = "RefusedArgument";
+    this.tokens = tokens;
+  }
+}
+
 /**
  * The pass. `apply` defaults to the command line - true only when `--apply` was passed, so
  * running this script to look at it reports and writes nothing - and `prisma` to a real
  * client; both are parameters so the spec can drive the write path without a database.
+ *
+ * A refused command line throws here rather than answering `false`: a caller that reached
+ * this function with a typo has to see it, and `false` is what the typo used to look like.
  */
-const applyFromArgv = (argv = process.argv) =>
-  // `--apply` is the only thing that writes, and `--dry-run` beats it: an operator who asked
-  // to look at the pass gets a report even if both flags are on the same line. Before this,
-  // `--dry-run` was documented in the header and read by nothing, so the one spelling an
-  // operator reaches for when they mean to look was the one that wrote.
-  argv.includes("--apply") && !argv.includes("--dry-run");
+const applyFromArgv = (argv = process.argv) => {
+  const { refused, apply } = parseArgv(argv);
+  if (refused.length > 0) throw new RefusedArgument(refused);
+  return apply;
+};
 
 const main = async ({ apply = applyFromArgv(), prisma: injected = null, log = console.log } = {}) => {
   const prisma = injected ?? new PrismaClient();
@@ -240,19 +293,43 @@ const main = async ({ apply = applyFromArgv(), prisma: injected = null, log = co
   }
 };
 
+/**
+ * The command line as the process runs it, returning the exit status rather than setting it.
+ *
+ * Split out so the spec can drive the three answers that matter - wrote, reported, refused -
+ * without a database and without a child process: the numbers a wrapper reads are the thing
+ * this finding is about, and a mapping nobody exercises is how they drifted the first time.
+ */
+const runCli = async ({ argv = process.argv, run = main, log = console.log, error = console.error } = {}) => {
+  const { refused, apply } = parseArgv(argv);
+  if (refused.length > 0) {
+    error(`backfill-refund-settled: ${new RefusedArgument(refused).message}`);
+    error("backfill-refund-settled: usage: node scripts/backfill-refund-settled.js [--apply] [--dry-run]");
+    return EXIT_CODES.refused;
+  }
+  try {
+    const { failed } = await run({ apply, log });
+    if (failed > 0) return EXIT_CODES.failed;
+    return apply ? EXIT_CODES.wrote : EXIT_CODES.reported;
+  } catch (error_) {
+    error("backfill-refund-settled failed:", error_);
+    return EXIT_CODES.failed;
+  }
+};
+
 if (require.main === module) {
-  main()
-    .then(({ failed }) => {
-      if (failed > 0) process.exitCode = 1;
-    })
-    .catch((error) => {
-      console.error("backfill-refund-settled failed:", error);
-      process.exitCode = 1;
-    });
+  runCli().then((code) => {
+    process.exitCode = code;
+  });
 }
 
 module.exports = {
   STAMP_ENTRY_TYPES,
+  ACCEPTED_ARGUMENTS,
+  EXIT_CODES,
+  RefusedArgument,
+  parseArgv,
+  runCli,
   applyFromArgv,
   QUEUED,
   markerMissing,
