@@ -364,15 +364,34 @@ const Page = () => {
           </div>
         </section>
 
-        {/* A hand refund is settled here, on the order it belongs to: the queue
-            refuses these rows on purpose and sends a person to the order. */}
-        {order.refundStatus === "manual_pending" && (
-          <CaseRefundPanel
-            orderId={order.id}
-            orderRef={`Order #${order.id.slice(-6)}`}
-            orderStatus={order.status}
-          />
-        )}
+        {/* The case on this order, whatever the order's own refund state says.
+
+            This used to mount only when the order read "manual_pending", which is the
+            state a case's own decision writes. So the panel appeared for the hand payout
+            and for nothing else, and two kinds of case fell outside it - both of which
+            send a person here:
+
+            - a case the payment provider already refunded, where the order reads
+              "refunded" and only the case route can close it. That is exactly the row
+              the refunds queue links here with "Open the case";
+            - a case still open or waiting on the seller, which is what the escalation
+              notice links to and what the new cases list opens.
+
+            On both, the old condition rendered a page with no case on it, so the link
+            went somewhere that could not do the thing it was sent to do.
+
+            Nothing is assumed by widening it: the panel reads the case itself and draws
+            nothing when the order has none, so an order without a case is unchanged
+            apart from that one read. What the old condition really protected was the
+            panel's own sentences, which described a decided case - an amount already
+            agreed, a refund already recorded - and would have been false on an undecided
+            one. Those sentences now branch on the case's state instead, which is the
+            fact they were standing in for. */}
+        <CaseRefundPanel
+          orderId={order.id}
+          orderRef={`Order #${order.id.slice(-6)}`}
+          orderStatus={order.status}
+        />
 
         <div className="border-t border-gray-800 my-10" />
         <section>
