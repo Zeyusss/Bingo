@@ -344,6 +344,35 @@ describe("the folded money state wins over the column", () => {
     expect(refundStatusOf({ ...card, refundStatus: "manual", state: null })).toBe("manual");
   });
 
+  it("reads every money state that has a buyer sentence, and falls through for the rest", () => {
+    // The table is keyed on MoneyFactState now, so a key that is not a money state does not
+    // compile. This is the other direction, which the type cannot catch: a money state that
+    // has a sentence and is missing from the table falls silently through to the column, and
+    // the buyer reads the column's word on a row whose log says something else. Each pair
+    // below is one member, with the column saying something different on purpose.
+    const WITH_A_SENTENCE = [
+      ["refund_pending", "pending"],
+      ["refunded", "refunded"],
+      ["refund_manual", "manual"],
+      ["refund_unverified", "unverified"],
+      ["disputed", "disputed"],
+    ] as const;
+    for (const [moneyState, expected] of WITH_A_SENTENCE) {
+      expect([
+        moneyState,
+        refundStatusOf({ ...card, refundStatus: "manual", state: { moneyState } }),
+      ]).toEqual([moneyState, expected]);
+    }
+    // The two that deliberately do not: a partial's sentence needs both amounts, and "paid"
+    // is not a money fact to voice at all.
+    expect(
+      refundStatusOf({ ...card, refundStatus: "manual", state: { moneyState: "partly_refunded" } }),
+    ).toBe("manual");
+    expect(refundStatusOf({ ...card, refundStatus: "manual", state: { moneyState: "paid" } })).toBe(
+      "manual",
+    );
+  });
+
   it("falls through for a partial, whose sentence needs both amounts and is built elsewhere", () => {
     expect(
       refundStatusOf({ ...card, refundStatus: "pending", state: { moneyState: "partly_refunded" } })

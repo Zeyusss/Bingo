@@ -10,6 +10,7 @@
 // money back.
 
 import { isCashOnDelivery } from "@packages/utils/payment-method";
+import type { MoneyFactState } from "@packages/utils/order-state";
 import {
   HELD_FOR_YOUR_CASE_LABEL,
   UNVERIFIED_CASE_HOLD,
@@ -98,14 +99,32 @@ type OrderRefund = {
  * `partly_refunded` is absent on purpose: the partial sentence needs both amounts and
  * is built by the status view, not by this reader, so a partial falls through to the
  * column rather than printing a full-refund sentence with the amount missing.
+ *
+ * Keyed on `MoneyFactState` and partial, so this is a list of named states rather than a
+ * `Record<string, ...>`: a money state added to the fold and not decided here is a key that
+ * still compiles, and a key that is not a money state at all is a compile error. The old
+ * `Record<string, RefundStatus>` was neither - it accepted any string and silently answered
+ * nothing for a state nobody had thought about, which is the shape that lets a new money
+ * state reach the buyer's page as the column's word.
  */
-const MONEY_STATE_TO_REFUND_STATE: Record<string, RefundStatus> = {
+const MONEY_STATE_TO_REFUND_STATE: Partial<Record<MoneyFactState, RefundStatus>> = {
   refund_pending: "pending",
   refund_manual: "manual",
   refunded: "refunded",
   disputed: "disputed",
   refund_unverified: "unverified",
 };
+
+/**
+ * The refund state for a folded money state, or null when this reader has no sentence for it.
+ *
+ * The cast is the one place a string becomes a key: the value arrives from a row, so it can be
+ * anything, and an unknown one answers null - which is the fall-through the caller already
+ * depends on. What the type buys is the table: its keys are money states, and a key that is not
+ * one is a compile error.
+ */
+const refundStateForMoneyState = (moneyState: string | null | undefined): RefundStatus | null =>
+  moneyState ? (MONEY_STATE_TO_REFUND_STATE[moneyState as MoneyFactState] ?? null) : null;
 
 export const refundStatusOf = (order: OrderRefund): RefundStatus | null => {
   if (isCashOnDelivery(order.paymentMethod)) return null;
@@ -119,7 +138,7 @@ export const refundStatusOf = (order: OrderRefund): RefundStatus | null => {
   // The log first. Only the money states that have a buyer sentence are mapped: a
   // folded state this reader cannot voice falls through to the column rather than
   // inventing a word for it.
-  const folded = MONEY_STATE_TO_REFUND_STATE[String(order.state?.moneyState ?? "")];
+  const folded = refundStateForMoneyState(order.state?.moneyState);
   if (folded) return folded;
   const value = order.refundStatus;
   const known: readonly (string | null | undefined)[] = [
