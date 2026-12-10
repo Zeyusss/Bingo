@@ -58,6 +58,7 @@ import {
   disputeWritesSweepWhere,
 } from "../../apps/order-service/src/utils/chargeback-writes-sweep";
 import { providerRefundWrite } from "../../apps/order-service/src/utils/reconciliation-refund-write";
+import { cancelRefundPriceArms } from "../../apps/order-service/src/utils/order-cancel";
 import {
   refundRecordWhere,
   sameNumberAsRead,
@@ -697,5 +698,34 @@ describe("the where a refund record is written with", () => {
       OR: [{ refundSettledMinor: null }, { refundSettledMinor: { isSet: false } }],
     });
     expect(sameNumberAsRead("refundSettledMinor", 0)).toEqual({ refundSettledMinor: 0 });
+  });
+});
+
+describe("the arms a cancellation carries when it prices a refund", () => {
+  // The cancellation writes a queued cap and the base it was measured from, both computed
+  // from the caller's row. The arms that pin them are the only thing stopping a settlement
+  // that lands between the read and the write from leaving a cap priced from a figure the
+  // row has moved past - so the shape has to be asserted, not assumed, and the absence of a
+  // figure has to be spelled the way unset() spells it.
+  it("pins both figures it prices from, in whichever shape the row holds them", () => {
+    expect(cancelRefundPriceArms({ status: "Paid", refundedMinor: 0 })).toEqual([
+      { refundedMinor: 0 },
+      { OR: [{ refundSettledMinor: null }, { refundSettledMinor: { isSet: false } }] },
+    ]);
+    expect(
+      cancelRefundPriceArms({ status: "Paid", refundedMinor: 5000, refundSettledMinor: 2500 }),
+    ).toEqual([{ refundedMinor: 5000 }, { refundSettledMinor: 2500 }]);
+    expect(bareNullArms({ AND: cancelRefundPriceArms({ status: "Paid", refundedMinor: 0 }) })).toEqual([]);
+  });
+
+  // Scoped to the write that prices something. A lost payment's write records nulls and reads
+  // neither figure, and an order that was never paid gets no refund columns at all; an arm
+  // there would refuse a cancellation over a number the write never uses.
+  it("carries no figure arm on a write that prices nothing", () => {
+    expect(cancelRefundPriceArms({ status: "pending_payment", refundedMinor: 0 })).toEqual([]);
+    expect(
+      cancelRefundPriceArms({ status: "Paid", chargebackLostAt: new Date("2026-01-01T00:00:00Z"), refundedMinor: 0 }),
+    ).toEqual([]);
+    expect(cancelRefundPriceArms({ status: "Paid", chargebackLostMinor: 25000, refundedMinor: 0 })).toEqual([]);
   });
 });

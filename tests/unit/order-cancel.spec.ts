@@ -64,7 +64,7 @@ const ITEMS = [{ productId: "p1", quantity: 2 }];
 describe("cancelOrderClaim", () => {
   it("restocks and releases the redemption for an order whose completion ran", async () => {
     const { tx, calls } = fakeTx({ redemptions: [{ id: "r1", couponId: "c1", createdAt: new Date() }] });
-    const order = { id: "o1", status: "Paid", stateVersion: 1, couponCode: "CODE", userId: "u1", total: 450 };
+    const order = { id: "o1", status: "Paid", stateVersion: 1, couponCode: "CODE", userId: "u1", total: 450, refundSettledMinor: null };
 
     const result = await cancelOrderClaim(tx, order, ITEMS, { unitsAlreadyReturned: false });
 
@@ -81,7 +81,7 @@ describe("cancelOrderClaim", () => {
 
   it("restocks nothing and touches no redemption for an order that never completed", async () => {
     const { tx, calls } = fakeTx({ redemptions: [{ id: "r1", couponId: "c1", createdAt: new Date() }] });
-    const order = { id: "o1", status: "pending_payment", stateVersion: 1, couponCode: "CODE", userId: "u1", total: 450 };
+    const order = { id: "o1", status: "pending_payment", stateVersion: 1, couponCode: "CODE", userId: "u1", total: 450, refundSettledMinor: null };
 
     const result = await cancelOrderClaim(tx, order, ITEMS, { unitsAlreadyReturned: true });
 
@@ -98,7 +98,7 @@ describe("cancelOrderClaim", () => {
     // An order row with no buyer on it still names the coupon: the row written for this order is this
     // order's to give back. The allowance below is per buyer and simply does nothing without one.
     const { tx, calls } = fakeTx({ redemptions: [{ id: "r1", couponId: "c1", createdAt: new Date() }] });
-    const order = { id: "o1", status: "Paid", stateVersion: 1, couponCode: "CODE", total: 450 };
+    const order = { id: "o1", status: "Paid", stateVersion: 1, couponCode: "CODE", total: 450, refundSettledMinor: null };
 
     await cancelOrderClaim(tx, order, ITEMS, { unitsAlreadyReturned: false });
 
@@ -112,11 +112,188 @@ describe("cancelOrderClaim", () => {
   it("answers false when the claim lost, before any of the giving back", async () => {
     const { tx, calls } = fakeTx();
     tx.orders.updateMany = async () => ({ count: 0 });
-    const order = { id: "o1", status: "Paid", stateVersion: 1, total: 450 };
+    const order = { id: "o1", status: "Paid", stateVersion: 1, total: 450, refundSettledMinor: null };
 
     const result = await cancelOrderClaim(tx, order, ITEMS, { unitsAlreadyReturned: false });
 
     expect(result).toBe(false);
     expect(calls.filter((c) => c.model === "products")).toHaveLength(0);
+  });
+});
+
+// A row the claim actually reaches, and a fake that evaluates the where against it the way
+// the database would - equality, null, `isSet`, `not`, `in`, the comparisons, AND/OR/NOT,
+// and a throw on a condition it does not know. The fake above records what it was handed;
+// that fake cannot say no, and a guard that cannot be refused by the fake is a guard no case
+// here can prove.
+//
+// What this is for: the cancellation prices the cap it queues (`refundOwedMinor`, the total
+// minus what the row has refunded) and the base it records (`refundSettledBaseMinor`) from
+// the caller's row, so a settlement landing between that read and this write would leave a
+// cap priced from a figure the row has moved past. The arms that pin those two figures are
+// the only thing that stops it, and this is where they are exercised.
+const matches = (where: any, row: Record<string, any>): boolean => {
+  if (where === undefined || where === null) return true;
+  if (typeof where !== "object") throw new Error(`not a where document: ${JSON.stringify(where)}`);
+  const present = (field: string) =>
+    Object.prototype.hasOwnProperty.call(row, field) && row[field] !== null && row[field] !== undefined;
+  const fieldMatches = (field: string, condition: any): boolean => {
+    if (condition === null) return !present(field);
+    if (typeof condition !== "object") return row[field] === condition;
+    for (const [op, value] of Object.entries(condition)) {
+      const actual = row[field];
+      switch (op) {
+        case "isSet":
+          if ((value === true) !== present(field)) return false;
+          break;
+        case "not":
+          if (value === null) {
+            if (!present(field)) return false;
+          } else if (actual === value) return false;
+          break;
+        case "in":
+          if (!(value as any[]).includes(actual)) return false;
+          break;
+        case "lt":
+          if (!(actual < (value as number))) return false;
+          break;
+        case "lte":
+          if (!(actual <= (value as number))) return false;
+          break;
+        case "gt":
+          if (!(actual > (value as number))) return false;
+          break;
+        case "gte":
+          if (!(actual >= (value as number))) return false;
+          break;
+        case "equals":
+          if (actual !== value) return false;
+          break;
+        default:
+          throw new Error(`the fake does not know the condition ${op} on ${field}`);
+      }
+    }
+    return true;
+  };
+  return Object.entries(where).every(([key, condition]) => {
+    if (key === "AND") return (condition as any[]).every((part) => matches(part, row));
+    if (key === "OR") return (condition as any[]).some((part) => matches(part, row));
+    if (key === "NOT") return !matches(condition, row);
+    return fieldMatches(key, condition);
+  });
+};
+
+// The row as the database holds it, and the write that lands on it only when the where
+// answers yes. `data` is applied on success, so a case can read the row afterwards and see
+// exactly what the cancellation wrote.
+const liveRow = (fields: Record<string, any>) => {
+  const row: Record<string, any> = {
+    id: "o1",
+    status: "Paid",
+    deliveryStatus: "Delivered",
+    total: 250,
+    refundStatus: null,
+    stateVersion: 0,
+    chargebackLostAt: null,
+    chargebackLostMinor: null,
+    fundsFrozenAt: null,
+    openCaseId: null,
+    ...fields,
+  };
+  const calls: any[] = [];
+  const tx = {
+    // The claim writes the order through recordOrderEvent, which needs the event model on the
+    // client it is handed: without it the writer refuses rather than writing a status with no
+    // event behind it. Same shape as the module mock above, so a case that reads the courtesy
+    // answer and a case that only cares about the claim both get a working fake.
+    order_events: { findUnique: async () => null, create: async (args: any) => args?.data ?? {} },
+    orders: {
+      // recordOrderEvent reads the row's position before it claims the transition, and asks for
+      // that one column: a fake that answers the whole row would let a select-shaped read pass
+      // here and fail in production, so this answers exactly what was asked for.
+      findUnique: async (args: any) => {
+        if (args?.where?.id !== row.id) return null;
+        return args?.select?.stateVersion ? { stateVersion: row.stateVersion } : { ...row };
+      },
+      updateMany: async (args: any) => {
+        calls.push(args);
+        if (!matches(args.where, row)) return { count: 0 };
+        Object.assign(row, args.data);
+        return { count: 1 };
+      },
+    },
+    products: { updateMany: async () => ({ count: 1 }) },
+    coupon_redemptions: { findMany: async () => [], deleteMany: async () => ({ count: 0 }) },
+    coupon_user_usage: { updateMany: async () => ({ count: 1 }) },
+    discount_codes: { updateMany: async () => ({ count: 1 }) },
+  };
+  return { row, calls, tx };
+};
+
+describe("the cancellation's refund cap, when money moves under it", () => {
+  // The interleave: the caller reads the order, another writer moves the two figures the cap
+  // is priced from, and the cancellation then tries to write. The writer is recordRefundedMinor
+  // (order-refund-record.ts:255), which adds to refundedMinor and moves the settled marker and
+  // does not write refundStatus at all - so the status arm the claim already had cannot see it.
+  // Its cap is the total minus refundedMinor, so a write that lands here queues 250.00 owed on
+  // an order that has already had 60.00 refunded, and writes the settled base back to nothing.
+  it("refuses the claim when a settlement landed between the read and the write", async () => {
+    const { row, tx } = liveRow({ refundedMinor: 0, refundSettledMinor: null });
+    // What the caller read, before the settlement.
+    const order = { id: "o1", status: "Paid", deliveryStatus: "Delivered", total: 250, refundedMinor: 0, refundSettledMinor: null };
+    // The settlement, which is the whole point: the row is a different row now.
+    row.refundedMinor = 6000;
+    row.refundSettledMinor = 6000;
+
+    const result = await cancelOrderClaim(tx, order, ITEMS, { unitsAlreadyReturned: true });
+
+    expect(result).toBe(false);
+    // And nothing was written: the cap is still absent, not 25000.
+    expect(row.refundOwedMinor).toBeUndefined();
+    expect(row.refundStatus).toBeNull();
+  });
+
+  // The other half of the same pin: a row that has not moved still cancels, and its cap is
+  // the figure the row prices - so the arms refuse a stale write without refusing a fresh one.
+  it("queues the cap the row's own figures price when nothing moved", async () => {
+    const { row, tx } = liveRow({ refundedMinor: 6000, refundSettledMinor: 6000 });
+    const order = { id: "o1", status: "Paid", deliveryStatus: "Delivered", total: 250, refundedMinor: 6000, refundSettledMinor: 6000 };
+
+    const result = await cancelOrderClaim(tx, order, ITEMS, { unitsAlreadyReturned: true });
+
+    expect(result).not.toBe(false);
+    expect(row.refundOwedMinor).toBe(19000);
+    expect(row.refundSettledBaseMinor).toBe(6000);
+  });
+
+  // A lost payment's write prices nothing - it records nulls and reads neither figure - so it
+  // must not be refused because a figure moved. Pinning there would refuse a cancellation over
+  // a number the write never uses.
+  it("does not pin the figures a lost payment's write never prices", async () => {
+    const { row, tx } = liveRow({
+      refundedMinor: 0,
+      chargebackLostAt: new Date("2026-01-01T00:00:00Z"),
+      chargebackLostMinor: 25000,
+    });
+    // The caller read the row with the loss on it, which is what makes this write the loss
+    // shape in the first place.
+    const order = {
+      id: "o1",
+      status: "Paid",
+      deliveryStatus: "Delivered",
+      total: 250,
+      refundedMinor: 0,
+      refundSettledMinor: null,
+      chargebackLostAt: new Date("2026-01-01T00:00:00Z"),
+      chargebackLostMinor: 25000,
+    };
+    // A settlement lands here too, and the loss write does not care.
+    row.refundedMinor = 6000;
+
+    const result = await cancelOrderClaim(tx, order, ITEMS, { unitsAlreadyReturned: true });
+
+    expect(result).not.toBe(false);
+    expect(row.refundStatus).toBeNull();
+    expect(row.refundOwedMinor).toBeNull();
   });
 });

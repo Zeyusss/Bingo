@@ -26,7 +26,7 @@ import {
 } from "@packages/utils/reconciliation-chargeback";
 import { noCaseHoldsTheMoney } from "./case-rules";
 import { isCashOnDelivery as isCashOnDeliveryOrder } from "./payment-method";
-import { orderTotalMinor } from "./order-refund-record";
+import { orderTotalMinor, sameNumberAsRead } from "./order-refund-record";
 import { giveBackCouponUse } from "./coupon-claim";
 
 const logger = createLogger("order-service");
@@ -39,6 +39,12 @@ export type CancelableOrder = {
   userId?: string | null;
   total?: number | null;
   refundedMinor?: number | null;
+  // The marker the queued cap is measured from, required and nullable rather than
+  // optional: the arms below pin it, and an optional field would let a caller hand over
+  // an object built from a select that drops the column - the pin would then ask for an
+  // absent column and refuse every paid cancellation, with nothing to catch it at
+  // compile time. Required makes that a type error instead.
+  refundSettledMinor: number | null;
   paymentMethod?: string | null;
   // The loss the close records. Read by the claim because the shape it writes depends on it:
   // a lost payment owes nothing, so the claim must not queue a refund on it.
@@ -90,6 +96,54 @@ export const cancelSafetyArms = (order: {
   // definition of the question, and it is what every unattended close already carries.
   noCaseHoldsTheMoney(),
 ];
+
+/**
+ * The arms a cancellation carries when its write prices a refund.
+ *
+ * The cap it queues (`refundOwedMinor`) is the order total minus what the row has already
+ * refunded, and the base it records (`refundSettledBaseMinor`) is the settled marker that
+ * cap is measured from. Both are computed from the caller's row, and the arms above do not
+ * cover either figure: they pin the status, the delivery step, the absence of a refund, the
+ * chargeback-loss shape and any case holding the money, none of which moves when money is
+ * recorded. So a settlement landing between the caller's read and this write left the
+ * cancellation queueing a cap priced from a figure the row had already moved past - the
+ * buyer told more is owed than is, and the base written back to what it was before the
+ * settlement - which is the same defect the refund-record write carries arms for.
+ *
+ * Only the arm that prices a refund carries them. A lost payment's write records nulls and
+ * reads neither figure, and an order that was never paid gets no refund columns at all;
+ * pinning there would refuse a claim over a figure the write does not use.
+ *
+ * Exported, and pure, so its shape can be asserted without a database: a clause written
+ * inline at the call can only be tested through a fake that is told what to answer, and a
+ * fake that cannot say no is how an arm that binds nothing stays green.
+ */
+/**
+ * Whether this cancellation's write prices a refund at all: a paid order with no loss
+ * recorded on it. One definition, because two places ask it - the arms above, which pin
+ * the figures, and the data spread below, which computes them - and a predicate written
+ * twice is a pair that unpairs silently: edit one side and both still look right alone,
+ * while the write prices figures its where no longer pins.
+ */
+const pricesARefund = (order: {
+  status: string;
+  chargebackLostAt?: Date | string | null;
+  chargebackLostMinor?: number | null;
+}): boolean => order.status === "Paid" && !chargebackLossRecorded(order);
+
+export const cancelRefundPriceArms = (order: {
+  status: string;
+  chargebackLostAt?: Date | string | null;
+  chargebackLostMinor?: number | null;
+  refundedMinor?: number | null;
+  refundSettledMinor?: number | null;
+}): Record<string, any>[] =>
+  pricesARefund(order)
+    ? [
+        sameNumberAsRead("refundedMinor", order.refundedMinor),
+        sameNumberAsRead("refundSettledMinor", order.refundSettledMinor),
+      ]
+    : [];
 
 export type CancelClaimResult = {
   salesRestored: Set<string>;
@@ -152,8 +206,8 @@ export const cancelOrderClaim = async (
   // The loss question belongs to the claim, not only to the route that read the row. A
   // loss landing between the read and this write makes the row a different row, and the
   // shape written below was decided from the one that was read: a row being refunded must
-  // still carry no loss, and a lost row must still carry the loss the decision saw.
-  const lossRecorded = chargebackLossRecorded(order);
+  // still carry no loss, and a lost row must still carry the loss the decision saw. The
+  // question itself is pricesARefund, the one definition the arms above share.
   const defaultGuard = cancelSafetyArms(order);
   const { unitsAlreadyReturned } = options;
   const result = await recordOrderEvent(
@@ -186,7 +240,7 @@ export const cancelOrderClaim = async (
     where: {
       id: order.id,
       status: order.status,
-      AND: [...defaultGuard, ...(options.extraGuard ?? [])],
+      AND: [...defaultGuard, ...cancelRefundPriceArms(order), ...(options.extraGuard ?? [])],
     },
     data: {
       status: "Cancelled",
@@ -197,7 +251,7 @@ export const cancelOrderClaim = async (
       // the full total on a row that was never paid, and for the length of
       // this request a "pending" refund the lifecycle job would act on.
       ...(order.status === "Paid"
-        ? lossRecorded
+        ? !pricesARefund(order)
           ? {
               // The bank already returned this payment when the chargeback was lost, so
               // the cancellation owes nothing. No refund status, no owed amount, and the
@@ -224,12 +278,13 @@ export const cancelOrderClaim = async (
                 orderTotalMinor(order.total) - Math.round(Number(order.refundedMinor ?? 0))
               ),
               // The marker this cap is measured from, taken from the same row the cap's
-              // own refundedMinor comes from, so the two figures are from one instant.
-              // Both callers load the whole order row (orders.ts:5091 and
-              // order-expiry-decision.ts:532, neither with a select), so the column is
+              // own refundedMinor comes from, so the two figures are from one instant -
+              // and both pinned in the where above, so neither can move under the write.
+              // Both callers load the whole order row (cancelOrder's findUnique and the
+              // expiry decision's readOrder, neither with a select), so the column is
               // always there. A cap without a base is priced as though the whole order's
               // history settled against it (row 1300).
-              refundSettledBaseMinor: Math.max(0, Math.round(Number((order as any).refundSettledMinor ?? 0))),
+              refundSettledBaseMinor: Math.max(0, Math.round(Number(order.refundSettledMinor ?? 0))),
             }
         : {}),
       ...(options.extraData ?? {}),
