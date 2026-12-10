@@ -17,6 +17,12 @@ const pages = readdirSync(dir, { withFileTypes: true })
   .map((d) => d.name)
   .sort();
 
+// Keep the guard in one place: both the repository scan and the regression case
+// below execute this exact expression.
+const LEADING_HYPHEN = /<(p|li|h1|h2|h3|h4|strong)\b[^>]*>\s*-/g;
+const findLeadingHyphenTags = (source: string) =>
+  [...source.matchAll(new RegExp(LEADING_HYPHEN.source, "g"))].map((match) => match[1]);
+
 const MARKER_ITEMS = [
   "<li>- Using the Bingo Community</li>",
   "<li>- Forums</li>",
@@ -51,7 +57,7 @@ describe("policy pages do not open a text node with a hyphen", () => {
       const lines = source.split("\n");
       // \s covers the case where the text starts on the line after the tag, which
       // is most of them; a tag cannot contain a ">" so this stays inside one.
-      const pattern = /<(p|li|h4|strong)\b[^>]*>\s*-/g;
+      const pattern = new RegExp(LEADING_HYPHEN.source, "g");
       let match;
       while ((match = pattern.exec(source))) {
         const line = source.slice(0, match.index).split("\n").length;
@@ -60,6 +66,11 @@ describe("policy pages do not open a text node with a hyphen", () => {
       }
     }
     expect(hits).toEqual([]);
+  });
+
+  it("catches a leading hyphen in every heading level used by policy pages", () => {
+    const source = "<h1>-Heading</h1><h2>-Heading</h2><h3>-Heading</h3>";
+    expect(findLeadingHyphenTags(source)).toEqual(["h1", "h2", "h3"]);
   });
 
   it("keeps the seven contents-list items whose dash is their only marker", () => {
