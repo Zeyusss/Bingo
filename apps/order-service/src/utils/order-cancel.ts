@@ -320,14 +320,21 @@ export const cancelOrderClaim = async (
   // deleted, because an undo has to be able to put them back: restoring the
   // order and the stock but not the code left the buyer holding a one-time
   // code they had already spent.
-  const releasedRedemptions: { couponId: string; createdAt: Date }[] = [];
+  // The row id and key travel with it: the undo restores the rows the cancel
+  // released, and it can only do that if it knows which rows they were.
+  const releasedRedemptions: {
+    id: string;
+    couponId: string;
+    createdAt: Date;
+    dedupeKey: string | null;
+  }[] = [];
   if (!unitsAlreadyReturned && couponCode) {
   const rows = await tx.coupon_redemptions.findMany({
     // The route has always matched on the order and the code, not the buyer: a row written for this
     // order is this order's to give back whatever the order row says about who placed it. The buyer is
     // passed to the allowance below, which is per buyer and does nothing without one.
     where: { orderId: order.id, ...(userId ? { userId } : {}) },
-    select: { id: true, couponId: true, createdAt: true },
+    select: { id: true, couponId: true, createdAt: true, dedupeKey: true },
   });
   // One row at a time, so the set given back and released for the undo
   // is the set removed. deleteMany over the whole read set answers with
@@ -335,30 +342,38 @@ export const cancelOrderClaim = async (
   // writer removed between the read and the delete would still be given
   // back and released below. A delete by one id removes at most one row,
   // so a call that reports a row is one row this order gave back.
-  const removedRows: { id: string; couponId: string; createdAt: Date }[] = [];
+  const removedRows: { id: string; couponId: string; createdAt: Date; dedupeKey: string | null }[] = [];
   for (const row of rows) {
     const gone = await tx.coupon_redemptions.deleteMany({ where: { id: row.id } });
     if (Number(gone?.count ?? 0) > 0) removedRows.push(row);
   }
   const removedCount = removedRows.length;
   if (removedCount > 0) {
-    // Same floor as claimAndRestock, for the same reason: the rows an
-    // order holds and the counter it decrements disagree when a legacy
-    // duplicate redemption row exists, and a counter below zero stops
-    // limiting the code. A floor, not a fix - the duplicate row is.
-    const givenBack = await tx.discount_codes.updateMany({
-      where: { discountCode: couponCode, usedCount: { gte: removedCount } },
-      data: { usedCount: { decrement: removedCount } },
-    });
-    if (givenBack.count === 0) {
-      const floored = await tx.discount_codes.updateMany({
-        where: { discountCode: couponCode, usedCount: { lt: removedCount } },
-        data: { usedCount: 0 },
+    // One row, one use, and each use comes off the coupon row that use names -
+    // by id, never by the code text. The text is not an identity: a deleted
+    // code releases its text and a new row can take it, so a decrement that
+    // went by text would take a use off a code this order never used, and the
+    // counter it should have come off would stay high.
+    //
+    // The floor is the same one claimAndRestock keeps, for the same reason: the
+    // rows an order holds and the counter it decrements disagree when a legacy
+    // duplicate redemption row exists, and a counter below zero stops limiting
+    // the code. A floor, not a fix - the duplicate row is.
+    for (const row of removedRows) {
+      const givenBack = await tx.discount_codes.updateMany({
+        where: { id: row.couponId, usedCount: { gte: 1 } },
+        data: { usedCount: { decrement: 1 } },
       });
-      if (floored.count === 0) {
-        logger.warning(
-          `Cancelling order ${order.id}: ${removedCount} redemption row(s) for coupon ${couponCode} were given back, but the counter matched nothing to floor, so it was already zero or the code row is gone.`,
-        );
+      if (givenBack.count === 0) {
+        const floored = await tx.discount_codes.updateMany({
+          where: { id: row.couponId, usedCount: { lt: 1 } },
+          data: { usedCount: 0 },
+        });
+        if (floored.count === 0) {
+          logger.warning(
+            `Cancelling order ${order.id}: redemption row ${row.id} for coupon ${couponCode} (${row.couponId}) was given back, but its counter matched nothing to floor, so it was already zero or the code row is gone.`,
+          );
+        }
       }
     }
     // The allowance gives the use back with the row, or the buyer keeps

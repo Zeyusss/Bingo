@@ -115,10 +115,51 @@ describe("cancelOrder gives the coupon use back for the rows it deleted", () => 
     );
     // One row was deleted, so exactly one use goes back.
     expect(giveBacks).toHaveLength(1);
-    // The code's counter follows the same count.
+    // The code's counter follows the same count, on the coupon row the row
+    // names rather than on the code text: the text can be released by a delete
+    // and taken by another row, and this order never used that one.
     expect(tx.discount_codes.updateMany).toHaveBeenCalledWith({
-      where: { discountCode: "SAVE10", usedCount: { gte: 1 } },
+      where: { id: "code-1", usedCount: { gte: 1 } },
       data: { usedCount: { decrement: 1 } },
     });
+  });
+
+  it("takes the use off the coupon the row names, not off whichever row now holds the text", async () => {
+    // The delete route retires a code by releasing its text, so the same text can
+    // belong to a different row a minute later. A cancel for an order placed
+    // against the old row must give the use back to that row: decrementing by
+    // text would take a use off a campaign this order never used, and leave the
+    // old row's counter high.
+    const codes = [
+      { id: "old-code", discountCode: "deleted:old-code", usedCount: 3 },
+      { id: "new-code", discountCode: "SAVE10", usedCount: 1 },
+    ];
+    tx.coupon_redemptions.findMany.mockResolvedValue([
+      { id: "redemption-1", couponId: "old-code", createdAt: new Date("2026-01-01") },
+    ]);
+    tx.coupon_redemptions.deleteMany.mockResolvedValue({ count: 1 });
+    tx.discount_codes.updateMany.mockImplementation(async (args: any) => {
+      const row = codes.find((code) => code.id === args.where.id);
+      if (!row) return { count: 0 };
+      const floor = args.where.usedCount?.gte;
+      if (floor !== undefined && row.usedCount < floor) return { count: 0 };
+      if (args.data.usedCount?.decrement) row.usedCount -= args.data.usedCount.decrement;
+      else row.usedCount = 0;
+      return { count: 1 };
+    });
+
+    await run({
+      id: oid,
+      userId: "user-1",
+      isDeleted: false,
+      total: 100,
+      status: "Paid",
+      paymentMethod: "Credit Card",
+      paymentIntentId: "pi_1",
+      couponCode: "SAVE10",
+    });
+
+    expect(codes.find((code) => code.id === "old-code")?.usedCount).toBe(2);
+    expect(codes.find((code) => code.id === "new-code")?.usedCount).toBe(1);
   });
 });
