@@ -15,54 +15,58 @@
 // the row already counts.
 
 jest.mock("@packages/libs/prisma", () => {
-  const client: any = {
-    orders: { findUnique: jest.fn(async () => null), updateMany: jest.fn(async () => ({ count: 1 })) },
-  };
-  client.$transaction = jest.fn(async (work: (tx: any) => Promise<unknown>) => work(client));
+  const client: any = {};
   return { __esModule: true, default: client, prisma: client };
 });
 
+import prismaMock from "@packages/libs/prisma";
 import { netRevenueOf } from "@packages/utils/order-status";
 import { orderMoneyOf } from "@packages/utils/order-money";
 import { committedRefundDelta, recordRefundedMinor } from "../../apps/order-service/src/utils/order-refund-record";
+import { prismaDouble } from "../helpers/prisma-double";
 
 const TOTAL_MINOR = 100_000;
 
+/** The fields the writer names, declared so the double can refuse everything else. */
+const SCHEMA = {
+  orders: [
+    "id",
+    "total",
+    "paymentMethod",
+    "platformFeeMinor",
+    "platformFeeRecordedAt",
+    "refundedMinor",
+    "refundStatus",
+    "refundSettledMinor",
+    "refundSettledAt",
+    "refundOwedMinor",
+    "refundSettledBaseMinor",
+    "updatedAt",
+  ],
+};
+
 /**
- * One row, one transaction, and a projection that answers only what the caller selected.
+ * One row, and a read that answers only what the caller selected.
  *
  * That last part is the point: `refundOwedMinor` and `refundSettledBaseMinor` are what
  * decides this arithmetic, and a fake that hands back the whole row whatever the select
- * says would pass while the real query returned neither field. Here a field the writer
- * forgot to select reads as absent, which is exactly what Prisma would return.
+ * says would pass while the real query returned neither field. The row store projects the
+ * select, so a field the writer forgot to ask for reads as absent, which is what Prisma
+ * would return.
+ *
+ * The `updateMany` is the other half. It used to be a hand-written fake that answered
+ * `{ count: 1 }` to every write whatever the where said, so the conflict arm of this writer
+ * was unrepresentable and could not be measured. Here the count is the rows the where
+ * actually matched.
  */
-const txWith = (row: Record<string, any>) => {
-  const state = { row: { ...row }, selects: [] as Record<string, unknown>[] };
-  const apply = (data: Record<string, any>) => {
-    for (const [key, value] of Object.entries(data ?? {})) {
-      if (value && typeof value === "object" && "increment" in (value as any)) {
-        state.row[key] = Math.round(Number(state.row[key] ?? 0)) + Number((value as any).increment);
-      } else {
-        state.row[key] = value;
-      }
-    }
-  };
-  const tx = {
-    orders: {
-      findUnique: jest.fn(async ({ select }: any) => {
-        state.selects.push(select ?? {});
-        const projected: Record<string, any> = {};
-        for (const key of Object.keys(select ?? {})) projected[key] = state.row[key] ?? null;
-        return projected;
-      }),
-      updateMany: jest.fn(async ({ data }: any) => {
-        apply(data);
-        return { count: 1 };
-      }),
-    },
-  };
-  return { state, tx };
+const seeded = (row: Record<string, any>) => {
+  const double = prismaDouble(SCHEMA, { orders: [{ ...row }] });
+  for (const key of Object.keys(prismaMock as any)) delete (prismaMock as any)[key];
+  Object.assign(prismaMock as any, double.client);
+  return double;
 };
+
+const rowOf = (double: ReturnType<typeof prismaDouble>) => double.rows.orders[0];
 
 const decidedRow = (over: Record<string, any> = {}) => ({
   id: "order-1499",
@@ -80,23 +84,23 @@ const decidedRow = (over: Record<string, any> = {}) => ({
 
 describe("what a refund that really moved adds to the committed figure", () => {
   it("adds nothing when the movement settles a commitment the row already carries, and still raises the marker", async () => {
-    const { state, tx } = txWith(decidedRow());
+    const double = seeded(decidedRow());
 
     const outcome = await recordRefundedMinor({
-      tx,
-      orderId: state.row.id,
+      tx: double.client,
+      orderId: "order-1499",
       amountMinor: 20_000,
       orderTotalMinor: TOTAL_MINOR,
       moneyMoved: true,
     });
 
     // The reproduction's frame 1: 300.00 committed, 200.00 settled, not 500.00 committed.
-    expect(state.row.refundedMinor).toBe(30_000);
-    expect(state.row.refundSettledMinor).toBe(20_000);
+    expect(rowOf(double).refundedMinor).toBe(30_000);
+    expect(rowOf(double).refundSettledMinor).toBe(20_000);
     expect(outcome).toEqual({ ok: true, refundedTotal: 30_000, overTotal: false });
     // On a row whose status is still a reservation the marker prices the revenue, so the
     // 200.00 that moved is subtracted once and the 100.00 still to be paid by hand is not.
-    expect(netRevenueOf(state.row)).toBe(800);
+    expect(netRevenueOf(rowOf(double))).toBe(800);
   });
 
   it("prices the settled row at what was kept, which is where the 200.00 used to go missing", async () => {
@@ -117,11 +121,11 @@ describe("what a refund that really moved adds to the committed figure", () => {
   });
 
   it("selects the cap and its base, so the decision above is made from the row rather than from an absent field", async () => {
-    const { state, tx } = txWith(decidedRow());
+    const double = seeded(decidedRow());
 
-    await recordRefundedMinor({ tx, orderId: state.row.id, amountMinor: 20_000, orderTotalMinor: TOTAL_MINOR, moneyMoved: true });
+    await recordRefundedMinor({ tx: double.client, orderId: "order-1499", amountMinor: 20_000, orderTotalMinor: TOTAL_MINOR, moneyMoved: true });
 
-    const select = state.selects[0] as Record<string, unknown>;
+    const select = double.calls.find((call) => call.op === "findUnique")?.args?.select as Record<string, unknown>;
     expect(select).toHaveProperty("refundOwedMinor", true);
     expect(select).toHaveProperty("refundSettledBaseMinor", true);
   });
@@ -129,19 +133,19 @@ describe("what a refund that really moved adds to the committed figure", () => {
   it("adds the excess when the movement straddles the obligation: 200.00 covered and 50.00 outside", async () => {
     // A 200.00 cap on a base of 0 is the whole obligation, and 250.00 moves: 200.00 of it is
     // the commitment settling, the other 50.00 is money no commitment ever counted.
-    const { state, tx } = txWith(decidedRow({ refundedMinor: 20_000, refundOwedMinor: 20_000 }));
+    const double = seeded(decidedRow({ refundedMinor: 20_000, refundOwedMinor: 20_000 }));
 
-    await recordRefundedMinor({ tx, orderId: state.row.id, amountMinor: 25_000, orderTotalMinor: TOTAL_MINOR, moneyMoved: true });
+    await recordRefundedMinor({ tx: double.client, orderId: "order-1499", amountMinor: 25_000, orderTotalMinor: TOTAL_MINOR, moneyMoved: true });
 
-    expect(state.row.refundedMinor).toBe(25_000); // 200.00 already counted, plus the 50.00 outside
-    expect(state.row.refundSettledMinor).toBe(25_000); // all of it moved
-    expect(netRevenueOf(state.row)).toBe(750);
+    expect(rowOf(double).refundedMinor).toBe(25_000); // 200.00 already counted, plus the 50.00 outside
+    expect(rowOf(double).refundSettledMinor).toBe(25_000); // all of it moved
+    expect(netRevenueOf(rowOf(double))).toBe(750);
   });
 
   it("counts only what is left of the obligation when part of it has already settled", async () => {
     // Base 200.00, cap 100.00: the decision committed 300.00. 250.00 of it has settled, so
     // 50.00 of the obligation is left, and the 100.00 that moves is 50.00 inside and 50.00 out.
-    const { state, tx } = txWith(
+    const double = seeded(
       decidedRow({
         refundedMinor: 30_000,
         refundOwedMinor: 10_000,
@@ -150,31 +154,31 @@ describe("what a refund that really moved adds to the committed figure", () => {
       }),
     );
 
-    await recordRefundedMinor({ tx, orderId: state.row.id, amountMinor: 10_000, orderTotalMinor: TOTAL_MINOR, moneyMoved: true });
+    await recordRefundedMinor({ tx: double.client, orderId: "order-1499", amountMinor: 10_000, orderTotalMinor: TOTAL_MINOR, moneyMoved: true });
 
-    expect(state.row.refundedMinor).toBe(35_000);
-    expect(state.row.refundSettledMinor).toBe(35_000);
+    expect(rowOf(double).refundedMinor).toBe(35_000);
+    expect(rowOf(double).refundSettledMinor).toBe(35_000);
   });
 
   it("adds the whole movement on an order with no cap, which is every refund no decision touched", async () => {
-    const { state, tx } = txWith(decidedRow({ refundedMinor: 0, refundOwedMinor: null, refundSettledBaseMinor: null }));
+    const double = seeded(decidedRow({ refundedMinor: 0, refundOwedMinor: null, refundSettledBaseMinor: null }));
 
-    await recordRefundedMinor({ tx, orderId: state.row.id, amountMinor: 20_000, orderTotalMinor: TOTAL_MINOR, moneyMoved: true });
+    await recordRefundedMinor({ tx: double.client, orderId: "order-1499", amountMinor: 20_000, orderTotalMinor: TOTAL_MINOR, moneyMoved: true });
 
-    expect(state.row.refundedMinor).toBe(20_000);
-    expect(state.row.refundSettledMinor).toBe(20_000);
+    expect(rowOf(double).refundedMinor).toBe(20_000);
+    expect(rowOf(double).refundSettledMinor).toBe(20_000);
   });
 
   it("adds the whole movement on a cap with no base, because that obligation cannot be reconstructed", async () => {
     // A row written before `refundSettledBaseMinor` existed. Absorbing would need the figure
     // the cap was measured from, and guessing it as zero would under-record money that left,
     // so these rows keep the arithmetic they had: the add is the record.
-    const { state, tx } = txWith(decidedRow({ refundSettledBaseMinor: null }));
+    const double = seeded(decidedRow({ refundSettledBaseMinor: null }));
 
-    await recordRefundedMinor({ tx, orderId: state.row.id, amountMinor: 20_000, orderTotalMinor: TOTAL_MINOR, moneyMoved: true });
+    await recordRefundedMinor({ tx: double.client, orderId: "order-1499", amountMinor: 20_000, orderTotalMinor: TOTAL_MINOR, moneyMoved: true });
 
-    expect(state.row.refundedMinor).toBe(50_000);
-    expect(state.row.refundSettledMinor).toBe(20_000);
+    expect(rowOf(double).refundedMinor).toBe(50_000);
+    expect(rowOf(double).refundSettledMinor).toBe(20_000);
   });
 
   it("is the arithmetic stated once, so a straddle reads the same through the helper and the writer", () => {
@@ -203,12 +207,12 @@ describe("what a refund that really moved adds to the committed figure", () => {
   });
 
   it("leaves a reservation alone, because a reservation is not money that moved", async () => {
-    const { state, tx } = txWith(decidedRow({ refundedMinor: 0, refundOwedMinor: null, refundSettledBaseMinor: null }));
+    const double = seeded(decidedRow({ refundedMinor: 0, refundOwedMinor: null, refundSettledBaseMinor: null }));
 
-    await recordRefundedMinor({ tx, orderId: state.row.id, amountMinor: 30_000, orderTotalMinor: TOTAL_MINOR, moneyMoved: false });
+    await recordRefundedMinor({ tx: double.client, orderId: "order-1499", amountMinor: 30_000, orderTotalMinor: TOTAL_MINOR, moneyMoved: false });
 
-    expect(state.row.refundedMinor).toBe(30_000);
-    expect(state.row.refundSettledMinor).toBe(0);
-    expect(netRevenueOf(state.row)).toBe(1_000);
+    expect(rowOf(double).refundedMinor).toBe(30_000);
+    expect(rowOf(double).refundSettledMinor).toBe(0);
+    expect(netRevenueOf(rowOf(double))).toBe(1_000);
   });
 });
