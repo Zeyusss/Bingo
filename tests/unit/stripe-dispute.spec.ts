@@ -1033,7 +1033,15 @@ describe("a closed event that contradicts the dispute record", () => {
 
     expect(db.chargeback_disputes.findMany).toHaveBeenCalledWith({
       where: { disputeId: "dp_1", orderId: { in: ["o1"] } },
-      select: { orderId: true, state: true, decidedAt: true, providerAmountMinor: true },
+      // ordersWrittenAt rides along so an undone claim puts the marker back too: a row
+      // restored to a decision whose writes had landed must not read as a crash.
+      select: {
+        orderId: true,
+        state: true,
+        decidedAt: true,
+        providerAmountMinor: true,
+        ordersWrittenAt: true,
+      },
     });
   });
 
@@ -1069,7 +1077,9 @@ describe("a closed event that contradicts the dispute record", () => {
     // saw, so a row that moved in between matches nothing.
     expect(db.chargeback_disputes.updateMany).toHaveBeenCalledWith({
       where: { disputeId: "dp_1", orderId: "o1", state: "open" },
-      data: expect.objectContaining({ state: "won", decidedAt: expect.any(Date) }),
+      // ordersWrittenAt null in the same write that decides: "decided and not yet written"
+      // is the crash state, and the claim is the only writer of it.
+      data: expect.objectContaining({ state: "won", decidedAt: expect.any(Date), ordersWrittenAt: null }),
     });
     expect(stampWrite().data.needsReconciliationAt).toBeNull();
   });
@@ -1086,9 +1096,22 @@ describe("a closed event that contradicts the dispute record", () => {
         disputeId: "dp_1",
         state: "lost",
         decidedAt: expect.any(Date),
+        // Decided, and the orders are not written yet: this is the crash state the sweep
+        // reads, and the claim is the only writer of it.
+        ordersWrittenAt: null,
       }),
     });
-    expect(db.chargeback_disputes.updateMany).not.toHaveBeenCalled();
+    // The claim wrote no update, because there was no row to move. The only updateMany on the
+    // row is the marker the handler writes once the order writes have landed.
+    expect(
+      db.chargeback_disputes.updateMany.mock.calls.filter(
+        (call: any) => call[0]?.where?.orderId !== undefined && call[0]?.data?.state !== undefined,
+      ),
+    ).toEqual([]);
+    expect(db.chargeback_disputes.updateMany).toHaveBeenCalledWith({
+      where: { disputeId: "dp_1", orderId: { in: ["o1"] }, state: "lost", ordersWrittenAt: null },
+      data: { ordersWrittenAt: expect.any(Date) },
+    });
   });
 
   it("still applies a redelivered close that agrees with the record", async () => {

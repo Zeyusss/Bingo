@@ -94,6 +94,7 @@ describe("the job modules this process registers", () => {
     "./jobs/case-sweep.job",
     "./jobs/case-release-sweep.schedule",
     "./jobs/seller-ledger-repair.schedule",
+    "./jobs/dispute-close-sweep.schedule",
   ];
 
   for (const module of modules) {
@@ -110,6 +111,7 @@ describe("the cron locks that keep one sweep at a time", () => {
     "apps/order-service/src/jobs/order-lifecycle.job.ts",
     "apps/order-service/src/jobs/order-notifications.job.ts",
     "apps/order-service/src/jobs/seller-ledger-repair.schedule.ts",
+    "apps/order-service/src/jobs/dispute-close-sweep.schedule.ts",
   ];
 
   for (const file of files) {
@@ -129,6 +131,9 @@ describe("the cron locks that keep one sweep at a time", () => {
     { file: "apps/order-service/src/jobs/case-sweep.job.ts", lock: "reconciliation-sweep", work: "await escalateReconciliation()" },
     { file: "apps/order-service/src/jobs/case-sweep.job.ts", lock: "help-notify-sweep", work: "await retryHelpRequestNotifications()" },
     { file: "apps/order-service/src/jobs/case-release-sweep.schedule.ts", lock: "case-release-sweep", work: "await releaseClosedCaseOrders()" },
+    // The sweep completes a decided close whose process died in the middle, and two of them
+    // at once would be safe but unreadable: one set of counters per repair.
+    { file: "apps/order-service/src/jobs/dispute-close-sweep.schedule.ts", lock: "dispute-close-sweep", work: "await completeDecidedDisputeWrites()" },
   ];
 
   for (const { file, lock, work } of ordered) {

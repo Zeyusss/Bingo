@@ -9,7 +9,6 @@ import prisma from "@packages/libs/prisma";
 import { adminRecipient } from "@packages/libs/notify/admins";
 import {
   DEFAULT_RECONCILIATION_REASON,
-  DISPUTE_RECONCILIATION_REASON,
   LOST_CLAIM_RECONCILIATION_REASON,
 } from "@packages/utils/reconciliation-reason";
 import { DELIVERY_STATUSES, isDeliveryStatus } from "@packages/utils/delivery-status";
@@ -31,9 +30,6 @@ import {
   CHARGEBACK_LOSS_NO_REFUND_NOTE,
   chargebackLossAbsentWhere,
   chargebackLossRecorded,
-  chargebackLossStampWhere,
-  chargebackWinClearData,
-  chargebackWinClearWhere,
   handPayoutBlockedByDispute,
 } from "@packages/utils/reconciliation-chargeback";
 import { pathParam } from "@packages/middleware/params";
@@ -76,6 +72,10 @@ import {
 } from "../../utils/buyer-refund-copy";
 import { writeAuditLog } from "@packages/libs/audit/audit-log";
 import { syncSellerLedgerInTransaction, syncSellerLedgerQuietly } from "../../utils/seller-ledger-write";
+import {
+  SETTLED_OR_OWED_REFUND_STATES,
+  writeDisputeToOrders,
+} from "../../utils/chargeback-order-writes";
 import {
   chargebackReinstatedDetail,
   readReinstatedWallets,
@@ -646,6 +646,7 @@ const claimDisputeDecision = async (input: {
     state: string | null | undefined;
     decidedAt?: Date | null;
     providerAmountMinor?: number | null;
+    ordersWrittenAt?: Date | null;
   }>;
   disputeId: string;
   paymentIntentId: string;
@@ -678,13 +679,21 @@ const claimDisputeDecision = async (input: {
         state: String(row.state),
         decidedAt: row.decidedAt ?? null,
         providerAmountMinor: row.providerAmountMinor ?? null,
+        // The marker travels with the rest of the row so an undo puts it back too: a row
+        // restored to a decision whose writes had landed must not read as a crash.
+        ordersWrittenAt: row.ordersWrittenAt ?? null,
       },
     ]),
   );
   const overtaken: Array<{ orderId: string; state: string | null }> = [];
   const claimed: Array<{
     orderId: string;
-    previous: { state: string; decidedAt: Date | null; providerAmountMinor: number | null } | null;
+    previous: {
+      state: string;
+      decidedAt: Date | null;
+      providerAmountMinor: number | null;
+      ordersWrittenAt: Date | null;
+    } | null;
   }> = [];
 
   // Nothing is left half claimed. Each undo matches the row only while it still carries this
@@ -703,6 +712,7 @@ const claimDisputeDecision = async (input: {
           state: claim.previous.state,
           decidedAt: claim.previous.decidedAt,
           providerAmountMinor: claim.previous.providerAmountMinor,
+          ordersWrittenAt: claim.previous.ordersWrittenAt,
         },
       });
     }
@@ -713,7 +723,12 @@ const claimDisputeDecision = async (input: {
     if (previous) {
       const moved = await prisma.chargeback_disputes.updateMany({
         where: { disputeId, orderId, state: previous.state },
-        data: { state, decidedAt, providerAmountMinor },
+        // ordersWrittenAt is set null here, in the same write that decides: the decision is
+        // committed and the orders are not written yet, and "decided with ordersWrittenAt
+        // null" is the whole of the crash state the sweep looks for. A row written before
+        // this column existed has it absent, which is why the sweep's filter can tell the
+        // two apart without a deploy instant to compare against.
+        data: { state, decidedAt, providerAmountMinor, ordersWrittenAt: null },
       });
       if ((moved?.count ?? 0) === 1) {
         claimed.push({ orderId, previous });
@@ -732,7 +747,15 @@ const claimDisputeDecision = async (input: {
 
     try {
       await prisma.chargeback_disputes.create({
-        data: { orderId, disputeId, paymentIntentId, state, decidedAt, providerAmountMinor },
+        data: {
+          orderId,
+          disputeId,
+          paymentIntentId,
+          state,
+          decidedAt,
+          providerAmountMinor,
+          ordersWrittenAt: null,
+        },
       });
       claimed.push({ orderId, previous: null });
     } catch (error: any) {
@@ -1767,7 +1790,13 @@ export const createOrder = async (
           where: { disputeId: dispute.id, orderId: { in: disputedOrders.map((o) => o.id) } },
           // The amount and the decision time ride along so a claim that has to be undone can
           // put the row back to what it was, not to a guess.
-          select: { orderId: true, state: true, decidedAt: true, providerAmountMinor: true },
+          select: {
+            orderId: true,
+            state: true,
+            decidedAt: true,
+            providerAmountMinor: true,
+            ordersWrittenAt: true,
+          },
         });
         const contradicting = recorded.filter(
           (row) => !closedStateAgreesWithRecord(row.state, disputeState),
@@ -1839,178 +1868,44 @@ export const createOrder = async (
         };
       }
 
-      // The reconciliation stamp goes on every order of the payment, whatever
-      // refund state it carries, and it carries the reason it was written for.
-      // That reason is what tells a won dispute which stamps are its to take off.
-      // A stamp is what the reconciliation queue reads (order-list-filters.ts:59)
-      // and what the claim filters refuse to complete (order-claim-filters.ts:32),
-      // and the refund settle job skips a stamped order (order-lifecycle.job.ts:942),
-      // so an order whose refund was already queued stops being paid while the
-      // bank is pulling the money back. That was the hole: the write below skips a
-      // queued refund, so nothing marked such an order and the settle job paid it.
-      await prisma.orders.updateMany({
-        where: won
-          ? // Scoped to the dispute this event is about (row 1434). By reason alone,
-            // whatever the order's refund state. Narrowing
-            // this to a queued refund left a paid order - stamped, with no
-            // refund to resume - holding a stamp nothing would ever clear,
-            // which is a row a person can see and cannot close. An order
-            // stamped for another reason keeps its stamp and the person it is
-            // waiting for: one stamped paid-without-stock when its stock was
-            // released is abandoned, unstamped and unrefunded the moment this
-            // clears, and the intent sweep then pays a full refund the dispute
-            // system has just decided the buyer was not owed.
-            // Row 1189: the stamp is matched by the kind the dispute handler
-            // writes, with the sentence as the fallback for rows stamped before
-            // the kind existed. Row 1434: and by the dispute it belongs to, so a
-            // win on one dispute cannot take the stamp, and with it the loss a
-            // person recorded, off an order whose money the bank kept on another.
-            chargebackWinClearWhere(intentId, dispute.id)
-          : // The stamp is the queue's only age signal - it sorts oldest first and
-            // drives the dark row - so re-stamping a row that already waits would
-            // move its timestamp to now and a row three days old would read "0 m"
-            // exactly when a person needs it first. The unset() arm leaves an
-            // existing stamp, and its reason, where it is. The second arm is the
-            // close's marker: a lost chargeback already recorded keeps its figure
-            // instead of being re-stamped and closed again over it.
-            chargebackLossStampWhere(intentId, dispute.id),
-        data: {
-          // A win clears the loss the close recorded, not only the stamp: the marker means
-          // "the loss currently recorded for this payment", and leaving it behind would keep
-          // a later chargeback on the same payment out of the queue for good. The history of
-          // the earlier loss is the audit row the close wrote.
-          ...(won
-            ? chargebackWinClearData()
-            : {
-                needsReconciliationAt: now,
-                reconciliationReason: DISPUTE_RECONCILIATION_REASON,
-                reconciliationKind: "dispute",
-                // The stamp can land on a row that already carries a loss from an earlier
-                // dispute on the same payment: the second arm of the where matches exactly
-                // that row, a loss recorded and not this dispute's. Stamping alone would
-                // leave the earlier figure in place while the marker named this dispute, and
-                // the figure is what the hand-payout guard reads. Clear both columns with
-                // the marker, the way a win does, so the row says what is true: no loss is
-                // recorded on this payment, and this dispute is the one being stamped.
-                chargebackLostAt: null,
-                chargebackLostMinor: null,
-                // The loss record's identity, so the stamp can tell this dispute from
-                // the next one on the same payment, and from its own re-delivery.
-                chargebackDisputeId: dispute.id,
-              }),
-          updatedAt: now,
-        },
+      // The order writes and the wallet sync are one function, because the sweep that
+      // completes a close whose process died in the middle calls the same one
+      // (utils/chargeback-order-writes.ts). A second copy here would be a second idea of
+      // the same money.
+      const { blocked, synced } = await writeDisputeToOrders({
+        db: prisma,
+        intentId,
+        disputeId: dispute.id,
+        disputeState,
+        won,
+        now,
+        disputedOrders,
+        writeDisputeRow: !closed,
+        providerAmountMinor,
+        logger,
       });
-
-      // "disputed" is a refundStatus the shipping guard already refuses to
-      // ship on, and it is the state the clear route reads its sentence from (the
-      // REFUND_DECIDED_STATES list at reconciliation-money.ts:46). It is written
-      // only where the order has no refund state to keep: overwriting a queued
-      // refund with it would lose the refund a won dispute has to resume. A won
-      // dispute hands the money back - this state cleared where it was written,
-      // and the stamp above cleared by the reason it was written for.
-      const changed = await prisma.orders.updateMany({
-        where: won
-          ? {
-              paymentIntentId: intentId,
-              refundStatus: "disputed",
-              // Row 1434, the same scope as the stamp above and for the same reason:
-              // clearing this on a win for another dispute would unblock shipping and
-              // resume refunds on an order whose own dispute is still open.
-              AND: [
-                {
-                  OR: [
-                    { chargebackDisputeId: null },
-                    { chargebackDisputeId: { isSet: false } },
-                    { chargebackDisputeId: dispute.id },
-                  ],
-                },
-              ],
-            }
-          : {
-              paymentIntentId: intentId,
-              // An order already refunded on this payment keeps that state;
-              // marking it "disputed" would overwrite the refund record. Nor may
-              // a refund that is still owed be overwritten: a cancelled order
-              // waiting to be refunded ("pending", or "manual" for the ones a
-              // person settles) that turns disputed would lose the refund, and a
-              // won dispute clears the flag, so the buyer is never paid back.
-              // "manual_pending" is a case lane's own decision, and the case's
-              // settle route writes where the state is still "manual_pending":
-              // stamping it disputed here would leave that route recording
-              // nothing.
-              // The clause accepts null and absent too: Prisma on Mongo does not
-              // match `not` against an absent refundStatus.
-              AND: [{
-                OR: [
-                  { refundStatus: { notIn: ["refunded", "pending", "manual", "manual_pending"] } },
-                  { refundStatus: { isSet: false } },
-                ],
-              }],
-            },
-        data: { refundStatus: won ? null : "disputed", updatedAt: now },
-      });
-
-      // The dispute itself, recorded per order before anything reads the money.
-      //
-      // Both chargeback arms of the seller ledger are planned from these rows, and a
-      // dispute the record does not name is a dispute whose debit and credit cannot be
-      // told apart from another one's on the same order (rows 1434, 1437). One row per
-      // order because a payment can carry several, and each order carries its own share
-      // of the loss.
-      //
-      // A created event only fills the amount in. A redelivery of it must not put a
-      // dispute the bank has already decided back to "open": the debit would be planned
-      // again, and the credit a win owes would never be written because the row would no
-      // longer say the dispute was won.
-      // The closed arm has written its rows already, in the claim above and before the order
-      // writes that claim gates. Writing them again here would put the decision back after
-      // the writes it was meant to decide, which is the shape this row is about.
-      if (!closed) {
-        for (const disputed of disputedOrders) {
-          await prisma.chargeback_disputes.upsert({
-            where: { orderId_disputeId: { orderId: disputed.id, disputeId: dispute.id } },
-            create: {
-              orderId: disputed.id,
-              disputeId: dispute.id,
-              paymentIntentId: intentId,
-              state: disputeState,
-              providerAmountMinor,
-            },
-            update: { providerAmountMinor },
-          });
-        }
-      }
-
-      // Only the orders this actually blocked: a refunded order, and one whose
-      // refund is still owed, are skipped above.
-      const settledOrOwed = new Set(["refunded", "pending", "manual", "manual_pending"]);
-
-      // The bank took the money, so the seller's wallet carries the loss now; a won
-      // dispute hands it back, and the same sync writes the credit that reverses the
-      // loss because the order is no longer "disputed". Every arm syncs: opening and
-      // losing debit, winning credits, and a closed-without-a-win leaves the debit
-      // standing, which is what a sync finds already written. The writer refuses on
-      // its own when the order has no earning row, so an order disputed before
-      // delivery is skipped by the rule and not by this loop.
-      //
-      // The orders this arm actually synced, and whose seller, so the notice can say what
-      // each wallet holds rather than what the handler hoped it would hold (row 1455).
-      const synced: Array<{ id: string; sellerId: string | null }> = [];
-      for (const disputed of disputedOrders) {
-        if (settledOrOwed.has(disputed.refundStatus ?? "")) continue;
-        // The writer bounds one order's chargeback debits with a conditional write on a
-        // single counter document, so a second delivery for another dispute on the same
-        // order cannot debit the same earning twice: it is refused and recorded instead
-        // (rows 1434, 1437).
-        await syncSellerLedgerQuietly(disputed.id, logger);
-        synced.push({ id: disputed.id, sellerId: disputed.shop?.sellerId ?? null });
+      // The window this closes is the one a transaction was proposed for: the claim has
+      // committed the decision, and the writes it gated have now landed, so the row stops
+      // saying they have not. Until this write, "decided with ordersWrittenAt null" is
+      // exactly the crash state, and the sweep reads it that way. A failure here leaves the
+      // marker null over orders that are already written, which is the benign direction:
+      // every write above is idempotent, so the sweep re-runs them.
+      if (closed) {
+        await prisma.chargeback_disputes.updateMany({
+          where: {
+            disputeId: dispute.id,
+            orderId: { in: disputedOrders.map((order) => order.id) },
+            state: disputeState,
+            ordersWrittenAt: null,
+          },
+          data: { ordersWrittenAt: now },
+        });
       }
       // Everything the decision gated has landed, so a throw from here on - the notices, the
       // processed marker - is not a decided-but-unapplied close and must not be queued as one.
       closedDecisionAwaitingWrites = null;
       const total = disputedOrders
-        .filter((order) => !settledOrOwed.has(order.refundStatus ?? ""))
+        .filter((order) => !SETTLED_OR_OWED_REFUND_STATES.has(order.refundStatus ?? ""))
         .reduce((sum, order) => sum + Number(order.total ?? 0), 0);
       const headline = reinstated
         ? "Chargeback funds returned"
@@ -2037,7 +1932,7 @@ export const createOrder = async (
       const reinstatedDetailFor = (audience: ReinstatedAudience, orders: Array<{ id: string }>) =>
         chargebackReinstatedDetail({
           intentId,
-          unblocked: changed.count,
+          unblocked: blocked,
           audience,
           orders: orders.map((order) => ({ id: order.id, state: wallets?.get(order.id) ?? null })),
         });
@@ -2045,12 +1940,12 @@ export const createOrder = async (
       const detail = reinstated
         ? reinstatedDetailFor("admin", synced)
         : won
-        ? `The dispute on payment ${intentId} was won, so the money is back. Shipping is unblocked for ${changed.count} order(s).`
+        ? `The dispute on payment ${intentId} was won, so the money is back. Shipping is unblocked for ${blocked} order(s).`
         : lost
-          ? `The dispute on payment ${intentId} was lost and the money is gone. ${changed.count} order(s) stay blocked from shipping; settle the rest by hand.`
+          ? `The dispute on payment ${intentId} was lost and the money is gone. ${blocked} order(s) stay blocked from shipping; settle the rest by hand.`
           : closed
-            ? `The dispute on payment ${intentId} closed with status "${dispute.status}", which is not a clear win. ${changed.count} order(s) stay blocked from shipping until you check it in Stripe.`
-          : `The buyer's bank opened a chargeback on payment ${intentId} (${dispute.reason ?? "no reason given"}, ${(dispute.amount / 100).toFixed(2)} ${String(dispute.currency ?? "").toUpperCase()}). ${changed.count} order(s) worth ${total.toFixed(2)} EGP are blocked from shipping until it is resolved.`;
+            ? `The dispute on payment ${intentId} closed with status "${dispute.status}", which is not a clear win. ${blocked} order(s) stay blocked from shipping until you check it in Stripe.`
+          : `The buyer's bank opened a chargeback on payment ${intentId} (${dispute.reason ?? "no reason given"}, ${(dispute.amount / 100).toFixed(2)} ${String(dispute.currency ?? "").toUpperCase()}). ${blocked} order(s) worth ${total.toFixed(2)} EGP are blocked from shipping until it is resolved.`;
 
       logger.warning(`[stripe] ${headline}: ${detail}`);
 

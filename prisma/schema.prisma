@@ -1770,6 +1770,12 @@ model chargeback_disputes {
   recordedBy      String?
   openedAt        DateTime  @default(now())
   decidedAt       DateTime?
+  // When the order writes this decision gated were finished, set by the handler after them
+  // and by the sweep that completes a close whose process died in between. The claim writes
+  // it explicitly null in the same write that decides, so "decided and null" is exactly the
+  // crash state; a row decided before this column existed has it absent, which is a different
+  // document and is not swept.
+  ordersWrittenAt DateTime?
   updatedAt       DateTime  @updatedAt
 
   @@unique([orderId, disputeId])
