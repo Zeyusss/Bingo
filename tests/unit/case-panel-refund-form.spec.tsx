@@ -116,7 +116,7 @@ describe("the refund form", () => {
     expect(
       screen.getByText(
         new RegExp(
-          `This sends ${formatEgp(500)} back to the buyer on Order #aaaaaa for everything on the order, and decides the case\. Recording it re-prices the shop's ledger for this order from the order's state, which is not always the refund amount`
+          `This sends ${formatEgp(500)} back to the buyer on Order #aaaaaa for everything on the order, and decides the case\\. Recording it re-prices the shop's ledger for this order from the order's state, which is not always the refund amount`
         )
       )
     ).toBeTruthy();
