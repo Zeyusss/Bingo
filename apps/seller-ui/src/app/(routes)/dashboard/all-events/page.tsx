@@ -20,6 +20,7 @@ import EditProductModal from 'apps/seller-ui/src/shared/components/modals/EditPr
 import DeleteConfirmationModal from 'apps/seller-ui/src/shared/components/modals/delete.confirmation.modal'
 import { formatEgp } from "@packages/utils/currency";
 import { formatDay } from "@packages/utils/date";
+import { IMAGE_FALLBACK, onImageError } from "@packages/utils/image-fallback";
 
 const fetchEvents = async (queryString: string, shopId: string) => {
   if (!shopId) throw new Error('Shop ID is required');
@@ -153,7 +154,8 @@ const SellerEvents = () => {
         cell: ({ row }: any) => (
           <div className='flex justify-center'>
             <img
-              src={row.original.images?.[0]?.url || '/placeholder-image.jpg'}
+              src={row.original.images?.[0]?.url || IMAGE_FALLBACK}
+              onError={onImageError}
               alt={row.original.title}
               className='w-12 h-12 rounded-lg object-cover'
             />

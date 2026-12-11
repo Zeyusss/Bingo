@@ -8,6 +8,7 @@ import { Modal, ModalContent, ModalHeader, ModalTitle, ModalDescription, ModalFo
 import axiosInstance from "../utils/axiosInstance";
 import { toast } from "react-hot-toast";
 import { convertToWebP } from "packages/utils/convertToWebP";
+import { IMAGE_FALLBACK, onImageError } from "@packages/utils/image-fallback";
 
 interface Slider {
   id: string;
@@ -101,12 +102,10 @@ const SliderCard = ({ slider, onEdit, onDelete, onToggleStatus, index, onDragSta
             {/* Image Preview */}
             <div className="flex-shrink-0">
               <img
-                src={slider.imageUrl || "/placeholder-image.jpg"}
+                src={slider.imageUrl || IMAGE_FALLBACK}
                 alt={slider.title}
                 className="w-24 h-16 object-cover rounded-md border"
-                onError={(e: any) => {
-                  e.currentTarget.src = "/placeholder-image.jpg";
-                }}
+                onError={onImageError}
               />
             </div>
 
@@ -613,13 +612,13 @@ const SliderManagement = () => {
                   ) : imageUpload.previewUrl || formData.imageUrl ? (
                     <div className="space-y-3">
                       <div className="relative w-full h-32 rounded-lg overflow-hidden border border-gray-200">
+                        {/* The fallback is a file in public/, so the thing that shows when an
+                            image fails cannot itself depend on a remote host being reachable. */}
                         <img
                           src={imageUpload.previewUrl || formData.imageUrl}
                           alt="Preview"
                           className="w-full h-full object-cover"
-                          onError={(e: any) => {
-                            e.currentTarget.src = "/placeholder-image.jpg";
-                          }}
+                          onError={onImageError}
                         />
                         <button
                           type="button"
@@ -899,14 +898,7 @@ const SliderManagement = () => {
                         src={formData.imageUrl || imageUpload.previewUrl || ''}
                         alt="Slider preview"
                         className="w-full h-full object-cover"
-                        onError={(e: any) => {
-                          // A local placeholder, not a remote one. The fallback used to be an
-                          // unsplash URL, which admin-ui's own images.remotePatterns do not
-                          // allow - so the thing that shows when an image fails was itself an
-                          // image this app has no permission to load. The other preview on this
-                          // form already falls back to this file.
-                          e.currentTarget.src = "/placeholder-image.jpg";
-                        }}
+                        onError={onImageError}
                       />
                       {formData.title && (
                         <div 

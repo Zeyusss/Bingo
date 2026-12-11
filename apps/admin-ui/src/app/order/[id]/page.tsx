@@ -11,6 +11,7 @@ import { adminRefundStateWord, caseRefundWord } from "../../../utils/order-refun
 import { DELIVERY_STEPS, deliveryProgressOf } from "@packages/utils/delivery-status";
 import { netRevenueOf } from "@packages/utils/order-status";
 import DeliveryProgressCard from "packages/ui/components/delivery-progress";
+import { IMAGE_FALLBACK, onImageError } from "@packages/utils/image-fallback";
 
 
 interface OrderItem {
@@ -82,8 +83,6 @@ interface Order {
   chargebackLostAt?: string | null;
   items: OrderItem[];
 }
-
-const fallbackImg = "/placeholder.png";
 
 const Toast = ({ message, type, onClose }: { message: string; type: 'success' | 'error'; onClose: () => void }) => (
   <div className={`fixed top-6 right-6 z-50 px-6 py-3 rounded-lg shadow-lg flex items-center gap-2 text-white ${type === 'success' ? 'bg-green-600' : 'bg-red-600'}`}
@@ -531,10 +530,10 @@ const Page = () => {
                 className='bg-gray-900 rounded-xl shadow-md p-5 flex gap-5 items-center hover:shadow-lg transition-shadow duration-200'
               >
                 <img
-                  src={item.product?.images?.[0]?.url || fallbackImg}
+                  src={item.product?.images?.[0]?.url || IMAGE_FALLBACK}
                   alt={item.product?.title || "Product image"}
                   className='w-20 h-20 object-cover rounded-lg border border-gray-800 bg-gray-700 flex-shrink-0'
-                  onError={(e) => { (e.target as HTMLImageElement).src = fallbackImg; }}
+                  onError={onImageError}
                 />
                 <div className='flex-1 min-w-0'>
                   <p className='font-semibold text-gray-100 truncate'>{item.product?.title || "Unnamed Product"}</p>

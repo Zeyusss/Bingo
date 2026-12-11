@@ -9,6 +9,7 @@ import {
 } from '@tanstack/react-table';
 import { useQuery } from '@tanstack/react-query';
 import axiosInstance from '../../../utils/axiosInstance';
+import { IMAGE_FALLBACK, onImageError } from "@packages/utils/image-fallback";
 
 interface EventProduct {
   id: string;
@@ -86,7 +87,8 @@ const EventsPage = () => {
         cell: ({ row }: any) => (
           <div className='flex justify-center'>
             <img
-              src={row.original.images?.[0]?.url || '/placeholder-image.jpg'}
+              src={row.original.images?.[0]?.url || IMAGE_FALLBACK}
+              onError={onImageError}
               alt={row.original.title}
               className='w-12 h-12 rounded-lg object-cover'
             />

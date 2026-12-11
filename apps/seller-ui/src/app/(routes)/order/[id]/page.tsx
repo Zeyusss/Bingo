@@ -11,6 +11,7 @@ import { orderPaymentSummary } from "apps/seller-ui/src/shared/utils/order-payme
 import { DELIVERY_STEPS, deliveryProgressOf } from "@packages/utils/delivery-status";
 import type { DerivedOrderState } from "@packages/utils/order-state";
 import DeliveryProgress from "packages/ui/components/delivery-progress";
+import { IMAGE_FALLBACK, onImageError } from "@packages/utils/image-fallback";
 
 interface OrderItem {
   productId: string;
@@ -115,7 +116,6 @@ type CaseOnOrder = {
  */
 type CaseRead = { kind: "case"; row: CaseOnOrder } | { kind: "none" } | { kind: "unreadable" };
 
-const fallbackImg = "/placeholder.png";
 
 /**
  * A moment with the month written out.
@@ -820,12 +820,10 @@ const Page = () => {
                 className="bg-white rounded-2xl shadow-md p-5 flex gap-5 items-center hover:shadow-lg transition-shadow duration-200 border border-orange-100"
               >
                 <img
-                  src={item.product?.images?.[0]?.url || fallbackImg}
+                  src={item.product?.images?.[0]?.url || IMAGE_FALLBACK}
                   alt={item.product?.title || "Product image"}
                   className="w-20 h-20 object-cover rounded-xl border border-orange-200 bg-gray-50 flex-shrink-0"
-                  onError={(e) => {
-                    (e.target as HTMLImageElement).src = fallbackImg;
-                  }}
+                  onError={onImageError}
                 />
                 <div className="flex-1 min-w-0">
                   <p className="font-semibold text-gray-800 truncate font-[Work Sans]">

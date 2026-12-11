@@ -32,6 +32,7 @@ import { paymentDeclineOf } from "apps/user-ui/src/shared/payment-decline";
 import { discountReason } from "apps/user-ui/src/shared/order-discount";
 // The zone the buyer lives in, named once for the whole app rather than here.
 import { BUSINESS_TIME_ZONE } from "@packages/utils/day-window";
+import { IMAGE_FALLBACK, onImageError } from "@packages/utils/image-fallback";
 
 // The status words live in packages/utils/order-status.ts, where the seller's
 // screens read the same map. Only Paid is green: an order that has not been
@@ -500,7 +501,6 @@ const page = () => {
     );
   }
 
-  const fallbackImg = "/placeholder.png";
   // The server folds the order's history once and sends the state; the words come
   // from the module the fold lives in, so the page and its tests cannot drift into
   // two descriptions of one order. A null state is an order with no history yet.
@@ -981,12 +981,10 @@ const page = () => {
         className="bg-white rounded-xl shadow-sm border border-gray-200 p-5 flex gap-5 items-start hover:shadow-md transition-shadow duration-200"
       >
         <img
-          src={item.product?.images?.[0]?.url || fallbackImg}
+          src={item.product?.images?.[0]?.url || IMAGE_FALLBACK}
           alt={item.product?.title || "Product image"}
           className="w-20 h-20 object-cover rounded-lg border border-gray-300 bg-gray-100 flex-shrink-0"
-          onError={(e) => {
-            (e.target as HTMLImageElement).src = fallbackImg;
-          }}
+          onError={onImageError}
         />
         <div className="flex-1 space-y-1">
           <p className="font-semibold text-gray-900">
