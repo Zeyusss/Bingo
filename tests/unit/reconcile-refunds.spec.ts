@@ -219,11 +219,12 @@ describe("settlePendingRefund", () => {
 
     const [write] = statusWrites(deps);
     expect(write.data.refundSettledIds).toEqual({ push: ["re_1"] });
+    // The ids ride the data, and the where carries no list condition: the refusal is decided in
+    // code from the row the sweep loaded, because Prisma's "does not contain" filter excludes a
+    // document whose list field is absent - which is what an omitted String[] is, on most rows.
     const where = JSON.stringify(write.where);
-    expect(where).toContain('"refundSettledIds":{"hasSome":["re_1"]}');
-    expect(where).toContain('"refundFailedIds":{"hasSome":["re_1"]}');
-    // One condition under each NOT, so the engine's reading of an array cannot change the claim.
-    expect(where).toContain('{"NOT":[{"refundSettledIds":{"hasSome":["re_1"]}}]}');
+    expect(where).not.toContain("refundSettledIds");
+    expect(where).not.toContain("refundFailedIds");
   });
 
   it("writes no claim at all when the provider names no refunds", async () => {

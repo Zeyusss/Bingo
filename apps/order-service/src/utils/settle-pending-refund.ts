@@ -39,18 +39,21 @@ const recordSettledRefund = async (
   db: any,
   orderId: string,
   data: Record<string, unknown>,
-  /**
-   * The id claim for the settled marker, when the provider's answer named the refunds this
-   * write counts. It belongs in this write's where rather than in the caller's hands: the
-   * status clause and the id clause have to be the same compare-and-set, or a raise could
-   * land for a refund that already failed.
-   */
-  claim: Record<string, unknown> = {},
 ): Promise<{ count: number }> => {
   const { syncSellerLedgerInTransaction } = require("./seller-ledger-write");
   return db.$transaction(async (tx: any) => {
     const marked = await tx.orders.updateMany({
-      where: { id: orderId, refundStatus: { in: ["pending", "unverified"] }, ...claim },
+      // Two things protect this write, and neither is an id clause in the where. The status
+      // clause is the compare-and-set: a row a sweep or a person moved meanwhile matches
+      // nothing and writes nothing. The ids are refused in code, in settlePendingRefund,
+      // against the row this run loaded - because Prisma's "does not contain" filter excludes
+      // a document whose list field is absent, and an omitted String[] is absent, not empty.
+      //
+      // This function used to take a `claim` parameter for the second of those, and no caller
+      // ever passed it: the clause was described in a comment and present in no where. It is
+      // gone rather than wired, because a second claim mechanism nothing exercises is worse
+      // than the one refusal that does.
+      where: { id: orderId, refundStatus: { in: ["pending", "unverified"] } },
       data,
     });
     if (marked?.count !== 1) return marked ?? { count: 0 };
@@ -149,6 +152,12 @@ export const PENDING_REFUND_SELECT = {
   // The marker this row's cap was written beside, so the reader can tell money that
   // settled since the cap from money that settled before it (row 1300).
   refundSettledBaseMinor: true,
+  // The two id lists, so the refusal below can be decided from the row the sweep already
+  // loaded. Prisma leaves an omitted String[] absent in the document, and its "does not
+  // contain" filter excludes an absent field - so a where-side claim refuses the rows this
+  // sweep exists to settle.
+  refundSettledIds: true,
+  refundFailedIds: true,
 } as const;
 
 export type PendingRefundOrder = {
@@ -170,6 +179,11 @@ export type PendingRefundOrder = {
   // The money that has actually gone back. The amount a person still owes is
   // measured against it, because the recorded cap never moves once written.
   refundSettledMinor?: number | null;
+  // The refunds the marker counts, and the ones the provider reported failed. Both are
+  // absent on most documents - Prisma writes neither unless a caller passes one - so every
+  // reader of them goes through `?? []`.
+  refundSettledIds?: string[] | null;
+  refundFailedIds?: string[] | null;
   // The loss the close records. Declared because the mover guards itself: a row the bank
   // already took back must not be claimed, whether it arrived from the sweep, from the
   // manual CLI, or from a caller not yet written.
@@ -384,7 +398,16 @@ export const settlePendingRefund = async (
 
   if (answer === 'issued' && paidOut === 'succeeded') {
     // The money did move; only the status write was lost.
-    const marked = await recordSettledRefund(db, order.id, {
+    // The id claim, decided from the row this sweep loaded rather than in the where: an id the
+    // marker already counts, or one the provider already reported failed, must not be counted
+    // again - and a where clause cannot say that, because Prisma's "does not contain" filter
+    // excludes a document whose list field is absent, which is what an omitted String[] is.
+    const alreadyClaimed =
+      paidOutRefundIds.some((id) =>
+        (Array.isArray(order.refundSettledIds) ? order.refundSettledIds : []).includes(id) ||
+        (Array.isArray(order.refundFailedIds) ? order.refundFailedIds : []).includes(id)
+      );
+    const marked = alreadyClaimed ? { count: 0 } : await recordSettledRefund(db, order.id, {
       // The reservation and the note belong to a refund that was still waiting:
       // the money is back, so both go with it. The queue excludes refunded rows,
       // so no reader sees the residue today - this is the record, not a reader.
@@ -426,16 +449,7 @@ export const settlePendingRefund = async (
         now: new Date(now),
         refundIds: paidOutRefundIds,
       }),
-    }, paidOutRefundIds.length > 0
-      ? {
-          // One NOT per list: see recordRefundedMinor. An array under NOT depends on how the
-          // engine reads it; a single-object NOT does not.
-          AND: [
-            { NOT: [{ refundSettledIds: { hasSome: paidOutRefundIds } }] },
-            { NOT: [{ refundFailedIds: { hasSome: paidOutRefundIds } }] },
-          ],
-        }
-      : {});
+    });
     if (marked.count === 1) {
       // The buyer was told we would say when it clears, so say it. Only the run
       // that actually flips the order writes, so this lands once.
@@ -613,7 +627,14 @@ export const settlePendingRefund = async (
     }
 
     if (result.refunded) {
-      const recorded = await recordSettledRefund(db, order.id, {
+      // Same claim as above, on the one id this run issued: an id the row already counts or
+      // already reported failed is not counted again, and that is decided here rather than in
+      // the where for the same reason.
+      const alreadyClaimed =
+        !!result.refundId &&
+        ((Array.isArray(order.refundSettledIds) ? order.refundSettledIds : []).includes(result.refundId) ||
+          (Array.isArray(order.refundFailedIds) ? order.refundFailedIds : []).includes(result.refundId));
+      const recorded = alreadyClaimed ? { count: 0 } : await recordSettledRefund(db, order.id, {
         // The order records how much of it was refunded, the same field a case
         // decision caps itself at. A settled refund that leaves it out would let
         // a later decision pay the order's whole total again.
@@ -655,14 +676,7 @@ export const settlePendingRefund = async (
           now: new Date(now),
           refundIds: result.refundId ? [result.refundId] : undefined,
         }),
-      }, result.refundId
-        ? {
-            AND: [
-              { NOT: [{ refundSettledIds: { has: result.refundId } }] },
-              { NOT: [{ refundFailedIds: { has: result.refundId } }] },
-            ],
-          }
-        : {});
+      });
       // The money moved at the provider; whether this run is the one that records
       // it is a separate question, and this write is the answer to it. Another
       // writer moved the order off "pending" between the read and this write, so

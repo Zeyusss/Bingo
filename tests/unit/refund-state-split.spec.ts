@@ -341,14 +341,10 @@ describe("settlePendingRefund only closes the order on money that is back", () =
         where: {
           id: orderId,
           refundStatus: { in: ["pending", "unverified"] },
-          // The sweep records which refund it counted, so a refund the provider later fails
-          // can take its money back off. Both lists are refused here, as one top-level NOT:
-          // Prisma's list filters have no `not` of their own, so a field-level one would
-          // type-check against an `any` client and match nothing at run time.
-          AND: [
-            { NOT: [{ refundSettledIds: { hasSome: ["re_succeeded"] } }] },
-            { NOT: [{ refundFailedIds: { hasSome: ["re_succeeded"] } }] },
-          ],
+          // No list condition here: the sweep records which refund it counted, and refuses one
+          // the row already counts or already reported failed in code, from the row it loaded.
+          // A where clause cannot say it - Prisma's "does not contain" filter excludes a
+          // document whose list field is absent, and an omitted String[] is absent, not empty.
         },
         data: {
           refundStatus: "refunded",

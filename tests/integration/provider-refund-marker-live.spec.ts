@@ -47,6 +47,7 @@ const ROWS = {
   // (which is what an ordinary create leaves), and one carrying a refund the provider failed.
   absentLists: id(),
   tombstoned: id(),
+  sweepAbsent: id(),
 };
 const shopId = id();
 const userId = id();
@@ -307,5 +308,54 @@ describe("the raise, against a document whose id lists were never written", () =
     });
     expect(after.refundedMinor).toBeNull();
     expect(after.refundSettledMinor).toBeNull();
+  });
+});
+
+/**
+ * The sweep, on the same document shape.
+ *
+ * settle-pending-refund's id claim used to be a where clause too, and a pending row with no
+ * lists is exactly what this job exists to settle - so the clause refused the population rather
+ * than the replay. The refusal is decided from the row the sweep loaded now, and this is the
+ * only kind of case that can see the difference: a double's row always carries the key.
+ */
+describe("the sweep, against a document whose id lists were never written", () => {
+  it("settles a pending row that has no refundSettledIds and no refundFailedIds", async () => {
+    const { settlePendingRefund } = require("../../apps/order-service/src/utils/settle-pending-refund");
+    await prisma.orders.create({
+      data: row(ROWS.sweepAbsent, {
+        status: "Cancelled",
+        refundStatus: "pending",
+        paymentIntentId: "pi_sweep_live",
+        paymentMethod: "card",
+        refundAttempts: 1,
+        refundLastAttemptAt: new Date(),
+      }),
+    });
+    await prisma.$runCommandRaw({
+      update: "orders",
+      updates: [{ q: { _id: ROWS.sweepAbsent }, u: { $unset: { refundSettledIds: "", refundFailedIds: "" } } }],
+    });
+
+    const loaded = await prisma.orders.findUnique({ where: { id: ROWS.sweepAbsent } });
+    expect((loaded as any).refundSettledIds ?? []).toEqual([]);
+    expect((loaded as any).refundFailedIds ?? []).toEqual([]);
+
+    const logger = { info: jest.fn(), warning: jest.fn(), error: jest.fn() };
+    await settlePendingRefund(loaded, {
+      prisma,
+      refundAlreadyIssued: async () => "issued",
+      refundStateAtProvider: async () => ({ state: "succeeded", refundIds: ["re_sweep_1"] }),
+      processRefund: async () => ({ refunded: true, message: "ok" }),
+      logger,
+    });
+
+    const after = await prisma.orders.findUnique({
+      where: { id: ROWS.sweepAbsent },
+      select: { refundStatus: true, refundSettledMinor: true, refundSettledIds: true },
+    });
+    expect(after.refundStatus).toBe("refunded");
+    expect(after.refundSettledMinor).toBe(5000);
+    expect(after.refundSettledIds).toEqual(["re_sweep_1"]);
   });
 });
