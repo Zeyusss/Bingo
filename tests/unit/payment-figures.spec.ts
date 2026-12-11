@@ -235,3 +235,81 @@ describe("the outstanding figure on a refund that is owed or unconfirmed", () =>
     ).toEqual(["Total Paid: \u2014"]);
   });
 });
+
+describe("the figure that names the bank on a chargeback loss", () => {
+  // The bank's clawback is not the order's remainder. A chargeback can be for part of the
+  // order, and on a partly settled loss `total - settled` is larger than what the bank
+  // took - so the card printed a figure under "Taken back by your bank" that the bank
+  // never took. The buyer's payload does not carry the bank's figure at all
+  // (money-outcome.ts:52-56), which means the buyer's card cannot print one.
+  const lossState = { moneyState: "partly_refunded", refundedMinor: 15000 } as const;
+
+  it("prints no bank figure on a partly settled loss when the payload carries none", () => {
+    expect(
+      figures(
+        paymentFiguresOf({
+          state: lossState,
+          totalMajor: 5000,
+          moneyArrived: true,
+          moneyOutcome: { kind: "taken_back_by_bank" },
+        })
+      )
+    ).toEqual(["Order total: 5,000.00 EGP", "Refunded: 150.00 EGP"]);
+  });
+
+  it("prints no bank figure on a full loss when the payload carries none", () => {
+    // The remainder is the whole payment here, and even that is only the bank's figure if
+    // the chargeback was for the whole payment. The card cannot tell, so it does not say.
+    expect(
+      figures(
+        paymentFiguresOf({
+          state: { moneyState: "paid", refundedMinor: 0 },
+          totalMajor: 5000,
+          moneyArrived: true,
+          moneyOutcome: { kind: "taken_back_by_bank" },
+        })
+      )
+    ).toEqual(["Total Paid: 5,000.00 EGP"]);
+  });
+
+  it("prints the bank's own figure, not the remainder, when the payload carries it", () => {
+    // A reader that has the loss columns (a seller or admin payload) can name the amount.
+    // 2,500.00 EGP is the loss; 4,850.00 EGP is the remainder, and the old code printed
+    // that instead.
+    expect(
+      figures(
+        paymentFiguresOf({
+          state: lossState,
+          totalMajor: 5000,
+          moneyArrived: true,
+          moneyOutcome: { kind: "taken_back_by_bank" },
+          chargebackLostMinor: 250000,
+        })
+      )
+    ).toEqual([
+      "Order total: 5,000.00 EGP",
+      "Refunded: 150.00 EGP",
+      "Taken back by your bank: 2,500.00 EGP",
+    ]);
+  });
+
+  it("still prints the remainder on an outcome that is not the bank's clawback", () => {
+    // The guard is the outcome, not the presence of a loss figure: an owed refund keeps
+    // its remainder even on a payload that happens to carry loss columns.
+    expect(
+      figures(
+        paymentFiguresOf({
+          state: { moneyState: "refund_manual", refundedMinor: 15000 },
+          totalMajor: 5000,
+          moneyArrived: true,
+          moneyOutcome: { kind: "owed" },
+          chargebackLostMinor: 250000,
+        })
+      )
+    ).toEqual([
+      "Order total: 5,000.00 EGP",
+      "Refunded: 150.00 EGP",
+      "Not yet back: 4,850.00 EGP",
+    ]);
+  });
+});

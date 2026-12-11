@@ -195,6 +195,7 @@ export const paymentFiguresOf = ({
   refundStatus,
   cashOnDelivery,
   moneyOutcome,
+  chargebackLostMinor,
 }: {
   state: Pick<DerivedOrderState, "moneyState" | "refundedMinor"> | null | undefined;
   /**
@@ -202,6 +203,13 @@ export const paymentFiguresOf = ({
    * outstanding figure is what the bank has, not what the platform has not confirmed.
    */
   moneyOutcome?: MoneyOutcome;
+  /**
+   * What the bank actually took, when the payload carries it. The buyer's payload does
+   * not: it sends the sweep's stop token instead, because the bank's figure is not a
+   * buyer's business (money-outcome.ts:52-56). A reader that has the loss columns passes
+   * them here, and only then can the figure name the bank.
+   */
+  chargebackLostMinor?: number | null;
   totalMajor: number | string | null | undefined;
   /** Whether any money arrived at all, read from the fold when the order has a log. */
   moneyArrived: boolean;
@@ -254,11 +262,20 @@ export const paymentFiguresOf = ({
           ? OUTSTANDING_LABEL_BY_MONEY_STATE[String(state.moneyState)]
           : OUTSTANDING_LABEL_BY_REFUND_STATUS[String(refundStatus ?? "")];
 
-  // A figure with no number behind it is not printed: an unknown total cannot support
-  // "X not back", and a zero says the money is home while the row says it is not. The
-  // state's own sentence still speaks in that case, which is the one place the page can
-  // say "we cannot confirm this" without inventing an amount.
-  const outstandingMinor = totalMinor === null ? null : totalMinor - settled;
+  // The bank's clawback is the one figure this screen cannot compute. `total - settled` is
+  // what is left of the order, not what the bank took: a chargeback can be for part of the
+  // order, and on a partly settled loss the remainder is larger than the loss. Printing it
+  // under "Taken back by your bank" named an amount the bank never took. So the figure is
+  // the bank's own when the payload carries it, and absent when it does not - the sentence
+  // above the figures already says the bank has the payment.
+  const outstandingMinor =
+    moneyOutcome?.kind === "taken_back_by_bank"
+      ? typeof chargebackLostMinor === "number" && chargebackLostMinor > 0
+        ? Math.round(chargebackLostMinor)
+        : null
+      : totalMinor === null
+        ? null
+        : totalMinor - settled;
   if (outstandingLabel && outstandingMinor !== null && outstandingMinor > 0) {
     figures.push({ label: outstandingLabel, value: formatEgp(outstandingMinor / 100) });
   }

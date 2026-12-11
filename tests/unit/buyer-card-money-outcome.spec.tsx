@@ -108,10 +108,13 @@ it("tells one story about a chargeback-lost order: the bank has the money", asyn
 
   render(<OrderPage />);
 
-  // The stage line, the refund sentence and the figure, all three on the same row.
+  // The stage line and the refund sentence, on the same row. There is no third statement to
+  // hold to them any more: the figure that named the bank is gone from this card, because the
+  // buyer's payload does not carry the bank's amount and `total - settled` is the order's
+  // remainder, not the loss (see the partly-settled case in payment-figures.spec.ts).
   await waitFor(() => expect(screen.getByText(STAGE_LOSS)).toBeTruthy());
   expect(screen.getByText(LOST_REFUND_SENTENCE)).toBeTruthy();
-  expect(screen.getByText(PAYMENT_FIGURE_LABEL.takenBackByBank)).toBeTruthy();
+  expect(screen.queryByText(PAYMENT_FIGURE_LABEL.takenBackByBank)).toBeNull();
 });
 
 it("does not leave the stage line claiming the shop has the money", async () => {
@@ -137,7 +140,8 @@ it("does not leave the payment block saying the shop has the payment", async () 
 
   await waitFor(() => expect(screen.getByText(STAGE_LOSS)).toBeTruthy());
   expect(screen.queryByText(PAYMENT_LINE.paidInProgress)).toBeNull();
-  expect(screen.getByText(PAYMENT_FIGURE_LABEL.takenBackByBank)).toBeTruthy();
+  // And it names no amount as the bank's: the card cannot know one, so it does not print one.
+  expect(screen.queryByText(PAYMENT_FIGURE_LABEL.takenBackByBank)).toBeNull();
 });
 
 it("does not leave the figure reading as an unconfirmed refund", async () => {
@@ -148,8 +152,10 @@ it("does not leave the figure reading as an unconfirmed refund", async () => {
 
   render(<OrderPage />);
 
-  await waitFor(() => expect(screen.getByText(PAYMENT_FIGURE_LABEL.takenBackByBank)).toBeTruthy());
+  await waitFor(() => expect(screen.getByText(STAGE_LOSS)).toBeTruthy());
   expect(screen.queryByText(/Not confirmed back/)).toBeNull();
+  // The opposite false claim is gone too: no figure under a label naming the bank.
+  expect(screen.queryByText(PAYMENT_FIGURE_LABEL.takenBackByBank)).toBeNull();
 });
 
 it("says the bank is taking the payment, not that it has, while the dispute is open", async () => {
@@ -186,7 +192,9 @@ it("says the bank took the payment once the dispute is lost, and drops the butto
   // And the refund line on the loss row says the bank has taken it, not that it is taking it.
   expect(screen.getByText(LOST_REFUND_SENTENCE)).toBeTruthy();
   expect(screen.queryByText(OPEN_REFUND_SENTENCE)).toBeNull();
-  expect(screen.getByText(PAYMENT_FIGURE_LABEL.takenBackByBank)).toBeTruthy();
+  // The label stays absent here as it is on every other loss row: the card names the bank in
+  // the sentence, not over an amount it cannot check.
+  expect(screen.queryByText(PAYMENT_FIGURE_LABEL.takenBackByBank)).toBeNull();
   expect(screen.queryByText(/Cancel Order/)).toBeNull();
 });
 
