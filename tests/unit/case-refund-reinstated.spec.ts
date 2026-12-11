@@ -253,14 +253,16 @@ describe("re-pricing a case's hand refund a reinstated loss released", () => {
     // Two properties in one fixture, because both are about the same field. The row records a
     // decision base of 0.00 with 40.00 settled since, so the price above answers 60.00 owed and
     // the write must leave a row that prices the same way - the recorded base, not the marker.
-    // And it must come from the row this arm loaded: the marker is 90.00 by the time the write
-    // runs, so a second read inside the write would stamp 90.00 and pass every other case here.
-    // `refund-cap-base-writes.spec.ts` forbids that second read for every writer outside
-    // order-refund-record.ts.
+    // And it must come from the row this arm loaded: BOTH operands move behind it - the recorded
+    // base to 50.00 and the marker to 90.00 - so a second read inside the write stamps 50.00 and
+    // reddens this case, while a write that copies the loaded row stamps 0.00. Moving only the
+    // marker is not enough, because the write prefers the recorded base and a second read of it
+    // would answer 0.00 and pass. `refund-cap-base-writes.spec.ts` forbids that second read for
+    // every writer outside order-refund-record.ts, and this is the case that pins it here.
     const { db, order } = makeDb({
       caseRow: decidedCase(),
       order: { refundedMinor: 4000, refundSettledMinor: 4000, refundSettledBaseMinor: 0 },
-      thenOrder: { refundSettledMinor: 9000 },
+      thenOrder: { refundSettledMinor: 9000, refundSettledBaseMinor: 5000 },
     });
     mockPrisma.db = db;
 

@@ -26,8 +26,9 @@
 // after it is subtracted rather than absorbed into the payout. The write stamps the base the
 // price used: the recorded decision base when the row carries one, and otherwise the settled
 // marker as of this read - the same two operands, in the same order, that caseHandRefundPrice
-// takes. When neither is recorded the price is unprovable and this arm skips, so the fallback
-// only decides between two figures the price already treats as equivalent.
+// takes. When no base is recorded and the stamps are provable, the price's own fallback takes the
+// marker as its baseline - the same operand this write falls back to - so the two agree; the arm
+// skips only when the price answers unprovable, and then nothing is written at all.
 import { caseHandRefundPrice } from "@packages/utils/order-status";
 import { withRefundedMinor } from "./order-refund-record";
 import {
