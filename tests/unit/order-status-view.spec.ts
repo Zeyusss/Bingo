@@ -296,8 +296,12 @@ describe("the sentence under the status line", () => {
     );
     expect(view.label).toBe("Delivered");
     expect(view.sentence).toBe("It arrived.");
+    // An open dispute, not a loss: the log has chargeback_opened and nothing has answered it,
+    // so the line is the in-progress one. A literal, because this file's own rule is that
+    // every expectation is a whole string - reading it through the copy module would go green
+    // on a tense change, which is exactly what this sentence has to catch.
     expect(view.lines).toEqual([
-      "There is no refund from us to wait for, because your bank has taken this payment back through a chargeback.",
+      "There is no refund from us to wait for while your bank is taking this payment back through a chargeback.",
     ]);
   });
 

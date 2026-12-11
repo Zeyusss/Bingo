@@ -4,7 +4,7 @@ import {
   partialRefundNote,
   partialRefundSentence,
   partialRefundWithoutAmount,
-  refundLineFor,
+  refundLineFor, CHARGEBACK_LOST_LINE,
 } from "./refund-copy";
 import { refundSweepStopNamed } from "./refund-sweep";
 import { formatEgp, toMinorUnits } from "./currency";
@@ -714,15 +714,25 @@ const moneyLineOf = (
       // sentence promises the sweep is still watching it. One sentence per cause, from the
       // token the caller passes.
       const stoppedBy = refundSweepStopNamed(ctx.refundSweepStopped);
-      if (stoppedBy === "chargebackLoss") return [refundLineFor("disputed")];
+      if (stoppedBy === "chargebackLoss") return [CHARGEBACK_LOST_LINE];
       if (stoppedBy === "caseHold") return [UNVERIFIED_CASE_HOLD];
       if (stoppedBy === "disputeStamp") return [UNVERIFIED_DISPUTE_STAMP];
       return [refundLineFor("pending")];
     }
     case "refund_manual":
       return [refundLineFor("manual")];
-    case "disputed":
+    case "disputed": {
+      // The state covers two rows and the sentence has to say which one this is. The loss
+      // fact is the one the caller already holds - the sweep's stop token, which the server
+      // computes from the loss columns - so the card's stage line and this sentence are
+      // selected by the same input rather than by two people wording them alike. An
+      // undecided dispute is "is taking", a lost one is "has taken", and neither row may
+      // print the other's tense.
+      if (refundSweepStopNamed(ctx.refundSweepStopped) === "chargebackLoss") {
+        return [CHARGEBACK_LOST_LINE];
+      }
       return [refundLineFor("disputed")];
+    }
     case "refund_unverified": {
       // The provider could not be read, so the money may already be back and nobody
       // has confirmed it. Its own sentence, and its own arm: without this the state
@@ -736,7 +746,7 @@ const moneyLineOf = (
       // answered on and claims no cause, and a loss is a row the bank has answered on, which
       // the disputed sentence already describes.
       const stoppedBy = refundSweepStopNamed(ctx.refundSweepStopped);
-      if (stoppedBy === "chargebackLoss") return [refundLineFor("disputed")];
+      if (stoppedBy === "chargebackLoss") return [CHARGEBACK_LOST_LINE];
       if (stoppedBy === "caseHold") return [UNVERIFIED_CASE_HOLD];
       if (stoppedBy === "disputeStamp") return [UNVERIFIED_DISPUTE_STAMP];
       return [refundLineFor("unverified")];

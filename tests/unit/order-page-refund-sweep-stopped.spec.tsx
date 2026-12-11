@@ -46,6 +46,7 @@ import {
   UNVERIFIED_CASE_HOLD,
   UNVERIFIED_DISPUTE_STAMP,
   refundLineFor,
+  CHARGEBACK_LOST_LINE,
 } from "../../packages/utils/refund-copy";
 
 const order = (over: Record<string, any> = {}) => ({
@@ -100,7 +101,7 @@ it("reads the bank's answer on the page for a lost chargeback", async () => {
 
   render(<OrderPage />);
 
-  await waitFor(() => expect(screen.getByText(refundLineFor("disputed"))).toBeTruthy());
+  await waitFor(() => expect(screen.getByText(CHARGEBACK_LOST_LINE)).toBeTruthy());
   expect(screen.queryByText(UNVERIFIED_DISPUTE_STAMP)).toBeNull();
   expect(screen.queryByText(refundLineFor("unverified"))).toBeNull();
 });

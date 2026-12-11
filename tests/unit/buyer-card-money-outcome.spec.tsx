@@ -45,10 +45,16 @@ jest.mock("apps/user-ui/src/utils/axiosInstance", () => ({
 }));
 
 import OrderPage from "../../apps/user-ui/src/app/(routes)/order/[orderId]/page";
-import { refundLineFor } from "../../packages/utils/refund-copy";
+
 import { PAYMENT_FIGURE_LABEL, PAYMENT_LINE } from "../../packages/utils/payment-copy";
 
-const TAKEN_BACK_SENTENCE = refundLineFor("disputed");
+// Literals, not `refundLineFor(...)`. Five existing specs compare against the function
+// rather than a string, so a tense change there follows the function and keeps passing. These
+// two rows have to say what they say.
+const LOST_REFUND_SENTENCE =
+  "There is no refund from us to wait for, because your bank has taken this payment back through a chargeback.";
+const OPEN_REFUND_SENTENCE =
+  "There is no refund from us to wait for while your bank is taking this payment back through a chargeback.";
 const SHOP_HAS_IT = "The shop has your payment and is getting the order ready.";
 const DISPUTE_OPEN =
   "Your bank is taking this payment back through a chargeback, so nothing is settled on this order until the bank decides.";
@@ -104,7 +110,7 @@ it("tells one story about a chargeback-lost order: the bank has the money", asyn
 
   // The stage line, the refund sentence and the figure, all three on the same row.
   await waitFor(() => expect(screen.getByText(STAGE_LOSS)).toBeTruthy());
-  expect(screen.getByText(TAKEN_BACK_SENTENCE)).toBeTruthy();
+  expect(screen.getByText(LOST_REFUND_SENTENCE)).toBeTruthy();
   expect(screen.getByText(PAYMENT_FIGURE_LABEL.takenBackByBank)).toBeTruthy();
 });
 
@@ -157,6 +163,9 @@ it("says the bank is taking the payment, not that it has, while the dispute is o
 
   await waitFor(() => expect(screen.getByText(DISPUTE_OPEN)).toBeTruthy());
   expect(screen.queryByText(STAGE_LOSS)).toBeNull();
+  // The refund line agrees with the stage line: in progress, not completed.
+  expect(screen.getByText(OPEN_REFUND_SENTENCE)).toBeTruthy();
+  expect(screen.queryByText(LOST_REFUND_SENTENCE)).toBeNull();
   // The figures stay as they were: nothing has been taken back yet, so nothing is labelled as
   // taken back.
   expect(screen.queryByText(PAYMENT_FIGURE_LABEL.takenBackByBank)).toBeNull();
@@ -174,6 +183,9 @@ it("says the bank took the payment once the dispute is lost, and drops the butto
 
   await waitFor(() => expect(screen.getByText(STAGE_LOSS)).toBeTruthy());
   expect(screen.queryByText(DISPUTE_OPEN)).toBeNull();
+  // And the refund line on the loss row says the bank has taken it, not that it is taking it.
+  expect(screen.getByText(LOST_REFUND_SENTENCE)).toBeTruthy();
+  expect(screen.queryByText(OPEN_REFUND_SENTENCE)).toBeNull();
   expect(screen.getByText(PAYMENT_FIGURE_LABEL.takenBackByBank)).toBeTruthy();
   expect(screen.queryByText(/Cancel Order/)).toBeNull();
 });

@@ -29,6 +29,7 @@ import {
   noRefundSentence,
   refundLabelFor,
   refundLineFor,
+  CHARGEBACK_LOST_LINE,
 } from "@packages/utils/refund-copy";
 import { REFUND_SWEEP_STOPS, type RefundSweepStop } from "@packages/utils/refund-sweep";
 
@@ -147,7 +148,7 @@ const ROWS: Row[] = [
       kind: "status",
       status: "disputed",
       label: refundLabelFor("disputed"),
-      line: refundLineFor("disputed"),
+      line: CHARGEBACK_LOST_LINE,
       caveat: null,
     },
   },

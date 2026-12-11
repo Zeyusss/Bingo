@@ -18,7 +18,7 @@ import {
   UNVERIFIED_DISPUTE_STAMP,
   WITH_OUR_TEAM_LABEL,
   refundLabelFor,
-  refundLineFor,
+  refundLineFor, CHARGEBACK_LOST_LINE,
 } from "@packages/utils/refund-copy";
 
 const order = (over: Record<string, any> = {}) => ({
@@ -75,7 +75,9 @@ it("gives the two causes different words", () => {
 it("reads the bank's answer on a lost chargeback instead of a check we never make", () => {
   // The provider has answered here: the bank took the money back. "We could not reach your
   // payment provider" would be false in the worst direction, so the loss row reads the
-  // disputed sentence, which is already signed and already says this.
+  // completed chargeback sentence. It is its own string now, not the disputed one: that line
+  // is present tense for a dispute still in flight, and printing it here would say the bank
+  // is still taking money it has already taken.
   const row = order({ refundSweepStopped: "chargebackLoss" });
   const view = refundViewOf(row as any);
 
@@ -83,7 +85,7 @@ it("reads the bank's answer on a lost chargeback instead of a check we never mak
     kind: "status",
     status: "disputed",
     label: refundLabelFor("disputed"),
-    line: refundLineFor("disputed"),
+    line: CHARGEBACK_LOST_LINE,
     caveat: null,
   });
   expect(refundWordsFor(row as any)).toBe(refundLabelFor("disputed"));

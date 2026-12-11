@@ -13,6 +13,7 @@ import type { MoneyOutcome } from "@packages/utils/money-outcome";
 import { isCashOnDelivery } from "@packages/utils/payment-method";
 import type { MoneyFactState } from "@packages/utils/order-state";
 import {
+  CHARGEBACK_LOST_LINE,
   HELD_FOR_YOUR_CASE_LABEL,
   UNVERIFIED_CASE_HOLD,
   UNVERIFIED_DISPUTE_STAMP,
@@ -455,6 +456,25 @@ export const refundViewOf = (
   if (inFull && status !== null && MONEY_NOT_BACK_STATES.includes(status)) {
     return settledView(order);
   }
+  // The bank has answered, and that outranks whatever the refund status still says: a lost
+  // chargeback keeps whatever status it had, and "disputed" covers an open dispute and a lost
+  // one alike, so the status cannot be what selects the sentence here. The loss is the fact -
+  // the caller's money outcome, or the sweep's stop token - and this arm is above the status
+  // branch because the loss sentence is the completed one and the status sentence is the
+  // in-progress one. Below the branch, a row whose status is "disputed" would print "is
+  // taking this back" over a loss the bank had already decided.
+  if (
+    opts.moneyOutcome?.kind === "taken_back_by_bank" ||
+    refundSweepStopNamed(order.refundSweepStopped) === "chargebackLoss"
+  ) {
+    return {
+      kind: "status",
+      status: "disputed",
+      label: refundLabelFor("disputed"),
+      line: CHARGEBACK_LOST_LINE,
+      caveat: failureCaveat(order, "disputed"),
+    };
+  }
   if (status) {
     // A row the sweep will not ask again, still reading unverified. The retry sentence is a
     // promise nobody keeps on it, and every existing sentence is false there: "pending"
@@ -471,12 +491,14 @@ export const refundViewOf = (
       const stoppedBy = refundSweepStopNamed(order.refundSweepStopped);
       // The provider answered on a loss row: the bank took the money back, and the disputed
       // sentence already says exactly that. No new words for a fact we have a sentence for.
-      if (stoppedBy === "chargebackLoss" || opts.moneyOutcome?.kind === "taken_back_by_bank") {
+      // The loss itself is handled above this branch, where it outranks the status; this arm
+      // keeps the stop token it reads here for the row the caller gave no outcome for.
+      if (stoppedBy === "chargebackLoss") {
         return {
           kind: "status",
           status: "disputed",
           label: refundLabelFor("disputed"),
-          line: refundLineFor("disputed"),
+          line: CHARGEBACK_LOST_LINE,
           caveat: failureCaveat(order, "disputed"),
         };
       }

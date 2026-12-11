@@ -104,8 +104,26 @@ export const refundLineFor = (state: RefundState, method?: "card" | "cash" | nul
   // invite.
   // The second half used to lead. The buyer's question is whether money is
   // coming; that answer goes first and the reason follows it.
-  return "There is no refund from us to wait for, because your bank has taken this payment back through a chargeback.";
+  //
+  // Present tense, because the token means a dispute in flight and nothing more:
+  // `chargeback-order-writes.ts` writes "disputed" when the dispute OPENS and writes it
+  // again when it is lost, so a row carrying it has not necessarily lost anything. The
+  // completed sentence moved to CHARGEBACK_LOST_LINE, which is printed where the loss is
+  // known to be a loss - by the sweep's own stop token or by the loss columns.
+  return "There is no refund from us to wait for while your bank is taking this payment back through a chargeback.";
 };
+
+/**
+ * The sentence for a chargeback the bank has already decided against the order.
+ *
+ * Separate from the "disputed" line on purpose. One string cannot serve both states: a
+ * dispute in flight is "your bank is taking this back" and a lost one is "your bank has
+ * taken this back", and printing the completed sentence on the open row tells a buyer their
+ * money is gone while the bank is still deciding. This is printed only where the loss itself
+ * is known - the sweep's stop token, or the loss columns on a payload that carries them.
+ */
+export const CHARGEBACK_LOST_LINE =
+  "There is no refund from us to wait for, because your bank has taken this payment back through a chargeback.";
 
 // The sentences for a refund the sweep will not ask again.
 //
