@@ -45,6 +45,7 @@ jest.mock("apps/user-ui/src/utils/axiosInstance", () => ({
 
 import OrderPage from "../../apps/user-ui/src/app/(routes)/order/[orderId]/page";
 import { deriveOrderState } from "@packages/utils/order-state";
+import { refundLineFor } from "@packages/utils/refund-copy";
 
 const state = (over: Record<string, any> = {}) => ({
   status: "Cancelled",
@@ -144,7 +145,10 @@ describe("a cancelled order on the buyer's page", () => {
         "It can take 5 to 10 business days to appear in your bank or wallet, depending on your provider."
       )
     ).toBeTruthy();
-    expect(screen.queryByText(/It has been issued to your payment method/)).toBeNull();
+    // The builder's sentence must not appear in this state. Asserted against the
+    // builder rather than a literal: a negative assertion on a string that no longer
+    // exists can never fail, whatever the page prints.
+    expect(screen.queryByText(refundLineFor("refunded"))).toBeNull();
   });
 
   it("renders the refund sentence for an unverified refund, from the events the writers record", async () => {

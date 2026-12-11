@@ -35,6 +35,7 @@ jest.mock("apps/user-ui/src/utils/axiosInstance", () => ({
 }));
 
 import CasePage from "../../apps/user-ui/src/app/(routes)/order/[orderId]/case/page";
+import { refundLineFor } from "@packages/utils/refund-copy";
 
 const ORDER_ID = "64b7f0f0f0f0f0f0f0f0f0f0";
 
@@ -342,9 +343,16 @@ it("says where the money stands, in the order page's own words, and prints the a
 
   render(<CasePage />);
 
-  await waitFor(() =>
-    expect(screen.getByText(/It has been issued to your payment method/)).toBeTruthy()
+  // The sentence, from the builder rather than retyped here: the page renders
+  // refundLine(refundState), which is refundLineFor, so a reword moves this with it
+  // and a real change in what the page says still shows up.
+  // The line renders as "Refund: <sentence>", so the match is on the sentence inside
+  // it, built from the builder rather than retyped here: a reword moves this with it,
+  // and a real change in what the page says still shows up.
+  const refundSentencePattern = new RegExp(
+    refundLineFor("refunded").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
   );
+  await waitFor(() => expect(screen.getByText(refundSentencePattern)).toBeTruthy());
   // The amount is part of the decision, so it is named whether or not the money
   // has moved; the refund line is what says where the money stands.
   expect(

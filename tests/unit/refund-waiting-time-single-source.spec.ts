@@ -26,7 +26,7 @@ const sourceFiles = (dir: string): string[] => {
     if (entry.name === "node_modules" || entry.name === "dist" || entry.name === ".next") continue;
     const path = join(dir, entry.name);
     if (entry.isDirectory()) found.push(...sourceFiles(path));
-    else if (/\.(ts|tsx)$/.test(entry.name)) found.push(path);
+    else if (/\.(ts|tsx|ejs)$/.test(entry.name)) found.push(path);
   }
   return found;
 };

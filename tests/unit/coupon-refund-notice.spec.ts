@@ -42,6 +42,7 @@ import prisma from "@packages/libs/prisma";
 // recordOrderEvent moves the projection and appends the event in one transaction.
 (prisma as any).$transaction.mockImplementation(async (fn: any) => fn(prisma));
 import { sendEmail } from "@packages/mail";
+import { refundLineFor } from "@packages/utils/refund-copy";
 import { handlePaidOrderCannotComplete } from "../../apps/order-service/src/controllers/order/shared";
 
 const db = prisma as any;
@@ -91,6 +92,11 @@ it("refunds under the coupon's own key, tells the buyer why, and gives the use b
       orderIds: ["o1"],
       refunded: true,
       refundLine: "Refunded to your card",
+      // The sentence the email prints. Without this, deleting the field from the
+      // caller leaves every spec green while the template renders an empty string
+      // and the buyer's email loses the promise entirely: a guard that cannot fail
+      // closed is decoration. Pinned here because this is the production caller.
+      refundSentence: refundLineFor("refunded"),
     }),
   );
   expect(db.notifications.create).toHaveBeenCalledWith({

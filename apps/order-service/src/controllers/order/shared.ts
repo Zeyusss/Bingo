@@ -5,6 +5,7 @@ import { stripeClientOptions } from "@packages/libs/stripe/client";
 import prisma from "@packages/libs/prisma";
 import { adminRecipient } from "@packages/libs/notify/admins";
 import { REFUND_WAITING_TIME } from "../../utils/buyer-refund-copy";
+import { refundLineFor } from "@packages/utils/refund-copy";
 import { Prisma } from "@prisma/client";
 import { sendEmail } from "@packages/mail";
 import { createLogger } from "@packages/libs/logs/structured-logger";
@@ -653,9 +654,13 @@ export const tellBuyerAboutTheRefund = async (details: {
         // This branch is "nothing is known", and it is reached by the throw and by any
         // answer that sets none of the three flags. processRefund's cash early return
         // leaves all three false, and no caller here passes a cash order today: the three
-        // call sites are shared.ts:441, orders.ts:926 and orders.ts:1026, and each is
-        // reached from a paid card or wallet session. It is worth knowing, because that
-        // shape would be indistinguishable from a throw if it ever did reach the branch.
+        // call sites are the replaced-session reclaim and the seller-unavailable arm in
+        // orders.ts, and the out-of-stock and coupon arms through
+        // handlePaidOrderCannotComplete in this file, each reached from a paid card or
+        // wallet session. They are named by what they are rather than by line number,
+        // because the numbers this comment used to carry had drifted three hundred lines.
+        // It is worth knowing, because that shape would be indistinguishable from a throw
+        // if it ever did reach the branch.
         // A throw does not establish that nothing was sent: a Stripe call that times out
         // after creating the refund throws too. So "not sent yet" was false on one of the
         // two shapes it named, and weaker than the truth on both, and "being confirmed" -
@@ -676,6 +681,11 @@ export const tellBuyerAboutTheRefund = async (details: {
           orderIds: details.orderIds,
           amount: details.amount.toFixed(2),
           refunded: details.refunded,
+          // The waiting-time sentence comes from the builder the order page uses, so
+          // the email and the page cannot promise two different windows. The
+          // instruction under it is the email's own line: it is an instruction, not
+          // a promise about money, and it is true on every arm below.
+          refundSentence: refundLineFor("refunded"),
           refundPending: details.refundPending === true,
           refundManual: details.refundManual === true,
           refundLine: details.refunded

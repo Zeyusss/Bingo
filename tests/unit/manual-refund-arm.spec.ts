@@ -12,6 +12,7 @@
 import * as fs from "fs";
 import * as path from "path";
 import ejs from "ejs";
+import { refundLineFor } from "../../packages/utils/refund-copy";
 
 const mockRefunds = { create: jest.fn(), list: jest.fn() };
 const mockIntents = { retrieve: jest.fn() };
@@ -124,6 +125,7 @@ const render = (
       amount: "100.00",
       refunded: false,
       refundLine: "Being processed",
+      refundSentence: refundLineFor("refunded"),
       ...flags,
       ...t.extra,
     },

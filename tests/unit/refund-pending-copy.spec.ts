@@ -13,6 +13,7 @@
 import * as fs from "fs";
 import * as path from "path";
 import ejs from "ejs";
+import { refundLineFor } from "../../packages/utils/refund-copy";
 
 const template = (name: string) =>
   fs.readFileSync(
@@ -34,6 +35,7 @@ const data = (refunded: boolean, refundPending: boolean, extra: Record<string, a
   refunded,
   // The sender's own choice, mirrored: the throw arm's box does not say "Being processed".
   refundLine: refunded ? "Refunded to your card" : refundPending ? "Being processed" : "Not confirmed yet",
+  refundSentence: refundLineFor("refunded"),
   refundPending,
   ...extra,
 });

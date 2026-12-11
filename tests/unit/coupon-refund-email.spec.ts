@@ -5,6 +5,7 @@
 import * as fs from "fs";
 import * as path from "path";
 import ejs from "ejs";
+import { refundLineFor } from "../../packages/utils/refund-copy";
 
 const templatePath = path.join(
   __dirname,
@@ -22,6 +23,8 @@ const data = (extra: Record<string, any> = {}) => ({
   amount: "90.00",
   refunded: true,
   refundLine: "Refunded to your card",
+  // The waiting-time sentence, from the same builder the order page uses.
+  refundSentence: refundLineFor("refunded"),
   ...extra,
 });
 

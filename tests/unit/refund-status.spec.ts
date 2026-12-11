@@ -121,7 +121,7 @@ describe("the buyer-facing words", () => {
 
   it("keeps the card sentence byte for byte for a card refund", () => {
     const card =
-      "It has been issued to your payment method. It can take 5 to 10 business days to appear in your bank or wallet, depending on your provider.";
+      "The refund has been issued to your payment method. It can take 5 to 10 business days to appear in your bank or wallet, depending on your provider.";
     // Absent and "card" both mean the card wording: every row written before the
     // method existed carries no method at all.
     expect(refundLine("refunded", "card")).toBe(card);
