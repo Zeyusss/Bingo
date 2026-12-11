@@ -9,7 +9,7 @@ jest.mock("node-cron", () => ({
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
-    order_events: { findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
+    order_events: { findMany: jest.fn(async () => []), findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
     orders: {
       findMany: jest.fn(),
       updateMany: jest.fn(),
@@ -78,6 +78,10 @@ const makePrisma = () => {
       findUnique: jest.fn().mockResolvedValue({ stateVersion: 1 }),
     },
     order_events: {
+      findMany: jest.fn(async () => []),
+      // The log, for the writer's fallback: a row past version 0 whose snapshot
+      // this build cannot read folds its events rather than starting from the identity.
+      findMany: jest.fn(async () => []),
       findUnique: jest.fn().mockResolvedValue(null),
       create: jest.fn(async (args: any) => args?.data ?? {}),
     },

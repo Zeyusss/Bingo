@@ -19,6 +19,9 @@ const liveTx = (row: any) => {
   const events: any[] = [];
   const tx = {
     order_events: {
+      // The log, for the writer's fallback: a row past version 0 whose snapshot
+      // this build cannot read folds its events rather than starting from the identity.
+      findMany: jest.fn(async () => []),
       findUnique: async (args: any) =>
         events.find((e) => e.idempotencyKey === args?.where?.idempotencyKey) ?? null,
       create: async (args: any) => {

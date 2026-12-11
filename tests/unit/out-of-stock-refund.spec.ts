@@ -9,7 +9,7 @@ jest.mock("@packages/libs/prisma", () => {
   // which statements the guard issues. The rollback test below swaps in an
   // implementation that keeps state and restores it on a throw.
   const client: any = {
-    order_events: { findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
+    order_events: { findMany: jest.fn(async () => []), findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
     orders: {
       findMany: jest.fn(),
       updateMany: jest.fn().mockResolvedValue({ count: 1 }),
@@ -327,6 +327,10 @@ describe("handlePaidOrderCannotComplete", () => {
       // The close appends its event on this same handle, so the double needs one:
       // the throw below is the one this test is about, not a missing mock.
       order_events: {
+      findMany: jest.fn(async () => []),
+      // The log, for the writer's fallback: a row past version 0 whose snapshot
+      // this build cannot read folds its events rather than starting from the identity.
+      findMany: jest.fn(async () => []),
         findUnique: jest.fn().mockResolvedValue(null),
         create: jest.fn(async (args: any) => args?.data ?? {}),
       },

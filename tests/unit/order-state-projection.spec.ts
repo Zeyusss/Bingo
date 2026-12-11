@@ -50,15 +50,48 @@ describe("the state snapshot", () => {
     );
   });
 
-  it("starts from the identity when the snapshot on the row is not one this build can read", () => {
+  it("folds the order's own log when the snapshot on the row is a shape this build cannot read", async () => {
     // A Json column enforces no shape: an older build's snapshot, a hand edit or a partial
-    // write all arrive here. The event is still recorded - refusing to record a fact
-    // because the cache is unreadable would lose the fact - and the stamp says exactly what
-    // the result is worth.
-    for (const unreadable of [null, undefined, "nonsense", [], { version: 0 }, { version: 1, moneyState: "wat" }]) {
-      const next = projectOrderState(unreadable, packed, 4);
-      expect(next).toEqual({ ...EMPTY_ORDER_STATE, deliveryStatus: "Packed", version: 4 });
-    }
+    // write all arrive here. Folding from the identity would stamp a one-event state at the
+    // row's own version, which every reader then accepts - a page showing the creation
+    // event instead of the order's history. So the writer reads the log and folds that.
+    const row: any = { id: "order-1", status: "pending_payment", stateVersion: 3, stateProjection: { version: 3, moneyState: "wat" } };
+    const { db, writes } = writerDb(row, [placed, packed, shipped]);
+
+    await recordOrderEvent(db, { orderId: "order-1", kind: "delivered", actorType: "seller", discriminator: "deliver-1" } as any, {
+      where: { id: "order-1", status: "pending_payment" },
+      data: { deliveryStatus: "Delivered" },
+    });
+
+    // The whole history is in the snapshot: the steps the log recorded, then this event.
+    expect(writes[0].data.stateProjection).toEqual({
+      ...EMPTY_ORDER_STATE,
+      status: "pending_payment",
+      deliveryStatus: "Delivered",
+      paymentTerms: "prepaid",
+      version: 4,
+    });
+    expect(db.order_events.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { orderId: "order-1" } }));
+  });
+
+  it("starts from the identity when the row has no events at all", async () => {
+    // Creation: the row is written with its first state and this is the event that says so,
+    // so there is no history to read and no query to make. A row with no events and an
+    // unreadable snapshot is still the identity's, and the stamp says what it is worth.
+    const row: any = { id: "order-1", status: "pending_payment", stateVersion: 0, stateProjection: null };
+    const { db, writes } = writerDb(row, []);
+
+    await recordOrderEvent(db, { orderId: "order-1", kind: "packed", actorType: "seller", discriminator: "pack-1" } as any, {
+      where: { id: "order-1", status: "pending_payment" },
+      data: { deliveryStatus: "Packed" },
+    });
+
+    expect(writes[0].data.stateProjection).toEqual({
+      ...EMPTY_ORDER_STATE,
+      deliveryStatus: "Packed",
+      version: 1,
+    });
+    expect(db.order_events.findMany).not.toHaveBeenCalled();
   });
 
   it("is current only when its stamp is the row's own stateVersion", () => {
@@ -108,10 +141,14 @@ describe("what a screen gets", () => {
   });
 });
 
-const writerDb = (row: any) => {
+const writerDb = (row: any, log: any[] = []) => {
   const writes: any[] = [];
   const db = {
     order_events: {
+      // The row's own log, which the writer reads when its snapshot is a shape this build
+      // cannot read. Empty unless a case says otherwise: a row with no events has no
+      // history to fold and the identity is its whole log.
+      findMany: jest.fn(async () => log),
       findUnique: jest.fn(async () => null),
       create: jest.fn(async () => ({})),
     },

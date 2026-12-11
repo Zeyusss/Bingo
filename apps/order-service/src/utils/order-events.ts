@@ -32,8 +32,8 @@
 // call site has none; a call site that has one passes it, so its own writes and the
 // event commit together.
 
-import { projectOrderState } from "@packages/utils/order-state";
-import type { OrderEventActor, OrderEventKind } from "@packages/utils/order-state";
+import { applyOrderEvent, EMPTY_ORDER_STATE, projectOrderState, readOrderStateProjection } from "@packages/utils/order-state";
+import type { OrderEventActor, OrderEventKind, OrderStateFields } from "@packages/utils/order-state";
 
 export type OrderEventInput = {
   orderId: string;
@@ -162,6 +162,25 @@ const modelOf = (db: any, name: "orders" | "order_events"): any => {
   return model;
 };
 
+/**
+ * The fields an order's own log folds to, or null when the order has no events.
+ *
+ * Read only when the row's snapshot is a shape this build cannot read: a snapshot that
+ * gained a field, or lost one, is not evidence about the order, and folding from the
+ * identity instead would stamp a one-event state at the row's own version - which every
+ * reader would then accept, showing a page the creation event instead of the history.
+ * A row with no events has no history to lose, so the identity is the whole log there.
+ */
+const foldLogFields = async (db: any, orderId: string): Promise<OrderStateFields | null> => {
+  const events = await modelOf(db, "order_events").findMany({
+    where: { orderId },
+    orderBy: { seq: "asc" },
+    select: { seq: true, kind: true, actorType: true, at: true, data: true },
+  });
+  if (!events || events.length === 0) return null;
+  return events.reduce(applyOrderEvent, EMPTY_ORDER_STATE);
+};
+
 const alreadyRecorded = async (db: any, key: string) => {
   const seen = await modelOf(db, "order_events").findUnique({
     where: { idempotencyKey: key },
@@ -217,11 +236,20 @@ export const recordOrderEvent = async (
     where: { id: event.orderId },
     select: { stateVersion: true, stateProjection: true },
   });
-  const stateProjection = projectOrderState(
-    before?.stateProjection ?? null,
-    event,
-    Number(before?.stateVersion ?? 0) + 1,
-  );
+  const readable = readOrderStateProjection(before?.stateProjection ?? null);
+  // A row at version 0 has no events behind it, so the identity is its whole log and there
+  // is nothing to read. Anything past 0 has a history, and a snapshot this build cannot
+  // read must not stand in for it.
+  const hasHistory = Number(before?.stateVersion ?? 0) > 0;
+  const previous =
+    readable ?? (hasHistory ? await foldLogFields(db, event.orderId) : null) ?? EMPTY_ORDER_STATE;
+  // The stamp is the version this write will land on. If a second writer commits between
+  // this read and this write, the row ends one version past the stamp and a reader refuses
+  // the snapshot - it is never printed as if it had folded the log it sits on.
+  const stateProjection = {
+    ...applyOrderEvent(previous, event),
+    version: Number(before?.stateVersion ?? 0) + 1,
+  };
 
   const claimed = await modelOf(db, "orders").updateMany({
     where: projection.where,

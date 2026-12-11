@@ -15,7 +15,7 @@ jest.mock(
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
-    order_events: { findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
+    order_events: { findMany: jest.fn(async () => []), findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
     $transaction: jest.fn(),
     orders: {
       findMany: jest.fn(),

@@ -19,6 +19,9 @@ jest.mock("@packages/libs/prisma", () => ({
     // the writer reaches for: without it the writer throws by name rather than the case
     // passing on a mock that agrees with itself.
     order_events: {
+      // The log, for the writer's fallback: a row past version 0 whose snapshot
+      // this build cannot read folds its events rather than starting from the identity.
+      findMany: jest.fn(async () => []),
       findUnique: jest.fn().mockResolvedValue(null),
       create: jest.fn().mockResolvedValue({}),
     },

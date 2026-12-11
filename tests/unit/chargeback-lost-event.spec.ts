@@ -27,6 +27,9 @@ jest.mock("@packages/libs/prisma", () => {
     // On the base client too, so a writer that reaches for the wrong one is caught by the
     // assertion on which client was called, not by a missing model.
     order_events: {
+      // The log, for the writer's fallback: a row past version 0 whose snapshot
+      // this build cannot read folds its events rather than starting from the identity.
+      findMany: jest.fn(async () => []),
       findUnique: jest.fn().mockResolvedValue(null),
       create: jest.fn(async (args: any) => args?.data ?? {}),
     },
@@ -37,6 +40,9 @@ jest.mock("@packages/libs/prisma", () => {
     audit_logs: { create: jest.fn().mockResolvedValue({}) },
     order_cases: { count: jest.fn().mockResolvedValue(0) },
     order_events: {
+      // The log, for the writer's fallback: a row past version 0 whose snapshot
+      // this build cannot read folds its events rather than starting from the identity.
+      findMany: jest.fn(async () => []),
       findUnique: jest.fn().mockResolvedValue(null),
       create: jest.fn(async (args: any) => args?.data ?? {}),
     },

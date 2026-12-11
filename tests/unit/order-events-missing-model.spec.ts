@@ -18,7 +18,10 @@ const event = {
 };
 
 const completeDouble = () => ({
-  order_events: { findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (a: any) => a?.data ?? {}) },
+  order_events: {
+      // The log, for the writer's fallback: a row past version 0 whose snapshot
+      // this build cannot read folds its events rather than starting from the identity.
+      findMany: jest.fn(async () => []), findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (a: any) => a?.data ?? {}) },
   orders: {
     updateMany: jest.fn().mockResolvedValue({ count: 1 }),
     findUnique: jest.fn().mockResolvedValue({ stateVersion: 1 }),

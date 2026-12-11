@@ -140,6 +140,9 @@ const makeDeps = (overrides: any = {}) => {
     // column write, so the double has to carry the log - otherwise this file is
     // asserting against a fake that could not run the real path.
     order_events: {
+      // The log, for the writer's fallback: a row past version 0 whose snapshot
+      // this build cannot read folds its events rather than starting from the identity.
+      findMany: jest.fn(async () => []),
       findUnique: jest.fn().mockResolvedValue(null),
       findFirst: jest.fn().mockResolvedValue(null),
       create: jest.fn().mockResolvedValue({}),
