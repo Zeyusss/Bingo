@@ -64,6 +64,7 @@ import {
   settledMarkerFor,
 } from "./order-refund-record";
 import { drainRefundObligation } from "./refund-obligations";
+import { recordOrderEventIn } from "./order-events";
 import { couponUseComesBackOnRefund, releaseOrderRedemptions } from "./coupon-claim";
 import {
   HOLDING_CASE_STATUSES,
@@ -1782,6 +1783,10 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
           // call, and on a card refund that read is a network round trip old. The
           // add is therefore guarded inside the transaction and the total is read
           // there, so the sum is the sum and not the later value.
+          // What the order reads as refunded once this decision's amount is on it, kept for
+          // the log line below: whether the money that moved is the whole order or part of it
+          // is the one fact the fold cannot work out for itself.
+          let refundedTotalAfterDecision = 0;
           if (check.refunds && !lostChargeback) {
             const recorded = await recordRefundedMinor({
               tx,
@@ -1811,6 +1816,7 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
               }
               return { capRefusal: recorded };
             }
+            refundedTotalAfterDecision = recorded.refundedTotal;
             if (recorded.overTotal) {
               // A log line is read by whoever reads logs. The admin who decided the
               // case needs to see that this order went past its total, so it is a
@@ -2017,6 +2023,59 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
                   ? `case-decision:${input.caseId}:${generation}`
                   : `case-decision:${input.caseId}`,
             });
+            // The refund is a fact in the order's log, not only a column on the order.
+            // Every reader that folds the log - the buyer's page, the seller's view,
+            // anything reconciling from the events - reads money that moved from a
+            // `refund_settled` event, so a decision that wrote the columns and the ledger
+            // row and appended nothing left all of them saying that nothing came back.
+            //
+            // The discriminator is the case and its generation, the same string the ledger
+            // key above uses, because this transaction is retried: a key built from the
+            // attempt or the clock would append a second refund for the same money on the
+            // second attempt, and the fold would add it twice.
+            const refundedEvent = await recordOrderEventIn(
+              tx,
+              {
+                orderId: existing.orderId,
+                kind: "refund_settled",
+                actorType,
+                actorId: input.actorId ?? null,
+                discriminator:
+                  generation > 0
+                    ? `case-decision:${input.caseId}:${generation}`
+                    : `case-decision:${input.caseId}`,
+                at: now,
+                data: {
+                  amountMinor: check.amountMinor,
+                  // `full` is what separates "the money came back" from "some of it did" in
+                  // the fold, and a partial refund that reads as full prints a whole-order
+                  // sentence over a partial figure. Read off the running total the write
+                  // above left on the order, never assumed from this decision's amount: a
+                  // decision covering the remainder of a partly refunded order is the whole
+                  // order, and one covering half of an untouched order is not.
+                  full:
+                    orderTotalMinorOf(order.total) > 0 &&
+                    refundedTotalAfterDecision >= orderTotalMinorOf(order.total),
+                  caseId: input.caseId,
+                  refundKey: check.refunds ? refundKey : null,
+                },
+              },
+              {
+                // The columns are this decision's own writes, above, in this transaction.
+                // The append owns none of them: it claims the row as the decision left it
+                // and writes only the projection and the version the event's seq is taken
+                // from.
+                where: { id: existing.orderId },
+                data: {},
+              },
+            );
+            if (refundedEvent.count !== 1) {
+              // A claim that matched nothing is not a quiet success: it would commit the
+              // money with no event, which is the defect this append exists to close.
+              throw new Error(
+                `the refund event for case ${input.caseId} could not be appended to order ${existing.orderId}: the row was not the one this decision wrote, so nothing was committed`,
+              );
+            }
           }
           if (released?.count !== 1) {
             // The order moved on under this decision: its mark belongs to another

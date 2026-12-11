@@ -5,7 +5,23 @@
 
 import { stripeWebhookOrderPaymentMethod } from "../helpers/stripe-order-payment-method";
 
+// The append's handle is the PR's claim ("in this transaction"), and nothing else asserts it: a
+// handle that was the plain client would still pass every case in this file, because the plain
+// client's mock has no order_events model to write to. So the real writer stays real and a spy
+// records the client it was handed.
+jest.mock("../../apps/order-service/src/utils/order-events", () => {
+  const actual = jest.requireActual("../../apps/order-service/src/utils/order-events");
+  return {
+    ...actual,
+    recordOrderEventIn: jest.fn((...args: any[]) => (actual.recordOrderEventIn as any)(...args)),
+  };
+});
+
 jest.mock("@packages/libs/prisma", () => {
+  // The order's log, as a real table behaves for this writer: a row is claimable once, so
+  // findFirst answers only after a create has stored it. A double that answered a fixed
+  // count would make every case green whatever the append did.
+  const orderEventRows: any[] = [];
   const tx = {
     // Row 693's release reads the order's remaining open cases inside the same
     // transaction. Zero here means this was the last one; the release then finds
@@ -15,6 +31,15 @@ jest.mock("@packages/libs/prisma", () => {
     order_cases: { update: jest.fn(), updateMany: jest.fn(), count: jest.fn(async () => 0) },
     orders: { update: jest.fn(), findUnique: jest.fn(), updateMany: jest.fn() },
     case_events: { create: jest.fn() },
+    order_events: {
+      findUnique: jest.fn(async (args: any) =>
+        orderEventRows.some((row) => row?.idempotencyKey === args?.where?.idempotencyKey) ? { seq: 1 } : null,
+      ),
+      create: jest.fn(async (args: any) => {
+        orderEventRows.push(args?.data ?? {});
+        return args?.data ?? {};
+      }),
+    },
     // The seller-ledger writer now runs inside this transaction, so the fake has to
     // answer the reads it makes there. Empty rows is the honest answer for a fixture
     // that never earned: no credit means no reversal to write.
@@ -65,6 +90,7 @@ jest.mock("@packages/libs/prisma", () => {
     $transaction: jest.fn(async (fn: any) => fn(tx)),
   };
   prisma.__tx = tx;
+  prisma.__orderEventRows = orderEventRows;
   return { __esModule: true, default: prisma };
 });
 
@@ -219,6 +245,8 @@ beforeEach(() => {
   prisma.case_events.findMany.mockResolvedValue([]);
   // the guarded increment reads the order inside the transaction
   prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: null });
+  (prisma as any).__orderEventRows.length = 0;
+  prisma.__tx.order_events.create.mockClear();
   prisma.__tx.orders.updateMany.mockResolvedValue({ count: 1 });
   // The post-commit hand-refund notices are claimed with one conditional write on the
   // plain client. No case in this file may start sending them by accident: the claim
@@ -1019,6 +1047,119 @@ describe("a provider failure leaves the case recoverable", () => {
 });
 
 describe("a decision that refunds writes one ledger row and unfreezes the order", () => {
+  it("appends the refund to the order's log, with the amount and the full-or-partial fact", async () => {
+    await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund", reasonCode: "not_received" });
+    // The columns and the ledger row were never enough: every reader that folds the log -
+    // the buyer's page among them - reads money that moved from this event, so a decision
+    // that wrote the columns and appended nothing left the page saying nothing came back.
+    expect(prisma.__tx.order_events.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        orderId: "order-1",
+        kind: "refund_settled",
+        idempotencyKey: "refund_settled:order-1:case-decision:case-1",
+        data: expect.objectContaining({ amountMinor: 80_00, full: true, caseId: "case-1" }),
+      }),
+    });
+  });
+
+  it("records a partial refund as partial in the order's log", async () => {
+    // The other half of the fact the append carries. `full` decides whether the fold prints the
+    // whole-order sentence or the pair of figures, so an append that hardcoded `full: true` would
+    // tell a buyer their 50.00 refund was the whole 80.00 order. Nothing pinned that side: this
+    // case is the one that reddens when the append stops reading the running total.
+    const actualProvider = jest.requireActual("../../apps/order-service/src/utils/payment-provider");
+    resolveProvider.mockImplementation(actualProvider.resolveProvider);
+    prisma.orders.findUnique.mockResolvedValue({
+      ...order,
+      status: "Paid",
+      paymentMethod: stripeWebhookOrderPaymentMethod(),
+      paymentIntentId: "pi_checkout_fixture",
+    });
+    mockStripeRefundList.mockResolvedValueOnce({ data: [] });
+    mockStripeRefundCreate.mockResolvedValueOnce({ id: "re_partial_fixture", status: "succeeded" });
+
+    const result = await decideCase({
+      caseId: "case-1",
+      actorId: "admin-1",
+      outcome: "partial_refund",
+      amountMinor: 30_00,
+      lineIds: ["line-1"],
+    } as any);
+
+    expect(result).toMatchObject({ ok: true, amountMinor: 30_00, refundStatus: "refunded" });
+    expect(prisma.__tx.order_events.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        orderId: "order-1",
+        kind: "refund_settled",
+        data: expect.objectContaining({ amountMinor: 30_00, full: false, caseId: "case-1" }),
+      }),
+    });
+  });
+
+  it("calls a decision that pays off the rest of a partly refunded order the whole order", async () => {
+    // Why `full` is read off the running total and not off this decision's amount: 30.00 was
+    // refunded before, this decision pays the remaining 50.00 of an 80.00 order, so the money that
+    // moved is less than the order and the order is nevertheless refunded in full. An append
+    // comparing its own amount with the total would call this partial and print "50.00 EGP of
+    // 80.00 EGP has been refunded" over an order with nothing left to refund.
+    const actualProvider = jest.requireActual("../../apps/order-service/src/utils/payment-provider");
+    resolveProvider.mockImplementation(actualProvider.resolveProvider);
+    prisma.orders.findUnique.mockResolvedValue({
+      ...order,
+      status: "Paid",
+      paymentMethod: stripeWebhookOrderPaymentMethod(),
+      paymentIntentId: "pi_checkout_fixture",
+      refundedMinor: 30_00,
+    });
+    // The increment is guarded inside the transaction and reads the order there, so the running
+    // total the append sees is the in-transaction figure, not the one the decision started from.
+    prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: 30_00 });
+    mockStripeRefundList.mockResolvedValueOnce({ data: [] });
+    mockStripeRefundCreate.mockResolvedValueOnce({ id: "re_remainder_fixture", status: "succeeded" });
+
+    const result = await decideCase({
+      caseId: "case-1",
+      actorId: "admin-1",
+      outcome: "partial_refund",
+      amountMinor: 50_00,
+      lineIds: ["line-1"],
+    } as any);
+
+    expect(result).toMatchObject({ ok: true, amountMinor: 50_00, refundStatus: "refunded" });
+    expect(prisma.__tx.order_events.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        kind: "refund_settled",
+        data: expect.objectContaining({ amountMinor: 50_00, full: true }),
+      }),
+    });
+  });
+
+  it("appends the refund through the transaction's own client", async () => {
+    // The columns, the ledger row and the event commit together or not at all, which is what the
+    // append takes the transaction handle for. Handing it the plain client would write the event
+    // outside the rollback: money recorded with no case decision to answer for it.
+    const orderEvents = jest.requireMock("../../apps/order-service/src/utils/order-events");
+    orderEvents.recordOrderEventIn.mockClear();
+
+    await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund", reasonCode: "not_received" });
+
+    expect(orderEvents.recordOrderEventIn).toHaveBeenCalledTimes(1);
+    expect(orderEvents.recordOrderEventIn.mock.calls[0][0]).toBe(prisma.__tx);
+  });
+
+  it("fails the decision when the refund event cannot be appended, rather than recording money without it", async () => {
+    // The append's claim is the order row, and a claim that matches nothing must fail the
+    // decision: committing the refund with no event is the defect this append closes, one
+    // layer quieter. The transaction's own writes are answered 1 here; only the event's
+    // claim - the one write that carries a projection - misses.
+    prisma.__tx.orders.updateMany.mockImplementation(async (args: any) =>
+      args?.data?.stateProjection ? { count: 0 } : { count: 1 },
+    );
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+    expect(result).toMatchObject({ ok: false, code: 409, reason: "decision_not_recorded" });
+    expect(prisma.__tx.order_events.create).not.toHaveBeenCalled();
+  });
+
   it("records the refund, the event and the release in one transaction", async () => {
     const result = await decideCase({
       caseId: "case-1",

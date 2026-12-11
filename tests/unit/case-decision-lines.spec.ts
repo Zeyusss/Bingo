@@ -6,6 +6,7 @@
 // file is about what the decision writes, because a card is only as right as the
 // record underneath it.
 jest.mock("@packages/libs/prisma", () => {
+  const orderEventRows: any[] = [];
   const tx = {
     // Row 693's release reads the order's remaining open cases inside the same
     // transaction. Zero here means this was the last one; the release then finds
@@ -15,6 +16,18 @@ jest.mock("@packages/libs/prisma", () => {
     order_cases: { update: jest.fn(), updateMany: jest.fn(), count: jest.fn(async () => 0) },
     orders: { update: jest.fn(), findUnique: jest.fn(), updateMany: jest.fn() },
     case_events: { create: jest.fn() },
+    // The order's log. The decision appends its refund event in this transaction, so the
+    // fake answers the writer's two reads honestly: a row is claimable once, and findUnique
+    // answers only after a create has stored it.
+    order_events: {
+      findUnique: jest.fn(async (args: any) =>
+        orderEventRows.some((row) => row?.idempotencyKey === args?.where?.idempotencyKey) ? { seq: 1 } : null,
+      ),
+      create: jest.fn(async (args: any) => {
+        orderEventRows.push(args?.data ?? {});
+        return args?.data ?? {};
+      }),
+    },
     ledger_entries: { create: jest.fn() },
   };
   const prisma: any = {
@@ -29,6 +42,7 @@ jest.mock("@packages/libs/prisma", () => {
     $transaction: jest.fn(async (fn: any) => fn(tx)),
   };
   prisma.__tx = tx;
+  prisma.__orderEventRows = orderEventRows;
   return { __esModule: true, default: prisma };
 });
 
@@ -99,6 +113,8 @@ beforeEach(() => {
   prisma.order_items.findMany.mockResolvedValue([lineA, lineB]);
   prisma.case_events.findMany.mockResolvedValue([]);
   prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: null });
+  (prisma as any).__orderEventRows.length = 0;
+  prisma.__tx.order_events.create.mockClear();
   prisma.__tx.orders.updateMany.mockResolvedValue({ count: 1 });
   prisma.__tx.order_cases.updateMany.mockResolvedValue({ count: 1 });
   prisma.ledger_entries.findFirst.mockResolvedValue(null);
