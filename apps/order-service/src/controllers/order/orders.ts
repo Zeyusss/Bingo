@@ -89,6 +89,7 @@ import {
   markDisputeOrdersWritten,
 } from "../../utils/chargeback-order-writes";
 import { reopenRefundObligationForClearedLoss } from "../../utils/refund-obligation-reopen";
+import { repriceCaseRefundForReinstatedLoss } from "../../utils/case-refund-reinstated";
 import {
   chargebackReinstatedDetail,
   readReinstatedWallets,
@@ -2110,6 +2111,44 @@ export const createOrder = async (
             intentId,
             kind: "refund-obligation-reopen-missed",
             orderIds: blockedOrderIds,
+          });
+        }
+      }
+
+      // The other half of the same reinstatement, and it has to be a second call rather
+      // than an arm inside the one above: the two answer different questions and their
+      // populations do not overlap. The re-open above is about the session's obligation,
+      // and it is handed the orders whose refund state this win cleared. A case's hand
+      // refund is not a session obligation and a lost chargeback never marked the order
+      // "disputed", so on this shape `blockedOrderIds` is empty, the re-open is never
+      // entered, and the refund the case decided stays closed to a person in both
+      // directions. It is passed the payment's orders, which is the population this
+      // decision is about, and it decides for itself which of them carry a case.
+      if (reinstated) {
+        const paymentOrderIds = disputedOrders.map((order) => order.id);
+        try {
+          const repriced = await repriceCaseRefundForReinstatedLoss(prisma, {
+            orderIds: paymentOrderIds,
+            disputeId: dispute.id,
+            now,
+          });
+          if (repriced.repriced.length > 0) {
+            const cases = repriced.repriced
+              .map((row) => `${row.caseId} on ${row.orderId} for ${(row.amountMinor / 100).toFixed(2)} EGP`)
+              .join(", ");
+            logger.warning(
+              `[stripe] dispute ${dispute.id} reinstated on payment ${intentId}: put the case's hand refund back as owed on ${repriced.repriced.length} order(s) (${cases}), so it can be settled again. Left ${repriced.skipped.length} order(s) alone.`
+            );
+          }
+        } catch (repriceError: any) {
+          logger.error(
+            `[stripe] dispute ${dispute.id} reinstated on payment ${intentId}: the win writes landed but the case's hand refund could not be re-priced (${repriceError?.message}). The refund the case decided is still closed to the settle route and a person has to pick it up.`
+          );
+          await recordReconciliation({
+            eventId: event.id,
+            intentId,
+            kind: "case-refund-reprice-missed",
+            orderIds: paymentOrderIds,
           });
         }
       }

@@ -71,10 +71,19 @@ jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
   syncSellerLedgerQuietly: jest.fn(),
 }));
 
+// The re-price that puts a case's released hand refund back has its own spec, where the
+// transaction is real enough to apply the increment. What these cases are about is that the
+// reinstatement arm reaches it, with the payment's orders rather than the cleared ones: on
+// this shape the cleared list is empty, so a call wired to it would never run.
+jest.mock("../../apps/order-service/src/utils/case-refund-reinstated", () => ({
+  repriceCaseRefundForReinstatedLoss: jest.fn(async () => ({ repriced: [], skipped: [] })),
+}));
+
 import prisma from "@packages/libs/prisma";
 import redis from "@packages/libs/redis";
 import { stripe, logger } from "../../apps/order-service/src/controllers/order/shared";
 import { syncSellerLedgerQuietly } from "../../apps/order-service/src/utils/seller-ledger-write";
+import { repriceCaseRefundForReinstatedLoss } from "../../apps/order-service/src/utils/case-refund-reinstated";
 import { createOrder } from "../../apps/order-service/src/controllers/order/orders";
 
 const db = prisma as any;
@@ -678,6 +687,49 @@ describe("the bank returns the money from a dispute", () => {
       reason: "fraudulent",
       ...over,
     });
+
+  it("re-prices the case's hand refund on the payment's orders, which the cleared list never names", async () => {
+    // The shape closeLostChargeback leaves and the win then finds: the loss is recorded, the
+    // reservation is gone and the order carries no refund state at all, so the win's per-order
+    // claim matches nothing and `blockedOrderIds` is empty. A re-price wired to that list would
+    // never run on the one shape it exists for, which is why it is passed the payment's orders.
+    const releasedOrder = {
+      ...order,
+      refundStatus: null,
+      chargebackLostAt: new Date("2026-12-04T09:00:00Z"),
+      chargebackLostMinor: 25000,
+      chargebackDisputeId: "dp_1",
+    };
+    db.orders.findMany.mockResolvedValue([releasedOrder]);
+    // The win's per-order claim matches only an order that still reads "disputed" (the
+    // writes' own where). This one does not, so the claim matches nothing and the cleared
+    // list comes back empty, which is the whole point of the case.
+    db.orders.updateMany.mockImplementation(async (args: any) => ({
+      count: args?.where?.refundStatus === "disputed" ? 0 : 1,
+    }));
+
+    await reinstated();
+
+    expect(repriceCaseRefundForReinstatedLoss).toHaveBeenCalledTimes(1);
+    expect(repriceCaseRefundForReinstatedLoss).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ orderIds: ["o1"], disputeId: "dp_1" }),
+    );
+  });
+
+  it("does not re-price anything on a close that is not a reinstatement", async () => {
+    db.orders.findMany.mockResolvedValue([lostOrder]);
+
+    await run("charge.dispute.closed", {
+      id: "dp_1",
+      payment_intent: "pi_1",
+      status: "lost",
+      amount: 25000,
+      currency: "egp",
+    });
+
+    expect(repriceCaseRefundForReinstatedLoss).not.toHaveBeenCalled();
+  });
 
   it("clears the loss record and its stamp, the same clear a win writes", async () => {
     db.orders.findMany.mockResolvedValue([lostOrder]);

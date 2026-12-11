@@ -1,0 +1,215 @@
+// The other half of a reinstatement. A case's hand refund is not the session's obligation,
+// so the drain cannot carry it and the re-open in refund-obligation-reopen.ts never sees it.
+//
+// The shape of the hole: a case decides a hand refund, and the decision writes the amount on
+// the order as a reservation (`refundStatus: "manual_pending"`, `refundOwedMinor`, and the
+// settled base it is measured from) before anybody sends it. A chargeback on that payment
+// then takes the money, and closeLostChargeback releases the reservation - it has to, because
+// the bank already returned the buyer's money and leaving the hold would keep the shop's
+// available figure down for a payout nobody would ever send. When `charge.dispute.
+// funds_reinstated` later brings the money back, the buyer's bank takes it off the buyer
+// again, so the refund the case decided is owed again - and nothing puts the reservation
+// back. The case's settle route then refuses with `not_reserved` (it will not pay money the
+// order has no record of), so the row is closed to a person in both directions.
+//
+// This re-prices it from the order's own facts, through the same function the settle route
+// and the admin panel price with (caseHandRefundPrice, @packages/utils/order-status), and
+// writes the reservation through the one writer every cap goes through (withRefundedMinor).
+// It is not a second pricing path and it moves no money: it records what the case already
+// decided as owed again, and the settle route does the paying.
+//
+// Why the reservation is the decision's amount and not the priced remainder: the settle route
+// refuses a payout larger than what the order records as reserved (`reserved < amountMinor`),
+// so what has to be on the order is the decision, exactly as the decision wrote it. The
+// remainder is priced at settle time from the settled marker, which is why the base is
+// re-read here rather than copied from before the release - the close nulls it, and a stale
+// base would price money that moved before the decision as money that moved after it.
+import { caseHandRefundPrice } from "@packages/utils/order-status";
+import { settledMarkerMinor, withRefundedMinor } from "./order-refund-record";
+import { HOLDING_CASE_STATUSES, RESERVATION_HOLDING_REFUND_STATUSES } from "./case-release";
+
+export type RepriceResult = {
+  /** The orders this call put a case's reservation back on, and for which case. */
+  repriced: Array<{ orderId: string; caseId: string; amountMinor: number }>;
+  /** The orders it left alone, and why, so a reader is not left to infer it. */
+  skipped: Array<{ orderId: string; why: string }>;
+};
+
+const OWED_AGAIN_NOTE =
+  "A hand refund this order's case decided is owed again: the bank returned the payment through a chargeback, so the money this refund was written off against came back to the shop.";
+
+export const repriceCaseRefundForReinstatedLoss = async (
+  db: any,
+  input: {
+    /** The orders of the payment whose loss this reinstatement cleared. Never a scan. */
+    orderIds: string[];
+    /** The dispute being reinstated. Named so a log line can say which one. */
+    disputeId: string;
+    now?: Date;
+  },
+): Promise<RepriceResult> => {
+  const now = input.now ?? new Date();
+  const result: RepriceResult = { repriced: [], skipped: [] };
+  const orderIds = [...new Set((input.orderIds ?? []).filter(Boolean))];
+  if (orderIds.length === 0) return result;
+
+  for (const orderId of orderIds) {
+    const order = await db.orders.findUnique({
+      where: { id: orderId },
+      select: {
+        id: true,
+        total: true,
+        refundStatus: true,
+        refundedMinor: true,
+        refundSettledMinor: true,
+        refundSettledBaseMinor: true,
+        refundSettledAt: true,
+        chargebackLostAt: true,
+      },
+    });
+    if (!order) {
+      result.skipped.push({ orderId, why: "the order this decision names no longer exists" });
+      continue;
+    }
+    // The gap this fills is a row the close left with no refund state at all. A row that
+    // already carries one is somebody else's answer - a queued refund, a hand refund
+    // somebody started, a completed one - and re-pricing over it would be a second
+    // reservation on money that already has a decision.
+    const refundStatus = String(order.refundStatus ?? "").trim();
+    if (refundStatus) {
+      result.skipped.push({
+        orderId,
+        why: `the order already carries a refund state ("${refundStatus}"), so there is no released reservation to put back`,
+      });
+      continue;
+    }
+    // A loss still recorded on the row means this win did not clear it, and a reservation
+    // put back under a standing loss is a hold over money the bank kept.
+    if (order.chargebackLostAt) {
+      result.skipped.push({
+        orderId,
+        why: "the order still records the chargeback loss, so this reinstatement did not clear it",
+      });
+      continue;
+    }
+
+    const orderCase = await db.order_cases.findFirst({
+      where: { orderId, decidedAt: { not: null } },
+      orderBy: { decidedAt: "desc" },
+    });
+    if (!orderCase) {
+      result.skipped.push({ orderId, why: "no case was ever decided on this order" });
+      continue;
+    }
+    const caseRefundStatus = String(orderCase.refundStatus ?? "").trim();
+    if (caseRefundStatus !== "manual_pending") {
+      result.skipped.push({
+        orderId,
+        why: `the case's refund is "${caseRefundStatus || "empty"}", not a hand refund still waiting to be sent`,
+      });
+      continue;
+    }
+    const decisionMinor = Math.max(0, Math.round(Number(orderCase.decisionAmountMinor ?? 0)));
+    if (decisionMinor <= 0) {
+      result.skipped.push({ orderId, why: "the decided case refunded nothing, so there is nothing to reserve" });
+      continue;
+    }
+
+    // Same rule the close and the settle route apply before they release or pay: a pooled
+    // figure is only attributable while one case holds the order. A second holding case
+    // means no formula can say which part of the order's refunded total belongs to this
+    // one, and a person settles the others first.
+    const otherHolding = await db.order_cases.count({
+      where: {
+        orderId,
+        id: { not: orderCase.id },
+        OR: [
+          { status: { in: [...HOLDING_CASE_STATUSES] } },
+          { refundStatus: { in: [...RESERVATION_HOLDING_REFUND_STATUSES] } },
+        ],
+      },
+    });
+    if (Number(otherHolding) > 0) {
+      result.skipped.push({
+        orderId,
+        why: "more than one case still holds this order's refund, so the amount it records as refunded cannot be attributed to this one",
+      });
+      continue;
+    }
+
+    const price = caseHandRefundPrice({
+      status: order.refundStatus,
+      decisionMinor,
+      settledMinor: order.refundSettledMinor,
+      settledBaseMinor: order.refundSettledBaseMinor,
+      settledAt: order.refundSettledAt,
+      decidedAt: orderCase.decidedAt,
+    });
+    if (price.kind !== "owed") {
+      result.skipped.push({
+        orderId,
+        why: `the case's hand refund cannot be priced as still owed (${price.kind}), so nothing was reserved`,
+      });
+      continue;
+    }
+
+    const totalMinor = Math.round(Number(order.total ?? 0) * 100);
+    if (totalMinor <= 0) {
+      result.skipped.push({ orderId, why: "the order records no total, so a reservation on it cannot be checked" });
+      continue;
+    }
+
+    const written = await withRefundedMinor({
+      orderId,
+      amountMinor: decisionMinor,
+      orderTotalMinor: totalMinor,
+      // The two facts the branch above read, asked again inside the transaction: a refund
+      // that started, or a loss that landed, between the read and this write makes the
+      // reservation wrong, and a write that cannot see that would put a hold on a row
+      // somebody else has since decided.
+      precondition: async (tx: any) => {
+        const fresh = await tx.orders.findUnique({
+          where: { id: orderId },
+          select: { refundStatus: true, chargebackLostAt: true },
+        });
+        if (String(fresh?.refundStatus ?? "").trim()) {
+          return {
+            reason: "refund_state_present",
+            message: "the order carries a refund state that was not there when this was priced",
+          };
+        }
+        if (fresh?.chargebackLostAt) {
+          return {
+            reason: "loss_still_recorded",
+            message: "the order records the chargeback loss again, so no reservation is put back",
+          };
+        }
+        return null;
+      },
+      write: async (tx: any) => {
+        const settledBaseMinor = await settledMarkerMinor(tx, orderId);
+        await tx.orders.update({
+          where: { id: orderId },
+          data: {
+            refundStatus: "manual_pending",
+            refundOwedMinor: decisionMinor,
+            refundSettledBaseMinor: settledBaseMinor,
+            refundNote: OWED_AGAIN_NOTE,
+            refundLastAttemptAt: now,
+          },
+        });
+        return { caseId: orderCase.id };
+      },
+    });
+    if (!written.ok) {
+      result.skipped.push({
+        orderId,
+        why: `the reservation could not be recorded (${written.reason})`,
+      });
+      continue;
+    }
+    result.repriced.push({ orderId, caseId: orderCase.id, amountMinor: decisionMinor });
+  }
+
+  return result;
+};
