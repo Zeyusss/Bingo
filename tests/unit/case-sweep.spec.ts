@@ -26,9 +26,10 @@ jest.mock("@packages/libs/job-runs", () => ({
   refreshJobStart: jest.fn(),
   runningHeartbeatOf: jest.requireActual("@packages/libs/job-runs").runningHeartbeatOf,
 }));
-jest.mock("@packages/libs/logs/structured-logger", () => ({
-  createLogger: () => ({ info: jest.fn(), warning: jest.fn(), error: jest.fn() }),
-}));
+// The logger the sweep writes through, held so a line can be asserted and not only the
+// result object: a warning nobody asserts is a warning that gets deleted.
+const log = { info: jest.fn(), warning: jest.fn(), error: jest.fn() };
+jest.mock("@packages/libs/logs/structured-logger", () => ({ createLogger: () => log }));
 jest.mock("../../apps/order-service/src/utils/case-decision", () => ({
   decideCase: jest.fn(),
   setFundsFrozen: jest.fn(),
@@ -44,6 +45,9 @@ const { setFundsFrozen, decideCase } = require("../../apps/order-service/src/uti
 const { escalateCaseToAdmin } = require("../../apps/order-service/src/utils/case-escalation");
 const { unset } = require("@packages/libs/mongo/unset");
 const {
+  freezePageWhere,
+  markedOrderWhere,
+  AUTO_DECIDE_BATCH,
   autoDecideWhere,
   autoDecideOrder,
   sweepAttemptClaimWhere,
@@ -326,32 +330,110 @@ describe("one write that fails does not take the repair with it", () => {
 // screen - which is a money path that quietly does nothing. It is off the page now, and
 // the queue prints the reason.
 describe("a case whose order another open case holds", () => {
-  it("does not attempt a case whose order another open case holds, and says nothing", async () => {
-    // The steady state, and the one the queue's sentence is about. The comparison is per
-    // case - the mark is a case id and this is the case being read - so no where clause can
-    // leave the row out; what must hold is that the pass never writes for it and never
-    // repeats a line about it. Dropping the held branch in the loop reds here.
-    // Marked to another case and NOT frozen. In the shape a buyer actually produces - the
-    // order frozen for the holding case - the frozen skip below covers it and this branch
-    // is never the one that decides; this is the shape the comparison exists for, and the
-    // only fixture that can tell the two apart.
+  it("leaves that case off the freeze page, by the order's mark rather than a join", () => {
+    expect(freezePageWhere([])).toEqual(missingFreezeWhere());
+    const where = freezePageWhere(["order-1", "order-2"]);
+    expect(where.orderId).toEqual({ notIn: ["order-1", "order-2"] });
+    // The rest of the page is unchanged: still open, still undecided, still unfrozen.
+    expect(where.status).toEqual(missingFreezeWhere().status);
+    expect(markedOrderWhere()).toEqual({ openCaseId: { not: null } });
+  });
+
+  it("does not attempt a case whose order another open case holds", async () => {
+    // The steady state, and the one the queue's sentence is about: the case is on the
+    // order a marked case holds, so the freeze page leaves it out and the pass attempts
+    // nothing. This fake applies the page's own `orderId: { notIn }` clause, so dropping
+    // that clause from freezePageWhere reds here rather than only in the shape assertion.
     const prisma = db(
       [],
-      [{ id: "order-1", openCaseId: "case-A", fundsFrozenAt: null }],
+      [{ id: "order-1", openCaseId: "case-A", fundsFrozenAt: now }],
       { "case-A": { id: "case-A", status: "open", decidedAt: null } },
-      { "order-1": { id: "order-1", openCaseId: "case-A", fundsFrozenAt: null } },
+      { "order-1": { id: "order-1", openCaseId: "case-A", fundsFrozenAt: now } },
     );
-    prisma.order_cases.findMany.mockImplementation(async ({ where }: any) =>
-      where.sellerAnsweredAt || where.status === "awaiting_seller"
-        ? []
-        : [{ id: "case-B", orderId: "order-1", status: "open" }],
-    );
+    prisma.order_cases.findMany.mockImplementation(async ({ where }: any) => {
+      if (where.sellerAnsweredAt) return [];
+      if (where.status === "awaiting_seller") return [];
+      const notIn: string[] = where.orderId?.notIn ?? [];
+      return [{ id: "case-B", orderId: "order-1", status: "open" }].filter((row) => !notIn.includes(row.orderId));
+    });
 
-    const result = await runCaseSweep({ prisma, now, runId: "run-held", escalate: jest.fn(async () => ({ ok: true })) });
+    const result = await runCaseSweep({ prisma, now, runId: "run-excluded", escalate: jest.fn(async () => ({ ok: true })) });
 
     expect(setFundsFrozen).not.toHaveBeenCalled();
     expect(result.failed).toEqual([]);
     expect(result.frozen).toEqual([]);
+  });
+
+  it("does not let a page of held cases starve the cases opened after them", async () => {
+    // A held case has never taken a mark, so its own fundsFrozenAt is unset, so it sits
+    // on this page - and stays there every run. A page that cannot leave held cases out
+    // fills with them, and every case opened after them never has its funds frozen while
+    // nothing says so. Twenty-five held cases is the whole page, so the freezable case
+    // opened later is only reached if the exclusion is in the where clause.
+    const openedAt = new Date(now.getTime() - 100000);
+    const heldOrders = Array.from({ length: AUTO_DECIDE_BATCH }, (_, i) => ({
+      id: `order-h${i}`,
+      openCaseId: `case-h${i}`,
+      fundsFrozenAt: now,
+    }));
+    const heldCases = heldOrders.map((order, i) => ({
+      id: order.openCaseId,
+      orderId: order.id,
+      status: "open",
+      decidedAt: null,
+      openedAt: new Date(openedAt.getTime() + i),
+    }));
+    const freeOrder = { id: "order-free", openCaseId: null, fundsFrozenAt: null };
+    const freeCase = { id: "case-free", orderId: "order-free", status: "open", decidedAt: null, openedAt: now };
+    const allOrders = [...heldOrders, freeOrder];
+    const allCases = [...heldCases, freeCase];
+
+    const prisma = db([]);
+    prisma.orders.findMany.mockImplementation(async ({ where }: any) => {
+      if (where?.fundsFrozenAt && where?.openCaseId) return [];
+      if (where?.openCaseId) return allOrders.filter((order: any) => order.openCaseId);
+      if (where?.id?.in) return allOrders.filter((order: any) => where.id.in.includes(order.id));
+      return [];
+    });
+    prisma.order_cases.findMany.mockImplementation(async ({ where }: any) => {
+      if (where?.sellerAnsweredAt || where?.status === "awaiting_seller") return [];
+      const notIn: string[] = where?.orderId?.notIn ?? [];
+      return allCases
+        .filter((row: any) => !notIn.includes(row.orderId))
+        .sort((a: any, b: any) => a.openedAt.getTime() - b.openedAt.getTime())
+        .slice(0, AUTO_DECIDE_BATCH);
+    });
+    setFundsFrozen.mockResolvedValue(true);
+
+    const result = await runCaseSweep({ prisma, now, runId: "run-starve", escalate: jest.fn(async () => ({ ok: true })) });
+
+    expect(result.frozen).toEqual(["case-free"]);
+    expect(setFundsFrozen).toHaveBeenCalledWith(expect.objectContaining({ caseId: "case-free" }));
+  });
+
+  it("records the held refusal when the mark lands between the page and the loop", async () => {
+    // The race the refusal was written for: the page was taken before the mark existed.
+    const prisma = db(
+      [],
+      [{ id: "order-1", openCaseId: "case-A", fundsFrozenAt: now }],
+      { "case-A": { id: "case-A", status: "open", decidedAt: null } },
+      { "order-1": { id: "order-1", openCaseId: "case-A", fundsFrozenAt: now } },
+    );
+    prisma.order_cases.findMany.mockImplementation(async ({ where }: any) =>
+      where.sellerAnsweredAt ? [] : where.status === "awaiting_seller" ? [] : [{ id: "case-B", orderId: "order-1", status: "open" }],
+    );
+    const result = await runCaseSweep({ prisma, now, runId: "run-held", escalate: jest.fn(async () => ({ ok: true })) });
+
+    // Recorded, not skipped: the line names the case that holds the order.
+    expect(result.failed).toEqual([
+      { id: "case-B", step: "freeze", error: "order order-1 is held by another open case, so case case-B could not take its mark" },
+    ]);
+    expect(result.frozen).toEqual([]);
+    // And nothing was written: the case cannot take the mark while another case has it.
+    expect(setFundsFrozen).not.toHaveBeenCalled();
+    // The line, not only the result object: this row was opened because a refusal that
+    // could never clear said nothing anywhere a person would look.
+    expect(log.warning).toHaveBeenCalledWith(expect.stringContaining("case-B could not take its mark"));
   });
 
   it("reads the page's orders once, not once per case", async () => {
