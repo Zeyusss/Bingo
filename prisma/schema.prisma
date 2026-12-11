@@ -930,6 +930,37 @@ model participant {
   @@index([sellerId])
  }
 
+// A chat message the consumer could not store, kept so it can be re-sent.
+//
+// The drop path used to leave one log line and nothing else: the payload was gone, so "did
+// the buyer message the seller" had no answer beyond a shrug. Zeyad decided on 2026-12-12 to
+// keep a copy (his words: «اعمل كدة طالما دة الصح والشركات الكبيرة بتعمل كدة»), with a
+// 30-day retention that sweeps itself.
+//
+// The content is the same content that already exists in the conversation store; what is new
+// is a second place holding it, with its own expiry. expires_at is computed when the row is
+// written, not when the sweep runs: a retention that only starts counting when a broken sweep
+// is fixed is not a retention, and a broken sweep is the case this table exists for.
+model chat_dead_letter {
+  id                 String   @id @default(auto()) @map("_id") @db.ObjectId
+  topic              String
+  partition          Int
+  offset             String
+  clientMessageId    String?
+  conversationId     String?
+  // The message's own createdAt as it arrived, which is not when it was dropped.
+  messageCreatedAt   String?
+  // The whole message as it arrived, or { raw } when it could not be parsed at all.
+  payload            Json
+  errorName          String
+  errorCode          String
+  errorText          String
+  droppedAt          DateTime @default(now())
+  expiresAt          DateTime
+
+  @@index([expiresAt])
+}
+
 model message {
   id             String   @id @default(auto()) @map("_id") @db.ObjectId
   conversationId String   @db.ObjectId

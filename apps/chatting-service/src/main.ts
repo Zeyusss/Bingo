@@ -12,6 +12,9 @@ import  cookieParser from 'cookie-parser';
 import express from "express";
 import { createWebSocketServer, closeChatSockets } from './websocket';
 import { startConsumer } from './chat-message.consumer';
+// The dead-letter sweep. Imported for its side effect, the way order-service registers its
+// schedules: a schedule file nothing imports is a sweep that never runs.
+import './jobs/chat-dead-letter-sweep.schedule';
 import { installGracefulShutdown } from "@packages/libs/lifecycle";
 import checkInternalToken from '@packages/middleware/check-internal-token';
 import { notFoundHandler } from '@packages/middleware/not-found';

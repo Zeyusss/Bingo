@@ -31,6 +31,12 @@ jest.mock("@packages/libs/message-read", () => ({
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
+    // The dead-letter copy: the drop path writes one before it counts the drop, so a spec that
+    // drives a drop has to answer for it. This is the store, not the assertion - the copy's own
+    // cases are in chat-dead-letter.spec.ts.
+    chat_dead_letter: {
+      create: jest.fn(async ({ data }: any) => ({ id: `dl${data.offset}`, ...data })),
+    },
     message: {
       create: jest.fn(async ({ data }: any) => {
         if (mockFailContent !== null && data.content === mockFailContent) throw mockFailError;

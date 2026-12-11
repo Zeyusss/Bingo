@@ -35,6 +35,7 @@
 import {kafka, kafkaEnabled} from "@packages/libs/kafka";
 import {createHash} from "crypto";
 import prisma from "@packages/libs/prisma";
+import { writeDeadLetter } from "./dead-letter";
 import {Consumer, EachBatchPayload, KafkaMessage} from "kafkajs";
 import { recordJobRun } from "@packages/libs/job-runs";
 import { incrementUnseenCount, unseenMessageKey } from "@packages/libs/redis/message.redis";
@@ -223,10 +224,25 @@ const noteDrop = async (input: {
     partition: number;
     offset: string;
     message?: Partial<BufferedMessage>;
+    /** The bytes as they arrived, for a message that could not be parsed at all. */
+    raw?: string;
     errorName: string;
     errorCode: string;
     errorText: string;
 }): Promise<"dropped"> => {
+    // Keep a copy before the counters, so a crash between the two cannot lose the payload. The
+    // write never throws: a copy that could not be written is logged and recorded as a Failed
+    // run of its own job, because the drop path must not fail the batch for a bookkeeping miss.
+    await writeDeadLetter({
+        topic: input.topic,
+        partition: input.partition,
+        offset: input.offset,
+        message: input.message ?? null,
+        raw: input.raw,
+        errorName: input.errorName,
+        errorCode: input.errorCode,
+        errorText: input.errorText,
+    });
     const key = dropBreakerKey(input.topic, input.partition);
     const state: DropBreakerState = dropBreakerState.get(key) ?? {
         consecutiveDrops: 0,
@@ -475,6 +491,7 @@ export async function startConsumer(){
                         topic,
                         partition,
                         offset: message.offset,
+                        raw: message.value.toString("utf8"),
                         errorName: (error as any)?.name ?? "UnparseableMessage",
                         errorCode: String((error as any)?.code ?? "none"),
                         errorText: String((error as any)?.message ?? error),
