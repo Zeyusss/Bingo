@@ -18,7 +18,17 @@
 // duplicate of case 1.
 jest.mock("@packages/libs/prisma", () => ({ __esModule: true, default: { orders: {} } }));
 
-import { providerRefundWrite } from "../../apps/order-service/src/utils/reconciliation-refund-write";
+import { providerRefundWrite as providerRefundWriteRaw } from "../../apps/order-service/src/utils/reconciliation-refund-write";
+
+// The writer answers with a union: a write, or a refusal when the row already carries one of the
+// refunds this write would count. Every case here that is not about the refusal wants the write,
+// and wants a refusal to fail loudly rather than to be read as an absent field.
+type LandedWrite = Extract<ReturnType<typeof providerRefundWriteRaw>, { recordsMoney: boolean }>;
+const providerRefundWrite = (input: Parameters<typeof providerRefundWriteRaw>[0]): LandedWrite => {
+  const write = providerRefundWriteRaw(input);
+  if ("refused" in write) throw new Error(`expected a landed write, got a refusal (${write.refused})`);
+  return write;
+};
 import { prismaDouble } from "../helpers/prisma-double";
 
 const SCHEMA = {
@@ -113,7 +123,7 @@ describe("a provider-confirmed refund write", () => {
     // provider failed must not be counted by a later write, and dropping that clause leaves every
     // other case in this file green because none of them carries a tombstone. Removing it reds
     // this one and nothing else, which is what makes it the pin rather than a restatement.
-    const write = providerRefundWrite({
+    const write = providerRefundWriteRaw({
       recordedMinor: 0,
       refundedMinor: 5000,
       currentSettledMinor: 0,
@@ -136,7 +146,7 @@ describe("a provider-confirmed refund write", () => {
     // the two callers' shapes rather than a where: the tombstoned row is refused outright, and
     // the same row without the tombstone produces a write that lands.
     const writeFor = (failedIds: string[]) =>
-      providerRefundWrite({
+      providerRefundWriteRaw({
         recordedMinor: 20_000,
         refundedMinor: 25_000,
         currentSettledMinor: 20_000,
