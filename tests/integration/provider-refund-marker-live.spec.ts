@@ -253,11 +253,11 @@ describe("the raise, against a document whose id lists were never written", () =
     // where-side claim refuses.
     await prisma.$runCommandRaw({
       update: "orders",
-      updates: [{ q: { _id: ROWS.absentLists }, u: { $unset: { refundSettledIds: "", refundFailedIds: "" } } }],
+      updates: [{ q: { _id: { $oid: ROWS.absentLists } }, u: { $unset: { refundSettledIds: "", refundFailedIds: "" } } }],
     });
     const raw = await prisma.$runCommandRaw({
       find: "orders",
-      filter: { _id: ROWS.absentLists },
+      filter: { _id: { $oid: ROWS.absentLists } },
       projection: { refundSettledIds: 1, refundFailedIds: 1 },
     });
     const document = (raw as any).cursor.firstBatch[0];
@@ -288,7 +288,7 @@ describe("the raise, against a document whose id lists were never written", () =
     await prisma.orders.create({ data: row(ROWS.tombstoned, { status: "Cancelled", refundStatus: "pending" }) });
     await prisma.$runCommandRaw({
       update: "orders",
-      updates: [{ q: { _id: ROWS.tombstoned }, u: { $set: { refundFailedIds: ["re_failed"] } } }],
+      updates: [{ q: { _id: { $oid: ROWS.tombstoned } }, u: { $set: { refundFailedIds: ["re_failed"] } } }],
     });
 
     const refused = await prisma.$transaction(async (tx: any) =>
@@ -324,6 +324,9 @@ describe("the sweep, against a document whose id lists were never written", () =
     const { settlePendingRefund } = require("../../apps/order-service/src/utils/settle-pending-refund");
     await prisma.orders.create({
       data: row(ROWS.sweepAbsent, {
+        // orders.total is EGP in this codebase, and the sweep records piasters: 50 is the
+        // 5000 this case asserts below. The other rows here pass their total explicitly.
+        total: 50,
         status: "Cancelled",
         refundStatus: "pending",
         paymentIntentId: "pi_sweep_live",
@@ -334,7 +337,7 @@ describe("the sweep, against a document whose id lists were never written", () =
     });
     await prisma.$runCommandRaw({
       update: "orders",
-      updates: [{ q: { _id: ROWS.sweepAbsent }, u: { $unset: { refundSettledIds: "", refundFailedIds: "" } } }],
+      updates: [{ q: { _id: { $oid: ROWS.sweepAbsent } }, u: { $unset: { refundSettledIds: "", refundFailedIds: "" } } }],
     });
 
     const loaded = await prisma.orders.findUnique({ where: { id: ROWS.sweepAbsent } });
