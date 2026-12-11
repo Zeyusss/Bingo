@@ -319,8 +319,30 @@ describe("the sentence under the status line", () => {
     // #1328's pair, not a second sentence: the refunded figure and the total, then
     // when the money shows up.
     expect(view.lines).toEqual([
-      "150.00 EGP of 500.00 EGP has been refunded.",
-      "It can take 5 to 10 business days to appear in your bank or wallet, depending on your provider.",
+      "150.00 EGP of the 500.00 EGP you paid has been refunded. The remaining 350.00 EGP is still applied to this order.",
+      // "That", not "It": the sentence above names the amount, and a floating pronoun on a
+      // page whose biggest number is the order's total lets the timing attach to the order.
+      "It can take 5 to 10 business days for the refunded amount to appear in your bank or wallet, depending on your provider.",
+    ]);
+  });
+
+  it("V16d a partial refund on a cancelled order says the rest has not been refunded", () => {
+    // The second clause is the one that changes with the order's fate. "Still applied to
+    // this order" over a cancellation would tell a buyer to wait for money that is never
+    // coming on an order that no longer exists. Two sentences, not one with a clause
+    // appended, so neither can be produced by an edit that changed half of it.
+    const view = orderStatusView(
+      fold([
+        ...PAID,
+        ev(3, "cancelled", { actorType: "buyer" }),
+        ev(4, "refund_committed"),
+        ev(5, "refund_settled", { data: { amountMinor: 15000, full: false } }),
+      ]),
+      { totalMajor: 500 }
+    );
+    expect(view.lines).toEqual([
+      "150.00 EGP of the 500.00 EGP you paid has been refunded. The remaining 350.00 EGP has not been refunded.",
+      "It can take 5 to 10 business days for the refunded amount to appear in your bank or wallet, depending on your provider.",
     ]);
   });
 

@@ -304,6 +304,10 @@ describe("the folded money state wins over the column", () => {
       ["refund_manual", "manual"],
       ["refund_unverified", "unverified"],
       ["disputed", "disputed"],
+      // The fold's own word for a partial refund. It used to be absent here, and the
+      // fall-through was to the column, whose word for that row is "refunded" - so the
+      // lists and the profile called a partial refund a whole one.
+      ["partly_refunded", "partly_refunded"],
     ] as const;
     for (const [moneyState, expected] of WITH_A_SENTENCE) {
       expect([
@@ -311,19 +315,21 @@ describe("the folded money state wins over the column", () => {
         refundStatusOf({ ...card, refundStatus: "manual", state: { moneyState } }),
       ]).toEqual([moneyState, expected]);
     }
-    // The two that deliberately do not: a partial's sentence needs both amounts, and "paid"
-    // is not a money fact to voice at all.
-    expect(
-      refundStatusOf({ ...card, refundStatus: "manual", state: { moneyState: "partly_refunded" } }),
-    ).toBe("manual");
+    // The one that deliberately does not: "paid" is not a money fact to voice at all, so the
+    // column answers. A partial used to be here beside it, and that is the entry this cut
+    // removed - the row it sent to the column printed the column's whole-order word.
     expect(refundStatusOf({ ...card, refundStatus: "manual", state: { moneyState: "paid" } })).toBe(
       "manual",
     );
   });
 
-  it("falls through for a partial, whose sentence needs both amounts and is built elsewhere", () => {
+  it("voices a partial from the log rather than the column's whole-order word", () => {
+    // The column says "refunded" and the log says part of the money came back. Reading the
+    // column printed "Refund issued" over a partial refund, which is the whole-order claim
+    // this state exists to stop. The figure-bearing sentence is still the view's; this is
+    // the word, and the word has to come from the log.
     expect(
-      refundStatusOf({ ...card, refundStatus: "pending", state: { moneyState: "partly_refunded" } })
-    ).toBe("pending");
+      refundStatusOf({ ...card, refundStatus: "refunded", state: { moneyState: "partly_refunded" } })
+    ).toBe("partly_refunded");
   });
 });

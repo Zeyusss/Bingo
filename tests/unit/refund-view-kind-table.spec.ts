@@ -110,6 +110,29 @@ const ROWS: Row[] = [
     },
   },
   {
+    name: "partial: a status that says money came back, with a figure short of the total",
+    // Group 1: `refunded` asserts money came back, so the amount is part of its claim. The
+    // row used to print "Refund issued" and a sentence about the money being issued, over a
+    // figure that was on the payload and never consulted.
+    order: base({ refundStatus: "refunded", refundSettledMinor: 15000 }),
+    expected: {
+      kind: "partial",
+      label: partialRefundLabel,
+      amount: 150,
+      caveat: null,
+    },
+  },
+  {
+    name: "partial: the fold's partly_refunded, with the figure the record carries",
+    order: base({ state: { moneyState: "partly_refunded" }, refundSettledMinor: 15000 }),
+    expected: {
+      kind: "partial",
+      label: partialRefundLabel,
+      amount: 150,
+      caveat: null,
+    },
+  },
+  {
     name: "failed: the automatic refund failed and the row carries no status",
     order: base({ refundFailed: true }),
     expected: {

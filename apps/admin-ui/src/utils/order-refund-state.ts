@@ -17,6 +17,11 @@ const REFUND_STATES: readonly RefundState[] = [
   "manual_pending",
   "manual_settled",
   "failed",
+  // The fold's word for a partial refund, added with the member itself. An order's
+  // refundStatus column never holds it - it is a money state - but this list's contract is
+  // the copy module's member set, and a member missing here prints the raw token if a
+  // payload ever carries one.
+  "partly_refunded",
   "disputed",
 ];
 

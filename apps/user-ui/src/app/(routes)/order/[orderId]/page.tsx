@@ -18,6 +18,7 @@ import {
   REFUSAL_FOLLOW_UP_LINK,
   caseCashRefundLineFor,
   orderCashRefundLineFor,
+  partialRefundClosedSentence,
   partialRefundNote,
   partialRefundSentence,
 } from "@packages/utils/refund-copy";
@@ -174,6 +175,26 @@ const page = () => {
   const refundView = order
     ? refundViewOf({ ...order, state: order.state ?? null })
     : ({ kind: "silent" } as const);
+  // The partial refund's sentence, built here so the two figures and the remainder all
+  // come off `order.total` - the same number the Total Paid row prints - and so the
+  // clause that changes with the order's fate is a choice between two exports rather
+  // than a string with half a sentence appended.
+  // Whether the order is over, which decides the second clause of the pair: the fold's
+  // headline when there is a log, and the column when there is not - a cancelled order
+  // with no log is still cancelled, and telling its buyer the rest "is still applied"
+  // would be a promise the order has already broken.
+  const orderIsOver =
+    isTerminalHeadline((order?.state?.headline ?? "placed") as never) ||
+    ["Cancelled", "Returned", "Refunded"].includes(String(order?.status ?? "")) ||
+    order?.deliveryStatus === "Returned";
+  const partialRefundLine =
+    order && refundView.kind === "partial"
+      ? (orderIsOver ? partialRefundClosedSentence : partialRefundSentence)(
+          formatEgp(refundView.amount),
+          formatEgp(order.total),
+          formatEgp(Math.max(0, Number(order.total ?? 0) - refundView.amount)),
+        )
+      : null;
   // A cash order is the one row the resolver does not speak for: nothing went through
   // the platform, and its money is described by the case row above. The failure flag is
   // the only money fact such a row can carry here, so it keeps its own read of it.
@@ -888,7 +909,7 @@ const page = () => {
             <p>
               <span className="font-semibold">Refund:</span>{" "}
               <span className="font-medium">
-                {partialRefundSentence(formatEgp(refundView.amount), formatEgp(order.total))}
+                {partialRefundLine}
               </span>
             </p>
             <p className="text-xs text-gray-500">{partialRefundNote}</p>

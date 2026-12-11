@@ -16,6 +16,7 @@ import {
   UNVERIFIED_CASE_HOLD,
   UNVERIFIED_DISPUTE_STAMP,
   WITH_OUR_TEAM_LABEL,
+  PARTIAL_REFUND_LABEL,
   noRefundSentence,
   refundLabelFor,
   refundLineFor,
@@ -96,9 +97,10 @@ type OrderRefund = {
 /**
  * The folded money states that a buyer sentence exists for.
  *
- * `partly_refunded` is absent on purpose: the partial sentence needs both amounts and
- * is built by the status view, not by this reader, so a partial falls through to the
- * column rather than printing a full-refund sentence with the amount missing.
+ * `partly_refunded` is here now. It was left out while this reader had no sentence for it,
+ * and the fall-through was to the column, whose word for that row is "refunded" - so the
+ * lists and the profile called a partial refund a whole one. The figure-bearing sentence is
+ * still the status view's, which has the amounts; what this reader supplies is the word.
  *
  * Keyed on `MoneyFactState` and partial, so this is a list of named states rather than a
  * `Record<string, ...>`: a money state added to the fold and not decided here is a key that
@@ -111,6 +113,10 @@ const MONEY_STATE_TO_REFUND_STATE: Partial<Record<MoneyFactState, RefundStatus>>
   refund_pending: "pending",
   refund_manual: "manual",
   refunded: "refunded",
+  // The fold's own word for a partial refund, which used to be absent: a partly refunded
+  // order fell through to the column, and the column's word is "refunded" - so the lists
+  // and the profile called a partial refund a whole one.
+  partly_refunded: "partly_refunded",
   disputed: "disputed",
   refund_unverified: "unverified",
 };
@@ -279,10 +285,8 @@ export const refundWordsFor = (order: OrderRefund): string | null => {
  * refusal line is the row's answer, and a money line beside it reads as a second
  * outcome on the same order).
  */
-export const partialRefundOf = (order: OrderRefund): number | null => {
+const settledFigureOf = (order: OrderRefund): number | null => {
   if (isCashOnDelivery(order.paymentMethod)) return null;
-  if (refundStatusOf(order) !== null) return null;
-  if (caseRefusedLine(order) !== null) return null;
   const settled = Number(order.refundSettledMinor ?? 0);
   if (!Number.isFinite(settled) || settled <= 0) return null;
   // The payload counts piastres and the page prints EGP. Rounding to the piastre keeps
@@ -305,13 +309,19 @@ export const partialRefundOf = (order: OrderRefund): number | null => {
   return amount;
 };
 
+export const partialRefundOf = (order: OrderRefund): number | null => {
+  if (refundStatusOf(order) !== null) return null;
+  if (caseRefusedLine(order) !== null) return null;
+  return settledFigureOf(order);
+};
+
 /**
  * The short label for a list row whose order has money back. Beside `caseRefusedLabel`'s
  * "No refund" and the states' own labels, because a list that says "Paid" for an order
  * whose detail page shows money back is two stories about one payment - the same defect
  * `refundWordsFor` was written to stop.
  */
-export const partialRefundLabel = "Partially refunded";
+export const partialRefundLabel = PARTIAL_REFUND_LABEL;
 
 /**
  * Everything a screen needs to describe one order's money, decided once.
@@ -384,6 +394,8 @@ const settledInFull = (order: OrderRefund): boolean => {
  * "refunded" and "manual_settled" are absent because they already say the money is
  * back; "disputed" is absent on purpose - see the type's note.
  */
+const MONEY_BACK_STATES: readonly RefundStatus[] = ["refunded", "manual_settled", "partly_refunded"];
+
 const MONEY_NOT_BACK_STATES: readonly RefundStatus[] = [
   "pending",
   "manual",
@@ -441,6 +453,23 @@ export const refundViewOf = (order: OrderRefund): RefundView => {
   // said the money was still owed and the figure beside it said all of it was back.
   if (inFull && status !== null && MONEY_NOT_BACK_STATES.includes(status)) {
     return settledView(order);
+  }
+  // Group 1: a status that asserts money came back - `refunded`, `manual_settled`, and the
+  // fold's `partly_refunded`. The amount is part of that claim, so where the record carries
+  // the settled figure the figure prints against the total, and the whole-order sentence is
+  // kept for the figure that reaches it. Before this arm a partly refunded order printed
+  // "Refund issued" and a sentence that says the money has been issued, over a figure that
+  // was on the payload and was never consulted.
+  if (status !== null && MONEY_BACK_STATES.includes(status)) {
+    const figure = settledFigureOf(order);
+    if (figure !== null) {
+      return {
+        kind: "partial",
+        label: partialRefundLabel,
+        amount: figure,
+        caveat: failureCaveat(order, status),
+      };
+    }
   }
   if (status) {
     // A row the sweep will not ask again, still reading unverified. The retry sentence is a

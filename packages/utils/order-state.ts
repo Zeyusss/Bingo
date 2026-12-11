@@ -1,6 +1,7 @@
 import {
   UNVERIFIED_CASE_HOLD,
   UNVERIFIED_DISPUTE_STAMP,
+  partialRefundClosedSentence,
   partialRefundNote,
   partialRefundSentence,
   refundLineFor,
@@ -734,8 +735,25 @@ const moneyLineOf = (
         // refunded" is arithmetic on a money line.
         return [refundLineFor("refunded", ctx.refundMethod ?? "card")];
       }
+      // Two figures and the remainder, all three from the same total: a discount that
+      // moved one of them would print "the 80.00 EGP you paid" beside a Total Paid of
+      // 70.00. The second clause changes with the order's fate, and the two sentences are
+      // two exports rather than one string with a clause appended here.
+      const remainingMinor = Math.max(0, totalMinor - refundedMinor);
+      // The order's fate, from the fold's headline or from the status the fold projected:
+      // a log that carries the cancellation and one that only carries the column both
+      // mean the rest of the money is not still doing its job on this order.
+      const orderIsOver =
+        isTerminalHeadline(state.headline) ||
+        state.deliveryStatus === "Returned" ||
+        ["Cancelled", "Returned", "Refunded"].includes(String(state.status ?? ""));
+      const sentence = orderIsOver ? partialRefundClosedSentence : partialRefundSentence;
       return [
-        partialRefundSentence(formatEgp(refundedMinor / 100), formatEgp(totalMinor / 100)),
+        sentence(
+          formatEgp(refundedMinor / 100),
+          formatEgp(totalMinor / 100),
+          formatEgp(remainingMinor / 100),
+        ),
         partialRefundNote,
       ];
     }

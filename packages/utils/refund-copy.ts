@@ -44,7 +44,19 @@ export type RefundState =
   | "manual_pending"
   | "manual_settled"
   | "failed"
+  // A refund that took part of the order's money, not all of it. The order page has had
+  // this sentence for a while; the lists and the profile did not, so a partly refunded
+  // order was labelled "Refunded" on both - a whole-order claim the money does not
+  // support. The state is named here so every surface that prints a refund word can say
+  // which of the two it is.
+  | "partly_refunded"
   | "disputed";
+
+/**
+ * The short label for an order with some of its money back. One spelling, used by the
+ * status label and by the list's own partial label, so the two cannot drift.
+ */
+export const PARTIAL_REFUND_LABEL = "Partially refunded";
 
 /**
  * The sentence for a state, with the refund's route folded in where it changes the
@@ -95,6 +107,13 @@ export const refundLineFor = (state: RefundState, method?: "card" | "cash" | nul
   if (state === "manual_settled") {
     return "It has been paid back by our team rather than through your payment method, so there is nothing to wait for on a statement.";
   }
+  if (state === "partly_refunded") {
+    // The figure-bearing sentence is built by the status view, which has the settled
+    // figure and the order's total. This is the sentence for a row that knows the money
+    // partly came back and cannot say how much - it claims the part and no number, where
+    // the whole-order sentence would claim the lot.
+    return "Part of what you paid for this order has been refunded.";
+  }
   if (state === "failed") {
     return "The automatic refund did not go through. Our team has it and will settle it with you directly; nothing has come back on your payment method yet.";
   }
@@ -139,6 +158,7 @@ export const refundLabelFor = (state: RefundState): string => {
   if (state === "unverified") return "Checking your refund";
   if (state === "manual" || state === "manual_pending") return "Refund by hand";
   if (state === "manual_settled") return "Refund paid by hand";
+  if (state === "partly_refunded") return PARTIAL_REFUND_LABEL;
   if (state === "failed") return "Refund failed";
   if (state === "disputed") return "Payment disputed";
   return "Refund needs review";
@@ -315,8 +335,27 @@ export const noRefundSentence = (reason?: string | null): string => {
  * have to parse is a word that can mislead. Both arguments arrive formatted by the
  * screen's currency helper, so this module stays out of money formatting.
  */
-export const partialRefundSentence = (settled: string, total: string): string =>
-  `${settled} of ${total} has been refunded.`;
+export const partialRefundSentence = (
+  settled: string,
+  total: string,
+  remaining: string,
+): string =>
+  `${settled} of the ${total} you paid has been refunded. The remaining ${remaining} is still applied to this order.`;
+
+/**
+ * The same pair on an order that is not going ahead.
+ *
+ * Two sentences rather than one with a clause appended at the call site: a reader can
+ * see both, and neither can be produced by an edit that changed one half of it. The
+ * second clause is the difference - money still doing its job on an order that stands,
+ * against money the buyer is owed on one that does not.
+ */
+export const partialRefundClosedSentence = (
+  settled: string,
+  total: string,
+  remaining: string,
+): string =>
+  `${settled} of the ${total} you paid has been refunded. The remaining ${remaining} has not been refunded.`;
 
 /**
  * The line under a partial refund's sentence: when the money shows up.
@@ -328,4 +367,4 @@ export const partialRefundSentence = (settled: string, total: string): string =>
  * so two lines about one refund cannot disagree about how long it takes. No figure:
  * a second amount here would compete with the two the sentence above carries.
  */
-export const partialRefundNote = `It can take ${REFUND_WAITING_TIME} to appear in your bank or wallet, depending on your provider.`;
+export const partialRefundNote = `It can take ${REFUND_WAITING_TIME} for the refunded amount to appear in your bank or wallet, depending on your provider.`;

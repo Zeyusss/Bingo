@@ -5,7 +5,7 @@
 //
 // The other order-page specs mock formatEgp as a template string, so they prove the
 // sentence builder and not the formatting. Buyer-facing copy about money reads
-// "150.00 EGP of 500.00 EGP has been refunded.", with the piastre and the thousands
+// "150.00 EGP of the 500.00 EGP you paid has been refunded. The remaining 350.00 EGP is still applied to this order.", with the piastre and the thousands
 // separator the rest of the page uses; a sentence builder that quietly got "150 EGP"
 // would pass every mocked case and still ship the wrong line. Nothing in this file mocks @packages/utils/currency.
 import { render, screen, cleanup, waitFor } from "@testing-library/react";
@@ -61,12 +61,12 @@ it("prints both figures in the page's own money format", async () => {
   render(<OrderPage />);
 
   await waitFor(() =>
-    expect(screen.getByText("150.00 EGP of 500.00 EGP has been refunded.")).toBeTruthy(),
+    expect(screen.getByText("150.00 EGP of the 500.00 EGP you paid has been refunded. The remaining 350.00 EGP is still applied to this order.")).toBeTruthy(),
   );
   // The line under it carries no figure at all, so it cannot disagree with these two.
   expect(
     screen.getByText(
-      "It can take 5 to 10 business days to appear in your bank or wallet, depending on your provider."
+      "It can take 5 to 10 business days for the refunded amount to appear in your bank or wallet, depending on your provider."
     ),
   ).toBeTruthy();
   // The total line uses the same helper, so the two figures on the screen agree to the

@@ -138,10 +138,10 @@ describe("a cancelled order on the buyer's page", () => {
 
     // #1328's pair, not a second sentence: the refunded figure against the total, then
     // the line under it that says when the money shows up.
-    expect(screen.getByText("1,500.00 EGP of 5,000.00 EGP has been refunded.")).toBeTruthy();
+    expect(screen.getByText("1,500.00 EGP of the 5,000.00 EGP you paid has been refunded. The remaining 3,500.00 EGP is still applied to this order.")).toBeTruthy();
     expect(
       screen.getByText(
-        "It can take 5 to 10 business days to appear in your bank or wallet, depending on your provider."
+        "It can take 5 to 10 business days for the refunded amount to appear in your bank or wallet, depending on your provider."
       )
     ).toBeTruthy();
     expect(screen.queryByText(/It has been issued to your payment method/)).toBeNull();

@@ -54,11 +54,14 @@ const partlyRefunded = {
   createdAt: new Date("2026-12-01T10:00:00Z").toISOString(),
 };
 
-const PARTIAL = "150 EGP of 500 EGP has been refunded.";
+const PARTIAL = "150 EGP of the 500 EGP you paid has been refunded. The remaining 350 EGP is still applied to this order.";
 // The line under it. "Can take" is a possibility, so it holds whether the money lands
 // in an hour or in a week - the sentence above it must not claim the money is visible.
+// "That", not "It": the sentence above it names the amount, and on a page where the
+// order's total is the biggest number in sight a floating pronoun lets a reader attach the
+// timing to the whole order rather than to the part that came back.
 const NOTE =
-  "It can take 5 to 10 business days to appear in your bank or wallet, depending on your provider.";
+  "It can take 5 to 10 business days for the refunded amount to appear in your bank or wallet, depending on your provider.";
 
 const route = (order: any, caseRow: any | "missing" = "missing") =>
   getMock.mockImplementation(async (url: string) => {
@@ -124,13 +127,27 @@ it("keeps the state's own sentence when the order carries a refund status", asyn
   expect(screen.queryByText(PARTIAL)).toBeNull();
 });
 
-it("keeps the whole-order sentence for a fully refunded order", async () => {
+it("prints the figure against the total when the status says refunded and the figure is short", async () => {
+  // The status claims money came back, so the amount is part of its claim: 150 of 500 is
+  // not the whole order, and the sentence says so. This row used to print "Refund issued"
+  // and a sentence about the money having been issued, over a figure the payload carried.
   route({ ...partlyRefunded, refundStatus: "refunded" });
 
   render(<OrderPage />);
 
   await waitFor(() => expect(screen.getByText(/Refund:/)).toBeTruthy());
+  expect(screen.getByText(PARTIAL)).toBeTruthy();
+  expect(screen.getByText(NOTE)).toBeTruthy();
+});
+
+it("keeps the whole-order sentence for a figure that reaches the total", async () => {
+  route({ ...partlyRefunded, refundStatus: "refunded", refundSettledMinor: 50000 });
+
+  render(<OrderPage />);
+
+  await waitFor(() => expect(screen.getByText(/Refund:/)).toBeTruthy());
   expect(screen.queryByText(PARTIAL)).toBeNull();
+  expect(screen.getByText(/has been issued to your payment method/)).toBeTruthy();
 });
 
 it("says nothing when no money has moved", async () => {
@@ -179,9 +196,13 @@ it("leaves a refused case's answer as the row's only money line", async () => {
 // has been told two things about one payment by the same shop.
 it("gives the list the same fact, as a label", () => {
   expect(refundWordsFor(partlyRefunded as any)).toBe(partialRefundLabel);
-  // A row the states already describe keeps the states' words.
-  expect(refundWordsFor({ ...partlyRefunded, refundStatus: "refunded" } as any)).toBe("Refund issued");
-  // The states keep their own words, and a paid order with nothing back stays silent.
-  expect(refundWordsFor({ ...partlyRefunded, refundStatus: "refunded" } as any)).not.toBe(partialRefundLabel);
+  // A partial figure under a status that says refunded is still a part, so the list says
+  // part. It used to say "Refund issued" - the whole-order word for a partial refund, on the
+  // row whose detail page was printing the two figures.
+  expect(refundWordsFor({ ...partlyRefunded, refundStatus: "refunded" } as any)).toBe(partialRefundLabel);
+  // The whole-order word belongs to the row whose figure reaches the total.
+  expect(
+    refundWordsFor({ ...partlyRefunded, refundStatus: "refunded", refundSettledMinor: 50000 } as any),
+  ).toBe("Refund issued");
   expect(refundWordsFor({ ...partlyRefunded, refundSettledMinor: 0 } as any)).toBeNull();
 });
