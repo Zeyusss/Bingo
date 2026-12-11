@@ -22,6 +22,10 @@ jest.mock("@packages/libs/prisma", () => {
       updateMany: jest.fn().mockResolvedValue({ count: 1 }),
     },
     audit_logs: { create: jest.fn().mockResolvedValue({}) },
+    // The abandoned arm asks whether more than one case is holding money in the pooled
+    // figure it assigns from. No case rows on these fixtures means one holder at most,
+    // which is the ordinary shape; the case below that refuses sets two.
+    order_cases: { count: jest.fn().mockResolvedValue(0) },
   };
   db.$transaction = jest.fn(async (fn: any) => fn(db));
   return { __esModule: true, default: db };
@@ -120,6 +124,10 @@ beforeEach(() => {
   db.chargeback_disputes.upsert.mockClear();
   db.chargeback_disputes.updateMany.mockClear();
   db.chargeback_disputes.updateMany.mockResolvedValue({ count: 1 });
+  // No case rows unless a case says otherwise: one holder at most, which is the ordinary
+  // shape of a row whose refund was queued by a case decision.
+  db.order_cases.count.mockReset();
+  db.order_cases.count.mockResolvedValue(0);
   syncSellerLedgerInTransaction.mockReset();
   syncSellerLedgerInTransaction.mockResolvedValue({ written: [], dropped: null, refusals: [] });
 });
@@ -330,6 +338,63 @@ describe("closing a lost chargeback", () => {
     expect(body.message).not.toContain("nothing was moved");
     // The same fact as a field, so a caller need not read the sentence.
     expect(body.refundAbandoned).toMatchObject({ amountMinor: 48700, status: "pending" });
+  });
+
+  it("closes when exactly one case is holding money, which is the refund this close cancels", async () => {
+    refundStateAtProvider.mockResolvedValue("none");
+    // The row's own case: one holder means the pooled figure is attributable to it, so the
+    // guard does not refuse the ordinary shape.
+    db.order_cases.count.mockResolvedValue(1);
+    const { res } = await call(
+      undefined,
+      lostChargebackOrder({ refundStatus: "pending", refundOwedMinor: 48700 }),
+    );
+
+    expect(statusOf(res)).toBe(200);
+    const asked = db.order_cases.count.mock.calls[0][0].where;
+    expect(asked.orderId).toBe(ORDER_ID);
+    expect(db.orders.updateMany).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses to assign the pooled figure while a second case is still holding money", async () => {
+    refundStateAtProvider.mockResolvedValue("none");
+    // Two cases holding a reservation in one order-level figure: one is this row's queued
+    // refund, the other belongs to a case this close knows nothing about, and assigning from
+    // the marker would take that case's money with it.
+    db.order_cases.count.mockResolvedValue(2);
+    const { res } = await call(
+      undefined,
+      lostChargebackOrder({ refundStatus: "pending", refundOwedMinor: 48700 }),
+    );
+
+    expect(statusOf(res)).toBe(409);
+    expect(bodyOf(res).message).toContain("more than one case");
+    // Nothing was written, so a person can settle the other case and come back: no loss, no
+    // audit row, no seller debit, and the refund still on the order.
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+    expect(db.audit_logs.create).not.toHaveBeenCalled();
+    expect(syncSellerLedgerInTransaction).not.toHaveBeenCalled();
+  });
+
+  it("closes a manual_pending row without asking the provider, so the re-arm and the refusal cannot both run", async () => {
+    refundStateAtProvider.mockResolvedValue("none");
+    db.order_cases.count.mockResolvedValue(2);
+    // The shape that would make "Nothing was written" false: a manual_pending row has a
+    // hand-refund notice stamp this close re-arms on the way in, and the refusal returns
+    // from the transaction callback normally, so the re-arm would commit. It cannot happen,
+    // and this is why: the provider is asked only on "pending" and "manual", the abandoned
+    // arm - the only caller of the holding-cases guard - exists only behind that answer, and
+    // the re-arm runs on manual_pending alone. The two are mutually exclusive, so the count
+    // is never reached on a row that has a stamp to clear. The guard sits at the top of the
+    // transaction anyway, so the sentence stays true if either rule changes.
+    const { res } = await call(
+      undefined,
+      lostChargebackOrder({ refundStatus: "manual_pending", refundOwedMinor: 48700 }),
+    );
+
+    expect(statusOf(res)).toBe(200);
+    expect(refundStateAtProvider).not.toHaveBeenCalled();
+    expect(db.order_cases.count).not.toHaveBeenCalled();
   });
 
   it("refuses while the provider still shows the refund moving", async () => {

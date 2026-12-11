@@ -40,6 +40,10 @@ import {
 import { providerRefundWrite } from "../../utils/reconciliation-refund-write";
 import { syncSellerLedgerInTransaction } from "../../utils/seller-ledger-write";
 import { releaseRefundedMinor, sameNumberAsRead } from "../../utils/order-refund-record";
+import {
+  HOLDING_CASE_STATUSES,
+  RESERVATION_HOLDING_REFUND_STATUSES,
+} from "../../utils/case-release";
 import { tellSellerChargebackClosedOrder } from "../../utils/seller-chargeback-close-notice";
 import { positionedDiscriminator, recordOrderEvent } from "../../utils/order-events";
 
@@ -884,7 +888,52 @@ export const closeLostChargeback = async (
     // the loss recorded and the refund still asking to be paid.
     const now = new Date();
     let movedOn = false;
+    let reservationNotAttributable = false;
     await prisma.$transaction(async (tx: any) => {
+      // The figure this branch assigns is one column for the whole order, and a case
+      // decision writes its own reservation into that column before anything is paid. With a
+      // second case still holding one, assigning from the marker takes that case's money with
+      // it - the state the case route refuses as reservation_not_attributable, and it refuses
+      // it for exactly this reason: no formula can say which part of a pooled number belongs to
+      // which case. This route has no case id to exclude, so the question it can answer is the
+      // one that matters: more than one case still holding the order means the figure is not
+      // attributable, and a person settles the others first. One holder is the ordinary shape
+      // here - the case whose refund was queued - and its reservation is the refund this close
+      // is cancelling, so it does not refuse itself.
+      //
+      // "Holding" is the count's own definition rather than a reservation: a case whose status
+      // is open or awaiting_seller is holding the order whether or not it has money reserved,
+      // and the count asks for either. That is deliberate - a case still open can take a
+      // decision that writes into this same pooled figure, so the figure is not attributable
+      // either way.
+      //
+      // This runs before every other write in the transaction, including the notice re-arm
+      // below, because the refusal it raises says nothing was written. Today the two cannot
+      // both run: the re-arm runs only on manual_pending, and lostChargebackCloseable never
+      // asks the provider for that status, so the abandoned arm - the only way into this
+      // guard - is never taken on a manual_pending row. The ordering is what keeps the
+      // sentence true if either of those rules changes, instead of leaving it to two files
+      // staying in step.
+      //
+      // Hard to reach is why the arm beside this one carries this guard, not why this one can
+      // skip it: a row can carry two cases, both holding, and the pooled figure would silently
+      // lose the one this close knows nothing about.
+      if (abandonedRefund) {
+        const holdingCases = await tx.order_cases.count({
+          where: {
+            orderId: order.id,
+            OR: [
+              { status: { in: [...HOLDING_CASE_STATUSES] } },
+              { refundStatus: { in: [...RESERVATION_HOLDING_REFUND_STATUSES] } },
+            ],
+          },
+        });
+        if (Number(holdingCases) > 1) {
+          reservationNotAttributable = true;
+          return;
+        }
+      }
+
       // The hand-refund notice stamp belongs to one entry into manual_pending, and this
       // close is one of the ways out of it: the abandoned refund below writes the status
       // to null. Its own compare-and-set, guarded on the status it is leaving, with the
@@ -969,7 +1018,23 @@ export const closeLostChargeback = async (
           // from that column matches by construction. Matching the value the arm was
           // taken on is what makes a row that moved in between match nothing.
           ...(abandonedRefund
-            ? { refundStatus: abandonedRefund.status }
+            ? {
+                refundStatus: abandonedRefund.status,
+                // The figure this branch writes is the marker the order read holds, so the
+                // marker has to be the one that read saw: a marker that moved in between
+                // makes this match nothing and the close refuses rather than writing a
+                // stale figure over a fresher one.
+                //
+                // Nested in AND rather than spread beside the dispute stamp above. An absent
+                // marker answers with an OR - unset() is an OR of a null match and an isSet:
+                // false match - and two OR keys in one object literal are one key: the later
+                // spread would replace the stamp's four arms, and this write would then match
+                // any row carrying the same id, status, stamp time and refund status,
+                // whatever stamp put it in the queue. That is the guard the comment above the
+                // where exists to keep, and it was dropped on exactly the rows that carry no
+                // marker. unset's own header asks for the AND array for this reason.
+                AND: [sameNumberAsRead("refundSettledMinor", order.refundSettledMinor ?? null)],
+              }
             : reservationRefund
               ? { refundStatus: order.refundStatus }
               : {}),
@@ -990,6 +1055,19 @@ export const closeLostChargeback = async (
                 refundStatus: null,
                 refundOwedMinor: null,
                 refundSettledBaseMinor: null,
+                // The committed figure ends at what the marker says actually moved - the
+                // invariant this file states above the reservation arm: after a release,
+                // refundedMinor equals refundSettledMinor, and only money that really went
+                // back stays recorded as refunded. Assigning the marker is that invariant by
+                // construction, where subtracting a reservation would not be: there is no base
+                // to price from here, because this same write nulls the base the reservation
+                // arm prices its release from. An absent marker means no refunded money is on
+                // record and the figure goes with it; a marker at zero says the same thing
+                // written down; a marker above zero is the money that moved, and it stays.
+                refundedMinor:
+                  order.refundSettledMinor === null || order.refundSettledMinor === undefined
+                    ? null
+                    : Math.max(0, Math.round(Number(order.refundSettledMinor))),
                 refundNote:
                   `The refund queued on this order was not sent: the bank took the payment back through a chargeback and the payment provider shows no refund on it. Abandoned by the reconciliation close: ${reason}`.slice(
                     0,
@@ -1123,6 +1201,13 @@ export const closeLostChargeback = async (
         requestId: req.requestId ?? null,
       }, tx, { throwOnFailure: true });
     });
+    if (reservationNotAttributable) {
+      return sendApiError(
+        res,
+        409,
+        "This order has more than one case open, so the refund figure it records cannot be attributed to this one. Nothing was written: cancelling the queued refund here could take another case's reservation with it. Settle or close the other case first, then record the loss.",
+      );
+    }
     if (movedOn) {
       return sendApiError(
         res,

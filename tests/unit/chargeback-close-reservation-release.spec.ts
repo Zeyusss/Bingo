@@ -27,6 +27,8 @@ jest.mock("@packages/libs/prisma", () => ({
     audit_logs: { create: jest.fn().mockResolvedValue({}) },
     shops: { findUnique: jest.fn() },
     notifications: { create: jest.fn().mockResolvedValue({}) },
+    // The abandoned arm's holding-cases read; these fixtures have no case rows.
+    order_cases: { count: jest.fn().mockResolvedValue(0) },
     $transaction: jest.fn(),
   },
 }));
@@ -94,11 +96,20 @@ const reservationOrder = (over: Row = {}): Row => ({
   ...over,
 });
 
-/** The `where` forms this close actually uses: equality, {not}, {in}, {isSet}, OR. */
+/** The `where` forms this close actually uses: equality, {not}, {in}, {isSet}, OR, AND. */
 const matches = (where: Row, row: Row): boolean => {
   for (const [key, value] of Object.entries(where)) {
     if (key === "OR") {
       if (!(value as Row[]).some((clause) => matches(clause, row))) return false;
+      continue;
+    }
+    // AND is here because the abandoned arm nests the marker pin in one: an absent marker
+    // answers with an OR of its own, and two OR keys in one object literal are one key. A
+    // double that does not model AND reads the clause as `row.AND === [...]` and reports
+    // that the write matched nothing, which is a red that says the double is stale rather
+    // than that the close is wrong.
+    if (key === "AND") {
+      if (!(value as Row[]).every((clause) => matches(clause, row))) return false;
       continue;
     }
     if (value && typeof value === "object" && !Array.isArray(value)) {
@@ -150,7 +161,12 @@ const makeTx = (row: Row, options: { closedMiss?: boolean } = {}) => {
       return { count: 1 };
     }),
   };
-  const tx: any = { orders, audit_logs: { create: jest.fn().mockResolvedValue({}) } };
+  const tx: any = {
+    orders,
+    audit_logs: { create: jest.fn().mockResolvedValue({}) },
+    // The abandoned arm's holding-cases read; no case rows on these fixtures.
+    order_cases: { count: jest.fn().mockResolvedValue(0) },
+  };
   return tx;
 };
 
@@ -382,9 +398,11 @@ describe("the lost chargeback close, on a hand refund still held as a reservatio
     expect(abandoned.status).toBe(200);
     expect(abandoned.body.refundAbandoned).toEqual({ amountMinor: 20000, status: "pending" });
     expect(abandoned.row.refundNote).not.toBe(CHARGEBACK_LOSS_NO_REFUND_NOTE);
-    // The abandoned arm keeps the refunded figure it had: the money at the provider is
-    // the abandoned refund's own story, and the reservation release does not touch it.
-    expect(abandoned.row.refundedMinor).toBe(30000);
+    // The abandoned arm ends the committed figure at the marker: this close cancels a
+    // refund nobody will send, so the only refunded money that stays recorded is the money
+    // that really left earlier - 100.00 of the 300.00 cap. It used to keep the figure it
+    // had, which left the cancelled reservation counted as a refund that never moved.
+    expect(abandoned.row.refundedMinor).toBe(10000);
 
     const disputed = await closeOnce(
       reservationOrder({

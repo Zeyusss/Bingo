@@ -51,6 +51,27 @@ export type ReleaseOutcome =
 /** The two case statuses that mean a case is still holding the order. */
 export const HOLDING_CASE_STATUSES = ["open", "awaiting_seller"] as const;
 
+/**
+ * The case refund statuses that mean a case has money reserved on the order.
+ *
+ * Named here because a second route now asks the same question: the lost-chargeback close
+ * in reconciliation.ts assigns the pooled refunded figure from the settled marker, and it
+ * has to know whether more than one case is holding money in it.
+ *
+ * This list is not the only copy, and the others are further away than the two guards in
+ * case-decision.ts. The same four statuses are spelled inline at case-decision.ts:640 and
+ * :1700, at dispute-stamp-sweep.ts:114, at order-expiry-decision.ts:236 with "disputed"
+ * added, and inverted as `notIn` at orders.ts:2489 and :2728. Six copies is why the name
+ * exists; the ones that are not this constant should adopt it when they are next touched,
+ * so a seventh value cannot land in five places and miss two.
+ */
+export const RESERVATION_HOLDING_REFUND_STATUSES = [
+  "pending",
+  "manual",
+  "manual_pending",
+  "unverified",
+] as const;
+
 /** The guard that makes the release once per order, for any model of the write. */
 export const notYetReleasedWhere = () => unset("releasedMinor");
 

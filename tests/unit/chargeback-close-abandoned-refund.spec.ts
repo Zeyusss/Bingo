@@ -17,6 +17,10 @@ jest.mock("@packages/libs/prisma", () => ({
   default: {
     orders: { findUnique: jest.fn(), updateMany: jest.fn() },
     audit_logs: { create: jest.fn().mockResolvedValue({}) },
+    // The abandoned arm asks how many cases are holding money in the pooled figure before
+    // it assigns from the marker. These fixtures carry no case rows, which is one holder at
+    // most; the case that refuses lives in lost-chargeback-close.spec.ts.
+    order_cases: { count: jest.fn().mockResolvedValue(0) },
     $transaction: jest.fn(),
   },
 }));
@@ -45,7 +49,8 @@ jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
 
 import prisma from "@packages/libs/prisma";
 import { closeLostChargeback } from "../../apps/order-service/src/controllers/order/reconciliation";
-import { DISPUTE_RECONCILIATION_REASON } from "@packages/utils/reconciliation-reason";
+import { DISPUTE_RECONCILIATION_REASON, disputeStampWhere } from "@packages/utils/reconciliation-reason";
+import { unset } from "@packages/libs/mongo/unset";
 
 const ORDER_ID = "5f2b8c1e9a7d4b0012ab34cd";
 
@@ -75,7 +80,15 @@ const closeOnce = async (order: any) => {
     // transaction and asks it to throw on failure (row 1247). A transaction client
     // without the collection makes that write throw, so the close 500s on a fixture
     // gap rather than on the behaviour under test.
-    fn({ orders: txOrders, audit_logs: { create: jest.fn().mockResolvedValue({}) }, $runCommandRaw: jest.fn() }),
+    fn({
+      orders: txOrders,
+      audit_logs: { create: jest.fn().mockResolvedValue({}) },
+      // The abandoned arm counts the cases holding money in the pooled figure before it
+      // assigns from the marker. No case rows here, so the count is zero and the guard
+      // does not refuse; the refusing case lives in lost-chargeback-close.spec.ts.
+      order_cases: { count: jest.fn().mockResolvedValue(0) },
+      $runCommandRaw: jest.fn(),
+    }),
   );
   refundStateAtProvider.mockResolvedValue("none");
 
@@ -127,6 +140,80 @@ describe("the lost chargeback close, on a queued refund", () => {
     expect(body.message).not.toContain("queued refund");
     expect(body.message).not.toContain("was cancelled");
     expect(body.message).toContain("nothing was moved");
+  });
+
+  // The committed figure has to end where the marker says the money ended. This close
+  // cancels a refund nobody will send, so the only refunded money that stays recorded is
+  // money that really left earlier - the marker. Leaving the committed figure where the
+  // parking writer put it keeps a reservation counted as a refund that never moved, which
+  // depresses the seller's revenue and keeps a hold the close was supposed to end. A
+  // release priced by subtraction would compute zero on exactly these rows, because this
+  // same write nulls the base it would price from.
+  it("ends the committed figure at the marker, on a row where some money did move", async () => {
+    const { txOrders } = await closeOnce(
+      stampedOrder({ refundedMinor: 30000, refundSettledMinor: 10000 }),
+    );
+    const data = txOrders.updateMany.mock.calls[0][0].data;
+    expect(data.refundedMinor).toBe(10000);
+  });
+
+  it("ends the committed figure at the marker even when the marker is the whole figure", async () => {
+    const { txOrders } = await closeOnce(
+      stampedOrder({ refundedMinor: 30000, refundSettledMinor: 30000 }),
+    );
+    const data = txOrders.updateMany.mock.calls[0][0].data;
+    expect(data.refundedMinor).toBe(30000);
+    // And the three fields this branch already cleared are still cleared: the release is
+    // not conditional on the figures differing, or the ordinary row would skip it.
+    expect(data.refundStatus).toBeNull();
+    expect(data.refundOwedMinor).toBeNull();
+    expect(data.refundSettledBaseMinor).toBeNull();
+  });
+
+  it("takes the committed figure with it when there is no marker at all", async () => {
+    const { txOrders } = await closeOnce(
+      stampedOrder({ refundedMinor: 30000, refundSettledMinor: null }),
+    );
+    const data = txOrders.updateMany.mock.calls[0][0].data;
+    expect(data.refundedMinor).toBeNull();
+  });
+
+  it("writes zero when the marker says nothing moved", async () => {
+    const { txOrders } = await closeOnce(
+      stampedOrder({ refundedMinor: 30000, refundSettledMinor: 0 }),
+    );
+    const data = txOrders.updateMany.mock.calls[0][0].data;
+    expect(data.refundedMinor).toBe(0);
+  });
+
+  it("refuses to write the figure over a marker that moved since the read", async () => {
+    const { txOrders } = await closeOnce(
+      stampedOrder({ refundedMinor: 30000, refundSettledMinor: 10000 }),
+    );
+    const where = txOrders.updateMany.mock.calls[0][0].where;
+    // The value written is the marker the read saw, so the write matches on that marker:
+    // a marker that moved in between makes this match nothing rather than writing a stale
+    // figure over a fresher one.
+    //
+    // Asserted as placement, not as the field name appearing somewhere in the where: the
+    // name survives inside a wrong OR, which is how this shipped once. The stamp's own arms
+    // are compared to the builder's, and the pin to the one term it should be.
+    expect(where.OR).toEqual(disputeStampWhere().OR);
+    expect(where.AND).toEqual([{ refundSettledMinor: 10000 }]);
+  });
+
+  it("keeps the dispute stamp when the pin answers with an OR of its own", async () => {
+    // An absent marker is matched by unset(), which is an OR. Spread beside the stamp it
+    // replaced the stamp's four arms, and this write then matched any row carrying the same
+    // id, status, stamp time and refund status - the guard the comment above the where
+    // exists to keep, dropped on exactly the rows that carry no marker. It has to be nested
+    // in AND, which is what unset's own header asks for.
+    const { txOrders } = await closeOnce(
+      stampedOrder({ refundedMinor: 30000, refundSettledMinor: null }),
+    );
+    const where = txOrders.updateMany.mock.calls[0][0].where;
+    expect(where.OR).toEqual(disputeStampWhere().OR);
+    expect(where.AND).toEqual([unset("refundSettledMinor")]);
   });
 
   it("clears the queued refund on the order in the same commit", async () => {
