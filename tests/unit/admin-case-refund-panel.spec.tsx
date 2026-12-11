@@ -105,6 +105,21 @@ it("mounts the panel on an order whose refund has to be paid by hand", async () 
   expect(screen.getByText(/waiting to be paid by hand/)).toBeTruthy();
 });
 
+it("does not label an unpriced waiting row as an amount", async () => {
+  // The label is the first thing read on the cell, and it used to be "Refund amount"
+  // whenever there was no figure to pay - so the row this screen had just said it could
+  // not price was headed as though it carried an amount. It now says what the cell is:
+  // a hand payout, whose value is one of the four states that name no figure.
+  getMock.mockResolvedValue(panelBody(handCase({ decisionAmountMinor: null, refundOwedMinor: null })));
+  render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
+  await waitFor(() => expect(screen.getByText("Refund by hand")).toBeTruthy());
+
+  expect(screen.getByText("Hand payout")).toBeTruthy();
+  expect(screen.queryByText("Refund amount")).toBeNull();
+  expect(screen.queryByText("Amount to pay the buyer")).toBeNull();
+  expect(screen.getByText(/No refund amount was agreed on this case/)).toBeTruthy();
+});
+
 it("shows no panel on an order that needs no hand refund", async () => {
   wire(order({ refundStatus: "refunded" }), handCase({ refundStatus: "refunded" }));
   render(React.createElement(OrderPage));

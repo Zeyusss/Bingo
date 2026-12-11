@@ -263,6 +263,11 @@ describe("the line picker", () => {
     expect(
       (screen.getByLabelText(/The amount that goes back for those lines/) as HTMLInputElement).value
     ).toBe("400");
+    // And the confirmation that asked for the click is gone, because it was a promise the
+    // route had just refused. It used to stay on screen under the refusal, naming 400.00 EGP
+    // beside a cap of 200.00. The picks and the amount are the form; this was the step.
+    expect(screen.queryByText(/This refunds .* to the buyer/)).toBeNull();
+    expect(screen.queryByText(`Yes, refund ${formatEgp(400)}`)).toBeNull();
   });
 
   it("draws no picker when the page handed it no lines", async () => {

@@ -4,6 +4,7 @@ import { ArrowLeft, Loader2, CheckCircle2, XCircle } from "lucide-react";
 import axiosInstance from 'apps/admin-ui/src/utils/axiosInstance';
 import { useParams, useRouter } from 'next/navigation';
 import { formatEgp } from "@/utils/format-currency";
+import { orderTotalMinorOf } from "@/utils/order-total-minor";
 import CaseRefundPanel from "./CaseRefundPanel";
 import { orderCouponUsedLabel, orderDiscountLine, orderDiscountParts } from "../../../utils/order-discount-line";
 import { adminRefundStateWord } from "../../../utils/order-refund-state";
@@ -402,7 +403,7 @@ const Page = () => {
           // The two numbers the refund form prints: what the order took, and what a
           // refund has already committed. Both are on this page's own read of the
           // order, so the form needs no second request and no new field.
-          orderTotalMinor={Math.round(Number(order.total) * 100)}
+          orderTotalMinor={orderTotalMinorOf(order.total)}
           orderRefundedMinor={Number(order.refundedMinor ?? 0)}
           // The lines a refund gives back. A decision names them by id, and the admin's
           // read carries each line's id for that reason alone; the row's own figures are

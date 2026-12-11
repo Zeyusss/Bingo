@@ -130,8 +130,10 @@ const readMinor = (value: unknown): number | null | undefined => {
 // the remainder, both of those printed the sentence that belongs to a fully refunded order,
 // which is a claim about money this screen was in no position to make.
 const NOTHING_TO_REFUND = {
-  // No usable total on the page: an absent one arrives here as NaN (the page hands over
-  // Number(order.total)), so this is also the malformed-read case.
+  // No usable total on the page. The page hands over NaN for a total it cannot read, and
+  // that includes null: `Number(null)` is 0, which used to arrive here as a total of zero
+  // and print "nothing was charged" about an order nobody had priced. So an absent total
+  // and a malformed one are the same fact here, and neither is a zero.
   unknown:
     "This screen was not given the order's total, so it cannot say whether anything is left to refund. The two closes that pay nobody are what it can record.",
   zero:
@@ -303,7 +305,7 @@ export default function CaseRefundPanel({
   // here re-implements the cap: this is the same arithmetic on the same two inputs,
   // printed so a person sees the figure before the click.
   // A total this screen can price from. `Number.isFinite` rather than `=== null`: the page
-  // hands over Number(order.total), so a total that is absent or unparsable arrives as NaN,
+  // hands over NaN for a total it cannot read, so an absent or unparsable one arrives as NaN,
   // and NaN is a read this screen cannot price - not a total of zero, and not a remainder of
   // zero either. Both of those used to fall through to the sentence that says the buyer's
   // money has already gone back.
@@ -572,6 +574,12 @@ export default function CaseRefundPanel({
         err?.response?.data?.message ||
           "The refund was not recorded. Check the case and the payment provider before trying again: this screen cannot tell whether the request reached the server."
       );
+      // The step that asked for this click is over, so it goes. Left standing it printed
+      // "this sends X back ... and decides the case" directly under the route's refusal,
+      // which on a ceiling refusal says the opposite about the same money, with a button
+      // that refuses again. The refusal replaces the confirmation; what the person picked
+      // and typed stays, because that is the decision the route just explained.
+      setRefunding(false);
       setPosting(false);
       return;
     }
@@ -631,6 +639,8 @@ export default function CaseRefundPanel({
         err?.response?.data?.message ||
           "The refund was not recorded. Check the case and the payment provider before trying again: this screen cannot tell whether the request reached the server."
       );
+      // As above: the narrower confirmation goes with the refusal that answered it.
+      setRefundingPart(false);
       setPosting(false);
       return;
     }
@@ -754,9 +764,17 @@ export default function CaseRefundPanel({
             {/* An instruction to pay, only while there is something to pay: a
                 paid case that still says "amount to pay the buyer" over a
                 figure is telling a person to pay money twice, and so is one
-                where the provider already returned the money. */}
+                where the provider already returned the money. And the reverse
+                of that: a waiting row this screen could not price kept the
+                label "Refund amount" over a cell reading "Unread", which
+                promises a figure on the one row where the paragraph above has
+                just said there is none. Three states, three labels. */}
             <dt className="text-xs uppercase tracking-wide text-gray-400">
-              {waiting && payableMinor !== null ? "Amount to pay the buyer" : "Refund amount"}
+              {waiting
+                ? payableMinor !== null
+                  ? "Amount to pay the buyer"
+                  : "Hand payout"
+                : "Refund amount"}
             </dt>
             <dd className="text-2xl font-bold text-amber-300">
               {undecided
@@ -1056,9 +1074,10 @@ export default function CaseRefundPanel({
                       <div className="rounded-lg border border-amber-600/50 bg-amber-950/30 p-4">
                         <p className="text-sm text-amber-200 mb-3">
                           This refunds {partFigure} on {orderRef} to the buyer {partScope},
-                          through the payment provider the buyer paid with. The same amount comes off
-                          the shop&apos;s balance, because the sale no longer stands. It decides the
-                          case and cannot be undone from this screen.
+                          through the payment provider the buyer paid with. Recording it re-prices the
+                          shop&apos;s ledger for this order from the order&apos;s state, which is not
+                          always the refund amount. It decides the case and cannot be undone from this
+                          screen.
                         </p>
                         <div className="flex flex-wrap gap-3">
                           <button
@@ -1101,15 +1120,15 @@ export default function CaseRefundPanel({
                   </h4>
                   <p className="text-sm text-gray-300 mb-3">
                     This refunds the rest of the order, {refundable}, through the payment provider the
-                    buyer paid with. The same amount comes off the shop&apos;s balance, because the sale
-                    no longer stands.
+                    buyer paid with.
                   </p>
                   {refunding ? (
                     <div className="rounded-lg border border-amber-600/50 bg-amber-950/30 p-4">
                       <p className="text-sm text-amber-200 mb-3">
                         This sends {refundable} back to the buyer on {orderRef} for everything on the
-                        order, takes the same amount off the shop&apos;s balance, and decides the case.
-                        It cannot be undone from this screen.
+                        order, and decides the case. Recording it re-prices the shop&apos;s ledger for
+                        this order from the order&apos;s state, which is not always the refund amount. It
+                        cannot be undone from this screen.
                       </p>
                       <div className="flex flex-wrap gap-3">
                         <button

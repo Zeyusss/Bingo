@@ -27,6 +27,7 @@ jest.mock("apps/admin-ui/src/utils/axiosInstance", () => ({
 
 import CaseRefundPanel from "../../apps/admin-ui/src/app/order/[id]/CaseRefundPanel";
 import { formatEgp } from "../../apps/admin-ui/src/utils/format-currency";
+import { orderTotalMinorOf } from "../../apps/admin-ui/src/utils/order-total-minor";
 
 afterEach(() => {
   cleanup();
@@ -107,15 +108,19 @@ describe("the refund form", () => {
   it("says nothing happened until the route answers", async () => {
     await mount(payload());
     fireEvent.click(screen.getByText(`Refund ${formatEgp(500)} to the buyer`));
-    // The confirmation names the money, the order, the shop's balance and the case,
-    // and it is all in the future: the money has not moved yet.
+    // The confirmation names the money, the order, what happens to the shop's ledger and the
+    // case, and it is all in the future: the money has not moved yet. It used to say the
+    // refund "takes the same amount off the shop's balance", which the decision path does not
+    // do - it re-syncs the seller ledger from the order's state (case-decision.ts:714), and on
+    // an order the platform part-funded the two figures are not the same.
     expect(
       screen.getByText(
         new RegExp(
-          `This sends ${formatEgp(500)} back to the buyer on Order #aaaaaa for everything on the order, takes the same amount off the shop's balance, and decides the case`
+          `This sends ${formatEgp(500)} back to the buyer on Order #aaaaaa for everything on the order, and decides the case\. Recording it re-prices the shop's ledger for this order from the order's state, which is not always the refund amount`
         )
       )
     ).toBeTruthy();
+    expect(screen.queryByText(/takes the same amount off the shop's balance/)).toBeNull();
     expect(screen.queryByText(/The refund was recorded/)).toBeNull();
     expect(postMock).not.toHaveBeenCalled();
   });
@@ -196,6 +201,25 @@ describe("the refund form", () => {
     expect(screen.queryByText(/The refund was recorded/)).toBeNull();
   });
 
+  it("ends the confirmation when the route refuses, so the screen stops arguing with itself", async () => {
+    await mount(payload());
+    const refusal =
+      "This order has 120.00 EGP left to refund, so a partial refund cannot be more than that.";
+    postMock.mockRejectedValue({ response: { data: { message: refusal } } });
+    fireEvent.click(screen.getByText(`Refund ${formatEgp(500)} to the buyer`));
+    fireEvent.click(screen.getByText(`Yes, refund ${formatEgp(500)}`));
+
+    expect(await screen.findByText(refusal)).toBeTruthy();
+    // The step that asked for the click is over. It used to stay on screen under the refusal,
+    // still saying the refund sends 500.00 EGP back and decides the case, beside a route that
+    // had just said there was less than that left to give back.
+    expect(screen.queryByText(/This sends .* back to the buyer/)).toBeNull();
+    expect(screen.queryByText(`Yes, refund ${formatEgp(500)}`)).toBeNull();
+    // The figure and the way back in are still there: a refusal is not a form reset.
+    expect(screen.getByText(`Refund ${formatEgp(500)} to the buyer`)).toBeTruthy();
+    expect(postMock).toHaveBeenCalledTimes(1);
+  });
+
   it("says the money has gone back when the order is fully refunded", async () => {
     await mount(payload(), { orderRefundedMinor: 50000 });
     // The sentence is printed in both places the screen speaks about the remainder, and they
@@ -237,6 +261,25 @@ describe("a case the route will not decide", () => {
     await mount(payload(), { orderTotalMinor: Number.NaN, orderRefundedMinor: 0 });
     expect(screen.queryByText(/Refund .* to the buyer/)).toBeNull();
     expect(screen.queryByText(/The amount that goes back for those lines/)).toBeNull();
+  });
+
+  it("does not price a null total as zero, which is the one absence Number() hides", async () => {
+    // What the page does with the read, not what it does with a number: `Number(null)` is 0,
+    // so a null total reached the form as a total of zero and it printed "nothing was
+    // charged" about an order nobody had priced. undefined was already NaN; null was not.
+    expect(orderTotalMinorOf(null)).toBeNaN();
+    expect(orderTotalMinorOf(undefined)).toBeNaN();
+    expect(orderTotalMinorOf(Number.NaN)).toBeNaN();
+    expect(orderTotalMinorOf("")).toBeNaN();
+    expect(orderTotalMinorOf(500)).toBe(50000);
+    expect(orderTotalMinorOf("12.5")).toBe(1250);
+  });
+
+  it("says it was given no total when the page hands over NaN for a null read", async () => {
+    await mount(payload(), { orderTotalMinor: orderTotalMinorOf(null), orderRefundedMinor: 0 });
+    expect(screen.getAllByText(NOTHING_TO_REFUND.unknown, { exact: false })).toHaveLength(1);
+    expect(screen.queryByText(NOTHING_TO_REFUND.zero, { exact: false })).toBeNull();
+    expect(screen.queryByText(/Refund .* to the buyer/)).toBeNull();
   });
 
   it("does not say nothing is left to refund when it could not read the total", async () => {
