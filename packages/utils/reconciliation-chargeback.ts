@@ -73,13 +73,21 @@ export const lostChargebackCloseable = (order: {
   // manual row can be exactly the refund the earlier read could not see: the status
   // write was lost, the money moved anyway, and closing this as a loss would leave
   // the buyer holding the provider's refund and the bank's reversal while the order
-  // reads as less refunded than the money that actually moved. A person checks the
-  // provider; this transaction does not.
+  // reads as less refunded than the money that actually moved.
+  //
+  // So this arm asks the provider, exactly as the pending arm below does, instead of
+  // refusing. Refusing sent the row to a person with a sentence that could never
+  // change: "manual" is not a fact anyone can settle by looking at the order, and the
+  // one action that settles it - reading the refund at the provider - is the one the
+  // close can take itself. Nothing live records the loss and cancels the queued
+  // refund; a refund in flight, one the provider already refunded, or a provider that
+  // cannot be read writes nothing, and the refusal says which of the three it was.
   if (refundStatus === "manual") {
     return {
       ok: false,
+      needsProviderCheck: true,
       reason:
-        "This order's refund is marked manual, and that status is also what the sweep writes over a pending refund it could not confirm: the row may be a refund whose status was lost rather than a reservation. Nothing was changed. Check the payment provider before closing this as a chargeback loss.",
+        "This order's refund is marked manual, and that status is also what the sweep writes over a pending refund it could not confirm: the row may be a refund whose status was lost rather than a reservation. Recording the loss asks the provider: nothing live records the loss and cancels the queued refund, while a refund in flight, one the provider already refunded, or a provider that cannot be read writes nothing, and the refusal says which of the three it was.",
     };
   }
   // "manual_pending" is the cash decision's own status and the provider is never asked

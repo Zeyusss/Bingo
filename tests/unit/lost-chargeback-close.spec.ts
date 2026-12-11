@@ -410,17 +410,35 @@ describe("closing a lost chargeback", () => {
     });
   });
 
-  it("refuses an order whose refund is marked manual, and sends it to a person", async () => {
+  it("asks the provider about a manual refund, and refuses when it shows the money moved", async () => {
     // "manual" is also what the sweep writes over a pending refund it could not
     // confirm, so the row may be a refund whose status was lost rather than a
     // reservation. Closing it as a loss would leave the buyer holding the provider's
     // refund and the bank's reversal, and the order reading as less refunded than the
-    // money that moved. The provider is not asked from inside this transaction.
+    // money that moved. Which of the two this row is cannot be read off the order, so
+    // the close asks the one place that knows.
+    refundStateAtProvider.mockResolvedValue("succeeded");
     const { res } = await call(undefined, lostChargebackOrder({ refundStatus: "manual", refundedMinor: 10000 }));
 
     expect(statusOf(res)).toBe(409);
-    expect(refusal(res)).toContain("refund whose status was lost rather than a reservation");
+    expect(refundStateAtProvider).toHaveBeenCalledTimes(1);
+    expect(refusal(res)).toContain("the buyer has the money twice");
     expect(db.orders.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("records the loss on a manual refund the provider never paid, cancelling it", async () => {
+    // The other answer: nothing is live, so the manual refund was a reservation the
+    // person would otherwise be asked to send. The bank already returned the buyer's
+    // money, so it is not owed - and the row leaves the queue with the loss recorded
+    // rather than sitting behind a sentence a person cannot act on.
+    refundStateAtProvider.mockResolvedValue("none");
+    const { res } = await call(undefined, lostChargebackOrder({ refundStatus: "manual", refundOwedMinor: 48700 }));
+
+    expect(statusOf(res)).toBe(200);
+    const write = db.orders.updateMany.mock.calls[0][0];
+    expect(write.where.refundStatus).toBe("manual");
+    expect(write.data.refundStatus).toBeNull();
+    expect(write.data.chargebackLostMinor).toBe(48700);
   });
 
   it("throws, and rolls the whole close back, when the disputed status cannot be cleared", async () => {
