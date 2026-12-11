@@ -1781,6 +1781,19 @@ export const reopenCase = async (req: Request, res: Response, next: NextFunction
         `This order's refund is no longer the one this case is holding (it reads "${error.orderRefundStatus ?? "unset"}"), so the case was not reopened and nothing was changed. Check the order's refund before trying again.`,
       );
     }
+    if (error?.code === "P2034") {
+      // The transaction aborted server-side: a concurrent writer landed on one of the rows this
+      // reopen touches - the order's refund, the case row, the freeze - and MongoDB rolled the
+      // whole thing back rather than letting a guarded write miss. Nothing was written, so this
+      // is the same fact the CASE_MOVED sentence describes, and the admin reads that instead of
+      // "The server had a problem with that request". It is not retried here: the abort is the
+      // answer, and reloading shows the state the other writer left.
+      return sendApiError(
+        res,
+        409,
+        "That case changed while it was being reopened. Nothing was changed; reload and try again.",
+      );
+    }
     return next(error);
   }
 };

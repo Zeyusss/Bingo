@@ -200,6 +200,31 @@ describe("reopening a cash case", () => {
     }
   });
 
+  it("answers a lost write conflict with the reload sentence, not a 500", async () => {
+    // The reopen's transaction touches the order's refund, the case row and the freeze. When
+    // another writer lands inside that window - a hand settle, the webhook, a second admin -
+    // MongoDB aborts the transaction server-side and Prisma raises P2034, so the guarded writes
+    // below never get the chance to miss and the route's own 409 sentences never run. Nothing
+    // was written, which is the same fact the CASE_MOVED sentence describes; the admin should
+    // read it rather than "The server had a problem with that request".
+    const r = res();
+    const next = jest.fn();
+    prisma.$transaction.mockRejectedValueOnce(
+      Object.assign(
+        new Error("Transaction failed due to a write conflict or a deadlock. Please retry your transaction"),
+        { code: "P2034" },
+      ),
+    );
+
+    await reopenCase({ params: { id: "case-1" }, user: { id: "admin-1" }, body: {} } as any, r, next);
+
+    expect(r.status).toHaveBeenCalledWith(409);
+    expect(r.json).toHaveBeenCalledWith({
+      message: "That case changed while it was being reopened. Nothing was changed; reload and try again.",
+    });
+    expect(next).not.toHaveBeenCalled();
+  });
+
   it("still reopens when the order carries no refund at all", async () => {
     // A decision that refunded nothing never put a refund on the order, so the
     // queue clear has nothing to match. That miss is not the dangerous one: the
