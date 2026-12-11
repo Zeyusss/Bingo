@@ -301,6 +301,29 @@ describe("the sentence under the status line", () => {
     ]);
   });
 
+  it("V15z a settled partial with no amount says part came back, not zero", () => {
+    // Three shapes reach this arm with no figure in either record, and all three are real:
+    // `refund_settled` with `data: null` is every refund event the log already holds, the
+    // same event with `{ full: false }` and no amount, and a recorded `amountMinor: 0`. The
+    // fold carries nothing on all three, so the pair would print "0.00 EGP of 500.00 EGP has
+    // been refunded", a figure the provider never reported. The guard is why this case exists: without it the sentence
+    // is reachable. The arm returns the sentence alone - no note, because the window on a
+    // row months old invites a buyer to wait - and that is what this asserts.
+    const shapes = [
+      ev(3, "refund_settled", { data: null }),
+      ev(3, "refund_settled", { data: { full: false } }),
+      ev(3, "refund_settled", { data: { amountMinor: 0, full: false } }),
+    ];
+    for (const settled of shapes) {
+      const view = orderStatusView(fold([...PAID, ev(4, "delivered"), settled]), {
+        totalMajor: 500,
+      });
+      expect(view.lines).toEqual([
+        "Part of the 500.00 EGP you paid has been refunded.",
+      ]);
+    }
+  });
+
   it("V16 a partial refund carries both numbers", () => {
     const view = orderStatusView(
       fold([

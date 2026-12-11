@@ -295,6 +295,36 @@ export const noRefundSentence = (reason?: string | null): string => {
 };
 
 /**
+ * The sentence for a settled partial refund whose amount the record does not carry.
+ *
+ * `refund_settled` without `amountMinor` is every refund event the log already holds: the
+ * field is newer than they are, and a settled partial refund therefore reached the money
+ * line with nothing to print. `partialRefundSentence` then rendered the settled figure as
+ * zero - "0.00 EGP of 80.00 EGP has been refunded" - which is a figure the provider never
+ * reported, printed as though it had.
+ *
+ * The shapes that reach here are a `refund_settled` with `data: null`, one with
+ * `{ full: false }` and no amount, and a recorded `amountMinor: 0`.
+ *
+ * So this sentence carries the one figure the record does carry, the total, and says that
+ * part of it came back without claiming to know how much. It does not print the total
+ * twice and it does not print a zero, and it carries no note: the arm that returns it
+ * returns the sentence alone, because a waiting-time window on a row months old invites a
+ * buyer to wait instead of asking. (The window's own words live once, in
+ * `REFUND_WAITING_TIME`, and a spec counts them: a comment that retypes them is a second
+ * source for the promise.)
+ *
+ * It carries no clause about the order's fate either, and that is a boundary rather than
+ * an omission: the fold does not decide the fate in that arm - the page does, from the
+ * row's own status - so a clause here would make the sentence depend on a decision this
+ * function does not have, which is how a cancelled order ends up being told the rest is
+ * still applied. The sentence states what the record carries; the page says what happened
+ * to the rest.
+ */
+export const partialRefundWithoutAmount = (total: string): string =>
+  `Part of the ${total} you paid has been refunded.`;
+
+/**
  * The sentence for money that has come back on an order that still reads Paid.
  *
  * The seven refund states are whole-order words, and a partial refund leaves the

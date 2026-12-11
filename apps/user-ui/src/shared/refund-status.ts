@@ -31,9 +31,11 @@ type OrderRefund = {
   paymentMethod?: string | null;
   /**
    * How the money went back, when the server can say. A hand payout is cash
-   * handed over at a counter: no statement will show it, and the card sentence
-   * ("5 to 10 business days") is a promise nobody can keep. Absent means the
-   * card wording, which is what every row carried before this field existed.
+   * handed over at a counter: no statement will show it, and the card sentence's
+   * waiting-time window is a promise nobody can keep. The window's words are not
+   * spelled here: they live once, in `REFUND_WAITING_TIME`, and a spec counts them
+   * across the source tree. Absent means the card wording, which is what every row
+   * carried before this field existed.
    */
   refundMethod?: "card" | "cash" | null;
   /**

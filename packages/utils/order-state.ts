@@ -3,6 +3,7 @@ import {
   UNVERIFIED_DISPUTE_STAMP,
   partialRefundNote,
   partialRefundSentence,
+  partialRefundWithoutAmount,
   refundLineFor,
 } from "./refund-copy";
 import { refundSweepStopNamed } from "./refund-sweep";
@@ -728,6 +729,25 @@ const moneyLineOf = (
       // partialRefundOf applies to the column path (refund-status.ts:253-268).
       if (totalMinor === null || !Number.isFinite(totalMinor) || totalMinor <= 0) return [];
       const refundedMinor = Number(state.refundedMinor || 0);
+      // The guard, and it is a separate protection rather than a variant of the sentence:
+      // a settled partial whose record carries no amount - `refund_settled` with `data:
+      // null`, which is every event older than the field, or one with `{ full: false }` and
+      // no amount, or a recorded `amountMinor: 0` - folds to a figure of zero. The pair
+      // would then print "0.00 EGP of 500.00 EGP has been refunded", a figure the provider
+      // never reported, printed as though it had. The condition is stated as the figure
+      // this arm is about to print being zero in an arm that says money came back, not as
+      // a claim about which sources were consulted: the guard is only as honest as the rule
+      // that every writer pairs the amount with the marker, and that rule is not enforced.
+      //
+      // No window under the sentence that follows this arm either: these rows are months
+      // old by construction, and a waiting-time line invites a buyer to wait instead of
+      // asking, right after the sentence told them an amount came back that they cannot
+      // see. The window's own words are not spelled here on purpose - they live once, in
+      // `REFUND_WAITING_TIME`, and a spec counts them across the source tree, so a comment
+      // that retypes them is a second source for a promise the buyer is given.
+      if (refundedMinor <= 0) {
+        return [partialRefundWithoutAmount(formatEgp(totalMinor / 100))];
+      }
       if (refundedMinor >= totalMinor) {
         // Every piastre came back and the log still calls the refund partial: the
         // whole-order sentence is the true one, and "500.00 EGP of 500.00 EGP has been

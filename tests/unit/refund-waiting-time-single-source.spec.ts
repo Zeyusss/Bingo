@@ -10,13 +10,26 @@
 //
 // packages cannot import from apps, so the constant lives in packages and the
 // order service re-exports it for its own callers.
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { REFUND_WAITING_TIME, refundLineFor } from "../../packages/utils/refund-copy";
 import { REFUND_WAITING_TIME as SERVICE_WAITING_TIME } from "../../apps/order-service/src/utils/buyer-refund-copy";
 
 const root = join(__dirname, "..", "..");
 const source = (file: string) => readFileSync(join(root, file), "utf8");
+const occurrences = (text: string) => text.split("5 to 10 business days").length - 1;
+
+/** Every TypeScript source file under a directory, skipping build output and deps. */
+const sourceFiles = (dir: string): string[] => {
+  const found: string[] = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name === "node_modules" || entry.name === "dist" || entry.name === ".next") continue;
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) found.push(...sourceFiles(path));
+    else if (/\.(ts|tsx)$/.test(entry.name)) found.push(path);
+  }
+  return found;
+};
 
 describe("the waiting time a refund promise names", () => {
   it("is one value, whichever module a caller imports it from", () => {
@@ -30,12 +43,23 @@ describe("the waiting time a refund promise names", () => {
     expect(refundLineFor("refunded", "cash")).not.toContain(REFUND_WAITING_TIME);
   });
 
-  it("is written once in the source, not retyped in either module", () => {
-    const packagesFile = source("packages/utils/refund-copy.ts");
-    const serviceFile = source("apps/order-service/src/utils/buyer-refund-copy.ts");
-    const occurrences = (text: string) => text.split("5 to 10 business days").length - 1;
-    expect(occurrences(packagesFile)).toBe(1);
+  it("is written once in the whole source tree, not retyped anywhere", () => {
+    // Counted across every source file rather than over the two that were remembered. A
+    // count over named files guards the files someone thought of: the next cut puts a
+    // third copy in a third file and stays green, which is exactly how a comment in
+    // order-state.ts carried the words while this spec was reading two files. The tree
+    // is the unit that stays honest.
+    const files = sourceFiles(join(root, "packages")).concat(sourceFiles(join(root, "apps")));
+    const hits = files
+      .map((file) => ({ file, count: occurrences(readFileSync(file, "utf8")) }))
+      .filter((hit) => hit.count > 0);
+
+    expect(hits.map((hit) => hit.file.replace(root + "/", ""))).toEqual([
+      "packages/utils/refund-copy.ts",
+    ]);
+    // And in that one file, once: the constant, never a sentence.
+    expect(hits[0].count).toBe(1);
     // The service keeps the words nowhere: it re-exports the constant.
-    expect(occurrences(serviceFile)).toBe(0);
+    expect(occurrences(source("apps/order-service/src/utils/buyer-refund-copy.ts"))).toBe(0);
   });
 });
