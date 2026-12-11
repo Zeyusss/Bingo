@@ -207,6 +207,105 @@ describe("pay", () => {
     expect((decision.update as any).amountMinor).toBeUndefined();
   });
 
+  it("writes the admin's sentence only on a rail that cannot have paid it", () => {
+    // A destination can be retired under an approved request: no rail can pay it, a person
+    // does, and the transfer's reference is typed into the rail's field. The sentence is then
+    // the only thing on the record that says a person moved the money.
+    const retired = decideWithdrawal(
+      base({
+        action: "pay",
+        status: "approved",
+        settledMinor: 49_500,
+        payoutReference: "HAND-8821",
+        methodType: "stripe_connect",
+        note: "  Paid by hand from the ops account.  ",
+      }),
+    );
+    expect(retired.ok).toBe(true);
+    if (!retired.ok) return;
+    expect(retired.update).toMatchObject({
+      status: "paid",
+      payoutReference: "HAND-8821",
+      decisionNote: "Paid by hand from the ops account.",
+    });
+
+    // A rail that still pays writes no note whatever arrives in the request. The note is
+    // printed as the seller's own status tooltip, so an admin's internal remark about an
+    // ordinary pay would become something the seller can read on hover - a rule that holds
+    // only while nobody types anything is not a rule.
+    const liveRail = decideWithdrawal(
+      base({
+        action: "pay",
+        status: "approved",
+        settledMinor: 49_500,
+        payoutReference: "PMB-1",
+        methodType: "vodafone",
+        note: "Chased this one twice, seller was slow to confirm.",
+      }),
+    );
+    expect(liveRail.ok).toBe(true);
+    if (!liveRail.ok) return;
+    expect((liveRail.update as any).decisionNote).toBeUndefined();
+  });
+
+  it("refuses a retired-rail pay with no sentence, because the screen is not the guard", () => {
+    // The destination's rail was retired under an approved request, so nothing a rail sends can
+    // settle this row: a person moves the money and types the transfer's reference in. Without
+    // the sentence the paid row reads exactly like a rail settlement, and a screen that asks for
+    // it is not a rule - a scripted call with an admin session walks around it.
+    const refused = decideWithdrawal(
+      base({
+        action: "pay",
+        status: "approved",
+        settledMinor: 49_500,
+        payoutReference: "HAND-8821",
+        methodType: "stripe_connect",
+        note: "   ",
+      }),
+    );
+    expect(refused.ok).toBe(false);
+    if (!refused.ok) {
+      expect(refused.status).toBe(400);
+      expect(refused.message).toMatch(/retired/i);
+      expect(refused.message).toMatch(/say how it moved/i);
+      // It says what was not done, like every other refusal on this path.
+      expect(refused.message).toMatch(/nothing was changed/i);
+    }
+
+    // The same pay on a rail that can still pay needs no sentence: this is a rule about the
+    // destination, not a new field every admin has to fill in.
+    const railPay = decideWithdrawal(
+      base({
+        action: "pay",
+        status: "approved",
+        settledMinor: 49_500,
+        payoutReference: "PMB-1",
+        methodType: "vodafone",
+      }),
+    );
+    expect(railPay.ok).toBe(true);
+  });
+
+  it("accepts a retired-rail pay that says how the money moved, and records the sentence", () => {
+    const accepted = decideWithdrawal(
+      base({
+        action: "pay",
+        status: "approved",
+        settledMinor: 49_500,
+        payoutReference: "HAND-8821",
+        methodType: "stripe_connect",
+        note: "  Sent from the ops account by hand.  ",
+      }),
+    );
+    expect(accepted.ok).toBe(true);
+    if (!accepted.ok) return;
+    expect(accepted.update).toMatchObject({
+      status: "paid",
+      payoutReference: "HAND-8821",
+      decisionNote: "Sent from the ops account by hand.",
+    });
+  });
+
   it("refuses to pay without the rail's figure, rather than recording the requested amount", () => {
     const decision = decideWithdrawal(
       base({ action: "pay", status: "approved", payoutReference: "PMB-1" }),

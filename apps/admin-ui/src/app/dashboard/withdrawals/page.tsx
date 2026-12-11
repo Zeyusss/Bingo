@@ -117,7 +117,7 @@ export const destinationAgeLabel = (
  */
 export const settledParts = (
   row: QueueRow,
-): { figure: string; on: string | null; ref: string | null; settledShort: boolean } | null => {
+): { figure: string; on: string | null; ref: string | null; note: string | null; settledShort: boolean } | null => {
   if (row.status !== "paid") return null;
   return {
     figure: typeof row.settledMinor === "number" ? formatEgp(row.settledMinor / 100) : "\u2014",
@@ -140,12 +140,20 @@ export const settledParts = (
     // "on" with nothing after it reads as a missing value where there is simply no date.
     on: row.settledAt ? `on ${when(row.settledAt)}` : null,
     ref: row.payoutReference ?? null,
+    // What the admin said about how it was settled. On a rail that still pays this is empty and
+    // the line is the reference alone; on a rail retired under an approved request it is the
+    // only thing on the row that says a person moved the money, because the reference in that
+    // case is a hand transfer's, typed into the rail's field.
+    note: (row.decisionNote ?? "").trim() || null,
   };
 };
 
 export const settledLine = (row: QueueRow): string | null => {
   const parts = settledParts(row);
   if (!parts) return null;
+  // Figure, day and reference only. The sentence an admin wrote about a hand settlement is
+  // printed as its own line under this one: appended here it would be stated twice, and the
+  // line is the part a reader matches against a bank statement.
   return `settled ${parts.figure}${parts.on ? ` ${parts.on}` : ""}${parts.ref ? ` \u00b7 ref ${parts.ref}` : ""}`;
 };
 
@@ -296,6 +304,17 @@ const WithdrawalsQueuePage = () => {
       if (input.action === "pay") {
         body.settledMinor = Math.round(Number(settled.replace(/[^\d.]/g, "")) * 100) || 0;
         body.payoutReference = reference;
+        // The admin's own sentence about how the money moved, and only on a destination whose
+        // rail was retired under an approved request. On those rows it is required and it is
+        // the only thing on the record that says a person moved the money - the reference
+        // beside it is a hand transfer's. It is not sent for a rail that can still pay: the
+        // note is printed as the seller's own status tooltip, so a remark an admin writes on an
+        // ordinary pay would be readable by the seller, which is not what this field is for.
+        // `open` is the dialog's state and the type lets it be null; a pay can only be sent from
+        // that dialog, and if it were closed mid-submit the note is simply not sent - the route
+        // refuses a retired-destination pay without one, so that surfaces instead of passing
+        // quietly.
+        if (isRetiredDestination(open?.row.methodType) && note.trim()) body.note = note.trim();
       }
       const res = await axiosInstance.post(
         `/order/api/admin/seller-withdrawals/${input.id}/decide`,
@@ -737,6 +756,7 @@ const WithdrawalsQueuePage = () => {
                     // is unbreakable and selected in one piece: plain text in this narrow
                     // column broke "TRX-7710" at its own hyphen. The date is held together the
                     // same way, and the leading amount may wrap where it needs to.
+                    <>
                     <div className="text-sm text-gray-700">
                       {/* The clause carries the amber when the rail settled short, and only
                           then. The date and the reference stay muted: they read the same on a
@@ -761,6 +781,15 @@ const WithdrawalsQueuePage = () => {
                         </>
                       ) : null}
                     </div>
+                    {/* Its own line under the settled one, outside it: the line keeps one
+                        shape for every paid row, and a sentence appended to it would be stated
+                        twice. A retired rail cannot have paid it, so the figure, the day and
+                        the reference there are exactly what a rail settlement prints - this is
+                        the only part of the row that says a person moved the money. */}
+                    {settled.note ? (
+                      <p className="mt-1 max-w-xs text-xs text-gray-500">{settled.note}</p>
+                    ) : null}
+                    </>
                   ) : (
                   <>
                   <span
@@ -861,7 +890,13 @@ const WithdrawalsQueuePage = () => {
         {open ? (
           <div className="space-y-4">
             <p className="text-sm text-gray-500">
-              {ACTIONS[open.action].hint}
+              {/* The pay hint says "what the rail actually paid ... its own transaction id",
+                  which is false on a rail retired under an approved request: no rail paid it,
+                  and the reference is a hand transfer's. The sentence a person reads first
+                  cannot be the one that is wrong about the row they are looking at. */}
+              {open.action === "pay" && isRetiredDestination(open.row.methodType)
+                ? "Enter what was actually paid, not what was asked for, and the reference of the transfer that moved it."
+                : ACTIONS[open.action].hint}
               {ACTIONS[open.action].needs === "promise"
                 ? ` ${settlementChoicePrompt(open.row.methodType)}`
                 : ""}
@@ -967,7 +1002,11 @@ const WithdrawalsQueuePage = () => {
             {ACTIONS[open.action].needs === "payment" ? (
               <>
                 <label className="block text-sm">
-                  <span className="font-medium text-gray-700">What the rail actually paid</span>
+                  <span className="font-medium text-gray-700">
+                    {isRetiredDestination(open.row.methodType)
+                      ? "What was actually paid"
+                      : "What the rail actually paid"}
+                  </span>
                   <Input
                     className="mt-1"
                     inputMode="decimal"
@@ -976,18 +1015,52 @@ const WithdrawalsQueuePage = () => {
                     onChange={(event) => setSettled(event.target.value)}
                   />
                   <span className="mt-1 block text-xs text-gray-500">
-                    From the rail&apos;s confirmation, not from the request. The request asked for{" "}
-                    {formatEgp((open.row.amountMinor) / 100)}.
+                    {isRetiredDestination(open.row.methodType)
+                      ? "From the transfer's confirmation, not from the request."
+                      : "From the rail's confirmation, not from the request."}{" "}
+                    The request asked for {formatEgp((open.row.amountMinor) / 100)}.
                   </span>
                 </label>
                 <label className="block text-sm">
-                  <span className="font-medium text-gray-700">The rail&apos;s transaction id</span>
+                  <span className="font-medium text-gray-700">
+                    {isRetiredDestination(open.row.methodType)
+                      ? "The hand transfer's reference"
+                      : "The rail's transaction id"}
+                  </span>
                   <Input
                     className="mt-1"
                     value={reference}
                     onChange={(event) => setReference(event.target.value)}
                   />
+                  {isRetiredDestination(open.row.methodType) ? (
+                    <span className="mt-1 block text-xs text-gray-500">
+                      This rail no longer pays, so this reference is a hand transfer&apos;s.
+                    </span>
+                  ) : null}
                 </label>
+                {isRetiredDestination(open.row.methodType) ? (
+                  // Offered only where no rail could have paid it. On a rail that still pays the
+                  // field has nothing to say and the note would reach the seller as their own
+                  // status tooltip, so it is not on that form at all.
+                  <label className="block text-sm">
+                    <span className="font-medium text-gray-700">How the money moved</span>
+                    <textarea
+                      className="mt-1 w-full rounded-xl border border-gray-300 px-3 py-2.5 text-sm"
+                      rows={3}
+                      value={note}
+                      onChange={(event) => setNote(event.target.value)}
+                    />
+                    <span className="mt-1 block text-xs text-gray-500">
+                      Required: this destination&apos;s rail was retired, so the record has to
+                      say how the money actually moved.
+                    </span>
+                    <span className="mt-1 block text-xs text-gray-500">
+                      Say how you paid it, because this line is what the next person reads.
+                      Without it the row reads like a rail settlement, and no rail could have
+                      sent this.
+                    </span>
+                  </label>
+                ) : null}
               </>
             ) : null}
 
@@ -1014,7 +1087,13 @@ const WithdrawalsQueuePage = () => {
                     ACTIONS[open.action].needs === "payment") &&
                     !accountChecked) ||
                   (ACTIONS[open.action].needs === "payment" &&
-                    (reference.trim().length === 0 || Number(settled) <= 0))
+                    (reference.trim().length === 0 || Number(settled) <= 0)) ||
+                  // A rail retired under an approved request cannot have paid it, so a pay
+                  // there has to say how the money moved: the record is the only place the
+                  // next reader can learn that a person sent it rather than the rail.
+                  (ACTIONS[open.action].needs === "payment" &&
+                    isRetiredDestination(open.row.methodType) &&
+                    note.trim().length === 0)
                 }
                 onClick={() => decide.mutate({ id: open.row.id, action: open.action })}
               >

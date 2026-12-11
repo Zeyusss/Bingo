@@ -231,3 +231,79 @@ it("asks the server for just those rows when the admin presses the way in", asyn
   );
   await waitFor(() => expect(screen.getByText("Show the whole queue")).toBeTruthy());
 });
+
+// The record half. A rail retired under an approved request cannot have sent the money, so a
+// pay there records a hand transfer, and the reference alone would print exactly like a rail
+// settlement. The sentence is required on that rail and nowhere else, and it travels with the
+// decision: the server keeps it in decisionNote, and the settled line prints it.
+it("asks how the money moved before it records a hand settlement, and sends the sentence", async () => {
+  http.post.mockResolvedValue({ data: { success: true } });
+  serve([row()]);
+  renderPage();
+  await waitFor(() => expect(screen.getByText("Zagazig Paper Co")).toBeTruthy());
+  const tr = screen.getByText("Zagazig Paper Co").closest("tr") as HTMLElement;
+  fireEvent.click(within(tr).getByRole("button", { name: /mark paid/i }));
+
+  fireEvent.change(await screen.findByPlaceholderText("0.00"), { target: { value: "1500" } });
+  // The field is named for what the reference now is: a hand transfer's, not the rail's.
+  fireEvent.change(screen.getByLabelText(/hand transfer's reference/), {
+    target: { value: "HAND-8821" },
+  });
+
+  // And the dialog's own opening sentence is not the one that is wrong about this row: no rail
+  // paid it, so it cannot ask for the rail's figure or its transaction id.
+  expect(document.body.textContent).not.toMatch(/what the rail actually paid/i);
+  expect(document.body.textContent).not.toMatch(/its own transaction id/i);
+  expect(screen.getByText("The hand transfer's reference")).toBeTruthy();
+
+  const record = screen.getByRole("button", { name: "Record" }) as HTMLButtonElement;
+  expect(record.disabled).toBe(true);
+  // A disabled button with no reason is a form that will not tell the operator what it wants.
+  // The dialog says the sentence is required and why, in its own voice.
+  expect(document.body.textContent).toMatch(
+    /Required: this destination's rail was retired, so the record has to say how the money actually moved\./,
+  );
+
+  fireEvent.change(screen.getByLabelText(/How the money moved/), {
+    target: { value: "Paid by hand from the ops account." },
+  });
+  await waitFor(() =>
+    expect((screen.getByRole("button", { name: "Record" }) as HTMLButtonElement).disabled).toBe(
+      false,
+    ),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Record" }));
+
+  await waitFor(() => expect(http.post).toHaveBeenCalled());
+  const body = http.post.mock.calls[0][1];
+  expect(body).toMatchObject({
+    action: "pay",
+    settledMinor: 150000,
+    payoutReference: "HAND-8821",
+    note: "Paid by hand from the ops account.",
+  });
+});
+
+it("does not ask a rail that still pays to explain itself", async () => {
+  http.post.mockResolvedValue({ data: { success: true } });
+  serve([row({ methodType: "bank_card" })], { count: 0, types: ["stripe_connect"] });
+  renderPage();
+  await waitFor(() => expect(screen.getByText("Zagazig Paper Co")).toBeTruthy());
+  const tr = screen.getByText("Zagazig Paper Co").closest("tr") as HTMLElement;
+  fireEvent.click(within(tr).getByRole("button", { name: /mark paid/i }));
+
+  fireEvent.change(await screen.findByPlaceholderText("0.00"), { target: { value: "1500" } });
+  fireEvent.change(screen.getByLabelText("The rail's transaction id"), {
+    target: { value: "TRX-8891" },
+  });
+  // No sentence, and Record is available: a rail that paid needs its reference, not an
+  // explanation, and demanding one here would be a form asking for something already known.
+  await waitFor(() =>
+    expect((screen.getByRole("button", { name: "Record" }) as HTMLButtonElement).disabled).toBe(
+      false,
+    ),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Record" }));
+  await waitFor(() => expect(http.post).toHaveBeenCalled());
+  expect(http.post.mock.calls[0][1]).not.toHaveProperty("note");
+});

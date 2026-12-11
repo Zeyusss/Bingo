@@ -121,6 +121,53 @@ it("says what the paid scope is once it is showing, and offers the way back", as
   expect(document.body.textContent).not.toMatch(/oldest requests waiting on a decision/i);
 });
 
+it("prints the admin's sentence on the paid row itself, so a hand settlement does not read like a rail one", async () => {
+  // The retired-rail case: the rail cannot have paid it, so the reference is a hand transfer's
+  // and the sentence is the only part of the row that says a person moved the money. Asserted on
+  // the row, not on settledLine: the line has one shape for every paid row, and the helper's only
+  // other caller in the tree is this file, so a pin there is green while the screen says nothing.
+  const handPaid = {
+    ...paidRow,
+    payoutReference: "HAND-8821",
+    decisionNote: "Paid by hand from the ops account.",
+  };
+  serve({ waiting: [], paid: [handPaid] });
+  renderPage();
+
+  const paidCard = await screen.findByRole("button", { name: /paid/i });
+  paidCard.click();
+
+  await waitFor(() => expect(document.body.textContent).toMatch(/settled 445\.00 EGP on/));
+  expect(document.body.textContent).toContain("ref HAND-8821");
+  // Its own line under the settled one, in the same muted shape the declined and failed reasons
+  // use under their pill.
+  const sentence = await screen.findByText("Paid by hand from the ops account.");
+  expect(sentence.tagName).toBe("P");
+  expect(sentence.className).toContain("text-xs");
+  expect(sentence.className).toContain("mt-1");
+  // And it is not stated twice: the settled line is its own element and it stops at the
+  // reference, so the sentence lives in exactly one place on the row.
+  const line = screen.getByText(/settled 445\.00 EGP/).closest("div") as HTMLElement;
+  expect(line.textContent).toContain("ref HAND-8821");
+  expect(line.textContent).not.toContain("Paid by hand from the ops account.");
+  expect(document.body.textContent?.match(/Paid by hand from the ops account\./g)?.length).toBe(1);
+});
+
+it("grows no second line on a settled row that has no sentence", async () => {
+  // The negative: the same screen, a paid row a rail settled. Nothing to say about how the money
+  // moved, so nothing is printed under the line - an empty second line would read as a sentence
+  // someone chose to leave blank.
+  serve({ waiting: [], paid: [{ ...paidRow, decisionNote: null }] });
+  renderPage();
+
+  const paidCard = await screen.findByRole("button", { name: /paid/i });
+  paidCard.click();
+
+  await waitFor(() => expect(document.body.textContent).toMatch(/settled 445\.00 EGP on/));
+  const cell = screen.getByText(/settled 445\.00 EGP/).closest("td") as HTMLElement;
+  expect(cell.querySelectorAll("p").length).toBe(0);
+});
+
 it("says the line for a paid row in one shape, and nothing for the others", () => {
   // The line itself, without the screen around it: the figure is the shared formatter's, so a
   // payout cannot print in a spelling of its own.

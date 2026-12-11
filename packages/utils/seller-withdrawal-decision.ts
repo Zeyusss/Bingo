@@ -10,6 +10,7 @@
 // state that was already handled cannot be excluded by an absence. Approved was handled
 // once, so anything asking "does this still need a decision" excludes it by the status the
 // decision wrote - never by a timestamp or a reference that a retry could leave unset.
+import { isRetiredDestination } from "./seller-payout-retired";
 import { settlementChoicesFor } from "./seller-withdrawal";
 import type { WithdrawalStatus } from "./seller-withdrawal";
 
@@ -290,6 +291,27 @@ export const decideWithdrawal = (input: WithdrawalDecisionInput): WithdrawalDeci
             "Paying a request has to record the rail's own transaction id. Nothing was changed.",
         };
       }
+      // The admin's own words travel with a pay on a destination whose rail was retired under
+      // an approved request: no rail could have sent that money, a person moved it by hand and
+      // typed the transfer's reference into the rail's field, and without the sentence the paid
+      // row reads exactly like a rail settlement. Scoped to the retired case and not offered
+      // on a rail that still pays, because the note is printed as the seller's status tooltip
+      // and an admin's remark about an ordinary pay is not the seller's to read.
+      const handNote = String(input.note ?? "").trim();
+      // Required on a retired destination. A note that arrives for a rail that can still pay is
+      // ignored rather than recorded - the write below takes it only for a retired destination -
+      // so this is not an optional field on every pay. The screen asks for the sentence and will
+      // not submit without it, and this refuses it too: a rule that lives only in the screen is a
+      // rule a scripted call with an admin session walks around, which is the same reason the
+      // settlement expectation is checked here.
+      if (isRetiredDestination(input.methodType) && !handNote) {
+        return {
+          ok: false,
+          status: 400,
+          message:
+            "This destination's rail was retired, so a person moved this money rather than the rail paying it. Paying it has to say how it moved, in your own words: the reference alone reads like a rail settlement. Nothing was changed.",
+        };
+      }
       return {
         ok: true,
         action,
@@ -302,6 +324,7 @@ export const decideWithdrawal = (input: WithdrawalDecisionInput): WithdrawalDeci
           settledAt: now,
           settledMinor: settled,
           decidedBy: String(input.decidedBy ?? "") || null,
+          ...(isRetiredDestination(input.methodType) && handNote ? { decisionNote: handNote } : {}),
         },
       };
     }
