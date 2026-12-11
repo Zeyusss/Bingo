@@ -95,7 +95,7 @@ const run = async (noteWrite: () => Promise<any>) => {
   const logger = { info: jest.fn(), warning: jest.fn(), error: jest.fn() };
   const deps: any = {
     refundAlreadyIssued: jest.fn().mockResolvedValue("not-issued"),
-    refundStateAtProvider: jest.fn().mockResolvedValue("none"),
+    refundStateAtProvider: jest.fn().mockResolvedValue({ state: "none", refundIds: [] }),
     processRefund: jest.fn().mockRejectedValue(new Error("provider timeout")),
     prisma: {
       orders: {

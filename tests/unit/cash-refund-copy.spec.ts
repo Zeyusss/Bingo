@@ -120,7 +120,7 @@ describe("a cash order is told about cash", () => {
     const deps: any = {
       // The answers the real provider module gives for a cash order.
       refundAlreadyIssued: jest.fn().mockResolvedValue("not-issued"),
-      refundStateAtProvider: jest.fn().mockResolvedValue("none"),
+      refundStateAtProvider: jest.fn().mockResolvedValue({ state: "none", refundIds: [] }),
       processRefund: jest.fn().mockResolvedValue({ refunded: false, pending: false, message: "COD order - no payment to refund." }),
       prisma: {
         orders: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
@@ -179,7 +179,7 @@ describe("a cash order is told about cash", () => {
     const created: any[] = [];
     const deps: any = {
       refundAlreadyIssued: jest.fn().mockResolvedValue("not-issued"),
-      refundStateAtProvider: jest.fn().mockResolvedValue("none"),
+      refundStateAtProvider: jest.fn().mockResolvedValue({ state: "none", refundIds: [] }),
       processRefund: jest.fn().mockResolvedValue({ refunded: false, pending: true, message: "still waiting" }),
       prisma: {
         orders: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
