@@ -227,6 +227,25 @@ describe("settlePendingRefund", () => {
     expect(where).not.toContain("refundFailedIds");
   });
 
+  it("writes nothing for a refund the row already reported failed", async () => {
+    // The in-code claim, driven rather than described. The row carries the provider's id in
+    // refundFailedIds, which is the tombstone a failed refund leaves; the provider then reports
+    // that same refund as paid. Counting it would put money on the order that the provider says
+    // never arrived, and the marker would carry it for good.
+    //
+    // It cannot be a where clause: Prisma leaves an omitted String[] absent in the document and
+    // its "does not contain" filter excludes an absent field, which is most rows - so the
+    // refusal is decided from the row the sweep loaded. This case is what makes that decision
+    // reachable; a double can hold a failed id, an absent field it cannot.
+    const deps = makeDeps({
+      refundAlreadyIssued: jest.fn().mockResolvedValue("issued"),
+      refundStateAtProvider: jest.fn().mockResolvedValue({ state: "succeeded", refundIds: ["re_failed"] }),
+    });
+    await settlePendingRefund(makeOrder({ refundFailedIds: ["re_failed"] }), deps);
+
+    expect(statusWrites(deps)).toHaveLength(0);
+  });
+
   it("writes no claim at all when the provider names no refunds", async () => {
     // The negative direction: no ids, no claim, and the write is exactly what it was. That is
     // what every other case here measures, and it is the reason the ids have to be threaded.
