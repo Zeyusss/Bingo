@@ -98,10 +98,10 @@ describe("a provider-confirmed refund write", () => {
     });
 
     expect(write.data.refundSettledIds).toEqual({ push: ["re_1", "re_2"] });
-    // One NOT per list, each with a single condition under it.
+    // The where refuses the failed list and not the settled one - see the convergence case.
     const where = JSON.stringify(write.where);
     expect(where).toContain('"refundFailedIds":{"hasSome":["re_1","re_2"]}');
-    expect(where).toContain('"refundSettledIds":{"hasSome":["re_1","re_2"]}');
+    expect(where).not.toContain("refundSettledIds");
   });
 
   it("refuses an id the provider already reported failed, so a failed refund is never recorded again", () => {
@@ -122,7 +122,7 @@ describe("a provider-confirmed refund write", () => {
     expect(where).toContain('"refundFailedIds":{"hasSome":["re_1"]}');
     // One object per NOT, which is the form that reads the same under either meaning of an
     // array under NOT.
-    expect(where).toContain('{"NOT":{"refundFailedIds":{"hasSome":["re_1"]}}}');
+    expect(where).toContain('"NOT":{"refundFailedIds":{"hasSome":["re_1"]}}');
   });
 
   it("refuses a row that carries the failed id, and matches the same row without it", async () => {
@@ -252,6 +252,53 @@ describe("a provider-confirmed refund write", () => {
 
     expect((write.data.refundSettledMinor as any).increment).toBe(10_000);
     expect(write.data.refundSettledIds).toEqual({ push: ["re_2"] });
+  });
+
+  it("clears a queued row that already carries the id: it matches, lands the figure, and duplicates nothing", async () => {
+    // The measurement the refusal cost, in one case. A case refunded part of a 300.00 order and
+    // the charge.refunded allocation recorded that refund's money, so the row carries re_1 while
+    // it is still queued; the rest was refunded at the provider by hand, so the reading names
+    // re_1 and re_2. Refusing an already-counted id made this clear match nothing and answer
+    // "reload" to a reading that names the same ids again - a 409 with no way out. It matches
+    // now, the marker lands on the figure, the id list gains the new id only, and the row leaves
+    // the queue.
+    const db = prismaDouble(SCHEMA, {
+      orders: [
+        {
+          id: "o1",
+          refundedMinor: 10_000,
+          refundSettledMinor: 10_000,
+          refundSettledIds: ["re_1"],
+          refundFailedIds: [],
+          refundStatus: "pending",
+          refundOwedMinor: null,
+          refundSettledBaseMinor: null,
+          refundSettledAt: null,
+          updatedAt: new Date("2026-12-11T00:00:00Z"),
+        },
+      ],
+    });
+    const write = providerRefundWrite({
+      recordedMinor: 10_000,
+      refundedMinor: 30_000,
+      currentSettledMinor: 10_000,
+      statusBefore: "pending",
+      now: new Date("2026-12-11T00:00:00Z"),
+      refundIds: ["re_1", "re_2"],
+      currentSettledIds: ["re_1"],
+    });
+    const base = { id: "o1", refundStatus: { in: ["pending", "unverified"] } };
+
+    const hit = await db.client.orders.updateMany({
+      where: write.where ? { AND: [base, write.where] } : base,
+      data: write.data,
+    });
+
+    expect(hit.count).toBe(1);
+    expect(db.rows.orders[0].refundSettledMinor).toBe(30_000);
+    // re_1 was already counted, so only re_2 is added: no duplicate, on this write or a replay.
+    expect(db.rows.orders[0].refundSettledIds).toEqual(["re_1", "re_2"]);
+    expect(db.rows.orders[0].refundStatus).toBe("refunded");
   });
 
   it("claims nothing when the caller has no reading to name the refunds from", () => {

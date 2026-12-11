@@ -123,26 +123,25 @@ export const providerRefundWrite = (input: {
           now: input.now ?? new Date(),
           refundIds: toPush,
         });
-  // The id claim, shared by both arms below: an id already counted or already failed cannot be
-  // counted again, and a caller that names none is untouched.
+  // The id claim, shared by both arms below, and it refuses ONE of the two lists: the refunds
+  // the provider reported failed. A refund the provider failed must never be counted, and this
+  // clause is the only thing standing between it and the marker.
   //
-  // One object per NOT inside an AND, rather than an array under NOT: the engine's meaning for
-  // an array there is not settled, and a single object reads the same either way.
+  // An already-counted id is deliberately NOT refused here. It used to be, and that made this
+  // write a 409 that never converged: the charge.refunded allocation records the marker and
+  // pushes the ids it placed, and it promotes the order's status to "refunded" only when that
+  // event refunded the order in full - so a partial refund on a payment whose order is still in
+  // the refund queue leaves the row carrying the id with a queued status. The clear then reads
+  // the provider, the reading names that same refund, the claim refused it, the route answered
+  // "reload", and the reload named the same ids again. Reachable with nobody doing anything odd:
+  // a case refunds part of an order, the rest is refunded at the provider by hand, the row is
+  // cleared. The refusal also bought nothing once the marker stopped naming refunds it did not
+  // count - a replay of this write adds no money and pushes no id - so a guard that cannot
+  // prevent the harm it names and does prevent the fix is not earning its place.
   //
-  // OPEN, and deliberately not settled in this commit: refusing an already-counted id here is
-  // what makes a clear on a row that already carries one match nothing, and the caller answers
-  // "reload" to a reading that will name the same ids again - a 409 that does not converge by
-  // itself. Whether that refusal earns its place is being measured against this write's own
-  // arithmetic before it is changed.
-  const idClaim =
-    refundIds.length > 0
-      ? {
-          AND: [
-            { NOT: { refundSettledIds: { hasSome: refundIds } } },
-            { NOT: { refundFailedIds: { hasSome: refundIds } } },
-          ],
-        }
-      : {};
+  // A single object under NOT, not an array: the engine's meaning for an array there is not
+  // settled, and a single object reads the same either way.
+  const idClaim = refundIds.length > 0 ? { NOT: { refundFailedIds: { hasSome: refundIds } } } : {};
 
   if (refunded <= recorded) {
     // Nothing to add: the record already covers it. The status still says what is
