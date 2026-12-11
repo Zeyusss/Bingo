@@ -1781,13 +1781,30 @@ export const reopenCase = async (req: Request, res: Response, next: NextFunction
         `This order's refund is no longer the one this case is holding (it reads "${error.orderRefundStatus ?? "unset"}"), so the case was not reopened and nothing was changed. Check the order's refund before trying again.`,
       );
     }
-    if (error?.code === "P2034") {
-      // The transaction aborted server-side: a concurrent writer landed on one of the rows this
-      // reopen touches - the order's refund, the case row, the freeze - and MongoDB rolled the
-      // whole thing back rather than letting a guarded write miss. Nothing was written, so this
-      // is the same fact the CASE_MOVED sentence describes, and the admin reads that instead of
-      // "The server had a problem with that request". It is not retried here: the abort is the
-      // answer, and reloading shows the state the other writer left.
+    // A reopen that loses its transaction to another writer, in two shapes that are NOT the same
+    // fact and must not share a sentence.
+    //
+    // P2028 first, because its timeout arm is client-side: the transaction can time out while its
+    // commit is in flight, and then the client is told the transaction expired about one the
+    // server committed. Nobody has shown that on this stack, but a sentence asserting nothing
+    // changed would be false in exactly that window, on a money path. So this arm says only what
+    // is true either way - the reopen was not confirmed, reload and look, retry if it is still
+    // open - and it asserts nothing about what was written.
+    if (error?.code === "P2028") {
+      return sendApiError(
+        res,
+        409,
+        "The database took too long to finish reopening this case, so the reopen was not confirmed. Reload the case to see where it stands, and try again if it is still open.",
+      );
+    }
+    // P2034 and the driver's own conflict forms: the abort is server-side and the transaction
+    // rolled back, which the money lane measured at all seven write positions - the rows were
+    // exactly as they were, and the only row that differed was the second connection's own
+    // committed write, outside this transaction. Nothing was written, so this is the same fact
+    // the CASE_MOVED sentence describes. Not retried: the abort is the answer, and reloading
+    // shows the state the other writer left. Not widened to every code either - P2002 and P2025
+    // still reach next(error), because a duplicate key or a missing row is not a conflict.
+    if (isWriteConflict(error)) {
       return sendApiError(
         res,
         409,

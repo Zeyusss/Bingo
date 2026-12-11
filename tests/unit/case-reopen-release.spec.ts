@@ -225,6 +225,36 @@ describe("reopening a cash case", () => {
     expect(next).not.toHaveBeenCalled();
   });
 
+  it("says the reopen was not confirmed on a timeout, and claims nothing about the write", async () => {
+    // The shape a blocking second writer actually produces on this route: its plain write waits
+    // behind the transaction's document lock, the transaction expires, and Prisma closes it -
+    // P2028, with no conflict word in the message. Measured on a replica set, every one of the
+    // seven write positions ended in that timeout rather than in P2034, so a branch that only
+    // answered P2034 would leave the common case reading "the server had a problem".
+    const r = res();
+    const next = jest.fn();
+    prisma.$transaction.mockRejectedValueOnce(
+      Object.assign(
+        new Error(
+          "Transaction already closed: A query cannot be executed on an expired transaction. The timeout for this transaction was 5000 ms, however 6123 ms passed since the start of the transaction.",
+        ),
+        { code: "P2028" },
+      ),
+    );
+
+    await reopenCase({ params: { id: "case-1" }, user: { id: "admin-1" }, body: {} } as any, r, next);
+
+    expect(r.status).toHaveBeenCalledWith(409);
+    expect(r.json).toHaveBeenCalledWith({
+      message:
+        "The database took too long to finish reopening this case, so the reopen was not confirmed. Reload the case to see where it stands, and try again if it is still open.",
+    });
+    // The distinction is pinned, not commented: a later change that folds this arm into the
+    // P2034 sentence reddens here.
+    expect(String(r.json.mock.calls[0][0].message)).not.toContain("Nothing was changed");
+    expect(next).not.toHaveBeenCalled();
+  });
+
   it("still reopens when the order carries no refund at all", async () => {
     // A decision that refunded nothing never put a refund on the order, so the
     // queue clear has nothing to match. That miss is not the dangerous one: the
