@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { ResponsiveLine } from "@nivo/line";
 import {
   Card,
@@ -13,6 +13,7 @@ import { TrendingUp, Banknote } from "lucide-react";
 import { formatEgp, formatEgpCompact } from "@packages/utils/currency";
 import { formatDayShort } from "@packages/utils/date";
 import { yAxisGeometry } from "./revenue-axis";
+import { xTickStepFor } from "./revenue-x-axis";
 
 // The label and the request read the same constant, so the card cannot name a
 // window it did not fetch. It said "Last 6 months" over a 30-day series; the
@@ -73,10 +74,27 @@ const RevenueChart: React.FC = () => {
   // One label every few points. Thirty ISO dates at 13px do not fit across a card
   // this wide however far they are rotated, and a rotated axis whose labels collide
   // is harder to read than a shorter axis that does not: the seller needs to know
-  // which day a dip happened, not that every day has a tick. The step comes from the
-  // series, so a 7-day window keeps every label and a 90-day window shows about eight.
+  // which day a dip happened, not that every day has a tick. The step used to come from
+  // the point count alone, which drew eight labels on a 390px phone and printed them over
+  // each other; it now knows the card's width as well, so the same thirty days carry three
+  // labels there and eight on a desktop. Unmeasured - a server render, a chart that has not
+  // laid out yet - leaves the width undefined and the step falls back to the old eight, so
+  // nothing depends on the observer having fired.
+  const [chartWidth, setChartWidth] = useState<number | undefined>(undefined);
+  const chartRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    const element = chartRef.current;
+    if (!element || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver((entries) => {
+      const width = entries[0]?.contentRect?.width;
+      if (typeof width === "number") setChartWidth(width);
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+
   const points: any[] = data?.[0]?.data ?? [];
-  const tickStep = Math.max(1, Math.ceil(points.length / 8));
+  const tickStep = xTickStepFor(points.length, chartWidth);
   const tickValues = points
     .filter((_: any, index: number) => index % tickStep === 0)
     .map((point: any) => point.x);
@@ -110,7 +128,7 @@ const RevenueChart: React.FC = () => {
         </div>
       </CardHeader>
       <CardContent>
-        <div className="h-80">
+        <div className="h-80" ref={chartRef}>
           <ResponsiveLine
             data={data || []}
             margin={{ top: 30, right: 30, bottom: 60, left: yAxis.marginLeft }}

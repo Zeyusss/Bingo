@@ -1094,7 +1094,12 @@ const WithdrawalsPage = () => {
           </div>
         ) : null}
 
-        <div className="mt-5 grid gap-4 sm:grid-cols-2">
+        {/* One column until lg. At sm the card is about 440 wide, so two columns left the picker
+            half of it and a destination read "Vodafone Cash - 56" with the last two digits gone -
+            the picker is the field that has to fit a name and a mask. The account name sits under
+            it until there is room for both, and from lg the pair is side by side as before, which
+            keeps the 1280 layout identical. */}
+        <div className="mt-5 grid gap-4 lg:grid-cols-2">
           <label className="block">
             <span className="text-sm font-medium text-gray-700">Where to send it</span>
             <select

@@ -1,6 +1,6 @@
 
 "use client";
-import { useEffect, useState } from "react";
+import { PolicyContentsRail, POLICY_BODY_OFFSET } from "apps/user-ui/src/shared/components/policies/PolicyContentsRail";
 import { CHECKOUT_PAYMENT_METHODS } from "@packages/utils/payment-method";
 import { CASE_WINDOW_DAYS, REFUND_LIMIT_DAYS } from "@packages/utils/return-window";
 
@@ -17,63 +17,15 @@ export default function Home() {
    
   ];
 
-  const [activeId, setActiveId] = useState<string>("");
-
-  useEffect(() => {
-    const observer = new IntersectionObserver(
-      (entries) => {
-        const visibleSection = entries.find((entry) => entry.isIntersecting);
-        if (visibleSection) {
-          setActiveId(visibleSection.target.id);
-        }
-      },
-      { rootMargin: "-50% 0px -50% 0px", threshold: 0 }
-    );
-
-    sections.forEach((item) => {
-      const el = document.getElementById(item.id);
-      if (el) observer.observe(el);
-    });
-
-    return () => observer.disconnect();
-  }, []);
-
   return (
-    <div className="flex">
+    <div className="lg:flex">
       
            
-    <nav aria-label="Contents" className="fixed left-0 top-30 w-[21%] p-4 rounded-lg  h-screen ">
-        <p className="font-bold mb-3 text-2xl text-gray-700">Contents</p>
-        <ul className="space-y-2">
-         
-          {sections.map((item) => (
-  <li key={item.id}>
-    <a
-      href={`#${item.id}`}
-      className={`block px-1 py-2 rounded-lg transition-all duration-300 ${
-        activeId === item.id
-          ? "bg-gray-200 text-orange-600 font-bold shadow-md scale-105"
-          : "text-gray-700 hover:text-orange-600 hover:bg-gray-100"
-      }`}
-    >
-      <div className="flex items-center gap-3">
-        <div
-          className={`w-2 h-2 rounded-full transition-all duration-300 ${
-            activeId === item.id ? "bg-orange-600" : "bg-gray-400"
-          }`}
-        ></div>
-        <span >{item.title}</span>
-      </div>
-    </a>
-  </li>
-))}
-
-        </ul>
-      </nav>
+      <PolicyContentsRail sections={sections} />
 
 
      
-      <main className="ml-[300px] p-8 space-y-18 scroll-smooth">
+      <main className={`${POLICY_BODY_OFFSET} p-8 space-y-18 scroll-smooth`}>
         <img src="/assets/buyer-612x612.jpg" alt="" className="w-[100%] h-[400px] rounded-lg"  />
    
 <section>

@@ -253,6 +253,34 @@ async function main() {
     "/dashboard/create-event", "/dashboard/notifications", "/dashboard/payments", "/dashboard/analytics",
     "/dashboard/inbox", "/dashboard/settings", "/signup", "/forgot-password",
   ]) await step(browser, `seller-ui ${path}`, { ctx: desktop, page: sp }, go(SELLER_UI + path));
+
+  // The withdrawals page at 390, with the payout form open.
+  //
+  // On master the seller sidebar sat in the flow at w-64, 256px of a 390 viewport, so the payout
+  // form measured 170px wide starting at left 329 and 109px of its card was clipped with no way
+  // to scroll to it (the UI reviewer's measurement, byte-identical crop at both ends). The drawer
+  // takes the sidebar out of the flow below 768 (`fixed ... md:static`), so the main
+  // column is the full viewport by construction rather than by a tweak - and this case measures
+  // that instead of trusting it.
+  //
+  // It has never been seen to run. The ui-flows job is red for the Docker Hub outage, so its first
+  // real run is the first evidence it works, and nothing should describe it as passing until then.
+  const mp = await desktop.newPage();
+  await mp.setViewportSize({ width: 390, height: 844 });
+  await step(browser, "seller-ui mobile /dashboard/withdrawals", { ctx: desktop, page: mp }, async (p) => {
+    await go(`${SELLER_UI}/dashboard/withdrawals`)(p);
+    await p.getByRole("button", { name: /add a payout destination|add another destination/i }).click({ timeout: 20000 });
+    const field = p.getByRole("combobox", { name: /where the money should go/i });
+    await field.waitFor({ timeout: 20000 });
+    const box = await field.boundingBox();
+    if (!box) throw new Error("the payout form's first field has no box at 390");
+    const viewport = await p.evaluate(() => window.innerWidth);
+    if (viewport > 391) throw new Error(`expected a 390px viewport, measured ${viewport}`);
+    const right = Math.round(box.x + box.width);
+    if (right > viewport + 1) throw new Error(`the payout form runs past the viewport: its first field ends at ${right} in ${viewport}px`);
+    if (box.width < 260) throw new Error(`the payout form's first field is ${Math.round(box.width)}px wide in a ${viewport}px viewport, which is the squeeze this case exists to catch`);
+  });
+  await mp.close();
   await sp.close();
 
   // admin-ui

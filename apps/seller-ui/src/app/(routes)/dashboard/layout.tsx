@@ -1,5 +1,6 @@
 "use client";
 import SidebarBarWrapper from "apps/seller-ui/src/shared/components/sidebar/sidebar";
+import { SellerNavDrawer } from "apps/seller-ui/src/shared/components/sidebar/SellerNavDrawer";
 import React, { useEffect } from "react";
 import { useRouter } from "next/navigation";
 import useSeller from "../../../hooks/useSeller";
@@ -100,21 +101,15 @@ const Layout = ({ children }: { children: React.ReactNode }) => {
       className="flex h-full min-h-screen"
       style={{ background: "var(--background)" }}
     >
-      {/* Sidebar */}
-      <aside
-        className="w-[280px] min-w-[250px] max-w-[300px]"
-        style={{
-          borderRight: "1px solid var(--border)",
-          background: "var(--background)",
-          padding: "var(--sidebar-padding)",
-          boxShadow: "2px 0 8px 0 rgba(175,18,57,0.04)",
-          zIndex: 10,
-        }}
-      >
+      {/* The navigation. Below 768 it is a drawer rather than 280px taken out of the phone:
+          all fifteen pages it links to are desktop compositions, so the drawer is the whole
+          fix. The drawer owns the toggle, the focus trap and the focus it gives back; the menu
+          itself is unchanged. */}
+      <SellerNavDrawer>
         <div className="sticky top-0">
           <SidebarBarWrapper />
         </div>
-      </aside>
+      </SellerNavDrawer>
       {/* min-w-0, not just flex-1: a flex child defaults to min-width:auto, so
           the main column refused to shrink below the widest thing in it (a
           table) and the whole page - sidebar included - scrolled sideways at
@@ -130,6 +125,10 @@ const Layout = ({ children }: { children: React.ReactNode }) => {
             borderRadius: "1.25rem 0 0 1.25rem",
           }}
         >
+          {/* The drawer's toggle is fixed to the top left below md, so the page reserves its
+              height: without this the button sits on the first line of every heading - at 390 it
+              covered the "W" of "Withdrawals". */}
+          <div className="h-12 md:hidden" aria-hidden="true" />
           {/* Above the page, because it describes the page: every request it
               makes is being refused until the document reloads (row 308). */}
           <SessionRecoveryBanner />
