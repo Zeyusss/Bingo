@@ -85,10 +85,21 @@ const Page = () => {
   const orderId = params.id as string;
 
   const [order, setOrder] = useState<Order | null>(null);
+  // Whether this order's money has come back, from the order's own record rather than
+  // from one column. It used to be `!refundStatus` alone, which put "Total Paid" over a
+  // card that had just dropped its refund rows: an order refunded through a case carries
+  // a committed figure and no refund status (case-decision.ts:936 - a decision writes no
+  // order status at all), so the header read as a plain paid order with nothing refunded
+  // on the surface where an admin decides what to do next. One predicate now feeds the
+  // rows and the label, so the card cannot say two things about the same money.
+  const refundOnRecord =
+    Boolean(order?.refundStatus) ||
+    Boolean(order?.chargebackLostAt) ||
+    Number(order?.refundedMinor ?? 0) > 0;
   // Paid is the only status that has had the money, and a refunded order has had
   // it taken back, so neither a cash order waiting for the cash nor a refunded
   // one may wear the word. Same rule as the seller and buyer pages.
-  const paid = order?.status === 'Paid' && !order?.refundStatus;
+  const paid = order?.status === 'Paid' && !refundOnRecord;
   const couponUsed = order ? orderCouponUsedLabel(order.couponCode, order.couponCodeUsed, order.createdAt) : null;
   // Row 1360: the refund state the payload already carries, in the buyer's own words.
   // Nothing moves an order off Paid when it is refunded, so the status line alone left
@@ -314,22 +325,36 @@ const Page = () => {
                 <span className='font-semibold text-gray-300'>{paid ? 'Total Paid:' : 'Order total:'}</span>
                 <span className='font-bold text-blue-400'>{formatEgp(order.total)}</span>
               </div>
-              {refundWord && (
+              {refundOnRecord && (
                 // The word, not the money: the amounts are their own row. Yellow is the
                 // colour this card already uses for the status that is not the good case
                 // (a refunded order's "Paid"), and green here would say the shop kept it.
+                //
+                // The row is drawn on the order's evidence, not on one column: an order
+                // can carry the committed figure and a bank's loss with no refund status,
+                // and hiding the row for that shape is what made the card read as untouched.
+                // When the state itself is the missing part, the row says so - an admin who
+                // cannot see a refund must not be told there is none.
                 <div className="flex items-start gap-2">
                   <span className='font-semibold text-gray-300'>Refund:</span>
-                  <span className='font-bold text-yellow-400'>{refundWord}</span>
+                  <span className='font-bold text-yellow-400'>
+                    {refundWord ?? "not recorded on the order"}
+                  </span>
                 </div>
               )}
-              {typeof order.refundedMinor === "number" && order.refundedMinor > 0 && (
+              {order && (
                 // The money, as its own row rather than inside the word above (row 1354):
                 // the figure is the order's, the word is the state, and a reader looking
-                // for one should not have to read the other.
+                // for one should not have to read the other. Drawn for every order, because
+                // a row that disappears is indistinguishable from an order where nothing
+                // came back; "None recorded" is the answer for both, and it is the true one.
                 <div className="flex items-start gap-2">
                   <span className='font-semibold text-gray-300'>Refunded:</span>
-                  <span className='font-bold text-yellow-400'>{formatEgp(order.refundedMinor / 100)}</span>
+                  <span className='font-bold text-yellow-400'>
+                    {typeof order.refundedMinor === "number" && order.refundedMinor > 0
+                      ? formatEgp(order.refundedMinor / 100)
+                      : "None recorded"}
+                  </span>
                 </div>
               )}
               {order.discountAmount > 0 && (

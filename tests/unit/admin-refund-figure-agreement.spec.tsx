@@ -87,10 +87,14 @@ const mountDetail = async (refundedMinor: number | undefined) => {
   await screen.findByText("Payment Status:");
 };
 
-// The figure the detail prints, or null when it prints no amount row at all.
+// The figure the detail prints, or null when it prints none. The row itself is always
+// drawn now - "None recorded" is how the page says the order carries no refunded figure,
+// which is the same answer as printing nothing, said out loud. The pin below is about the
+// figure, not about whether the row exists.
 const figurePrinted = () => {
   const label = screen.queryByText("Refunded:");
-  return label ? (label.parentElement!.children[1] as HTMLElement).textContent : null;
+  const text = label ? (label.parentElement!.children[1] as HTMLElement).textContent : null;
+  return text === "None recorded" ? null : text;
 };
 
 const mountQueue = async (refundedMinor: number | undefined) => {

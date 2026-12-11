@@ -157,21 +157,25 @@ describe("the admin order detail prints what a refund committed", () => {
     expect(amountRow()!.amount.textContent).toBe(formatEgp(250));
   });
 
-  it("prints no amount when nothing has come back yet", async () => {
+  it("says no amount is recorded when nothing has come back yet", async () => {
+    // The row is drawn for every order, because a row that disappears cannot be told from
+    // an order where nothing came back - the admin reads the same silence either way. It
+    // says which one it is instead: no figure, and no figure invented from the total.
     await mountWith({ refundStatus: "pending" });
-    expect(amountRow()).toBeNull();
+    expect(amountRow()!.amount.textContent).toBe("None recorded");
     cleanup();
     await mountWith({ refundStatus: "refunded", refundedMinor: 0 });
-    expect(amountRow()).toBeNull();
+    expect(amountRow()!.amount.textContent).toBe("None recorded");
   });
 
   it("prints the loss word and no amount on a lost chargeback", async () => {
     // The money the bank took is not a refund: `closeLostChargeback` writes no refunded
     // amount on purpose, so the figure that stays is the reconciliation queue's record.
-    // A page that filled this row from the order total would be inventing it.
+    // A page that filled this row from the order total would be inventing it - and the
+    // row says so in words rather than disappearing, the same rule the case above reads.
     await mountWith({ refundStatus: null, chargebackLostAt: "2026-12-04T09:00:00Z" });
     expect(refundRow()!.word.textContent).toBe("Chargeback lost");
-    expect(amountRow()).toBeNull();
+    expect(amountRow()!.amount.textContent).toBe("None recorded");
   });
 });
 
