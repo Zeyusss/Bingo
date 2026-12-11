@@ -281,12 +281,12 @@ const notsIn = (node: any, out: any[] = []): any[] => {
 };
 
 describe("how a refusal is written", () => {
-  it("puts one condition under each NOT, so the engine's reading of an array cannot change the claim", () => {
-    // An array under NOT means one of two things depending on how the engine reads it: "none of
-    // these" or "not all of these". Under the second reading a row carrying the id only in the
-    // failed list still matches the raise, and a failed refund is counted again - the exact case
-    // the tombstone exists for. A single-object NOT means the same thing either way, so every
-    // refusal is written as one NOT per list and this case is what keeps it that way.
+  it("decides every id refusal in code, so no write carries a list condition", () => {
+    // The invariant inverted. These refusals used to be NOT clauses in the where; that form cannot
+    // be expressed against a document whose list field is absent - which an omitted String[] is,
+    // on most rows - so a write carrying it refuses the rows it exists to let through. Every
+    // refusal is now decided in code, from the row the write's own transaction read, and this case
+    // is what keeps the where free of them.
     const { tx, double, state } = install(
       row({ refundedMinor: 20_000, refundStatus: "pending", refundSettledIds: ["re_0"] }),
     );
@@ -308,12 +308,32 @@ describe("how a refusal is written", () => {
       });
 
       const nots = orderWrites(double).flatMap((write: any) => notsIn(write.args.where));
-      expect(nots.length).toBeGreaterThan(0);
-      for (const one of nots) {
-        // A single condition per NOT. An array of two is the ambiguous form this case exists to
-        // refuse, and a single-object NOT is already unambiguous.
-        if (Array.isArray(one)) expect(one).toHaveLength(1);
-      }
+      expect(nots).toHaveLength(0);
+    })();
+  });
+
+  it("refuses an id the row already reported failed, at the allocation", () => {
+    // The failed half of the allocation's claim, which is the half that was live: nothing else on
+    // that path reads refundFailedIds, so without this refusal a charge.refunded could count a
+    // refund the provider already failed. The settled half is unreachable - the plan excludes ids
+    // the marker holds - which is why the case drives the failed one.
+    const { tx, double, state } = install(
+      row({ refundedMinor: 10_000, refundStatus: "pending", refundFailedIds: ["re_failed"] }),
+    );
+
+    return (async () => {
+      const out = await recordRefundedMinor({
+        tx,
+        orderId: state.row.id,
+        amountMinor: 5_000,
+        orderTotalMinor: 30_000,
+        moneyMoved: true,
+        refundId: "re_failed",
+      });
+
+      expect(out.ok).toBe(false);
+      if (!out.ok) expect(out.reason).toBe("conflict");
+      expect(orderWrites(double)).toHaveLength(0);
     })();
   });
 });

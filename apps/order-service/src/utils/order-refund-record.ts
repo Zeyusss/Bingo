@@ -398,10 +398,26 @@ export const recordRefundedMinor = async (input: {
       // money about to be recorded is already counted here. See committedRefundDelta.
       refundOwedMinor: true,
       refundSettledBaseMinor: true,
+      // The two id lists, so the claim below is decided from this row rather than in the where:
+      // Prisma cannot say "this list does not contain X" against a document whose list field is
+      // absent, and an omitted String[] is absent, not empty, which is most rows.
+      refundSettledIds: true,
+      refundFailedIds: true,
     },
   });
   const alreadyRefunded = Math.max(0, Math.round(Number(fresh?.refundedMinor ?? 0)));
   const remaining = Math.max(0, input.orderTotalMinor - alreadyRefunded);
+  // An id already counted, or already reported failed by the provider, must not be counted
+  // again. The settled half is belt-and-braces - the allocation plan already excludes ids the
+  // marker holds - but the failed half is live: nothing else on this path reads refundFailedIds,
+  // so without this a refund the provider failed could be counted by a later charge.refunded.
+  if (input.refundId) {
+    const settledIds: string[] = Array.isArray((fresh as any)?.refundSettledIds) ? (fresh as any).refundSettledIds : [];
+    const failedIds: string[] = Array.isArray((fresh as any)?.refundFailedIds) ? (fresh as any).refundFailedIds : [];
+    if (settledIds.includes(input.refundId) || failedIds.includes(input.refundId)) {
+      return { ok: false, reason: "conflict", alreadyRefunded, remaining };
+    }
+  }
   // Money that arrived against a commitment the row already carries is already in
   // `refundedMinor`. Only what falls outside it is added; the settled marker below still
   // rises by everything that moved, because all of it moved.
@@ -441,20 +457,7 @@ export const recordRefundedMinor = async (input: {
       ...(unset
         ? { OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }] }
         : { refundedMinor: alreadyRefunded }),
-      // Same rule as the raise: an id already counted or already failed cannot be counted
-      // again, and a site that names no id is untouched.
-      ...(input.refundId
-        ? {
-            // One NOT per list, each wrapping a single condition. The engine's meaning for an
-            // array under NOT - "none of these" or "not all of these" - decides whether a row
-            // whose id is only in the failed list still matches; a single-object NOT reads the
-            // same under either, so the claim cannot depend on the answer.
-            AND: [
-              { NOT: [{ refundSettledIds: { has: input.refundId } }] },
-              { NOT: [{ refundFailedIds: { has: input.refundId } }] },
-            ],
-          }
-        : {}),
+      // No id clause: the claim is decided above, from the row this transaction read.
     },
     data: {
       // An increment, never an assignment: it can only add to what the order has
