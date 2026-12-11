@@ -71,6 +71,60 @@ const ceilingSentence = (amountMinor: number, reason: string | null): string =>
 const overCeilingSentence = (amountMinor: number, noun: string, reason: string | null): string =>
   `More than the ${formatEgp(amountMinor / 100)} ${noun}${reason ? `: ${reason}` : ""}.`;
 
+/**
+ * The hint and the refusal for a binding whose ceiling is a cap.
+ *
+ * A cap is not "more than" anything the seller can see: it is a number, the rest of which is
+ * still theirs today. So these lines state the figure and then say what it is, rather than
+ * negating a figure and naming the same bound twice. The old line read "More than the 600.00
+ * EGP you can ask for right now: this number can take that much more today before the 60,000.00
+ * EGP daily cap" - two clauses for one fact, and "that much more" asking the reader to work out
+ * that it meant 600 at the moment they were told no.
+ *
+ * One rule covers all three caps: never print the same amount twice in one sentence. Two
+ * different figures stay, because the second explains the first - "up to 600.00 EGP right now"
+ * against "left of this account's 60,000.00 EGP daily cap". When the figure the seller can use
+ * is the limit itself, the second figure says nothing the first has not, so the sentence names
+ * the limit instead of restating it: "up to 60,000.00 EGP right now, which is this account's
+ * per-request cap". That happens on the per-request cap always, and on the daily and monthly
+ * caps when nothing has been paid against them yet.
+ *
+ * Used only by the cap bindings. Every other binding's noun is a different fact (the balance,
+ * the channel's floor), and "More than the 1,000.00 available" is the plainest way to say that
+ * one.
+ */
+const capLine = (
+  verb: "withdraw" | "ask for",
+  amountMinor: number,
+  reason: string,
+  capMinor: number,
+  capLabel: string,
+): string => {
+  const figure = formatEgp(amountMinor / 100);
+  // Compared as minor units, not as text: "600.00" is a substring of "60,000.00" and a string
+  // search would collapse a line whose two figures both carry information.
+  return amountMinor === capMinor
+    ? `You can ${verb} up to ${figure} right now, which is this account's ${capLabel}.`
+    : `You can ${verb} up to ${figure} right now: ${reason}.`;
+};
+
+const capHint = (amountMinor: number, reason: string, capMinor: number, capLabel: string): string =>
+  capLine("withdraw", amountMinor, reason, capMinor, capLabel);
+
+const capRefusal = (amountMinor: number, reason: string, capMinor: number, capLabel: string): string =>
+  capLine("ask for", amountMinor, reason, capMinor, capLabel);
+
+/**
+ * A reason clause turned into a sentence of its own.
+ *
+ * The per-request cap has no remainder to state - the whole cap is what a single request may
+ * ask for, whatever is left of the day - so its refusal is the clause itself, with its first
+ * letter raised. Composed from the same string the hint uses, so the two lines cannot quote
+ * different numbers.
+ */
+const sentenceOf = (clause: string): string =>
+  `${clause.charAt(0).toUpperCase()}${clause.slice(1)}.`;
+
 export const withdrawalCeiling = (input: {
   issuer?: string | null;
   availableMinor?: number | null;
@@ -135,6 +189,12 @@ export const withdrawalCeiling = (input: {
 
   const ceiling = Math.min(available, perTransaction, remainingDaily, remainingMonthly);
 
+  // The two cap sentences, built once and used by both lines of their branch. "this account",
+  // not "this number": the module serves every rail, and a bank card is not a number.
+  const dailyCapReason = `that is what is left of this account's ${formatEgp(WALLET_CAP_MINOR.perDay / 100)} daily cap`;
+  const monthlyCapReason = `that is what is left of this account's ${formatEgp(WALLET_CAP_MINOR.perMonth / 100)} monthly cap`;
+  const perRequestCap = `a wallet payout is capped at ${formatEgp(WALLET_CAP_MINOR.perTransaction / 100)} per request`;
+
   if (ceiling < minimum) {
     // Nothing can be asked for. The sentence names the figure that is short, because "you
     // have 3,000 available" over a channel whose floor is 112 and a cap of 0 is the kind of
@@ -161,9 +221,11 @@ export const withdrawalCeiling = (input: {
       binding: "transaction",
       minimumMinor: minimum,
       noun: "you can ask for right now",
-      reason: `a wallet payout is capped at ${formatEgp(WALLET_CAP_MINOR.perTransaction / 100)} per request`,
-      sentence: ceilingSentence(ceiling, `a wallet payout is capped at ${formatEgp(WALLET_CAP_MINOR.perTransaction / 100)} per request`),
-      refusal: overCeilingSentence(ceiling, "you can ask for right now", `a wallet payout is capped at ${formatEgp(WALLET_CAP_MINOR.perTransaction / 100)} per request`),
+      reason: perRequestCap,
+      // The figure and the cap are the same number here, so the hint names the cap once.
+      sentence: capHint(ceiling, perRequestCap, WALLET_CAP_MINOR.perTransaction, "per-request cap"),
+      // No remainder to state: the cap is per request, so the refusal names it once and stops.
+      refusal: sentenceOf(perRequestCap),
     };
   }
   if (ceiling === remainingDaily) {
@@ -172,9 +234,9 @@ export const withdrawalCeiling = (input: {
       binding: "daily",
       minimumMinor: minimum,
       noun: "you can ask for right now",
-      reason: `this number can take that much more today before the ${formatEgp(WALLET_CAP_MINOR.perDay / 100)} daily cap`,
-      sentence: ceilingSentence(ceiling, `this number can take that much more today before the ${formatEgp(WALLET_CAP_MINOR.perDay / 100)} daily cap`),
-      refusal: overCeilingSentence(ceiling, "you can ask for right now", `this number can take that much more today before the ${formatEgp(WALLET_CAP_MINOR.perDay / 100)} daily cap`),
+      reason: dailyCapReason,
+      sentence: capHint(ceiling, dailyCapReason, WALLET_CAP_MINOR.perDay, "daily cap"),
+      refusal: capRefusal(ceiling, dailyCapReason, WALLET_CAP_MINOR.perDay, "daily cap"),
     };
   }
   if (ceiling === remainingMonthly) {
@@ -183,9 +245,9 @@ export const withdrawalCeiling = (input: {
       binding: "monthly",
       minimumMinor: minimum,
       noun: "you can ask for right now",
-      reason: `this number can take that much more this month before the ${formatEgp(WALLET_CAP_MINOR.perMonth / 100)} monthly cap`,
-      sentence: ceilingSentence(ceiling, `this number can take that much more this month before the ${formatEgp(WALLET_CAP_MINOR.perMonth / 100)} monthly cap`),
-      refusal: overCeilingSentence(ceiling, "you can ask for right now", `this number can take that much more this month before the ${formatEgp(WALLET_CAP_MINOR.perMonth / 100)} monthly cap`),
+      reason: monthlyCapReason,
+      sentence: capHint(ceiling, monthlyCapReason, WALLET_CAP_MINOR.perMonth, "monthly cap"),
+      refusal: capRefusal(ceiling, monthlyCapReason, WALLET_CAP_MINOR.perMonth, "monthly cap"),
     };
   }
   return {

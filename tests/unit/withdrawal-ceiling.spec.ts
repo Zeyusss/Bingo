@@ -81,9 +81,80 @@ describe("withdrawalCeiling", () => {
     // reason from the sentence above it.
     expect(ceiling.reason).toContain("daily cap");
     expect(ceiling.sentence).toContain(ceiling.reason as string);
-    expect(ceiling.refusal).toBe(
-      "More than the 10,000.00 EGP you can ask for right now: this number can take that much more today before the 60,000.00 EGP daily cap.",
+    // The hint and the refusal say the same thing about the same bound, in one sentence each:
+    // the limit, then what it is a remainder of.
+    expect(ceiling.sentence).toBe(
+      "You can withdraw up to 10,000.00 EGP right now: that is what is left of this account's 60,000.00 EGP daily cap.",
     );
+    expect(ceiling.refusal).toBe(
+      "You can ask for up to 10,000.00 EGP right now: that is what is left of this account's 60,000.00 EGP daily cap.",
+    );
+    // It used to read "More than the 10,000.00 EGP you can ask for right now: this number can
+    // take that much more today before the ... daily cap" - two clauses for one fact, and
+    // "that much more" asking the seller to work out that it meant 10,000 at the moment they
+    // were told no. Neither line may negate a figure and then name the same bound again.
+    expect(ceiling.refusal).not.toContain("More than");
+    expect(ceiling.refusal).not.toContain("that much more");
+    // "number" is a wallet's identifier. This module serves every rail, and a bank card is not
+    // a number, so no line it produces may say it.
+    for (const line of [ceiling.sentence, ceiling.refusal, ceiling.reason as string]) {
+      expect({ line, saysNumber: line.includes("number") }).toEqual({ line, saysNumber: false });
+    }
+  });
+
+  it("names the per-request cap once, because there is no remainder to state", () => {
+    // The balance and the day are both well clear of the per-request cap, so that cap is what
+    // the ceiling is: 60,000 is what one request may ask for, not what is left of anything.
+    const ceiling = withdrawalCeiling({
+      issuer: "vodafone",
+      availableMinor: 100_000 * EGP,
+      remainingTodayMinor: PER_DAY,
+      remainingThisMonthMinor: PER_MONTH,
+    });
+
+    expect(ceiling.ceilingMinor).toBe(PER_TRANSACTION);
+    expect(ceiling.binding).toBe("transaction");
+    // The hint still names the figure and the rule that produced it: a seller reading "up to
+    // 60,000" beside a 100,000 balance needs to know why. Its exact words are pinned in the
+    // case below, which is the same state.
+    expect(ceiling.sentence).toContain("per-request cap");
+    // The refusal does not: there is no remainder, so it states the limit and stops. The old
+    // template gave "More than the 60,000.00 EGP you can ask for right now: a wallet payout is
+    // capped at 60,000.00 EGP per request" - the same figure twice, in two clauses.
+    expect(ceiling.refusal).toBe("A wallet payout is capped at 60,000.00 EGP per request.");
+    expect(ceiling.refusal).not.toContain("More than");
+    expect(ceiling.refusal.split("60,000.00")).toHaveLength(2);
+    for (const line of [ceiling.sentence, ceiling.refusal]) {
+      expect({ line, saysNumber: line.includes("number") }).toEqual({ line, saysNumber: false });
+    }
+  });
+
+  it("never prints the same amount twice when the cap is the figure itself", () => {
+    // The per-request cap is always the whole of what one request may ask for, so the figure
+    // the hint offers and the cap it names are the same number. Written as a remainder it read
+    // "up to 60,000.00 EGP right now: a wallet payout is capped at 60,000.00 EGP per request" -
+    // the same amount twice in one sentence, the second time saying nothing the first had not.
+    // A seller reading it has to check whether the two figures differ.
+    const ceiling = withdrawalCeiling({
+      issuer: "vodafone",
+      availableMinor: 100_000 * EGP,
+      remainingTodayMinor: PER_DAY,
+      remainingThisMonthMinor: PER_MONTH,
+    });
+
+    expect(ceiling.sentence).toBe(
+      "You can withdraw up to 60,000.00 EGP right now, which is this account's per-request cap.",
+    );
+    // Exactly one amount in the line. This is the rule, not a one-off: the same guard runs on
+    // the daily and monthly caps, which reach it when nothing has been paid against them yet.
+    // Those two states are not reachable from here while the day's cap equals the per-request
+    // cap - a full day lands in the branch above - so the rule is pinned where it can be
+    // reached, and lives in one function all three branches call.
+    expect(ceiling.sentence.split("60,000.00")).toHaveLength(2);
+    expect({ line: ceiling.sentence, saysNumber: ceiling.sentence.includes("number") }).toEqual({
+      line: ceiling.sentence,
+      saysNumber: false,
+    });
   });
 
   it("stops at what is left of the monthly cap", () => {
@@ -99,6 +170,16 @@ describe("withdrawalCeiling", () => {
     expect(ceiling.ceilingMinor).toBe(5_000 * EGP);
     expect(ceiling.binding).toBe("monthly");
     expect(ceiling.sentence).toContain("monthly cap");
+    expect(ceiling.sentence).toBe(
+      "You can withdraw up to 5,000.00 EGP right now: that is what is left of this account's 200,000.00 EGP monthly cap.",
+    );
+    expect(ceiling.refusal).toBe(
+      "You can ask for up to 5,000.00 EGP right now: that is what is left of this account's 200,000.00 EGP monthly cap.",
+    );
+    expect(ceiling.refusal).not.toContain("More than");
+    for (const line of [ceiling.sentence, ceiling.refusal]) {
+      expect({ line, saysNumber: line.includes("number") }).toEqual({ line, saysNumber: false });
+    }
   });
 
   it("offers nothing on a destination that is still cooling, and names the hour it opens", () => {
