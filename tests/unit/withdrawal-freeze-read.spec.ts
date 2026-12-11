@@ -82,6 +82,26 @@ describe("the withdrawal freeze read guard", () => {
     expect(calls[0].filtersStatus).toBe(false);
   });
 
+  it("reports a file under the scope the walk cannot read, because a read there would be invisible", () => {
+    // The coverage claim, driven: the walk reads .ts product files only, so a read of
+    // withdrawal_requests in another extension is a place the guard cannot see into. It is
+    // reported by name rather than passing as a clean run, which is the failure mode this whole
+    // row is about - a guard that is green and blind.
+    const tree = materialise("none");
+    const stray = path.join(tree, SCOPE, "utils/legacy.mjs");
+    fs.mkdirSync(path.dirname(stray), { recursive: true });
+    fs.writeFileSync(
+      stray,
+      'export const stale = () => prisma.withdrawal_requests.findMany({ where: { status: "pending" } });\n',
+    );
+
+    const result = scan(tree);
+    expect(result.files).not.toContain(path.join(SCOPE, "utils/legacy.mjs"));
+    const named = result.violations.filter((violation: any) => violation.file === path.join(SCOPE, "utils/legacy.mjs"));
+    expect(named).toHaveLength(1);
+    expect(named[0].why).toMatch(/does not read it/);
+  });
+
   it("reads the argument of the call, not the rest of the file", () => {
     const calls = findCalls(
       "x.ts",

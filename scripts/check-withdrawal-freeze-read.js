@@ -22,9 +22,14 @@
 // exemption that grows without anyone deciding to grow it is the defect this file exists to
 // find, one level up.
 //
-// Fail closed. It walks apps/order-service/src and compares the files it read against the
-// files on disk; a walk that read nothing is a violation rather than a clean run, because
-// every finding it could report lives in a file it opened.
+// Fail closed, and say what that means rather than implying more. It walks every directory
+// under apps/order-service/src. A walk that read no files, or found no read to compare, is a
+// violation rather than a clean run, and a file it cannot read throws. The walk and the disk
+// listing are the same list by construction - there is no separate index of "files that should
+// have been read" to compare against - so what is checked about coverage is narrower and exact:
+// every file under the scope that the walk did not read must be a spec, and anything else is
+// reported by name. That is what would catch a read written in another extension, which is the
+// one way a file here could be invisible while the run stays green.
 //
 // The walk covers the whole service, not one directory, because the caps sums this guard exists
 // to watch are no longer only in the controllers. #1334's ceiling commit d22ab854 moved the
@@ -107,15 +112,27 @@ const ALLOW = [
   },
 ];
 
-const filesUnder = (dir, root = ROOT) => {
-  const out = [];
+// The walk returns both halves: the files it reads, and the files it did not. The second half
+// is what makes the coverage claim above checkable rather than asserted - a file that is not a
+// .ts product file is either a spec, which is deliberately out of scope, or something the guard
+// cannot see into, which scan reports by name.
+const walkScope = (dir, root = ROOT) => {
+  const read = [];
+  const skipped = [];
   for (const entry of fs.readdirSync(path.join(root, dir), { withFileTypes: true })) {
     const rel = path.join(dir, entry.name);
-    if (entry.isDirectory()) out.push(...filesUnder(rel, root));
-    else if (entry.name.endsWith(".ts") && !entry.name.endsWith(".spec.ts")) out.push(rel);
+    if (entry.isDirectory()) {
+      const inner = walkScope(rel, root);
+      read.push(...inner.read);
+      skipped.push(...inner.skipped);
+    } else if (entry.name.endsWith(".spec.ts")) skipped.push(rel);
+    else if (entry.name.endsWith(".ts")) read.push(rel);
+    else skipped.push(rel);
   }
-  return out;
+  return { read, skipped };
 };
+
+const filesUnder = (dir, root = ROOT) => walkScope(dir, root).read;
 
 // The argument text of the call whose "(" is at `openIndex`, by matching brackets. A string
 // literal is skipped so a paren inside a message cannot end the argument early.
@@ -196,17 +213,30 @@ const entryFor = (call, allow) => {
 };
 
 const scan = (root = ROOT, allow = ALLOW) => {
-  const files = filesUnder(SCOPE, root);
+  const { read: files, skipped } = walkScope(SCOPE, root);
   const problems = [];
+  // A file under the scope the walk could not read into: a spec is deliberate, anything else is
+  // a place a read of withdrawal_requests could sit while this run says clean. Collected before
+  // the early returns below, so a tree that also fails to produce a read still names it.
+  const unseen = skipped
+    .filter((file) => !file.endsWith(".spec.ts"))
+    .map((file) => ({
+      file,
+      line: 0,
+      why: `this file sits under ${SCOPE} and the walk does not read it: only .ts product files are read, so a read of withdrawal_requests here would be invisible to this guard`,
+    }));
   if (files.length === 0) {
-    return { files, calls: [], violations: [{ file: SCOPE, line: 0, why: `read no files under ${SCOPE}` }], problems };
+    return { files, calls: [], violations: [...unseen, { file: SCOPE, line: 0, why: `read no files under ${SCOPE}` }], problems };
   }
   const calls = files.flatMap((file) => findCalls(file, fs.readFileSync(path.join(root, file), "utf8")));
   if (calls.length === 0) {
     return {
       files,
       calls,
-      violations: [{ file: SCOPE, line: 0, why: "found no read of withdrawal_requests at all, so there is nothing to compare" }],
+      violations: [
+        ...unseen,
+        { file: SCOPE, line: 0, why: "found no read of withdrawal_requests at all, so there is nothing to compare" },
+      ],
       problems,
     };
   }
@@ -236,7 +266,7 @@ const scan = (root = ROOT, allow = ALLOW) => {
       });
     }
   }
-  return { files, calls, violations, problems };
+  return { files, calls, violations: [...violations, ...unseen], problems };
 };
 
 const report = (result, { json = false } = {}) => {
