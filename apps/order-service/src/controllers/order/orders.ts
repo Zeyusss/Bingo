@@ -3941,6 +3941,11 @@ export const orderDetailLineView = <A extends OrderAudience>(audience: A): Detai
 export const orderDetailSelect = <A extends OrderAudience>(audience: A) => ({
   ...orderDetailLineView(audience),
   ...ORDER_INTERNAL_FIELDS,
+  // Row 1326's neighbour. The admin's order page names the buyer and never named the
+  // shop, so a person arriving from a queue row could not tell whose order it was. The
+  // shop is read for the admin arm alone: it is not the buyer's or the seller's payload,
+  // and the seller is the shop.
+  ...(audience === "admin" ? { shop: { select: ORDER_ADMIN_SHOP_VIEW } } : {}),
   // One definition of the item fields for the query and the response, so the
   // two cannot drift: the seller's screens show the personalisation, the
   // buyer's and the admin's do not.
@@ -4240,6 +4245,15 @@ export const getOrderDetails = async (
             }
           : {}),
         ...(audience === "admin" ? { user: pickAdminDetailBuyer(adminBuyer) } : {}),
+        // The shop's name, beside the buyer's, for the same reason: the page has to say
+        // whose order this is. Picked through ORDER_ADMIN_SHOP_VIEW, the view the admin
+        // order list reads at orderAdminShopSelect, so the list and the detail cannot
+        // disagree about what a shop row carries. The reconciliation queue's own reads
+        // write the same two fields out as a literal; that they agree today is not this
+        // view's doing, and unifying them is a separate change.
+        ...(audience === "admin"
+          ? { shop: order.shop ? pickFields(order.shop, ORDER_ADMIN_SHOP_VIEW) : null }
+          : {}),
       },
     });
   } catch (error) {

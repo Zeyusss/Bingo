@@ -52,6 +52,10 @@ interface Order {
   // The buyer, for the support role: the admin audience of the order details
   // carries name and email and nothing else. Row 283.
   user?: { name?: string | null; email?: string | null } | null;
+  // The shop, for the support role: the admin audience of the order details carries its id
+  // and name and nothing else, the same shape the queue's search returns. The page named
+  // the buyer and not the shop, so it could not say whose order this is.
+  shop?: { id?: string | null; name?: string | null } | null;
   // A refunded order has had the money taken back, so it is not paid either.
   refundStatus?: string | null;
   // What a refund committed, in minor units (row 1354). The state word says a refund
@@ -273,8 +277,12 @@ const Page = () => {
         <section className="mb-10">
           <div className="bg-gradient-to-br from-gray-900 to-gray-800 rounded-xl shadow-lg p-6 flex flex-col sm:flex-row gap-8">
             <div className="flex-1 space-y-3">
+              {/* items-start, not items-center: a buyer or shop name can wrap to three lines,
+                  and a centred label then sits beside the middle one, so the words that say
+                  whose order this is become the hardest to find on the card. The same shape
+                  the discount row below already uses for the same reason. */}
               {order.user && (
-                <div className="flex items-center gap-2">
+                <div className="flex items-start gap-2">
                   <span className='font-semibold text-gray-300'>Buyer:</span>
                   <span className='text-gray-100'>
                     {order.user.name || "Unnamed buyer"}
@@ -282,14 +290,24 @@ const Page = () => {
                   </span>
                 </div>
               )}
-              <div className="flex items-center gap-2">
+              {/* The shop, beside the buyer. The page named the buyer and not the shop, so
+                  an admin arriving from a queue row could see who paid and not who owes the
+                  order - and the case panel's own sentence debits "the shop's balance"
+                  without a name anywhere on the screen. */}
+              {order.shop?.name && (
+                <div className="flex items-start gap-2">
+                  <span className='font-semibold text-gray-300'>Shop:</span>
+                  <span className='text-gray-100'>{order.shop.name}</span>
+                </div>
+              )}
+              <div className="flex items-start gap-2">
                 <span className='font-semibold text-gray-300'>Payment Status:</span>
                 {/* Green is the page's verdict on the money, so it follows the
                     same predicate as the label below: a refunded order still
                     reads Paid in the database and must not wear green. */}
                 <span className={`font-bold ${paid ? 'text-green-500' : 'text-yellow-400'}`}>{order.status}</span>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-start gap-2">
                 {/* The line holds the order's total, so that is what it is called
                     until the money has arrived. "Total Paid" over a pending cash
                     order told support the money was in when it was not. */}
@@ -300,7 +318,7 @@ const Page = () => {
                 // The word, not the money: the amounts are their own row. Yellow is the
                 // colour this card already uses for the status that is not the good case
                 // (a refunded order's "Paid"), and green here would say the shop kept it.
-                <div className="flex items-center gap-2">
+                <div className="flex items-start gap-2">
                   <span className='font-semibold text-gray-300'>Refund:</span>
                   <span className='font-bold text-yellow-400'>{refundWord}</span>
                 </div>
@@ -309,7 +327,7 @@ const Page = () => {
                 // The money, as its own row rather than inside the word above (row 1354):
                 // the figure is the order's, the word is the state, and a reader looking
                 // for one should not have to read the other.
-                <div className="flex items-center gap-2">
+                <div className="flex items-start gap-2">
                   <span className='font-semibold text-gray-300'>Refunded:</span>
                   <span className='font-bold text-yellow-400'>{formatEgp(order.refundedMinor / 100)}</span>
                 </div>

@@ -55,3 +55,22 @@ it("shows no buyer line when the response carries no buyer", async () => {
   await waitFor(() => expect(screen.getByText("Payment Status:")).toBeTruthy());
   expect(screen.queryByText("Buyer:")).toBeNull();
 });
+
+// The shop, which the page never named. The buyer line answered "who paid" and the screen
+// still could not answer "whose order is this": a queue row carries the shop, the order
+// page carried neither, and the case panel's confirm sentence debits the shop's balance.
+it("shows the shop's name on the admin order detail", async () => {
+  getMock.mockResolvedValue({
+    data: { order: order({ user: { name: "Amina", email: "amina@example.com" }, shop: { id: "s1", name: "Cairo Bazaar" } }) },
+  });
+  render(React.createElement(OrderPage));
+  await waitFor(() => expect(screen.getByText("Shop:")).toBeTruthy());
+  expect(screen.getByText("Cairo Bazaar")).toBeTruthy();
+});
+
+it("shows no shop line when the response carries no shop", async () => {
+  getMock.mockResolvedValue({ data: { order: order() } });
+  render(React.createElement(OrderPage));
+  await waitFor(() => expect(screen.getByText("Payment Status:")).toBeTruthy());
+  expect(screen.queryByText("Shop:")).toBeNull();
+});

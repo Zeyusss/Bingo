@@ -544,15 +544,18 @@ describe("the order an admin gets", () => {
   it("is the seller's shape without the personalisation, plus the buyer", async () => {
     const order = await runDetail("admin");
 
-    // Three fields are the admin detail's own:
+    // Four fields are the admin detail's own:
     // - `user`: support has to be able to reach the person who paid, and the detail is the
     //   one place the email belongs;
     // - `couponCodeUsed` (row 1355): the code string the order itself holds, so the screen
     //   can name a code whose row no longer exists instead of printing nothing for it;
     // - `chargebackLostAt`: a lost chargeback keeps refundStatus "disputed", so without it
-    //   the screen cannot tell a loss from a dispute still in flight.
+    //   the screen cannot tell a loss from a dispute still in flight;
+    // - `shop`: the page named the buyer and never named the shop, so a person arriving from
+    //   a queue row could not tell whose order it was. The seller is the shop, so this is
+    //   the admin detail's own field and the seller's payload does not gain it.
     expect(Object.keys(order).sort()).toEqual(
-      [...STAFF_KEYS, ...ADMIN_REFUND_KEYS, "couponCodeUsed", "user"].sort(),
+      [...STAFF_KEYS, ...ADMIN_REFUND_KEYS, "couponCodeUsed", "user", "shop"].sort(),
     );
     expect(order.items[0]).not.toHaveProperty("personalizationData");
   });
@@ -782,12 +785,17 @@ describe("the projection itself", () => {
       // only where they already did.
       "sessionId",
     ]);
+    // The admin's detail reads the shop's name as well, which is the admin's own field:
+    // the seller is the shop, so it is taken out of the comparison rather than added to the
+    // seller's shape.
+    const adminWithoutShop = Object.keys(admin).filter((key) => key !== "shop");
+    expect(Object.keys(admin)).toContain("shop");
     expect(Object.keys(seller).sort()).toEqual(
       // Row 1222 is the one place the two staff shapes differ: the seller's detail
       // reads the refund figures its own page prints. The buyer's page has its own
       // refund copy. The loss timestamp and, since row 1354, the committed figure are
       // the fields both staff details carry, so neither is a difference.
-      [...Object.keys(admin), ...SELLER_REFUND_FIGURE_KEYS].sort(),
+      [...adminWithoutShop, ...SELLER_REFUND_FIGURE_KEYS].sort(),
     );
   });
 
