@@ -76,4 +76,40 @@ describe("a provider-confirmed refund write", () => {
 
     expect(write.data.refundSettledMinor).toBe(5000);
   });
+
+  it("records the refunds the reading named, in the marker and in both where arms", () => {
+    // The ids are what make a lowering possible: without them the marker counts money nothing
+    // can name, and a refund the provider fails afterwards keeps counting as settled.
+    const write = providerRefundWrite({
+      recordedMinor: 0,
+      refundedMinor: 5000,
+      currentSettledMinor: 0,
+      statusBefore: "pending",
+      now: new Date("2026-12-11T00:00:00Z"),
+      refundIds: ["re_1", "re_2"],
+    });
+
+    expect(write.data.refundSettledIds).toEqual({ push: ["re_1", "re_2"] });
+    // One top-level NOT over both lists: Prisma's list filters have no `not` of their own, so a
+    // field-level one would type-check against an `any` client and match nothing at run time.
+    const where = JSON.stringify(write.where);
+    expect(where).toContain('"refundSettledIds":{"hasSome":["re_1","re_2"]}');
+    expect(where).toContain('"refundFailedIds":{"hasSome":["re_1","re_2"]}');
+    expect(where).toContain('"NOT"');
+  });
+
+  it("claims nothing when the caller has no reading to name the refunds from", () => {
+    // The order-expiry decision folds from the row alone: no ids, no claim, and its write is
+    // exactly what it was. A failure then cannot lower money this write could not name.
+    const write = providerRefundWrite({
+      recordedMinor: 0,
+      refundedMinor: 5000,
+      currentSettledMinor: 0,
+      statusBefore: "pending",
+      now: new Date("2026-12-11T00:00:00Z"),
+    });
+
+    expect(write.data).not.toHaveProperty("refundSettledIds");
+    expect(JSON.stringify(write.where)).not.toContain("NOT");
+  });
 });

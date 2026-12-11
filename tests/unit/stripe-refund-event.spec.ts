@@ -71,6 +71,18 @@ import { createOrder } from "../../apps/order-service/src/controllers/order/orde
 import { netRevenueOf } from "../../packages/utils/order-status";
 
 const db = prisma as any;
+// The id claim an allocation write carries. The refunds a write places go into the settled
+// list in the same data as the figure they explain, and the where refuses an id already
+// counted or already reported failed - Prisma's list filters have no `not`, so the refusal
+// is one top-level NOT rather than a field-level one that would match nothing at run time.
+const claimWhere = (...ids: string[]) => ({
+  AND: [
+    { NOT: [{ refundSettledIds: { hasSome: ids } }] },
+    { NOT: [{ refundFailedIds: { hasSome: ids } }] },
+  ],
+});
+const claimData = (...ids: string[]) => ({ refundSettledIds: { push: ids } });
+
 const cache = redis as any;
 const webhooks = (stripe as any).webhooks;
 const charges = (stripe as any).charges;
@@ -467,8 +479,8 @@ describe("charge.refunded", () => {
         // Guarded on the figure the plan was built from, so a write that lands
         // after another writer has recorded money matches nothing instead of
         // overwriting it.
-        where: { id: "o1", OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }, { refundedMinor: 0 }] },
-        data: { refundedMinor: 1000, refundSettledMinor: 1000, refundSettledAt: expect.any(Date), updatedAt: expect.any(Date) },
+        where: { id: "o1", OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }, { refundedMinor: 0 }], ...claimWhere("re_1") },
+        data: { refundedMinor: 1000, refundSettledMinor: 1000, refundSettledAt: expect.any(Date), updatedAt: expect.any(Date), ...claimData("re_1") },
       },
     ]);
     expect(writes.some((w: any) => w.data.refundUnattributedAt)).toBe(false);
@@ -536,7 +548,7 @@ describe("charge.refunded", () => {
 
     const writes = db.orders.updateMany.mock.calls.map((c: any) => c[0]);
     expect(writes).toEqual([
-      { where: { id: "o2", OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }, { refundedMinor: 0 }] }, data: { refundedMinor: 30000, refundSettledMinor: 30000, refundSettledAt: expect.any(Date), updatedAt: expect.any(Date) } },
+      { where: { id: "o2", OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }, { refundedMinor: 0 }], ...claimWhere("re_1") }, data: { refundedMinor: 30000, refundSettledMinor: 30000, refundSettledAt: expect.any(Date), updatedAt: expect.any(Date), ...claimData("re_1") } },
     ]);
     expect(writes.some((w: any) => w.data.refundUnattributedAt)).toBe(false);
   });
@@ -563,7 +575,7 @@ describe("charge.refunded", () => {
     const onO2 = writes.filter((w: any) => w.where?.id === "o2");
     // The figure, then the status: the second write is the one that carries the fix.
     expect(onO2).toHaveLength(2);
-    expect(onO2[0].data).toEqual({ refundedMinor: 40000, refundSettledMinor: 40000, refundSettledAt: expect.any(Date), updatedAt: expect.any(Date) });
+    expect(onO2[0].data).toEqual({ refundedMinor: 40000, refundSettledMinor: 40000, refundSettledAt: expect.any(Date), updatedAt: expect.any(Date), ...claimData("re_1") });
     expect(onO2[1]).toEqual({
       where: {
         id: "o2",
@@ -623,7 +635,7 @@ describe("charge.refunded", () => {
     const writes = db.orders.updateMany.mock.calls.map((c: any) => c[0]);
     const onO1 = writes.filter((w: any) => w.where?.id === "o1");
     expect(onO1).toHaveLength(1);
-    expect(onO1[0].data).toEqual({ refundedMinor: 10000, refundSettledMinor: 10000, refundSettledAt: expect.any(Date), updatedAt: expect.any(Date) });
+    expect(onO1[0].data).toEqual({ refundedMinor: 10000, refundSettledMinor: 10000, refundSettledAt: expect.any(Date), updatedAt: expect.any(Date), ...claimData("re_1") });
   });
 
   it("splits a partial refund that names no order in proportion to the orders", async () => {
@@ -641,8 +653,8 @@ describe("charge.refunded", () => {
 
     const writes = db.orders.updateMany.mock.calls.map((c: any) => c[0]);
     expect(writes).toEqual([
-      { where: { id: "o1", OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }, { refundedMinor: 0 }] }, data: { refundedMinor: 15000, refundSettledMinor: 15000, refundSettledAt: expect.any(Date), updatedAt: expect.any(Date) } },
-      { where: { id: "o2", OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }, { refundedMinor: 0 }] }, data: { refundedMinor: 15000, refundSettledMinor: 15000, refundSettledAt: expect.any(Date), updatedAt: expect.any(Date) } },
+      { where: { id: "o1", OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }, { refundedMinor: 0 }], ...claimWhere("re_1") }, data: { refundedMinor: 15000, refundSettledMinor: 15000, refundSettledAt: expect.any(Date), updatedAt: expect.any(Date), ...claimData("re_1") } },
+      { where: { id: "o2", OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }, { refundedMinor: 0 }], ...claimWhere("re_1") }, data: { refundedMinor: 15000, refundSettledMinor: 15000, refundSettledAt: expect.any(Date), updatedAt: expect.any(Date), ...claimData("re_1") } },
     ]);
     const message = db.notifications.create.mock.calls.map((c: any) => c[0].data.message).join(" ");
     expect(message).toContain("recorded across order o1, o2");

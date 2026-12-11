@@ -627,6 +627,22 @@ model orders {
   // put into a behaviour nobody measured. Written, never migrated: Mongo stores it on
   // the next write of the row, and nothing backfills it.
   refundSettledBaseMinor  Int?
+  // The refunds the settled marker above currently counts, and the refunds the provider has
+  // reported failed. The marker is the money that moved, and until these two columns there
+  // was no way to say which refunds made it up: it only ever rose, and a refund the provider
+  // later failed kept counting as money that moved with nothing able to take it back.
+  //
+  // Every move is a claim on one refund id rather than on an event that says failed, so the
+  // two writes cannot both land for the same refund: the raise matches only a row whose
+  // settled ids and failed ids both lack the id, and the lower matches only a row whose
+  // settled ids carry it. A failure that arrives before its raise leaves the tombstone and
+  // the raise then refuses; a raise that arrives first is claimed and can be pulled back.
+  //
+  // A row written before these columns has an empty settled list, which says "this marker
+  // counts refunds I cannot name" - so a failure never lowers it. That is the honest
+  // reading of a row whose marker predates the ids, not a gap to be guessed at.
+  refundSettledIds        String[]
+  refundFailedIds         String[]
   // The platform's cut of this order's card payment, in minor units, as it was
   // recorded when the payment intent was minted (application_fee_amount while the
   // charge carried one; the platform's own commission on the order after the

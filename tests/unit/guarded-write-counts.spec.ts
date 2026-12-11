@@ -305,7 +305,7 @@ beforeEach(() => {
   // module import resolves against before a describe installs its own.
   mockProcessRefund.mockResolvedValue({ refunded: true, message: "ok" });
   mockRefundAlreadyIssued.mockResolvedValue("not-issued");
-  mockRefundState.mockResolvedValue("none");
+  mockRefundState.mockResolvedValue({ state: "none", refundIds: [] });
 });
 
 // ─── Row 596: settlePendingRefund ───────────────────────────────────────────
@@ -360,7 +360,7 @@ const settleDeps = (overrides: any = {}) => {
     db,
     prisma: db.client,
     refundAlreadyIssued: jest.fn().mockResolvedValue("not-issued"),
-    refundStateAtProvider: jest.fn().mockResolvedValue("none"),
+    refundStateAtProvider: jest.fn().mockResolvedValue({ state: "none", refundIds: [] }),
     processRefund: jest.fn().mockResolvedValue({ refunded: true, message: "issued" }),
     logger: { info: jest.fn(), warning: jest.fn(), error: jest.fn() },
     ...overrides,
@@ -416,7 +416,7 @@ describe("row 596, second half: the reconciled-refund log follows the same count
   const reconciledDeps = () =>
     settleDeps({
       refundAlreadyIssued: jest.fn().mockResolvedValue("issued"),
-      refundStateAtProvider: jest.fn().mockResolvedValue("succeeded"),
+      refundStateAtProvider: jest.fn().mockResolvedValue({ state: "succeeded", refundIds: [] }),
     });
 
   it("does not log a reconciliation this run did not write", async () => {
@@ -426,7 +426,7 @@ describe("row 596, second half: the reconciled-refund log follows the same count
     const deps = reconciledDeps();
     deps.refundStateAtProvider.mockImplementation(async () => {
       deps.db.setRows("orders", [{ ...deps.db.rows.orders[0], refundStatus: "refunded" }]);
-      return "succeeded";
+      return { state: "succeeded", refundIds: [] };
     });
 
     const result = await settlePendingRefund(refundOrder(), deps);

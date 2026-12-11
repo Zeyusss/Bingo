@@ -168,8 +168,34 @@ const orderRows = (rows: Record<string, any>[]) => {
       }
     }
     const ors = where.OR ?? (Array.isArray(where.AND) ? where.AND.flatMap((c: any) => c.OR ?? []) : null);
-    if (ors && !ors.some((arm: any) => armMatches(row, arm))) return false;
+    if (ors && ors.length > 0 && !ors.some((arm: any) => armMatches(row, arm))) return false;
+    // The id claim, which is one condition under each NOT inside an AND: a row carrying an id
+    // that is already counted, or already reported failed, must not match. Evaluated rather
+    // than ignored - a fake that skipped this would let the claim be dropped without a case
+    // noticing, which is the shape this suite exists to refuse.
+    const clauses = [
+      where.NOT,
+      ...(Array.isArray(where.AND) ? where.AND.flatMap((c: any) => c.NOT ?? []) : []),
+    ];
+    for (const clause of clauses) {
+      const nots = Array.isArray(clause) ? clause : clause ? [clause] : [];
+      for (const one of nots) if (listMatches(row, one)) return false;
+    }
     return true;
+  };
+
+  /** Whether one list condition holds on the row: `has` or `hasSome` over an array column. */
+  const listMatches = (row: any, cond: any): boolean => {
+    const [field, filter] = Object.entries(cond ?? {})[0] ?? [];
+    if (!field) return false;
+    const held: string[] = Array.isArray(row[field]) ? row[field] : [];
+    if (filter && typeof filter === "object" && "hasSome" in (filter as any)) {
+      return ((filter as any).hasSome as string[]).some((id) => held.includes(id));
+    }
+    if (filter && typeof filter === "object" && "has" in (filter as any)) {
+      return held.includes((filter as any).has);
+    }
+    return false;
   };
 
   const apply = (row: any, data: any) => {
@@ -316,8 +342,19 @@ describe("a provider refund on an order that already carries the money", () => {
     // The figure is not written again: the row already holds this money as the
     // decision's reservation, so the write is the marker's alone.
     expect(onO1[0].data.refundedMinor).toBeUndefined();
-    // Guarded on the figure the plan was built from, like every other write here.
-    expect(onO1[0].where).toEqual({ id: "o1", refundedMinor: 30000 });
+    // Guarded on the figure the plan was built from, like every other write here, and on the
+    // refund's own id: an id already counted or already reported failed cannot be counted
+    // again. Prisma's list filters have no `not`, so the refusal is one top-level NOT.
+    expect(onO1[0].where).toEqual({
+      id: "o1",
+      refundedMinor: 30000,
+      AND: [
+        { NOT: [{ refundSettledIds: { hasSome: ["re_1"] } }] },
+        { NOT: [{ refundFailedIds: { hasSome: ["re_1"] } }] },
+      ],
+    });
+    // And the id rides the same write as the marker it explains.
+    expect(onO1[0].data.refundSettledIds).toEqual({ push: ["re_1"] });
     // The reservation is not added to, and a case owns this row until a person
     // settles it, so its status is not this handler's to move.
     expect(rows.o1.refundedMinor).toBe(30000);

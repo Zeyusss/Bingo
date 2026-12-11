@@ -103,22 +103,27 @@ export const refundRecord = (refunded: boolean, total?: number | null) => ({
  * existed reads low until the one-off pass, which is stated in the change rather than
  * papered over with a total nothing on the row supports.
  *
- * The marker only goes up. Nothing in the tree lowers it as of this commit, and the reason
- * that is true is not a type or a guard: it is that the one fact which would justify
- * lowering it does not reach us. That fact is the provider saying a refund this row counted
- * as moved did not move, and no event here reports it. The charge.refunded webhook
- * classifies a failed or canceled refund as `not_moved` (reconciliation-queue.ts:174) only
- * to withhold the full-refund gate (orders.ts:2253), and a refund that succeeded does not
- * later read as failed or canceled. A chargeback is not that fact either: the buyer kept the
- * money and the platform is out it, so the marker stands and chargebackLostMinor is the loss
- * record. And a refund status of "unverified" is a question about the money rather than an
- * answer about it: it may not lower the marker, and neither may the decision or the hand
- * payout that supersedes such a row.
+ * The marker rises and falls, and every move is a claim on one refund id. A card refund
+ * starts as succeeded and can transition to failed minutes later - the sentence that used to
+ * sit here said a refund that succeeded does not later read as failed, and that is false for
+ * every refund this platform creates, because it configures cards only. So the columns that
+ * say which refunds the marker counts (`refundSettledIds`) and which ones the provider
+ * reported failed (`refundFailedIds`) are what make a lowering possible without lowering the
+ * same refund twice: the raise matches only a row that carries the id in neither list, and
+ * the lower (`lowerSettledMarkerForFailedRefund` below) matches only a row that carries it in
+ * the settled list.
  *
- * So the site that lowers it, if one is ever added, has to be the site that learns from the
- * provider that the money did not move - guarded on the value it read, floored at zero and
- * idempotent, the way releaseRefundedMinor guards the committed figure it takes back. A
- * decrement anywhere else subtracts money that was never added, and it looks like the fix.
+ * What the two lists cannot do is describe a row written before they existed: its settled
+ * list is empty, which reads as "this marker counts refunds I cannot name", so a failure
+ * never lowers it. And the marker is briefly too high between the provider failing a refund
+ * and the event arriving - minutes, not milliseconds - which the reconciliation sweep is the
+ * backstop for. Neither of those is atomicity, and the change says so rather than claiming
+ * it.
+ *
+ * A chargeback is still not this fact: the buyer kept the money and the platform is out it,
+ * so the marker stands and chargebackLostMinor is the loss record. And a refund status of
+ * "unverified" is a question about the money rather than an answer about it: it may not lower
+ * the marker, and neither may the decision or the hand payout that supersedes such a row.
  */
 export const settledMarkerFor = (input: {
   currentMarker: number | null | undefined;
@@ -126,18 +131,111 @@ export const settledMarkerFor = (input: {
   amountMovedMinor: number;
   committedTotalAfterMinor: number;
   now: Date;
+  /**
+   * The provider refunds this raise counts, when the caller knows them.
+   *
+   * A list rather than one id because a single write can count money from more than one
+   * refund: the charge.refunded allocation branch records what the refund list placed on an
+   * order, and that list can carry several refunds. Each id is then pulled by its own
+   * failure, with that refund's own amount, so a failure of one of them lowers exactly the
+   * money that one moved.
+   *
+   * Optional, and a site that passes none behaves exactly as it did: the three callers whose
+   * money a provider refund cannot reverse (the admin clear of an unattributed refund, the
+   * hand payout, the hand-payout remainder) have no ids to name and must not invent any.
+   */
+  refundIds?: string[] | null;
 }): Record<string, unknown> => {
+  // The id rides the same write as the figure it describes: a marker that moved without its
+  // id, or an id recorded for money that did not move, is the pair drifting apart.
+  const ids = (input.refundIds ?? []).filter((id): id is string => typeof id === "string" && id.length > 0);
+  const idClaim = ids.length > 0 ? { refundSettledIds: { push: ids } } : {};
   if (input.currentMarker === null || input.currentMarker === undefined) {
     return {
       refundSettledMinor:
         input.statusBefore === "refunded" ? input.committedTotalAfterMinor : input.amountMovedMinor,
       refundSettledAt: input.now,
+      ...idClaim,
     };
   }
   return {
     refundSettledMinor: { increment: input.amountMovedMinor },
     refundSettledAt: input.now,
+    ...idClaim,
   };
+};
+
+/**
+ * Take one refund's money back off the settled marker, because the provider reported that
+ * refund failed.
+ *
+ * The shape is `releaseRefundedMinor`'s, and for the same reason: the figure is read inside
+ * the caller's transaction, the write is a compare-and-set on the value that was read, and a
+ * second delivery of the same failure finds nothing to take. What it does NOT do is
+ * decrement. A decrement cannot express the floor, and money that was never added must not be
+ * subtracted - the tombstone (`refundFailedIds`) is written in the same update as the figure,
+ * so the two cannot disagree about which refund this write was about.
+ *
+ * A row whose settled list does not carry the id is refused with `nothing_to_release`, which
+ * covers three different truths the caller does not need to tell apart: the refund never
+ * raised, it was already lowered, or the marker predates the ids and cannot say what it
+ * counted. The last one is why an absent list is never treated as "all refunds".
+ */
+export const lowerSettledMarkerForFailedRefund = async (input: {
+  tx: any;
+  orderId: string;
+  refundId: string;
+  amountMinor: number;
+  now?: Date;
+}): Promise<
+  | { ok: true; settledMinor: number }
+  | { ok: false; reason: "nothing_to_release" }
+  | { ok: false; reason: "conflict" }
+> => {
+  const fresh = await input.tx.orders.findUnique({
+    where: { id: input.orderId },
+    select: { refundSettledMinor: true, refundSettledIds: true, refundFailedIds: true },
+  });
+  // No row is not a row with no ids: there is nothing to lower and nothing to tombstone, and a
+  // refund whose metadata names a session key rather than an order lands here. Said as the same
+  // refusal the caller already handles, so a Stripe retry of it stays a no-op.
+  if (!fresh) return { ok: false, reason: "nothing_to_release" };
+  const settledIds: string[] = Array.isArray(fresh.refundSettledIds) ? fresh.refundSettledIds : [];
+  if (!settledIds.includes(input.refundId)) {
+    // The tombstone is written even though there is no money to take off, because the two
+    // lists answer different questions: the settled list is about the money this row counts,
+    // and the failed list is about the refund. A refund the provider failed before it raised
+    // must never raise afterwards - that is what the raise's own refusal reads - and a row
+    // that stayed silent here would let the next charge.refunded or sweep count it.
+    //
+    // Its own guarded write, so a redelivery of the failure adds nothing, and it touches no
+    // figure: the marker is left exactly where the row had it.
+    const failedIds: string[] = Array.isArray(fresh.refundFailedIds) ? fresh.refundFailedIds : [];
+    if (!failedIds.includes(input.refundId)) {
+      await input.tx.orders.updateMany({
+        where: { id: input.orderId, NOT: [{ refundFailedIds: { has: input.refundId } }] },
+        data: { refundFailedIds: { push: input.refundId }, updatedAt: input.now ?? new Date() },
+      });
+    }
+    return { ok: false, reason: "nothing_to_release" };
+  }
+  const marker = Math.max(0, Math.round(Number(fresh?.refundSettledMinor ?? 0)));
+  const lowered = Math.max(0, marker - Math.max(0, Math.round(input.amountMinor)));
+  const written = await input.tx.orders.updateMany({
+    where: {
+      id: input.orderId,
+      refundSettledMinor: marker,
+      refundSettledIds: { has: input.refundId },
+    },
+    data: {
+      refundSettledMinor: lowered,
+      refundSettledIds: { pull: input.refundId },
+      refundFailedIds: { push: input.refundId },
+      updatedAt: input.now ?? new Date(),
+    },
+  });
+  if ((written?.count ?? 0) === 0) return { ok: false, reason: "conflict" };
+  return { ok: true, settledMinor: lowered };
 };
 
 /**
@@ -267,6 +365,11 @@ export const recordRefundedMinor = async (input: {
    * payable again; `overTotal` says it went past the order, for the caller to log.
    */
   moneyMoved?: boolean;
+  /**
+   * The provider refund this record counts. Only the settle caller passes one; a decision or
+   * a manual clear has no provider refund behind it and must not name one.
+   */
+  refundId?: string | null;
 }): Promise<RefundedMinorOutcome> => {
   const fresh = await input.tx.orders.findUnique({
     where: { id: input.orderId },
@@ -321,6 +424,20 @@ export const recordRefundedMinor = async (input: {
       ...(unset
         ? { OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }] }
         : { refundedMinor: alreadyRefunded }),
+      // Same rule as the raise: an id already counted or already failed cannot be counted
+      // again, and a site that names no id is untouched.
+      ...(input.refundId
+        ? {
+            // One NOT per list, each wrapping a single condition. The engine's meaning for an
+            // array under NOT - "none of these" or "not all of these" - decides whether a row
+            // whose id is only in the failed list still matches; a single-object NOT reads the
+            // same under either, so the claim cannot depend on the answer.
+            AND: [
+              { NOT: [{ refundSettledIds: { has: input.refundId } }] },
+              { NOT: [{ refundFailedIds: { has: input.refundId } }] },
+            ],
+          }
+        : {}),
     },
     data: {
       // An increment, never an assignment: it can only add to what the order has
@@ -336,6 +453,7 @@ export const recordRefundedMinor = async (input: {
             amountMovedMinor: input.amountMinor,
             committedTotalAfterMinor: alreadyRefunded + committedMinor,
             now: new Date(),
+            refundIds: input.refundId ? [input.refundId] : undefined,
           })
         : {}),
       updatedAt: new Date(),
@@ -435,6 +553,8 @@ export const raiseRefundedMinorToTotal = async (input: {
   totalMinor: number;
   /** Extra conditions that must still hold, such as the status the caller read. */
   guard?: Record<string, unknown>;
+  /** The provider refunds this raise counts; the write refuses ids already counted or failed. */
+  refundIds?: string[] | null;
 }): Promise<{ ok: true; refundedTotal: number } | { ok: false; reason: "conflict" }> => {
   const fresh = await input.tx.orders.findUnique({
     where: { id: input.orderId },
@@ -455,6 +575,16 @@ export const raiseRefundedMinorToTotal = async (input: {
         unset
           ? { OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }] }
           : { refundedMinor: recorded },
+        // The refusal is on the ids, never on the figure: a raise that refused because the
+        // marker looked wrong would block a legitimate refund, while one that refuses
+        // because this refund was already counted or already reported failed is the only
+        // refusal that means anything.
+        ...((input.refundIds ?? []).length > 0
+          ? [
+              { NOT: { refundSettledIds: { hasSome: input.refundIds as string[] } } },
+              { NOT: { refundFailedIds: { hasSome: input.refundIds as string[] } } },
+            ]
+          : []),
       ],
     },
     data: {
@@ -471,6 +601,7 @@ export const raiseRefundedMinorToTotal = async (input: {
         amountMovedMinor: differenceMinor,
         committedTotalAfterMinor: input.totalMinor,
         now: new Date(),
+        refundIds: input.refundIds ?? undefined,
       }),
       updatedAt: new Date(),
     },
@@ -647,6 +778,12 @@ export const settledRefundRecord = (
     refundSettledMinor?: number | null;
   },
   now: Date = new Date(),
+  /**
+   * The provider refunds this record counts, when the caller knows them. The data it returns
+   * carries them; the caller's own where has to refuse them too, which is why this is a
+   * parameter rather than something the returned object can enforce on its own.
+   */
+  refundIds?: string[],
 ) => {
   const committedMinor = orderTotalMinor(order.total);
   const settledBeforeMinor = Math.max(0, Math.round(Number(order.refundSettledMinor ?? 0)));
@@ -660,6 +797,7 @@ export const settledRefundRecord = (
       amountMovedMinor: Math.max(0, committedMinor - settledBeforeMinor),
       committedTotalAfterMinor: committedMinor,
       now,
+      refundIds,
     }),
     refundSettledBaseMinor: 0,
   };

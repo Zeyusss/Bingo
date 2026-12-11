@@ -58,6 +58,7 @@ import {
 import {
   isDuplicateKey,
   isWriteConflict,
+  lowerSettledMarkerForFailedRefund,
   orderTotalMinor,
   raiseRefundedMinorToTotal,
   refundRecord,
@@ -1218,6 +1219,10 @@ export const createOrder = async (
           // The Paymob arm and a row with no paymentIntentId answer with manual: no
           // machine will send that refund, and a person has to move the money.
           let refundManual = false;
+          // The provider's own id for the refund this arm issued, when it named one. It goes
+          // into each order's settled record so a refund the provider later fails can take
+          // its money back off the marker; see the note where it is passed.
+          let refundId: string | undefined;
           try {
             const { processRefund } = require("../../utils/processRefund");
             const result = await processRefund({
@@ -1234,6 +1239,7 @@ export const createOrder = async (
             refunded = result?.refunded === true;
             refundPending = result?.pending === true;
             refundManual = result?.manual === true;
+            refundId = typeof result?.refundId === "string" ? result.refundId : undefined;
           } catch (refundError: any) {
             logger.error(
               `Replaced-session refund failed for session ${sessionId} (payment ${paymentIntent.id}): ${refundError?.message}`
@@ -1257,6 +1263,14 @@ export const createOrder = async (
           // Each order is claimed on its own current status; only the run that
           // wins releases stock, and only for an order still holding it.
           const releasedItems: Array<{ productId: string; quantity: number }> = [];
+          // The provider refunds the settled record counts, and only where the refund is this
+          // order's own money. The lower a failed refund runs subtracts the refund's own
+          // amount, so on a session refund that covers several orders that amount is not one
+          // order's share and the id is left off: the marker then stands on those rows, which
+          // the reconciliation sweep is the backstop for. On a one-order session the two
+          // figures are the same refund and the id goes on.
+          const refundIdsForRecord =
+            orders.length === 1 && refundId ? [refundId] : undefined;
           // The orders whose refund record this run actually wrote. Their seller
           // ledger entries are written below, from the order's own record rather
           // than from the refund result, so a refund that settled here cannot sit
@@ -1280,7 +1294,9 @@ export const createOrder = async (
                   // with the status it settles: without it the row says the refund
                   // settled and cannot say how much moved, and a hand payout on it is
                   // refused as unprovable rather than priced.
-                  ...(refunded ? settledRefundRecord(order) : refundRecord(refunded, order.total)),
+                  ...(refunded
+                    ? settledRefundRecord(order, new Date(), refundIdsForRecord)
+                    : refundRecord(refunded, order.total)),
                   paymentIntentId: paymentIntent.id,
                 },
               },
@@ -1331,7 +1347,9 @@ export const createOrder = async (
                 status: "Cancelled",
                 // Same pair as the claim above, for the order the cron abandoned
                 // between the read and that claim.
-                ...(refunded ? settledRefundRecord(order) : refundRecord(refunded, order.total)),
+                ...(refunded
+                  ? settledRefundRecord(order, new Date(), refundIdsForRecord)
+                  : refundRecord(refunded, order.total)),
                 paymentIntentId: paymentIntent.id,
               },
             });
@@ -1396,6 +1414,9 @@ export const createOrder = async (
         // Same as the replaced-session arm: manual means a person moves the money,
         // and the email must not promise a retry.
         let refundManual = false;
+        // The provider's own id for the refund this arm issued, when it named one. Same use
+        // as the replaced-session arm above.
+        let refundId: string | undefined;
         try {
           const { processRefund } = require("../../utils/processRefund");
           const result = await processRefund({
@@ -1407,6 +1428,7 @@ export const createOrder = async (
           refunded = result?.refunded === true;
           refundPending = result?.pending === true;
           refundManual = result?.manual === true;
+          refundId = typeof result?.refundId === "string" ? result.refundId : undefined;
         } catch (refundError: any) {
           logger.error(
             `Seller-unavailable refund failed for session ${sessionId} (payment ${paymentIntent.id}): ${refundError?.message}`
@@ -1425,6 +1447,11 @@ export const createOrder = async (
         const releasedItems: Array<{ productId: string; quantity: number }> = [];
         // Same as the replaced-session arm: what this run recorded is synced here,
         // so the seller's reversal is written by the refund that settled it.
+        // Same rule as above: the id goes on a record only where the session has one order,
+        // because the lower subtracts the refund's own amount and a session refund's amount
+        // is not one order's share.
+        const refundIdsForRecord =
+          orders.length === 1 && refundId ? [refundId] : undefined;
         const claimedIds: string[] = [];
         for (const order of orders) {
           const claimedOrder = await withOrderEvent(
@@ -1443,7 +1470,9 @@ export const createOrder = async (
                 // The seller cannot fulfil and the provider has taken the money back:
                 // the marker rides the status, for the reason the replaced-session
                 // claim states above.
-                ...(refunded ? settledRefundRecord(order) : refundRecord(refunded, order.total)),
+                ...(refunded
+                  ? settledRefundRecord(order, new Date(), refundIdsForRecord)
+                  : refundRecord(refunded, order.total)),
                 paymentIntentId: paymentIntent.id,
               },
             },
@@ -2400,6 +2429,14 @@ export const createOrder = async (
         (refundsNow.length === 0 || movedRefundMinor >= Math.round(refundedMinor));
 
       if (settledInFull) {
+        // The refunds the charge says moved, and only those: an id recorded for a refund the
+        // provider has not settled would let a later failure take off money this raise never
+        // counted. They ride the raise because the money it records came from them, which is
+        // what makes a failure of one of them able to take that money back off.
+        const movedRefundIds = (refundsNow ?? [])
+          .filter((refund: any) => refundSettlementOf(refund) === "moved")
+          .map((refund: any) => String(refund?.id ?? ""))
+          .filter((id: string) => id.length > 0);
         // Every order on the payment was refunded in full, so each one's own total
         // is what it has refunded. The charge's figure is the sum across all of
         // them, and writing it on each order told every order it had refunded the
@@ -2439,6 +2476,7 @@ export const createOrder = async (
               guard: status === null
                 ? { OR: [{ refundStatus: null }, { refundStatus: { isSet: false } }] }
                 : { refundStatus: status },
+              refundIds: movedRefundIds,
             });
             if (!raised.ok) return { count: 0 };
             const marked = await tx.orders.updateMany({
@@ -2615,13 +2653,18 @@ export const createOrder = async (
         const rawRefundsForPlan = await readChargeRefundList(charge);
         const refundsForPlan = rawRefundsForPlan === null ? null : keepRefunds(rawRefundsForPlan);
         partialRefundEventId = refundEventIdOf(rawRefundsForPlan);
-        // A refund whose status is neither succeeded, failed nor canceled has not
-        // settled: Stripe counts it in amount_refunded as soon as it is created, so a
-        // figure it contributed is money on its way, not money back.
+        // The refunds whose money actually moved, read from the raw list rather than from the
+        // narrower one the plan was built from: a refund the plan could not keep still moved if
+        // the provider says it did, and both the marker's claim and the "this order is refunded
+        // in full" promotion below are questions about the money, not about what fitted the plan.
+        // A refund that is pending or requires_action has not moved - Stripe counts it in
+        // amount_refunded as soon as it is created, so a figure it contributed is money on its
+        // way, not money back - and neither has one that failed or was canceled.
         const settledRefundIds = new Set(
           (rawRefundsForPlan ?? [])
-            .filter((refund: any) => !refundIsUnsettled(refund))
+            .filter((refund: any) => refund?.status === "succeeded")
             .map((refund: any) => String(refund?.id ?? ""))
+            .filter((id: string) => id.length > 0)
         );
         const asPlanInput = (orders: typeof refundedOrders) =>
           orders.map((order) => ({
@@ -2714,9 +2757,15 @@ export const createOrder = async (
           unrecordedMinor = toWrite.reduce((sum, entry) => sum + entry.allocation.addedMinor, 0);
           addedNoFigure = toWrite.every((entry) => entry.allocation.addedMinor === 0);
           for (const { allocation, movedMinor } of toWrite) {
+            // Only the refunds this allocation placed, and only those the provider says moved.
+            // Only the refunds this allocation placed and the provider says moved: an id
+            // recorded for one that failed would let a later failure subtract money this order
+            // never counted, and the floor would not catch it because the marker is high for
+            // other reasons.
+            const claimedIds = allocation.refundIds.filter((id: string) => settledRefundIds.has(id));
             const written = await prisma.orders.updateMany({
-              where:
-                allocation.alreadyMinor === 0
+              where: {
+                ...(allocation.alreadyMinor === 0
                   ? {
                       id: allocation.orderId,
                       // Prisma on Mongo does not match a plain 0 against a field
@@ -2728,7 +2777,24 @@ export const createOrder = async (
                         { refundedMinor: 0 },
                       ],
                     }
-                  : { id: allocation.orderId, refundedMinor: allocation.alreadyMinor },
+                  : { id: allocation.orderId, refundedMinor: allocation.alreadyMinor }),
+                // The claim, on the ids this allocation placed and the provider says moved:
+                // an id already counted or already failed cannot be counted again, which is
+                // what makes a redelivered charge.refunded write nothing.
+                // Prisma's list filters have no `not`, so the refusal is a top-level NOT:
+                // an id already counted, or already reported failed, cannot be counted again.
+                ...(claimedIds.length > 0
+                  ? {
+                      // One NOT per list, each wrapping a single condition: an array under NOT
+                      // reads differently depending on how the engine means it, and a
+                      // single-object NOT does not.
+                      AND: [
+                        { NOT: [{ refundSettledIds: { hasSome: claimedIds } }] },
+                        { NOT: [{ refundFailedIds: { hasSome: claimedIds } }] },
+                      ],
+                    }
+                  : {}),
+              },
               data: {
                 // The figure, and only on the allocation that adds one: a write that adds
                 // nothing is here for the marker alone, because its figure already holds
@@ -2746,6 +2812,7 @@ export const createOrder = async (
                   amountMovedMinor: movedMinor,
                   committedTotalAfterMinor: allocation.targetMinor,
                   now: new Date(),
+                  refundIds: claimedIds,
                 }),
                 updatedAt: new Date(),
               },
@@ -3395,6 +3462,73 @@ export const createOrder = async (
         );
       }
       await redis.set(`stripe-event:${event.id}`, 'processed', 'EX', 86400);
+      return res.status(200).json({ received: true });
+    }
+
+    // A refund the provider created as succeeded can fail minutes later: every refund this
+    // platform issues is a card refund, and a card refund starts as succeeded and can move to
+    // failed or canceled afterwards. Nothing in this tree consumed refund.failed or
+    // refund.updated, so the order's settled marker kept counting money that never arrived,
+    // and every reader that prices money-that-moved off it was wrong for that order - the hand
+    // payout's own price (caseHandRefundPrice) and the seller's revenue among them.
+    //
+    // This arm takes that refund's money back off the marker and touches nothing else. The
+    // order's status is deliberately left alone: "refunded" is the decision a person or a case
+    // recorded, the marker is the column that says how much of it really moved, and moving the
+    // status here would tell the buyer a person is now paying them by hand - a different
+    // change, with its own copy, its own queue and its own notifications.
+    //
+    // A payload whose status is succeeded writes nothing here, and that is not a gap: the money
+    // of a refund that settles already has an owner - charge.refunded allocates it, per order,
+    // from the charge's own refund list, and the reconciliation sweep records it from the
+    // provider's answer. Raising from this payload would be a third, cruder allocation: its
+    // amount is the refund's, which on a session refund covering several orders is not one
+    // order's share, and on a partial refund is not the order's total.
+    if (eventType === "refund.failed" || eventType === "refund.updated") {
+      const refund = event.data.object as any;
+      const refundId = String(refund?.id ?? "");
+      // The payload's status decides, not the event's name: refund.updated carries a success
+      // as often as a failure, and a failure can arrive under either name.
+      const refundStatus = String(refund?.status ?? "");
+      const failed = refundStatus === "failed" || refundStatus === "canceled";
+      // The order the refund was issued for, stamped into the refund's metadata by
+      // processRefund. A refund with no order on it names no row to touch, and a session
+      // refund stamps a session key rather than an order id, which matches no row either.
+      const refundOrderId =
+        typeof refund?.metadata?.orderId === "string" ? refund.metadata.orderId : "";
+      if (failed && refundId && refundOrderId) {
+        const amountMinor = Math.max(0, Math.round(Number(refund?.amount ?? 0)));
+        type Lowered = Awaited<ReturnType<typeof lowerSettledMarkerForFailedRefund>>;
+        let outcome: Lowered | null = null;
+        // Two attempts, and only for a lost claim: a conflict is another writer landing on the
+        // same row at the same moment, and the second read sees what the winner committed.
+        for (let attempt = 1; attempt <= 2; attempt += 1) {
+          outcome = await prisma.$transaction((tx: any) =>
+            lowerSettledMarkerForFailedRefund({ tx, orderId: refundOrderId, refundId, amountMinor }),
+          );
+          if (outcome.ok || outcome.reason !== "conflict") break;
+        }
+        if (outcome?.ok) {
+          logger.warning(
+            `Stripe refund ${refundId} is ${refundStatus} after it was counted as settled: order ${refundOrderId} no longer counts ${amountMinor} minor units as settled and now records ${outcome.settledMinor}.`,
+          );
+        } else if (outcome?.reason === "nothing_to_release") {
+          // Three truths, none of them an error: the refund never raised this order's marker,
+          // it was already lowered, or the row predates the id lists and cannot say what it
+          // counted. Said at info, because a redelivery of a failure lands here by design.
+          logger.info(
+            `Stripe refund ${refundId} is ${refundStatus} and order ${refundOrderId} records no settled money for it; nothing was lowered.`,
+          );
+        } else {
+          // A claim that could not be won in two attempts is not an answer about this refund.
+          // Throwing hands the event back to Stripe, whose retry is safe: the lower is a claim
+          // on the refund's own id, so a retry of a lowering that did land finds nothing.
+          throw new Error(
+            `Could not lower the settled marker of order ${refundOrderId} for refund ${refundId}: another write kept winning the row.`,
+          );
+        }
+      }
+      await redis.set(`stripe-event:${event.id}`, "processed", "EX", 86400);
       return res.status(200).json({ received: true });
     }
 
@@ -5979,15 +6113,21 @@ export const settleManualOrderRefund = async (
       // told not to, because left on it issued a fresh refund for an intent whose
       // attempts had all failed - real money, no ledger row, on exactly the rows
       // this question exists for.
-      const { refundStateAtProvider } = require("../../utils/processRefund");
+      const { refundAtProvider } = require("../../utils/processRefund");
       let providerState: "succeeded" | "inflight" | "none" | "unknown" = "unknown";
+      // The provider's own ids for the refunds that answer was decided from. They ride the
+      // raise below, so a refund the provider later fails can take its money back off the
+      // marker instead of staying counted as settled for ever.
+      let providerRefundIds: string[] = [];
       try {
-        providerState = await refundStateAtProvider({
+        const reading = await refundAtProvider({
           id: order.id,
           paymentMethod: order.paymentMethod,
           paymentIntentId: order.paymentIntentId,
           total: order.total,
         });
+        providerState = reading.state;
+        providerRefundIds = reading.refundIds;
       } catch {
         // Unknown is not "no": nothing is recorded on a guess.
         providerState = "unknown";
@@ -6016,6 +6156,7 @@ export const settleManualOrderRefund = async (
             orderId,
             totalMinor: orderTotalMinor(order.total),
             guard: { refundStatus: order.refundStatus as string },
+            refundIds: providerRefundIds,
           });
           if (!raised.ok) return null;
           const marked = await tx.orders.updateMany({

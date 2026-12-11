@@ -112,6 +112,15 @@ const WHERE_OPERATORS = [
   "contains",
   "startsWith",
   "endsWith",
+  // Scalar-list filters. A refund id lives in an array column, and the claim that a failure
+  // has not already been taken off is `has` on one list and a NOT around `has` on the other,
+  // so a double that refused these made the whole lowering impossible to drive against a
+  // where that means anything. A row whose column is absent answers `false` to `has`, which
+  // is what Prisma on Mongo does and the reason the refusals are written the way they are.
+  "has",
+  "hasSome",
+  "hasEvery",
+  "isEmpty",
 ] as const;
 
 /** `mode: "insensitive"` modifies the string filters above; it is not an operator. */
@@ -329,6 +338,12 @@ export const prismaDouble = (
           if (c.isSet !== set) return false;
         }
         if ("equals" in c && value !== c.equals) return false;
+        if ("has" in c && !(Array.isArray(value) && value.includes(c.has))) return false;
+        if ("hasSome" in c && !(Array.isArray(value) && (c.hasSome as any[]).some((one) => value.includes(one))))
+          return false;
+        if ("hasEvery" in c && !(Array.isArray(value) && (c.hasEvery as any[]).every((one) => value.includes(one))))
+          return false;
+        if ("isEmpty" in c && ((Array.isArray(value) ? value.length : 0) === 0) !== Boolean(c.isEmpty)) return false;
         if ("not" in c && value === c.not) return false;
         if ("lt" in c && !(value < c.lt)) return false;
         if ("lte" in c && !(value <= c.lte)) return false;

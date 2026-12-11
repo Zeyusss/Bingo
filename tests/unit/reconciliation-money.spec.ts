@@ -30,7 +30,7 @@ describe("refundOutcome", () => {
   });
 
   it("closes it when the provider shows the refund the order does not know about", () => {
-    const outcome = refundOutcome(order(), { state: "succeeded" });
+    const outcome = refundOutcome(order(), { state: "succeeded", refundIds: [] });
 
     expect(outcome.kind).toBe("refunded_in_full");
     if (outcome.kind !== "refunded_in_full") throw new Error("unreachable");
@@ -58,7 +58,7 @@ describe("refundOutcome", () => {
     expect(outcome.reason).toBe("unknown_amount");
     // The provider saying "refunded" is not proof of the amount either when
     // there is no total to compare it with.
-    expect(refundOutcome(order({ total: null }), { state: "succeeded" }).kind).toBe("refused");
+    expect(refundOutcome(order({ total: null }), { state: "succeeded", refundIds: [] }).kind).toBe("refused");
     // An order with no total and nothing refunded is untouched, and completes.
     expect(refundOutcome(order({ total: null }), { state: "none" }).kind).toBe("none");
   });
@@ -283,7 +283,7 @@ describe("refundOutcome", () => {
   });
 
   it("refuses while a refund is in flight at the provider", () => {
-    const outcome = refundOutcome(order(), { state: "inflight" });
+    const outcome = refundOutcome(order(), { state: "inflight", refundIds: [] });
     expect(outcome.kind).toBe("refused");
     if (outcome.kind !== "refused") throw new Error("unreachable");
     expect(outcome.completionRefusal).toMatch(/in flight/);
@@ -384,6 +384,7 @@ describe("refundOutcome", () => {
   it("states the provider's figure when the money came back in part", async () => {
     const outcome = refundOutcome(order(), {
       state: "partial",
+      refundIds: [],
       settledMinor: 10000,
       liveMinor: 10000,
       expectedMinor: 30000,
@@ -401,6 +402,7 @@ describe("refundOutcome", () => {
   it("separates what is back from what is still moving when both are under the share", async () => {
     const outcome = refundOutcome(order(), {
       state: "partial",
+      refundIds: [],
       settledMinor: 10000,
       liveMinor: 15000,
       expectedMinor: 30000,
@@ -413,6 +415,7 @@ describe("refundOutcome", () => {
   it("says a refund under the share is still moving when none of it has paid out", async () => {
     const outcome = refundOutcome(order(), {
       state: "partial",
+      refundIds: [],
       settledMinor: 0,
       liveMinor: 10000,
       expectedMinor: 30000,

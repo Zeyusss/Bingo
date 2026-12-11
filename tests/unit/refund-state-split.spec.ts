@@ -67,6 +67,7 @@ import {
   refundAlreadyIssued,
   refundReadingAtProvider,
   refundStateAtProvider,
+  refundAtProvider,
 } from "../../apps/order-service/src/utils/processRefund";
 import { settlePendingRefund } from "../../apps/order-service/src/jobs/order-lifecycle.job";
 
@@ -121,7 +122,9 @@ const makeDeps = (overrides: any = {}) => {
     // The real checks, not mocks: the bug was in how the two answers were
     // combined, so the combination is what these tests run.
     refundAlreadyIssued,
-    refundStateAtProvider,
+    // The sweep reads the state with the refund ids it was decided from; the flattened reader
+    // below is what every other caller asks.
+    refundStateAtProvider: refundAtProvider,
     processRefund: jest.fn().mockResolvedValue({ refunded: true, message: "Stripe refund issued successfully." }),
     logger: { info: jest.fn(), error: jest.fn() },
     ...overrides,
@@ -205,6 +208,7 @@ describe("refundStateAtProvider answers 'is the money back'", () => {
     });
     await expect(refundReadingAtProvider(order)).resolves.toEqual({
       state: "partial",
+      refundIds: ["re_part"],
       settledMinor: 200_00,
       liveMinor: 200_00,
       expectedMinor: 500_00,
@@ -220,6 +224,7 @@ describe("refundStateAtProvider answers 'is the money back'", () => {
     });
     await expect(refundReadingAtProvider(order)).resolves.toEqual({
       state: "partial",
+      refundIds: ["re_paid", "re_moving"],
       settledMinor: 100_00,
       liveMinor: 200_00,
       expectedMinor: 500_00,
@@ -333,11 +338,23 @@ describe("settlePendingRefund only closes the order on money that is back", () =
         // this write is the one that closes it. Keyed on "pending" alone it would
         // have refused an unverified row and left it stuck in a state that no longer
         // matched what the provider said.
-        where: { id: orderId, refundStatus: { in: ["pending", "unverified"] } },
+        where: {
+          id: orderId,
+          refundStatus: { in: ["pending", "unverified"] },
+          // The sweep records which refund it counted, so a refund the provider later fails
+          // can take its money back off. Both lists are refused here, as one top-level NOT:
+          // Prisma's list filters have no `not` of their own, so a field-level one would
+          // type-check against an `any` client and match nothing at run time.
+          AND: [
+            { NOT: [{ refundSettledIds: { hasSome: ["re_succeeded"] } }] },
+            { NOT: [{ refundFailedIds: { hasSome: ["re_succeeded"] } }] },
+          ],
+        },
         data: {
           refundStatus: "refunded",
           refundedMinor: 500_00,
           refundOwedMinor: null,
+          refundSettledIds: { push: ["re_succeeded"] },
           // The marker and a 0 base: the money is back, and the cap this clears is gone
           // in the same write, so there is no obligation left for a baseline to measure.
           refundSettledBaseMinor: 0,

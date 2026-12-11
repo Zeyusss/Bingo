@@ -1110,7 +1110,14 @@ export const reconcileRefundsJob = scheduleJob('order-reconcile-refunds', '*/30 
 
     if (pendingRefunds.length === 0) return {};
 
-    const { refundAlreadyIssued, refundStateAtProvider, processRefund } = require('../utils/processRefund');
+    // Required rather than imported, and typed: processRefund builds the Stripe client at
+    // module load, so a top-level import makes every module that reaches this job fail
+    // without STRIPE_SECRET_KEY - ten suites did, when it was tried. The `typeof import`
+    // is what the bare require lacked: it puts these three back in the TypeScript program,
+    // so a shape change to any of them fails the type-check instead of failing at run time
+    // in the sweep.
+    const { refundAlreadyIssued, refundAtProvider, processRefund } =
+      require('../utils/processRefund') as typeof import('../utils/processRefund');
 
     let failures = 0;
     let lastFailure = '';
@@ -1119,7 +1126,7 @@ export const reconcileRefundsJob = scheduleJob('order-reconcile-refunds', '*/30 
         await settlePendingRefund(order, {
           prisma,
           refundAlreadyIssued,
-          refundStateAtProvider,
+          refundStateAtProvider: refundAtProvider,
           processRefund,
           logger,
         });

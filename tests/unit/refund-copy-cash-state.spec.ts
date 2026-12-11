@@ -71,7 +71,9 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   refundAlreadyIssued,
-  refundStateAtProvider,
+  // The sweep asks for the provider's state and the ids it was decided from, which is
+  // refundAtProvider's shape; it is used as the dependency under its own name below.
+  refundAtProvider,
   processRefund,
 } from "../../apps/order-service/src/utils/processRefund";
 import { settlePendingRefund } from "../../apps/order-service/src/jobs/order-lifecycle.job";
@@ -104,7 +106,9 @@ const makeDeps = () => {
     // The real ones. For a cash order they answer without reaching the provider,
     // which is the answer the sweep actually gets for one.
     refundAlreadyIssued,
-    refundStateAtProvider,
+    // The real one: for a cash order it answers without reaching the provider, which is the
+    // answer the sweep actually gets for one.
+    refundStateAtProvider: refundAtProvider,
     processRefund,
     logger: { info: jest.fn(), warning: jest.fn(), error: jest.fn() },
   };

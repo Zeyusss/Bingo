@@ -172,6 +172,10 @@ export const clearReconciliation = async (
         // marker keeps it, and the column revenue subtracts understates what went back.
         currentSettledMinor: order.refundSettledMinor ?? null,
         statusBefore: order.refundStatus ?? null,
+        // The refunds this reading says moved. They go on the order's settled list, so a
+        // refund the provider fails afterwards can take its money back off instead of
+        // staying counted as settled for ever.
+        refundIds: reading.refundIds,
       });
       // The order can never be completed: the buyer has the money back in full.
       // Refusing the clear would keep the row here for good, and clearing the

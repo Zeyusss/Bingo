@@ -166,6 +166,12 @@ export const processRefund = async (
 ): Promise<{
   refunded: boolean;
   pending: boolean;
+  /**
+   * The provider's own id for the refund this call issued, when it issued one. The sweep that
+   * records the settled money needs it to say which refund the marker counts, so a refund the
+   * provider later fails can take its money back off.
+   */
+  refundId?: string;
   manual?: boolean;
   /** Set whenever `manual` is true: which fact made it manual. */
   manualReason?: RefundManualReason;
@@ -326,7 +332,12 @@ export const processRefund = async (
   // job looking for it: the reconcile job only scans orders that are "pending".
   const status = refund?.status;
   if (status === "succeeded") {
-    return { refunded: true, pending: false, message: "Stripe refund issued successfully." };
+    return {
+      refunded: true,
+      pending: false,
+      refundId: typeof refund?.id === "string" ? refund.id : undefined,
+      message: "Stripe refund issued successfully.",
+    };
   }
   // requires_action is outstanding too, not a failure: throwing on it sent the
   // caller into the recovery path, which then issued a second refund on top of
@@ -601,8 +612,14 @@ export type RefundAnswerUnattributable =
   | "refund_carries_no_order_id";
 
 export type RefundProviderReading =
-  | { state: "succeeded" }
-  | { state: "inflight" }
+  /**
+   * `refundIds` is the provider's own ids for the refunds this state was decided from. They
+   * travel with the answer because the sweep that records the settled money needs to say
+   * which refunds the marker counts - without them a refund that later fails cannot take its
+   * money back off, and the marker stays high on the one path that talks to the provider.
+   */
+  | { state: "succeeded"; refundIds: string[] }
+  | { state: "inflight"; refundIds: string[] }
   | { state: "none" }
   /**
    * Row 1196. The provider answered with money that is this order's, and less of it than
@@ -613,6 +630,8 @@ export type RefundProviderReading =
    */
   | {
       state: "partial";
+      /** The refunds this partial answer was decided from. */
+      refundIds: string[];
       /** What the provider has already paid back for this order. */
       settledMinor: number;
       /** Everything live for this order, settled money included: what is back or on its way. */
@@ -672,21 +691,31 @@ export const refundReadingAtProvider = async (order: {
 
   // Money the provider has already paid comes first: a second refund still in
   // flight does not make the buyer less paid.
+  const idsOf = (rows: any[]): string[] =>
+    rows.map((refund) => String(refund.id ?? "")).filter((id) => id.length > 0);
   if (settledForOrder.length > 0) {
-    if (expected === undefined || settledMinor >= expected) return { state: "succeeded" };
+    if (expected === undefined || settledMinor >= expected) {
+      return { state: "succeeded", refundIds: idsOf(settledForOrder) };
+    }
   }
 
   if (liveForOrder.length > 0) {
-    if (expected === undefined) return { state: "inflight" };
+    if (expected === undefined) return { state: "inflight", refundIds: idsOf(liveForOrder) };
     const covered = liveForOrder.reduce((sum, refund) => sum + (refund.amount ?? 0), 0);
     // Everything the order is owed is covered, but not all of it by money the
     // provider has paid: part of it is still moving, so it is not settled.
-    if (covered >= expected) return { state: "inflight" };
+    if (covered >= expected) return { state: "inflight", refundIds: idsOf(liveForOrder) };
     // Some of this order's money came back, but not the order's share. This used to
     // answer "unknown" and throw both figures away; it is the one shape where the
     // provider's answer carries an amount that is this order's, so it is answered
     // with them (row 1196).
-    return { state: "partial", settledMinor, liveMinor: covered, expectedMinor: expected };
+    return {
+      state: "partial",
+      refundIds: idsOf(liveForOrder),
+      settledMinor,
+      liveMinor: covered,
+      expectedMinor: expected,
+    };
   }
 
   // Refunds written before the metadata stamp carry no order id, so an exact
@@ -696,7 +725,10 @@ export const refundReadingAtProvider = async (order: {
       (refund) => refundIsLive(refund) && !refund.metadata?.orderId && refund.amount === expected,
     );
     if (legacy.length > 0) {
-      return { state: legacy.some((refund) => refund.status === "succeeded") ? "succeeded" : "inflight" };
+      return {
+        state: legacy.some((refund) => refund.status === "succeeded") ? "succeeded" : "inflight",
+        refundIds: idsOf(legacy),
+      } as RefundProviderReading;
     }
   }
 
@@ -739,6 +771,31 @@ export const refundReadingAtProvider = async (order: {
  * route reads refundReadingAtProvider instead, because it is the one caller whose
  * sentence to an operator depends on the difference.
  */
+/**
+ * The provider's state for an order, with the refund ids it was decided from.
+ *
+ * `refundStateAtProvider` below answers the same question without them, because its callers
+ * ask only "is the money back". The refund sweep asks a second thing - which refunds this
+ * write is counting - so it reads this instead and passes the ids into the settled marker.
+ */
+export const refundAtProvider = async (order: {
+  id?: string;
+  paymentMethod: string | null;
+  paymentIntentId: string | null;
+  total?: number;
+}): Promise<{ state: RefundProviderState; refundIds: string[] }> => {
+  const reading = await refundReadingAtProvider(order);
+  switch (reading.state) {
+    case "succeeded":
+    case "inflight":
+      return { state: reading.state, refundIds: reading.refundIds };
+    case "none":
+      return { state: "none", refundIds: [] };
+    default:
+      return { state: "unknown", refundIds: [] };
+  }
+};
+
 export const refundStateAtProvider = async (order: {
   id?: string;
   paymentMethod: string | null;

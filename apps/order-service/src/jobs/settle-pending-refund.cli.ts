@@ -14,7 +14,7 @@
 // Prints one JSON line per order: {"id":"...","state":"..."}.
 import { PrismaClient } from '@prisma/client';
 import { PENDING_REFUND_SELECT, settlePendingRefund } from '../utils/settle-pending-refund';
-import { processRefund, refundAlreadyIssued, refundStateAtProvider } from '../utils/processRefund';
+import { processRefund, refundAlreadyIssued, refundAtProvider } from '../utils/processRefund';
 
 const ids = process.argv.slice(2);
 
@@ -40,7 +40,7 @@ const main = async () => {
       const { state } = await settlePendingRefund(order as any, {
         prisma,
         refundAlreadyIssued,
-        refundStateAtProvider,
+        refundStateAtProvider: refundAtProvider,
         processRefund,
         logger: {
           info: (message) => console.error(message),

@@ -4,10 +4,18 @@
 //
 // `refundSettledMinor` is the money that actually moved back, and every reader that
 // prices a payout, a reopen or a wallet figure reads it. Its design rests on one
-// property: `settledMarkerFor` writes it and no other code does. Two arms, not two
+// property: the figure rises only through `settledMarkerFor` and falls only through
+// `lowerSettledMarkerForFailedRefund`, and no other code writes it. Two arms, not two
 // writes - it starts the figure on a row that has none and increments it on a row that
 // has one - and both live in the same function, which is why the allow-list below has
-// one entry per arm and the property is still "one place". That property is true until
+// one entry per arm and the property is still "one place".
+//
+// The lowering is the second writer, and it is allow-listed rather than tolerated: it
+// exists because a card refund starts as succeeded and can fail minutes later, so a
+// marker that could only rise kept counting money that never arrived. It has one arm,
+// it writes a value it read inside the caller's transaction under a compare-and-set on
+// that value, and it never decrements - a decrement cannot express the floor at zero,
+// and money that was never added must not be subtracted. That property is true until
 // somebody adds a write in a file that has no reason to know the rule exists - which is
 // how the latching defect happened, when a marker that was meant to record money that
 // moved kept a figure nothing could clear.
@@ -80,18 +88,27 @@ const ALLOW = [
     file: "apps/order-service/src/utils/order-refund-record.ts",
     fn: "settledMarkerFor",
     stmt:
-      "return { refundSettledMinor: { increment: input.amountMovedMinor }, refundSettledAt: input.now, };",
+      'return { refundSettledMinor: { increment: input.amountMovedMinor }, refundSettledAt: input.now, ...idClaim, };',
     reason:
-      "The writer's increment arm, and the reason this check exists. It raises the marker by what moved and never to a total, and a write anywhere else is a defect rather than an exception: a second writer would let the figure be raised for money that did not move, which is the latching shape the per-case reopen refusal exists to survive.",
+      "The writer's increment arm, and the reason this check exists. It raises the marker by what moved and never to a total, and a raise anywhere else is a defect: it would let the figure rise for money that did not move, which is the latching shape the per-case reopen refusal exists to survive. The one other writer allowed at all is the lowering below, and it can only take money off - it cannot raise the figure, which is what this arm is the guard on.",
   },
   {
     rule: RULE,
     file: "apps/order-service/src/utils/order-refund-record.ts",
     fn: "settledMarkerFor",
     stmt:
-      'return { refundSettledMinor: input.statusBefore === "refunded" ? input.committedTotalAfterMinor : input.amountMovedMinor, refundSettledAt: input.now, };',
+      'return { refundSettledMinor: input.statusBefore === "refunded" ? input.committedTotalAfterMinor : input.amountMovedMinor, refundSettledAt: input.now, ...idClaim, };',
     reason:
       "The same writer's other arm - the markerless row, where the figure starts at the committed total if the status already says the refund settled and at this write's own amount otherwise - and its own entry rather than one entry covering the function. A third write inside this function would match neither statement, which is the point of keying on the statement and not on the function.",
+  },
+  {
+    rule: RULE,
+    file: "apps/order-service/src/utils/order-refund-record.ts",
+    fn: "lowerSettledMarkerForFailedRefund",
+    stmt:
+      "const written = await input.tx.orders.updateMany({ where: { id: input.orderId, refundSettledMinor: marker, refundSettledIds: { has: input.refundId }, }, data: { refundSettledMinor: lowered, refundSettledIds: { pull: input.refundId }, refundFailedIds: { push: input.refundId }, updatedAt: input.now ?? new Date(), }, });",
+    reason:
+      "The one write that may take money back off the marker, and the only reason a second writer is allowed at all: a card refund the provider created as succeeded can fail minutes later, and a figure that could only rise kept counting money that never arrived. It writes a value it read inside the caller's transaction, guarded on that value and on the refund's own id, so a second delivery of the same failure matches nothing; it floors at zero rather than decrementing, and the tombstone it pushes in the same write is what stops the refund being counted again.",
   },
 ];
 

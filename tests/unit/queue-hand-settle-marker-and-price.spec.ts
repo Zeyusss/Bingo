@@ -101,6 +101,9 @@ jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
   processRefund: (...a: any[]) => mockProcessRefund(...a),
   refundAlreadyIssued: (...a: any[]) => mockRefundAlreadyIssued(...a),
   refundStateAtProvider: (...a: any[]) => mockRefundState(...a),
+  // The settle route reads the provider's refund ids with the state now, so the double answers
+  // the richer shape from the same fn: a case that says "the provider sent it" still says it once.
+  refundAtProvider: async (...a: any[]) => ({ state: await mockRefundState(...a), refundIds: [] }),
 }));
 
 import prisma from "@packages/libs/prisma";

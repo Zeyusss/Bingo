@@ -4,7 +4,7 @@
 import { prismaDouble } from "../helpers/prisma-double";
 
 const SCHEMA = {
-  orders: ["id", "total", "status", "refundStatus", "refundedMinor", "refundNote", "shopId", "items", "shop"],
+  orders: ["id", "total", "status", "refundStatus", "refundedMinor", "refundNote", "shopId", "items", "shop", "refundSettledIds", "refundFailedIds"],
   order_events: ["id", "orderId", "seq", "kind"],
   shops: ["id", "sellerId", "name"],
 };
@@ -77,13 +77,34 @@ describe("a double that reads its argument", () => {
   });
 
   it("refuses an operator it does not evaluate instead of matching every row", () => {
-    // `has` is a list operator this double has no rows to answer: it still throws rather
-    // than matching, which is the defect the case is about. The string filters that used
-    // to sit here are evaluated now, and the case below measures them.
+    // `search` is a full-text filter this double cannot answer: it still throws rather than
+    // matching, which is the defect the case is about. The list operators that used to sit
+    // here (`has`, `hasSome`) are evaluated now, because a refund id lives in an array column
+    // and the claim that a failure was already taken off is a NOT around `has`.
     const db = prismaDouble(SCHEMA, seed());
     return expect(
-      db.client.orders.count({ where: { status: { has: "ai" } } }),
-    ).rejects.toThrow(/does not implement the `has` operator/);
+      db.client.orders.count({ where: { status: { search: "ai" } } }),
+    ).rejects.toThrow(/does not implement the `search` operator/);
+  });
+
+  it("evaluates the list operators a refund id claim is written with", async () => {
+    // Measured: every one of these threw before, so the lowering could not be driven against
+    // a where that means anything. A row whose column is absent answers false to `has`, which
+    // is what Prisma on Mongo does and the reason the refusals are written as a top-level NOT.
+    const db = prismaDouble(SCHEMA, {
+      orders: [
+        { ...seed().orders[0], id: "o1", refundSettledIds: ["re_1", "re_2"] },
+        { ...seed().orders[0], id: "o2", refundSettledIds: null },
+      ],
+    });
+    expect(await db.client.orders.count({ where: { refundSettledIds: { has: "re_1" } } })).toBe(1);
+    expect(await db.client.orders.count({ where: { refundSettledIds: { hasSome: ["re_9", "re_2"] } } })).toBe(1);
+    expect(await db.client.orders.count({ where: { refundSettledIds: { hasEvery: ["re_1", "re_2"] } } })).toBe(1);
+    expect(await db.client.orders.count({ where: { refundSettledIds: { isEmpty: true } } })).toBe(1);
+    // The claim's own shape: an id already counted is refused, and the row with no list is not.
+    expect(
+      await db.client.orders.count({ where: { NOT: [{ refundSettledIds: { has: "re_1" } }] } }),
+    ).toBe(1);
   });
 
   it("evaluates contains, startsWith and endsWith, and folds case only when asked", async () => {

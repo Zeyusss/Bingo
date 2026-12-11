@@ -59,6 +59,17 @@ export const providerRefundWrite = (input: {
   currentSettledMinor?: number | null;
   statusBefore?: string | null;
   now?: Date;
+  /**
+   * The provider refunds this write counts. Passed through to the marker's id list and to the
+   * where, so a refund the provider later fails can take this money back off - and so a
+   * replayed raise for the same refund is refused rather than counted twice.
+   *
+   * A list rather than one id because the reading that decides a full refund names every refund
+   * that moved, and "refunded in full" can be several of them. A caller that has no reading to
+   * take them from passes none, and its write is exactly what it was: no claim, so a failure
+   * cannot lower money this write could not name.
+   */
+  refundIds?: string[] | null;
 }): ProviderRefundWrite => {
   // Required lazily rather than imported at the top: order-refund-record builds the Prisma
   // client at module load, so a top-level import makes every module that reaches this one
@@ -83,6 +94,9 @@ export const providerRefundWrite = (input: {
   // The same helper every other settled write uses, so the arithmetic cannot drift from
   // theirs: it increments an existing marker and sets an absent one. The amount it moves
   // is what is left between the marker and the figure this write records.
+  const refundIds = (input.refundIds ?? []).filter(
+    (id): id is string => typeof id === "string" && id.length > 0,
+  );
   const settled =
     input.currentSettledMinor === undefined && input.statusBefore === undefined
       ? {}
@@ -92,7 +106,23 @@ export const providerRefundWrite = (input: {
           amountMovedMinor: Math.max(0, settledAfter - markerBefore),
           committedTotalAfterMinor: settledAfter,
           now: input.now ?? new Date(),
+          refundIds,
         });
+  // The id claim, shared by both arms below: an id already counted or already failed cannot
+  // be counted again, and a caller that names none is untouched. Prisma's list filters have no
+  // `not`, so the refusal is one top-level NOT over both lists.
+  const idClaim =
+    refundIds.length > 0
+      ? {
+          // One NOT per list, each wrapping a single condition: an array under NOT reads
+          // differently depending on whether the engine means "none of these" or "not all of
+          // these", and a single-object NOT does not.
+          AND: [
+            { NOT: [{ refundSettledIds: { hasSome: refundIds } }] },
+            { NOT: [{ refundFailedIds: { hasSome: refundIds } }] },
+          ],
+        }
+      : {};
 
   if (refunded <= recorded) {
     // Nothing to add: the record already covers it. The status still says what is
@@ -112,8 +142,8 @@ export const providerRefundWrite = (input: {
     recordsMoney: true,
     where:
       recorded === 0
-        ? { OR: [...unset("refundedMinor").OR, { refundedMinor: 0 }] }
-        : { refundedMinor: recorded },
+        ? { OR: [...unset("refundedMinor").OR, { refundedMinor: 0 }], ...idClaim }
+        : { refundedMinor: recorded, ...idClaim },
     data: {
       refundStatus: REFUND_STATUS_REFUNDED,
       // Same reason as the arm above: the money is back, so nothing is owed.

@@ -46,7 +46,9 @@ describe("the settled-marker check", () => {
     expect(ALLOW.length).toBeGreaterThan(0);
     for (const entry of ALLOW) {
       expect(entry.file).toMatch(/^apps\//);
-      expect(entry.fn).toBe("settledMarkerFor");
+      // The two writers, named: the marker rises only through settledMarkerFor and falls only
+      // through the lowering, and an entry naming any other function is a third writer.
+      expect(["settledMarkerFor", "lowerSettledMarkerForFailedRefund"]).toContain(entry.fn);
       expect(entry.reason.length).toBeGreaterThan(80);
     }
   });

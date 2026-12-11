@@ -60,11 +60,21 @@ jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
   releaseDelayDaysForShop: jest.fn(),
   ORDER_LEDGER_SELECT: {},
 }));
-jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
-  processRefund: jest.fn(),
-  refundAlreadyIssued: jest.fn(),
-  refundStateAtProvider: jest.fn(),
-}));
+jest.mock("../../apps/order-service/src/utils/processRefund", () => {
+  const refundStateAtProvider = jest.fn();
+  return {
+    processRefund: jest.fn(),
+    refundAlreadyIssued: jest.fn(),
+    refundStateAtProvider,
+    // The settle route reads the provider's own refund ids as well as its state now, so the
+    // double answers the richer shape from the same fn every case already drives: one
+    // mockResolvedValue per case, and the call assertion at the bottom still reads the same.
+    refundAtProvider: jest.fn(async (...args: any[]) => ({
+      state: await refundStateAtProvider(...args),
+      refundIds: [],
+    })),
+  };
+});
 
 import prisma from "@packages/libs/prisma";
 import { netRevenueOf, refundStillOwedMinor } from "@packages/utils/order-status";

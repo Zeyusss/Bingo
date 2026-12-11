@@ -39,11 +39,18 @@ const recordSettledRefund = async (
   db: any,
   orderId: string,
   data: Record<string, unknown>,
+  /**
+   * The id claim for the settled marker, when the provider's answer named the refunds this
+   * write counts. It belongs in this write's where rather than in the caller's hands: the
+   * status clause and the id clause have to be the same compare-and-set, or a raise could
+   * land for a refund that already failed.
+   */
+  claim: Record<string, unknown> = {},
 ): Promise<{ count: number }> => {
   const { syncSellerLedgerInTransaction } = require("./seller-ledger-write");
   return db.$transaction(async (tx: any) => {
     const marked = await tx.orders.updateMany({
-      where: { id: orderId, refundStatus: { in: ["pending", "unverified"] } },
+      where: { id: orderId, refundStatus: { in: ["pending", "unverified"] }, ...claim },
       data,
     });
     if (marked?.count !== 1) return marked ?? { count: 0 };
@@ -184,12 +191,17 @@ export type SettleRefundDeps = {
   // The second question, asked only when the first one says a refund is live:
   // has the provider actually paid it out? "live" counts a refund that is still
   // moving, which is not money the buyer has back.
+  /**
+   * The provider's state, with the ids of the refunds it was decided from. The sweep records
+   * which refunds the settled marker counts, so it asks for them here rather than reading the
+   * provider a second time; `refundAtProvider` in processRefund.ts answers this shape.
+   */
   refundStateAtProvider: (order: {
     id?: string;
     paymentMethod: string | null;
     paymentIntentId: string | null;
     total?: number;
-  }) => Promise<RefundProviderState>;
+  }) => Promise<{ state: RefundProviderState; refundIds: string[] }>;
   processRefund: (order: {
     id: string;
     paymentMethod: string | null;
@@ -206,6 +218,8 @@ export type SettleRefundDeps = {
   }) => Promise<{
     refunded: boolean;
     pending?: boolean;
+    /** The provider's id for the refund this send issued, when it issued one. */
+    refundId?: string;
     manual?: boolean;
     manualReason?: RefundManualReason;
     message: string;
@@ -352,14 +366,17 @@ export const settlePendingRefund = async (
   // refund told the buyer their money was returned, took the row out of this
   // sweep, and left nothing watching a refund that can still fail.
   let paidOut: RefundProviderState = 'unknown';
+  let paidOutRefundIds: string[] = [];
   if (answer === 'issued') {
     try {
-      paidOut = await deps.refundStateAtProvider({
+      const providerAnswer = await deps.refundStateAtProvider({
         id: order.id,
         paymentMethod: order.paymentMethod,
         paymentIntentId: order.paymentIntentId,
         total: order.total,
       });
+      paidOut = providerAnswer.state;
+      paidOutRefundIds = providerAnswer.refundIds ?? [];
     } catch {
       /* unknown: nothing is written on a guess */
     }
@@ -407,8 +424,18 @@ export const settlePendingRefund = async (
         ),
         committedTotalAfterMinor: orderTotalMinor(order.total),
         now: new Date(now),
+        refundIds: paidOutRefundIds,
       }),
-    });
+    }, paidOutRefundIds.length > 0
+      ? {
+          // One NOT per list: see recordRefundedMinor. An array under NOT depends on how the
+          // engine reads it; a single-object NOT does not.
+          AND: [
+            { NOT: [{ refundSettledIds: { hasSome: paidOutRefundIds } }] },
+            { NOT: [{ refundFailedIds: { hasSome: paidOutRefundIds } }] },
+          ],
+        }
+      : {});
     if (marked.count === 1) {
       // The buyer was told we would say when it clears, so say it. Only the run
       // that actually flips the order writes, so this lands once.
@@ -626,8 +653,16 @@ export const settlePendingRefund = async (
           ),
           committedTotalAfterMinor: orderTotalMinor(order.total),
           now: new Date(now),
+          refundIds: result.refundId ? [result.refundId] : undefined,
         }),
-      });
+      }, result.refundId
+        ? {
+            AND: [
+              { NOT: [{ refundSettledIds: { has: result.refundId } }] },
+              { NOT: [{ refundFailedIds: { has: result.refundId } }] },
+            ],
+          }
+        : {});
       // The money moved at the provider; whether this run is the one that records
       // it is a separate question, and this write is the answer to it. Another
       // writer moved the order off "pending" between the read and this write, so

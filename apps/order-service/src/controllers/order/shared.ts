@@ -402,6 +402,10 @@ export const handlePaidOrderCannotComplete = async (details: {
   // retry is running. Where nothing was sent the sweep does retry it on a backoff; where
   // the call threw after creating the refund the sweep finds it at the provider and stops.
   let refundManual = false;
+  // The provider's own id for the refund this arm issued, when it named one. It goes into each
+  // order's settled record so a refund the provider later fails can take its money back off the
+  // marker; see the note where it is passed.
+  let refundId: string | undefined;
   try {
     const result = await processRefund({
       id: `${refundKey}-${details.sessionId}`,
@@ -414,6 +418,7 @@ export const handlePaidOrderCannotComplete = async (details: {
     refunded = result?.refunded === true;
     refundPending = result?.pending === true;
     refundManual = result?.manual === true;
+    refundId = typeof result?.refundId === "string" ? result.refundId : undefined;
     logger.info(
       `Payment captured but the order cannot complete (${refundKey}), refund issued: ${what}, session ${details.sessionId}, payment ${details.paymentReference}, user ${details.userId}. ${result.message}`,
     );
@@ -423,6 +428,13 @@ export const handlePaidOrderCannotComplete = async (details: {
     );
   }
 
+  // The provider refunds the settled record counts, and only where the refund is this order's
+  // own money: the lower a failed refund runs subtracts the refund's own amount, so on a session
+  // refund that covers several orders that amount is not one order's share and the id is left
+  // off, with the reconciliation sweep as the backstop. On a one-order session the two figures
+  // are the same refund and the id goes on.
+  const refundIdsForRecord =
+    cancelled.length === 1 && refundId ? [refundId] : undefined;
   // Durable record either way: the orders close as cancelled, and an unrefunded
   // one keeps refundStatus "pending", which the refund reconciliation job picks
   // up and escalates to an admin if it never settles.
@@ -459,7 +471,9 @@ export const handlePaidOrderCannotComplete = async (details: {
         // marker goes with the status: a row that says the refund settled and cannot
         // say how much moved is refused as unprovable by a hand payout rather than
         // priced. See settledRefundRecord.
-        ...(refunded ? settledRefundRecord(order) : refundRecord(refunded, order.total)),
+        ...(refunded
+          ? settledRefundRecord(order, new Date(), refundIdsForRecord)
+          : refundRecord(refunded, order.total)),
         paymentIntentId: details.paymentReference,
       },
     });

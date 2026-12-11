@@ -704,6 +704,11 @@ const orderWriteFor = (
       // The refund fields are the ones providerRefundWrite owns, so the rule "never write less than
       // the record already holds" is stated in one place. The refunded figure is the order's total,
       // read here - the request has no amount field at all.
+      // No refund ids here, and that is the shape of this site rather than an omission: this is
+      // a decision folded from the order row alone, and the provider reading that established
+      // "the money is back" happened a step earlier in the sweep. A write with no ids records no
+      // claim, so a failure cannot lower money it could not name - the reconciliation clear and
+      // the sweep's own settle are the two sites that hold the reading and pass the ids.
       const refund = providerRefundWrite({
         recordedMinor: Number(order.refundedMinor ?? 0),
         refundedMinor: totalMinorOf(order.total),
