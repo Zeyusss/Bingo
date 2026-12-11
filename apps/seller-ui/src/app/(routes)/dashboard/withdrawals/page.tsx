@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "react-hot-toast";
 import { reauthWasDeclined } from "apps/seller-ui/src/utils/reauth-prompt";
 import { PayoutDestinationForm } from "./PayoutDestinationForm";
+import { PayoutDestinationArchive } from "./PayoutDestinationArchive";
 import {
   ArrowUpRight,
   Banknote,
@@ -1176,6 +1177,28 @@ const WithdrawalsPage = () => {
               </button>
             ) : null}
           </label>
+          {/* Archiving lives beside the picker, because that is where the seller sees the row
+              they are choosing. It is a two-step control: the confirmation names the rail and
+              says what archiving does not do, so the 409 about an unfinished withdrawal is not
+              the first time the seller hears about one.
+              Keyed by the row, because the confirmation and any refusal it is showing belong to
+              the destination it names: changing the picker closes the panel rather than
+              carrying an open confirmation - and a refusal about another row's unfinished
+              withdrawal - onto a destination that has neither. */}
+          {selectedDestination && !addingDestination ? (
+            <PayoutDestinationArchive
+              key={selectedDestination.id}
+              destinationId={selectedDestination.id}
+              label={`${destinationNameOf(selectedDestination.type)} · ${selectedDestination.masked ?? selectedDestination.identifierMasked ?? ""}`}
+              onArchived={() => {
+                // Same rule as the create form: re-read rather than render the 200 body.
+                queryClient.invalidateQueries({ queryKey: ["seller-payout-destinations"] });
+                queryClient.invalidateQueries({ queryKey: ["seller-wallet"] });
+                setDestinationId("");
+                toast.success("Destination archived. Money already requested keeps going to it.");
+              }}
+            />
+          ) : null}
           {addingDestination ? (
             <div className="sm:col-span-2 rounded-xl border border-gray-200 bg-gray-50 p-4">
               <PayoutDestinationForm
