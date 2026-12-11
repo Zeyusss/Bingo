@@ -9,7 +9,7 @@ import {
 } from "./ui/Card";
 import { Skeleton } from "./ui/Skeleton";
 import { useRevenueData } from "../../../hooks/useDashboardData";
-import { TrendingUp, DollarSign } from "lucide-react";
+import { TrendingUp, Banknote } from "lucide-react";
 import { formatEgp, formatEgpCompact } from "@packages/utils/currency";
 import { formatDayShort } from "@packages/utils/date";
 import { yAxisGeometry } from "./revenue-axis";
@@ -96,7 +96,7 @@ const RevenueChart: React.FC = () => {
         <div className="flex items-center justify-between">
           <div>
             <CardTitle className="flex items-center gap-2">
-              <DollarSign className="h-6 w-6 text-orange-600" />
+              <Banknote className="h-6 w-6 text-orange-600" />
               Revenue Trends
             </CardTitle>
             <CardDescription>

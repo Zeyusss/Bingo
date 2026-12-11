@@ -163,7 +163,7 @@ const CustomSlider = ({ products }: { products: any[] }) => {
                   src={slider.imageUrl}
                   alt={slider.title}
                   fill
-                  priority
+                  preload
                   // A host that passes the render check can still fail to load. Both paths end
                   // in the same place: this slide is dropped and the others carry on.
                   onError={() => markSlideFailed(slider.id)}
@@ -241,7 +241,7 @@ const CustomSlider = ({ products }: { products: any[] }) => {
                 src={bgImage}
                 alt="Slide background"
                 fill
-                priority
+                preload
                 className="object-cover w-full h-full z-0 transition-all duration-700"
               />
 

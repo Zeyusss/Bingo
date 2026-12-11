@@ -341,7 +341,7 @@ const BlogDetailPage = () => {
                     width={1200}
                     height={600}
                     className="w-full h-auto transition-transform duration-300 hover:scale-105"
-                    priority
+                    preload
                   />
                 </div>
               </div>

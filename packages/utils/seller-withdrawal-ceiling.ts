@@ -111,8 +111,26 @@ const capLine = (
 const capHint = (amountMinor: number, reason: string, capMinor: number, capLabel: string): string =>
   capLine("withdraw", amountMinor, reason, capMinor, capLabel);
 
-const capRefusal = (amountMinor: number, reason: string, capMinor: number, capLabel: string): string =>
-  capLine("ask for", amountMinor, reason, capMinor, capLabel);
+/**
+ * The refusal for a cap binding, in the order a refusal reads in.
+ *
+ * A refusal says what went wrong before it says what is possible. The refusal used to reuse
+ * capLine, the hint's builder, so it opened "You can ask for up to 600.00 right now: that is
+ * what is left of this account's 60,000.00 EGP daily cap" - a permission sentence in an error
+ * position, with the right figure and no rejection verb.
+ *
+ * "Would take you past" rather than "is more than": this function never sees what the seller
+ * typed, only the ceiling and the cap. On a remainder the request may be well under the cap and
+ * still over the remainder, so "that is more than this account's 60,000.00 EGP daily cap" would
+ * be false on a money bound - a request for 12,000 is not more than 60,000. "Would take you
+ * past" holds either way, and it holds when the ceiling is the whole cap too, since asking
+ * exactly the cap is allowed and anything above it goes past.
+ *
+ * The cap figure is built from `capMinor` rather than from the hint's clause: that clause is a
+ * fact about the remainder, and a refusal names the limit.
+ */
+const capRefusal = (amountMinor: number, capMinor: number, capLabel: string): string =>
+  `That would take you past this account's ${formatEgp(capMinor / 100)} ${capLabel}. You can ask for up to ${formatEgp(amountMinor / 100)} right now.`;
 
 /**
  * A reason clause turned into a sentence of its own.
@@ -236,7 +254,7 @@ export const withdrawalCeiling = (input: {
       noun: "you can ask for right now",
       reason: dailyCapReason,
       sentence: capHint(ceiling, dailyCapReason, WALLET_CAP_MINOR.perDay, "daily cap"),
-      refusal: capRefusal(ceiling, dailyCapReason, WALLET_CAP_MINOR.perDay, "daily cap"),
+      refusal: capRefusal(ceiling, WALLET_CAP_MINOR.perDay, "daily cap"),
     };
   }
   if (ceiling === remainingMonthly) {
@@ -247,7 +265,7 @@ export const withdrawalCeiling = (input: {
       noun: "you can ask for right now",
       reason: monthlyCapReason,
       sentence: capHint(ceiling, monthlyCapReason, WALLET_CAP_MINOR.perMonth, "monthly cap"),
-      refusal: capRefusal(ceiling, monthlyCapReason, WALLET_CAP_MINOR.perMonth, "monthly cap"),
+      refusal: capRefusal(ceiling, WALLET_CAP_MINOR.perMonth, "monthly cap"),
     };
   }
   return {

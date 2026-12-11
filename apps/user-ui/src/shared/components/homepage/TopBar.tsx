@@ -49,7 +49,7 @@ const TopBar = () => {
               width={65}
               height={22}
               quality={100}
-              priority
+              preload
               className="object-contain"
             />
             <span className="text-sm">Contact with an expert</span>

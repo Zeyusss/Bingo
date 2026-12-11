@@ -46,9 +46,11 @@ beforeEach(() => {
   caps.perMonth = 100_000 * EGP;
 });
 
-it("names the daily cap once when nothing has been paid against the day", () => {
+it("refuses past the daily cap when nothing has been paid against the day", () => {
   // A full day against a higher per-request cap: the day is what binds, and the figure the
-  // seller can use is the whole of it. Written as a remainder this line printed 20,000 twice.
+  // seller can use is the whole of it. The hint names it once. The refusal names it twice on
+  // purpose: the cap is what the request would go past, and 20,000 is also what it may ask for,
+  // which is consistent because asking exactly the cap is allowed.
   const ceiling = withdrawalCeiling({
     issuer: "vodafone",
     availableMinor: 200_000 * EGP,
@@ -62,17 +64,18 @@ it("names the daily cap once when nothing has been paid against the day", () => 
     "You can withdraw up to 20,000.00 EGP right now, which is this account's daily cap.",
   );
   expect(ceiling.refusal).toBe(
-    "You can ask for up to 20,000.00 EGP right now, which is this account's daily cap.",
+    "That would take you past this account's 20,000.00 EGP daily cap. You can ask for up to 20,000.00 EGP right now.",
   );
-  // One amount in each line, which is the rule this file exists for.
+  // The hint carries the amount once, which is the rule this file exists for. The refusal is
+  // two sentences and carries it in each: the cap it would go past, then what may be asked.
   expect(ceiling.sentence.split("20,000.00")).toHaveLength(2);
-  expect(ceiling.refusal.split("20,000.00")).toHaveLength(2);
+  expect(ceiling.refusal.split("20,000.00")).toHaveLength(3);
   for (const line of [ceiling.sentence, ceiling.refusal]) {
     expect({ line, saysNumber: line.includes("number") }).toEqual({ line, saysNumber: false });
   }
 });
 
-it("names the monthly cap once when nothing has been paid against the month", () => {
+it("refuses past the monthly cap when nothing has been paid against the month", () => {
   // The month's cap below the day's is the only shape in which this state exists: the day can
   // be full and the month still be what binds.
   const caps = WALLET_CAP_MINOR as { perMonth: number };
@@ -91,10 +94,10 @@ it("names the monthly cap once when nothing has been paid against the month", ()
     "You can withdraw up to 10,000.00 EGP right now, which is this account's monthly cap.",
   );
   expect(ceiling.refusal).toBe(
-    "You can ask for up to 10,000.00 EGP right now, which is this account's monthly cap.",
+    "That would take you past this account's 10,000.00 EGP monthly cap. You can ask for up to 10,000.00 EGP right now.",
   );
   expect(ceiling.sentence.split("10,000.00")).toHaveLength(2);
-  expect(ceiling.refusal.split("10,000.00")).toHaveLength(2);
+  expect(ceiling.refusal.split("10,000.00")).toHaveLength(3);
   for (const line of [ceiling.sentence, ceiling.refusal]) {
     expect({ line, saysNumber: line.includes("number") }).toEqual({ line, saysNumber: false });
   }

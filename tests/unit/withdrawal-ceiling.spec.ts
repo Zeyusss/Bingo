@@ -81,13 +81,13 @@ describe("withdrawalCeiling", () => {
     // reason from the sentence above it.
     expect(ceiling.reason).toContain("daily cap");
     expect(ceiling.sentence).toContain(ceiling.reason as string);
-    // The hint and the refusal say the same thing about the same bound, in one sentence each:
-    // the limit, then what it is a remainder of.
+    // The hint states the bound and what it is a remainder of; the refusal states what the
+    // request would do, then what is still possible.
     expect(ceiling.sentence).toBe(
       "You can withdraw up to 10,000.00 EGP right now: that is what is left of this account's 60,000.00 EGP daily cap.",
     );
     expect(ceiling.refusal).toBe(
-      "You can ask for up to 10,000.00 EGP right now: that is what is left of this account's 60,000.00 EGP daily cap.",
+      "That would take you past this account's 60,000.00 EGP daily cap. You can ask for up to 10,000.00 EGP right now.",
     );
     // It used to read "More than the 10,000.00 EGP you can ask for right now: this number can
     // take that much more today before the ... daily cap" - two clauses for one fact, and
@@ -174,7 +174,7 @@ describe("withdrawalCeiling", () => {
       "You can withdraw up to 5,000.00 EGP right now: that is what is left of this account's 200,000.00 EGP monthly cap.",
     );
     expect(ceiling.refusal).toBe(
-      "You can ask for up to 5,000.00 EGP right now: that is what is left of this account's 200,000.00 EGP monthly cap.",
+      "That would take you past this account's 200,000.00 EGP monthly cap. You can ask for up to 5,000.00 EGP right now.",
     );
     expect(ceiling.refusal).not.toContain("More than");
     for (const line of [ceiling.sentence, ceiling.refusal]) {

@@ -7,7 +7,7 @@ import {
   TrendingUp,
   Star,
   Store,
-  DollarSign,
+  Banknote,
   AlertCircle,
   RefreshCw,
 } from "lucide-react";
@@ -110,7 +110,7 @@ export const MetricsOverview: React.FC = () => {
       note: stats?.atRiskTotal
         ? `${formatEgp(stats.atRiskTotal)} at risk in open chargebacks`
         : undefined,
-      icon: <DollarSign className="h-5 w-5" />,
+      icon: <Banknote className="h-5 w-5" />,
     },
     {
       // The denominator is unique signed-in visitors, not sessions and not
