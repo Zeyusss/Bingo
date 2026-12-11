@@ -15,6 +15,7 @@ import { refundReconcileChecks } from "./refund-reconcile.mjs";
 import { chargeRefundGateChecks } from "./charge-refund-gate.mjs";
 import { couponClaimRaceChecks } from "./coupon-claim-races.mjs";
 import { reconcileJobChecks } from "./jobs.mjs";
+import { canonicalJobId } from "./job-id.mjs";
 
 const GATEWAY = process.env.E2E_GATEWAY || "http://localhost:8080";
 const CHATTING_WS = process.env.E2E_CHATTING_WS || GATEWAY.replace("8080", "6006");
@@ -734,14 +735,9 @@ await check("cron jobs: one row per job across both spellings", async () => {
   const total = r.json?.data?.pagination?.totalItems;
   expect(rows.length > 0, "the cron page returned no rows at all");
 
-  // The page's own grouping: the alias table, then hyphens to underscores.
-  const ALIASES = {
-    "cart-daily-reminder": "abandoned_cart_daily_reminder",
-    "cart-followup-reminder": "abandoned_cart_followup_reminder",
-    "cart-weekly-cleanup": "abandoned_cart_weekly_cleanup",
-    "cart-monthly-cleanup": "abandoned_cart_monthly_cleanup",
-  };
-  const canonical = (id) => (ALIASES[id] ?? id).replace(/-/g, "_");
+  // The same rule the page resolves through, imported rather than copied: a local
+  // table here would let this check pass while the page disagreed with it.
+  const canonical = canonicalJobId;
 
   const seen = new Map();
   for (const row of rows) {
