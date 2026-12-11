@@ -67,9 +67,19 @@ const Page = () => {
   const [sendError, setSendError] = useState<string | null>(null);
   // A refused delete used to leave the page through window.alert, which a buyer can
   // dismiss without reading and which no test can assert on. It is a line in the page
-  // now, beside the send error, and it clears when the next delete is attempted.
+  // now, beside the send error, and it clears when the next delete is attempted or the
+  // thread changes.
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const conversationId = searchParams.get("conversationId");
+
+  // A refusal names the message it was about, and a message belongs to one thread.
+  // Left in state it followed the reader into the next conversation, where the line
+  // describes something that is not on screen any more. Cleared when the thread
+  // changes, as well as on the next attempt and on Dismiss.
+  useEffect(() => {
+    setSendError(null);
+    setDeleteError(null);
+  }, [conversationId]);
   // Page and hasMore belong to the thread, not to the page. As single states they
   // outlived a switch of thread: open A, load an older page of A, then click a
   // thread B that is still in the cache - B is not fetched again, so the queryFn
@@ -1225,7 +1235,7 @@ const Page = () => {
                 </div>
 
                 {sendError && (
-                  <div className="mx-4 mb-2 flex items-start justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
+                  <div role="alert" className="mx-4 mb-2 flex items-start justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
                     <span>{sendError}</span>
                     <button
                       type="button"
