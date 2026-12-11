@@ -62,6 +62,13 @@ import {
   syncSellerLedgerInTransaction,
 } from "../../utils/seller-ledger-write";
 
+// One sentence for one fact: the reopen's transaction lost its rows to another writer and nothing
+// was written. Two arms reach it - a transaction abort that the server refused, and the status pin
+// missing on the case row - and they read the same string because they describe the same thing. It
+// lives here so an edit to one cannot leave the other saying something else.
+const CASE_MOVED_ON_REOPEN_MESSAGE =
+  "That case changed while it was being reopened. Nothing was changed; reload and try again.";
+
 const logger = createLogger("order-service");
 
 /**
@@ -1766,7 +1773,7 @@ export const reopenCase = async (req: Request, res: Response, next: NextFunction
       return sendApiError(
         res,
         409,
-        "That case changed while it was being reopened. Nothing was changed; reload and try again.",
+        CASE_MOVED_ON_REOPEN_MESSAGE,
       );
     }
     if (error?.code === "CASE_ORDER_MOVED") {
@@ -1789,12 +1796,12 @@ export const reopenCase = async (req: Request, res: Response, next: NextFunction
     // server committed. Nobody has shown that on this stack, but a sentence asserting nothing
     // changed would be false in exactly that window, on a money path. So this arm says only what
     // is true either way - the reopen was not confirmed, reload and look, retry if it is still
-    // open - and it asserts nothing about what was written.
+    // open - and it asserts nothing about what was written. The retry condition is the decided state, not the open one: a reopen that landed leaves the case open, so telling a person to retry while it is open would send them to a reopen the status pin then refuses.
     if (error?.code === "P2028") {
       return sendApiError(
         res,
         409,
-        "The database took too long to finish reopening this case, so the reopen was not confirmed. Reload the case to see where it stands, and try again if it is still open.",
+        "The database took too long to finish reopening this case, so the reopen was not confirmed. Reload the case to see whether it reopened, and try again only if it is still decided.",
       );
     }
     // P2034 and the driver's own conflict forms: the abort is server-side and the transaction
@@ -1808,7 +1815,7 @@ export const reopenCase = async (req: Request, res: Response, next: NextFunction
       return sendApiError(
         res,
         409,
-        "That case changed while it was being reopened. Nothing was changed; reload and try again.",
+        CASE_MOVED_ON_REOPEN_MESSAGE,
       );
     }
     return next(error);

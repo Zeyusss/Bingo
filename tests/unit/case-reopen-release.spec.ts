@@ -247,11 +247,35 @@ describe("reopening a cash case", () => {
     expect(r.status).toHaveBeenCalledWith(409);
     expect(r.json).toHaveBeenCalledWith({
       message:
-        "The database took too long to finish reopening this case, so the reopen was not confirmed. Reload the case to see where it stands, and try again if it is still open.",
+        "The database took too long to finish reopening this case, so the reopen was not confirmed. Reload the case to see whether it reopened, and try again only if it is still decided.",
     });
     // The distinction is pinned, not commented: a later change that folds this arm into the
     // P2034 sentence reddens here.
     expect(String(r.json.mock.calls[0][0].message)).not.toContain("Nothing was changed");
+    expect(next).not.toHaveBeenCalled();
+  });
+
+  it("catches a driver-form conflict, not only a Prisma code", async () => {
+    // The predicate is `isWriteConflict`, and its whole point is that the conflict does not always
+    // arrive as P2034: a raw command or a future client surfaces code 112 or a codeName. Replacing
+    // the helper with `error?.code === "P2034"` would leave every other case in this file green and
+    // send these shapes back to next() as a 500, so this case pins the predicate rather than the
+    // code.
+    const r = res();
+    const next = jest.fn();
+    prisma.$transaction.mockRejectedValueOnce(
+      Object.assign(new Error("Command failed with error 112 (WriteConflict): WriteConflict"), {
+        code: 112,
+        codeName: "WriteConflict",
+      }),
+    );
+
+    await reopenCase({ params: { id: "case-1" }, user: { id: "admin-1" }, body: {} } as any, r, next);
+
+    expect(r.status).toHaveBeenCalledWith(409);
+    expect(r.json).toHaveBeenCalledWith({
+      message: "That case changed while it was being reopened. Nothing was changed; reload and try again.",
+    });
     expect(next).not.toHaveBeenCalled();
   });
 
