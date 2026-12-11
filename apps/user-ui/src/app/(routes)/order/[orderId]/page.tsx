@@ -484,6 +484,11 @@ const page = () => {
         // carry it - the guards are columns the log never sees - so the sentence that says
         // "we will try again" is chosen from it in the state module.
         refundSweepStopped: order.refundSweepStopped ?? null,
+        // The row's own settled total, in piastres: the money line takes the larger of
+        // it and the fold, because the fold is the log's figure and the column is
+        // maintained by every write that moves money - a fold short of the column would
+        // print less than the buyer is owed.
+        settledMinor: order.refundSettledMinor ?? null,
       })
     : null;
   const terminalState = order?.state ? isTerminalHeadline(order.state.headline) : false;

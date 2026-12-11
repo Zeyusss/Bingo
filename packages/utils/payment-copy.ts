@@ -195,9 +195,15 @@ export const paymentFiguresOf = ({
   // The log's figure wins when the order has one, the row's only when it has none: the
   // column is a projection other writers also set, and a page that picks for itself is
   // how one row came to print two stories about one payment.
+  // The larger of the two records of the same money, never their sum. Every write that
+  // moves money maintains the row's column, only some of those writes append an event
+  // the fold sees, so the fold is the one that comes up short. moneyLineOf takes the
+  // same floor for the same reason: the buyer is owed the larger figure on both.
+  const fromFold = Number(state?.refundedMinor ?? 0);
+  const fromColumn = Number(settledMinor ?? 0);
   const settled = Math.max(
     0,
-    Math.round(Number(state ? (state.refundedMinor ?? 0) : (settledMinor ?? 0))),
+    Math.round(state ? Math.max(fromFold, Number.isFinite(fromColumn) ? fromColumn : 0) : fromColumn),
   );
 
   const figures: PaymentFigure[] = [
@@ -207,14 +213,15 @@ export const paymentFiguresOf = ({
     },
   ];
 
-  // What came back, when the log says any of it did. The row's own settled figure is not
-  // enough to relabel the total or to print a second figure beside it: without a log the
-  // block keeps the column's shape, which the partial-refund page pins ("the total is what
-  // they paid, not what is left"), and the refund sentence under it already carries the
-  // arithmetic. What the block adds on that path is the outstanding figure, when a state or
-  // a status says money is owed and not back.
+  // What came back, when the log says any of it did. The total keeps its own label: with
+  // "Refunded" and "Remaining" printed beside it the three rows are the arithmetic on one
+  // payment, and relabelling the top row to "Order total" was answering the duplication by
+  // renaming rather than by showing the subtraction. Without a log the block keeps the
+  // column's shape, which the partial-refund page pins ("the total is what they paid, not
+  // what is left"), and the refund sentence under it already carries the arithmetic. What
+  // the block adds on that path is the outstanding figure, when a state or a status says
+  // money is owed and not back.
   if (state && settled > 0) {
-    figures[0] = { label: PAYMENT_FIGURE_LABEL.orderTotal, value: formatEgp(totalMajor) };
     figures.push({ label: PAYMENT_FIGURE_LABEL.refunded, value: formatEgp(settled / 100) });
   }
 

@@ -25,21 +25,66 @@ describe("the payment block's figures", () => {
         })
       )
     ).toEqual([
-      "Order total: 5,000.00 EGP",
+      "Total Paid: 5,000.00 EGP",
       "Refunded: 150.00 EGP",
       "Remaining: 4,850.00 EGP",
     ]);
   });
 
-  it("does not label the cost Total Paid when part of it came back", () => {
-    const labels = paymentFiguresOf({
+  it("keeps Total Paid on the total and shows the subtraction beside it", () => {
+    // This case used to assert the opposite: the total's label flipped to "Order total"
+    // the moment a refund figure printed, which answered the duplication by renaming the
+    // row rather than by showing the subtraction. With Refunded and Remaining in the same
+    // block the three rows are the arithmetic on one payment, so the top row keeps the
+    // words the buyer paid under. The unpaid order still says "Order total" - that is a
+    // different fact and another case pins it.
+    expect(
+      figures(
+        paymentFiguresOf({
+          state: { moneyState: "partly_refunded", refundedMinor: 15000 },
+          totalMajor: 5000,
+          moneyArrived: true,
+        })
+      )
+    ).toEqual([
+      "Total Paid: 5,000.00 EGP",
+      "Refunded: 150.00 EGP",
+      "Remaining: 4,850.00 EGP",
+    ]);
+  });
+
+  it("prints the larger figure when the row is ahead of the fold", () => {
+    // The row's column is maintained by every write that moves money; the fold only sees
+    // the writes that append an event. A fold of 150.00 beside a row that settled 200.00
+    // is the same refund understated, and the buyer is owed the larger of the two.
+    expect(
+      figures(
+        paymentFiguresOf({
+          state: { moneyState: "partly_refunded", refundedMinor: 15000 },
+          totalMajor: 5000,
+          moneyArrived: true,
+          settledMinor: 20000,
+        })
+      )
+    ).toEqual([
+      "Total Paid: 5,000.00 EGP",
+      "Refunded: 200.00 EGP",
+      "Remaining: 4,800.00 EGP",
+    ]);
+  });
+
+  it("never sums the two records of the same refund", () => {
+    // One Refunded row, and it is the larger figure rather than the fold plus the row:
+    // 350.00 would be money that never moved, and two rows would invite the reader to add
+    // them.
+    const rows = paymentFiguresOf({
       state: { moneyState: "partly_refunded", refundedMinor: 15000 },
       totalMajor: 5000,
       moneyArrived: true,
-    }).map((row) => row.label);
+      settledMinor: 20000,
+    }).filter((row) => row.label === "Refunded");
 
-    expect(labels).not.toContain("Total Paid");
-    expect(labels).toContain("Order total");
+    expect(rows).toEqual([{ label: "Refunded", value: "200.00 EGP" }]);
   });
 
   it("stops at two figures when the whole order was refunded", () => {
@@ -51,7 +96,7 @@ describe("the payment block's figures", () => {
           moneyArrived: true,
         })
       )
-    ).toEqual(["Order total: 5,000.00 EGP", "Refunded: 5,000.00 EGP"]);
+    ).toEqual(["Total Paid: 5,000.00 EGP", "Refunded: 5,000.00 EGP"]);
   });
 
   it("prints no remainder when the total is missing", () => {
@@ -66,7 +111,7 @@ describe("the payment block's figures", () => {
           moneyArrived: true,
         })
       )
-    ).toEqual(["Order total: \u2014", "Refunded: 150.00 EGP"]);
+    ).toEqual(["Total Paid: \u2014", "Refunded: 150.00 EGP"]);
   });
 
   it("keeps one figure labelled from the log while nothing has come back", () => {
@@ -159,7 +204,7 @@ describe("the outstanding figure on a refund that is owed or unconfirmed", () =>
         })
       )
     ).toEqual([
-      "Order total: 5,000.00 EGP",
+      "Total Paid: 5,000.00 EGP",
       "Refunded: 150.00 EGP",
       "Not confirmed back: 4,850.00 EGP",
     ]);

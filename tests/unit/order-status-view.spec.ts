@@ -324,6 +324,46 @@ describe("the sentence under the status line", () => {
     ]);
   });
 
+  it("V16b the money line takes the larger of the fold and the row", () => {
+    // Two records of the same money. The fold sees the events the log carries; the row's
+    // column is maintained by every write that moves money back, and a case moving its
+    // refund out of the order writes the column and appends no event the fold sees. A fold
+    // of 150.00 beside a row that settled 300.00 is the same refund understated, and the
+    // buyer is owed the larger figure. It is not a sum: 450.00 would be money that never
+    // moved.
+    const view = orderStatusView(
+      fold([
+        ...PAID,
+        ev(3, "delivered"),
+        ev(4, "refund_committed"),
+        ev(5, "refund_settled", { data: { amountMinor: 15000, full: false } }),
+      ]),
+      { totalMajor: 500, settledMinor: 30000 }
+    );
+    expect(view.lines).toEqual([
+      "300.00 EGP of 500.00 EGP has been refunded.",
+      "It can take 5 to 10 business days to appear in your bank or wallet, depending on your provider.",
+    ]);
+  });
+
+  it("V16c the row's figure reaches the whole-order sentence when it covers the total", () => {
+    // The floor runs before the comparison, so a row that says the whole 500.00 came back
+    // reaches the whole-order sentence rather than "500.00 EGP of 500.00 EGP has been
+    // refunded" - the arithmetic #1328 removed.
+    const view = orderStatusView(
+      fold([
+        ...PAID,
+        ev(3, "delivered"),
+        ev(4, "refund_committed"),
+        ev(5, "refund_settled", { data: { amountMinor: 15000, full: false } }),
+      ]),
+      { totalMajor: 500, settledMinor: 50000 }
+    );
+    expect(view.lines).toEqual([
+      "It has been issued to your payment method. It can take 5 to 10 business days to appear in your bank or wallet, depending on your provider.",
+    ]);
+  });
+
   it("V17 a failed refund is owed, and the status does not move", () => {
     const view = orderStatusView(
       fold([...PAID, ev(3, "shipped"), ev(4, "refund_committed"), ev(5, "refund_failed")])

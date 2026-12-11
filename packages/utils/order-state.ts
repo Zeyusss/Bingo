@@ -652,6 +652,17 @@ export type OrderStatusContext = {
    * the caller passes the stop. See @packages/utils/refund-sweep.
    */
   refundSweepStopped?: string | null;
+  /**
+   * What the refund ledger has actually settled, in piastres, when the caller has it.
+   *
+   * The fold is not the only record of the money. `refundedMinor` on the order row is
+   * maintained by every write that moves money back, while only some of those writes
+   * append an event the fold sees - a case moving its refund out of the order is one -
+   * so the fold can come up short of the column. The buyer is owed the larger of the
+   * two, never their sum. It is passed in for the same reason `refundSweepStopped` is:
+   * the fact is on the row and the sentence that needs it is chosen in this module.
+   */
+  settledMinor?: number | null;
 };
 
 export type OrderStatusView = {
@@ -727,7 +738,18 @@ const moneyLineOf = (
       // figures, so a total we do not have is a sentence we do not print - the rule
       // partialRefundOf applies to the column path (refund-status.ts:253-268).
       if (totalMinor === null || !Number.isFinite(totalMinor) || totalMinor <= 0) return [];
-      const refundedMinor = Number(state.refundedMinor || 0);
+      // The floor: the fold and the row are two records of the same money and the fold
+      // is the one that goes short (see `settledMinor` on the context). Taking the
+      // larger is not a reconciliation - nothing here writes - and it is not enough on
+      // its own either: nothing in the system compares the two, so a fold short of the
+      // column still goes unreported. The nightly replay compares the cached snapshot to
+      // the fold, not this column to it.
+      const fromFold = Number(state.refundedMinor || 0);
+      const fromColumn = Number(ctx.settledMinor ?? 0);
+      const refundedMinor = Math.max(
+        0,
+        Number.isFinite(fromColumn) ? Math.max(fromFold, fromColumn) : fromFold,
+      );
       if (refundedMinor >= totalMinor) {
         // Every piastre came back and the log still calls the refund partial: the
         // whole-order sentence is the true one, and "500.00 EGP of 500.00 EGP has been
