@@ -520,7 +520,7 @@ const ReconciliationQueuePage = () => {
                       is the width the sentence was already capped at, so the floor states
                       what the cell needed rather than inventing a number. The header cell is
                       pinned with it, or the columns would scroll under a gap in the header. */}
-                  <th className="sticky right-0 z-10 min-w-[18rem] border-l border-gray-100 bg-gray-50 px-4 py-3 font-medium">Action</th>
+                  <th className="sticky right-0 z-10 min-w-[18rem] border-l border-gray-100 bg-gray-50 px-4 py-3 font-medium">Decision</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100 max-[1439px]:block max-[1439px]:divide-y-0">

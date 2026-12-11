@@ -165,7 +165,11 @@ it("pins the header cell that covers the action column", async () => {
   // the header that stays on screen, so a pinned grey band with nothing written in it
   // reads as a broken table rather than as the column an operator acts in. Its background
   // has to travel with the cell beneath it too, or the data columns scroll under a gap.
-  expect(headers[6].textContent?.trim()).toBe("Action");
+  // "Decision", not "Action": the column records the decision an operator took on the
+  // payment, and the sibling queue (reconciliation-work) has always called it that. Two
+  // queues on one dashboard, two headings for the same act, leaves the reader working out
+  // whether they are the same column.
+  expect(headers[6].textContent?.trim()).toBe("Decision");
   expectPinned(headers[6], "header");
 });
 
