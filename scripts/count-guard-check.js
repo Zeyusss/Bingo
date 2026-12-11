@@ -215,6 +215,16 @@ const STATE_NAME =
 const ALLOW = [
   {
     rule: "A",
+    file: "apps/order-service/src/utils/order-refund-record.ts",
+    fn: "lowerSettledMarkerForFailedRefund",
+    stmt:
+      "input.tx.orders.updateMany({ where: { id: input.orderId, NOT: [{ refundFailedIds: { has: input.refundId } }] }, data: { refundFailedIds: { push: input.refundId }, updatedAt: input.now ?? new Date() }, })",
+    reason:
+      "The tombstone-only write: a refund the provider failed before anything counted it has no money to take off, so this write pushes the id that stops it being counted later and reads no count. A miss means the tombstone was already there, which is the same fact, and the caller answers the same refusal either way. The figure it does not touch is why there is nothing to prove about the where: the push is guarded on the id not being present, and a duplicate would be the only harm.",
+    fnHash: "3fd8f63669b52c87",
+  },
+  {
+    rule: "A",
     file: "apps/admin-service/src/controllers/admin/notifications.ts",
     fn: "markAllNotificationsAsRead",
     stmt:

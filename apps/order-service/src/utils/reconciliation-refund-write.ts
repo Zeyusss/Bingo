@@ -70,6 +70,16 @@ export const providerRefundWrite = (input: {
    * cannot lower money this write could not name.
    */
   refundIds?: string[] | null;
+  /**
+   * The ids the row already carries in its settled list, when the caller read them.
+   *
+   * They are filtered out of the push, so a replayed clear adds no duplicate: the write still
+   * matches the row - refusing an already-counted id is what made this route a 409 that never
+   * converged - and the marker is raised to a figure rather than incremented, so nothing moves
+   * on the second one. A caller that does not read them passes none, which is every caller that
+   * names no refunds at all.
+   */
+  currentSettledIds?: string[] | null;
 }): ProviderRefundWrite => {
   // Required lazily rather than imported at the top: order-refund-record builds the Prisma
   // client at module load, so a top-level import makes every module that reaches this one
@@ -97,6 +107,11 @@ export const providerRefundWrite = (input: {
   const refundIds = (input.refundIds ?? []).filter(
     (id): id is string => typeof id === "string" && id.length > 0,
   );
+  const alreadySettled = Array.isArray(input.currentSettledIds) ? input.currentSettledIds : [];
+  // Only the ids this row does not already count. Pushing the same id again on a replay would
+  // leave the list with duplicates, which every later `pull` has to clean up and no reader
+  // expects.
+  const toPush = refundIds.filter((id) => !alreadySettled.includes(id));
   const settled =
     input.currentSettledMinor === undefined && input.statusBefore === undefined
       ? {}
@@ -106,20 +121,25 @@ export const providerRefundWrite = (input: {
           amountMovedMinor: Math.max(0, settledAfter - markerBefore),
           committedTotalAfterMinor: settledAfter,
           now: input.now ?? new Date(),
-          refundIds,
+          refundIds: toPush,
         });
-  // The id claim, shared by both arms below: an id already counted or already failed cannot
-  // be counted again, and a caller that names none is untouched. Prisma's list filters have no
-  // `not`, so the refusal is one top-level NOT over both lists.
+  // The id claim, shared by both arms below: an id already counted or already failed cannot be
+  // counted again, and a caller that names none is untouched.
+  //
+  // One object per NOT inside an AND, rather than an array under NOT: the engine's meaning for
+  // an array there is not settled, and a single object reads the same either way.
+  //
+  // OPEN, and deliberately not settled in this commit: refusing an already-counted id here is
+  // what makes a clear on a row that already carries one match nothing, and the caller answers
+  // "reload" to a reading that will name the same ids again - a 409 that does not converge by
+  // itself. Whether that refusal earns its place is being measured against this write's own
+  // arithmetic before it is changed.
   const idClaim =
     refundIds.length > 0
       ? {
-          // One NOT per list, each wrapping a single condition: an array under NOT reads
-          // differently depending on whether the engine means "none of these" or "not all of
-          // these", and a single-object NOT does not.
           AND: [
-            { NOT: [{ refundSettledIds: { hasSome: refundIds } }] },
-            { NOT: [{ refundFailedIds: { hasSome: refundIds } }] },
+            { NOT: { refundSettledIds: { hasSome: refundIds } } },
+            { NOT: { refundFailedIds: { hasSome: refundIds } } },
           ],
         }
       : {};

@@ -24,6 +24,7 @@ import {
   raiseRefundedMinorToTotal,
   recordRefundedMinor,
   settledMarkerFor,
+  settledRefundRecord,
 } from "../../apps/order-service/src/utils/order-refund-record";
 
 const SCHEMA = {
@@ -314,6 +315,31 @@ describe("how a refusal is written", () => {
         if (Array.isArray(one)) expect(one).toHaveLength(1);
       }
     })();
+  });
+});
+
+describe("an id enters the settled list only with the money it names", () => {
+  it("names nothing on a record that adds nothing, at the second door as well", () => {
+    // The same rule holds where the ids are decided, not only in the write the clear uses: the
+    // four checkout-refund arms call settledRefundRecord with ids and pin no id claim of their
+    // own, so a push there on a row already at its total would be the same defect by another
+    // door - an id that a later failure can subtract, for money this write did not add.
+    const atTotal = settledRefundRecord(
+      { total: 300, refundStatus: "pending", refundSettledMinor: 30_000 },
+      new Date("2026-12-11T00:00:00Z"),
+      ["re_9"],
+    );
+    expect(atTotal.refundSettledMinor).toEqual({ increment: 0 });
+    expect(atTotal).not.toHaveProperty("refundSettledIds");
+
+    // And the other direction: a record that does add money names the refund it added.
+    const below = settledRefundRecord(
+      { total: 300, refundStatus: "pending", refundSettledMinor: 10_000 },
+      new Date("2026-12-11T00:00:00Z"),
+      ["re_9"],
+    );
+    expect(below.refundSettledMinor).toEqual({ increment: 20_000 });
+    expect(below.refundSettledIds).toEqual({ push: ["re_9"] });
   });
 });
 

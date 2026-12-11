@@ -19,6 +19,14 @@
 jest.mock("@packages/libs/prisma", () => ({ __esModule: true, default: { orders: {} } }));
 
 import { providerRefundWrite } from "../../apps/order-service/src/utils/reconciliation-refund-write";
+import { prismaDouble } from "../helpers/prisma-double";
+
+const SCHEMA = {
+  orders: [
+    "id", "refundedMinor", "refundSettledMinor", "refundSettledAt", "refundSettledIds",
+    "refundFailedIds", "refundStatus", "refundOwedMinor", "refundSettledBaseMinor", "updatedAt",
+  ],
+};
 
 describe("a provider-confirmed refund write", () => {
   it("raises a lower marker to the figure it records, rather than leaving the partial behind", () => {
@@ -90,12 +98,10 @@ describe("a provider-confirmed refund write", () => {
     });
 
     expect(write.data.refundSettledIds).toEqual({ push: ["re_1", "re_2"] });
-    // One top-level NOT over both lists: Prisma's list filters have no `not` of their own, so a
-    // field-level one would type-check against an `any` client and match nothing at run time.
+    // One NOT per list, each with a single condition under it.
     const where = JSON.stringify(write.where);
-    expect(where).toContain('"refundSettledIds":{"hasSome":["re_1","re_2"]}');
     expect(where).toContain('"refundFailedIds":{"hasSome":["re_1","re_2"]}');
-    expect(where).toContain('"NOT"');
+    expect(where).toContain('"refundSettledIds":{"hasSome":["re_1","re_2"]}');
   });
 
   it("refuses an id the provider already reported failed, so a failed refund is never recorded again", () => {
@@ -113,8 +119,139 @@ describe("a provider-confirmed refund write", () => {
     });
 
     const where = JSON.stringify(write.where);
-    expect(where).toContain('{"NOT":[{"refundFailedIds":{"hasSome":["re_1"]}}]}');
-    expect(where).toContain('{"NOT":[{"refundSettledIds":{"hasSome":["re_1"]}}]}');
+    expect(where).toContain('"refundFailedIds":{"hasSome":["re_1"]}');
+    // One object per NOT, which is the form that reads the same under either meaning of an
+    // array under NOT.
+    expect(where).toContain('{"NOT":{"refundFailedIds":{"hasSome":["re_1"]}}}');
+  });
+
+  it("refuses a row that carries the failed id, and matches the same row without it", async () => {
+    // The shape above says the clause is there. This says it works: the where is evaluated
+    // against a row, so dropping the clause turns a refused write into a landed one and reds
+    // this case for the reason it was written rather than because a string moved.
+    const write = providerRefundWrite({
+      recordedMinor: 0,
+      refundedMinor: 5000,
+      currentSettledMinor: 0,
+      statusBefore: "pending",
+      now: new Date("2026-12-11T00:00:00Z"),
+      refundIds: ["re_1"],
+    });
+    const rowWith = (failedIds: string[]) =>
+      prismaDouble(SCHEMA, {
+        orders: [
+          {
+            id: "o1",
+            refundedMinor: 0,
+            refundSettledMinor: 0,
+            refundSettledIds: [],
+            refundFailedIds: failedIds,
+            refundStatus: "pending",
+            updatedAt: new Date("2026-12-11T00:00:00Z"),
+          },
+        ],
+      });
+
+    const tombstoned = rowWith(["re_1"]);
+    const refused = await tombstoned.client.orders.updateMany({
+      where: { id: "o1", ...(write.where ?? {}) },
+      data: write.data,
+    });
+    expect(refused.count).toBe(0);
+    expect(tombstoned.rows.orders[0].refundSettledMinor).toBe(0);
+
+    const clean = rowWith([]);
+    const landed = await clean.client.orders.updateMany({
+      where: { id: "o1", ...(write.where ?? {}) },
+      data: write.data,
+    });
+    expect(landed.count).toBe(1);
+    expect(clean.rows.orders[0].refundSettledMinor).toBe(5000);
+  });
+
+  it("moves nothing on a second clear of the same row, so a queued row that already carries the id can still be cleared", () => {
+    // The reachable sequence: a case refunds part of an order, the rest is refunded at the
+    // provider by hand, and the row is cleared. The charge.refunded allocation had already
+    // recorded that refund's money on the row, so the row carries the id while still sitting in
+    // the queue. Refusing an already-counted id made that clear answer "reload" for ever.
+    //
+    // The property this rests on is the arithmetic, not the status: the write raises the marker
+    // TO a figure, so a second clear of the same row adds nothing. If it ever became an
+    // increment by the refund's amount, the second clear would take a 300.00 order to 600.00
+    // settled, and this case reds on the figure rather than on a return code.
+    const first = providerRefundWrite({
+      recordedMinor: 0,
+      refundedMinor: 30_000,
+      currentSettledMinor: 0,
+      statusBefore: "pending",
+      now: new Date("2026-12-11T00:00:00Z"),
+      refundIds: ["re_1"],
+    });
+    const markerAfterFirst = 0 + Number((first.data.refundSettledMinor as any).increment ?? 0);
+    expect(markerAfterFirst).toBe(30_000);
+
+    const second = providerRefundWrite({
+      recordedMinor: 30_000,
+      refundedMinor: 30_000,
+      currentSettledMinor: markerAfterFirst,
+      statusBefore: "pending",
+      now: new Date("2026-12-11T00:00:00Z"),
+      refundIds: ["re_1"],
+    });
+    const movedOnSecond = Number((second.data.refundSettledMinor as any).increment ?? 0);
+    expect(movedOnSecond).toBe(0);
+    expect(markerAfterFirst + movedOnSecond).toBe(markerAfterFirst);
+    // And the row is not refused: the only refusal left is the failed list, which this row does
+    // not carry.
+    expect(JSON.stringify(second.where)).not.toContain("refundSettledIds");
+  });
+
+  it("names no refund on a write that moves nothing, so the row keeps the protection it had", () => {
+    // The arm that records no money (refunded <= recorded) still returns data, and it used to
+    // push its ids there with an increment of 0. That is not cosmetic: the lower subtracts the
+    // refund's own amount from the marker, so an id named by a write that added nothing lets a
+    // later failure take off money a different writer put there - and on a row whose marker came
+    // from a hand payout, whose settled list is empty, it removes the one protection that row
+    // has: an empty list reads as "money I cannot name", so a failure never lowers it.
+    const row = {
+      refundedMinor: 30_000,
+      refundSettledMinor: 30_000,
+      refundSettledIds: [] as string[],
+      refundFailedIds: [] as string[],
+      refundStatus: "pending",
+    };
+    const write = providerRefundWrite({
+      recordedMinor: row.refundedMinor,
+      refundedMinor: row.refundedMinor,
+      currentSettledMinor: row.refundSettledMinor,
+      statusBefore: row.refundStatus,
+      now: new Date("2026-12-11T00:00:00Z"),
+      refundIds: ["re_A", "re_B"],
+      currentSettledIds: row.refundSettledIds,
+    });
+
+    expect(write.recordsMoney).toBe(false);
+    expect(write.where).toBeNull();
+    expect(Number((write.data.refundSettledMinor as any).increment ?? 0)).toBe(0);
+    // Nothing entered the settled list, because this write added no money to name.
+    expect(write.data.refundSettledIds).toBeUndefined();
+  });
+
+  it("names the refunds on a write that does move the marker, and only the ones the row lacks", () => {
+    // The other direction, so the rule is "only when it moved" rather than "never": a write that
+    // raises the marker by 100.00 names the refunds that arrived, minus the one already counted.
+    const write = providerRefundWrite({
+      recordedMinor: 20_000,
+      refundedMinor: 30_000,
+      currentSettledMinor: 20_000,
+      statusBefore: "pending",
+      now: new Date("2026-12-11T00:00:00Z"),
+      refundIds: ["re_1", "re_2"],
+      currentSettledIds: ["re_1"],
+    });
+
+    expect((write.data.refundSettledMinor as any).increment).toBe(10_000);
+    expect(write.data.refundSettledIds).toEqual({ push: ["re_2"] });
   });
 
   it("claims nothing when the caller has no reading to name the refunds from", () => {

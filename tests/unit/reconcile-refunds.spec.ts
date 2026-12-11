@@ -206,6 +206,40 @@ describe("settlePendingRefund", () => {
     ]);
   });
 
+  it("records the refund ids the provider named, and refuses an id already counted or failed", async () => {
+    // Every other case in this file answers the provider with an empty id list, so the claim
+    // was `{}` and the id path had no coverage at all - the caller the whole feature exists for
+    // was exercised only where it did nothing. This is that path with the ids the provider
+    // names, and the refusal beside it.
+    const deps = makeDeps({
+      refundAlreadyIssued: jest.fn().mockResolvedValue("issued"),
+      refundStateAtProvider: jest.fn().mockResolvedValue({ state: "succeeded", refundIds: ["re_1"] }),
+    });
+    await settlePendingRefund(makeOrder(), deps);
+
+    const [write] = statusWrites(deps);
+    expect(write.data.refundSettledIds).toEqual({ push: ["re_1"] });
+    const where = JSON.stringify(write.where);
+    expect(where).toContain('"refundSettledIds":{"hasSome":["re_1"]}');
+    expect(where).toContain('"refundFailedIds":{"hasSome":["re_1"]}');
+    // One condition under each NOT, so the engine's reading of an array cannot change the claim.
+    expect(where).toContain('{"NOT":[{"refundSettledIds":{"hasSome":["re_1"]}}]}');
+  });
+
+  it("writes no claim at all when the provider names no refunds", async () => {
+    // The negative direction: no ids, no claim, and the write is exactly what it was. That is
+    // what every other case here measures, and it is the reason the ids have to be threaded.
+    const deps = makeDeps({
+      refundAlreadyIssued: jest.fn().mockResolvedValue("issued"),
+      refundStateAtProvider: jest.fn().mockResolvedValue({ state: "succeeded", refundIds: [] }),
+    });
+    await settlePendingRefund(makeOrder(), deps);
+
+    const [write] = statusWrites(deps);
+    expect(write.data.refundSettledIds).toBeUndefined();
+    expect(JSON.stringify(write.where)).not.toContain("NOT");
+  });
+
   it("does not repeat that notice when the order was already settled", async () => {
     const deps = makeDeps({ refundAlreadyIssued: jest.fn().mockResolvedValue("issued"), refundStateAtProvider: jest.fn().mockResolvedValue({ state: "succeeded", refundIds: [] }) });
     deps.prisma.orders.updateMany.mockResolvedValue({ count: 0 });

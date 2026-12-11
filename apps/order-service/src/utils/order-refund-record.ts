@@ -146,10 +146,27 @@ export const settledMarkerFor = (input: {
    */
   refundIds?: string[] | null;
 }): Record<string, unknown> => {
-  // The id rides the same write as the figure it describes: a marker that moved without its
-  // id, or an id recorded for money that did not move, is the pair drifting apart.
+  // The id rides the same write as the figure it describes, and only when that write moved the
+  // figure. An id recorded for money this write did not add is the pair drifting apart, and it
+  // is not cosmetic: the lowering subtracts the refund's own amount from the marker, so naming a
+  // refund on a row whose marker did not grow by it lets a later failure take off money a
+  // different writer put there. It also removes the protection a markerless row has - an empty
+  // settled list reads as "money I cannot name", and a push on a write that added nothing turns
+  // that row into one a failure can lower.
+  //
+  // The test is the figure this write leaves, not the caller's intent: the increment arm moves
+  // by amountMovedMinor, and the markerless arm sets the figure it starts the column at.
   const ids = (input.refundIds ?? []).filter((id): id is string => typeof id === "string" && id.length > 0);
-  const idClaim = ids.length > 0 ? { refundSettledIds: { push: ids } } : {};
+  const movedByThisWrite =
+    input.currentMarker === null || input.currentMarker === undefined
+      ? input.statusBefore === "refunded"
+        ? input.committedTotalAfterMinor
+        : input.amountMovedMinor
+      : input.amountMovedMinor;
+  const idClaim =
+    ids.length > 0 && Math.round(Number(movedByThisWrite ?? 0)) > 0
+      ? { refundSettledIds: { push: ids } }
+      : {};
   if (input.currentMarker === null || input.currentMarker === undefined) {
     return {
       refundSettledMinor:

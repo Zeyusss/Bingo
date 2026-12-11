@@ -176,6 +176,11 @@ export const clearReconciliation = async (
         // refund the provider fails afterwards can take its money back off instead of
         // staying counted as settled for ever.
         refundIds: reading.refundIds,
+        // What the row already counts, so a replayed clear pushes no duplicate. This route
+        // must still MATCH a row that already carries one of these ids: refusing it is what
+        // made the clear answer "reload" for ever on a queued row the charge.refunded
+        // allocation had already recorded.
+        currentSettledIds: (order as any).refundSettledIds ?? [],
       });
       // The order can never be completed: the buyer has the money back in full.
       // Refusing the clear would keep the row here for good, and clearing the
