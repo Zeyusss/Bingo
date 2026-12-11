@@ -2140,12 +2140,32 @@ export const createOrder = async (
               `[stripe] dispute ${dispute.id} reinstated on payment ${intentId}: put the case's hand refund back as owed on ${repriced.repriced.length} order(s) (${cases}), so it can be settled again. Left ${repriced.skipped.length} order(s) alone.`
             );
           }
+          // One line per skipped order, because a skipped order is exactly the row that stays
+          // closed to the settle route: the count alone says something was left behind without
+          // saying which row or why, and the reason is the whole of what a person needs to
+          // decide whether to act. The reasons are the arm's own, each distinct.
+          for (const left of repriced.skipped) {
+            logger.warning(
+              `[stripe] dispute ${dispute.id} reinstated on payment ${intentId}: left order ${left.orderId} alone - ${left.why}`
+            );
+          }
         } catch (repriceError: any) {
+          // What a person can and cannot do here, said precisely, because a log line that
+          // promises a hand route nobody has is worse than one that says there is none:
+          // nothing restores this reservation on its own, a redelivery of the event is a no-op
+          // (the decision's own marker suppresses it), and the record below escalates to a
+          // person once it is an hour old. The route a person does have is the case, not the
+          // reservation: the close left the order with no refund state, so a case can be
+          // opened on it and decide the refund again. What no route writes by hand is the
+          // reservation itself.
           logger.error(
-            `[stripe] dispute ${dispute.id} reinstated on payment ${intentId}: the win writes landed but the case's hand refund could not be re-priced (${repriceError?.message}). The refund the case decided is still closed to the settle route and a person has to pick it up.`
+            `[stripe] dispute ${dispute.id} reinstated on payment ${intentId}: the win writes landed but the case's hand refund could not be re-priced (${repriceError?.message}). Nothing restores that reservation on its own - a redelivery of this event is a no-op, because the decision's own marker suppresses it - and this record escalates to a person once it is an hour old. The route a person has is the case: the order carries no refund state, so a case opened on it can decide the refund again. What has no hand route is the reservation itself.`
           );
+          // Keyed on the event AND the arm: both reinstatement arms can fail on one event, and
+          // keyed on the event alone the second record would overwrite the first, losing the
+          // label a person reads. Same payment and same instruction, so it costs the label only.
           await recordReconciliation({
-            eventId: event.id,
+            eventId: `${event.id}:case-refund-reprice-missed`,
             intentId,
             kind: "case-refund-reprice-missed",
             orderIds: paymentOrderIds,

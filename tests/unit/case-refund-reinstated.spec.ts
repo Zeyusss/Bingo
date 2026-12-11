@@ -53,6 +53,15 @@ type State = {
   caseRow?: CaseRow | null;
   /** How many OTHER cases still hold the order's refund. */
   otherHolding?: number;
+  /**
+   * What the in-transaction read of the order answers, when it differs from the pre-read. This
+   * is how a case proves the precondition: a double that answers both reads with the same row
+   * cannot tell whether the write is conditional at all, which is the way a guard disappears
+   * with every test still green.
+   */
+  thenOrder?: Partial<OrderRow>;
+  /** What the in-transaction read of the case answers, when it differs from the pre-read. */
+  thenCase?: Partial<CaseRow> | null;
 };
 
 const makeDb = (state: State = {}) => {
@@ -69,9 +78,16 @@ const makeDb = (state: State = {}) => {
     chargebackLostAt: null,
     ...(state.order ?? {}),
   };
+  const reads = { order: 0, case: 0 };
   const db: any = {
     orders: {
-      findUnique: jest.fn(async () => ({ ...order })),
+      // Answers per call, so a case can move the row between the read that prices it and the
+      // read inside the transaction that is meant to notice.
+      findUnique: jest.fn(async () => {
+        reads.order += 1;
+        if (reads.order > 1 && state.thenOrder) return { ...order, ...state.thenOrder };
+        return { ...order };
+      }),
       updateMany: jest.fn(async (args: any) => {
         const data = args?.data ?? {};
         if (data.refundedMinor && typeof data.refundedMinor === "object" && "increment" in data.refundedMinor) {
@@ -88,6 +104,18 @@ const makeDb = (state: State = {}) => {
     },
     order_cases: {
       findFirst: jest.fn(async () => state.caseRow ?? null),
+      // The precondition's own read of the case, answered per call for the same reason. The
+      // pre-read above is findFirst, so the first findUnique is already the in-transaction
+      // one: `thenCase` applies from there.
+      findUnique: jest.fn(async () => {
+        reads.case += 1;
+        const row = state.caseRow ?? null;
+        if (!row) return null;
+        if (state.thenCase !== undefined) {
+          return state.thenCase === null ? null : { ...row, ...state.thenCase };
+        }
+        return { ...row };
+      }),
       count: jest.fn(async () => state.otherHolding ?? 0),
     },
   };
@@ -260,6 +288,75 @@ describe("re-pricing a case's hand refund a reinstated loss released", () => {
     ).toEqual([
       { orderId: "o1", why: "the decided case refunded nothing, so there is nothing to reserve" },
     ]);
+  });
+
+  it("reserves nothing on an order that records no total, so a reservation on it cannot be checked", async () => {
+    const { db } = makeDb({ caseRow: decidedCase(), order: { total: 0 } });
+    mockPrisma.db = db;
+
+    const result = await repriceCaseRefundForReinstatedLoss(db, { orderIds: ["o1"], disputeId: "dp_1" });
+
+    expect(result.skipped).toEqual([
+      { orderId: "o1", why: "the order records no total, so a reservation on it cannot be checked" },
+    ]);
+    expect(db.orders.update).not.toHaveBeenCalled();
+  });
+
+  // The precondition is the half of this write that a spec usually leaves untested: the
+  // double answers the pre-read and the in-transaction read with the same row, so removing
+  // it changes nothing and every case stays green. These four move the row or the case
+  // between those two reads and assert both the refusal's own reason and that no write ran.
+  it("refuses when the order picks up a refund state between the read and the write", async () => {
+    const { db } = makeDb({ caseRow: decidedCase(), thenOrder: { refundStatus: "manual_pending" } });
+    mockPrisma.db = db;
+
+    const result = await repriceCaseRefundForReinstatedLoss(db, { orderIds: ["o1"], disputeId: "dp_1" });
+
+    expect(result.repriced).toEqual([]);
+    expect(result.skipped[0].why).toContain("refund_state_present");
+    expect(result.skipped[0].why).toContain("carries a refund state that was not there");
+    expect(db.orders.update).not.toHaveBeenCalled();
+  });
+
+  it("refuses when the loss lands again between the read and the write", async () => {
+    const { db } = makeDb({
+      caseRow: decidedCase(),
+      thenOrder: { chargebackLostAt: new Date("2026-12-04T09:00:00Z") },
+    });
+    mockPrisma.db = db;
+
+    const result = await repriceCaseRefundForReinstatedLoss(db, { orderIds: ["o1"], disputeId: "dp_1" });
+
+    expect(result.repriced).toEqual([]);
+    expect(result.skipped[0].why).toContain("loss_still_recorded");
+    expect(db.orders.update).not.toHaveBeenCalled();
+  });
+
+  it("refuses when the case moves on between the read and the write", async () => {
+    // The mirror of the bug this arm exists for, and the reason the write asks the case and not
+    // only the order: a case that leaves manual_pending while the order sits still would be
+    // left holding a reservation the settle route will not pay and the reopen will not release.
+    const { db } = makeDb({ caseRow: decidedCase(), thenCase: { refundStatus: "manual_settled" } });
+    mockPrisma.db = db;
+
+    const result = await repriceCaseRefundForReinstatedLoss(db, { orderIds: ["o1"], disputeId: "dp_1" });
+
+    expect(result.repriced).toEqual([]);
+    expect(result.skipped[0].why).toContain("case_moved_on");
+    expect(result.skipped[0].why).toContain("manual_settled");
+    expect(db.orders.update).not.toHaveBeenCalled();
+  });
+
+  it("refuses when the case decides a different amount between the read and the write", async () => {
+    const { db } = makeDb({ caseRow: decidedCase(), thenCase: { decisionAmountMinor: 5000 } });
+    mockPrisma.db = db;
+
+    const result = await repriceCaseRefundForReinstatedLoss(db, { orderIds: ["o1"], disputeId: "dp_1" });
+
+    expect(result.repriced).toEqual([]);
+    expect(result.skipped[0].why).toContain("case_decision_changed");
+    expect(result.skipped[0].why).toContain("50.00");
+    expect(db.orders.update).not.toHaveBeenCalled();
   });
 
   it("does nothing at all when the reinstatement names no orders", async () => {

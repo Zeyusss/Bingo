@@ -689,32 +689,76 @@ describe("the bank returns the money from a dispute", () => {
     });
 
   it("re-prices the case's hand refund on the payment's orders, which the cleared list never names", async () => {
-    // The shape closeLostChargeback leaves and the win then finds: the loss is recorded, the
-    // reservation is gone and the order carries no refund state at all, so the win's per-order
-    // claim matches nothing and `blockedOrderIds` is empty. A re-price wired to that list would
-    // never run on the one shape it exists for, which is why it is passed the payment's orders.
+    // Two orders on the payment, so the two lists differ rather than both being "whatever the
+    // where matched": one still reads "disputed" and is claimed by the win, one carries no
+    // refund state (the shape a lost-chargeback close leaves) and is not. The arm must be handed
+    // both - a wiring to `blockedOrderIds` would name only the claimed one, and the assertion
+    // fails on the list rather than on a mock's ignorance of the where.
+    const claimedOrder = {
+      ...order,
+      id: "o1",
+      refundStatus: "disputed",
+      chargebackDisputeId: "dp_1",
+    };
     const releasedOrder = {
       ...order,
+      id: "o2",
       refundStatus: null,
       chargebackLostAt: new Date("2026-12-04T09:00:00Z"),
       chargebackLostMinor: 25000,
       chargebackDisputeId: "dp_1",
     };
-    db.orders.findMany.mockResolvedValue([releasedOrder]);
-    // The win's per-order claim matches only an order that still reads "disputed" (the
-    // writes' own where). This one does not, so the claim matches nothing and the cleared
-    // list comes back empty, which is the whole point of the case.
-    db.orders.updateMany.mockImplementation(async (args: any) => ({
-      count: args?.where?.refundStatus === "disputed" ? 0 : 1,
-    }));
+    db.orders.findMany.mockResolvedValue([claimedOrder, releasedOrder]);
+    // The claim is answered per row: it matches the order that still reads "disputed" and
+    // nothing else. The stamp writes name no id, so they match as they would in the store.
+    const rows: Record<string, any> = { o1: claimedOrder, o2: releasedOrder };
+    db.orders.updateMany.mockImplementation(async (args: any) => {
+      const row = rows[String(args?.where?.id)];
+      if (!row) return { count: 1 };
+      const wanted = args?.where?.refundStatus;
+      return { count: wanted === undefined || (row.refundStatus ?? null) === wanted ? 1 : 0 };
+    });
 
     await reinstated();
 
     expect(repriceCaseRefundForReinstatedLoss).toHaveBeenCalledTimes(1);
     expect(repriceCaseRefundForReinstatedLoss).toHaveBeenCalledWith(
       expect.anything(),
-      expect.objectContaining({ orderIds: ["o1"], disputeId: "dp_1" }),
+      expect.objectContaining({ orderIds: ["o1", "o2"], disputeId: "dp_1" }),
     );
+  });
+
+  it("logs one line per skipped order, with the reason that names it", async () => {
+    // A skipped order is exactly the row that stays closed to the settle route, so the count
+    // alone ("left 1 order(s) alone") tells a reader that something was left behind without
+    // telling them which row or why. The line is the only place the reason reaches anybody.
+    (repriceCaseRefundForReinstatedLoss as jest.Mock).mockResolvedValueOnce({
+      repriced: [],
+      skipped: [{ orderId: "o1", why: "the order records no total, so a reservation on it cannot be checked" }],
+    });
+
+    await reinstated();
+
+    const lines = (logger.warning as jest.Mock).mock.calls.map((call) => String(call[0]));
+    const skipLine = lines.find((line) => line.includes("left order o1 alone"));
+    expect(skipLine).toBeDefined();
+    expect(skipLine).toContain("records no total");
+  });
+
+  it("records a re-price miss under its own key, so the reopen's record is not overwritten", async () => {
+    // Both reinstatement arms can fail on one event, and keyed on the event alone the second
+    // record replaces the first - same payment, same admin, same instruction, but the label a
+    // person reads would be gone.
+    (repriceCaseRefundForReinstatedLoss as jest.Mock).mockRejectedValueOnce(new Error("orders write failed"));
+
+    await reinstated();
+
+    const fields = (cache.hset as jest.Mock).mock.calls.map((call) => String(call[1]));
+    expect(fields).toContain("evt_d1:case-refund-reprice-missed");
+    const errors = (logger.error as jest.Mock).mock.calls.map((call) => String(call[0]));
+    // The sentence a person reads must not promise a hand route the tree does not have: the
+    // route is the case, not the reservation.
+    expect(errors.some((line) => line.includes("no hand route is the reservation itself"))).toBe(true);
   });
 
   it("does not re-price anything on a close that is not a reinstatement", async () => {

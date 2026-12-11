@@ -184,6 +184,38 @@ export const repriceCaseRefundForReinstatedLoss = async (
             message: "the order records the chargeback loss again, so no reservation is put back",
           };
         }
+        // The other half, and the one this write was blind to. Everything the reservation is
+        // priced from sits on the case row, and the case can move while the order sits still:
+        // the case sweep, a close, an escalation stamp, a second decision. A reservation
+        // written after that is one the settle route will not pay (`not_manual_pending`) and
+        // the reopen will not release - it releases only from a case reading manual_pending -
+        // so it would hold the shop's available figure with no route that takes it off. The
+        // write therefore asks the case as well as the order, and each refusal carries its own
+        // reason so a reader of the log can tell "the case moved" from "the order moved".
+        const freshCase = await tx.order_cases.findUnique({
+          where: { id: orderCase.id },
+          select: { refundStatus: true, decisionAmountMinor: true },
+        });
+        if (!freshCase) {
+          return {
+            reason: "case_gone",
+            message: "the case this reservation was priced from no longer exists",
+          };
+        }
+        const freshCaseStatus = String(freshCase.refundStatus ?? "").trim();
+        if (freshCaseStatus !== "manual_pending") {
+          return {
+            reason: "case_moved_on",
+            message: `the case's refund is now "${freshCaseStatus || "empty"}" rather than a hand refund still waiting, so no reservation is put back`,
+          };
+        }
+        const freshDecisionMinor = Math.max(0, Math.round(Number(freshCase.decisionAmountMinor ?? 0)));
+        if (freshDecisionMinor !== decisionMinor) {
+          return {
+            reason: "case_decision_changed",
+            message: `the case now decides ${(freshDecisionMinor / 100).toFixed(2)} EGP rather than the ${(decisionMinor / 100).toFixed(2)} this reservation was priced from`,
+          };
+        }
         return null;
       },
       write: async (tx: any) => {
@@ -202,9 +234,11 @@ export const repriceCaseRefundForReinstatedLoss = async (
       },
     });
     if (!written.ok) {
+      // The reason is carried through rather than flattened: a precondition refusal is the
+      // case or the order having moved, and the caller logs this line for a person to read.
       result.skipped.push({
         orderId,
-        why: `the reservation could not be recorded (${written.reason})`,
+        why: `the reservation could not be recorded (${written.reason}): ${written.message ?? "no detail"}`,
       });
       continue;
     }
