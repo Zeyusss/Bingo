@@ -15,6 +15,13 @@ export type MoneyOutcome =
   // The bank clawed the payment back. Nothing about this order is owed, unconfirmed or
   // coming back: the money already left through the buyer's bank.
   | { kind: "taken_back_by_bank" }
+  // The bank is taking it back and has not decided. The refund status cannot tell this
+  // apart from the loss above - `chargeback-order-writes.ts` writes "disputed" when the
+  // dispute OPENS (`if (decision === "open")`) and writes "disputed" again when it is lost
+  // (`won ? null : "disputed"`), so the column means "a dispute touched this order" and
+  // nothing more. The loss is the other signal: the sweep's own stop, which the server
+  // computes from the loss columns and sends as a token.
+  | { kind: "disputed_open" }
   // A refund is owed or unconfirmed, and the platform still has the money.
   | { kind: "owed" }
   | { kind: "given_back"; inFull: boolean };
@@ -24,6 +31,13 @@ export const moneyOutcomeOf = (input: {
   refundStatus?: string | null;
   /** Which refund-sweep guard has stopped this row being asked again, when one has. */
   refundSweepStopped?: string | null;
+  /**
+   * The loss record, on the payloads that carry it. The buyer's response deliberately does
+   * not: it sends the sweep's stop token instead, because the bank's figure is not a buyer's
+   * business. Accepted here so a seller or admin reader can answer the same question.
+   */
+  chargebackLostAt?: Date | string | null;
+  chargebackLostMinor?: number | null;
   cashOnDelivery?: boolean;
 }): MoneyOutcome => {
   // Nothing went through the platform, so nothing is owed back through it.
@@ -32,9 +46,20 @@ export const moneyOutcomeOf = (input: {
   // The bank's clawback outranks every other reading. A loss row keeps whatever status it
   // had (reconciliation.ts writes the loss columns and never touches status), so the state
   // and the refund status can both still read as if the money were here or owed.
-  if (input.refundSweepStopped === "chargebackLoss" || input.refundStatus === "disputed") {
+  //
+  // "disputed" on its own is NOT the clawback. It is written when a dispute opens, before
+  // the bank has decided anything, so treating the token as the loss told a buyer whose
+  // dispute was still in flight that their money had already been taken. The loss is
+  // identified by the loss itself: the sweep's stop token, or the loss columns when the
+  // payload carries them.
+  if (
+    input.refundSweepStopped === "chargebackLoss" ||
+    Boolean(input.chargebackLostAt) ||
+    Number(input.chargebackLostMinor ?? 0) > 0
+  ) {
     return { kind: "taken_back_by_bank" };
   }
+  if (input.refundStatus === "disputed") return { kind: "disputed_open" };
 
   switch (String(input.moneyState ?? "")) {
     case "unpaid":

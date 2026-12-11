@@ -335,7 +335,10 @@ const page = () => {
     // route's own guard, sets the status to pending and issues a refund on money the bank
     // has already taken. The screen must not offer it, and the route's own hole is a
     // separate row.
-    moneyOutcome.kind !== "taken_back_by_bank";
+    // Two kinds, not one: a lost chargeback has nothing left to cancel, and an open dispute
+    // is refused by the route's own guard (it answers 409 "already being refunded or is under
+    // a payment dispute"), so the button would be an offer that always comes back refused.
+    moneyOutcome.kind !== "taken_back_by_bank" && moneyOutcome.kind !== "disputed_open";
 
   const handleCancel = async () => {
     if (!confirm("Are you sure you want to cancel this order? This cannot be undone.")) return;

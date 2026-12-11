@@ -823,6 +823,12 @@ export const orderStatusView = (
         // problem they raised is the thing they are waiting on an answer about.
         sentence =
           "The problem you reported was looked at, and the order is moving again.";
+      } else if (ctx.moneyOutcome?.kind === "disputed_open") {
+        // The bank is taking it back and has not decided. Present tense, and no claim about
+        // where the money is: a dispute in flight is not a clawback, and the row that said
+        // so was reading a token written when the dispute opened.
+        sentence =
+          "Your bank is taking this payment back through a chargeback, so nothing is settled on this order until the bank decides.";
       } else if (ctx.moneyOutcome?.kind === "taken_back_by_bank") {
         // The bank has the money, so nothing on this card may say the shop does. The order
         // is still placed; what changed is who holds the payment.

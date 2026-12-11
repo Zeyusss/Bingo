@@ -50,6 +50,8 @@ import { PAYMENT_FIGURE_LABEL, PAYMENT_LINE } from "../../packages/utils/payment
 
 const TAKEN_BACK_SENTENCE = refundLineFor("disputed");
 const SHOP_HAS_IT = "The shop has your payment and is getting the order ready.";
+const DISPUTE_OPEN =
+  "Your bank is taking this payment back through a chargeback, so nothing is settled on this order until the bank decides.";
 const STAGE_LOSS =
   "Your bank has taken this payment back through a chargeback, so the shop does not have your money.";
 
@@ -142,6 +144,38 @@ it("does not leave the figure reading as an unconfirmed refund", async () => {
 
   await waitFor(() => expect(screen.getByText(PAYMENT_FIGURE_LABEL.takenBackByBank)).toBeTruthy());
   expect(screen.queryByText(/Not confirmed back/)).toBeNull();
+});
+
+it("says the bank is taking the payment, not that it has, while the dispute is open", async () => {
+  // `chargeback-order-writes.ts` writes refundStatus "disputed" when the dispute OPENS
+  // (`if (decision === "open")`) and writes it again when it is lost (`won ? null : "disputed"`),
+  // so the column means "a dispute touched this order" and cannot say which. Reading the token
+  // as the clawback told a buyer whose dispute was still in flight that their money had gone.
+  route(lossRow({ refundStatus: "disputed", refundSweepStopped: null }));
+
+  render(<OrderPage />);
+
+  await waitFor(() => expect(screen.getByText(DISPUTE_OPEN)).toBeTruthy());
+  expect(screen.queryByText(STAGE_LOSS)).toBeNull();
+  // The figures stay as they were: nothing has been taken back yet, so nothing is labelled as
+  // taken back.
+  expect(screen.queryByText(PAYMENT_FIGURE_LABEL.takenBackByBank)).toBeNull();
+  // And the cancel button is not offered, because the route refuses a cancel on a row whose
+  // refund status is set (409 "already being refunded or is under a payment dispute").
+  expect(screen.queryByText(/Cancel Order/)).toBeNull();
+});
+
+it("says the bank took the payment once the dispute is lost, and drops the button", async () => {
+  // The other side of the same column: the loss is identified by the loss itself, which the
+  // server sends as the sweep's stop token.
+  route(lossRow({ refundStatus: "disputed", refundSweepStopped: "chargebackLoss" }));
+
+  render(<OrderPage />);
+
+  await waitFor(() => expect(screen.getByText(STAGE_LOSS)).toBeTruthy());
+  expect(screen.queryByText(DISPUTE_OPEN)).toBeNull();
+  expect(screen.getByText(PAYMENT_FIGURE_LABEL.takenBackByBank)).toBeTruthy();
+  expect(screen.queryByText(/Cancel Order/)).toBeNull();
 });
 
 it("does not offer to cancel an order whose money the bank took back", async () => {
