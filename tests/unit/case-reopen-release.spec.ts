@@ -247,11 +247,30 @@ describe("reopening a cash case", () => {
     expect(r.status).toHaveBeenCalledWith(409);
     expect(r.json).toHaveBeenCalledWith({
       message:
-        "The database took too long to finish reopening this case, so the reopen was not confirmed. Reload the case to see whether it reopened, and try again only if it is still decided.",
+        "The reopen took too long to confirm. It may or may not have gone through; reload the case and check whether it still shows the decision before trying again.",
     });
     // The distinction is pinned, not commented: a later change that folds this arm into the
     // P2034 sentence reddens here.
     expect(String(r.json.mock.calls[0][0].message)).not.toContain("Nothing was changed");
+    expect(next).not.toHaveBeenCalled();
+  });
+
+  it("catches a bare TransientTransactionError label, which carries no code at all", async () => {
+    // The driver can label a rollback without giving it a code: the label is right for a write
+    // conflict and for NoSuchTransaction, and both rolled back. It is a label and not a code, so
+    // it is checked separately - without this the shape reaches next() as a server error.
+    const r = res();
+    const next = jest.fn();
+    prisma.$transaction.mockRejectedValueOnce(
+      Object.assign(new Error("Transaction 7 aborted"), { errorLabels: ["TransientTransactionError"] }),
+    );
+
+    await reopenCase({ params: { id: "case-1" }, user: { id: "admin-1" }, body: {} } as any, r, next);
+
+    expect(r.status).toHaveBeenCalledWith(409);
+    expect(r.json).toHaveBeenCalledWith({
+      message: "That case changed while it was being reopened. Nothing was changed; reload and try again.",
+    });
     expect(next).not.toHaveBeenCalled();
   });
 

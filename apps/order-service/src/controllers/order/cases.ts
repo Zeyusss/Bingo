@@ -1748,6 +1748,13 @@ export const reopenCase = async (req: Request, res: Response, next: NextFunction
     });
     return res.status(200).json({ reopened: true, reservationReleased: releaseRefused === null });
   } catch (error: any) {
+    // Why the sentence below is allowed to say nothing was changed: no write and no externally
+    // visible effect is reachable from the transaction body above, and every write in it goes
+    // through `tx`. `setFundsFrozen` is the caller that would falsify it - it opens its own
+    // transaction when `tx` is absent, so this holds because `tx` is passed and would stop holding
+    // the moment a caller dropped it. A provider call, an email, a cache write or a ledger sync
+    // added inside that block would break it the same way, and this sentence has to change with
+    // it.
     if (
       error?.code === "CASE_MONEY_OUT" ||
       error?.code === "CASE_EARNING_UNKNOWN" ||
@@ -1795,13 +1802,19 @@ export const reopenCase = async (req: Request, res: Response, next: NextFunction
     // commit is in flight, and then the client is told the transaction expired about one the
     // server committed. Nobody has shown that on this stack, but a sentence asserting nothing
     // changed would be false in exactly that window, on a money path. So this arm says only what
-    // is true either way - the reopen was not confirmed, reload and look, retry if it is still
-    // open - and it asserts nothing about what was written. The retry condition is the decided state, not the open one: a reopen that landed leaves the case open, so telling a person to retry while it is open would send them to a reopen the status pin then refuses.
+    // holds in every outcome - the reopen was not confirmed, it may or may not have gone through,
+    // reload and look before trying again - and it names no party: the timeout is the
+    // transaction's own five-second budget, not evidence about the database.
+    //
+    // The retry condition is the DECIDED state, not the open one: a reopen that landed leaves the
+    // case open, so telling a person to retry while it is open would point them at the one state
+    // where retrying is wrong, and the status pin would then answer them with the nothing-changed
+    // sentence - the opposite of what had just happened to them.
     if (error?.code === "P2028") {
       return sendApiError(
         res,
         409,
-        "The database took too long to finish reopening this case, so the reopen was not confirmed. Reload the case to see whether it reopened, and try again only if it is still decided.",
+        "The reopen took too long to confirm. It may or may not have gone through; reload the case and check whether it still shows the decision before trying again.",
       );
     }
     // P2034 and the driver's own conflict forms: the abort is server-side and the transaction
@@ -1811,7 +1824,9 @@ export const reopenCase = async (req: Request, res: Response, next: NextFunction
     // the CASE_MOVED sentence describes. Not retried: the abort is the answer, and reloading
     // shows the state the other writer left. Not widened to every code either - P2002 and P2025
     // still reach next(error), because a duplicate key or a missing row is not a conflict.
-    if (isWriteConflict(error)) {
+    const transientLabel =
+      Array.isArray(error?.errorLabels) && error.errorLabels.includes("TransientTransactionError");
+    if (isWriteConflict(error) || transientLabel) {
       return sendApiError(
         res,
         409,
