@@ -62,6 +62,11 @@ type State = {
   thenOrder?: Partial<OrderRow>;
   /** What the in-transaction read of the case answers, when it differs from the pre-read. */
   thenCase?: Partial<CaseRow> | null;
+  /**
+   * What the case claim answers. 1 is the row this reservation was priced from; 0 is a case
+   * that moved between the read and the claim, which is the state the claim exists to catch.
+   */
+  caseClaimCount?: number;
 };
 
 const makeDb = (state: State = {}) => {
@@ -117,6 +122,9 @@ const makeDb = (state: State = {}) => {
         return { ...row };
       }),
       count: jest.fn(async () => state.otherHolding ?? 0),
+      // The claim itself: the write that puts the case in the transaction's write set. Its
+      // where is asserted by the caller's behaviour, not here.
+      updateMany: jest.fn(async () => ({ count: state.caseClaimCount ?? 1 })),
     },
   };
   return { db, order };
@@ -357,6 +365,89 @@ describe("re-pricing a case's hand refund a reinstated loss released", () => {
     expect(result.skipped[0].why).toContain("case_decision_changed");
     expect(result.skipped[0].why).toContain("50.00");
     expect(db.orders.update).not.toHaveBeenCalled();
+  });
+
+  it("says the case is gone when it disappears between the read and the write", async () => {
+    const { db } = makeDb({ caseRow: decidedCase(), thenCase: null });
+    mockPrisma.db = db;
+
+    const result = await repriceCaseRefundForReinstatedLoss(db, { orderIds: ["o1"], disputeId: "dp_1" });
+
+    expect(result.repriced).toEqual([]);
+    expect(result.skipped[0].why).toContain("case_gone");
+    expect(result.skipped[0].why).toContain("no longer exists");
+    expect(db.orders.update).not.toHaveBeenCalled();
+  });
+
+  // The writer's own refusals arrive with no message, so the arm has to describe them from
+  // the figures it returns. These three are the ones a reader meets in the log, and the
+  // conflict is the one a race actually reaches: a bare "(conflict)" reads as a bug in this
+  // arm, when what happened is that another writer landed first on every attempt.
+  it("describes a writer refusal in the order's own figures rather than a token", async () => {
+    const { db } = makeDb({
+      caseRow: decidedCase(),
+      // A refund lands on the order between the pricing read and the write, so the whole
+      // total is recorded by the time the increment is attempted: the price said owed and
+      // the writer says there is nothing left to add to. This is the race the sentence is for.
+      thenOrder: { refundedMinor: 25000, refundSettledMinor: 25000 },
+    });
+    mockPrisma.db = db;
+
+    const result = await repriceCaseRefundForReinstatedLoss(db, { orderIds: ["o1"], disputeId: "dp_1" });
+
+    expect(result.repriced).toEqual([]);
+    expect(result.skipped[0].why).toContain("nothing left to refund");
+    expect(result.skipped[0].why).toContain("250.00 EGP");
+    expect(db.orders.update).not.toHaveBeenCalled();
+  });
+
+  it("says how much the order has left when the reservation would go past its total", async () => {
+    const { db } = makeDb({
+      caseRow: decidedCase(),
+      // 200.00 lands between the two reads, so 50.00 is left of the 250.00 total and the
+      // 100.00 decision no longer fits under it.
+      thenOrder: { refundedMinor: 20000 },
+    });
+    mockPrisma.db = db;
+
+    const result = await repriceCaseRefundForReinstatedLoss(db, { orderIds: ["o1"], disputeId: "dp_1" });
+
+    expect(result.repriced).toEqual([]);
+    expect(result.skipped[0].why).toContain("more than the order has left");
+    expect(result.skipped[0].why).toContain("50.00 EGP of 250.00 EGP");
+    expect(db.orders.update).not.toHaveBeenCalled();
+  });
+
+  it("reads a lost compare-and-set as the race it is, not as a bug in this arm", async () => {
+    const { db } = makeDb({ caseRow: decidedCase() });
+    // Every attempt loses the guarded write, which is what a settlement landing on the same
+    // order looks like from here.
+    db.orders.updateMany.mockResolvedValue({ count: 0 });
+    mockPrisma.db = db;
+
+    const result = await repriceCaseRefundForReinstatedLoss(db, { orderIds: ["o1"], disputeId: "dp_1" });
+
+    expect(result.repriced).toEqual([]);
+    expect(result.skipped[0].why).toContain("moved under the write on every attempt");
+    expect(result.skipped[0].why).toContain("100.00 EGP");
+    expect(db.orders.update).not.toHaveBeenCalled();
+  });
+
+  it("writes nothing when the case claim finds the case has moved", async () => {
+    // The claim is the write that closes the window: the read said the case was waiting, the
+    // claim found it gone, and the transaction - the increment included - rolled back. A skip
+    // with the same reason as the read-level refusal, because to a person they are one fact.
+    const { db, order } = makeDb({ caseRow: decidedCase(), caseClaimCount: 0 });
+    mockPrisma.db = db;
+
+    const result = await repriceCaseRefundForReinstatedLoss(db, { orderIds: ["o1"], disputeId: "dp_1" });
+
+    expect(result.repriced).toEqual([]);
+    expect(result.skipped[0].why).toContain("case_moved_on");
+    expect(result.skipped[0].why).toContain("no longer reads manual_pending");
+    expect(db.orders.update).not.toHaveBeenCalled();
+    expect(order.refundedMinor).toBe(0);
+    expect(order.refundStatus).toBeNull();
   });
 
   it("does nothing at all when the reinstatement names no orders", async () => {

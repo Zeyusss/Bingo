@@ -26,7 +26,10 @@
 // base would price money that moved before the decision as money that moved after it.
 import { caseHandRefundPrice } from "@packages/utils/order-status";
 import { settledMarkerMinor, withRefundedMinor } from "./order-refund-record";
-import { HOLDING_CASE_STATUSES, RESERVATION_HOLDING_REFUND_STATUSES } from "./case-release";
+import {
+  HOLDING_CASE_STATUSES,
+  RESERVATION_HOLDING_REFUND_STATUSES,
+} from "./case-release";
 
 export type RepriceResult = {
   /** The orders this call put a case's reservation back on, and for which case. */
@@ -37,6 +40,50 @@ export type RepriceResult = {
 
 const OWED_AGAIN_NOTE =
   "A hand refund this order's case decided is owed again: the bank returned the payment through a chargeback, so the money this refund was written off against came back to the shop.";
+
+const egp = (minor: number) =>
+  `${(Math.max(0, Math.round(Number(minor ?? 0))) / 100).toFixed(2)} EGP`;
+
+/**
+ * One sentence for a refusal the writer returned, so the caller's log line is something a
+ * person can act on rather than a reason token.
+ *
+ * The precondition refusals carry their own message. The writer's own three do not: they are
+ * `nothing_left` and `amount_above_total`, which are the order's figures answering back, and
+ * `conflict`, which is the write losing its compare-and-set on every attempt - the one a race
+ * reaches, and the one that most needs to read as a race rather than as a bug in this arm.
+ */
+const describeWriteRefusal = (
+  refusal: {
+    reason: string;
+    message?: string;
+    alreadyRefunded?: number;
+    remaining?: number;
+  },
+  figures: { decisionMinor: number; totalMinor: number },
+): string => {
+  if (refusal.message)
+    return `the reservation was not recorded (${refusal.reason}): ${refusal.message}`;
+  switch (refusal.reason) {
+    case "conflict":
+      return (
+        "the order moved under the write on every attempt (a refund or another decision was landing on it at the same time), " +
+        `so nothing was recorded; the reservation of ${egp(figures.decisionMinor)} is still owed and a person has to put it back`
+      );
+    case "nothing_left":
+      return (
+        `the order has nothing left to refund: ${egp(refusal.alreadyRefunded ?? 0)} is already recorded against a total of ${egp(figures.totalMinor)}, ` +
+        "so no reservation was put back"
+      );
+    case "amount_above_total":
+      return (
+        `the reservation of ${egp(figures.decisionMinor)} is more than the order has left (${egp(refusal.remaining ?? 0)} of ${egp(figures.totalMinor)}), ` +
+        "so no reservation was put back"
+      );
+    default:
+      return `the reservation was not recorded (${refusal.reason})`;
+  }
+};
 
 export const repriceCaseRefundForReinstatedLoss = async (
   db: any,
@@ -68,7 +115,10 @@ export const repriceCaseRefundForReinstatedLoss = async (
       },
     });
     if (!order) {
-      result.skipped.push({ orderId, why: "the order this decision names no longer exists" });
+      result.skipped.push({
+        orderId,
+        why: "the order this decision names no longer exists",
+      });
       continue;
     }
     // The gap this fills is a row the close left with no refund state at all. A row that
@@ -98,7 +148,10 @@ export const repriceCaseRefundForReinstatedLoss = async (
       orderBy: { decidedAt: "desc" },
     });
     if (!orderCase) {
-      result.skipped.push({ orderId, why: "no case was ever decided on this order" });
+      result.skipped.push({
+        orderId,
+        why: "no case was ever decided on this order",
+      });
       continue;
     }
     const caseRefundStatus = String(orderCase.refundStatus ?? "").trim();
@@ -109,9 +162,15 @@ export const repriceCaseRefundForReinstatedLoss = async (
       });
       continue;
     }
-    const decisionMinor = Math.max(0, Math.round(Number(orderCase.decisionAmountMinor ?? 0)));
+    const decisionMinor = Math.max(
+      0,
+      Math.round(Number(orderCase.decisionAmountMinor ?? 0)),
+    );
     if (decisionMinor <= 0) {
-      result.skipped.push({ orderId, why: "the decided case refunded nothing, so there is nothing to reserve" });
+      result.skipped.push({
+        orderId,
+        why: "the decided case refunded nothing, so there is nothing to reserve",
+      });
       continue;
     }
 
@@ -155,7 +214,10 @@ export const repriceCaseRefundForReinstatedLoss = async (
 
     const totalMinor = Math.round(Number(order.total ?? 0) * 100);
     if (totalMinor <= 0) {
-      result.skipped.push({ orderId, why: "the order records no total, so a reservation on it cannot be checked" });
+      result.skipped.push({
+        orderId,
+        why: "the order records no total, so a reservation on it cannot be checked",
+      });
       continue;
     }
 
@@ -175,13 +237,15 @@ export const repriceCaseRefundForReinstatedLoss = async (
         if (String(fresh?.refundStatus ?? "").trim()) {
           return {
             reason: "refund_state_present",
-            message: "the order carries a refund state that was not there when this was priced",
+            message:
+              "the order carries a refund state that was not there when this was priced",
           };
         }
         if (fresh?.chargebackLostAt) {
           return {
             reason: "loss_still_recorded",
-            message: "the order records the chargeback loss again, so no reservation is put back",
+            message:
+              "the order records the chargeback loss again, so no reservation is put back",
           };
         }
         // The other half, and the one this write was blind to. Everything the reservation is
@@ -199,7 +263,8 @@ export const repriceCaseRefundForReinstatedLoss = async (
         if (!freshCase) {
           return {
             reason: "case_gone",
-            message: "the case this reservation was priced from no longer exists",
+            message:
+              "the case this reservation was priced from no longer exists",
           };
         }
         const freshCaseStatus = String(freshCase.refundStatus ?? "").trim();
@@ -209,11 +274,39 @@ export const repriceCaseRefundForReinstatedLoss = async (
             message: `the case's refund is now "${freshCaseStatus || "empty"}" rather than a hand refund still waiting, so no reservation is put back`,
           };
         }
-        const freshDecisionMinor = Math.max(0, Math.round(Number(freshCase.decisionAmountMinor ?? 0)));
+        const freshDecisionMinor = Math.max(
+          0,
+          Math.round(Number(freshCase.decisionAmountMinor ?? 0)),
+        );
         if (freshDecisionMinor !== decisionMinor) {
           return {
             reason: "case_decision_changed",
             message: `the case now decides ${(freshDecisionMinor / 100).toFixed(2)} EGP rather than the ${(decisionMinor / 100).toFixed(2)} this reservation was priced from`,
+          };
+        }
+        // The read above is a message; this is the condition. On MongoDB a transaction aborts
+        // on a write-write conflict and not on a read-write one, and nothing in this tree asks
+        // for a serialisable level, so a read inside the transaction protects nothing on its
+        // own. What made that read safe until now is a property of the other writers - every
+        // mover of order_cases.refundStatus writes the orders document under a guard in the
+        // same transaction - and a future writer that moves the case without touching the order
+        // would reopen the window with nothing to catch it. Claiming the case puts it in this
+        // transaction's write set: a concurrent mover collides here, the transaction aborts,
+        // `isWriteConflict` retries, and the retry re-runs this and refuses. The value written
+        // is the one the row already holds; the claim is the point, not the data. It runs
+        // before the increment, so a lost claim has written nothing at all.
+        const claimed = await tx.order_cases.updateMany({
+          where: {
+            id: orderCase.id,
+            refundStatus: "manual_pending",
+            decisionAmountMinor: decisionMinor,
+          },
+          data: { refundStatus: "manual_pending" },
+        });
+        if (claimed?.count !== 1) {
+          return {
+            reason: "case_moved_on",
+            message: `the case moved on between this reservation being priced and written: it no longer reads manual_pending for ${egp(decisionMinor)}, so nothing was written`,
           };
         }
         return null;
@@ -236,13 +329,21 @@ export const repriceCaseRefundForReinstatedLoss = async (
     if (!written.ok) {
       // The reason is carried through rather than flattened: a precondition refusal is the
       // case or the order having moved, and the caller logs this line for a person to read.
+      // The writer's own refusals arrive without a message, so they are described here from
+      // the figures it does return - and `conflict` is described as what it is, a race the
+      // writer lost three times, because it is the one a concurrent settlement actually
+      // reaches and the one line a reader most needs to be able to act on.
       result.skipped.push({
         orderId,
-        why: `the reservation could not be recorded (${written.reason}): ${written.message ?? "no detail"}`,
+        why: describeWriteRefusal(written, { decisionMinor, totalMinor }),
       });
       continue;
     }
-    result.repriced.push({ orderId, caseId: orderCase.id, amountMinor: decisionMinor });
+    result.repriced.push({
+      orderId,
+      caseId: orderCase.id,
+      amountMinor: decisionMinor,
+    });
   }
 
   return result;

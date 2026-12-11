@@ -2151,15 +2151,18 @@ export const createOrder = async (
           }
         } catch (repriceError: any) {
           // What a person can and cannot do here, said precisely, because a log line that
-          // promises a hand route nobody has is worse than one that says there is none:
-          // nothing restores this reservation on its own, a redelivery of the event is a no-op
-          // (the decision's own marker suppresses it), and the record below escalates to a
-          // person once it is an hour old. The route a person does have is the case, not the
-          // reservation: the close left the order with no refund state, so a case can be
-          // opened on it and decide the refund again. What no route writes by hand is the
-          // reservation itself.
+          // promises a hand route nobody has is worse than one that says there is none.
+          // Nothing restores this reservation on its own, and the marker that makes a redelivery
+          // a no-op is the EVENT's (`stripe-event:<id>`, written after this arm at :2260), not
+          // anything on the decision row - `ordersWrittenAt` belongs to the closed arm and this
+          // path never touches it. The record below escalates to a person once it is an hour
+          // old. The route a person does have is reopening the same case: the order carries no
+          // refund state, so reopening lets the case decide the refund again. Opening a NEW case
+          // is not that route on a cancelled order, which cannot get one (cases.ts:126 refuses
+          // the buyer's open and there is no admin open route). What no route writes by hand is
+          // the reservation itself.
           logger.error(
-            `[stripe] dispute ${dispute.id} reinstated on payment ${intentId}: the win writes landed but the case's hand refund could not be re-priced (${repriceError?.message}). Nothing restores that reservation on its own - a redelivery of this event is a no-op, because the decision's own marker suppresses it - and this record escalates to a person once it is an hour old. The route a person has is the case: the order carries no refund state, so a case opened on it can decide the refund again. What has no hand route is the reservation itself.`
+            `[stripe] dispute ${dispute.id} reinstated on payment ${intentId}: the win writes landed but the case's hand refund could not be re-priced (${repriceError?.message}). Nothing restores that reservation on its own - a redelivery of this event is a no-op, because the handler marks the event processed (stripe-event:<id>) and a retry stops there - and this record escalates to a person once it is an hour old. The route a person has is to reopen the case: the order carries no refund state, so reopening the same case lets it decide the refund again, where a cancelled order cannot open a new one. What has no hand route is the reservation itself.`
           );
           // Keyed on the event AND the arm: both reinstatement arms can fail on one event, and
           // keyed on the event alone the second record would overwrite the first, losing the
