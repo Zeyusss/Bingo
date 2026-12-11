@@ -17,6 +17,7 @@ import HelpButton from "../../shared/components/HelpButton";
 
 import { toast } from "react-hot-toast";
 import { useQuery as useReactQuery } from "@tanstack/react-query";
+import { formatDay, formatMoment } from "@packages/utils/date";
 
 // A row from get-all-sellers carries no `role` field, so "no role" is how a
 // seller row reads. This rule was spelled out six times, and the edit path also
@@ -736,7 +737,7 @@ const UsersPage = () => {
                     </TableCell>
                     <TableCell>
                       <span className="text-sm text-gray-500">
-                        {new Date(entity.createdAt).toLocaleDateString()}
+                        {formatDay(entity.createdAt)}
                       </span>
                     </TableCell>
                     <TableCell className="text-right max-[1240px]:pl-1 max-[1240px]:pr-1">
@@ -1059,7 +1060,7 @@ const UsersPage = () => {
                     </div>
                     <div>
                       <b>Created At:</b>{" "}
-                      {new Date(viewDetails.data.createdAt).toLocaleString()}
+                      {formatMoment(viewDetails.data.createdAt)}
                     </div>
                     <div>
                       <b>Blocked:</b>{" "}
@@ -1072,13 +1073,13 @@ const UsersPage = () => {
                     {viewDetails.data.blockedAt && (
                       <div>
                         <b>Blocked At:</b>{" "}
-                        {new Date(viewDetails.data.blockedAt).toLocaleString()}
+                        {formatMoment(viewDetails.data.blockedAt)}
                       </div>
                     )}
                     {viewDetails.data.deletedAt && (
                       <div>
                         <b>Deleted At:</b>{" "}
-                        {new Date(viewDetails.data.deletedAt).toLocaleString()}
+                        {formatMoment(viewDetails.data.deletedAt)}
                       </div>
                     )}
                   </div>
@@ -1106,9 +1107,7 @@ const UsersPage = () => {
                       </div>
                       <div>
                         <b>Created At:</b>{" "}
-                        {new Date(
-                          viewDetails.data.shop.createdAt
-                        ).toLocaleString()}
+                        {formatMoment(viewDetails.data.shop.createdAt)}
                       </div>
                       <div>
                         <b>Total Shop Sales:</b> {formatEgp(totalShopSales)}
@@ -1157,9 +1156,7 @@ const UsersPage = () => {
                                     <td className="p-2">{prod.category}</td>
                                     <td className="p-2">{formatEgp(prod.sale_price)}</td>
                                     <td className="p-2">
-                                      {new Date(
-                                        prod.createdAt
-                                      ).toLocaleDateString()}
+                                      {formatDay(prod.createdAt)}
                                     </td>
                                   </tr>
                                 ))}
@@ -1230,7 +1227,7 @@ const UsersPage = () => {
                 </div>
                 <div>
                   <b>Created At:</b>{" "}
-                  {new Date(viewDetails.data.createdAt).toLocaleString()}
+                  {formatMoment(viewDetails.data.createdAt)}
                 </div>
                 <div>
                   <b>Blocked:</b> {viewDetails.data.isBlocked ? "Yes" : "No"}
@@ -1241,13 +1238,13 @@ const UsersPage = () => {
                 {viewDetails.data.blockedAt && (
                   <div>
                     <b>Blocked At:</b>{" "}
-                    {new Date(viewDetails.data.blockedAt).toLocaleString()}
+                    {formatMoment(viewDetails.data.blockedAt)}
                   </div>
                 )}
                 {viewDetails.data.deletedAt && (
                   <div>
                     <b>Deleted At:</b>{" "}
-                    {new Date(viewDetails.data.deletedAt).toLocaleString()}
+                    {formatMoment(viewDetails.data.deletedAt)}
                   </div>
                 )}
               </div>
@@ -1287,7 +1284,7 @@ const UsersPage = () => {
                         <td className="p-2">{formatEgp(order.total)}</td>
                         <td className="p-2">{order.status}</td>
                         <td className="p-2">
-                          {new Date(order.createdAt).toLocaleDateString()}
+                          {formatDay(order.createdAt)}
                         </td>
                       </tr>
                     ))}

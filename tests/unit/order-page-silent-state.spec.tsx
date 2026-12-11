@@ -52,6 +52,7 @@ jest.mock("apps/user-ui/src/utils/axiosInstance", () => ({
 }));
 
 import OrderPage from "../../apps/user-ui/src/app/(routes)/order/[orderId]/page";
+import { formatDay } from "../../packages/utils/date";
 import { PAYMENT_LINE } from "../../packages/utils/payment-copy";
 import { formatEgp } from "@packages/utils/currency";
 
@@ -109,7 +110,7 @@ const blockLines = (anchor: string): string[] => {
   );
 };
 
-const dateLine = `Date : ${new Date(CREATED_AT).toLocaleDateString()}`;
+const dateLine = `Date : ${formatDay(CREATED_AT)}`;
 
 afterEach(cleanup);
 

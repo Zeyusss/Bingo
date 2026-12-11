@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import Image from "next/image";
 import axiosInstance from "../../../utils/axiosInstance";
+import { formatDay } from "@packages/utils/date";
 
 // API functions
 const fetchPendingVerifications = async (page = 1, limit = 10) => {
@@ -291,9 +292,7 @@ const VerificationManagementPage = () => {
                       </p>
                       <p className="text-xs text-gray-400 mt-2">
                         Submitted:{" "}
-                        {new Date(
-                          verification.verificationSubmittedAt
-                        ).toLocaleDateString()}
+                        {formatDay(verification.verificationSubmittedAt)}
                       </p>
                       <div className="flex items-center gap-2 mt-1">
                         {verification.termsAccepted ? (
@@ -428,9 +427,7 @@ const VerificationManagementPage = () => {
                         <div>
                           <p className="text-sm text-gray-500">Submitted</p>
                           <p className="font-medium">
-                            {new Date(
-                              verificationDetails.verification.verificationSubmittedAt
-                            ).toLocaleDateString()}
+                            {formatDay(verificationDetails.verification.verificationSubmittedAt)}
                           </p>
                         </div>
                       </div>

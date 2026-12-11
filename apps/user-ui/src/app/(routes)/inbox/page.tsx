@@ -15,6 +15,8 @@ import Image from "next/image";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { withoutUnread } from "@packages/utils/chat-badge";
+import { formatTime, formatWeekday, formatDayShort } from "@packages/utils/date";
+
 import { isImageMessage, messageBody, messageText, UNSHOWABLE } from "@packages/utils/message-content";
 import {
   incomingMessageKeys,
@@ -30,14 +32,14 @@ function formatLastSeen(lastSeenAt: string | null | undefined): string {
   if (diffMin < 1) return "Last seen just now";
   if (diffMin < 60) return `Last seen ${diffMin} minute${diffMin === 1 ? "" : "s"} ago`;
   const isToday = date.toDateString() === now.toDateString();
-  const timeStr = date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const timeStr = formatTime(date);
   if (isToday) return `Last seen at ${timeStr}`;
   const diffDays = Math.floor(diffMs / 86400000);
   if (diffDays < 7) {
-    const day = date.toLocaleDateString([], { weekday: "long" });
+    const day = formatWeekday(date);
     return `Last seen ${day} at ${timeStr}`;
   }
-  const dateStr = date.toLocaleDateString([], { month: "short", day: "numeric" });
+  const dateStr = formatDayShort(date);
   return `Last seen ${dateStr} at ${timeStr}`;
 }
 
@@ -1202,10 +1204,7 @@ const Page = () => {
                         }`}
                       >
                         {msg.time ||
-                          new Date(msg.createdAt).toLocaleTimeString([], {
-                            hour: "2-digit",
-                            minute: "2-digit",
-                          })}
+                          formatTime(msg.createdAt)}
                         {msg.failed ? (
                           // Nothing was stored, so there is nothing to delete;
                           // what the bubble needs is a way to send it again.

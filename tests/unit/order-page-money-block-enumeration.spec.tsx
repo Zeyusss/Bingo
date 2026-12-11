@@ -56,6 +56,9 @@ import {
   refundLineFor,
 } from "../../packages/utils/refund-copy";
 import type { OrderMoneyState } from "@packages/utils/order-state";
+import { formatDay } from "../../packages/utils/date";
+
+const CREATED_AT = "2026-12-01T10:00:00Z";
 
 const order = (moneyState: OrderMoneyState, refundedMinor: number) => ({
   id: mockOrderId,
@@ -66,7 +69,7 @@ const order = (moneyState: OrderMoneyState, refundedMinor: number) => ({
   refundStatus: null,
   refundSettledMinor: 0,
   items: [],
-  createdAt: "2026-12-01T10:00:00Z",
+  createdAt: CREATED_AT,
   state: {
     status: "Cancelled",
     deliveryStatus: "Cancelled",
@@ -101,7 +104,11 @@ const paragraphs = (testId: string): string[] =>
 const CANCELLED = "This order was cancelled.";
 // The block closes with the order's date line, so the expectation carries it: the set is
 // everything the region prints, and a paragraph joining it is exactly what this case is for.
-const DATE_LINE = "Date : 12/1/2026";
+// The order the page renders, and the date line it closes the block with. The line is
+// computed rather than pinned, because the format is what this cut changes: it used to be
+// `new Date(...).toLocaleDateString()`, which printed 12/1/2026 and reads as 12 January to
+// anyone outside en-US. It is now the shared formatter, and the assertion follows it.
+const DATE_LINE = `Date : ${formatDay(CREATED_AT)}`;
 
 type Row = {
   moneyState: OrderMoneyState;

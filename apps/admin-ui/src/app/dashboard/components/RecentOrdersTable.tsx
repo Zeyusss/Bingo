@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { Button } from "./ui/Button";
+import { formatDay } from "@packages/utils/date";
 
 const RecentOrdersTable: React.FC = () => {
   const { data, isLoading, error, refetch } = useRecentOrders();
@@ -174,7 +175,7 @@ const RecentOrdersTable: React.FC = () => {
                       </Badge>
                     </td>
                     <td className="py-3 px-4 text-sm text-gray-600">
-                      {new Date(order.createdAt).toLocaleDateString()}
+                      {formatDay(order.createdAt)}
                     </td>
                     <td className="py-3 px-4">
                       {order.items?.[0]?.product?.slug ? (
@@ -226,7 +227,7 @@ const RecentOrdersTable: React.FC = () => {
                 <div className="flex items-center justify-between">
                   <div className="text-sm text-gray-600">
                     <p className="mb-1">{order.user?.name || "Unknown Customer"}</p>
-                    <p>{new Date(order.createdAt).toLocaleDateString()}</p>
+                    <p>{formatDay(order.createdAt)}</p>
                   </div>
                   {order.items?.[0]?.product?.slug ? (
                     <Link

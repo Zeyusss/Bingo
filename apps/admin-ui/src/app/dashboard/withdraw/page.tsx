@@ -11,6 +11,7 @@ import { Button, Input, Modal, Table, TableBody, TableCell, TableHead, TableHead
 
 import HelpModal, { HelpSection } from "../../shared/components/HelpModal";
 import HelpButton from "../../shared/components/HelpButton";
+import { formatDay } from "@packages/utils/date";
 
 interface Seller {
   id: string;
@@ -311,7 +312,7 @@ const SellersPage = () => {
                     </TableCell>
                     <TableCell>
                       <span className="text-sm text-gray-500">
-                        {new Date(seller.createdAt).toLocaleDateString()}
+                        {formatDay(seller.createdAt)}
                       </span>
                     </TableCell>
                     <TableCell className="text-right">

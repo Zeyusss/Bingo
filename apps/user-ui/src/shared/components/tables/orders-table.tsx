@@ -7,6 +7,7 @@ import {ArrowUpRight} from "lucide-react";
 import {useRouter} from "next/navigation";
 import { formatEgp } from "@packages/utils/currency";
 import { refundWordInsteadOfPaid, refundWordsFor } from "apps/user-ui/src/shared/refund-status";
+import { formatDay } from "@packages/utils/date";
 
 // The refund words for a row come from the shared module, not from here: the
 // profile card's recent-orders row prints the same words, and two lists deciding
@@ -58,7 +59,7 @@ const OrdersTable = () => {
         {
             accessorKey: "createdAt",
             header : "Date",
-            cell : (info:any) => new Date(info.getValue())?.toLocaleDateString()
+            cell : (info:any) => formatDay(info.getValue())
         },{
             id:"actions",
             header : "Actions",
@@ -93,7 +94,7 @@ const OrdersTable = () => {
                 <div key={row.id} className='border border-gray-200 rounded-md p-3 flex flex-col gap-1 text-sm'>
                     <div className='flex items-center justify-between'>
                         <span className='font-semibold text-gray-700'>Order #{order.id?.slice(-6)}</span>
-                        <span className='text-xs text-gray-500'>{new Date(order.createdAt)?.toLocaleDateString()}</span>
+                        <span className='text-xs text-gray-500'>{formatDay(order.createdAt)}</span>
                     </div>
                     <div className='flex items-center justify-between'>
                         <span>{word}</span>

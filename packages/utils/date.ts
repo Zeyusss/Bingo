@@ -55,3 +55,54 @@ export const formatDayShort = (value?: string | number | Date | null): string =>
   if (parts) return `${parts.day} ${parts.month}`;
   return String(value ?? "");
 };
+
+/**
+ * "9 Dec 2026, 21:41" for a moment, not a day.
+ *
+ * Day and time are read off the same instant in the reader's own zone, so they cannot
+ * disagree about which day it is: a timestamp at 23:30 in Cairo prints 11 Dec 21:30 UTC's
+ * day only if the two are read from the same clock, and reading one from the ISO string
+ * and the other from the local clock printed a day that had already ended.
+ *
+ * `formatDay` keeps its own rule for a day-only value on a money surface, where two
+ * readers must see the same day. A time is different: it means the reader's clock.
+ *
+ * The 24-hour time matches every screen that already prints one - the withdrawals queue,
+ * cases, verifications and notifications all use
+ * `toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })`. "9:41 PM" beside
+ * "21:41" on two screens is the same defect in a smaller place.
+ */
+export const formatMoment = (value?: string | number | Date | null): string => {
+  const date = asDate(value);
+  if (!date) return "\u2014";
+  const day = `${date.getDate()} ${MONTHS[date.getMonth()]} ${date.getFullYear()}`;
+  const hour = String(date.getHours()).padStart(2, "0");
+  const minute = String(date.getMinutes()).padStart(2, "0");
+  return `${day}, ${hour}:${minute}`;
+};
+
+/**
+ * "21:41" - a time with no day attached, in the reader's own zone.
+ *
+ * The inbox, the event log and the cron list print a clock, and each of them asked for it with
+ * an empty locales array: `toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })`.
+ * An empty array falls back to the runtime locale exactly as no argument does, so those cells
+ * printed "09:41 PM" in en-US and "21:41" in en-GB - the same mixed format this module exists
+ * to remove, one cell away from the date beside it.
+ */
+export const formatTime = (value?: string | number | Date | null): string => {
+  const date = asDate(value);
+  if (!date) return "\u2014";
+  const hour = String(date.getHours()).padStart(2, "0");
+  const minute = String(date.getMinutes()).padStart(2, "0");
+  return `${hour}:${minute}`;
+};
+
+const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+
+/** "Monday" - the weekday of a moment, in the reader's zone. Used where a date is a day name. */
+export const formatWeekday = (value?: string | number | Date | null): string => {
+  const date = asDate(value);
+  if (!date) return "\u2014";
+  return WEEKDAYS[date.getDay()];
+};

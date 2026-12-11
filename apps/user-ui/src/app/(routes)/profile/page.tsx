@@ -47,6 +47,7 @@ import {
   isDeliveryInProgress,
 } from "@packages/utils/delivery-status";
 import { refundWordsFor } from 'apps/user-ui/src/shared/refund-status';
+import { formatDay } from "@packages/utils/date";
 
 const Page = () => {
   return (
@@ -542,7 +543,7 @@ function ProfileContent() {
         </div>
         <div>
           <p className="font-semibold text-gray-900">Order #{order.id?.slice(-8)}</p>
-          <p className="text-gray-600 text-sm">{new Date(order.createdAt).toLocaleDateString()}</p>
+          <p className="text-gray-600 text-sm">{formatDay(order.createdAt)}</p>
         </div>
       </div>
       <div className="text-right">
@@ -701,7 +702,7 @@ function ProfileContent() {
                     <Info label="Full Name" value={user?.name} icon={User} />
                     <Info label="Email Address" value={user?.email} icon={Inbox} />
                     <Info label="Phone Number" value={user?.phone} icon={PhoneCall} />
-                    <Info label="Member Since" value={user?.createdAt ? new Date(user.createdAt).toLocaleDateString() : 'N/A'} icon={BadgeCheck} />
+                    <Info label="Member Since" value={user?.createdAt ? formatDay(user.createdAt) : 'N/A'} icon={BadgeCheck} />
                   </div>
                 </Section>
                 <Section title="Recent Orders">

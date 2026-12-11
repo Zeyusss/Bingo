@@ -1,5 +1,6 @@
 import type { Prisma } from "@prisma/client";
 import { checkShopFields } from "@packages/libs/validation/shop-fields";
+import { formatDay } from "@packages/utils/date";
 import { NextFunction, Request, Response } from "express";
 import { NotFoundError, AuthError, ForbiddenError, ValidationError } from "@packages/error-handler";
 import prisma from "@packages/libs/prisma";
@@ -104,7 +105,7 @@ export const deleteShop = async (
       }),
     ]);
 
-    const deletionDateString = deletedAt.toLocaleDateString();
+    const deletionDateString = formatDay(deletedAt);
     return res.status(200).json({
       message: `Shop and seller are scheduled for deletion on ${deletionDateString}. Nothing is erased: you can restore them until that date.`,
       deletionDate: deletedAt.toISOString(),

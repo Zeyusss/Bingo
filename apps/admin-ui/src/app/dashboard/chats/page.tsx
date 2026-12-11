@@ -5,6 +5,7 @@ import { clampPage } from "@packages/utils/list-page";
 import { messageBody, UNSHOWABLE } from "@packages/utils/message-content";
 import axiosInstance from "apps/admin-ui/src/utils/axiosInstance";
 import { Button, Input, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "packages/ui";
+import { formatMoment } from "@packages/utils/date";
 
 type Chat = {
   conversationId: string;
@@ -121,7 +122,7 @@ const ChatsPage = () => {
                     {chat.lastMessage ? (chat.lastMessage.deleted ? "(message taken back)" : previewLine(chat.lastMessage.content)) : "No messages"}
                   </TableCell>
                   <TableCell className="text-center">{chat.messageCount}</TableCell>
-                  <TableCell className="text-center text-sm text-gray-700">{new Date(chat.updatedAt).toLocaleString()}</TableCell>
+                  <TableCell className="text-center text-sm text-gray-700">{formatMoment(chat.updatedAt)}</TableCell>
                   <TableCell className="text-center">
                     <Button variant="outline" size="sm" onClick={() => setOpen(chat)}>View</Button>
                   </TableCell>
@@ -156,7 +157,7 @@ const ChatsPage = () => {
                 <div key={m.id} className={`flex ${m.senderType === "seller" ? "justify-end" : "justify-start"}`}>
                   <div className={`max-w-[75%] rounded-lg px-3 py-2 text-sm ${m.senderType === "seller" ? "bg-blue-50" : "bg-gray-100"}`}>
                     <div className="text-xs text-gray-500 mb-1">
-                      {m.senderType === "seller" ? "Seller" : "Customer"} · {new Date(m.createdAt).toLocaleString()}
+                      {m.senderType === "seller" ? "Seller" : "Customer"} · {formatMoment(m.createdAt)}
                     </div>
                     {m.deleted ? (
                       <span className="italic text-red-600">

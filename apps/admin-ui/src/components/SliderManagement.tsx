@@ -9,6 +9,7 @@ import axiosInstance from "../utils/axiosInstance";
 import { toast } from "react-hot-toast";
 import { convertToWebP } from "packages/utils/convertToWebP";
 import { IMAGE_FALLBACK, onImageError } from "@packages/utils/image-fallback";
+import { formatDay, formatMoment } from "@packages/utils/date";
 
 interface Slider {
   id: string;
@@ -124,15 +125,15 @@ const SliderCard = ({ slider, onEdit, onDelete, onToggleStatus, index, onDragSta
                   )}
                   <div className="flex items-center gap-4 text-xs text-gray-500">
                     <span>Position: {slider.position}</span>
-                    <span>Created: {new Date(slider.createdAt).toLocaleDateString()}</span>
+                    <span>Created: {formatDay(slider.createdAt)}</span>
                     {slider.startDate && (
                       <span className="text-green-600 font-medium">
-                        📅 Starts: {new Date(slider.startDate).toLocaleDateString()}
+                        📅 Starts: {formatDay(slider.startDate)}
                       </span>
                     )}
                     {slider.endDate && (
                       <span className="text-red-600 font-medium">
-                        ⏰ Ends: {new Date(slider.endDate).toLocaleDateString()}
+                        ⏰ Ends: {formatDay(slider.endDate)}
                       </span>
                     )}
                     <span className="text-blue-600 font-medium">🔄 Drag to reorder</span>
@@ -751,14 +752,14 @@ const SliderManagement = () => {
                   </div>
                   <div className="mt-1 text-xs text-blue-700">
                     {formData.startDate && !formData.endDate && (
-                      <span>Slider will show starting {new Date(formData.startDate).toLocaleString()}</span>
+                      <span>Slider will show starting {formatMoment(formData.startDate)}</span>
                     )}
                     {!formData.startDate && formData.endDate && (
-                      <span>Slider will show until {new Date(formData.endDate).toLocaleString()}</span>
+                      <span>Slider will show until {formatMoment(formData.endDate)}</span>
                     )}
                     {formData.startDate && formData.endDate && (
                       <span>
-                        Slider will show from {new Date(formData.startDate).toLocaleString()} to {new Date(formData.endDate).toLocaleString()}
+                        Slider will show from {formatMoment(formData.startDate)} to {formatMoment(formData.endDate)}
                       </span>
                     )}
                   </div>

@@ -33,6 +33,7 @@ import { discountReason } from "apps/user-ui/src/shared/order-discount";
 // The zone the buyer lives in, named once for the whole app rather than here.
 import { BUSINESS_TIME_ZONE } from "@packages/utils/day-window";
 import { IMAGE_FALLBACK, onImageError } from "@packages/utils/image-fallback";
+import { formatDay } from "@packages/utils/date";
 
 // The status words live in packages/utils/order-status.ts, where the seller's
 // screens read the same map. Only Paid is green: an order that has not been
@@ -952,7 +953,7 @@ const page = () => {
         )}
         <p>
           <span className="font-semibold">Date :</span>{" "}
-          {new Date(order.createdAt).toLocaleDateString()}
+          {formatDay(order.createdAt)}
         </p>
       </div>
       {order.shippingAddress ? (

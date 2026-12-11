@@ -24,6 +24,7 @@ import useLocationTracking from "apps/user-ui/src/hooks/useLocationTracking";
 import useDeviceTracking from "apps/user-ui/src/hooks/useDeviceTracking";
 import useUser from "apps/user-ui/src/hooks/useUser";
 import { trackEvent } from "apps/user-ui/src/utils/trackEvent";
+import { formatDay } from "@packages/utils/date";
 
 const TABS = ["Products", "Offers", "Reviews"];
 
@@ -339,7 +340,7 @@ const handleImageChange = async (e: React.ChangeEvent<HTMLInputElement>, type: "
           <div className="flex items-center gap-3 mt-3 text-slate-700">
             <Calendar size={18} />
             <span>
-              Joined At: {shop?.createdAt ? new Date(shop.createdAt).toLocaleDateString() : ""}
+              Joined At: {shop?.createdAt ? formatDay(shop.createdAt) : ""}
             </span>
           </div>
         </div>
@@ -458,7 +459,7 @@ const handleImageChange = async (e: React.ChangeEvent<HTMLInputElement>, type: "
                   </div>
                   <p className="text-slate-700">{userReview.reviews}</p>
                   <span className="text-xs text-gray-500 mt-2 block">
-                    {new Date(userReview.createdAt).toLocaleDateString()}
+                    {formatDay(userReview.createdAt)}
                   </span>
                 </div>
               )}
@@ -595,7 +596,7 @@ const handleImageChange = async (e: React.ChangeEvent<HTMLInputElement>, type: "
                       </div>
                       <p className="text-slate-700 text-sm">{review.reviews}</p>
                       <span className="text-xs text-gray-500 mt-2 block">
-                        {new Date(review.createdAt).toLocaleDateString()}
+                        {formatDay(review.createdAt)}
                       </span>
                     </div>
                   </div>

@@ -12,6 +12,7 @@ import { formatEgp, orderStatusClass } from "@/utils/format-currency";
 import { ORDER_STATUSES } from "@packages/utils/order-status";
 import { clampPage } from "@packages/utils/list-page";
 import { isCashOnDelivery } from "@packages/utils/payment-method";
+import { formatDay } from "@packages/utils/date";
 
 type OrdersApiResponse = {
   orders: any[];
@@ -391,7 +392,7 @@ const PaymentsPage = () => {
                     </TableCell>
                     <TableCell className="text-center">
                       <span className="text-gray-700 text-sm">
-                        {new Date(order.createdAt).toLocaleDateString()}
+                        {formatDay(order.createdAt)}
                       </span>
                     </TableCell>
                   </TableRow>

@@ -12,6 +12,7 @@ import { DELIVERY_STEPS, deliveryProgressOf } from "@packages/utils/delivery-sta
 import { netRevenueOf } from "@packages/utils/order-status";
 import DeliveryProgressCard from "packages/ui/components/delivery-progress";
 import { IMAGE_FALLBACK, onImageError } from "@packages/utils/image-fallback";
+import { formatMoment } from "@packages/utils/date";
 
 
 interface OrderItem {
@@ -253,7 +254,7 @@ const Page = () => {
           <span className="hidden sm:inline">Back to Orders</span>
         </button>
         <span className="text-gray-200 font-bold text-lg">Order #{order.id.slice(-6)}</span>
-        <span className="text-xs text-gray-400">{new Date(order.createdAt).toLocaleString()}</span>
+        <span className="text-xs text-gray-400">{formatMoment(order.createdAt)}</span>
       </div>
 
       <main className="max-w-5xl mx-auto px-4 sm:px-8 mt-8">

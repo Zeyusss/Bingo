@@ -2,6 +2,8 @@
 
 import React, { useState, useEffect } from "react";
 import { pageToClamp } from "@packages/utils/list-page";
+import { formatTime } from "@packages/utils/date";
+
 import { Clock,  AlertCircle, AlertTriangle, CheckCircle, Eye, Search, ChevronLeft, ChevronRight, Activity, Database, Mail, Users } from "lucide-react";
 import { toast } from "react-hot-toast";
 import HelpModal, { HelpSection } from "../../shared/components/HelpModal";
@@ -616,7 +618,7 @@ export default function CronJobsPage() {
                           ) : null}
                           {job.status === "Running" && job.runningSince ? (
                             <div className="mt-1 whitespace-nowrap text-xs text-gray-600">
-                              {`since ${new Date(job.runningSince).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`}
+                              {`since ${formatTime(job.runningSince)}`}
                             </div>
                           ) : null}
                         </td>

@@ -11,6 +11,7 @@ import {
 import { Eye, X, Check, XCircle, AlertTriangle, Trash2 } from "lucide-react";
 import SafeHtml from "packages/ui/components/safe-html";
 import { authorStateOf } from "../../../shared/author-state";
+import { formatDay, formatMoment } from "@packages/utils/date";
 
 const AdminBlogReviewPage = () => {
   const [activeTab, setActiveTab] = useState<"blogs" | "reports">("blogs");
@@ -227,7 +228,7 @@ const AdminBlogReviewPage = () => {
                         </span>
                       </td>
                       <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
-                        {new Date(blog.createdAt).toLocaleDateString()}
+                        {formatDay(blog.createdAt)}
                       </td>
                       <td className="px-6 py-4 whitespace-nowrap text-right text-sm font-medium">
                         <div className="flex justify-end items-center space-x-2">
@@ -356,11 +357,11 @@ const AdminBlogReviewPage = () => {
                   </div>
                   <div>
                     <p className="font-medium">Created:</p>
-                    <p>{new Date(selectedBlog.createdAt).toLocaleString()}</p>
+                    <p>{formatMoment(selectedBlog.createdAt)}</p>
                   </div>
                   <div>
                     <p className="font-medium">Last Updated:</p>
-                    <p>{new Date(selectedBlog.updatedAt).toLocaleString()}</p>
+                    <p>{formatMoment(selectedBlog.updatedAt)}</p>
                   </div>
                 </div>
               </div>
@@ -526,7 +527,7 @@ const AdminBlogReviewPage = () => {
                             </span>
                           </td>
                           <td className="px-6 py-4 text-sm text-gray-500">
-                            {new Date(report.createdAt).toLocaleDateString()}
+                            {formatDay(report.createdAt)}
                           </td>
                           <td className="px-6 py-4">
                             <div className="flex space-x-2">
@@ -569,7 +570,7 @@ const AdminBlogReviewPage = () => {
                               <div className="text-xs text-gray-500 mt-1">
                                 {report.status === "REVIEWED" ? "Comment deleted" : "Report dismissed"}
                                 {report.reviewedAt && (
-                                  <div>on {new Date(report.reviewedAt).toLocaleDateString()}</div>
+                                  <div>on {formatDay(report.reviewedAt)}</div>
                                 )}
                               </div>
                             )}
@@ -653,7 +654,7 @@ const AdminBlogReviewPage = () => {
                     </div>
                     <div>
                       <p className="text-sm font-medium text-gray-700">Reported On:</p>
-                      <p className="text-gray-900">{new Date(selectedReport.createdAt).toLocaleString()}</p>
+                      <p className="text-gray-900">{formatMoment(selectedReport.createdAt)}</p>
                     </div>
                   </div>
                   
@@ -669,7 +670,7 @@ const AdminBlogReviewPage = () => {
                   {selectedReport.reviewedAt && (
                     <div className="mt-4">
                       <p className="text-sm font-medium text-gray-700">Reviewed On:</p>
-                      <p className="text-gray-900">{new Date(selectedReport.reviewedAt).toLocaleString()}</p>
+                      <p className="text-gray-900">{formatMoment(selectedReport.reviewedAt)}</p>
                       {selectedReport.reviewer && (
                         <p className="text-sm text-gray-600">by {selectedReport.reviewer.name}</p>
                       )}

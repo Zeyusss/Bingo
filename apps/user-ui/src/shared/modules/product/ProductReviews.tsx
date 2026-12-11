@@ -5,6 +5,7 @@ import Image from "next/image";
 import { useState } from "react";
 import axiosInstance from "../../../utils/axiosInstance";
 import useUser from "../../../hooks/useUser";
+import { formatDay } from "@packages/utils/date";
 
 const ProductReviews = ({ productId }: { productId: string }) => {
   const { user } = useUser();
@@ -101,7 +102,7 @@ const ProductReviews = ({ productId }: { productId: string }) => {
           </div>
           <p className="text-slate-700">{userReview.reviews}</p>
           <span className="text-xs text-gray-500 mt-2 block">
-            {new Date(userReview.createdAt).toLocaleDateString()}
+            {formatDay(userReview.createdAt)}
           </span>
         </div>
       )}
@@ -214,7 +215,7 @@ const ProductReviews = ({ productId }: { productId: string }) => {
               </div>
               <p className="text-slate-700 text-sm">{review.reviews}</p>
               <span className="text-xs text-gray-500 mt-2 block">
-                {new Date(review.createdAt).toLocaleDateString()}
+                {formatDay(review.createdAt)}
               </span>
             </div>
           </div>

@@ -461,7 +461,7 @@ const ALLOW = [
       "prisma.products.updateMany({ where: withProductNotDeleted({ shopId: seller.shop.id, }), data: { isDeleted: true, deletedAt }, })",
     reason:
       "The hide is idempotent: zero matches means the shop's products were already hidden, and hiding them again changes nothing. The restore path in the same file was a defect and is fixed, not listed here.",
-    fnHash: "952524f4cfc624f6",
+    fnHash: "125d0507c3ace6dd",
   },
   {
     rule: "A",

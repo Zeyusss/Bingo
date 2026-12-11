@@ -10,6 +10,7 @@ import HelpModal, { HelpSection } from "../../shared/components/HelpModal";
 import HelpButton from "../../shared/components/HelpButton";
 import AbandonmentFunnel from "./AbandonmentFunnel";
 import { formatEgp } from "@/utils/format-currency";
+import { formatMoment } from "@packages/utils/date";
 
 interface AbandonedCartItem {
   id: string;
@@ -157,7 +158,7 @@ export default function AbandonedCartsPage() {
   const formatCurrency = (amount: number) => formatEgp(amount);
 
   const formatDate = (dateString: string) => {
-    return new Date(dateString).toLocaleString();
+    return formatMoment(dateString);
   };
 
   const handlePageChange = (newPage: number) => {

@@ -13,6 +13,7 @@ import toast from "react-hot-toast";
 import { formatEgp, orderStatusClass } from "@/utils/format-currency";
 import { hasReleaseRefusal } from "@packages/utils/release-refusal";
 import ReleaseRefusalNote from "./ReleaseRefusalNote";
+import { formatDay } from "@packages/utils/date";
 
 type OrdersApiResponse = {
   orders: any[];
@@ -372,7 +373,7 @@ const OrdersPage = () => {
                     </TableCell>
                     <TableCell className="text-center">
                       <span className="text-gray-700 text-sm">
-                        {new Date(order.createdAt).toLocaleDateString()}
+                        {formatDay(order.createdAt)}
                       </span>
                     </TableCell>
                     <TableCell className="text-center">

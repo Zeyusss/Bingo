@@ -12,6 +12,7 @@ import { DELIVERY_STEPS, deliveryProgressOf } from "@packages/utils/delivery-sta
 import type { DerivedOrderState } from "@packages/utils/order-state";
 import DeliveryProgress from "packages/ui/components/delivery-progress";
 import { IMAGE_FALLBACK, onImageError } from "@packages/utils/image-fallback";
+import { formatMoment } from "@packages/utils/date";
 
 interface OrderItem {
   productId: string;
@@ -415,7 +416,7 @@ const Page = () => {
           Order #{shortOrderId(order.id)}
         </span>
         <span className="text-xs text-gray-600 font-[Work Sans]">
-          {new Date(order.createdAt).toLocaleString()}
+          {formatMoment(order.createdAt)}
         </span>
       </div>
 

@@ -44,11 +44,12 @@ jest.mock("apps/user-ui/src/utils/axiosInstance", () => ({
 }));
 
 import OrderPage from "../../apps/user-ui/src/app/(routes)/order/[orderId]/page";
+import { formatDay } from "../../packages/utils/date";
 import { orderCashRefundLineFor, refundLineFor } from "../../packages/utils/refund-copy";
 
 const TOTAL = 500;
 const CREATED_AT = "2026-12-01T10:00:00Z";
-const dateLine = `Date : ${new Date(CREATED_AT).toLocaleDateString()}`;
+const dateLine = `Date : ${formatDay(CREATED_AT)}`;
 
 const state = (over: Record<string, any>) => ({
   status: "Cancelled",

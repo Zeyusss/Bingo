@@ -10,6 +10,7 @@ import {
 import { useQuery } from '@tanstack/react-query';
 import axiosInstance from '../../../utils/axiosInstance';
 import { IMAGE_FALLBACK, onImageError } from "@packages/utils/image-fallback";
+import { formatDay, formatTime } from "@packages/utils/date";
 
 interface EventProduct {
   id: string;
@@ -132,8 +133,8 @@ const EventsPage = () => {
         header: 'Start Date',
         cell: ({ row }: any) => {
           const date = new Date(row.original.starting_date);
-          const formattedDate = date.toLocaleDateString();
-          const formattedTime = date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+          const formattedDate = formatDay(date);
+          const formattedTime = formatTime(date);
           return (
             <div className="text-center">
               <span className="block text-gray-700 text-sm font-medium">{formattedDate}</span>
@@ -147,8 +148,8 @@ const EventsPage = () => {
         header: 'End Date',
         cell: ({ row }: any) => {
           const date = new Date(row.original.ending_date);
-          const formattedDate = date.toLocaleDateString();
-          const formattedTime = date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+          const formattedDate = formatDay(date);
+          const formattedTime = formatTime(date);
           return (
             <div className="text-center">
               <span className="block text-gray-700 text-sm font-medium">{formattedDate}</span>
