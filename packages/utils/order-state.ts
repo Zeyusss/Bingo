@@ -815,6 +815,12 @@ export const orderStatusView = (
   };
 
   let sentence = "";
+  // Set when the status sentence itself says the bank took this payment back. The money
+  // line has its own wording of the same cause, and printing both on one card is one fact
+  // told twice - the row this change is for. Scoped to the sentence that says it: on a
+  // packed, shipped or delivered order the sentence says where the parcel is, so the money
+  // line stays and remains the only place the cause appears.
+  let sentenceStatesChargeback = false;
   switch (state.headline) {
     case "awaiting_payment":
       // The money clause is not here: "Nothing has been charged yet" is the payment
@@ -839,11 +845,13 @@ export const orderStatusView = (
         // so was reading a token written when the dispute opened.
         sentence =
           "Your bank is taking this payment back through a chargeback, so nothing is settled on this order until the bank decides.";
+        sentenceStatesChargeback = true;
       } else if (ctx.moneyOutcome?.kind === "taken_back_by_bank") {
         // The bank has the money, so nothing on this card may say the shop does. The order
         // is still placed; what changed is who holds the payment.
         sentence =
           "Your bank has taken this payment back through a chargeback, so the shop does not have your money.";
+        sentenceStatesChargeback = true;
       } else if (state.moneyState !== "unpaid") {
         // Any money state but unpaid, not only paid. A partly refunded order reached
         // the arm below and was told "We will start on this order when the payment
@@ -912,7 +920,15 @@ export const orderStatusView = (
   // column line while the view pushes nothing.
   // The partial state's pair comes back as two lines - the sentence and the line
   // under it - so the shape is a list rather than one string.
-  for (const line of moneyLineOf(state, ctx, totalMinor)) push(line);
+  for (const line of moneyLineOf(state, ctx, totalMinor)) {
+    // The sentence above already named the chargeback, and this line's version of the same
+    // cause is the second telling. The line's own fact - that no refund is coming from us -
+    // is what the money block states with its figure, so nothing is lost by dropping it here.
+    if (sentenceStatesChargeback && (line === CHARGEBACK_LOST_LINE || line === refundLineFor("disputed"))) {
+      continue;
+    }
+    push(line);
+  }
 
   // The step under a problem: the problem first, then where the parcel is.
   //
