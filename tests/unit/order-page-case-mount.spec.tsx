@@ -100,6 +100,21 @@ describe("the order page and the case on it", () => {
     expect(await screen.findByText("Case on this order")).toBeTruthy();
   });
 
+  it("hands the panel a total it cannot read, rather than a zero, when the order has none", async () => {
+    // What the page does with a total it does not have is the difference between "nothing
+    // was charged" and "this screen cannot say". It used to pass Math.round(Number(total
+    // ?? 0) * 100), so an absent total arrived at the panel as 0 and the panel printed the
+    // sentence for a genuine zero-total order - a fact about the buyer's money made up from
+    // a field that was not there.
+    await mountWith({ total: undefined }, async () => casePayload);
+    const said = await screen.findAllByText(
+      /This screen was not given the order's total, so it cannot say whether anything is left to refund/,
+      { exact: false }
+    );
+    expect(said.length).toBeGreaterThan(0);
+    expect(screen.queryByText(/This order's total is zero/, { exact: false })).toBeNull();
+  });
+
   it("draws nothing extra on an order with no case", async () => {
     await mountWith({ refundStatus: "refunded" }, async () => {
       throw { response: { status: 404, data: { message: "No case is open for this order." } } };

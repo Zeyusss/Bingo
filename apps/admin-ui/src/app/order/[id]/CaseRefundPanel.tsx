@@ -4,6 +4,7 @@ import Image from "next/image";
 import { CheckCircle2, Loader2 } from "lucide-react";
 import axiosInstance from 'apps/admin-ui/src/utils/axiosInstance';
 import { formatEgp } from "@/utils/format-currency";
+import { toMinorUnits } from "@packages/utils/currency";
 import { noRefundConfirmation, REOPEN_SENTENCE, REPLACEMENT_SENTENCE } from "../../../utils/case-close-copy";
 import { caseHandRefundPrice, type CaseHandRefundPrice } from "@packages/utils/order-status";
 import {
@@ -11,6 +12,7 @@ import {
   ago,
   caseStateWord,
   caseTypeWord,
+  isUndecidedCase,
   eventWhen,
   eventWords,
   sellerAnsweredCell,
@@ -117,7 +119,64 @@ const readMinor = (value: unknown): number | null | undefined => {
   return Number.isFinite(number) ? Math.max(0, Math.round(number)) : undefined;
 };
 
-export default function CaseRefundPanel({ orderId, orderRef, orderStatus }: { orderId: string; orderRef: string; orderStatus?: string | null }) {
+// The route stores whatever reason string it is given (case-decision.ts writes
+// `reasonCode` straight through), so there is no enumerated vocabulary to offer. The
+// four reasons a case can be opened for are the only reason vocabulary this system
+// has for one, so the form offers those and starts on the one the buyer gave.
+// "There is nothing to refund" is three different facts, and they used to share one
+// sentence. The screen split on the refundable remainder, but the fact that decides which
+// sentence is true is the order's total: a zero-total order never had anything go back, and
+// an order the screen was handed no usable total for cannot be spoken about at all. Keyed on
+// the remainder, both of those printed the sentence that belongs to a fully refunded order,
+// which is a claim about money this screen was in no position to make.
+const NOTHING_TO_REFUND = {
+  // No usable total on the page: an absent one arrives here as NaN (the page hands over
+  // Number(order.total)), so this is also the malformed-read case.
+  unknown:
+    "This screen was not given the order's total, so it cannot say whether anything is left to refund. The two closes that pay nobody are what it can record.",
+  zero:
+    "This order's total is zero, so nothing was charged and there is nothing for a refund to give back. The two closes that pay nobody are the decisions this screen can record.",
+  refunded:
+    "Nothing is left to refund on this order: everything the buyer paid has already gone back, so the two closes that pay nobody are the decisions this screen can record.",
+} as const;
+
+const CASE_REASONS = [
+  { value: "not_received", label: "The order never arrived" },
+  { value: "damaged", label: "It arrived damaged" },
+  { value: "not_as_described", label: "It was not as described" },
+  { value: "other", label: "Something else" },
+] as const;
+
+export default function CaseRefundPanel({
+  orderId,
+  orderRef,
+  orderStatus,
+  orderTotalMinor,
+  orderRefundedMinor,
+  orderLines,
+}: {
+  orderId: string;
+  orderRef: string;
+  orderStatus?: string | null;
+  /** What the order took, in minor units, from the order page's own read. */
+  orderTotalMinor?: number | null;
+  /** What a refund has already committed on it, in minor units, from the same read. */
+  orderRefundedMinor?: number | null;
+  /**
+   * The order's own lines, from the same read. A refunding decision names the lines it
+   * gives back (`lineIds`), and the admin's read carries each line's id for exactly this.
+   * A line's remaining cap is not here and is not computed here: it is what the buyer paid
+   * less what earlier decisions on this order already allocated, which lives in the stored
+   * decisions the route reads, and the route states the cap in its own refusal.
+   */
+  orderLines?: {
+    id: string;
+    productId?: string | null;
+    title?: string | null;
+    quantity?: number | null;
+    price?: number | string | null;
+  }[] | null;
+}) {
   const [row, setRow] = useState<CaseRow | null>(null);
   const [events, setEvents] = useState<CaseEvent[]>([]);
   const [photos, setPhotos] = useState<{ url: string }[]>([]);
@@ -145,6 +204,21 @@ export default function CaseRefundPanel({ orderId, orderRef, orderStatus }: { or
   // is the outcome being confirmed, never a boolean, because the two outcomes carry
   // different sentences and one of them is about money.
   const [closing, setClosing] = useState<"no_refund" | "replacement" | null>(null);
+  // The refund of the buyer's money. `refunding` is the confirmation step, never a
+  // boolean: the sentence under it names an amount, and an amount is not a flag.
+  const [refunding, setRefunding] = useState(false);
+  const [refundReason, setRefundReason] = useState<string | null>(null);
+  const [refundNote, setRefundNote] = useState<string | null>(null);
+  // The lines a refund gives back, and the amount for them. Two inputs, because the route
+  // takes both: `partial_refund` refuses a decision that names no line (`lines_required`)
+  // and one with no positive amount (`amount_not_positive`), so the form refuses those two
+  // states before the click rather than after it. The ceiling is the route's: it caps the
+  // amount at what the named lines have left and says the figure in its refusal
+  // (`amount_above_lines`, capMinor). Nothing here recomputes that bound.
+  const [pickedLines, setPickedLines] = useState<string[]>([]);
+  const [partAmount, setPartAmount] = useState("");
+  const [refundingPart, setRefundingPart] = useState(false);
+  const [partNote, setPartNote] = useState<string | null>(null);
   const [closeNote, setCloseNote] = useState<string | null>(null);
   // Commit 2: the reopen control. `reopen` is the server's answer before any click;
   // the sentence for a refusal is the route's own, never composed here.
@@ -218,6 +292,70 @@ export default function CaseRefundPanel({ orderId, orderRef, orderStatus }: { or
   // decision, with an amount and lines, and it is not recorded from this screen.
   const undecided = !row.decidedAt;
   const closedWithoutMoney = row.decisionOutcome === "no_refund" || row.decisionOutcome === "replacement";
+  // The refund of the buyer's money is offered only on a case the route will decide:
+  // open or waiting on the seller, and no decision written. A decided case has reopen
+  // instead, and a decision here would be a button that always refuses.
+  const refundableCase = isUndecidedCase({ status: row.status, decidedAt: row.decidedAt });
+  // What the route would refund: the order's total less what it has already given
+  // back. Both numbers come from the order page's own read of the order, and the
+  // server is the bound that matters - it refuses an amount above what is left and
+  // states that figure in its refusal (case-decision.ts, validateDecision). Nothing
+  // here re-implements the cap: this is the same arithmetic on the same two inputs,
+  // printed so a person sees the figure before the click.
+  // A total this screen can price from. `Number.isFinite` rather than `=== null`: the page
+  // hands over Number(order.total), so a total that is absent or unparsable arrives as NaN,
+  // and NaN is a read this screen cannot price - not a total of zero, and not a remainder of
+  // zero either. Both of those used to fall through to the sentence that says the buyer's
+  // money has already gone back.
+  const totalMinor =
+    typeof orderTotalMinor === "number" && Number.isFinite(orderTotalMinor)
+      ? Math.round(orderTotalMinor)
+      : null;
+  const alreadyBackMinor =
+    typeof orderRefundedMinor === "number" && Number.isFinite(orderRefundedMinor)
+      ? Math.max(0, Math.round(orderRefundedMinor))
+      : 0;
+  const refundableMinor = totalMinor === null ? null : Math.max(0, totalMinor - alreadyBackMinor);
+  const refundable = refundableMinor === null ? null : formatEgp(refundableMinor / 100);
+  const refundOffered = refundableCase && refundableMinor !== null && refundableMinor > 0;
+  // Which of the three facts holds, if any. Null means there is money left to give back and
+  // the form is the answer instead.
+  const nothingToRefund: keyof typeof NOTHING_TO_REFUND | null =
+    refundableMinor === null
+      ? "unknown"
+      : refundableMinor > 0
+        ? null
+        : totalMinor === 0
+          ? "zero"
+          : "refunded";
+  const nothingToRefundSentence = nothingToRefund === null ? null : NOTHING_TO_REFUND[nothingToRefund];
+  // The lines the order page handed down. A row without an id cannot be named to the
+  // route, so it is not offered: an unticked box the server would refuse as `unknown_line`
+  // is worse than a line that is simply not in the picker.
+  const lines = (Array.isArray(orderLines) ? orderLines : []).filter(
+    (line): line is { id: string; productId?: string | null; title?: string | null; quantity?: number | null; price?: number | string | null } =>
+      Boolean(line && typeof line.id === "string" && line.id)
+  );
+  const partMinor = toMinorUnits(partAmount);
+  const partReady = pickedLines.length > 0 && partMinor !== null && partMinor > 0;
+  const partFigure = partMinor !== null && partMinor > 0 ? formatEgp(partMinor / 100) : null;
+  // What the confirmation names. The figure says how much; the last screen before the money
+  // also has to say what, because the admin is the only one who can still catch a wrong pick.
+  // One line names the item; several name the first and count the rest.
+  const pickedTitles = lines
+    .filter((line) => pickedLines.includes(line.id))
+    .map((line) => (line.title || "").trim())
+    .filter(Boolean);
+  const partScope =
+    pickedLines.length === 0
+      ? ""
+      : pickedTitles.length === 0
+        ? "for the lines you picked"
+        : pickedLines.length === 1
+          ? `for the ${pickedTitles[0]}`
+          : pickedLines.length === 2
+            ? `for the ${pickedTitles[0]} and one more line`
+            : `for the ${pickedTitles[0]} and ${pickedLines.length - 1} more lines`;
 
   const decisionMinor = Math.max(0, Math.round(Number(row.decisionAmountMinor ?? 0)));
   // Priced by the same function the settle route prices with, so the figure on screen
@@ -408,6 +546,123 @@ export default function CaseRefundPanel({ orderId, orderRef, orderStatus }: { or
   };
 
   // The case state, which has to agree with the amount cell: a card that says
+  // The refund of the buyer's money. The sentence above the button says what will
+  // happen; nothing says it happened until the route has answered and the case has
+  // been re-read, and a refusal is printed in the route's own words rather than
+  // softened into something that reads like a near miss.
+  const refundTheBuyer = async () => {
+    setPosting(true);
+    setFailure(null);
+    setRefundNote(null);
+    // The write and the re-read are two steps with the money between them, so they are
+    // two try blocks. In one, a good POST followed by a failed GET landed in the catch
+    // and the screen said the refund was not recorded - and the fallback's own words gave
+    // it away, because "this screen cannot tell whether the request reached the server" is
+    // true of a failed POST and false of a failed read after a good one.
+    try {
+      await axiosInstance.post(`/order/api/cases/${row.id}/decision`, {
+        outcome: "full_refund",
+        reasonCode: refundReason ?? row.type ?? null,
+      });
+    } catch (err: any) {
+      // The route's own sentence. On this arm it is the one that names the ceiling,
+      // the dispute or the amount already given back, and a paraphrase would lose
+      // the figure the person needs to act on.
+      setFailure(
+        err?.response?.data?.message ||
+          "The refund was not recorded. Check the case and the payment provider before trying again: this screen cannot tell whether the request reached the server."
+      );
+      setPosting(false);
+      return;
+    }
+    // Past this line the money has moved, and nothing below may be reported as a refund
+    // that did not happen.
+    setRefunding(false);
+    setRefundNote(
+      `The refund was recorded on this case. ${refundable ?? "The rest of the order"} goes back to the buyer through the payment provider they paid with.`
+    );
+    try {
+      const res = await axiosInstance.get(`/order/api/cases/${orderId}`);
+      const fresh = res?.data?.case ?? row;
+      setRow(fresh);
+      setOrderStamp(res?.data?.orderStamp ?? null);
+      setOrderRefundStatus(res?.data?.orderRefundStatus ?? null);
+      // The figure the route recorded, not the one this page worked out before the click:
+      // another refund can land between the read and the click, and then the route refunds
+      // the smaller true remainder while the sentence names the larger stale one.
+      const recordedMinor = readMinor(fresh?.decisionAmountMinor);
+      setRefundNote(
+        `The refund was recorded on this case. ${
+          recordedMinor !== null && recordedMinor !== undefined
+            ? formatEgp(recordedMinor / 100)
+            : (refundable ?? "The rest of the order")
+        } goes back to the buyer through the payment provider they paid with.`
+      );
+    } catch {
+      setRefundNote(
+        "The refund was recorded on this case, and the case could not be re-read: the figures on this screen are the ones from before it. Reload the page to see the decision."
+      );
+    } finally {
+      setPosting(false);
+    }
+  };
+
+  // The refund of some of the lines, which is the same decision as the one above with a
+  // narrower scope: the route splits the amount over the named lines and decides the case.
+  // A refusal is the route's own sentence, and it keeps what the person picked and typed -
+  // a refusal that wipes the form makes them rebuild a decision the server has just
+  // explained.
+  const refundPickedLines = async () => {
+    if (!partReady || partMinor === null) return;
+    setPosting(true);
+    setFailure(null);
+    setPartNote(null);
+    // Split for the same reason as the full refund above: a failed re-read after a good
+    // POST is not a refund that did not happen.
+    try {
+      await axiosInstance.post(`/order/api/cases/${row.id}/decision`, {
+        outcome: "partial_refund",
+        amountMinor: partMinor,
+        lineIds: pickedLines,
+        reasonCode: refundReason ?? row.type ?? null,
+      });
+    } catch (err: any) {
+      setFailure(
+        err?.response?.data?.message ||
+          "The refund was not recorded. Check the case and the payment provider before trying again: this screen cannot tell whether the request reached the server."
+      );
+      setPosting(false);
+      return;
+    }
+    setRefundingPart(false);
+    setPartNote(
+      `The refund was recorded on this case. ${formatEgp(partMinor / 100)} goes back to the buyer through the payment provider they paid with.`
+    );
+    try {
+      const res = await axiosInstance.get(`/order/api/cases/${orderId}`);
+      const fresh = res?.data?.case ?? row;
+      setRow(fresh);
+      setOrderStamp(res?.data?.orderStamp ?? null);
+      setOrderRefundStatus(res?.data?.orderRefundStatus ?? null);
+      setPickedLines([]);
+      setPartAmount("");
+      const recordedMinor = readMinor(fresh?.decisionAmountMinor);
+      setPartNote(
+        `The refund was recorded on this case. ${
+          recordedMinor !== null && recordedMinor !== undefined
+            ? formatEgp(recordedMinor / 100)
+            : formatEgp(partMinor / 100)
+        } goes back to the buyer through the payment provider they paid with.`
+      );
+    } catch {
+      setPartNote(
+        "The refund was recorded on this case, and the case could not be re-read: the figures on this screen are the ones from before it. Reload the page to see the decision."
+      );
+    } finally {
+      setPosting(false);
+    }
+  };
+
   // "waiting to be paid by hand" beside a cell that says nothing is owed is a card
   // arguing with itself.
   const stateCell = (): string => {
@@ -468,10 +723,17 @@ export default function CaseRefundPanel({ orderId, orderRef, orderStatus }: { or
           // definition here, so it is not printed.
           <p className="text-sm text-gray-400 mb-4">This case's refund is already recorded as paid.</p>
         ) : undecided ? (
+          // One screen, one story. This sentence used to say a refund of the buyer's
+          // money is not recorded here, directly above the section that records one.
+          // It also used to print the refund section's own sentence whenever the form was
+          // not offered, so the same three-fact line appeared twice on one screen: once
+          // here and once under "Refund the buyer". The intro says the case's state; the
+          // money's state is said once, where the control the reader is looking for is.
           <p className="text-sm text-gray-400 mb-4">
-            No decision has been made on this case yet: no refund amount is agreed, and nothing is
-            owed by hand. The two closes below decide it without paying the buyer. A refund of the
-            buyer&apos;s money is not recorded from this screen.
+            No decision has been made on this case yet.{" "}
+            {refundOffered
+              ? "A refund of the buyer's money is recorded from this screen, and so are the two closes that pay nobody. Whichever you choose decides the case."
+              : null}
           </p>
         ) : closedWithoutMoney ? (
           <p className="text-sm text-gray-400 mb-4">
@@ -661,6 +923,244 @@ export default function CaseRefundPanel({ orderId, orderRef, orderStatus }: { or
               </p>
             )}
           </div>
+        )}
+
+        {/* The refund of the buyer's money, which is the decision this screen could not
+            record at all: the two closes above pay nobody. Offered only on a case the
+            route will decide, so a decided case gets reopen and never a second
+            decision. */}
+        {refundableCase && (
+          <div className="mt-2 mb-5 border-t border-gray-700 pt-5">
+            <h3 className="text-sm font-semibold text-gray-200 mb-2">Refund the buyer</h3>
+            {nothingToRefundSentence !== null ? (
+              <p className="text-sm text-gray-400" role="status">
+                {nothingToRefundSentence}
+              </p>
+            ) : (
+              <>
+                {/* The reason, above both refunds. It is recorded on whichever decision is
+                    recorded, and under the first refund's own sentence it read as that
+                    button's field - a control that looked like it belonged to one action
+                    while two actions send it. */}
+                <label
+                  htmlFor="case-refund-reason"
+                  className="block text-sm font-semibold text-gray-300 mb-1"
+                >
+                  The reason recorded on the refund
+                </label>
+                <select
+                  id="case-refund-reason"
+                  value={refundReason ?? row.type ?? "other"}
+                  onChange={(e) => setRefundReason(e.target.value)}
+                  disabled={posting}
+                  className="block w-full sm:w-96 border border-gray-700 bg-gray-900 text-gray-200 px-3 py-2 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 mb-1"
+                >
+                  {CASE_REASONS.map((reason) => (
+                    <option key={reason.value} value={reason.value}>
+                      {reason.label}
+                    </option>
+                  ))}
+                </select>
+                <p className="text-xs text-gray-500 mb-4">
+                  Both refunds below record this reason on the decision.
+                </p>
+
+                {/* The lines first: the common case is one damaged line out of several, and
+                    the whole remainder is the larger action, so the larger one goes second.
+                    The rows carry what the line is, how many, and what it cost - never what
+                    is left on it, because that figure is the route's and this read does not
+                    have it. The route refuses a refund that names no line and one with no
+                    amount, so the button below waits for both; an amount above what the
+                    picked lines have left comes back as the route's own sentence with its
+                    cap, and the picks and the amount stay where they are. */}
+                {lines.length > 0 && (
+                  <div className="border-t border-gray-700 pt-4">
+                    <h4 className="text-sm font-semibold text-gray-200 mb-2">
+                      Refund the lines that came back
+                    </h4>
+                    <p className="text-sm text-gray-300 mb-3">
+                      Pick the lines that came back and name what goes back for them. This decides
+                      the case, like any other decision on it.
+                    </p>
+                    {/* The name gets the row's first line to itself and wraps, so it is whole
+                        at every width. It used to share a line with the quantity and the
+                        amount with `truncate`, which at a 390 viewport cut it to "Wool r..."
+                        with no way to reach the rest: the one fact that tells two lines
+                        apart, hidden in the picker whose whole job is telling them apart. A
+                        title attribute would not be an answer, because a touch screen never
+                        shows one. The quantity and the amount keep their own line, so neither
+                        of those wraps either. */}
+                    <ul className="mb-3 space-y-2">
+                      {lines.map((line) => (
+                        <li key={line.id} className="py-1">
+                          <div className="flex items-start gap-3">
+                            <input
+                              id={`case-refund-line-${line.id}`}
+                              type="checkbox"
+                              checked={pickedLines.includes(line.id)}
+                              disabled={posting}
+                              onChange={(e) =>
+                                setPickedLines((picked) =>
+                                  e.target.checked
+                                    ? [...picked, line.id]
+                                    : picked.filter((id) => id !== line.id)
+                                )
+                              }
+                              className="mt-0.5 h-4 w-4 shrink-0 rounded border-gray-600 bg-gray-900 text-amber-500"
+                            />
+                            <label
+                              htmlFor={`case-refund-line-${line.id}`}
+                              className="text-sm text-gray-200 min-w-0 flex-1 [overflow-wrap:anywhere]"
+                            >
+                              {line.title || "A line on this order"}
+                            </label>
+                          </div>
+                          <div className="mt-1 flex items-center justify-between gap-3 pl-7">
+                            <span className="text-xs text-gray-400">
+                              {typeof line.quantity === "number" ? `Quantity: ${line.quantity}` : ""}
+                            </span>
+                            <span className="text-sm text-blue-300 text-right">
+                              {formatEgp(line.price)}
+                            </span>
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                    <label
+                      htmlFor="case-part-amount"
+                      className="block text-sm font-semibold text-gray-300 mb-1"
+                    >
+                      The amount that goes back for those lines
+                    </label>
+                    <input
+                      id="case-part-amount"
+                      type="text"
+                      inputMode="decimal"
+                      value={partAmount}
+                      disabled={posting}
+                      onChange={(e) => setPartAmount(e.target.value)}
+                      placeholder="0.00"
+                      className="block w-full sm:w-48 border border-gray-700 bg-gray-900 text-gray-200 px-3 py-2 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 mb-3"
+                    />
+                    {/* Guidance, in body colour, never in the warning colour: the warning is
+                        for a refusal that came back from the route, not for a form nobody has
+                        filled in yet. */}
+                    {!partReady && (
+                      <p className="text-sm text-gray-400 mb-3" role="status">
+                        {pickedLines.length === 0
+                          ? "Pick the lines and name the amount that goes back."
+                          : "Name the amount that goes back for the lines you picked, above zero."}
+                      </p>
+                    )}
+                    {refundingPart && partReady ? (
+                      <div className="rounded-lg border border-amber-600/50 bg-amber-950/30 p-4">
+                        <p className="text-sm text-amber-200 mb-3">
+                          This refunds {partFigure} on {orderRef} to the buyer {partScope},
+                          through the payment provider the buyer paid with. The same amount comes off
+                          the shop&apos;s balance, because the sale no longer stands. It decides the
+                          case and cannot be undone from this screen.
+                        </p>
+                        <div className="flex flex-wrap gap-3">
+                          <button
+                            type="button"
+                            onClick={refundPickedLines}
+                            disabled={posting}
+                            className="px-4 py-2 rounded-md bg-amber-600 text-white font-semibold hover:bg-amber-500 disabled:opacity-60 flex items-center gap-2"
+                          >
+                            {posting && <Loader2 className="animate-spin w-4 h-4" />}
+                            Yes, refund {partFigure}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setRefundingPart(false)}
+                            disabled={posting}
+                            className="px-4 py-2 rounded-md border border-gray-600 text-gray-300 hover:bg-gray-700"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setRefundingPart(true)}
+                        disabled={!partReady || posting}
+                        className="px-4 py-2 rounded-md border border-gray-600 text-gray-200 hover:bg-gray-700 disabled:opacity-60"
+                      >
+                        Refund {partFigure ?? "these lines"} to the buyer
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {/* The whole remainder, second: it takes everything left on the order in one
+                    decision, which is the largest sum this screen can move. */}
+                <div className="mt-5 border-t border-gray-700 pt-4">
+                  <h4 className="text-sm font-semibold text-gray-200 mb-2">
+                    Refund the rest of the order
+                  </h4>
+                  <p className="text-sm text-gray-300 mb-3">
+                    This refunds the rest of the order, {refundable}, through the payment provider the
+                    buyer paid with. The same amount comes off the shop&apos;s balance, because the sale
+                    no longer stands.
+                  </p>
+                  {refunding ? (
+                    <div className="rounded-lg border border-amber-600/50 bg-amber-950/30 p-4">
+                      <p className="text-sm text-amber-200 mb-3">
+                        This sends {refundable} back to the buyer on {orderRef} for everything on the
+                        order, takes the same amount off the shop&apos;s balance, and decides the case.
+                        It cannot be undone from this screen.
+                      </p>
+                      <div className="flex flex-wrap gap-3">
+                        <button
+                          type="button"
+                          onClick={refundTheBuyer}
+                          disabled={posting}
+                          className="px-4 py-2 rounded-md bg-amber-600 text-white font-semibold hover:bg-amber-500 disabled:opacity-60 flex items-center gap-2"
+                        >
+                          {posting && <Loader2 className="animate-spin w-4 h-4" />}
+                          Yes, refund {refundable}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setRefunding(false)}
+                          disabled={posting}
+                          className="px-4 py-2 rounded-md border border-gray-600 text-gray-300 hover:bg-gray-700"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setRefunding(true)}
+                      className="px-4 py-2 rounded-md border border-gray-600 text-gray-200 hover:bg-gray-700 disabled:opacity-60"
+                    >
+                      Refund {refundable} to the buyer
+                    </button>
+                  )}
+                </div>
+              </>
+            )}
+          </div>
+        )}
+
+        {/* Both refund notes, and the reopen note, sit outside the blocks that produce them.
+            They used to live inside the refund form, which is drawn only while the case is
+            undecided - so the moment the re-read returned the decided case the route had just
+            written, the form unmounted and took the confirmation with it: after a successful
+            refund the screen said nothing at all. A note about money that has moved may not
+            depend on the state that money changed. */}
+        {refundNote && (
+          <p className="text-sm text-emerald-300 mt-3" role="status">
+            {refundNote}
+          </p>
+        )}
+        {partNote && (
+          <p className="text-sm text-emerald-300 mt-3" role="status">
+            {partNote}
+          </p>
         )}
 
         {/* Outside the decided-case block on purpose: a successful reopen clears decidedAt,

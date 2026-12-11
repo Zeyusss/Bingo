@@ -399,6 +399,22 @@ const Page = () => {
           orderId={order.id}
           orderRef={`Order #${order.id.slice(-6)}`}
           orderStatus={order.status}
+          // The two numbers the refund form prints: what the order took, and what a
+          // refund has already committed. Both are on this page's own read of the
+          // order, so the form needs no second request and no new field.
+          orderTotalMinor={Math.round(Number(order.total) * 100)}
+          orderRefundedMinor={Number(order.refundedMinor ?? 0)}
+          // The lines a refund gives back. A decision names them by id, and the admin's
+          // read carries each line's id for that reason alone; the row's own figures are
+          // what the line is, how many, and what it cost - never what is left on it,
+          // which only the route knows.
+          orderLines={(order.items ?? []).map((item: any) => ({
+            id: item.id,
+            productId: item.productId,
+            title: item.product?.title,
+            quantity: item.quantity,
+            price: item.price,
+          }))}
         />
 
         <div className="border-t border-gray-800 my-10" />
