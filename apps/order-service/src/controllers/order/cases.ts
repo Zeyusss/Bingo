@@ -1128,7 +1128,32 @@ export const listCases = async (req: Request, res: Response, next: NextFunction)
       }),
       prisma.order_cases.count({ where }),
     ]);
-    return res.status(200).json({ cases, page, total, totalPages: Math.max(1, Math.ceil(total / limit)) });
+    // The queue's one question about the money: is this case's order frozen, and does
+    // another case hold it. Two open cases on one order are possible where the
+    // one-open-per-order index is missing (a hand-run deploy step), and the second case
+    // can never take the mark - the sweep leaves it off its page so it stops retrying,
+    // and without these two fields nothing would ever say why. One read for the page,
+    // not one per case: the queue pages twenty at a time.
+    const orderIds = [...new Set(cases.map((row: any) => String(row.orderId)))];
+    const orders = orderIds.length
+      ? await prisma.orders.findMany({
+          where: { id: { in: orderIds } },
+          select: { id: true, openCaseId: true, fundsFrozenAt: true },
+        })
+      : [];
+    const orderById = new Map((orders ?? []).map((order: any) => [String(order.id), order]));
+    const rows = cases.map((row: any) => {
+      const order: any = orderById.get(String(row.orderId));
+      const mark = order?.openCaseId ? String(order.openCaseId) : null;
+      return {
+        ...row,
+        fundsFrozen: Boolean(order?.fundsFrozenAt),
+        // Null rather than the row's own id when the mark is this case's: a row cannot
+        // read as held by itself.
+        heldByAnotherCaseId: mark && mark !== String(row.id) ? mark : null,
+      };
+    });
+    return res.status(200).json({ cases: rows, page, total, totalPages: Math.max(1, Math.ceil(total / limit)) });
   } catch (error: any) {
     return next(error);
   }

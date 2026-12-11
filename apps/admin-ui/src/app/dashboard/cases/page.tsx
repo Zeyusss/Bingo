@@ -30,6 +30,7 @@ import {
   caseStateWord,
   caseTypeWord,
   isUndecidedCase,
+  caseFreezeCell,
   sellerAnsweredCell,
   sellerClockCell,
 } from "apps/admin-ui/src/utils/case-words";
@@ -51,6 +52,11 @@ export type CaseQueueRow = {
   sellerMessagedAt?: string | null;
   escalatedAt?: string | null;
   decidedAt?: string | null;
+  // The order's money, from the list's own read: whether the freeze is on, and the case
+  // that holds the order when it is not this one. Absent on an endpoint that predates
+  // them, which prints nothing rather than a wrong answer.
+  fundsFrozen?: boolean | null;
+  heldByAnotherCaseId?: string | null;
 };
 
 /** The opened date, short: the column's other numbers are already relative. */
@@ -189,6 +195,14 @@ const CasesQueuePage = () => {
                         <div className="mt-0.5 whitespace-nowrap text-xs text-gray-500">
                           {caseTypeWord(row.type)}
                         </div>
+                        {/* Only a case that can never take its mark gets a line here, and
+                            the line names the case that holds it, because that is the row a
+                            person has to go and decide. */}
+                        {caseFreezeCell(row) && (
+                          <div className="mt-0.5 whitespace-nowrap text-xs font-medium text-amber-700">
+                            {caseFreezeCell(row)}
+                          </div>
+                        )}
                       </td>
                       <td className="whitespace-nowrap px-4 py-3">
                         <div className="font-medium text-gray-900">

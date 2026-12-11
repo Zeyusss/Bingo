@@ -9,7 +9,7 @@ jest.mock("@packages/libs/prisma", () => {
     case_events: { create: jest.fn() },
   };
   const prisma: any = {
-    orders: { findUnique: jest.fn() },
+    orders: { findUnique: jest.fn(), findMany: jest.fn() },
     order_cases: { findFirst: jest.fn(), findMany: jest.fn(), findUnique: jest.fn(), count: jest.fn() },
     help_requests: { findFirst: jest.fn() },
     case_events: { findMany: jest.fn() },
@@ -121,4 +121,33 @@ it("answers the client a generic 500, with none of the driver's text", () => {
   expect(res.json).toHaveBeenCalledWith({ status: "error", message: "Internal Server Error" });
   expect(JSON.stringify(res.json.mock.calls[0][0])).not.toContain("/app/apps/order-service");
   log.mockRestore();
+});
+
+// The queue's one question about the money: is this case's order frozen, and does
+// another case hold it. Without it a case that can never take its mark sits in the list
+// looking ordinary, which is the shape this cut exists to end.
+describe("the queue's freeze facts", () => {
+  it("gives each queued case the order's freeze and the case that holds it", async () => {
+    db.order_cases.findMany.mockResolvedValue([
+      { id: "case-B", orderId: "order-1", status: "open" },
+      { id: "case-C", orderId: "order-2", status: "open" },
+    ]);
+    db.order_cases.count.mockResolvedValue(2);
+    db.orders.findMany.mockResolvedValue([
+      { id: "order-1", openCaseId: "case-A", fundsFrozenAt: new Date() },
+      { id: "order-2", openCaseId: "case-C", fundsFrozenAt: new Date() },
+    ]);
+
+    const { res, next } = await run(listCases, { query: {}, user: { id: "admin-1", role: "admin" } });
+
+    expect(next).not.toHaveBeenCalled();
+    const [first, second] = res.json.mock.calls[0][0].cases;
+    expect(first).toMatchObject({ id: "case-B", fundsFrozen: true, heldByAnotherCaseId: "case-A" });
+    // A mark that names the row itself is not another case holding it.
+    expect(second).toMatchObject({ id: "case-C", fundsFrozen: true, heldByAnotherCaseId: null });
+    // One read for the page, not one per case: a queue that read the order per row is the
+    // shape that looks fine on a fixture and falls over on a full page.
+    expect(db.orders.findMany).toHaveBeenCalledTimes(1);
+    expect(db.orders.findMany.mock.calls[0][0].where).toEqual({ id: { in: ["order-1", "order-2"] } });
+  });
 });

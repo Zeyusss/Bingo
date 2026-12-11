@@ -23,7 +23,7 @@ jest.mock("apps/admin-ui/src/utils/axiosInstance", () => ({
 }));
 
 import CasesQueuePage from "../../apps/admin-ui/src/app/dashboard/cases/page";
-import { isUndecidedCase, sellerAnsweredCell, sellerClockCell } from "../../apps/admin-ui/src/utils/case-words";
+import { caseFreezeCell, isUndecidedCase, sellerAnsweredCell, sellerClockCell } from "../../apps/admin-ui/src/utils/case-words";
 
 afterEach(() => {
   cleanup();
@@ -173,5 +173,29 @@ describe("the words a case is described in", () => {
     expect(isUndecidedCase({ status: "decided" })).toBe(false);
     // The row says open but carries a decision: the decision is the fact that decides.
     expect(isUndecidedCase({ status: "open", decidedAt: hoursAgo(1) })).toBe(false);
+  });
+});
+
+describe("a case whose money another case holds", () => {
+  it("says which case holds the order", () => {
+    expect(caseFreezeCell({ heldByAnotherCaseId: "case-A", fundsFrozen: true })).toBe(
+      "Held by another open case case-A",
+    );
+  });
+
+  it("says nothing on a row where the freeze is ordinary or absent", () => {
+    // Both directions, because a cell that printed on every row would pass a
+    // one-direction pin and tell an admin nothing.
+    expect(caseFreezeCell({ fundsFrozen: true, heldByAnotherCaseId: null })).toBe("");
+    expect(caseFreezeCell({})).toBe("");
+  });
+
+  it("prints the sentence on the held row and nothing on the row beside it", async () => {
+    respondWith([{ ...openCase, id: "case-B", heldByAnotherCaseId: "case-A", fundsFrozen: true }, awaitingSeller]);
+    await mount();
+
+    expect(screen.getByText("Held by another open case case-A")).toBeTruthy();
+    // The other row is an ordinary case: it must not gain the sentence.
+    expect(screen.getAllByText(/Held by another open case/)).toHaveLength(1);
   });
 });

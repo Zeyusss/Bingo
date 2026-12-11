@@ -44,6 +44,8 @@ const { setFundsFrozen, decideCase } = require("../../apps/order-service/src/uti
 const { escalateCaseToAdmin } = require("../../apps/order-service/src/utils/case-escalation");
 const { unset } = require("@packages/libs/mongo/unset");
 const {
+  freezePageWhere,
+  markedOrderWhere,
   autoDecideWhere,
   autoDecideOrder,
   sweepAttemptClaimWhere,
@@ -115,7 +117,20 @@ const db = (cases: any[], orders: any[] = [], caseLookup: any = {}, orderLookup:
     updateMany: jest.fn(async () => ({ count: 1 })),
   },
   orders: {
-    findMany: jest.fn(async () => orders),
+    // Two reads now: the marked orders, which the freeze page excludes, and the page's
+    // own orders, which the loop reads instead of one per case. A fake that answered one
+    // list to both would hide which read asked for what.
+    findMany: jest.fn(async ({ where }: any) => {
+      // Three reads, told apart by the clause rather than by the order of the calls:
+      // the stale-freeze page asks for a freeze AND a mark, the marked read asks for a
+      // mark alone, and the freeze page asks for the ids it is about to work on.
+      if (where?.fundsFrozenAt && where?.openCaseId) {
+        return orders.filter((order: any) => order.fundsFrozenAt && order.openCaseId);
+      }
+      if (where?.openCaseId) return orders.filter((order: any) => order.openCaseId);
+      if (where?.id?.in) return orders.filter((order: any) => where.id.in.includes(order.id));
+      return orders;
+    }),
     findUnique: jest.fn(async ({ where }: any) => orderLookup[where.id] ?? null),
   },
 });
@@ -271,7 +286,13 @@ describe("one write that fails does not take the repair with it", () => {
     setFundsFrozen.mockRejectedValueOnce(new Error("write conflict"));
     const prisma = db(
       [],
-      [{ id: "order-1", openCaseId: "case-9" }, { id: "order-2", openCaseId: "case-8" }],
+      // The stale page asks for a freeze and a mark, so the fixture carries both: the old
+      // fake answered every orders read with the whole list and let a fixture that had
+      // never been frozen pass as if it had.
+      [
+        { id: "order-1", openCaseId: "case-9", fundsFrozenAt: now },
+        { id: "order-2", openCaseId: "case-8", fundsFrozenAt: now },
+      ],
       {
         "case-9": { id: "case-9", status: "decided", decidedAt: now },
         "case-8": { id: "case-8", status: "closed", decidedAt: now },
@@ -286,7 +307,10 @@ describe("one write that fails does not take the repair with it", () => {
     setFundsFrozen.mockRejectedValueOnce(new Error("write conflict"));
     const prisma = db(
       [],
-      [{ id: "order-1", openCaseId: "case-9" }],
+      [
+        { id: "order-1", openCaseId: "case-9", fundsFrozenAt: now },
+        { id: "order-7", fundsFrozenAt: null },
+      ],
       { "case-9": { id: "case-9", status: "decided", decidedAt: now } },
       { "order-7": { id: "order-7", fundsFrozenAt: null } },
     );
@@ -296,5 +320,69 @@ describe("one write that fails does not take the repair with it", () => {
     const result = await runCaseSweep({ prisma, now, runId: "run-394b", escalate: jest.fn(async () => ({ ok: true })) });
     expect(result.failed).toHaveLength(1);
     expect(result.frozen).toEqual(["case-7"]);
+  });
+});
+
+// Two open cases on one order: the second can never take the mark. The sweep used to
+// select it every run and skip it in silence - no log, no failed entry, nothing on any
+// screen - which is a money path that quietly does nothing. It is off the page now, and
+// the queue prints the reason.
+describe("a case whose order another open case holds", () => {
+  it("leaves that case off the freeze page, by the order's mark rather than a join", () => {
+    expect(freezePageWhere([])).toEqual(missingFreezeWhere());
+    const where = freezePageWhere(["order-1", "order-2"]);
+    expect(where.orderId).toEqual({ notIn: ["order-1", "order-2"] });
+    // The rest of the page is unchanged: still open, still undecided, still unfrozen.
+    expect(where.status).toEqual(missingFreezeWhere().status);
+    expect(markedOrderWhere()).toEqual({ openCaseId: { not: null } });
+  });
+
+  it("records the held refusal when the mark lands between the page and the loop", async () => {
+    // The race the refusal was written for: the page was taken before the mark existed.
+    const prisma = db(
+      [],
+      [{ id: "order-1", openCaseId: "case-A", fundsFrozenAt: now }],
+      // The case holding the mark is open, so the release pass leaves the order alone and
+      // the freeze pass is the one that meets the second case.
+      { "case-A": { id: "case-A", status: "open", decidedAt: null } },
+      { "order-1": { id: "order-1", openCaseId: "case-A", fundsFrozenAt: now } },
+    );
+    prisma.order_cases.findMany.mockImplementation(async ({ where }: any) =>
+      where.sellerAnsweredAt ? [] : where.status === "awaiting_seller" ? [] : [{ id: "case-B", orderId: "order-1", status: "open" }],
+    );
+    const result = await runCaseSweep({ prisma, now, runId: "run-held", escalate: jest.fn(async () => ({ ok: true })) });
+
+    // Recorded, not skipped: the line names the case that holds the order.
+    expect(result.failed).toEqual([
+      { id: "case-B", step: "freeze", error: "order order-1 is held by another open case, so case case-B could not take its mark" },
+    ]);
+    expect(result.frozen).toEqual([]);
+    // And nothing was written: the case cannot take the mark while another case has it.
+    expect(setFundsFrozen).not.toHaveBeenCalled();
+  });
+
+  it("reads the page's orders once, not once per case", async () => {
+    const prisma = db(
+      [],
+      [{ id: "order-1", fundsFrozenAt: null }, { id: "order-2", fundsFrozenAt: null }],
+      {},
+      {
+        "order-1": { id: "order-1", fundsFrozenAt: null },
+        "order-2": { id: "order-2", fundsFrozenAt: null },
+      },
+    );
+    prisma.order_cases.findMany.mockImplementation(async ({ where }: any) =>
+      where.sellerAnsweredAt
+        ? []
+        : where.status === "awaiting_seller"
+          ? []
+          : [{ id: "case-1", orderId: "order-1", status: "open" }, { id: "case-2", orderId: "order-2", status: "open" }],
+    );
+    await runCaseSweep({ prisma, now, runId: "run-batch", escalate: jest.fn(async () => ({ ok: true })) });
+
+    const pageReads = prisma.orders.findMany.mock.calls.filter(([args]: any) => args?.where?.id?.in);
+    expect(pageReads).toHaveLength(1);
+    expect(pageReads[0][0].where).toEqual({ id: { in: ["order-1", "order-2"] } });
+    expect(prisma.orders.findUnique).not.toHaveBeenCalled();
   });
 });

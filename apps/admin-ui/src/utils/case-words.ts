@@ -97,6 +97,26 @@ export const sellerAnsweredCell = (row: {
 };
 
 /**
+ * The freeze, when there is something worth saying about it.
+ *
+ * Empty on an ordinary row. A case whose order is frozen, and a case whose order carries
+ * no mark at all, both have nothing here a person needs: the money side of a case is the
+ * order's, and a column that said "frozen" on every row is a column nobody reads.
+ *
+ * The one state that earns a sentence is a case that can never take its mark because
+ * another open case holds the order. It cannot be decided (the sweep's decide page asks
+ * for the case's own freeze), it holds no mark so nothing releases it, and until this
+ * cell existed no screen and no log said so - a money path that quietly does nothing.
+ */
+export const caseFreezeCell = (row: {
+  heldByAnotherCaseId?: string | null;
+  fundsFrozen?: boolean | null;
+}): string =>
+  row.heldByAnotherCaseId
+    ? `Held by another open case ${row.heldByAnotherCaseId}`
+    : "";
+
+/**
  * The seller's clock, in the words that say whose turn it is: a deadline still to
  * come, one that has already run out, or no request sent at all.
  */

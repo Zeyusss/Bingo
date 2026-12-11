@@ -141,14 +141,20 @@ describe("the sweep's freeze against a decision that lands in its window", () =>
       findUnique: jest.fn(),
     },
     orders: {
-      findMany: jest.fn(async () => []),
-      findUnique: jest.fn(async () => {
-        const read = { ...g.__store.order };
-        if (decisionLandsAfterOrderRead) {
-          Object.assign(g.__store.case, { status: "decided", decidedAt: new Date(), fundsReleasedAt: T0 });
+      // The freeze page's orders are read in one call now, and that is the read a
+      // decision lands after, so the hook lives there rather than on a per-case read.
+      findMany: jest.fn(async (arg: any) => {
+        if (arg?.where?.openCaseId) return [];
+        if (arg?.where?.id?.in) {
+          const read = { ...g.__store.order };
+          if (decisionLandsAfterOrderRead) {
+            Object.assign(g.__store.case, { status: "decided", decidedAt: new Date(), fundsReleasedAt: T0 });
+          }
+          return [read];
         }
-        return read;
+        return [];
       }),
+      findUnique: jest.fn(),
     },
   });
 
@@ -190,13 +196,17 @@ describe("the sweep's freeze against an order another case claims in its window"
       findUnique: jest.fn(),
     },
     orders: {
-      findMany: jest.fn(async () => []),
-      findUnique: jest.fn(async () => {
-        const read = { ...g.__store.order };
-        // Case B takes the mark between the sweep's read and its write.
-        Object.assign(g.__store.order, { fundsFrozenAt: T0, openCaseId: "case-B" });
-        return read;
+      findMany: jest.fn(async (arg: any) => {
+        if (arg?.where?.openCaseId) return [];
+        if (arg?.where?.id?.in) {
+          const read = { ...g.__store.order };
+          // Case B takes the mark between the sweep's read and its write.
+          Object.assign(g.__store.order, { fundsFrozenAt: T0, openCaseId: "case-B" });
+          return [read];
+        }
+        return [];
       }),
+      findUnique: jest.fn(),
     },
   });
 
