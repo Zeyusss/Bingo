@@ -3813,6 +3813,22 @@ export const orderItemView = <A extends OrderAudience>(audience: A): ItemFor<A> 
     ? { ...ORDER_ITEM_VIEW, personalizationData: true }
     : { ...ORDER_ITEM_VIEW }) as ItemFor<A>;
 
+// The line items of ONE order, as the detail read and the detail response both see them.
+//
+// The admin's case-refund form names the lines a refund gives back (`lineIds`,
+// case-rules.ts allocateDecisionLines) and cannot name a line it was never given, so the
+// admin's detail items carry the line's own id.
+//
+// It is added here rather than on `orderItemView`, because that projection is per audience
+// and not per endpoint: the admin's recent-orders list reads the same arm, has no form, and
+// has no use for a line id, and tests/unit/order-projection.spec.ts pins that list's exact
+// keys. The buyer's and the seller's detail items are unchanged, and
+// tests/unit/admin-order-line-id.spec.ts pins both facts.
+export const orderDetailItemView = <A extends OrderAudience>(audience: A) =>
+  (audience === "admin"
+    ? { ...ORDER_ITEM_VIEW, id: true }
+    : orderItemView(audience)) as ItemFor<A> & { id?: true };
+
 // The refund figures the seller's own order page prints (row 1222).
 //
 // They are not on ORDER_LINE_VIEW because the other two audiences do not render
@@ -3927,7 +3943,7 @@ export const orderDetailSelect = <A extends OrderAudience>(audience: A) => ({
   // One definition of the item fields for the query and the response, so the
   // two cannot drift: the seller's screens show the personalisation, the
   // buyer's and the admin's do not.
-  items: { select: orderItemView(audience) },
+  items: { select: orderDetailItemView(audience) },
 });
 
 /**
@@ -4127,7 +4143,7 @@ export const getOrderDetails = async (
         : [];
     const productMap = new Map(products.map((p: any) => [p.id, p]));
     const items = order.items.map((item: any) => ({
-      ...pickFields(item, orderItemView(audience)),
+      ...pickFields(item, orderDetailItemView(audience)),
       product: productMap.get(item.productId) || null,
     }));
 
