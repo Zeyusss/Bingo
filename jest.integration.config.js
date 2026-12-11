@@ -7,6 +7,24 @@
 // Or let scripts/integration-with-mongo.js start a single-node set and fill that URL in:
 // `npm run test:integration:mongo`. The database name in the URL is not optional -
 // createIndexes answers InvalidNamespace (code 73) without one.
+//
+// What a run costs, measured, so a box with a broken install can decide instead of guessing:
+// the replica set plus one spec file is about four seconds of wall clock once the binary is
+// cached, so there is no reason to route around a missing install. The npm packages are small -
+// mongodb-memory-server and -core together are under 1 MB here - and the disk is the mongod
+// binary, 212 MB, downloaded on first use: either into node_modules/.cache/mongodb-memory-server
+// or, when the package cannot resolve a cache dir there (a symlinked node_modules does this),
+// into ~/.cache/mongodb-binaries. The file is mongod-x64-ubuntu-8.2.11 either way. A fresh
+// install's total was reported at about 229 MB; that figure is not verified here, and the binary
+// is the part that matters. If `node_modules/mongodb-memory-server` is a dangling symlink,
+// install the package wherever that link points rather than reinstalling the repo -
+// /tmp/mongotest has been that path here.
+//
+// STRIPE_SECRET_KEY must be set, to any value, or every spec in this directory fails before
+// its first case: apps/order-service/src/controllers/order/shared.ts builds a Stripe client
+// at module load, so a missing key surfaces as "Neither apiKey nor config.authenticator
+// provided" at import. That reads like a broken harness and is a missing variable:
+// `STRIPE_SECRET_KEY=sk_test_dummy npm run test:integration:mongo`.
 module.exports = {
   testEnvironment: "node",
   roots: ["<rootDir>/tests/integration"],

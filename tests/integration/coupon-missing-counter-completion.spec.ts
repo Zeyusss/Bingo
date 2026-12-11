@@ -376,3 +376,70 @@ it("does not double-count or mis-repair when two completions meet on the absent 
   // writers did not serialize and the loser was told a code was spent that is not.
   expect(rejections.filter((r) => r.includes("(cap)"))).toHaveLength(0);
 });
+
+it("leaves the counter untouched when the per-user refusal aborts the completion", async () => {
+  // The per-user gate takes the use first and refuses after, and the product relies on
+  // the enclosing $transaction rolling that increment back. A mock's $transaction cannot
+  // show it: the fake row keeps the increment. So this reads the stored counter after the
+  // refusal - the one assertion a mock can never make - and the refusal itself is asserted
+  // first, so the case cannot pass by refusing earlier for a different reason.
+  const seeded = await seed(1);
+  const [orderId] = seeded.orderIds;
+
+  // A counter that is present, so the missing-counter repair is not the path under test,
+  // a per-user limit of one, and this buyer already holding that one use. The patch is
+  // scoped to this case: beforeEach empties discount_codes and coupon_redemptions, so the
+  // next case seeds its own row and cannot inherit this usedCount.
+  await prisma.$runCommandRaw({
+    update: "discount_codes",
+    updates: [
+      {
+        q: { _id: { $oid: seeded.couponId } },
+        u: { $set: { usedCount: 1, perUserLimit: 1 } },
+      },
+    ],
+  });
+  await prisma.$runCommandRaw({
+    insert: "coupon_redemptions",
+    documents: [
+      {
+        _id: { $oid: hexId() },
+        couponId: { $oid: seeded.couponId },
+        userId: { $oid: seeded.userIds[0] },
+        orderId: { $oid: hexId() },
+        dedupeKey: `earlier-${orderId}`,
+      } as Prisma.InputJsonObject,
+    ],
+  });
+
+  const logs = captureLogs();
+  let rejection: string | null = null;
+  try {
+    await complete(orderFor(seeded, orderId, 0), seeded.userIds[0]);
+  } catch (error) {
+    rejection = describeError(error);
+  }
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  logs.restore();
+
+  const order = await orderRow(orderId);
+  const coupon = await couponRow(seeded.couponId);
+  const rows = await redemptions(orderId);
+
+  process.stdout.write(
+    `MEASURED per-user: rejection=${JSON.stringify(rejection)} order=${JSON.stringify(order?.status)} counter=${JSON.stringify(coupon?.usedCount)} redemptions=${rows.length}\n`,
+  );
+
+  // (a) refused on the buyer's own limit, not the code's cap.
+  expect(rejection).toContain("(per-user)");
+  // (b) the assertion this case exists for: the increment the gate took is gone, because
+  // the transaction rolled it back. Move the throw outside the transaction and this reds:
+  // measured, counter=2, order="Paid", redemptions=1. Jest stops at the first failed
+  // assertion, so (b) is the line it reports; (c) and (d) are false in that state too.
+  // What this case reds on is a lost rollback, wherever that surfaces.
+  expect(coupon?.usedCount).toBe(1);
+  // (c) nothing was recorded for the refused order.
+  expect(rows).toHaveLength(0);
+  // (d) the order is where it started.
+  expect(order?.status).toBe("pending_payment");
+});
