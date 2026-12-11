@@ -1345,7 +1345,16 @@ const WithdrawalsPage = () => {
                       </span>
                       <span
                         className={`inline-flex items-center rounded-full px-2.5 py-1 text-xs font-medium ring-1 ring-inset ${chip.className}`}
-                        title={row.decisionNote ?? undefined}
+                        // The note is the seller's own copy of a decision that went against
+                        // them, printed under the chip for a declined or a failed row. On a
+                        // paid row it is the admin's account of how the money moved - written
+                        // for the record, and required on a retired rail - so it is not the
+                        // seller's to read on hover.
+                        title={
+                          row.status === "declined" || row.status === "failed"
+                            ? (row.decisionNote ?? undefined)
+                            : undefined
+                        }
                       >
                         {chip.label}
                       </span>
