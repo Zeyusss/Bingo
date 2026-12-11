@@ -618,7 +618,15 @@ const withdrawalView = (row: any) =>
         status: String(row.status),
         requestedAt: row.requestedAt ?? null,
         decidedAt: row.decidedAt ?? null,
-        decisionNote: row.decisionNote ?? null,
+        // The note is the seller's copy of a decision that went against them, and it is written
+        // for them on a declined or a failed row, where the screen prints it under the chip. On a
+        // paid row it is the admin's account of how the money moved: internal, and required there
+        // on a retired rail. Nothing renders it on a paid row, but leaving it in the payload puts
+        // it in the seller's browser and in devtools, so it is left out of the response rather
+        // than out of the rendering.
+        ...(String(row.status) === "declined" || String(row.status) === "failed"
+          ? { decisionNote: row.decisionNote ?? null }
+          : {}),
         settledMinor: row.settledMinor ?? null,
         payRefusedAt: row.payRefusedAt ?? null,
         payRefusedAvailableMinor: row.payRefusedAvailableMinor ?? null,
