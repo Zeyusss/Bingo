@@ -337,6 +337,31 @@ describe("a case whose order another open case holds", () => {
     expect(markedOrderWhere()).toEqual({ openCaseId: { not: null } });
   });
 
+  it("does not attempt a case whose order another open case holds", async () => {
+    // The steady state, and the one the queue's sentence is about: the case is on the
+    // order a marked case holds, so the freeze page leaves it out and the pass attempts
+    // nothing. This fake applies the page's own `orderId: { notIn }` clause, so dropping
+    // that clause from freezePageWhere reds here rather than only in the shape assertion.
+    const prisma = db(
+      [],
+      [{ id: "order-1", openCaseId: "case-A", fundsFrozenAt: now }],
+      { "case-A": { id: "case-A", status: "open", decidedAt: null } },
+      { "order-1": { id: "order-1", openCaseId: "case-A", fundsFrozenAt: now } },
+    );
+    prisma.order_cases.findMany.mockImplementation(async ({ where }: any) => {
+      if (where.sellerAnsweredAt) return [];
+      if (where.status === "awaiting_seller") return [];
+      const notIn: string[] = where.orderId?.notIn ?? [];
+      return [{ id: "case-B", orderId: "order-1", status: "open" }].filter((row) => !notIn.includes(row.orderId));
+    });
+
+    const result = await runCaseSweep({ prisma, now, runId: "run-excluded", escalate: jest.fn(async () => ({ ok: true })) });
+
+    expect(setFundsFrozen).not.toHaveBeenCalled();
+    expect(result.failed).toEqual([]);
+    expect(result.frozen).toEqual([]);
+  });
+
   it("records the held refusal when the mark lands between the page and the loop", async () => {
     // The race the refusal was written for: the page was taken before the mark existed.
     const prisma = db(
