@@ -202,6 +202,27 @@ describe("re-pricing a case's hand refund a reinstated loss released", () => {
     expect(order.refundSettledBaseMinor).toBe(4000);
   });
 
+  it("writes the base from the row it loaded, not from a read inside the write", async () => {
+    // `refund-cap-base-writes.spec.ts` forbids a writer outside order-refund-record.ts from
+    // reading the marker with a query of its own: the base belongs to the row the cap was priced
+    // from, and a read of its own is a second instant. This is the case that holds that shape
+    // here - the row carries 40.00 when this arm loads it and 90.00 by the time the write runs,
+    // and the base written is still 40.00. A second read would write 90.00 and pass every other
+    // case in this file.
+    const { db, order } = makeDb({
+      caseRow: decidedCase(),
+      order: { refundedMinor: 4000, refundSettledMinor: 4000, refundSettledBaseMinor: 0 },
+      thenOrder: { refundSettledMinor: 9000 },
+    });
+    mockPrisma.db = db;
+
+    const result = await repriceCaseRefundForReinstatedLoss(db, { orderIds: ["o1"], disputeId: "dp_1" });
+
+    expect(result.repriced).toHaveLength(1);
+    expect(order.refundSettledBaseMinor).toBe(4000);
+    expect(order.refundOwedMinor).toBe(10000);
+  });
+
   it("is idempotent: a redelivery finds the refund state and reserves nothing twice", async () => {
     const { db, order } = makeDb({ caseRow: decidedCase() });
     mockPrisma.db = db;
