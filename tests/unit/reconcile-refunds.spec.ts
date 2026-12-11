@@ -220,8 +220,9 @@ describe("settlePendingRefund", () => {
     const [write] = statusWrites(deps);
     expect(write.data.refundSettledIds).toEqual({ push: ["re_1"] });
     // The ids ride the data, and the where carries no list condition: the refusal is decided in
-    // code from the row the sweep loaded, because Prisma's "does not contain" filter excludes a
-    // document whose list field is absent - which is what an omitted String[] is, on most rows.
+    // code, from the row the write's own transaction reads, because Prisma's "does not contain"
+    // filter excludes a document whose list field is absent - which is what an omitted String[]
+    // is, on most rows.
     const where = JSON.stringify(write.where);
     expect(where).not.toContain("refundSettledIds");
     expect(where).not.toContain("refundFailedIds");
@@ -235,8 +236,8 @@ describe("settlePendingRefund", () => {
     //
     // It cannot be a where clause: Prisma leaves an omitted String[] absent in the document and
     // its "does not contain" filter excludes an absent field, which is most rows - so the
-    // refusal is decided from the row the sweep loaded. This case is what makes that decision
-    // reachable; a double can hold a failed id, an absent field it cannot.
+    // refusal is decided from the row the transaction re-reads. This case is what makes that
+    // decision reachable; a double can hold a failed id, an absent field it cannot.
     const deps = makeDeps({
       refundAlreadyIssued: jest.fn().mockResolvedValue("issued"),
       refundStateAtProvider: jest.fn().mockResolvedValue({ state: "succeeded", refundIds: ["re_failed"] }),

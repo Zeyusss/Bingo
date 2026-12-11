@@ -2763,13 +2763,16 @@ export const createOrder = async (
             // never counted, and the floor would not catch it because the marker is high for
             // other reasons.
             const claimedIds = allocation.refundIds.filter((id: string) => settledRefundIds.has(id));
-            // The id claim, decided in code from the row as it reads now rather than in the
-            // where. Prisma's "does not contain" filter ANDs the $in with a `$ne $$REMOVE`
-            // guard, so it excludes a document whose list field is absent - and an omitted
-            // String[] is absent in the document, not empty, which is most rows. An id the
-            // order already counts, or one the provider already reported failed, must not be
-            // counted again; that decision belongs here, and the write stays a compare-and-set
-            // on the figure.
+            // The id claim, decided in code from a read of the order rather than in the where.
+            // Prisma's "does not contain" filter ANDs the $in with a `$ne $$REMOVE` guard, so it
+            // excludes a document whose list field is absent - and an omitted String[] is absent
+            // in the document, not empty, which is most rows. An id the order already counts, or
+            // one the provider already reported failed, must not be counted again; that decision
+            // belongs here, and the write stays a compare-and-set on the figure.
+            //
+            // A separate read rather than a widened one: this pass holds the allocation plan and
+            // the marker figures, not the order rows themselves, so there is nothing here to
+            // widen. It runs once per allocation that names ids, and only then.
             const claimRow = claimedIds.length > 0
               ? await prisma.orders.findUnique({
                   where: { id: allocation.orderId },

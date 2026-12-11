@@ -68,9 +68,10 @@ const recordSettledRefund = async (
     const marked = await tx.orders.updateMany({
       // Two things protect this write, and neither is an id clause in the where. The status
       // clause is the compare-and-set: a row a sweep or a person moved meanwhile matches
-      // nothing and writes nothing. The ids are refused in code, in settlePendingRefund,
-      // against the row this run loaded - because Prisma's "does not contain" filter excludes
-      // a document whose list field is absent, and an omitted String[] is absent, not empty.
+      // nothing and writes nothing. The ids are refused just above, from the row this same
+      // transaction read - not from the row the sweep loaded, which is why the read is here at
+      // all - because Prisma's "does not contain" filter excludes a document whose list field
+      // is absent, and an omitted String[] is absent, not empty.
       //
       // This function used to take a `claim` parameter for the second of those, and no caller
       // ever passed it: the clause was described in a comment and present in no where. It is
