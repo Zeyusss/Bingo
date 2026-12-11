@@ -72,10 +72,8 @@ export default function Home() {
         <img src="/assets/Intellectual policies.jpg" alt="" className="w-[100%] h-[12%] rounded-lg " />
      {/* <div className="bg-[url('/assets/polices_homepage.webp')] bg-cover bg-center w-[100%] h-96 rounded-lg shadow-lg mb-8 flex flex-col items-start justify-center gap-10"> */}
   <p className="text-[80px] text-white font-bold drop-shadow-lg ml-20"></p>
- <div> <p className="text-gray-400 ml-20 "><span className="text-white"></span></p>
  {/* </div> */}
 
-</div>
 <section className="pb-[80px]">
    <h1 className="text-gray-700 font-bold text-[32px]">Intellectual policies</h1> 
 

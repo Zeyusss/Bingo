@@ -68,7 +68,6 @@ export default function Home() {
       <main className="ml-[340px] p-8 space-y-10 scroll-smooth">
      <div className="bg-[url('/assets/polices_homepage.webp')] bg-cover bg-center w-[100%] h-96 rounded-lg shadow-lg mb-8 flex flex-col items-start justify-center gap-10">
   <p className="text-[80px] text-white font-bold drop-shadow-lg ml-20"></p>
- <div> <p className="text-gray-400 ml-20 "><span className="text-white"></span></p></div>
 </div>
 <section>
   <h1 className="text-2xl font-bold mb-4 text-gray-700">Content Moderation</h1>
