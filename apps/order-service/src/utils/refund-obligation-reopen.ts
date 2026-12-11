@@ -32,8 +32,9 @@ import { noCaseHoldsTheMoney } from "./case-rules";
 // Eligibility is not "drained and still unrefunded" - that would select an order whose refund
 // is already queued and waiting on the provider, and it would select an order the drain left
 // alone last time (a cased one, or one a guarded write refused) and re-open it on every
-// delivery. It is bound to the orders this decision actually cleared, and to the drain's own
-// criteria on those orders.
+// delivery. It is bound to the sessions of the orders this decision actually cleared, and to the
+// drain's own criteria on the orders of those sessions - which is the population the drain
+// prices, and the only population those criteria describe (row 2046).
 
 /**
  * "This session's obligation has not already been re-opened for this dispute."
@@ -97,54 +98,87 @@ export const reopenRefundObligationForClearedLoss = async (
   const orderIds = [...new Set((input.orderIds ?? []).filter(Boolean))];
   if (orderIds.length === 0) return result;
 
-  // The drain's own criteria, asked here as well as inside the drain. Here so a session with
-  // nothing the drain could close is not re-opened at all: re-opening it would leave a row
-  // that says "held" over money no drain will ever move.
+  // Row 2046. The cleared orders are wanted for one thing here: the session each one belongs
+  // to. Asking whether the CLEARED order is one the drain may close answers no for every id
+  // this helper is ever handed. The ids come from `blockedOrderIds`, which only ever holds
+  // orders whose refund state the win cleared from "disputed", and a win moves that column and
+  // not the status - a paid order stays paid. So the filter below used to match nothing on
+  // every call, and this helper, which has a live call site (orders.ts:2089-2091), could never
+  // fire: measured on dadcb0ca, a reinstatement left the obligation `drained` and answered
+  // `reopened: []`, `skipped: [A]`.
+  //
+  // So the first read asks only what the ids are, and the drain's criteria go where they
+  // describe something: the session's orders, which is the population the drain prices
+  // (refund-obligations.ts asks the same clause of the same population).
   const cleared = await db.orders.findMany({
+    where: { id: { in: orderIds } },
+    select: { id: true, sessionId: true },
+  });
+  const sessionOfOrder = new Map<string, string>();
+  for (const row of cleared ?? []) {
+    if (row?.id && row?.sessionId) sessionOfOrder.set(row.id, row.sessionId);
+  }
+  for (const orderId of orderIds) {
+    if (!sessionOfOrder.has(orderId)) {
+      result.skipped.push({
+        orderId,
+        why: "the order is not in a session, so there is no refund obligation row for it to re-open",
+      });
+    }
+  }
+  const sessionIds = [...new Set(sessionOfOrder.values())];
+  if (sessionIds.length === 0) return result;
+
+  // The drain's own criteria, asked of the orders it would actually price. Asked here as well
+  // as inside the drain so a session with nothing the drain could close is not re-opened at
+  // all: re-opening it would leave a row that says "held" over money no drain will ever move.
+  const closeable = await db.orders.findMany({
     where: {
-      id: { in: orderIds },
+      sessionId: { in: sessionIds },
       status: { in: ["pending_payment", "abandoned"] },
       AND: [...noCaseHoldsTheMoney().AND, refundCloseable],
     },
     select: { id: true, sessionId: true },
   });
-  const eligible: Array<{ id: string; sessionId: string }> = (cleared ?? []).filter(
-    (row: any) => row && row.sessionId,
-  );
-  const eligibleIds = new Set(eligible.map((row) => row.id));
-  for (const orderId of orderIds) {
-    if (!eligibleIds.has(orderId)) {
-      result.skipped.push({
-        orderId,
-        why: "the order is not one the drain may close: it is not pending_payment or abandoned, a case holds it, or its refund is already decided",
-      });
-    }
+  const closeableBySession = new Map<string, string[]>();
+  for (const row of closeable ?? []) {
+    if (!row?.id || !row?.sessionId) continue;
+    closeableBySession.set(row.sessionId, [
+      ...(closeableBySession.get(row.sessionId) ?? []),
+      row.id,
+    ]);
   }
 
   // A case that was ever opened on an order keeps it: the drain excludes those too, and a
   // case's own decision is what settles that order's money.
-  const casedIds = eligible.length
+  const closeableIds = [...new Set([...closeableBySession.values()].flat())];
+  const casedIds = closeableIds.length
     ? (
         await db.order_cases.findMany({
-          where: { orderId: { in: eligible.map((row) => row.id) } },
+          where: { orderId: { in: closeableIds } },
           select: { orderId: true },
         })
       ).map((row: any) => row.orderId)
     : [];
 
-  const sessions = new Map<string, string[]>();
-  for (const row of eligible) {
-    if (casedIds.includes(row.id)) {
-      result.skipped.push({
-        orderId: row.id,
-        why: "a case was opened on this order, so its money is the case's to settle",
-      });
+  // Which cleared orders belong to this session, so a session left alone says so about each of
+  // them rather than about whichever id happened to be first.
+  const clearedIn = (sessionId: string) =>
+    [...sessionOfOrder.entries()]
+      .filter(([, sid]) => sid === sessionId)
+      .map(([orderId]) => orderId);
+
+  for (const sessionId of sessionIds) {
+    const openable = (closeableBySession.get(sessionId) ?? []).filter(
+      (id) => !casedIds.includes(id),
+    );
+    if (openable.length === 0) {
+      const why = (closeableBySession.get(sessionId) ?? []).length
+        ? "a case was opened on every order of this order's session that the drain could close, so their money is the case's to settle"
+        : "no order of this order's session is one the drain may close: none is pending_payment or abandoned with its refund undecided, or a case holds each one";
+      for (const orderId of clearedIn(sessionId)) result.skipped.push({ orderId, why });
       continue;
     }
-    sessions.set(row.sessionId, [...(sessions.get(row.sessionId) ?? []), row.id]);
-  }
-
-  for (const sessionId of sessions.keys()) {
     // The claim. One conditional write decides which delivery re-opens this session, and the
     // dispute id inside it is what makes a redelivery a no-op rather than a second drain.
     const claimed = await db.refund_obligations.updateMany({
@@ -160,7 +194,7 @@ export const reopenRefundObligationForClearedLoss = async (
       },
     });
     if (claimed?.count !== 1) {
-      for (const orderId of sessions.get(sessionId) ?? []) {
+      for (const orderId of clearedIn(sessionId)) {
         result.skipped.push({
           orderId,
           why: "the session's obligation is not a drained row this dispute has not already re-opened",

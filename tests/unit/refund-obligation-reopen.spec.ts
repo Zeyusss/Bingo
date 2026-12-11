@@ -1,17 +1,73 @@
-// Row 1636. A chargeback loss can strand the refund it interrupted: the order's refund state
-// goes to "disputed", the drain writes nothing to it, and `charge.dispute.funds_reinstated`
-// clears the state and stops there. This spec is about the re-open that gives that refund a
-// path back, and about the two ways it could go wrong: reaching a session this dispute never
-// cleared, and running twice for the same reinstatement.
+// Row 1636, then row 2046. A chargeback loss can strand the refund it interrupted: the order's
+// refund state goes to "disputed", the drain writes nothing to it, and
+// `charge.dispute.funds_reinstated` clears the state and stops there. This spec is about the
+// re-open that gives that refund a path back.
+//
+// The double below evaluates each where against the fixture's orders instead of answering a
+// fixed shape, and that is the difference between this file and the one it replaces. The defect
+// row 2046 records was invisible to a double that answered: the first read asked whether the
+// CLEARED order was one the drain may close, and the ids this helper is handed are orders whose
+// status a win never moves - a paid order stays paid - so the read matched nothing on every
+// call and the helper never fired, while a double that returned a row for any read kept the
+// spec green. A double that applies the query sees it, and the first case here is that shape.
+//
+// It throws on a clause it does not model, so a query that grows a filter this double cannot
+// read fails loudly instead of matching by accident.
 import { reopenRefundObligationForClearedLoss } from "../../apps/order-service/src/utils/refund-obligation-reopen";
 
 const DISPUTE = "dp_1";
 
+/** An order as the two reads see it: its status, its refund state, and who holds it. */
+type OrderRow = {
+  id: string;
+  sessionId?: string | null;
+  status?: string;
+  refundStatus?: string | null;
+  openCaseId?: string | null;
+  fundsFrozenAt?: Date | null;
+};
+
+const fieldMatches = (present: boolean, value: any, cond: any): boolean => {
+  // Prisma on Mongo does not match a negated literal, or `null`, against an absent field
+  // (packages/libs/mongo/unset.ts), so absent and explicit null are kept apart here too.
+  if (cond === null) return present && value === null;
+  if (typeof cond !== "object") return present && value === cond;
+  if ("in" in cond) return present && (cond.in as any[]).includes(value);
+  if ("notIn" in cond) return present && !(cond.notIn as any[]).includes(value);
+  if ("isSet" in cond) return cond.isSet ? present : !present;
+  if ("isEmpty" in cond) return Array.isArray(value) && value.length === 0;
+  if ("has" in cond) return Array.isArray(value) && value.includes(cond.has);
+  throw new Error(`the double does not model this clause: ${JSON.stringify(cond)}`);
+};
+
+const matches = (doc: Record<string, any>, where: any): boolean => {
+  if (!where) return true;
+  for (const [key, cond] of Object.entries(where)) {
+    if (key === "AND") {
+      const list = Array.isArray(cond) ? cond : [cond];
+      if (!list.every((clause) => matches(doc, clause))) return false;
+      continue;
+    }
+    if (key === "OR") {
+      const list = Array.isArray(cond) ? cond : [cond];
+      if (!list.some((clause) => matches(doc, clause))) return false;
+      continue;
+    }
+    if (!fieldMatches(key in doc, doc[key], cond)) return false;
+  }
+  return true;
+};
+
+const pick = (row: Record<string, any>, select?: Record<string, any>) => {
+  if (!select) return { ...row };
+  const out: Record<string, any> = {};
+  for (const [key, wanted] of Object.entries(select)) if (wanted) out[key] = row[key];
+  return out;
+};
+
 type State = {
-  /** What the eligibility read answers: the orders the drain may still close. */
-  eligible?: Array<{ id: string; sessionId: string }>;
   /** Orders a case was ever opened on. */
-  cased?: string[];
+  cases?: string[];
   /** The session's obligation row as the drain reads it. */
   obligation?: { id: string; status: string } | null;
   /** What the re-open claim answers. 1 is "this delivery re-opened it". */
@@ -20,27 +76,25 @@ type State = {
   drainClaimCount?: number;
 };
 
-const makeDb = (state: State = {}) => {
+const makeDb = (rows: OrderRow[], state: State = {}) => {
   const db: any = {
     orders: {
-      findMany: jest.fn(async (args: any) => {
-        // The eligibility read asks for the session; the drain asks for its candidates.
-        if (args?.select?.sessionId) return state.eligible ?? [{ id: "o2", sessionId: "sess-1" }];
-        if (args?.select?.id) return [{ id: "o2", refundStatus: null }];
-        return [];
-      }),
+      findMany: jest.fn(async (args: any) =>
+        rows.filter((row) => matches(row, args?.where)).map((row) => pick(row, args?.select)),
+      ),
       updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       findUnique: jest.fn().mockResolvedValue({ sessionId: "sess-1", stateVersion: 0 }),
     },
     order_cases: {
-      findMany: jest.fn(async (args: any) =>
-        args?.select?.orderId === true && args?.where?.orderId?.in
-          ? (state.cased ?? []).map((orderId) => ({ orderId }))
-          : [],
-      ),
+      findMany: jest.fn(async (args: any) => {
+        const wanted: string[] = args?.where?.orderId?.in ?? [];
+        return (state.cases ?? [])
+          .filter((orderId) => wanted.includes(orderId))
+          .map((orderId) => ({ orderId }));
+      }),
     },
     refund_obligations: {
-      // The drain's read, then its claim.
+      // The drain's read, then its claim and its stamp.
       findUnique: jest.fn(async () => state.obligation ?? { id: "ob-1", status: "held" }),
       updateMany: jest.fn(async (args: any) => {
         const isReopen = args?.data?.reopenedByDisputeIds !== undefined;
@@ -66,11 +120,37 @@ const drainClaims = (db: any) =>
     .map((call: any) => call[0])
     .filter((args: any) => args?.data?.reopenedByDisputeIds === undefined);
 
+/** The read the drain's criteria are asked in: the one that selects a session's orders. */
+const closeableRead = (db: any) =>
+  db.orders.findMany.mock.calls.map((call: any) => call[0]).find((args: any) => args?.select?.sessionId && args?.where?.sessionId);
+
 describe("re-opening a refund obligation a reversed loss stranded", () => {
-  it("re-opens the cleared order's session and lets the drain price it", async () => {
-    const db = makeDb();
+  it("re-opens the session of an order a win cleared, though the cleared order is one the drain may not close", async () => {
+    // The shape the win hands this helper, and the one row 2046 measured: the cleared order is
+    // the paid order the bank took the money on, and the refund the loss abandoned is a second
+    // order of the same session, still waiting to be closed. The cleared order is wanted for
+    // its session id and for nothing else.
+    const db = makeDb([
+      {
+        id: "o-paid",
+        sessionId: "sess-1",
+        status: "paid",
+        refundStatus: null,
+        openCaseId: null,
+        fundsFrozenAt: null,
+      },
+      {
+        id: "o-open",
+        sessionId: "sess-1",
+        status: "pending_payment",
+        refundStatus: null,
+        openCaseId: null,
+        fundsFrozenAt: null,
+      },
+    ]);
+
     const r = await reopenRefundObligationForClearedLoss(db, {
-      orderIds: ["o2"],
+      orderIds: ["o-paid"],
       disputeId: DISPUTE,
     });
 
@@ -81,7 +161,7 @@ describe("re-opening a refund obligation a reversed loss stranded", () => {
     // negation is the rows where the field is absent, and it also matches an empty list. So the
     // negation is the arm that matches, and isEmpty is the arm that states the new rows' shape -
     // see the mutation note in the source: dropping the negation reddens a behaviour case, and
-    // dropping isEmpty reddens only the shape witness below, no behaviour case.
+    // dropping isEmpty reddens only the shape witness, no behaviour case.
     //
     // `isEmpty`, not `isSet: false`: the field is `String[] @default([])`, and isSet is a scalar
     // filter that Prisma refuses on an array before it reads a document, so isSet here threw on
@@ -104,6 +184,91 @@ describe("re-opening a refund obligation a reversed loss stranded", () => {
     expect(drainClaims(db)[0].where).toEqual({ id: "ob-1", status: "held" });
     expect(drainClaims(db)[1].data).toMatchObject({ status: "drained", drainOutcome: "drained" });
     expect(r.reopened).toEqual([{ sessionId: "sess-1", outcome: "drained" }]);
+    expect(r.skipped).toEqual([]);
+  });
+
+  it("asks the drain's criteria of the session's orders, and nothing of the cleared order's own status", async () => {
+    // The filter this pins: it belongs on the session's orders, where the drain prices, and the
+    // first read carries no status clause at all. Put the status filter back on the first read
+    // and the case above goes red, because a paid order fails it.
+    const db = makeDb([
+      { id: "o-paid", sessionId: "sess-1", status: "paid", refundStatus: null, openCaseId: null, fundsFrozenAt: null },
+      { id: "o-open", sessionId: "sess-1", status: "pending_payment", refundStatus: null, openCaseId: null, fundsFrozenAt: null },
+    ]);
+
+    await reopenRefundObligationForClearedLoss(db, { orderIds: ["o-paid"], disputeId: DISPUTE });
+
+    const first = db.orders.findMany.mock.calls[0][0];
+    expect(first.where).toEqual({ id: { in: ["o-paid"] } });
+
+    const read = closeableRead(db);
+    expect(read.where.sessionId).toEqual({ in: ["sess-1"] });
+    expect(read.where.status).toEqual({ in: ["pending_payment", "abandoned"] });
+    expect(JSON.stringify(read.where.AND)).toContain("refundStatus");
+    expect(JSON.stringify(read.where.AND)).toContain("openCaseId");
+  });
+
+  it("leaves alone a session where nothing the drain could close is left, and says so about the cleared order", async () => {
+    // The cleared order is the only order of its session, and it is paid: no refund is owed on
+    // it, so no row is re-opened over money nothing would move.
+    const db = makeDb([
+      { id: "o-paid", sessionId: "sess-1", status: "paid", refundStatus: null, openCaseId: null, fundsFrozenAt: null },
+    ]);
+
+    const r = await reopenRefundObligationForClearedLoss(db, {
+      orderIds: ["o-paid"],
+      disputeId: DISPUTE,
+    });
+
+    expect(db.refund_obligations.updateMany).not.toHaveBeenCalled();
+    expect(r.reopened).toEqual([]);
+    expect(r.skipped).toEqual([
+      {
+        orderId: "o-paid",
+        why: "no order of this order's session is one the drain may close: none is pending_payment or abandoned with its refund undecided, or a case holds each one",
+      },
+    ]);
+  });
+
+  it("leaves alone a session whose every closeable order a case was opened on", async () => {
+    const db = makeDb(
+      [
+        { id: "o-paid", sessionId: "sess-1", status: "paid", refundStatus: null, openCaseId: null, fundsFrozenAt: null },
+        { id: "o-open", sessionId: "sess-1", status: "pending_payment", refundStatus: null, openCaseId: null, fundsFrozenAt: null },
+      ],
+      { cases: ["o-open"] },
+    );
+
+    const r = await reopenRefundObligationForClearedLoss(db, {
+      orderIds: ["o-paid"],
+      disputeId: DISPUTE,
+    });
+
+    expect(db.refund_obligations.updateMany).not.toHaveBeenCalled();
+    expect(r.skipped).toEqual([
+      {
+        orderId: "o-paid",
+        why: "a case was opened on every order of this order's session that the drain could close, so their money is the case's to settle",
+      },
+    ]);
+  });
+
+  it("does not touch a session an order of which a case still holds", async () => {
+    // The drain's own clause, not a second one: an order with an open case or frozen funds is
+    // not one this re-open may spend.
+    const db = makeDb([
+      { id: "o-paid", sessionId: "sess-1", status: "paid", refundStatus: null, openCaseId: null, fundsFrozenAt: null },
+      { id: "o-open", sessionId: "sess-1", status: "pending_payment", refundStatus: null, openCaseId: "case-9", fundsFrozenAt: null },
+    ]);
+
+    const r = await reopenRefundObligationForClearedLoss(db, {
+      orderIds: ["o-paid"],
+      disputeId: DISPUTE,
+    });
+
+    expect(db.refund_obligations.updateMany).not.toHaveBeenCalled();
+    expect(r.reopened).toEqual([]);
+    expect(r.skipped[0].orderId).toBe("o-paid");
   });
 
   it("is idempotent by construction: a redelivery finds its dispute id already recorded", async () => {
@@ -113,10 +278,17 @@ describe("re-opening a refund obligation a reversed loss stranded", () => {
     // Read this with the first case, which is where the clause itself is asserted: a fake
     // cannot model Mongo's `$ne` on an array, so what is proved here is the caller's behaviour
     // when the claim loses, and what is proved there is that the clause which makes it lose is
-    // on the write. Remove the clause and the first case goes red.
-    const db = makeDb({ reopenClaimCount: 0 });
+    // on the write.
+    const db = makeDb(
+      [
+        { id: "o-paid", sessionId: "sess-1", status: "paid", refundStatus: null, openCaseId: null, fundsFrozenAt: null },
+        { id: "o-open", sessionId: "sess-1", status: "pending_payment", refundStatus: null, openCaseId: null, fundsFrozenAt: null },
+      ],
+      { reopenClaimCount: 0 },
+    );
+
     const r = await reopenRefundObligationForClearedLoss(db, {
-      orderIds: ["o2"],
+      orderIds: ["o-paid"],
       disputeId: DISPUTE,
     });
 
@@ -125,51 +297,62 @@ describe("re-opening a refund obligation a reversed loss stranded", () => {
     expect(r.reopened).toEqual([]);
     expect(r.skipped).toEqual([
       {
-        orderId: "o2",
+        orderId: "o-paid",
         why: "the session's obligation is not a drained row this dispute has not already re-opened",
       },
     ]);
   });
 
-  it("is bound to the orders this decision cleared, never a scan of drained rows", async () => {
-    const db = makeDb();
-    await reopenRefundObligationForClearedLoss(db, { orderIds: ["o2"], disputeId: DISPUTE });
+  it("is bound to the sessions of the orders this decision cleared, never a scan of drained rows", async () => {
+    // The second read is bounded by the sessions the cleared ids belong to. Two sessions here:
+    // one with a refund still to send, one with nothing the drain may close, and the cleared
+    // order of each is named in exactly one outcome.
+    const db = makeDb([
+      { id: "o-paid-1", sessionId: "sess-1", status: "paid", refundStatus: null, openCaseId: null, fundsFrozenAt: null },
+      { id: "o-open-1", sessionId: "sess-1", status: "pending_payment", refundStatus: null, openCaseId: null, fundsFrozenAt: null },
+      { id: "o-paid-2", sessionId: "sess-2", status: "paid", refundStatus: null, openCaseId: null, fundsFrozenAt: null },
+    ]);
 
-    const read = db.orders.findMany.mock.calls[0][0];
-    expect(read.where.id).toEqual({ in: ["o2"] });
-    // The drain's own criteria, asked before the row is touched.
-    expect(read.where.status).toEqual({ in: ["pending_payment", "abandoned"] });
-    expect(JSON.stringify(read.where.AND)).toContain("refundStatus");
-  });
-
-  it("leaves alone an order the drain could not close, and touches no obligation row", async () => {
-    const db = makeDb({ eligible: [] });
     const r = await reopenRefundObligationForClearedLoss(db, {
-      orderIds: ["o2"],
+      orderIds: ["o-paid-1", "o-paid-2"],
       disputeId: DISPUTE,
     });
 
-    expect(db.refund_obligations.updateMany).not.toHaveBeenCalled();
-    expect(r.reopened).toEqual([]);
-    expect(r.skipped).toHaveLength(1);
-    expect(r.skipped[0].orderId).toBe("o2");
+    expect(db.orders.findMany.mock.calls[0][0].where).toEqual({
+      id: { in: ["o-paid-1", "o-paid-2"] },
+    });
+    expect(closeableRead(db).where.sessionId).toEqual({ in: ["sess-1", "sess-2"] });
+    expect(reopenClaims(db)).toHaveLength(1);
+    expect(reopenClaims(db)[0].where.sessionId).toBe("sess-1");
+    expect(r.reopened).toEqual([{ sessionId: "sess-1", outcome: "drained" }]);
+    expect(r.skipped).toEqual([
+      {
+        orderId: "o-paid-2",
+        why: "no order of this order's session is one the drain may close: none is pending_payment or abandoned with its refund undecided, or a case holds each one",
+      },
+    ]);
   });
 
-  it("leaves alone an order a case was ever opened on, because that money is the case's", async () => {
-    const db = makeDb({ cased: ["o2"] });
+  it("says so about an order the tree cannot place in a session, and touches no obligation row", async () => {
+    const db = makeDb([{ id: "o-orphan", sessionId: null, status: "paid", refundStatus: null }]);
+
     const r = await reopenRefundObligationForClearedLoss(db, {
-      orderIds: ["o2"],
+      orderIds: ["o-orphan"],
       disputeId: DISPUTE,
     });
 
+    expect(db.orders.findMany).toHaveBeenCalledTimes(1);
     expect(db.refund_obligations.updateMany).not.toHaveBeenCalled();
     expect(r.skipped).toEqual([
-      { orderId: "o2", why: "a case was opened on this order, so its money is the case's to settle" },
+      {
+        orderId: "o-orphan",
+        why: "the order is not in a session, so there is no refund obligation row for it to re-open",
+      },
     ]);
   });
 
   it("does nothing at all when the decision cleared no orders", async () => {
-    const db = makeDb();
+    const db = makeDb([]);
     const r = await reopenRefundObligationForClearedLoss(db, { orderIds: [], disputeId: DISPUTE });
 
     expect(db.orders.findMany).not.toHaveBeenCalled();
