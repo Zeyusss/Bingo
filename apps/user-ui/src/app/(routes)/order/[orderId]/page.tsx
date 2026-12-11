@@ -26,6 +26,7 @@ import { CASE_NOTE_MIN_CHARS, CASE_NOTE_TOO_SHORT } from "@packages/utils/case-n
 import { orderStatusLabel } from "@packages/utils/order-status";
 import { isTerminalHeadline, orderStatusView } from "@packages/utils/order-state";
 import { paymentFiguresOf, paymentLineOf } from "@packages/utils/payment-copy";
+import { moneyOutcomeOf } from "@packages/utils/money-outcome";
 import { paymentDeclineOf } from "apps/user-ui/src/shared/payment-decline";
 import { discountReason } from "apps/user-ui/src/shared/order-discount";
 // The zone the buyer lives in, named once for the whole app rather than here.
@@ -110,6 +111,17 @@ const page = () => {
   }, [orderId, reloadKey]);
 
   const cashOrder = order ? isCashOnDelivery(order.paymentMethod) : false;
+  // Where the buyer's money is, decided once. The card's stage line, its refund sentence and
+  // the figures under it each used to infer this from a different column, and on a
+  // chargeback-lost row two of the three were false: the log says the order was placed and
+  // paid, the loss columns say the bank took it back, and the refund status still reads
+  // unverified. Nothing owned the question; this does, and the three readers take it.
+  const moneyOutcome = moneyOutcomeOf({
+    moneyState: order?.state?.moneyState ?? null,
+    refundStatus: order?.refundStatus ?? null,
+    refundSweepStopped: order?.refundSweepStopped ?? null,
+    cashOnDelivery: cashOrder,
+  });
   useEffect(() => {
     // Nothing here may outlive the order it describes. The App Router reuses this
     // component for the same route, so a new orderId is a rerender and not a fresh
@@ -172,7 +184,7 @@ const page = () => {
   // carry a refund label in the list, and how a settled figure at the order's total with
   // no status printed nothing at all. Nothing on this screen picks a refund sentence.
   const refundView = order
-    ? refundViewOf({ ...order, state: order.state ?? null })
+    ? refundViewOf({ ...order, state: order.state ?? null }, { moneyOutcome })
     : ({ kind: "silent" } as const);
   // A cash order is the one row the resolver does not speak for: nothing went through
   // the platform, and its money is described by the case row above. The failure flag is
@@ -315,7 +327,15 @@ const page = () => {
 
   const canCancel =
     (order?.status === "Paid" || isPendingCod) &&
-    (!order?.deliveryStatus || order?.deliveryStatus === "Ordered");
+    (!order?.deliveryStatus || order?.deliveryStatus === "Ordered") &&
+    // The bank has taken the payment back, so there is nothing here to cancel. This is not
+    // only about the button: the cancel route refuses a row whose refund status says
+    // disputed, and a lost chargeback keeps whatever status it had - reconciliation writes
+    // the loss columns and never touches status - so the commonest loss row passes the
+    // route's own guard, sets the status to pending and issues a refund on money the bank
+    // has already taken. The screen must not offer it, and the route's own hole is a
+    // separate row.
+    moneyOutcome.kind !== "taken_back_by_bank";
 
   const handleCancel = async () => {
     if (!confirm("Are you sure you want to cancel this order? This cannot be undone.")) return;
@@ -477,6 +497,8 @@ const page = () => {
   const statusView = order?.state
     ? orderStatusView(order.state, {
         cashOnDelivery: cashOrder,
+        // The fold cannot see the loss columns, so the money's answer is passed in.
+        moneyOutcome,
         cancelledBy: order.cancelledBy ?? null,
         totalMajor: order.total ?? null,
         refundMethod: order.refundMethod ?? null,
@@ -515,7 +537,7 @@ const page = () => {
   // when the state has no sentence for it - the status headline and the refund line
   // have already answered in those states. Without a log it keeps the column, which
   // is the only truth an order without a history has.
-  const paymentLine = order?.state ? paymentLineOf(order.state) : null;
+  const paymentLine = order?.state ? paymentLineOf(order.state, { moneyOutcome }) : null;
   // Money arrived at some point in every money state except unpaid, so the figure is
   // labelled from the log rather than from the column's `status === "Paid"`.
   const moneyArrived = order?.state
@@ -539,6 +561,7 @@ const page = () => {
   // it. Without a log the column is the whole truth, which is what the module falls
   // back to.
   const paymentFigures = paymentFiguresOf({
+    moneyOutcome,
     state: order?.state,
     totalMajor: order?.total,
     moneyArrived,

@@ -11,6 +11,7 @@
 // `refund_manual`, `partly_refunded`, `disputed` or `refunded`. The refund line is
 // the answer to "where is my money" in those states and it sits directly under the
 // status; a second sentence about money beside it is two voices for one fact.
+import type { MoneyOutcome } from "./money-outcome";
 import { formatEgp, toMinorUnits } from "./currency";
 import type { DerivedOrderState } from "./order-state";
 
@@ -44,9 +45,23 @@ const IN_PROGRESS_HEADLINES = ["placed", "packed"];
  * speak for is a state where another line on the page is already the answer.
  */
 export const paymentLineOf = (
-  state: Pick<DerivedOrderState, "moneyState" | "headline" | "paymentTerms"> | null | undefined
+  state: Pick<DerivedOrderState, "moneyState" | "headline" | "paymentTerms"> | null | undefined,
+  opts: {
+    /**
+     * Where the buyer's money is, from moneyOutcomeOf. The block states a money fact, so it
+     * takes the card's one answer like the stage line and the figures do.
+     */
+    moneyOutcome?: MoneyOutcome;
+  } = {}
 ): string | null => {
   if (!state) return null;
+
+  // The bank has the money. Every sentence this block can print on a paid order says the
+  // shop has it, which is the opposite of what happened: the row is placed and paid in the
+  // log, and the log is right about the order and wrong about the money. The block says
+  // nothing here, which is its own rule for a state another line already answers - the
+  // refund sentence on the card says where the payment went.
+  if (opts.moneyOutcome?.kind === "taken_back_by_bank") return null;
 
   // Checked first, because `closed_unpaid` can carry a paid money state: the fold
   // sets the status to abandoned on a payment that abandoned *after* it settled, and
@@ -124,6 +139,9 @@ export const PAYMENT_FIGURE_LABEL = {
   remaining: "Remaining",
   notYetBack: "Not yet back",
   notConfirmedBack: "Not confirmed back",
+  // The bank clawed the payment back. "Not confirmed back" said the opposite of the
+  // sentence above it on a loss row, so the figure names the party that has the money.
+  takenBackByBank: "Taken back by your bank",
 } as const;
 
 /**
@@ -176,8 +194,14 @@ export const paymentFiguresOf = ({
   settledMinor,
   refundStatus,
   cashOnDelivery,
+  moneyOutcome,
 }: {
   state: Pick<DerivedOrderState, "moneyState" | "refundedMinor"> | null | undefined;
+  /**
+   * Where the buyer's money is, from moneyOutcomeOf. When the bank took it back, the
+   * outstanding figure is what the bank has, not what the platform has not confirmed.
+   */
+  moneyOutcome?: MoneyOutcome;
   totalMajor: number | string | null | undefined;
   /** Whether any money arrived at all, read from the fold when the order has a log. */
   moneyArrived: boolean;
@@ -218,11 +242,17 @@ export const paymentFiguresOf = ({
     figures.push({ label: PAYMENT_FIGURE_LABEL.refunded, value: formatEgp(settled / 100) });
   }
 
-  const outstandingLabel = cashOnDelivery
-    ? null
-    : state
-      ? OUTSTANDING_LABEL_BY_MONEY_STATE[String(state.moneyState)]
-      : OUTSTANDING_LABEL_BY_REFUND_STATUS[String(refundStatus ?? "")];
+  // The outcome outranks the state's own label: on a loss row the money-state map has
+  // nothing to say (the row keeps whatever status it had), and the refund-status map says
+  // "Not confirmed back", which is the opposite of what the sentence above it says.
+  const outstandingLabel =
+    moneyOutcome?.kind === "taken_back_by_bank"
+      ? PAYMENT_FIGURE_LABEL.takenBackByBank
+      : cashOnDelivery
+        ? null
+        : state
+          ? OUTSTANDING_LABEL_BY_MONEY_STATE[String(state.moneyState)]
+          : OUTSTANDING_LABEL_BY_REFUND_STATUS[String(refundStatus ?? "")];
 
   // A figure with no number behind it is not printed: an unknown total cannot support
   // "X not back", and a zero says the money is home while the row says it is not. The

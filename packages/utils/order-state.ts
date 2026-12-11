@@ -628,9 +628,21 @@ export const stateCarriesMoneyFact = (state: DerivedOrderState | null | undefine
 export const STATE_MAY_BE_BEHIND_LINE =
   "Part of this order's history was recorded by a newer version of the site, so this status may be behind.";
 
+import type { MoneyOutcome } from "./money-outcome";
+
 export type OrderStatusContext = {
   /** Nothing was taken online, so the card wording would describe a payment that is not there. */
   cashOnDelivery?: boolean;
+  /**
+   * Where the buyer's money is, decided once by moneyOutcomeOf and read here rather than
+   * inferred again.
+   *
+   * The stage line was the line that lied on a chargeback-lost row: the log says the order
+   * was placed and money arrived, so this module printed "The shop has your payment and is
+   * getting the order ready" over a payment the bank had already clawed back. The fold
+   * cannot see the loss columns, so the answer is passed in rather than guessed.
+   */
+  moneyOutcome?: MoneyOutcome;
   /**
    * Who cancelled, read off the `cancelled` event's actor at the call site.
    *
@@ -811,6 +823,11 @@ export const orderStatusView = (
         // problem they raised is the thing they are waiting on an answer about.
         sentence =
           "The problem you reported was looked at, and the order is moving again.";
+      } else if (ctx.moneyOutcome?.kind === "taken_back_by_bank") {
+        // The bank has the money, so nothing on this card may say the shop does. The order
+        // is still placed; what changed is who holds the payment.
+        sentence =
+          "Your bank has taken this payment back through a chargeback, so the shop does not have your money.";
       } else if (state.moneyState !== "unpaid") {
         // Any money state but unpaid, not only paid. A partly refunded order reached
         // the arm below and was told "We will start on this order when the payment

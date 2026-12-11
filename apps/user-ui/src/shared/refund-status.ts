@@ -9,6 +9,7 @@
 // minute; and "disputed" never promises a refund, because the bank is taking the
 // money back.
 
+import type { MoneyOutcome } from "@packages/utils/money-outcome";
 import { isCashOnDelivery } from "@packages/utils/payment-method";
 import type { MoneyFactState } from "@packages/utils/order-state";
 import {
@@ -422,7 +423,17 @@ const settledView = (order: OrderRefund): RefundView => ({
   line: refundLineFor("refunded", refundMethodOf(order)),
 });
 
-export const refundViewOf = (order: OrderRefund): RefundView => {
+export const refundViewOf = (
+  order: OrderRefund,
+  opts: {
+    /**
+     * Where the buyer's money is, from moneyOutcomeOf. Passed in by the order card, which
+     * computes it once for the stage line, this sentence and the figures. Without it this
+     * reader keeps its own reading of the sweep's stop, which is what the orders list uses.
+     */
+    moneyOutcome?: MoneyOutcome;
+  } = {}
+): RefundView => {
   // The decision comes first, before the cash guard. A refusal is a decision about the
   // money, not a sentence about money moving, so a cash row whose case decided no
   // refund still has an answer worth printing - and the lists printed it until this
@@ -460,7 +471,7 @@ export const refundViewOf = (order: OrderRefund): RefundView => {
       const stoppedBy = refundSweepStopNamed(order.refundSweepStopped);
       // The provider answered on a loss row: the bank took the money back, and the disputed
       // sentence already says exactly that. No new words for a fact we have a sentence for.
-      if (stoppedBy === "chargebackLoss") {
+      if (stoppedBy === "chargebackLoss" || opts.moneyOutcome?.kind === "taken_back_by_bank") {
         return {
           kind: "status",
           status: "disputed",
