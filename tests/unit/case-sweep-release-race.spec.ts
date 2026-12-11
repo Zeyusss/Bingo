@@ -24,9 +24,11 @@ jest.mock("@packages/libs/job-runs", () => ({
   refreshJobStart: jest.fn(),
   runningHeartbeatOf: jest.requireActual("@packages/libs/job-runs").runningHeartbeatOf,
 }));
-jest.mock("@packages/libs/logs/structured-logger", () => ({
-  createLogger: () => ({ info: jest.fn(), warning: jest.fn(), error: jest.fn() }),
-}));
+// The logger the sweep writes through, held so a line can be asserted rather than only
+// the result object: this row was opened because a freeze that could never complete said
+// nothing, and a log that can be deleted with the suite green is a log that will be.
+const log = { info: jest.fn(), warning: jest.fn(), error: jest.fn() };
+jest.mock("@packages/libs/logs/structured-logger", () => ({ createLogger: () => log }));
 
 type Store = { case: any; order: any };
 
@@ -229,5 +231,11 @@ describe("the sweep's freeze against an order another case claims in its window"
     expect(c.fundsFrozenAt).toBeUndefined();
     // And the mark still belongs to the case that took it.
     expect(order.openCaseId).toBe("case-B");
+    // The line, not only the result object: a freeze that cannot complete has to say so,
+    // and the sweep's own log is where an operator sees it.
+    expect(log.error).toHaveBeenCalledWith(
+      expect.stringContaining("could not freeze the funds for case case-A"),
+    );
+    expect(log.error.mock.calls[0][0]).toContain("the next run retries");
   });
 });
