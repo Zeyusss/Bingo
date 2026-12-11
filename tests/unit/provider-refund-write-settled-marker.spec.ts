@@ -98,6 +98,25 @@ describe("a provider-confirmed refund write", () => {
     expect(where).toContain('"NOT"');
   });
 
+  it("refuses an id the provider already reported failed, so a failed refund is never recorded again", () => {
+    // The clause this case exists for is the failed list, not the settled one: a refund the
+    // provider failed must not be counted by a later write, and dropping that clause leaves every
+    // other case in this file green because none of them carries a tombstone. Removing it reds
+    // this one and nothing else, which is what makes it the pin rather than a restatement.
+    const write = providerRefundWrite({
+      recordedMinor: 0,
+      refundedMinor: 5000,
+      currentSettledMinor: 0,
+      statusBefore: "pending",
+      now: new Date("2026-12-11T00:00:00Z"),
+      refundIds: ["re_1"],
+    });
+
+    const where = JSON.stringify(write.where);
+    expect(where).toContain('{"NOT":[{"refundFailedIds":{"hasSome":["re_1"]}}]}');
+    expect(where).toContain('{"NOT":[{"refundSettledIds":{"hasSome":["re_1"]}}]}');
+  });
+
   it("claims nothing when the caller has no reading to name the refunds from", () => {
     // The order-expiry decision folds from the row alone: no ids, no claim, and its write is
     // exactly what it was. A failure then cannot lower money this write could not name.
