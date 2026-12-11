@@ -756,9 +756,13 @@ describe("the bank returns the money from a dispute", () => {
     const fields = (cache.hset as jest.Mock).mock.calls.map((call) => String(call[1]));
     expect(fields).toContain("evt_d1:case-refund-reprice-missed");
     const errors = (logger.error as jest.Mock).mock.calls.map((call) => String(call[0]));
-    // The sentence a person reads must not promise a hand route the tree does not have: the
-    // route is the case, not the reservation.
-    expect(errors.some((line) => line.includes("no hand route is the reservation itself"))).toBe(true);
+    // The sentence a person reads must not promise a hand route the tree does not have: nothing
+    // writes the reservation back, and the reopen only works when the order still records at
+    // least the decision's amount - which in this shape it usually does not.
+    const pathLine = errors.find((line) => line.includes("could not be re-priced")) ?? "";
+    expect(pathLine).toContain("No route in the tree writes the reservation back");
+    expect(pathLine).toContain("at least the decision's amount");
+    expect(pathLine).toContain("stripe-event:<id>, orders.ts:2263");
   });
 
   it("does not re-price anything on a close that is not a reinstatement", async () => {

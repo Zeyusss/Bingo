@@ -66,8 +66,11 @@ const describeWriteRefusal = (
     return `the reservation was not recorded (${refusal.reason}): ${refusal.message}`;
   switch (refusal.reason) {
     case "conflict":
+      // Two sources reach the caller as `conflict`: the order's guarded update returning zero,
+      // and the exhausted retry after a write conflict - which can now be the case claim. So the
+      // sentence names neither document, because either can be the one that moved.
       return (
-        "the order moved under the write on every attempt (a refund or another decision was landing on it at the same time), " +
+        "another write was landing on this order or on this case at the same time, on every attempt, " +
         `so nothing was recorded; the reservation of ${egp(figures.decisionMinor)} is still owed and a person has to put it back`
       );
     case "nothing_left":
@@ -292,21 +295,36 @@ export const repriceCaseRefundForReinstatedLoss = async (
         // same transaction - and a future writer that moves the case without touching the order
         // would reopen the window with nothing to catch it. Claiming the case puts it in this
         // transaction's write set: a concurrent mover collides here, the transaction aborts,
-        // `isWriteConflict` retries, and the retry re-runs this and refuses. The value written
-        // is the one the row already holds; the claim is the point, not the data. It runs
-        // before the increment, so a lost claim has written nothing at all.
+        // `isWriteConflict` retries, and the retry re-runs this and refuses. It runs before the
+        // increment, so a lost claim has written nothing at all.
+        //
+        // The where compares the value this arm READ, not the literal it compared the trimmed
+        // read against. The pre-read trims (`String(refundStatus ?? "").trim()`), so a row
+        // storing "manual_pending " passes it; a literal in the where would then miss that row and
+        // the refusal would say the case no longer reads manual_pending, which is false - it reads
+        // it, padded. Keying on the value read makes the claim's condition the same condition the
+        // pricing used: one read, one comparison, one answer. case-decision.ts:1768 does the same
+        // for the same reason.
+        //
+        // The value written is the one the row already holds for `refundStatus`, which the where
+        // requires - and not for the row: `order_cases` declares `@updatedAt`, so the claim stamps
+        // that too. Nothing in the tree reads it (the only `orderBy updatedAt` is on orders,
+        // case-sweep.job.ts:271), so a claim that lands leaves a row that is not byte-identical
+        // but is indistinguishable in effect. When a later step refuses by returning rather than
+        // throwing, the transaction commits and the timestamp bump commits with it, so "nothing
+        // was written" is true of the order and not literally of the case row.
         const claimed = await tx.order_cases.updateMany({
           where: {
             id: orderCase.id,
-            refundStatus: "manual_pending",
+            refundStatus: orderCase.refundStatus,
             decisionAmountMinor: decisionMinor,
           },
-          data: { refundStatus: "manual_pending" },
+          data: { refundStatus: orderCase.refundStatus },
         });
         if (claimed?.count !== 1) {
           return {
             reason: "case_moved_on",
-            message: `the case moved on between this reservation being priced and written: it no longer reads manual_pending for ${egp(decisionMinor)}, so nothing was written`,
+            message: `the case moved on between this reservation being priced and written: it no longer matches a hand refund of ${egp(decisionMinor)} still waiting on this order, so nothing was written`,
           };
         }
         return null;

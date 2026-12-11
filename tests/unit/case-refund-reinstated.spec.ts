@@ -67,6 +67,12 @@ type State = {
    * that moved between the read and the claim, which is the state the claim exists to catch.
    */
   caseClaimCount?: number;
+  /**
+   * The case row as the CLAIM sees it, when it differs from the row the read saw. The claim's
+   * where is a compare-and-set on id, status and amount, so this is what a mover landing in
+   * between looks like from inside the transaction.
+   */
+  claimRow?: Partial<CaseRow>;
 };
 
 const makeDb = (state: State = {}) => {
@@ -122,9 +128,20 @@ const makeDb = (state: State = {}) => {
         return { ...row };
       }),
       count: jest.fn(async () => state.otherHolding ?? 0),
-      // The claim itself: the write that puts the case in the transaction's write set. Its
-      // where is asserted by the caller's behaviour, not here.
-      updateMany: jest.fn(async () => ({ count: state.caseClaimCount ?? 1 })),
+      // The claim itself: the write that puts the case in the transaction's write set. It
+      // EVALUATES its where against the row rather than answering a number, because a double
+      // that ignores its arguments keeps the guard green after a clause is removed from it -
+      // which is exactly how the claim shipped unpinned the first time.
+      updateMany: jest.fn(async (args: any) => {
+        if (state.caseClaimCount !== undefined) return { count: state.caseClaimCount };
+        const where = args?.where ?? {};
+        const row: any = { ...(state.caseRow ?? {}), ...(state.claimRow ?? {}) };
+        const matches =
+          where.id === row.id &&
+          where.refundStatus === row.refundStatus &&
+          Number(where.decisionAmountMinor) === Number(row.decisionAmountMinor);
+        return { count: matches ? 1 : 0 };
+      }),
     },
   };
   return { db, order };
@@ -396,8 +413,11 @@ describe("re-pricing a case's hand refund a reinstated loss released", () => {
     const result = await repriceCaseRefundForReinstatedLoss(db, { orderIds: ["o1"], disputeId: "dp_1" });
 
     expect(result.repriced).toEqual([]);
-    expect(result.skipped[0].why).toContain("nothing left to refund");
-    expect(result.skipped[0].why).toContain("250.00 EGP");
+    // The rendered line, exactly: a figure dropped from it is a person reading a refusal they
+    // cannot act on, and nothing else in the tree asserts this string.
+    expect(result.skipped[0].why).toBe(
+      "the order has nothing left to refund: 250.00 EGP is already recorded against a total of 250.00 EGP, so no reservation was put back",
+    );
     expect(db.orders.update).not.toHaveBeenCalled();
   });
 
@@ -413,8 +433,9 @@ describe("re-pricing a case's hand refund a reinstated loss released", () => {
     const result = await repriceCaseRefundForReinstatedLoss(db, { orderIds: ["o1"], disputeId: "dp_1" });
 
     expect(result.repriced).toEqual([]);
-    expect(result.skipped[0].why).toContain("more than the order has left");
-    expect(result.skipped[0].why).toContain("50.00 EGP of 250.00 EGP");
+    expect(result.skipped[0].why).toBe(
+      "the reservation of 100.00 EGP is more than the order has left (50.00 EGP of 250.00 EGP), so no reservation was put back",
+    );
     expect(db.orders.update).not.toHaveBeenCalled();
   });
 
@@ -428,8 +449,12 @@ describe("re-pricing a case's hand refund a reinstated loss released", () => {
     const result = await repriceCaseRefundForReinstatedLoss(db, { orderIds: ["o1"], disputeId: "dp_1" });
 
     expect(result.repriced).toEqual([]);
-    expect(result.skipped[0].why).toContain("moved under the write on every attempt");
-    expect(result.skipped[0].why).toContain("100.00 EGP");
+    // The sentence names neither document: `conflict` reaches the caller from the order's
+    // guarded update and from an exhausted retry, which can now be the case claim.
+    expect(result.skipped[0].why).toBe(
+      "another write was landing on this order or on this case at the same time, on every attempt, so nothing was recorded; the reservation of 100.00 EGP is still owed and a person has to put it back",
+    );
+    expect(result.skipped[0].why).not.toContain("the order moved");
     expect(db.orders.update).not.toHaveBeenCalled();
   });
 
@@ -444,10 +469,74 @@ describe("re-pricing a case's hand refund a reinstated loss released", () => {
 
     expect(result.repriced).toEqual([]);
     expect(result.skipped[0].why).toContain("case_moved_on");
-    expect(result.skipped[0].why).toContain("no longer reads manual_pending");
+    expect(result.skipped[0].why).toContain("still waiting on this order");
     expect(db.orders.update).not.toHaveBeenCalled();
     expect(order.refundedMinor).toBe(0);
     expect(order.refundStatus).toBeNull();
+  });
+
+  it("refuses when the case's refund status moves between the read and the claim", async () => {
+    // The read saw manual_pending; the claim's where is pinned on that status, so a case that
+    // left it between the two makes the claim match nothing. Without the clause the claim would
+    // write the reservation over a case that has already moved on.
+    const { db, order } = makeDb({ caseRow: decidedCase(), claimRow: { refundStatus: "manual_settled" } });
+    mockPrisma.db = db;
+
+    const result = await repriceCaseRefundForReinstatedLoss(db, { orderIds: ["o1"], disputeId: "dp_1" });
+
+    expect(result.repriced).toEqual([]);
+    expect(result.skipped[0].why).toContain("case_moved_on");
+    expect(db.orders.update).not.toHaveBeenCalled();
+    expect(order.refundedMinor).toBe(0);
+  });
+
+  it("refuses when the case's decision amount moves between the read and the claim", async () => {
+    // The same, on the amount: the claim is pinned on the figure the reservation was priced
+    // from, so a decision that lands in between is refused rather than reserved over.
+    const { db, order } = makeDb({ caseRow: decidedCase(), claimRow: { decisionAmountMinor: 5000 } });
+    mockPrisma.db = db;
+
+    const result = await repriceCaseRefundForReinstatedLoss(db, { orderIds: ["o1"], disputeId: "dp_1" });
+
+    expect(result.repriced).toEqual([]);
+    expect(result.skipped[0].why).toContain("case_moved_on");
+    expect(db.orders.update).not.toHaveBeenCalled();
+    expect(order.refundedMinor).toBe(0);
+  });
+
+  it("claims a row whose status is padded, because the claim compares the value it read", async () => {
+    // The pre-read trims, so "manual_pending " passes it. A claim pinned on the literal would
+    // miss this row and then refuse with a sentence that says the case no longer reads
+    // manual_pending - which is false, it reads it padded. Keyed on the value read, the row is
+    // claimed, the reservation lands, and the stored value is left exactly as it was.
+    const { db, order } = makeDb({ caseRow: decidedCase({ refundStatus: "manual_pending " }) });
+    mockPrisma.db = db;
+
+    const result = await repriceCaseRefundForReinstatedLoss(db, { orderIds: ["o1"], disputeId: "dp_1" });
+
+    expect(result.repriced).toEqual([{ orderId: "o1", caseId: "case-1", amountMinor: 10000 }]);
+    expect(result.skipped).toEqual([]);
+    expect(order.refundOwedMinor).toBe(10000);
+    const claim = db.order_cases.updateMany.mock.calls[0][0];
+    expect(claim.where.refundStatus).toBe("manual_pending ");
+    // The data carries the status and nothing else: the claim is the point, not the data, and a
+    // widened write would be a second fact nobody asked this arm to set.
+    expect(Object.keys(claim.data)).toEqual(["refundStatus"]);
+    expect(claim.data.refundStatus).toBe("manual_pending ");
+  });
+
+  it("reserves nothing on a case whose decision carries no amount", async () => {
+    const { db } = makeDb({ caseRow: decidedCase({ decisionAmountMinor: null }) });
+    mockPrisma.db = db;
+
+    const result = await repriceCaseRefundForReinstatedLoss(db, { orderIds: ["o1"], disputeId: "dp_1" });
+
+    expect(result.repriced).toEqual([]);
+    expect(result.skipped).toEqual([
+      { orderId: "o1", why: "the decided case refunded nothing, so there is nothing to reserve" },
+    ]);
+    expect(db.order_cases.updateMany).not.toHaveBeenCalled();
+    expect(db.orders.update).not.toHaveBeenCalled();
   });
 
   it("does nothing at all when the reinstatement names no orders", async () => {
