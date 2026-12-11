@@ -716,7 +716,10 @@ const orderWriteFor = (
         // this write records, or a lower marker it already carried survives for good.
         currentSettledMinor: order.refundSettledMinor ?? null,
         statusBefore: order.refundStatus ?? null,
+        // No refundIds at this site, so the failed-id guard has nothing to refuse - and the
+        // writer's input type only demands the failed list from a caller that names ids.
       });
+      if ("refused" in refund) return null;
       const where = refund.where ? { AND: [base, refund.where] } : base;
       const data = { ...cleared, ...refund.data };
       if (landing === "cancel_refunded") {

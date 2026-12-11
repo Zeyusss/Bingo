@@ -95,13 +95,17 @@ describe("a provider-confirmed refund write", () => {
       statusBefore: "pending",
       now: new Date("2026-12-11T00:00:00Z"),
       refundIds: ["re_1", "re_2"],
+      refundFailedIds: [],
     });
 
     expect(write.data.refundSettledIds).toEqual({ push: ["re_1", "re_2"] });
-    // The where refuses the failed list and not the settled one - see the convergence case.
+    // The ids ride the data, never the where: Prisma's "does not contain" filter excludes a
+    // document whose list field is absent, and an omitted String[] is absent in the document -
+    // most rows - so a where-side claim refuses the rows it exists to let through. The refusal
+    // is decided in code instead; see the two cases below.
     const where = JSON.stringify(write.where);
-    expect(where).toContain('"refundFailedIds":{"hasSome":["re_1","re_2"]}');
     expect(where).not.toContain("refundSettledIds");
+    expect(where).not.toContain("refundFailedIds");
   });
 
   it("refuses an id the provider already reported failed, so a failed refund is never recorded again", () => {
@@ -116,27 +120,31 @@ describe("a provider-confirmed refund write", () => {
       statusBefore: "pending",
       now: new Date("2026-12-11T00:00:00Z"),
       refundIds: ["re_1"],
+      refundFailedIds: ["re_1"],
     });
 
-    const where = JSON.stringify(write.where);
-    expect(where).toContain('"refundFailedIds":{"hasSome":["re_1"]}');
-    // One object per NOT, which is the form that reads the same under either meaning of an
-    // array under NOT.
-    expect(where).toContain('"NOT":{"refundFailedIds":{"hasSome":["re_1"]}}');
+    // A returned refusal, not a where clause: the guard moved into code when the where-side
+    // version turned out to reject the documents it was written for.
+    expect(write).toEqual({ refused: "id_already_failed" });
   });
 
   it("refuses a row that carries the failed id, and matches the same row without it", async () => {
     // The shape above says the clause is there. This says it works: the where is evaluated
     // against a row, so dropping the clause turns a refused write into a landed one and reds
     // this case for the reason it was written rather than because a string moved.
-    const write = providerRefundWrite({
-      recordedMinor: 20_000,
-      refundedMinor: 25_000,
-      currentSettledMinor: 20_000,
-      statusBefore: "pending",
-      now: new Date("2026-12-11T00:00:00Z"),
-      refundIds: ["re_1"],
-    });
+    // The writer decides from the row's failed list as the caller read it, so this case drives
+    // the two callers' shapes rather than a where: the tombstoned row is refused outright, and
+    // the same row without the tombstone produces a write that lands.
+    const writeFor = (failedIds: string[]) =>
+      providerRefundWrite({
+        recordedMinor: 20_000,
+        refundedMinor: 25_000,
+        currentSettledMinor: 20_000,
+        statusBefore: "pending",
+        now: new Date("2026-12-11T00:00:00Z"),
+        refundIds: ["re_1"],
+        refundFailedIds: failedIds,
+      });
     const rowWith = (failedIds: string[]) =>
       prismaDouble(SCHEMA, {
         orders: [
@@ -155,18 +163,16 @@ describe("a provider-confirmed refund write", () => {
       });
 
     const tombstoned = rowWith(["re_1"]);
-    const refused = await tombstoned.client.orders.updateMany({
-      where: { id: "o1", ...(write.where ?? {}) },
-      data: write.data,
-    });
-    expect(refused.count).toBe(0);
+    expect(writeFor(tombstoned.rows.orders[0].refundFailedIds)).toEqual({ refused: "id_already_failed" });
     expect(tombstoned.rows.orders[0].refundSettledMinor).toBe(20_000);
     expect(tombstoned.rows.orders[0].refundedMinor).toBe(20_000);
 
     const clean = rowWith([]);
+    const write = writeFor(clean.rows.orders[0].refundFailedIds ?? []);
+    expect("refused" in write).toBe(false);
     const landed = await clean.client.orders.updateMany({
-      where: { id: "o1", ...(write.where ?? {}) },
-      data: write.data,
+      where: { id: "o1", ...((("refused" in write) ? null : write.where) ?? {}) },
+      data: (write as any).data,
     });
     expect(landed.count).toBe(1);
     expect(clean.rows.orders[0].refundSettledMinor).toBe(25_000);
@@ -189,6 +195,7 @@ describe("a provider-confirmed refund write", () => {
       statusBefore: "pending",
       now: new Date("2026-12-11T00:00:00Z"),
       refundIds: ["re_1"],
+      refundFailedIds: [],
     });
     const markerAfterFirst = 0 + Number((first.data.refundSettledMinor as any).increment ?? 0);
     expect(markerAfterFirst).toBe(30_000);
@@ -200,6 +207,7 @@ describe("a provider-confirmed refund write", () => {
       statusBefore: "pending",
       now: new Date("2026-12-11T00:00:00Z"),
       refundIds: ["re_1"],
+      refundFailedIds: [],
     });
     const movedOnSecond = Number((second.data.refundSettledMinor as any).increment ?? 0);
     expect(movedOnSecond).toBe(0);
@@ -230,6 +238,7 @@ describe("a provider-confirmed refund write", () => {
       statusBefore: row.refundStatus,
       now: new Date("2026-12-11T00:00:00Z"),
       refundIds: ["re_A", "re_B"],
+      refundFailedIds: [],
       currentSettledIds: row.refundSettledIds,
     });
 
@@ -250,6 +259,7 @@ describe("a provider-confirmed refund write", () => {
       statusBefore: "pending",
       now: new Date("2026-12-11T00:00:00Z"),
       refundIds: ["re_1", "re_2"],
+      refundFailedIds: [],
       currentSettledIds: ["re_1"],
     });
 
@@ -288,6 +298,7 @@ describe("a provider-confirmed refund write", () => {
       statusBefore: "pending",
       now: new Date("2026-12-11T00:00:00Z"),
       refundIds: ["re_1", "re_2"],
+      refundFailedIds: [],
       currentSettledIds: ["re_1"],
     });
     const base = { id: "o1", refundStatus: { in: ["pending", "unverified"] } };

@@ -181,7 +181,20 @@ export const clearReconciliation = async (
         // made the clear answer "reload" for ever on a queued row the charge.refunded
         // allocation had already recorded.
         currentSettledIds: (order as any).refundSettledIds ?? [],
+        // What the row already reported failed, decided in code by the writer: an id the
+        // provider failed must never be counted, and that refusal cannot be a where clause
+        // against a document whose list field is absent.
+        refundFailedIds: Array.isArray((order as any).refundFailedIds) ? (order as any).refundFailedIds : [],
       });
+      if ("refused" in money) {
+        // A refund this write would count was already reported failed by the provider.
+        // Nothing was written; the caller reloads and reads the state that refusal names.
+        return sendApiError(
+          res,
+          409,
+          "This order's refund changed while you were looking at it, so nothing was written. Reload the queue.",
+        );
+      }
       // The order can never be completed: the buyer has the money back in full.
       // Refusing the clear would keep the row here for good, and clearing the
       // stamp alone would hand the order back to the lifecycle sweeps, which

@@ -342,16 +342,15 @@ describe("a provider refund on an order that already carries the money", () => {
     // The figure is not written again: the row already holds this money as the
     // decision's reservation, so the write is the marker's alone.
     expect(onO1[0].data.refundedMinor).toBeUndefined();
-    // Guarded on the figure the plan was built from, like every other write here, and on the
-    // refund's own id: an id already counted or already reported failed cannot be counted
-    // again. Prisma's list filters have no `not`, so the refusal is one top-level NOT.
+    // Guarded on the figure the plan was built from, like every other write here, and NOT on
+    // the refund's own id: the id claim is decided in code from the row the allocation reads,
+    // because Prisma's "does not contain" filter excludes a document whose list field is
+    // absent - which is what an omitted String[] is, on most rows - so a where-side claim
+    // refuses the writes it exists to let through. The refusal itself is pinned by the
+    // allocation's own case and by provider-refund-write-settled-marker.spec.ts.
     expect(onO1[0].where).toEqual({
       id: "o1",
       refundedMinor: 30000,
-      AND: [
-        { NOT: [{ refundSettledIds: { hasSome: ["re_1"] } }] },
-        { NOT: [{ refundFailedIds: { hasSome: ["re_1"] } }] },
-      ],
     });
     // And the id rides the same write as the marker it explains.
     expect(onO1[0].data.refundSettledIds).toEqual({ push: ["re_1"] });

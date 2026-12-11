@@ -43,6 +43,10 @@ const ROWS = {
   movedUnderIt: id(),
   absentElsewhere: id(),
   setElsewhere: id(),
+  // The two shapes the raise has to tell apart: a document Prisma never wrote the lists on
+  // (which is what an ordinary create leaves), and one carrying a refund the provider failed.
+  absentLists: id(),
+  tombstoned: id(),
 };
 const shopId = id();
 const userId = id();
@@ -50,6 +54,7 @@ const userId = id();
 let prisma: any;
 let providerRefundWrite: any;
 let sameNumberAsRead: any;
+let raiseRefundedMinorToTotal: any;
 
 beforeAll(async () => {
   if (!hasReplicaSet) {
@@ -61,7 +66,7 @@ beforeAll(async () => {
   process.env.DATABASE_URL = isolatedUrl;
   prisma = require("@packages/libs/prisma").default;
   ({ providerRefundWrite } = require("../../apps/order-service/src/utils/reconciliation-refund-write"));
-  ({ sameNumberAsRead } = require("../../apps/order-service/src/utils/order-refund-record"));
+  ({ sameNumberAsRead, raiseRefundedMinorToTotal } = require("../../apps/order-service/src/utils/order-refund-record"));
   try {
     await prisma.$runCommandRaw({ drop: "orders" });
   } catch {
@@ -227,5 +232,80 @@ describe("the provider-confirmed refund write, against a real server", () => {
     // Absent is not zero: the row that carries a written zero is a different shape, and a
     // claim pinned to "no marker" must not land on it.
     expect(absent.map((r: any) => r.id)).toEqual([ROWS.absentElsewhere]);
+  });
+});
+
+/**
+ * The raise, against documents Prisma cannot write.
+ *
+ * Prisma leaves an omitted `String[]` absent in the document and materialises [] only when a
+ * row is read back, and its generated filter for "this list does not contain X" ANDs the $in
+ * with a `$ne $$REMOVE` guard that excludes an absent field. So a where-side id claim refuses
+ * most real rows - which is what it did, on every charge.refunded and every settle, until the
+ * claim moved into code. No unit double can represent the shape: a double's row always has
+ * the key. This is the case that can.
+ */
+describe("the raise, against a document whose id lists were never written", () => {
+  it("raises the figure on a row with no refundSettledIds and no refundFailedIds", async () => {
+    await prisma.orders.create({ data: row(ROWS.absentLists, { status: "Cancelled", refundStatus: "pending" }) });
+    // Take the fields off entirely, which is the shape a plain create leaves and the one a
+    // where-side claim refuses.
+    await prisma.$runCommandRaw({
+      update: "orders",
+      updates: [{ q: { _id: ROWS.absentLists }, u: { $unset: { refundSettledIds: "", refundFailedIds: "" } } }],
+    });
+    const raw = await prisma.$runCommandRaw({
+      find: "orders",
+      filter: { _id: ROWS.absentLists },
+      projection: { refundSettledIds: 1, refundFailedIds: 1 },
+    });
+    const document = (raw as any).cursor.firstBatch[0];
+    expect(document.refundSettledIds).toBeUndefined();
+    expect(document.refundFailedIds).toBeUndefined();
+
+    const raised = await prisma.$transaction(async (tx: any) =>
+      raiseRefundedMinorToTotal({
+        tx,
+        orderId: ROWS.absentLists,
+        totalMinor: 5000,
+        guard: { refundStatus: "pending" },
+        refundIds: ["re_live_1"],
+      }),
+    );
+    expect(raised).toEqual({ ok: true, refundedTotal: 5000 });
+
+    const after = await prisma.orders.findUnique({
+      where: { id: ROWS.absentLists },
+      select: { refundedMinor: true, refundSettledMinor: true, refundSettledIds: true, refundStatus: true },
+    });
+    expect(after.refundedMinor).toBe(5000);
+    expect(after.refundSettledMinor).toBe(5000);
+    expect(after.refundSettledIds).toEqual(["re_live_1"]);
+  });
+
+  it("still refuses a refund the provider already reported failed", async () => {
+    await prisma.orders.create({ data: row(ROWS.tombstoned, { status: "Cancelled", refundStatus: "pending" }) });
+    await prisma.$runCommandRaw({
+      update: "orders",
+      updates: [{ q: { _id: ROWS.tombstoned }, u: { $set: { refundFailedIds: ["re_failed"] } } }],
+    });
+
+    const refused = await prisma.$transaction(async (tx: any) =>
+      raiseRefundedMinorToTotal({
+        tx,
+        orderId: ROWS.tombstoned,
+        totalMinor: 5000,
+        guard: { refundStatus: "pending" },
+        refundIds: ["re_failed"],
+      }),
+    );
+    expect(refused).toEqual({ ok: false, reason: "conflict" });
+
+    const after = await prisma.orders.findUnique({
+      where: { id: ROWS.tombstoned },
+      select: { refundedMinor: true, refundSettledMinor: true },
+    });
+    expect(after.refundedMinor).toBeNull();
+    expect(after.refundSettledMinor).toBeNull();
   });
 });

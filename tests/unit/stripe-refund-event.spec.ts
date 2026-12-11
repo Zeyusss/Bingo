@@ -71,16 +71,12 @@ import { createOrder } from "../../apps/order-service/src/controllers/order/orde
 import { netRevenueOf } from "../../packages/utils/order-status";
 
 const db = prisma as any;
-// The id claim an allocation write carries. The refunds a write places go into the settled
-// list in the same data as the figure they explain, and the where refuses an id already
-// counted or already reported failed - Prisma's list filters have no `not`, so the refusal
-// is one top-level NOT rather than a field-level one that would match nothing at run time.
-const claimWhere = (...ids: string[]) => ({
-  AND: [
-    { NOT: [{ refundSettledIds: { hasSome: ids } }] },
-    { NOT: [{ refundFailedIds: { hasSome: ids } }] },
-  ],
-});
+// The id claim an allocation write used to carry in its where. It is decided in code now,
+// from the row the allocation reads, because Prisma's "does not contain" filter excludes a
+// document whose list field is absent - and an omitted String[] is absent, not empty, which
+// is most rows. So the expected where carries no id clause; what the claim does is pinned by
+// the refusal case in this file and by provider-refund-write-settled-marker.spec.ts.
+const claimWhere = (..._ids: string[]) => ({});
 const claimData = (...ids: string[]) => ({ refundSettledIds: { push: ids } });
 
 const cache = redis as any;

@@ -22,13 +22,21 @@ import { unset } from "@packages/libs/mongo/unset";
 /** The value refundStatus takes once the money is back. Same string every other refund path writes. */
 export const REFUND_STATUS_REFUNDED = "refunded";
 
-export type ProviderRefundWrite = {
+export type ProviderRefundWrite =
+  | {
   /** Whether this write records an amount at all. */
   recordsMoney: boolean;
   /** The clause the write must still match, or null when there is no amount to write. */
   where: Record<string, any> | null;
   data: { refundStatus: string; refundOwedMinor: null; refundSettledBaseMinor?: null; refundedMinor?: number } & Record<string, unknown>;
-};
+}
+  | {
+      /**
+       * The row already carries one of the refunds this write would count, as failed. Nothing is
+       * written and the caller refuses: a refund the provider failed must never be counted.
+       */
+      refused: "id_already_failed";
+    };
 
 /**
  * `refundedMinor` is a running total with several writers (a case decision, a
@@ -44,7 +52,15 @@ export type ProviderRefundWrite = {
  * A count of 0 is answered the way the route already answers a lost claim: 409,
  * reload, and the retry reads the state the other writer committed.
  */
-export const providerRefundWrite = (input: {
+/**
+ * A caller that names refunds must also say which ones the row already reported failed, so the
+ * failed-id refusal cannot be forgotten at a call site. A caller that names none says nothing.
+ */
+type IdClaim =
+  | { refundIds?: null; refundFailedIds?: string[] }
+  | { refundIds: string[]; refundFailedIds: string[] };
+
+export const providerRefundWrite = (input: IdClaim & {
   /** What the order records now, in minor units. */
   recordedMinor: number;
   /** What the provider's answer proves was paid back, in minor units. */
@@ -70,6 +86,19 @@ export const providerRefundWrite = (input: {
    * cannot lower money this write could not name.
    */
   refundIds?: string[] | null;
+  /**
+   * The ids the row has already recorded as failed, as it read them - `row.refundFailedIds ?? []`.
+   * Required whenever refundIds are passed (see IdClaim): the refusal it feeds is the guard that
+   * stops a refund the provider failed being counted, and it is decided in code rather than in the
+   * where because Prisma cannot express "this list does not contain X" against a document whose
+   * list field is absent, which is most of them.
+   *
+   * The union is the point. The refusal used to live in the where, so a caller only had to pass
+   * refundIds and the guard was the writer's; moving it into code would have made it the caller's
+   * convention. Pairing the two fields in a union keeps it a compile error to pass ids without
+   * saying what the row already failed.
+   */
+  refundFailedIds?: string[];
   /**
    * The ids the row already carries in its settled list, when the caller read them.
    *
@@ -141,7 +170,12 @@ export const providerRefundWrite = (input: {
   //
   // A single object under NOT, not an array: the engine's meaning for an array there is not
   // settled, and a single object reads the same either way.
-  const idClaim = refundIds.length > 0 ? { NOT: { refundFailedIds: { hasSome: refundIds } } } : {};
+  // The refusal, decided here rather than in the where: an id the row already reported failed can
+  // never be counted. It cannot be a where clause - Prisma's "does not contain" filter excludes a
+  // document whose list field is absent, and an omitted String[] is absent, not empty.
+  if (refundIds.some((id) => (input.refundFailedIds ?? []).includes(id))) {
+    return { refused: "id_already_failed" };
+  }
 
   if (refunded <= recorded) {
     // Nothing to add: the record already covers it. The status still says what is
@@ -161,8 +195,8 @@ export const providerRefundWrite = (input: {
     recordsMoney: true,
     where:
       recorded === 0
-        ? { OR: [...unset("refundedMinor").OR, { refundedMinor: 0 }], ...idClaim }
-        : { refundedMinor: recorded, ...idClaim },
+        ? { OR: [...unset("refundedMinor").OR, { refundedMinor: 0 }] }
+        : { refundedMinor: recorded },
     data: {
       refundStatus: REFUND_STATUS_REFUNDED,
       // Same reason as the arm above: the money is back, so nothing is owed.

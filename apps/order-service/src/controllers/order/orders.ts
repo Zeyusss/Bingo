@@ -2763,6 +2763,25 @@ export const createOrder = async (
             // never counted, and the floor would not catch it because the marker is high for
             // other reasons.
             const claimedIds = allocation.refundIds.filter((id: string) => settledRefundIds.has(id));
+            // The id claim, decided in code from the row as it reads now rather than in the
+            // where. Prisma's "does not contain" filter ANDs the $in with a `$ne $$REMOVE`
+            // guard, so it excludes a document whose list field is absent - and an omitted
+            // String[] is absent in the document, not empty, which is most rows. An id the
+            // order already counts, or one the provider already reported failed, must not be
+            // counted again; that decision belongs here, and the write stays a compare-and-set
+            // on the figure.
+            const claimRow = claimedIds.length > 0
+              ? await prisma.orders.findUnique({
+                  where: { id: allocation.orderId },
+                  select: { refundSettledIds: true, refundFailedIds: true },
+                })
+              : null;
+            const alreadyClaimed = claimedIds.length > 0 && (() => {
+              const settledIds: string[] = Array.isArray((claimRow as any)?.refundSettledIds) ? (claimRow as any).refundSettledIds : [];
+              const failedIds: string[] = Array.isArray((claimRow as any)?.refundFailedIds) ? (claimRow as any).refundFailedIds : [];
+              return claimedIds.some((id: string) => settledIds.includes(id) || failedIds.includes(id));
+            })();
+            if (alreadyClaimed) continue;
             const written = await prisma.orders.updateMany({
               where: {
                 ...(allocation.alreadyMinor === 0
@@ -2783,17 +2802,7 @@ export const createOrder = async (
                 // what makes a redelivered charge.refunded write nothing.
                 // Prisma's list filters have no `not`, so the refusal is a top-level NOT:
                 // an id already counted, or already reported failed, cannot be counted again.
-                ...(claimedIds.length > 0
-                  ? {
-                      // One NOT per list, each wrapping a single condition: an array under NOT
-                      // reads differently depending on how the engine means it, and a
-                      // single-object NOT does not.
-                      AND: [
-                        { NOT: [{ refundSettledIds: { hasSome: claimedIds } }] },
-                        { NOT: [{ refundFailedIds: { hasSome: claimedIds } }] },
-                      ],
-                    }
-                  : {}),
+                // No id clause: the claim is decided above, from the row this event just read.
               },
               data: {
                 // The figure, and only on the allocation that adds one: a write that adds

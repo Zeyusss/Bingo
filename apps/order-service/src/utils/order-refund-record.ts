@@ -575,12 +575,24 @@ export const raiseRefundedMinorToTotal = async (input: {
 }): Promise<{ ok: true; refundedTotal: number } | { ok: false; reason: "conflict" }> => {
   const fresh = await input.tx.orders.findUnique({
     where: { id: input.orderId },
-    select: { refundedMinor: true, refundStatus: true, refundSettledMinor: true },
+    select: { refundedMinor: true, refundStatus: true, refundSettledMinor: true, refundSettledIds: true, refundFailedIds: true },
   });
   const recorded = Math.max(0, Math.round(Number(fresh?.refundedMinor ?? 0)));
   if (recorded >= input.totalMinor) return { ok: true, refundedTotal: recorded };
   const differenceMinor = input.totalMinor - recorded;
   const unset = fresh?.refundedMinor === null || fresh?.refundedMinor === undefined;
+  // The ids this raise would count, refused in code rather than in the where: an id the row
+  // already counts, or one the provider already reported failed, must not be counted again.
+  // `?? []` is what makes an absent field mean "counts nothing", which is the shape most
+  // documents have - see the note on the where.
+  const wantedIds = input.refundIds ?? [];
+  if (wantedIds.length > 0) {
+    const settledIds: string[] = Array.isArray((fresh as any)?.refundSettledIds) ? (fresh as any).refundSettledIds : [];
+    const failedIds: string[] = Array.isArray((fresh as any)?.refundFailedIds) ? (fresh as any).refundFailedIds : [];
+    if (wantedIds.some((id) => settledIds.includes(id) || failedIds.includes(id))) {
+      return { ok: false, reason: "conflict" };
+    }
+  }
   const written = await input.tx.orders.updateMany({
     where: {
       id: input.orderId,
@@ -596,12 +608,13 @@ export const raiseRefundedMinorToTotal = async (input: {
         // marker looked wrong would block a legitimate refund, while one that refuses
         // because this refund was already counted or already reported failed is the only
         // refusal that means anything.
-        ...((input.refundIds ?? []).length > 0
-          ? [
-              { NOT: { refundSettledIds: { hasSome: input.refundIds as string[] } } },
-              { NOT: { refundFailedIds: { hasSome: input.refundIds as string[] } } },
-            ]
-          : []),
+        // No id clause in this where, on purpose. Prisma leaves an omitted String[] ABSENT
+        // in the document and materialises [] only when the row is read back, and its
+        // generated filter for "this list does not contain X" ANDs the $in with a
+        // `$ne $$REMOVE` guard that excludes an absent field - so a where-side refusal
+        // rejects most real rows. The refusal is decided in code below, from the row this
+        // transaction just read, and the write stays a compare-and-set on values every
+        // document has.
       ],
     },
     data: {
