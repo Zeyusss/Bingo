@@ -38,6 +38,13 @@ import {
 import { isValidImageBase64 } from "@packages/libs/validation/validateImageBase64";
 import { notifySellerOfHelpRequest } from "../../utils/help-request-notify";
 import {
+  announceAsk,
+  helpRequestLabel,
+  pairConversationForStrict,
+  writeBuyerAsk,
+  writeSystemLine,
+} from "../../utils/case-chat";
+import {
   isHelpAnswer,
   isWriteConflict,
   orderRef,
@@ -192,6 +199,56 @@ export const createHelpRequest = async (req: Request, res: Response, next: NextF
         }),
       },
     });
+
+    // The ask opens the thread it is about.
+    //
+    // The seller's inbox was empty while a request waited on them: the only writer of a
+    // chat line outside the two people typing was the seller's own answer, so the ask
+    // existed everywhere except where the answer is read. Two rows go in - the buyer's own
+    // words as their own message, and the classification as a system label beside it -
+    // because the request says two things and a label is not a replacement for a sentence.
+    //
+    // Best effort, and deliberately outside the request's own write: the request is already
+    // created and is the buyer's record of asking, so a conversation that cannot be resolved
+    // costs the line and not the request. The lookup is the strict one so that a throw is
+    // classified here, as a database failure, rather than being turned into a fact about the
+    // shop that the warning below would then state.
+    try {
+      const thread = await pairConversationForStrict(prisma, {
+        userId: String(userId),
+        shopId: order.shopId,
+      });
+      if (thread) {
+        const label = helpRequestLabel({ orderId: order.id, type: String(type) });
+        const buyerLine = await writeBuyerAsk(prisma, {
+          conversationId: thread.conversation.id,
+          buyerId: String(userId),
+          content: text,
+          now,
+        });
+        const labelLine = await writeSystemLine(prisma, {
+          conversationId: thread.conversation.id,
+          content: label,
+          now,
+        });
+        await announceAsk({
+          userId: String(userId),
+          sellerId: thread.sellerId,
+          conversationId: thread.conversation.id,
+          messageId: labelLine?.id ?? buyerLine?.id ?? "",
+          content: label,
+          createdAt: now,
+        });
+      } else {
+        logger.warning(
+          `Help request ${helpRequest.id} on order ${order.id}: shop ${order.shopId} has no seller row, so there is no thread to open.`,
+        );
+      }
+    } catch (threadError: any) {
+      logger.error(
+        `Help request ${helpRequest.id} on order ${order.id}: the conversation could not be resolved, so no line was written: ${threadError?.message || threadError}`,
+      );
+    }
 
     // The seller has CASE_UNLOCK_HOURS to answer before the buyer may open a
     // case, so they have to hear about the ask. The notice and the stamp are one
