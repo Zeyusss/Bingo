@@ -1138,16 +1138,19 @@ export const listCases = async (req: Request, res: Response, next: NextFunction)
     const orders = orderIds.length
       ? await prisma.orders.findMany({
           where: { id: { in: orderIds } },
-          select: { id: true, openCaseId: true, fundsFrozenAt: true },
+          select: { id: true, openCaseId: true },
         })
       : [];
     const orderById = new Map((orders ?? []).map((order: any) => [String(order.id), order]));
     const rows = cases.map((row: any) => {
       const order: any = orderById.get(String(row.orderId));
       const mark = order?.openCaseId ? String(order.openCaseId) : null;
+      // Only the held fact travels. `fundsFrozen` was on this payload for a day and read
+      // by nothing: a case that is open, unheld and unfrozen is the ordinary shape the
+      // sweep repairs within the quarter hour, so naming it on every row would be a column
+      // of noise, and a field sent for no reader is a field that leaks by default.
       return {
         ...row,
-        fundsFrozen: Boolean(order?.fundsFrozenAt),
         // Null rather than the row's own id when the mark is this case's: a row cannot
         // read as held by itself.
         heldByAnotherCaseId: mark && mark !== String(row.id) ? mark : null,

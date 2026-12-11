@@ -134,17 +134,19 @@ describe("the queue's freeze facts", () => {
     ]);
     db.order_cases.count.mockResolvedValue(2);
     db.orders.findMany.mockResolvedValue([
-      { id: "order-1", openCaseId: "case-A", fundsFrozenAt: new Date() },
-      { id: "order-2", openCaseId: "case-C", fundsFrozenAt: new Date() },
+      { id: "order-1", openCaseId: "case-A" },
+      { id: "order-2", openCaseId: "case-C" },
     ]);
 
     const { res, next } = await run(listCases, { query: {}, user: { id: "admin-1", role: "admin" } });
 
     expect(next).not.toHaveBeenCalled();
     const [first, second] = res.json.mock.calls[0][0].cases;
-    expect(first).toMatchObject({ id: "case-B", fundsFrozen: true, heldByAnotherCaseId: "case-A" });
+    expect(first).toMatchObject({ id: "case-B", heldByAnotherCaseId: "case-A" });
     // A mark that names the row itself is not another case holding it.
-    expect(second).toMatchObject({ id: "case-C", fundsFrozen: true, heldByAnotherCaseId: null });
+    expect(second).toMatchObject({ id: "case-C", heldByAnotherCaseId: null });
+    // And nothing else about the money travels: the cell reads the held fact and no other.
+    expect(first).not.toHaveProperty("fundsFrozen");
     // One read for the page, not one per case: a queue that read the order per row is the
     // shape that looks fine on a fixture and falls over on a full page.
     expect(db.orders.findMany).toHaveBeenCalledTimes(1);

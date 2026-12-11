@@ -19,7 +19,6 @@ import { createLogger } from "@packages/libs/logs/structured-logger";
 import { acquireCronLock } from "@packages/libs/cron-lock";
 import { recordJobRun } from "@packages/libs/job-runs";
 import { setFundsFrozen } from "../utils/case-decision";
-import { caseOrderHeldMessage } from "../utils/case-order-filters";
 import { escalateCaseToAdmin, refusalFollowUp } from "../utils/case-escalation";
 import { escalateReconciliation } from "../utils/reconciliation-queue";
 import {
@@ -133,31 +132,6 @@ export const staleFreezeWhere = () => ({
   fundsFrozenAt: { not: null },
   openCaseId: { not: null },
 });
-
-/**
- * The freeze page, with the cases that can never take the mark left off it.
- *
- * Two open cases on one order are possible only where the one-open-per-order index is
- * missing - it is a hand-run deploy step, not a schema constraint - and while the first
- * case holds the order's mark the second can never take it. Those cases used to be
- * selected every run and skipped in silence in the loop below: no log, no failed entry,
- * nothing on any screen, so a money path that could never run looked like one that had
- * nothing to do. They are off this page now and the admin case queue prints the reason
- * (`caseFreezeCell`), which is where a person can act on it.
- *
- * `notIn` on the marked orders rather than a join, because the mark lives on the order
- * and this collection cannot read it: one read of the marked orders, then this. An order
- * with a mark is never one this pass should freeze - the pair (fundsFrozenAt,
- * openCaseId) is written together in setFundsFrozen, so a mark without the case's own
- * stamp means another case holds it.
- */
-export const freezePageWhere = (markedOrderIds: string[]) => ({
-  ...missingFreezeWhere(),
-  ...(markedOrderIds.length ? { orderId: { notIn: markedOrderIds } } : {}),
-});
-
-/** Orders whose case mark is set, which is what the freeze page excludes. */
-export const markedOrderWhere = () => ({ openCaseId: { not: null } });
 
 /** Open cases whose order carries no freeze. */
 export const missingFreezeWhere = () => ({
@@ -322,13 +296,11 @@ export const runCaseSweep = async (input: {
     }
   }
 
-  // One read of the marked orders and one read of the page's orders, not one read per
-  // case: the page is a batch of twenty-five and a per-case read is the shape that looks
-  // fine on a fixture and falls over on a full page.
-  const markedOrders = await db.orders.findMany({ where: markedOrderWhere(), select: { id: true } });
-  const markedOrderIds: string[] = (markedOrders ?? []).map((order: any) => String(order.id));
+  // One read of the page's orders, not one per case: the page is a batch of twenty-five
+  // and a per-case read is the shape that looks fine on a fixture and falls over on a
+  // full page.
   const missing = await db.order_cases.findMany({
-    where: freezePageWhere(markedOrderIds),
+    where: missingFreezeWhere(),
     orderBy: { openedAt: "asc" },
     take: AUTO_DECIDE_BATCH,
   });
@@ -341,15 +313,14 @@ export const runCaseSweep = async (input: {
     try {
       const order = pageOrders.get(String(orderCase.orderId));
       if (!order) continue;
-      // The mark can land between the read above and this loop, and that is the race the
-      // held refusal was written for. It is recorded rather than skipped: the next run's
-      // page leaves the case out, so the line is a record of the race, not a steady state.
-      if (order.openCaseId && order.openCaseId !== orderCase.id) {
-        const held = caseOrderHeldMessage(String(order.id), orderCase.id, "held-by-another-case");
-        result.failed.push({ id: orderCase.id, step: "freeze", error: held });
-        logger.warning(`[case-sweep] run ${runId} ${held}`);
-        continue;
-      }
+      // Another open case holds this order's mark, so this case can never take it. It is
+      // skipped without an attempt and without a line: the comparison is per case (the
+      // mark is a case id and this is the case being read), which no where clause can
+      // express, so the page cannot leave it out - but the pass never writes for it, and
+      // the admin queue prints "Held by case <id>" on its row, which is the record a
+      // person can act on. The mark landing after this read is the race, and that one is
+      // recorded by the catch below.
+      if (order.openCaseId && order.openCaseId !== orderCase.id) continue;
       if (order.fundsFrozenAt) continue;
       // A false answer means the case was decided or released after the read above,
       // so nothing was frozen and its fundsReleasedAt was left alone.

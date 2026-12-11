@@ -52,10 +52,8 @@ export type CaseQueueRow = {
   sellerMessagedAt?: string | null;
   escalatedAt?: string | null;
   decidedAt?: string | null;
-  // The order's money, from the list's own read: whether the freeze is on, and the case
-  // that holds the order when it is not this one. Absent on an endpoint that predates
-  // them, which prints nothing rather than a wrong answer.
-  fundsFrozen?: boolean | null;
+  // The case that holds this case's order, when it is not this one. Absent on an endpoint
+  // that predates it, which prints nothing rather than a wrong answer.
   heldByAnotherCaseId?: string | null;
 };
 
