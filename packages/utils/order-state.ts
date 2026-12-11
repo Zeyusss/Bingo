@@ -253,6 +253,13 @@ export const EMPTY_ORDER_STATE: OrderStateFields = {
  * so adding an arm without adding it here is a failing test rather than a silently
  * uncovered kind. The list is checked against the switch's own labels by
  * tests/unit/order-state-fold-reduce.spec.ts.
+ *
+ * The discriminator a writer keys its row on is that writer's own convention, and no
+ * reader parses it - the log is read by kind and order. `dispute:<disputeId>` is shared by
+ * both writers of a chargeback decision, the provider path and the reconciliation close, so
+ * the same loss recorded twice appends once. `close:<orderId>` is the one close that has no
+ * dispute behind it to name. A new writer picks the thing that caused its fact, not a shape
+ * that happens to parse.
  */
 export const KNOWN_ORDER_EVENT_KINDS = [
   "order_placed",

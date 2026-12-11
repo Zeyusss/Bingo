@@ -1162,6 +1162,59 @@ export const closeLostChargeback = async (
         }
       }
 
+      // The loss on the order's own log. Everything above writes columns: the stamp off, the
+      // amount taken, the refund this close cancelled, the dispute's own row, the seller's
+      // debit. None of it says what happened, so the order's state projection never learns
+      // the money is disputed, and a reader that folds the log instead of trusting the
+      // snapshot (orderStateForScreen on a row whose snapshot is not current, the nightly
+      // replay) sees an order that is still simply paid.
+      //
+      // The provider path already writes this kind when the bank's closed event arrives
+      // (chargeback-order-writes.ts). This is the second writer: the loss a person records
+      // when that event never came, and the one a row with no dispute behind it has.
+      //
+      // The key is the fact and not the writer. `dispute:<id>` is the provider path's own
+      // discriminator, so a row whose closed event did arrive finds its event here and
+      // appends nothing: the loss is one fact, and two writers of it must not make two rows.
+      // A close with no dispute behind it has no id to key on, so it keys on the close
+      // itself, `close:<orderId>`. Nothing reads a discriminator's prefix - the log is read
+      // by kind and order (the replay folds by kind, settle-pending-refund reads one kind of
+      // one order, the order screen reads the order's own log) - so the two shapes are free
+      // to differ, and the convention is written where the kinds are declared.
+      //
+      // A count of 0 means one of two things, and they are not the same: the provider's row
+      // already stands for this fact (seq non-null, which is what sharing the key is for and
+      // not a failure), or the claim below matched nothing and the append did not happen at
+      // all (seq null). The second is unreachable today - the claim is a value this
+      // transaction wrote a few lines above, and a concurrent writer is a write conflict
+      // rather than a miss - and it is exactly the state this patch exists to remove, so it
+      // rolls the close back instead of returning a 200 over a log that was never written.
+      const lossEvent = await recordOrderEvent(
+        tx,
+        {
+          orderId: order.id,
+          kind: "chargeback_lost",
+          // The person recording it, not the bank: on this path nothing arrived from the
+          // provider to tell us, and the webhook's own row says "provider" for that reason.
+          actorType: "admin",
+          actorId: req.user.id,
+          discriminator: disputeId ? `dispute:${disputeId}` : `close:${order.id}`,
+          data: { disputeId, amountMinor },
+        },
+        {
+          // The row this transaction just closed, as the claim: the stamp it cleared is the
+          // compare-and-set. No columns are assigned here - the close wrote every one of them
+          // above, and this write only advances the log and the snapshot that folds it.
+          where: { id: order.id, needsReconciliationAt: null },
+          data: {},
+        },
+      );
+      if (lossEvent.count !== 1 && lossEvent.seq === null) {
+        throw new Error(
+          `the log claim for the loss on order ${order.id} matched nothing, so the loss was not written to its log and nothing was written`,
+        );
+      }
+
       // The seller's side of the loss. The writer derives the debit from the fields
       // just written, its key carries the dispute's id, and an order the dispute handler
       // had already marked "disputed" has the row from that sync - so this writes

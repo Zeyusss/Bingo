@@ -14,6 +14,12 @@ jest.mock("@packages/libs/prisma", () => {
   // cases assert on the write the route made, not on which client carried it.
   const db: any = {
     orders: { findUnique: jest.fn(), updateMany: jest.fn() },
+    // The close writes the loss onto the order's own log, in the same transaction as the
+    // columns. These cases assert on the columns, so the fake answers a fresh append.
+    order_events: {
+      findUnique: jest.fn().mockResolvedValue(null),
+      create: jest.fn(async (args: any) => args?.data ?? {}),
+    },
     // Row 1281: the close reads the dispute record, and writes the loss onto it in the
     // same transaction as the order's own figures.
     chargeback_disputes: {
@@ -353,7 +359,10 @@ describe("closing a lost chargeback", () => {
     expect(statusOf(res)).toBe(200);
     const asked = db.order_cases.count.mock.calls[0][0].where;
     expect(asked.orderId).toBe(ORDER_ID);
-    expect(db.orders.updateMany).toHaveBeenCalledTimes(1);
+    // Two: the close's own conditional write, then the projection write the event append
+    // makes on the row it just closed. Both in the one transaction.
+    expect(db.orders.updateMany).toHaveBeenCalledTimes(2);
+    expect(db.orders.updateMany.mock.calls[1][0].where).toEqual({ id: ORDER_ID, needsReconciliationAt: null });
   });
 
   it("refuses to assign the pooled figure while a second case is still holding money", async () => {

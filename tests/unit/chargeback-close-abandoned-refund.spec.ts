@@ -16,6 +16,12 @@ jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
     orders: { findUnique: jest.fn(), updateMany: jest.fn() },
+    // The close writes the loss onto the order's own log, in the same transaction as the
+    // columns. These cases assert on the columns, so the fake answers a fresh append.
+    order_events: {
+      findUnique: jest.fn().mockResolvedValue(null),
+      create: jest.fn(async (args: any) => args?.data ?? {}),
+    },
     audit_logs: { create: jest.fn().mockResolvedValue({}) },
     // The abandoned arm asks how many cases are holding money in the pooled figure before
     // it assigns from the marker. These fixtures carry no case rows, which is one holder at
@@ -73,7 +79,13 @@ const stampedOrder = (over: Record<string, any> = {}) => ({
 });
 
 const closeOnce = async (order: any) => {
-  const txOrders = { updateMany: jest.fn().mockResolvedValue({ count: 1 }) };
+  // The close's own write, and the projection write the event append makes after it: the
+  // append folds the row's snapshot forward, so the transaction client needs a read and an
+  // event collection as well as the conditional update.
+  const txOrders = {
+    updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+    findUnique: jest.fn(async () => ({ stateVersion: 3 })),
+  };
   (prisma.orders.findUnique as jest.Mock).mockResolvedValue(order);
   (prisma.$transaction as jest.Mock).mockImplementation(async (fn: any) =>
     // `audit_logs` is here because the close writes its audit row inside this
@@ -87,6 +99,10 @@ const closeOnce = async (order: any) => {
       // assigns from the marker. No case rows here, so the count is zero and the guard
       // does not refuse; the refusing case lives in lost-chargeback-close.spec.ts.
       order_cases: { count: jest.fn().mockResolvedValue(0) },
+      order_events: {
+        findUnique: jest.fn(async () => null),
+        create: jest.fn(async (args: any) => args?.data ?? {}),
+      },
       $runCommandRaw: jest.fn(),
     }),
   );

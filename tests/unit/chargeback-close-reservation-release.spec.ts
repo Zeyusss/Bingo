@@ -24,6 +24,12 @@ jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
     orders: { findUnique: jest.fn(), updateMany: jest.fn() },
+    // The close writes the loss onto the order's own log, in the same transaction as the
+    // columns. These cases assert on the columns, so the fake answers a fresh append.
+    order_events: {
+      findUnique: jest.fn().mockResolvedValue(null),
+      create: jest.fn(async (args: any) => args?.data ?? {}),
+    },
     audit_logs: { create: jest.fn().mockResolvedValue({}) },
     shops: { findUnique: jest.fn() },
     notifications: { create: jest.fn().mockResolvedValue({}) },
@@ -166,6 +172,13 @@ const makeTx = (row: Row, options: { closedMiss?: boolean } = {}) => {
     audit_logs: { create: jest.fn().mockResolvedValue({}) },
     // The abandoned arm's holding-cases read; no case rows on these fixtures.
     order_cases: { count: jest.fn().mockResolvedValue(0) },
+    // The loss goes onto the order's own log in this same transaction. These cases assert
+    // on the order's columns, so the fake answers a fresh append; the event's own shape is
+    // pinned in chargeback-lost-event.spec.ts.
+    order_events: {
+      findUnique: jest.fn(async () => null),
+      create: jest.fn(async (args: any) => args?.data ?? {}),
+    },
   };
   return tx;
 };
