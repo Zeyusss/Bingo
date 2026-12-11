@@ -762,7 +762,10 @@ describe("the bank returns the money from a dispute", () => {
     const pathLine = errors.find((line) => line.includes("could not be re-priced")) ?? "";
     expect(pathLine).toContain("No route in the tree writes the reservation back");
     expect(pathLine).toContain("at least the decision's amount");
-    expect(pathLine).toContain("stripe-event:<id>, orders.ts:2263");
+    // The key, not a coordinate: a line number inside a sentence a person reads is a fact that
+    // rots, and this one had already moved by three lines in two commits.
+    expect(pathLine).toContain("stripe-event:<id>");
+    expect(pathLine).not.toContain("orders.ts:");
   });
 
   it("does not re-price anything on a close that is not a reinstatement", async () => {

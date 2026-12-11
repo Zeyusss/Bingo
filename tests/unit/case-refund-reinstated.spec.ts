@@ -63,11 +63,6 @@ type State = {
   /** What the in-transaction read of the case answers, when it differs from the pre-read. */
   thenCase?: Partial<CaseRow> | null;
   /**
-   * What the case claim answers. 1 is the row this reservation was priced from; 0 is a case
-   * that moved between the read and the claim, which is the state the claim exists to catch.
-   */
-  caseClaimCount?: number;
-  /**
    * The case row as the CLAIM sees it, when it differs from the row the read saw. The claim's
    * where is a compare-and-set on id, status and amount, so this is what a mover landing in
    * between looks like from inside the transaction.
@@ -133,7 +128,6 @@ const makeDb = (state: State = {}) => {
       // that ignores its arguments keeps the guard green after a clause is removed from it -
       // which is exactly how the claim shipped unpinned the first time.
       updateMany: jest.fn(async (args: any) => {
-        if (state.caseClaimCount !== undefined) return { count: state.caseClaimCount };
         const where = args?.where ?? {};
         const row: any = { ...(state.caseRow ?? {}), ...(state.claimRow ?? {}) };
         const matches =
@@ -294,7 +288,34 @@ describe("re-pricing a case's hand refund a reinstated loss released", () => {
     const result = await repriceCaseRefundForReinstatedLoss(db, { orderIds: ["o1"], disputeId: "dp_1" });
 
     expect(result.repriced).toEqual([]);
-    expect(result.skipped[0].why).toContain("covered");
+    // The rendered line, exactly: `covered` is the answer a person can leave alone, and the
+    // figures say why without their having to find the pricing function.
+    expect(result.skipped[0].why).toBe(
+      "the case's hand refund is already covered: 100.00 EGP of the 100.00 EGP decision has moved since it was decided, so there is nothing left to reserve",
+    );
+    expect(db.orders.update).not.toHaveBeenCalled();
+  });
+
+  it("sends an unprovable refund record to a person rather than pricing it", async () => {
+    // The base marker is absent and the settled figure moved after the case decided, so the price
+    // cannot say how much of the decision has already gone. Nothing is reserved, and the sentence
+    // says who has to look - the same treatment the writer's refusals get.
+    const { db } = makeDb({
+      caseRow: decidedCase(),
+      order: {
+        refundSettledMinor: 4000,
+        refundSettledBaseMinor: null,
+        refundSettledAt: new Date("2026-12-05T09:00:00Z"),
+      },
+    });
+    mockPrisma.db = db;
+
+    const result = await repriceCaseRefundForReinstatedLoss(db, { orderIds: ["o1"], disputeId: "dp_1" });
+
+    expect(result.repriced).toEqual([]);
+    expect(result.skipped[0].why).toBe(
+      "the order's refund record cannot say how much has moved since the case decided, so a reservation cannot be priced from it; a person has to read the order's refunds at the provider",
+    );
     expect(db.orders.update).not.toHaveBeenCalled();
   });
 
@@ -451,18 +472,24 @@ describe("re-pricing a case's hand refund a reinstated loss released", () => {
     expect(result.repriced).toEqual([]);
     // The sentence names neither document: `conflict` reaches the caller from the order's
     // guarded update and from an exhausted retry, which can now be the case claim.
+    // It also has to agree with the throw path's sentence about whether a person has a route:
+    // one arm cannot say both that a route exists and that nothing writes the reservation back.
     expect(result.skipped[0].why).toBe(
-      "another write was landing on this order or on this case at the same time, on every attempt, so nothing was recorded; the reservation of 100.00 EGP is still owed and a person has to put it back",
+      "another write was landing on this order or on this case at the same time, on every attempt, so nothing was recorded; the reservation of 100.00 EGP is still owed, and no route in the tree writes it back",
     );
     expect(result.skipped[0].why).not.toContain("the order moved");
     expect(db.orders.update).not.toHaveBeenCalled();
   });
 
-  it("writes nothing when the case claim finds the case has moved", async () => {
-    // The claim is the write that closes the window: the read said the case was waiting, the
-    // claim found it gone, and the transaction - the increment included - rolled back. A skip
-    // with the same reason as the read-level refusal, because to a person they are one fact.
-    const { db, order } = makeDb({ caseRow: decidedCase(), caseClaimCount: 0 });
+  it("writes nothing on the order when the case has moved by the time the claim runs", async () => {
+    // The claim is the write that closes the window: the in-transaction read still saw a case
+    // waiting, and the claim's where - id, status and amount - is what a mover landing in
+    // between fails. No case in this file answers the claim with a number, so the clause that
+    // made it miss is the clause this case exercises, and the order is left with nothing.
+    const { db, order } = makeDb({
+      caseRow: decidedCase(),
+      claimRow: { refundStatus: "manual_settled", decisionAmountMinor: 5000 },
+    });
     mockPrisma.db = db;
 
     const result = await repriceCaseRefundForReinstatedLoss(db, { orderIds: ["o1"], disputeId: "dp_1" });
@@ -504,11 +531,13 @@ describe("re-pricing a case's hand refund a reinstated loss released", () => {
     expect(order.refundedMinor).toBe(0);
   });
 
-  it("claims a row whose status is padded, because the claim compares the value it read", async () => {
+  it("claims a padded row on the value it read and repairs it to the literal", async () => {
     // The pre-read trims, so "manual_pending " passes it. A claim pinned on the literal would
-    // miss this row and then refuse with a sentence that says the case no longer reads
+    // miss this row and then refuse with a sentence saying the case no longer reads
     // manual_pending - which is false, it reads it padded. Keyed on the value read, the row is
-    // claimed, the reservation lands, and the stored value is left exactly as it was.
+    // claimed; the data then writes the canonical value, which is the only thing that makes the
+    // row visible to the settle route's gate and to the reopen's release, both of which compare
+    // against the literal, and to any `in: ["manual_pending"]` filter.
     const { db, order } = makeDb({ caseRow: decidedCase({ refundStatus: "manual_pending " }) });
     mockPrisma.db = db;
 
@@ -518,11 +547,12 @@ describe("re-pricing a case's hand refund a reinstated loss released", () => {
     expect(result.skipped).toEqual([]);
     expect(order.refundOwedMinor).toBe(10000);
     const claim = db.order_cases.updateMany.mock.calls[0][0];
+    // Matched on what was read...
     expect(claim.where.refundStatus).toBe("manual_pending ");
-    // The data carries the status and nothing else: the claim is the point, not the data, and a
-    // widened write would be a second fact nobody asked this arm to set.
+    expect(claim.where.decisionAmountMinor).toBe(10000);
+    // ...and written canonically, with nothing else written alongside it.
     expect(Object.keys(claim.data)).toEqual(["refundStatus"]);
-    expect(claim.data.refundStatus).toBe("manual_pending ");
+    expect(claim.data.refundStatus).toBe("manual_pending");
   });
 
   it("reserves nothing on a case whose decision carries no amount", async () => {

@@ -68,10 +68,12 @@ const describeWriteRefusal = (
     case "conflict":
       // Two sources reach the caller as `conflict`: the order's guarded update returning zero,
       // and the exhausted retry after a write conflict - which can now be the case claim. So the
-      // sentence names neither document, because either can be the one that moved.
+      // sentence names neither document, because either can be the one that moved. It ends where
+      // the throw path's sentence ends - no route in the tree writes the reservation back -
+      // because one arm cannot tell a person both that a hand route exists and that none does.
       return (
         "another write was landing on this order or on this case at the same time, on every attempt, " +
-        `so nothing was recorded; the reservation of ${egp(figures.decisionMinor)} is still owed and a person has to put it back`
+        `so nothing was recorded; the reservation of ${egp(figures.decisionMinor)} is still owed, and no route in the tree writes it back`
       );
     case "nothing_left":
       return (
@@ -85,6 +87,34 @@ const describeWriteRefusal = (
       );
     default:
       return `the reservation was not recorded (${refusal.reason})`;
+  }
+};
+
+/**
+ * One sentence for a price that says this refund is not owed, so the caller's log line tells a
+ * person what to do instead of handing them the discriminator. Same treatment as the writer's
+ * refusals below: `covered` and `unprovable` are different answers to a person, and only one of
+ * them is anything like finished.
+ */
+const describePriceRefusal = (
+  price: ReturnType<typeof caseHandRefundPrice>,
+  decisionMinor: number,
+): string => {
+  switch (price.kind) {
+    case "covered":
+      return (
+        `the case's hand refund is already covered: ${egp(price.settledSinceDecisionMinor)} of the ${egp(decisionMinor)} decision has moved since it was decided, ` +
+        "so there is nothing left to reserve"
+      );
+    case "unprovable":
+      return (
+        "the order's refund record cannot say how much has moved since the case decided, so a reservation cannot be priced from it; " +
+        "a person has to read the order's refunds at the provider"
+      );
+    case "no_decision":
+      return "the case decided no amount, so there is nothing to reserve";
+    default:
+      return `the case's hand refund cannot be priced as still owed (${price.kind}), so nothing was reserved`;
   }
 };
 
@@ -210,7 +240,7 @@ export const repriceCaseRefundForReinstatedLoss = async (
     if (price.kind !== "owed") {
       result.skipped.push({
         orderId,
-        why: `the case's hand refund cannot be priced as still owed (${price.kind}), so nothing was reserved`,
+        why: describePriceRefusal(price, decisionMinor),
       });
       continue;
     }
@@ -300,26 +330,34 @@ export const repriceCaseRefundForReinstatedLoss = async (
         //
         // The where compares the value this arm READ, not the literal it compared the trimmed
         // read against. The pre-read trims (`String(refundStatus ?? "").trim()`), so a row
-        // storing "manual_pending " passes it; a literal in the where would then miss that row and
-        // the refusal would say the case no longer reads manual_pending, which is false - it reads
-        // it, padded. Keying on the value read makes the claim's condition the same condition the
-        // pricing used: one read, one comparison, one answer. case-decision.ts:1768 does the same
-        // for the same reason.
+        // storing "manual_pending " passes it; a literal in the where would miss that row and the
+        // refusal would then say the case no longer reads manual_pending, which is false - it
+        // reads it, padded. Keying on the value read makes the claim's condition the same
+        // condition the pricing used: one read, one comparison, one answer. case-decision.ts:1768
+        // does the same for the same reason.
         //
-        // The value written is the one the row already holds for `refundStatus`, which the where
-        // requires - and not for the row: `order_cases` declares `@updatedAt`, so the claim stamps
-        // that too. Nothing in the tree reads it (the only `orderBy updatedAt` is on orders,
-        // case-sweep.job.ts:271), so a claim that lands leaves a row that is not byte-identical
-        // but is indistinguishable in effect. When a later step refuses by returning rather than
-        // throwing, the transaction commits and the timestamp bump commits with it, so "nothing
-        // was written" is true of the order and not literally of the case row.
+        // The data writes the canonical literal, and that is a repair rather than a formality.
+        // Every reader of this column matches it exactly: the settle route's gate is
+        // `!== "manual_pending"` (case-decision.ts:497), the reopen's release is gated the same
+        // way (cases.ts:1574), and a `{ in: ["manual_pending"] }` filter does not match a padded
+        // row - so a padded case is invisible to all of them, and a reservation written over it
+        // would hold money that no route can pay or release. Claiming on the value read and
+        // writing the canonical value keeps the row matching the condition the pricing used and
+        // gives it the value those readers can see. It is the one place in this arm where a
+        // padded row is repaired instead of refused.
+        //
+        // What the write does not do is leave the row byte-identical: `order_cases` declares
+        // `@updatedAt`, so the claim stamps that too. Nothing in the tree reads it (the only
+        // `orderBy updatedAt` is on orders, case-sweep.job.ts:271), and when a later step refuses
+        // by returning rather than throwing the transaction commits and the bump commits with it,
+        // so "nothing was written" is true of the order and not literally of the case row.
         const claimed = await tx.order_cases.updateMany({
           where: {
             id: orderCase.id,
             refundStatus: orderCase.refundStatus,
             decisionAmountMinor: decisionMinor,
           },
-          data: { refundStatus: orderCase.refundStatus },
+          data: { refundStatus: "manual_pending" },
         });
         if (claimed?.count !== 1) {
           return {
