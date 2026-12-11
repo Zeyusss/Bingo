@@ -3,6 +3,7 @@ import React, { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "react-hot-toast";
 import { reauthWasDeclined } from "apps/seller-ui/src/utils/reauth-prompt";
+import { PayoutDestinationForm } from "./PayoutDestinationForm";
 import {
   ArrowUpRight,
   Banknote,
@@ -656,6 +657,10 @@ const WithdrawalsPage = () => {
   const queryClient = useQueryClient();
   const [amount, setAmount] = useState("");
   const [destinationId, setDestinationId] = useState("");
+  // The add form, opened from the destination field. It is not gated on `open`: saving a
+  // destination is allowed for a rail that cannot be paid yet, and the seller needs an address
+  // saved before the day the money switches on, not after it.
+  const [addingDestination, setAddingDestination] = useState(false);
 
   const wallet = useQuery({
     queryKey: ["seller-wallet"],
@@ -1143,7 +1148,31 @@ const WithdrawalsPage = () => {
                 Source: {selectedSettlementSource}
               </span>
             ) : null}
+            {!addingDestination ? (
+              <button
+                type="button"
+                onClick={() => setAddingDestination(true)}
+                className="mt-2 text-sm font-medium text-gray-900 underline"
+              >
+                {savedDestinations.length === 0 ? "Add a payout destination" : "Add another destination"}
+              </button>
+            ) : null}
           </label>
+          {addingDestination ? (
+            <div className="sm:col-span-2 rounded-xl border border-gray-200 bg-gray-50 p-4">
+              <PayoutDestinationForm
+                onCancel={() => setAddingDestination(false)}
+                onSaved={() => {
+                  // Re-read rather than render the 201 body: a create asking to be the default
+                  // can be cleared by a concurrent one, so the body is stale on arrival.
+                  queryClient.invalidateQueries({ queryKey: ["seller-payout-destinations"] });
+                  queryClient.invalidateQueries({ queryKey: ["seller-wallet"] });
+                  setAddingDestination(false);
+                  toast.success("Destination saved. It can be paid after the waiting period.");
+                }}
+              />
+            </div>
+          ) : null}
 
           <label className="block">
             <span className="text-sm font-medium text-gray-700">How much</span>

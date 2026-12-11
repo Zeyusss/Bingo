@@ -1,0 +1,111 @@
+/**
+ * @jest-environment jsdom
+ */
+// The seller's add-destination form, pinned against the rule the route itself uses.
+//
+// The point of this suite is not the markup. It is that the form asks
+// `destinationRefusal` - the function the create route calls - and shows the sentence that
+// function returns, so the seller reads here exactly what the server would have answered.
+// The cases below therefore compute their expected sentence by calling the same function
+// rather than typing it out: a copy of the wording in this file would pass while the shared
+// rule moved underneath it, which is the failure this pins against.
+import { destinationRefusal } from "@packages/utils/seller-payout-destinations";
+
+jest.mock("apps/seller-ui/src/utils/axiosInstance", () => ({
+  __esModule: true,
+  default: { get: jest.fn(), post: jest.fn(), patch: jest.fn(), delete: jest.fn() },
+}));
+
+jest.mock("apps/seller-ui/src/utils/reauth-prompt", () => ({
+  __esModule: true,
+  reauthWasDeclined: jest.fn(() => false),
+}));
+
+import { render, cleanup, fireEvent, waitFor, screen } from "@testing-library/react";
+import axiosInstance from "apps/seller-ui/src/utils/axiosInstance";
+import { reauthWasDeclined } from "apps/seller-ui/src/utils/reauth-prompt";
+import { PayoutDestinationForm } from "../../apps/seller-ui/src/app/(routes)/dashboard/withdrawals/PayoutDestinationForm";
+
+const http = axiosInstance as any;
+const declined = reauthWasDeclined as any;
+
+const fill = (values: { holder?: string; identifier?: string; label?: string }) => {
+  fireEvent.change(screen.getByLabelText(/name on the account/i), { target: { value: values.holder ?? "Zeyad Mohamed" } });
+  fireEvent.change(screen.getByLabelText(/wallet number/i), { target: { value: values.identifier ?? "" } });
+  fireEvent.change(screen.getByLabelText(/name this destination/i), { target: { value: values.label ?? "Vodafone" } });
+};
+
+const submit = () => fireEvent.click(screen.getByRole("button", { name: /save destination/i }));
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  declined.mockReturnValue(false);
+  http.post.mockResolvedValue({ status: 201, data: { destination: { id: "d1" } } });
+});
+
+afterEach(cleanup);
+
+describe("adding a payout destination", () => {
+  it("shows the route's own refusal sentence and sends nothing when the identifier is wrong", async () => {
+    const onSaved = jest.fn();
+    render(<PayoutDestinationForm onSaved={onSaved} />);
+    // Ten digits, not eleven: a wallet number the route would refuse.
+    fill({ identifier: "0123456789" });
+    submit();
+
+    const expected = destinationRefusal({
+      type: "vodafone",
+      holderName: "Zeyad Mohamed",
+      label: "Vodafone",
+      identifier: "0123456789",
+      bankCode: null,
+      bankTransactionType: null,
+    });
+    expect(expected).toBeTruthy();
+    expect((await screen.findByRole("alert")).textContent).toBe(expected as string);
+    expect(http.post).not.toHaveBeenCalled();
+    expect(onSaved).not.toHaveBeenCalled();
+  });
+
+  it("posts the destination and re-reads the list rather than rendering the response", async () => {
+    const onSaved = jest.fn();
+    render(<PayoutDestinationForm onSaved={onSaved} />);
+    fill({ identifier: "01012345678" });
+    submit();
+
+    await waitFor(() => expect(http.post).toHaveBeenCalledTimes(1));
+    expect(http.post).toHaveBeenCalledWith("/order/api/seller/payout-destinations", {
+      type: "vodafone",
+      holderName: "Zeyad Mohamed",
+      label: "Vodafone",
+      identifier: "01012345678",
+      isDefault: false,
+    });
+    // The close condition the page's own note names: a successful save invalidates the list.
+    await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
+  });
+
+  it("shows the server's sentence when the request is refused for a reason the client cannot see", async () => {
+    http.post.mockRejectedValueOnce({ response: { status: 409, data: { message: "Another destination became the default first." } } });
+    const onSaved = jest.fn();
+    render(<PayoutDestinationForm onSaved={onSaved} />);
+    fill({ identifier: "01012345678" });
+    submit();
+
+    expect((await screen.findByRole("alert")).textContent).toBe("Another destination became the default first.");
+    expect(onSaved).not.toHaveBeenCalled();
+  });
+
+  it("says nothing when the password prompt was declined, because nothing was sent", async () => {
+    declined.mockReturnValue(true);
+    http.post.mockRejectedValueOnce({ response: { status: 403, data: { code: "REAUTH_REQUIRED" } } });
+    const onSaved = jest.fn();
+    render(<PayoutDestinationForm onSaved={onSaved} />);
+    fill({ identifier: "01012345678" });
+    submit();
+
+    await waitFor(() => expect(http.post).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(onSaved).not.toHaveBeenCalled();
+  });
+});
