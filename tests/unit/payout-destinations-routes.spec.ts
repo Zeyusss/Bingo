@@ -545,7 +545,7 @@ describe("removing a destination", () => {
     await archivePayoutDestination(req({}, { id: "pm_1" }), res, jest.fn());
 
     expect(res.statusCode).toBe(409);
-    expect(res.body.message).toContain("wd_777");
+    expect(res.body.message).toContain("One of your withdrawals from this destination has not finished");
     expect(methods.update).not.toHaveBeenCalled();
     expect(audits.create).not.toHaveBeenCalled();
   });
@@ -571,8 +571,12 @@ describe("removing a destination", () => {
     await archivePayoutDestination(req({}, { id: "pm_1" }), res, jest.fn());
 
     expect(res.statusCode).toBe(409);
-    expect(res.body.message).toContain("wd_999");
-    expect(res.body.message).toContain("settling");
+    // The id and the raw state used to be in this sentence. Neither names anything a seller
+    // can look up or act on, so the sentence says a withdrawal has not finished and where to
+    // find it, and this case asserts they are gone rather than merely reworded.
+    expect(res.body.message).toContain("One of your withdrawals from this destination has not finished");
+    expect(res.body.message).not.toContain("wd_999");
+    expect(res.body.message).not.toContain("settling");
     expect(methods.update).not.toHaveBeenCalled();
   });
 

@@ -778,16 +778,40 @@ export const destinationEditRefusal = (input: {
   );
   if (open.length === 0) return null;
   const first = open[0];
-  const more = open.length > 1 ? ` and ${open.length - 1} more` : "";
+  // The sentence the seller reads, and what it must not contain.
+  //
+  // It used to interpolate the withdrawal's id, and for a state nobody had classified also
+  // the raw state string: "This destination has a withdrawal on it (6b1bd5507e371fd0319d8848)
+  // in the state \"processing\", which this screen does not recognise." Both are the
+  // database's words rather than the seller's - an id names nothing they can look up, and a
+  // state this screen cannot classify is by definition not a word it can explain. What the
+  // seller can act on is that a withdrawal of theirs has not finished and that their own
+  // requests table is where to find it.
+  //
   // The two states this screen knows say what they are by existing: money is committed and
-  // not yet paid. Any other state is one nobody has classified, and a frozen control that
-  // does not say why is a control the seller cannot act on, so the refusal names the state
-  // it found - "absent" when the row carries none, rather than an empty pair of quotes.
+  // not yet paid. Any other state freezes the destination the same way, and the sentence
+  // says so without quoting it. That second arm is reachable today only from a status the
+  // product cannot write, and it becomes reachable the day a seventh status is added and not
+  // classified here - the vocabulary and this sentence live in different files and nothing
+  // reds when they diverge.
+  //
+  // Where the sentence points. It used to say "you can see it in your requests below", and
+  // that was false in a case the product reaches: the requests table is the shop's fifty
+  // newest, newest first, with no paging, while this refusal fires for a withdrawal on this
+  // destination in any status outside the finished set - including one older than those
+  // fifty, since another rail's requests consume the same fifty. So it says where the table
+  // is and how it is ordered rather than promising the row is in it - and the UI pass measured
+  // the other half: at 1280 the table begins below the fold, so "below" also costs a scroll.
+  // Both are limits of the sentence rather than defects in it; the id it replaced was worse in
+  // every one of them. Naming the withdrawal
+  // by its amount and the day it was asked would be better and is not possible from here:
+  // the input is id and status only, and the one caller selects exactly those two columns.
   const found = String(first.status ?? "").trim();
+  const which = open.length > 1 ? `, along with ${open.length - 1} more` : "";
   if (found === "pending" || found === "approved") {
-    return `This destination has a withdrawal on it (${first.id}${more}). It cannot be changed until that withdrawal is finished.`;
+    return `One of your withdrawals from this destination has not finished${which}. It cannot be changed until that withdrawal is finished - your requests are listed below, newest first.`;
   }
-  return `This destination has a withdrawal on it (${first.id}${more}) in the state "${found || "absent"}", which this screen does not recognise. It cannot be changed until that withdrawal is finished.`;
+  return `One of your withdrawals from this destination has not finished${which}, in a state this screen cannot name. It cannot be changed until that withdrawal is finished - your requests are listed below, newest first.`;
 };
 
 /**

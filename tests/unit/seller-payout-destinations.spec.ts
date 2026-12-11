@@ -516,7 +516,7 @@ describe("the cooling period on a new or changed identifier", () => {
 describe("editing a destination", () => {
   it("is refused while a withdrawal is pending or approved, and the message names it", () => {
     expect(destinationEditRefusal({ openWithdrawals: [{ id: "wd_123", status: "pending" }] })).toBe(
-      "This destination has a withdrawal on it (wd_123). It cannot be changed until that withdrawal is finished.",
+      "One of your withdrawals from this destination has not finished. It cannot be changed until that withdrawal is finished - your requests are listed below, newest first.",
     );
     expect(
       destinationEditRefusal({
@@ -526,7 +526,7 @@ describe("editing a destination", () => {
         ],
       }),
     ).toBe(
-      "This destination has a withdrawal on it (wd_123 and 1 more). It cannot be changed until that withdrawal is finished.",
+      "One of your withdrawals from this destination has not finished, along with 1 more. It cannot be changed until that withdrawal is finished - your requests are listed below, newest first.",
     );
   });
 
@@ -543,12 +543,12 @@ describe("editing a destination", () => {
     // yet still freezes the destination: a "settling" is money committed, and the row it
     // is going to must not be swappable while it is.
     expect(destinationEditRefusal({ openWithdrawals: [{ id: "wd_9", status: "settling" }] })).toBe(
-      'This destination has a withdrawal on it (wd_9) in the state "settling", which this screen does not recognise. It cannot be changed until that withdrawal is finished.',
+      'One of your withdrawals from this destination has not finished, in a state this screen cannot name. It cannot be changed until that withdrawal is finished - your requests are listed below, newest first.',
     );
     // Absent, not an empty pair of quotes: the row carries no state and the refusal says so,
     // because a frozen control with no reason is one the seller cannot act on.
     expect(destinationEditRefusal({ openWithdrawals: [{ id: "wd_10", status: "" }] })).toBe(
-      'This destination has a withdrawal on it (wd_10) in the state "absent", which this screen does not recognise. It cannot be changed until that withdrawal is finished.',
+      'One of your withdrawals from this destination has not finished, in a state this screen cannot name. It cannot be changed until that withdrawal is finished - your requests are listed below, newest first.',
     );
     expect(destinationEditRefusal({ openWithdrawals: [{ id: "wd_9", status: "paid" }] })).toBeNull();
     expect(destinationEditRefusal({ openWithdrawals: [{ id: "wd_9", status: "failed" }] })).toBeNull();

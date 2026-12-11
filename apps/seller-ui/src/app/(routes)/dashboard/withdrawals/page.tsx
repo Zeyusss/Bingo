@@ -1118,7 +1118,8 @@ const WithdrawalsPage = () => {
                 </option>
               ))}
             </select>
-            {/* The account name the money would go to, and the wait when nobody has checked it
+          </label>
+          {/* The account name the money would go to, and the wait when nobody has checked it
                 yet. Stated here, before the request is made, because the alternative is the
                 seller finding out when an admin cannot approve it. */}
             {selectedDestination?.holderName ? (
@@ -1171,12 +1172,11 @@ const WithdrawalsPage = () => {
               <button
                 type="button"
                 onClick={() => setAddingDestination(true)}
-                className="mt-2 text-sm font-medium text-gray-900 underline"
+                className="mt-2 block w-fit text-left text-sm font-medium text-gray-900 underline"
               >
                 {savedDestinations.length === 0 ? "Add a payout destination" : "Add another destination"}
               </button>
             ) : null}
-          </label>
           {/* Archiving lives beside the picker, because that is where the seller sees the row
               they are choosing. It is a two-step control: the confirmation names the rail and
               says what archiving does not do, so the 409 about an unfinished withdrawal is not
@@ -1407,7 +1407,16 @@ const WithdrawalsPage = () => {
                       <span className="block text-xs uppercase tracking-wide text-gray-400 md:hidden">
                         To
                       </span>
-                      {row.methodMasked ?? "—"}
+                      {/* The rail and the account, the way the picker names them. The row
+                          stores the masked account and the type it was sent to, so a seller
+                          reading their own history can tell which destination took the money -
+                          "•••• 5678" alone names nothing. A type this build no longer knows
+                          still reads as words through destinationNameOf, and the stored masked
+                          value is kept beside it, because that is the only truth left for a
+                          rail the product has retired. */}
+                      {row.methodType
+                        ? `${destinationNameOf(row.methodType)} · ${row.methodMasked ?? "—"}`
+                        : (row.methodMasked ?? "—")}
                     </td>
                     <td className="block px-0 py-1 md:table-cell md:px-6 md:py-4">
                       <span className="block text-xs uppercase tracking-wide text-gray-400 md:hidden">
