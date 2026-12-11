@@ -33,6 +33,7 @@ jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
   CouponCapReachedError: class CouponCapReachedError extends Error { couponCode = ""; orderId = ""; reason = "cap"; },
 }));
 
+import { REFUND_STATES } from "@packages/utils/refund-copy";
 import prisma from "@packages/libs/prisma";
 import { getOrderDetails } from "../../apps/order-service/src/controllers/order";
 
@@ -161,6 +162,18 @@ it("answers with the order's own row when the case read fails", async () => {
   expect(next).not.toHaveBeenCalled();
   expect(res.json).toHaveBeenCalledTimes(1);
   expect(res.json.mock.calls[0][0].order.refundCaseStatus).toBeNull();
+});
+
+// The read's filter pinned against the vocabulary rather than one state: the shape assertion
+// above records the list it was handed, and a filter narrowed to a single state would still
+// pass that. Every real state has to survive the read, because a case decided "manual_pending"
+// is a refund by hand that the header must be able to name.
+it.each([...REFUND_STATES])("carries a case decided %s through to the admin", async (state) => {
+  db.order_cases.findFirst.mockImplementation(applyCaseRead([
+    { refundStatus: state, decisionOutcome: "full_refund", decidedAt: "2026-12-11T09:00:00.000Z", reasonCode: null, openedAt: "2026-12-11T08:00:00.000Z" },
+  ]));
+  const { res } = await run("admin");
+  expect(res.json.mock.calls[0][0].order.refundCaseStatus).toBe(state);
 });
 
 it("gives the buyer no case field, and still gives the buyer its own case answers", async () => {

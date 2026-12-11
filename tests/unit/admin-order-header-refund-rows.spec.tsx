@@ -29,6 +29,7 @@ jest.mock("next/navigation", () => ({
   useRouter: () => ({ push: jest.fn(), back: jest.fn() }),
 }));
 
+import { REFUND_STATES, refundLabelFor } from "@packages/utils/refund-copy";
 import OrderPage from "../../apps/admin-ui/src/app/order/[id]/page";
 
 afterEach(() => {
@@ -140,6 +141,18 @@ it("draws no refund row when the case decided nothing was refunded", async () =>
   expect(screen.getByText("Total Paid:")).toBeTruthy();
   expect(screen.queryByText("Refund:")).toBeNull();
   expect(screen.queryByText(/case on this order/)).toBeNull();
+});
+
+// The guard is pinned against the vocabulary, not against one example. Two cases above say
+// "refunded" draws and "none" and an invented token do not; neither would notice a guard that
+// accepted only "refunded", which is the shape that reopens this defect quietly - a case
+// decided "manual_pending" (case-decision.ts:1742, the hand-refund decision) is the most
+// likely real case state there is. Every state in the list drives the row.
+it.each([...REFUND_STATES])("draws the case's row for the real state %s", async (state) => {
+  await renderHeader(order({ refundCaseStatus: state }));
+  expect(screen.getByText("Order total:")).toBeTruthy();
+  expect(screen.queryByText("Total Paid:")).toBeNull();
+  expect(screen.getByText(`${refundLabelFor(state)} (case on this order)`)).toBeTruthy();
 });
 
 it("draws no refund row for a case state nobody has written copy for", async () => {
