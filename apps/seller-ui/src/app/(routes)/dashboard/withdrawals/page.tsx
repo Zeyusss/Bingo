@@ -18,6 +18,7 @@ import axiosInstance from "../../../../utils/axiosInstance";
 import { formatEgp } from "@packages/utils/currency";
 import {
   coolingSentence,
+  destinationCapability,
   destinationVerificationWait,
 } from "@packages/utils/seller-payout-destinations";
 import { isRetiredDestination } from "@packages/utils/seller-payout-retired";
@@ -359,6 +360,23 @@ export const settlementSourceOf = (type?: string | null): string | null => {
  * retired rail, and the seller who is not told that here is told it as a 409 after typing an
  * amount, which is the same dead end by a slower road.
  */
+/**
+ * The rail's seller-facing name, from the one table that defines it.
+ *
+ * The row stores an enum - "vodafone", "bank_account" - and the select printed it with its
+ * underscores swapped, so one screen showed a seller two names for one rail: the picker said
+ * "Vodafone Cash" and the list said "vodafone". The name is a fact about the rail, not about
+ * the row, and destinationCapability is where the tree keeps it.
+ *
+ * An unknown type still gets something readable rather than an empty option, because a row
+ * written by a newer build is better shown plainly than hidden.
+ */
+export const destinationNameOf = (type?: string | null): string => {
+  const capability = type ? destinationCapability(type) : null;
+  if (capability) return capability.name;
+  return type ? type.replace(/_/g, " ") : "Destination";
+};
+
 export const cannotBePaidYet = (row: { capability?: Destination["capability"] }): boolean =>
   row?.capability?.payable === false;
 
@@ -945,7 +963,7 @@ const WithdrawalsPage = () => {
             {retiredDestinations.map((row) => (
               <li key={row.id} className="text-sm leading-relaxed text-amber-800">
                 <p className="font-medium">
-                  {(row.type ?? "Destination").replace(/_/g, " ")} · {row.masked ?? row.identifierMasked ?? ""}
+                  {destinationNameOf(row.type)} · {row.masked ?? row.identifierMasked ?? ""}
                 </p>
                 {row.capability?.reason ? <p className="mt-0.5">{row.capability.reason}</p> : null}
               </li>
@@ -1093,7 +1111,7 @@ const WithdrawalsPage = () => {
               ) : null}
               {liveDestinations.map((row) => (
                 <option key={row.id} value={row.id}>
-                  {(row.type ?? "Destination").replace(/_/g, " ")} · {row.masked ?? row.identifierMasked ?? ""}
+                  {destinationNameOf(row.type)} · {row.masked ?? row.identifierMasked ?? ""}
                   {cannotBePaidYet(row) ? " · cannot be paid yet" : ""}
                   {row.verifiedStatus && row.verifiedStatus !== "verified" ? " · not checked yet" : ""}
                 </option>

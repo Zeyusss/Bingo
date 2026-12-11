@@ -146,9 +146,9 @@ it("does not offer a retired destination as a choice, and says at the top that i
   // The reason, in the endpoint's words, on the page rather than behind a submit.
   expect(screen.getByText(RETIRED_SENTENCE)).toBeTruthy();
   // The row is still named, so the seller can see which destination it is.
-  expect(screen.getByText(/stripe connect · •••• 4242/)).toBeTruthy();
+  expect(screen.getByText(/Stripe · •••• 4242/)).toBeTruthy();
   // And it is not in the select: the only option is the rail that can actually be paid.
-  await waitFor(() => expect(optionText()).toContain("vodafone"));
+  await waitFor(() => expect(optionText()).toContain("Vodafone Cash"));
   expect(optionText()).not.toMatch(/stripe/i);
 });
 
@@ -198,7 +198,7 @@ it("keeps a rail we have no account on in the list, and says it cannot be paid y
 
   // Offered, because the address is kept for the day the rail opens - not hidden like the
   // retired one, and not dressed as ready either.
-  await waitFor(() => expect(optionText()).toContain("payoneer"));
+  await waitFor(() => expect(optionText()).toContain("Payoneer"));
   expect(optionText()).toContain("cannot be paid yet");
   expect(screen.queryByText(/A payout destination you saved is retired/)).toBeNull();
   // The reason the endpoint gives, and the way out of it, before an amount is typed.
@@ -233,7 +233,7 @@ it("leaves the request open when a destination that can be paid is chosen", asyn
 
   renderPage();
 
-  await waitFor(() => expect(optionText()).toContain("vodafone"));
+  await waitFor(() => expect(optionText()).toContain("Vodafone Cash"));
   fireEvent.change(screen.getByRole("combobox"), { target: { value: "dest-vodafone" } });
   await waitFor(() => expect(screen.getByText("Arrives immediately")).toBeTruthy());
   // The needs-account reason is gone with the selection, and the request is only held by the

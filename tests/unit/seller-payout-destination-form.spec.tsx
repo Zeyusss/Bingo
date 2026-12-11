@@ -109,3 +109,17 @@ describe("adding a payout destination", () => {
     expect(onSaved).not.toHaveBeenCalled();
   });
 });
+
+describe("what the form calls things", () => {
+  it("names a rail the way the rest of the app names it, not by its enum", async () => {
+    // The reviewer's finding one screen over: the picker said "Vodafone Cash" while the list
+    // said "vodafone", because the row stores an enum. Both now come from the same table.
+    const { destinationNameOf } = require("../../apps/seller-ui/src/app/(routes)/dashboard/withdrawals/page");
+    expect(destinationNameOf("vodafone")).toBe("Vodafone Cash");
+    // A second rail whose enum is two words joined, so the case is not one lucky string.
+    expect(destinationNameOf("instant_bank")).toBe("Instant bank transfer");
+    // And a type this build does not know still reads as words rather than as an empty option.
+    expect(destinationNameOf("some_future_rail")).toBe("some future rail");
+    expect(destinationNameOf(null)).toBe("Destination");
+  });
+});

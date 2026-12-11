@@ -89,7 +89,7 @@ it("marks a destination that is still cooling, in the option and above the field
   // said below the field instead, in the sentence that can wrap.
   await waitFor(() => expect(screen.getByRole("option", { name: /4321/ })).toBeTruthy());
   const option = screen.getByRole("option", { name: /4321/ });
-  expect(option.textContent).toContain("bank card · •••• 4321");
+  expect(option.textContent).toContain("Bank card · •••• 4321");
   expect(option.textContent).not.toMatch(/opens/i);
   expect(option.textContent).not.toMatch(/hours?/);
 

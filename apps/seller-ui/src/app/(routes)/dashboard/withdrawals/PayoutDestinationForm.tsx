@@ -42,7 +42,17 @@ const IDENTIFIER_LABEL: Record<string, string> = {
 /** The two kinds that carry a bank code, and the two that carry a bank payout type. */
 const NEEDS_BANK_CODE = new Set(["bank_account", "swift"]);
 
+// The value is what the route stores and what a rail integration will read; the label is
+// what a person reads. Nothing in the tree consumes this field yet - the create route only
+// requires it to be non-empty - so this is a placeholder vocabulary rather than a contract,
+// and the label is why it is a map rather than the raw value printed in the option.
 const BANK_PAYOUT_TYPES = ["transfer", "salary", "supplier"] as const;
+
+const BANK_PAYOUT_TYPE_LABELS: Record<(typeof BANK_PAYOUT_TYPES)[number], string> = {
+  transfer: "Transfer",
+  salary: "Salary",
+  supplier: "Supplier",
+};
 
 export type PayoutDestinationFormProps = {
   /** Called after a successful save. The page invalidates its queries here. */
@@ -176,7 +186,7 @@ export const PayoutDestinationForm = ({ onSaved, onCancel }: PayoutDestinationFo
             >
               {BANK_PAYOUT_TYPES.map((entry) => (
                 <option key={entry} value={entry}>
-                  {entry}
+                  {BANK_PAYOUT_TYPE_LABELS[entry]}
                 </option>
               ))}
             </select>
