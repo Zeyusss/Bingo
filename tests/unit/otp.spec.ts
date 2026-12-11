@@ -58,6 +58,34 @@ jest.mock("@packages/libs/redis", () => ({
       return set.size - before;
     }),
     scard: jest.fn(async (k: string) => (isLive(k) ? sets.get(k)?.size ?? 0 : 0)),
+    // The one script the helper runs: give the slot back only while it still holds the
+    // value this call wrote. The double answers that contract, and it refuses any other
+    // script, so a delete that stopped comparing would not pass here. It does not run
+    // Lua: the script's atomicity is Redis's single-threaded execution and is not proven
+    // by this suite.
+    eval: jest.fn(
+      async (script: string, _numKeys: number, key: string, value: string) => {
+        // The script is Redis's to run, and this double does not run Lua. It reads the one
+        // comparison the script may contain and applies that comparison, so a script that
+        // compares the wrong way, or deletes without comparing, fails here instead of
+        // passing on the strength of the double's own opinion.
+        const comparison = script.match(
+          /redis\.call\("get", KEYS\[1\]\)\s*(==|~=)\s*ARGV\[1\]/,
+        );
+        const deletes = /redis\.call\("del", KEYS\[1\]\)/.test(script);
+        if (!comparison || !deletes) {
+          throw new Error(
+            `unexpected script: ${script.replace(/\s+/g, " ").slice(0, 60)}`,
+          );
+        }
+        const equal = isLive(key) && store.get(key) === String(value);
+        const matches = comparison[1] === "==" ? equal : !equal;
+        if (!matches) return 0;
+        store.delete(key);
+        expiresAt.delete(key);
+        return 1;
+      },
+    ),
     del: jest.fn(async (...keys: string[]) => {
       let n = 0;
       for (const k of keys) {
@@ -534,6 +562,79 @@ describe("OTP", () => {
         sendOtp(email, "A", "tpl", "register", "1.2.3.4"),
       ).rejects.toThrow("smtp down");
       expect(store.has(`otp:register:${email}`)).toBe(false);
+    });
+
+    it("a send whose mail fails leaves the code a later send wrote", async () => {
+      // The mail is handed over after the slot is written, so a slow provider and a
+      // caller who knows an address are enough: the first send's mail comes back failed
+      // after a second send has written and mailed a fresh code, and the failure used to
+      // take that fresh code with it.
+      let failFirst: (sent: boolean) => void = () => {};
+      const firstMail = new Promise<boolean>((resolve) => {
+        failFirst = resolve;
+      });
+      (sendEmail as jest.Mock).mockImplementationOnce(() => firstMail);
+
+      const first = sendOtp(email, "A", "tpl", "register", "1.2.3.4");
+      await new Promise((resolve) => setImmediate(resolve));
+      const firstCode = store.get(`otp:register:${email}`);
+      expect(firstCode).toBeTruthy();
+
+      // The code the first send wrote is spent, so the slot may be replaced - and the
+      // second send's mail goes out.
+      await expect(
+        verifyUserRegistrationOtp(email, "000000", "register", "7.7.7.7"),
+      ).rejects.toThrow("2 attempts remaining");
+      await expect(
+        verifyUserRegistrationOtp(email, "000001", "register", "7.7.7.7"),
+      ).rejects.toThrow("1 attempts remaining");
+      await expect(
+        verifyUserRegistrationOtp(email, "000002", "register", "8.8.8.8"),
+      ).rejects.toThrow("still valid until it expires");
+      await expect(
+        sendOtp(email, "A", "tpl", "register", "9.9.9.9"),
+      ).resolves.toBe(true);
+      const secondCode = store.get(`otp:register:${email}`);
+      expect(secondCode).not.toBe(firstCode);
+
+      // Now the first send's mail fails. It takes back its own code, which is no longer
+      // in the slot, and not the code the owner was just mailed.
+      failFirst(false);
+      await expect(first).rejects.toThrow("Failed to send OTP email");
+      expect(store.get(`otp:register:${email}`)).toBe(secondCode);
+      await expect(
+        verifyUserRegistrationOtp(email, String(secondCode), "register", "1.1.1.1"),
+      ).resolves.toBeUndefined();
+    });
+
+    it("a send whose mail fails leaves the code that replaced an expired one", async () => {
+      // No caller needed for this one: the first send's mail is slow enough that its code
+      // lapses, the owner asks for another, and the second code is the one the first
+      // send's failure must not touch.
+      let failFirst: (sent: boolean) => void = () => {};
+      const firstMail = new Promise<boolean>((resolve) => {
+        failFirst = resolve;
+      });
+      (sendEmail as jest.Mock).mockImplementationOnce(() => firstMail);
+
+      const first = sendOtp(email, "A", "tpl", "register", "1.2.3.4");
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(store.has(`otp:register:${email}`)).toBe(true);
+
+      // The code lapses while its mail is still in flight, and the owner asks again.
+      nowMs += 301 * 1000;
+      await expect(
+        sendOtp(email, "A", "tpl", "register", "1.2.3.4"),
+      ).resolves.toBe(true);
+      const secondCode = store.get(`otp:register:${email}`);
+      expect(secondCode).toBeTruthy();
+
+      failFirst(false);
+      await expect(first).rejects.toThrow("Failed to send OTP email");
+      expect(store.get(`otp:register:${email}`)).toBe(secondCode);
+      await expect(
+        verifyUserRegistrationOtp(email, String(secondCode), "register", "1.1.1.1"),
+      ).resolves.toBeUndefined();
     });
   });
 

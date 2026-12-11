@@ -113,6 +113,28 @@ const otpKey = (name: string, scope: string, email: string, ip: string) =>
 export const otpCodeKey = (scope: string, email: string) =>
   `otp:${scope}:${email}`;
 
+// Taking the slot back is only safe for the code this call wrote. The send used to delete
+// whatever was in the slot, and by the time its mail came back the slot could hold a code
+// another send had written and mailed to the owner: one caller's failed mail then
+// destroyed a code the owner was holding, and the owner was told the code they had just
+// received was invalid. The comparison and the delete are one command, so nothing can be
+// written between them.
+const RELEASE_SLOT_IF_OURS = `
+if redis.call("get", KEYS[1]) == ARGV[1] then
+  return redis.call("del", KEYS[1])
+end
+return 0
+`;
+
+// The slot's builder is called here too, so the write, the read and the delete all reach
+// the slot through it, and a later edit cannot move one of the three to another spelling.
+const releaseSlotIfOurs = async (
+  scope: string,
+  email: string,
+  code: string,
+): Promise<boolean> =>
+  Number(await redis.eval(RELEASE_SLOT_IF_OURS, 1, otpCodeKey(scope, email), code)) === 1;
+
 // How long a code stays usable, and therefore how long its slot is held.
 const OTP_TTL_SECONDS = 300;
 
@@ -413,8 +435,10 @@ export const sendOtp = async (
     // to take it back: a slot holding a code nobody received refuses its owner a
     // new one for the code's whole lifetime, which is worse than the replacement
     // this prevents. It runs in `finally` so the throw below, and a throw from the
-    // mail provider, both clear it first.
-    if (!sent) await redis.del(otpStoreKey);
+    // mail provider, both clear it first - and it takes back only the code this call
+    // wrote, because by now the slot may hold a code a later send has written and
+    // mailed to the owner.
+    if (!sent) await releaseSlotIfOurs(scope, email, otp);
   }
   if (!sent) {
     throw new ValidationError(
