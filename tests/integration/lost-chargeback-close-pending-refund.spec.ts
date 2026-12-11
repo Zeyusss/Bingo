@@ -16,7 +16,7 @@
  *   MONGO_TEST_URL='mongodb://localhost:27017/bingo_test?replicaSet=rs0&directConnection=true' npm run test:integration
  */
 jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
-  refundStateAtProvider: jest.fn(async () => "none"),
+  refundStateAtProvider: jest.fn(async () => ({ state: "none", refundIds: [] })),
 }));
 
 process.env.DATABASE_URL = process.env.MONGO_TEST_URL;

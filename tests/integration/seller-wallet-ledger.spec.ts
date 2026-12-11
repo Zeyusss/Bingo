@@ -43,7 +43,7 @@
 jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
   processRefund: jest.fn(async () => ({ refunded: true, pending: false, message: "ok" })),
   refundAlreadyIssued: jest.fn(async () => true),
-  refundStateAtProvider: jest.fn(async () => "succeeded"),
+  refundStateAtProvider: jest.fn(async () => ({ state: "succeeded", refundIds: [] })),
 }));
 
 const url = process.env.MONGO_TEST_URL ?? "";
@@ -1225,7 +1225,7 @@ describe("a partial refund on an order that is not marked refunded", () => {
       {
         prisma,
         refundAlreadyIssued: async () => "issued",
-        refundStateAtProvider: async () => "succeeded",
+        refundStateAtProvider: async () => ({ state: "succeeded", refundIds: [] }),
         processRefund: async () => ({ refunded: true, message: "ok" }),
         logger,
       } as any,
@@ -1276,7 +1276,7 @@ describe("a partial refund on an order that is not marked refunded", () => {
       {
         prisma,
         refundAlreadyIssued: async () => "not-issued",
-        refundStateAtProvider: async () => "none",
+        refundStateAtProvider: async () => ({ state: "none", refundIds: [] }),
         processRefund: async () => ({ refunded: true, message: "ok" }),
         logger,
       } as any,
