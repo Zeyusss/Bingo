@@ -58,6 +58,7 @@ import { sellerClosedWithoutRefundMessage } from "./seller-chargeback-close-noti
 import {
   isDuplicateKey,
   isWriteConflict,
+  sameNumberAsRead,
   orderTotalMinor as orderTotalMinorOf,
   recordRefundedMinor,
   refundedMinorRefusal,
@@ -909,6 +910,45 @@ export const settleManualRefund = async (input: {
       refusal = { ...HAND_PAYOUT_REFERENCE_REQUIRED };
       return;
     }
+    // The subtraction below is only attributable when this case is the order's only one still
+    // holding a reservation. `refundedMinor` is the order's running total: with a second case
+    // holding money, "this decision less what the provider settled" comes off a figure that also
+    // holds the other case's money, and that case's refund then disappears from the field its own
+    // settle guards on. No formula can say which part of a pooled number belongs to this case, so
+    // the state is refused to a person instead of guessed at, with the `reservation_not_attributable`
+    // outcome the chargeback close above uses.
+    //
+    // The count asks about reservations, not about cases. An open undecided case has no reservation
+    // on the order - `refundStatus` is null until a decision writes one - so on an order with one
+    // reserved case and one merely open case every minor unit in `refundedMinor` belongs to the
+    // first, the figure is fully attributable, and refusing it would be a guard whose sentence is
+    // false about the row it refuses. It differs from the chargeback close's count on purpose: that
+    // one releases a reservation, so a case that is merely open can take the order before the
+    // release lands; this one subtracts from a figure, and the question is only whose money is in it.
+    //
+    // Narrow is safe because the race is closed elsewhere: the cleared write CASes on `refundedMinor`
+    // and the settled marker through `sameNumberAsRead`, so a second case reserving between this read
+    // and the write makes the write match nothing and the settle throws rather than writing over it.
+    //
+    // Reachable through the product, not only by hand: a decision leaves the order `manual_pending`
+    // with its reservation pooled, the sweep releases the freeze because the case is decided, and a
+    // second case opens - `orderOpenForACaseArms` refuses a refund status of "pending" and keeps
+    // every other state open on purpose, and a decision writes no order status at all.
+    const otherHolding = await tx.order_cases.count({
+      where: {
+        orderId: orderCase.orderId,
+        id: { not: input.caseId },
+        refundStatus: { in: ["pending", "manual", "manual_pending", "unverified"] },
+      },
+    });
+    if (Number(otherHolding) > 0) {
+      refusal = {
+        reason: "reservation_not_attributable",
+        message:
+          "This order has more than one case still holding its refund, so the amount it records as refunded cannot be attributed to this one. A case counts when it still has a refund reserved on it, whether it is open or decided. Nothing was written: settling against it could take another case's reservation with it. Settle or clear the other case's refund first, then settle this one.",
+      };
+      return;
+    }
     const settledSinceDecisionMinor = Math.max(0, amountMinor - payoutMinor);
     await tx.ledger_entries.create({
       data: {
@@ -946,8 +986,53 @@ export const settleManualRefund = async (input: {
         `order ${orderCase.orderId} was not waiting on a hand refund when this settle ran, so nothing was written`,
       );
     }
+    // What the reservation added and the payout did not use. The provider settled that part inside
+    // the decision's lifetime, so the settle pays the remainder and the committed figure has to come
+    // down by the difference: `refundedMinor` counts money committed, the reservation committed the
+    // whole decision, and only the payout moved here. Left as it was, the row counts the provider's
+    // settlement twice - once as money that moved and once as money still reserved.
+    //
+    // The clamp is at the marker this same write leaves, and it is not optional: a marker-only row -
+    // a provider settlement that reached `refundSettledMinor` without raising `refundedMinor`, the
+    // shape orders.ts:2553-2582 writes - would otherwise be taken below money that actually moved.
+    // The figure is computed with the same rule `settledMarkerFor` applies below, so the two cannot
+    // disagree about the row this write leaves.
+    //
+    // It is a clamp in both directions, and that has to be said plainly: where the marker already
+    // stands above the reservation, the max sets the committed figure *up* to the marker this write
+    // leaves, so this is not a write that can only lower the field. A raise on `refundedMinor` is a
+    // raise on the figure every revenue reader in the tree prices from, so a reader deciding
+    // whether this write is safe should read it as "the committed figure becomes the money that has
+    // moved", not as "the committed figure comes down".
+    //
+    // Why the subtraction cannot exceed what this decision added: the guard above refuses
+    // `not_reserved` when `reserved < amountMinor` (:841-846), and the two paths that lower a
+    // reservation never reach this write - the chargeback arm above returns at :715 with the case
+    // settled, and a reopen's release leaves the case open, so the rearmed compare-and-set at
+    // :941-946 throws before this line. So `reserved >= amountMinor` here, and the clamp only has
+    // the marker-only shape to protect.
+    //
+    // What that proves is a comparison, not an attribution: it says the figure being subtracted
+    // from is at least as large as this case's decision, not that the figure is this case's
+    // reservation. Those are different conditions, and the count above is what closes the second
+    // one - a pooled figure can satisfy `reserved >= amountMinor` on every case that holds it.
+    const markerBefore = fresh?.refundSettledMinor;
+    const markerAfterMinor =
+      markerBefore === null || markerBefore === undefined
+        ? payoutMinor
+        : Math.max(0, Math.round(Number(markerBefore))) + payoutMinor;
+    const committedAfterMinor = Math.max(reserved - settledSinceDecisionMinor, markerAfterMinor);
+
     const cleared = await tx.orders.updateMany({
-      where: { id: orderCase.orderId, refundStatus: "manual_pending" },
+      where: {
+        id: orderCase.orderId,
+        refundStatus: "manual_pending",
+        // The figures this subtraction was computed from, so two settles cannot race one
+        // correction: a row whose committed figure or marker moved since the read is not the row
+        // this priced.
+        ...sameNumberAsRead("refundedMinor", fresh?.refundedMinor),
+        ...sameNumberAsRead("refundSettledMinor", fresh?.refundSettledMinor),
+      },
       data: {
         refundStatus: "refunded",
         // The payout the ledger row above records is money that moved, and
@@ -973,6 +1058,10 @@ export const settleManualRefund = async (input: {
           committedTotalAfterMinor: reserved,
           now,
         }),
+        // The reservation less the part the provider already settled, floored at the marker this
+        // write leaves. See the block above the update for why the floor and why the subtraction
+        // cannot exceed what the reservation added.
+        refundedMinor: committedAfterMinor,
         refundOwedMinor: null,
         refundSettledBaseMinor: null,
         refundNote: null,

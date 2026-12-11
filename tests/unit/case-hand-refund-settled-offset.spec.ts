@@ -209,10 +209,15 @@ describe("a hand payout after money already went back", () => {
     // (row 1287). The marker is raised, not assigned, because the row's history is not
     // this payout.
     expect(db.__tx.orders.updateMany).toHaveBeenCalledWith({
-      where: { id: ORDER_ID, refundStatus: "manual_pending" },
+      // The figures this subtraction was computed from, pinned: the row's committed total and
+      // the marker as they were read.
+      where: { id: ORDER_ID, refundStatus: "manual_pending", refundedMinor: 500_00, refundSettledMinor: 200_00 },
       data: {
         refundStatus: "refunded",
         refundSettledMinor: { increment: 100_00 },
+        // 500.00 committed less the 200.00 the provider settled inside the decision's lifetime.
+        // The value, not its presence: this is the clamp's arithmetic and the point of the cut.
+        refundedMinor: 300_00,
         refundSettledAt: expect.any(Date),
         refundOwedMinor: null,
         refundSettledBaseMinor: null,

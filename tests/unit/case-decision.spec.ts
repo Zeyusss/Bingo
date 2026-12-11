@@ -610,14 +610,23 @@ describe("cash writes no ledger row until an admin settles it", () => {
     prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: 80_00, shopId: "shop-1" });
     const result = await settleManualRefund({ caseId: "case-1", adminId: "admin-1", reference: "vodafone-1" });
     expect(result).toEqual({ ok: true });
-    // Settling does not add to refundedMinor: the decision already held it. It
-    // does clear the order out of the refund queue, in the same transaction.
+    // Settling does not ADD to refundedMinor - the decision already held it - and since the
+    // settle stopped counting the reservation on top of what the provider had already settled,
+    // it names the figure explicitly. On this row nothing settled before the decision, so the
+    // payout is the whole decision and the committed figure is unchanged at 80.00.
     const settleReservationWrites = prisma.__tx.orders.updateMany.mock.calls.filter(
       ([arg]: any) => "refundedMinor" in (arg?.data ?? {}),
     );
-    expect(settleReservationWrites).toHaveLength(0);
+    expect(settleReservationWrites).toHaveLength(1);
+    expect(settleReservationWrites[0][0].data.refundedMinor).toBe(80_00);
     expect(prisma.__tx.orders.updateMany).toHaveBeenCalledWith({
-      where: { id: "order-1", refundStatus: "manual_pending" },
+      // The figures the correction was computed from, so two settles cannot race it.
+      where: {
+        id: "order-1",
+        refundStatus: "manual_pending",
+        refundedMinor: 80_00,
+        OR: [{ refundSettledMinor: null }, { refundSettledMinor: { isSet: false } }],
+      },
       data: {
         refundStatus: "refunded",
         // Row 1287: the payout is money that moved, so the queue clear carries the
@@ -627,9 +636,13 @@ describe("cash writes no ledger row until an admin settles it", () => {
         refundOwedMinor: null,
         refundSettledBaseMinor: null,
         refundNote: null,
+        refundedMinor: 80_00,
            },
     });
-    expect(prisma.__tx.orders.updateMany.mock.calls[0][0].data).not.toHaveProperty("refundedMinor");
+    const clearCall = prisma.__tx.orders.updateMany.mock.calls.filter(
+      ([arg]: any) => arg?.data?.refundStatus === "refunded",
+    )[0][0];
+    expect(clearCall.data.refundedMinor).toBe(80_00);
     // The reversal commits with the status: the writer reads this order's rows through
     // the transaction, not through the plain client. Swapping tx for prisma at the call
     // site leaves the plain client as the only reader and turns this red.
@@ -899,14 +912,15 @@ describe("a cash refund holds its amount from the decision", () => {
     });
     const settled = await settleManualRefund({ caseId: "case-1", adminId: "admin-1", reference: "vodafone-1" });
     expect(settled).toEqual({ ok: true });
-    // Settle confirms the hold, it does not add to it: the only write that
-    // touches refundedMinor is the decision's own reservation, and the settle's
-    // write to the order is the queue clear.
+    // Settle confirms the hold, it does not add to it. Two writes name refundedMinor now - the
+    // decision's reservation and the settle's correction - and on this row both leave it at the
+    // decision's 80.00, because nothing settled before the decision and the payout is the whole
+    // of it.
     const reservationWrites = prisma.__tx.orders.updateMany.mock.calls.filter(
       ([arg]: any) => "refundedMinor" in (arg?.data ?? {})
     );
-    expect(reservationWrites).toHaveLength(1);
-    expect(reservationWrites[0][0].data.refundedMinor).toBe(80_00);
+    expect(reservationWrites).toHaveLength(2);
+    for (const [arg] of reservationWrites) expect(arg.data.refundedMinor).toBe(80_00);
     // The queue clear is the settle's write, the one that marks the order refunded.
     // The decision's own write also carries refundOwedMinor (it is what puts the
     // amount in the queue), so the filter is the status, not the field.
@@ -914,8 +928,194 @@ describe("a cash refund holds its amount from the decision", () => {
       ([arg]: any) => arg?.data?.refundStatus === "refunded"
     );
     expect(queueClears).toHaveLength(1);
-    expect(queueClears[0][0].data).not.toHaveProperty("refundedMinor");
+    // The queue clear names the committed figure now: the settle subtracts the part of the
+    // reservation the provider had already settled, floored at the marker. On this row nothing
+    // settled before the decision, so the figure it leaves is the decision's own 80.00.
+    expect(queueClears[0][0].data.refundedMinor).toBe(80_00);
     expect(prisma.__tx.ledger_entries.create).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not count the provider's settlement twice when the settle pays the remainder", async () => {
+    // The measured row: 250.00 order, the provider settled 40.00 inside the decision's lifetime,
+    // the case decides 100.00, and the settle pays the 60.00 that is left. The reservation
+    // committed the whole 100.00, so refundedMinor read 140.00 against 100.00 that moved - and
+    // that figure is the cap the next decision reads and the figure netRevenueOf subtracts.
+    cash();
+    prisma.order_cases.findUnique.mockResolvedValue({
+      ...openCase,
+      status: "decided",
+      decidedAt: new Date("2026-12-01T09:00:00Z"),
+      decisionAmountMinor: 100_00,
+      refundStatus: "manual_pending",
+      reopenedAt: null,
+    });
+    prisma.__tx.orders.findUnique.mockResolvedValue({
+      refundedMinor: 140_00,
+      refundSettledMinor: 40_00,
+      refundSettledBaseMinor: 0,
+      shopId: "shop-1",
+    });
+
+    const settled = await settleManualRefund({ caseId: "case-1", adminId: "admin-1", reference: "vodafone-1" });
+
+    expect(settled).toEqual({ ok: true });
+    const clear = prisma.__tx.orders.updateMany.mock.calls.filter(
+      ([arg]: any) => arg?.data?.refundStatus === "refunded",
+    )[0][0];
+    // 140.00 committed less the 40.00 the provider had already settled, which is the part of the
+    // reservation this payout does not use.
+    expect(clear.data.refundedMinor).toBe(100_00);
+    // The marker moves by the payout alone: 40.00 already moved, 60.00 moves now.
+    expect(clear.data.refundSettledMinor).toEqual({ increment: 60_00 });
+  });
+
+  it("floors the correction at the marker, so a marker-only row is not taken under money that moved", async () => {
+    // The shape where the clamp is the whole protection: a provider settlement that raised
+    // refundSettledMinor without raising refundedMinor (orders.ts:2553-2582). The reservation
+    // added its own 100.00, the unused part is 40.00, and 100.00 - 40.00 is 60.00 - below the
+    // 100.00 that has actually moved. Without the floor this row would understate committed money
+    // by the 40.00 that is already gone.
+    cash();
+    prisma.order_cases.findUnique.mockResolvedValue({
+      ...openCase,
+      status: "decided",
+      decidedAt: new Date("2026-12-01T09:00:00Z"),
+      decisionAmountMinor: 100_00,
+      refundStatus: "manual_pending",
+      reopenedAt: null,
+    });
+    prisma.__tx.orders.findUnique.mockResolvedValue({
+      refundedMinor: 100_00,
+      refundSettledMinor: 40_00,
+      refundSettledBaseMinor: 0,
+      shopId: "shop-1",
+    });
+
+    const settled = await settleManualRefund({ caseId: "case-1", adminId: "admin-1", reference: "vodafone-1" });
+
+    expect(settled).toEqual({ ok: true });
+    const clear = prisma.__tx.orders.updateMany.mock.calls.filter(
+      ([arg]: any) => arg?.data?.refundStatus === "refunded",
+    )[0][0];
+    // 100.00 - 40.00 would be 60.00; the marker the same write leaves is 100.00, and committed
+    // money cannot be less than money that moved.
+    expect(clear.data.refundedMinor).toBe(100_00);
+  });
+
+  it("floors at the marker when a reopen's release left the committed figure under it", async () => {
+    // The second route to the same inequality, and the one the provider-written marker does not
+    // cover: a reopen's release lowers refundedMinor and deliberately leaves the marker alone,
+    // so after release-then-decide the marker can sit above the committed figure. Here 60.00 is
+    // committed and 100.00 has moved, the price finds nothing left to pay, and the figure this
+    // write leaves is the marker - not the 60.00 the subtraction alone would produce, and not a
+    // negative.
+    cash();
+    prisma.order_cases.findUnique.mockResolvedValue({
+      ...openCase,
+      status: "decided",
+      decidedAt: new Date("2026-12-01T09:00:00Z"),
+      decisionAmountMinor: 100_00,
+      refundStatus: "manual_pending",
+      reopenedAt: null,
+    });
+    prisma.__tx.orders.findUnique.mockResolvedValue({
+      refundedMinor: 100_00,
+      refundSettledMinor: 80_00,
+      refundSettledBaseMinor: 0,
+      shopId: "shop-1",
+    });
+
+    const settled = await settleManualRefund({ caseId: "case-1", adminId: "admin-1", reference: "vodafone-1" });
+
+    expect(settled).toEqual({ ok: true });
+    const clear = prisma.__tx.orders.updateMany.mock.calls.filter(
+      ([arg]: any) => arg?.data?.refundStatus === "refunded",
+    )[0][0];
+    expect(clear.data.refundedMinor).toBe(100_00);
+    // 100.00 - 80.00 is 20.00 and the marker this write leaves is 100.00, so without the floor
+    // the row would be taken 80.00 under the money that has moved.
+    expect(clear.data.refundSettledMinor).toEqual({ increment: 20_00 });
+  });
+
+  it("refuses to settle a reservation it cannot attribute when another case still holds money", async () => {
+    // The sequence that makes this reachable: case A decides and leaves the order manual_pending
+    // with its reservation pooled in refundedMinor, the sweep releases the freeze because A is
+    // decided, and a second case opens - orderOpenForACaseArms refuses a refund status of
+    // "pending" and keeps every other state open on purpose, and a decision writes no order status
+    // at all. So case B can reach this settle on a row whose committed figure is A's and B's
+    // money together, and the subtraction below would take "B's decision less what the provider
+    // settled" out of both.
+    //
+    // The refusal is the point: the figure is refused rather than guessed at, and nothing is
+    // written - no ledger row, no case status, no order write.
+    cash();
+    prisma.order_cases.findUnique.mockResolvedValue({
+      ...openCase,
+      status: "decided",
+      decidedAt: new Date("2026-12-01T09:00:00Z"),
+      decisionAmountMinor: 100_00,
+      refundStatus: "manual_pending",
+      reopenedAt: null,
+    });
+    prisma.__tx.orders.findUnique.mockResolvedValue({
+      refundedMinor: 200_00,
+      refundSettledMinor: 0,
+      refundSettledBaseMinor: 0,
+      shopId: "shop-1",
+    });
+    // Once, not for the rest of the file: the count is shared state on the fake.
+    prisma.__tx.order_cases.count.mockResolvedValueOnce(1);
+
+    const settled = await settleManualRefund({ caseId: "case-1", adminId: "admin-1", reference: "vodafone-1" });
+
+    expect(settled).toMatchObject({ ok: false, reason: "reservation_not_attributable" });
+    // The count is the same one the chargeback close makes, so one condition has one question:
+    // every other case on the order that is still open, or still carries a refund.
+    expect(prisma.__tx.order_cases.count).toHaveBeenCalledWith({
+      where: {
+        orderId: "order-1",
+        id: { not: "case-1" },
+        refundStatus: { in: ["pending", "manual", "manual_pending", "unverified"] },
+      },
+    });
+    // Refused before the money: nothing was recorded.
+    expect(prisma.__tx.ledger_entries.create).not.toHaveBeenCalled();
+    expect(prisma.__tx.order_cases.update).not.toHaveBeenCalled();
+    expect(prisma.__tx.orders.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("does not block a settle on a case that is merely open, because it holds no reservation", async () => {
+    // The state the narrow count exists for. An open undecided case has no reservation on the order
+    // - refundStatus is null until a decision writes one - so on an order with one reserved case and
+    // one merely open case every minor unit belongs to the reserved one and the settle is
+    // attributable. A count over case statuses would refuse this row and tell the person it could not
+    // be attributed, which is false about this row, and the way out it offers is to close a case
+    // nobody needed to close.
+    cash();
+    prisma.order_cases.findUnique.mockResolvedValue({
+      ...openCase,
+      status: "decided",
+      decidedAt: new Date("2026-12-01T09:00:00Z"),
+      decisionAmountMinor: 100_00,
+      refundStatus: "manual_pending",
+      reopenedAt: null,
+    });
+    prisma.__tx.orders.findUnique.mockResolvedValue({
+      refundedMinor: 100_00,
+      refundSettledMinor: 0,
+      refundSettledBaseMinor: 0,
+      shopId: "shop-1",
+    });
+    // No other case holds a reservation: the second case is open and undecided.
+    prisma.__tx.order_cases.count.mockResolvedValueOnce(0);
+
+    const settled = await settleManualRefund({ caseId: "case-1", adminId: "admin-1", reference: "vodafone-1" });
+
+    expect(settled).toEqual({ ok: true });
+    const clear = prisma.__tx.orders.updateMany.mock.calls.filter(
+      ([arg]: any) => arg?.data?.refundStatus === "refunded",
+    )[0][0];
+    expect(clear.data.refundedMinor).toBe(100_00);
   });
 
   it("refuses a cash decision the cap has no room for, rather than taking the card exception", async () => {
@@ -1825,7 +2025,12 @@ const rolledBackTransaction = () => {
         return call(...args);
       });
     const inner: any = {
-      order_cases: { update: stage("order_cases.update", prisma.__tx.order_cases.update) },
+      order_cases: {
+        update: stage("order_cases.update", prisma.__tx.order_cases.update),
+        // The settle asks whether another case still holds money on this order. No other case
+        // here, which is the shape every one of these fixtures is in.
+        count: async () => 0,
+      },
       orders: {
         findUnique: (...args: any[]) => prisma.__tx.orders.findUnique(...args),
         update: stage("orders.update", prisma.__tx.orders.update),
@@ -2030,7 +2235,8 @@ describe("a case whose refund the provider paid first", () => {
     prisma.orders.findUnique.mockResolvedValue({ ...order, total: 800, refundedMinor: 80_00 });
     prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: 80_00, refundStatus: "refunded" });
     prisma.__tx.ledger_entries.findFirst.mockResolvedValue({ id: "ledger-earlier" });
-    prisma.__tx.order_cases.count.mockResolvedValue(1);
+    // Once, not for the rest of the file: the count is shared state on the fake.
+    prisma.__tx.order_cases.count.mockResolvedValueOnce(1);
 
     const result = await settleManualRefund({ caseId: "case-1", adminId: "admin-1" });
 

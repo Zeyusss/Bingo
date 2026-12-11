@@ -36,13 +36,16 @@ describe("every list that enumerates refund statuses", () => {
     expect(list![1]).toContain('"unverified"');
   });
 
-  it("keeps unverified in both case-decision holding-money lists", () => {
+  it("keeps unverified in every case-decision holding-money list", () => {
     // "another case on this order holds money". An unverified case holds a committed
     // refund like any other, so it counts; if it does not, a second case can decide and
     // release over it.
     const text = source("apps/order-service/src/utils/case-decision.ts");
     const lists = [...text.matchAll(/refundStatus:\s*\{\s*in:\s*\[([^\]]*)\]/g)].map((m) => m[1]);
-    expect(lists.length).toBe(2);
+    // Three now: the lost-chargeback close, the settle's own reservation count, and the
+    // rearmed compare-and-set. The count is the fact this spec owns, so it moves by hand
+    // rather than being loosened to a floor.
+    expect(lists.length).toBe(3);
     for (const list of lists) expect(list).toContain('"unverified"');
   });
 
