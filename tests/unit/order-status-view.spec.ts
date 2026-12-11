@@ -228,6 +228,26 @@ describe("the sentence under the status line", () => {
     expect(view.lines).toEqual([ARRIVED_BEFORE_ORDER_ENDED_LINE]);
   });
 
+  it("V11c a delivered order cancelled by the event still says the parcel arrived", () => {
+    // The shared cancel helper writes deliveryStatus "Cancelled" in the same update it
+    // writes the status, so the column cannot carry the arrival. The fold records it as
+    // its own fact and this line is what tells the buyer their parcel came.
+    const view = orderStatusView(
+      fold([...PAID, ev(3, "delivered"), ev(4, "cancelled")])
+    );
+    expect(view.label).toBe("Cancelled");
+    expect(view.sentence).toBe("This order was cancelled.");
+    expect(view.lines).toEqual([ARRIVED_BEFORE_ORDER_ENDED_LINE]);
+  });
+
+  it("V11d a cancelled order that never arrived says nothing about a parcel", () => {
+    // The other half of V11c, and the reason it is a pair: without this one the arrival
+    // condition could be `true` and every cancelled order would claim a delivery.
+    const view = orderStatusView(fold([...PAID, ev(3, "shipped"), ev(4, "cancelled")]));
+    expect(view.label).toBe("Cancelled");
+    expect(view.lines).toEqual([]);
+  });
+
   it("V11b a refund before delivery keeps the fact that it was never delivered", () => {
     const view = orderStatusView(
       fold([

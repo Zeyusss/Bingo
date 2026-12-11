@@ -135,6 +135,7 @@ const PAID: OrderStateFields = {
   problemOpen: false,
   problemResolved: false,
   caseOpen: false,
+  wasDelivered: false,
   unknownKinds: [],
 };
 const EMPTY: OrderStateFields = { ...EMPTY_ORDER_STATE };
@@ -165,7 +166,7 @@ const EXPECTED: Record<string, Expectation> = {
   packed: { from: PAID, to: { ...PAID, deliveryStatus: "Packed" } },
   shipped: { from: PAID, to: { ...PAID, deliveryStatus: "Shipped" } },
   out_for_delivery: { from: PAID, to: { ...PAID, deliveryStatus: "Out for Delivery" } },
-  delivered: { from: PAID, to: { ...PAID, deliveryStatus: "Delivered" } },
+  delivered: { from: PAID, to: { ...PAID, deliveryStatus: "Delivered", wasDelivered: true } },
   receipt_confirmed: { from: EMPTY, to: { ...EMPTY, status: "Paid", moneyState: "paid" } },
   problem_reported: {
     from: PAID,
@@ -190,6 +191,51 @@ const EXPECTED: Record<string, Expectation> = {
   chargeback_lost: { from: PAID, to: { ...PAID, moneyState: "disputed" } },
   chargeback_won: { from: PAID, to: { ...PAID, moneyState: "paid" } },
 };
+
+// The arrival is a fact of its own because the column cannot hold it: a cancellation
+// writes deliveryStatus "Cancelled" in the same update it writes the status, and this fold
+// mirrors the columns so the replay check can compare them. Losing the parcel fact there is
+// the defect; keeping it beside the step is the fix.
+// A delivery is a fact of its own because the column cannot hold it: a cancellation writes
+// deliveryStatus "Cancelled" in the same update it writes the status, and this fold mirrors
+// the columns so the replay check can compare them. The delivered arm records the delivery
+// and no arm clears it - an ending is not an undelivery.
+describe("the delivery survives the order that ended after it", () => {
+  it("keeps the delivery when a delivered order is cancelled", () => {
+    const delivered = applyOrderEvent(PAID, event("delivered", 1));
+    const cancelled = applyOrderEvent(delivered, event("cancelled", 2));
+
+    // The column moves, as the writer moves it, and the delivery is still on the record.
+    expect(cancelled.deliveryStatus).toBe("Cancelled");
+    expect(cancelled.wasDelivered).toBe(true);
+  });
+
+  it("keeps the delivery when a delivered order is cancelled by a dispute decision", () => {
+    const delivered = applyOrderEvent(PAID, event("delivered", 1));
+    const resolved = applyOrderEvent(
+      { ...delivered, problemOpen: true },
+      event("dispute_resolved", 2, { outcome: "cancelled" }),
+    );
+
+    expect(resolved.deliveryStatus).toBe("Cancelled");
+    expect(resolved.wasDelivered).toBe(true);
+  });
+
+  it("keeps the delivery through the other endings", () => {
+    // Four ways an order ends and the delivery outlives all of them.
+    const delivered = applyOrderEvent(PAID, event("delivered", 1));
+    for (const kind of ["order_closed", "completion_refused", "cancelled"]) {
+      expect(applyOrderEvent(delivered, event(kind, 2)).wasDelivered).toBe(true);
+    }
+  });
+
+  it("says nothing about a delivery for an order cancelled before it was delivered", () => {
+    const cancelled = applyOrderEvent(PAID, event("cancelled", 1));
+
+    expect(cancelled.deliveryStatus).toBe("Cancelled");
+    expect(cancelled.wasDelivered).toBe(false);
+  });
+});
 
 describe("what each kind means, written down rather than compared to itself", () => {
   it("has a row for every kind in the list, and no row for anything else", () => {

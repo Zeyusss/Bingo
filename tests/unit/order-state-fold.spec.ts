@@ -446,9 +446,13 @@ describe("the order axis, read from the folded fields", () => {
     expect(orderAxisOf(state)).toBe("confirmed");
   });
 
-  it("says delivered when the parcel arrived", () => {
+  it("does not answer the parcel on the order axis", () => {
+    // The axis is the order's own lifecycle. A delivery is the fulfillment axis's fact - the
+    // status block already prints it - and a "delivered" value here would put the parcel in
+    // front of the order, which is the conflation this split exists to end.
     const state = fold([ev(1, "order_placed"), ev(2, "payment_settled"), ev(3, "delivered")]);
-    expect(orderAxisOf(state)).toBe("delivered");
+    expect(state.wasDelivered).toBe(true);
+    expect(orderAxisOf(state)).toBe("confirmed");
   });
 
   it("says cancelled for an order a person ended", () => {

@@ -119,7 +119,7 @@ describe("a cancelled order on the buyer's page", () => {
     await renderPage({
       order: order({
         deliveryStatus: "Delivered",
-        state: state({ deliveryStatus: "Delivered" }),
+        state: state({ deliveryStatus: "Delivered", wasDelivered: true }),
         stateKnown: true,
         cancelledBy: null,
       }),
@@ -127,6 +127,39 @@ describe("a cancelled order on the buyer's page", () => {
 
     expect(screen.getByText("This order was cancelled.")).toBeTruthy();
     expect(screen.getByText("Your parcel arrived.")).toBeTruthy();
+  });
+
+  it("says the parcel arrived on a cancelled order whose step the cancellation replaced", async () => {
+    // The shape the shared cancel helper produces: it writes deliveryStatus "Cancelled"
+    // in the same update as the status, so the column no longer holds the arrival. The
+    // fold keeps it as its own fact and the service sends it; the page renders it.
+    await renderPage({
+      order: order({
+        deliveryStatus: "Cancelled",
+        state: state({ deliveryStatus: "Cancelled", wasDelivered: true }),
+        stateKnown: true,
+        cancelledBy: null,
+      }),
+    });
+
+    expect(screen.getByText("This order was cancelled.")).toBeTruthy();
+    expect(screen.getByText("Your parcel arrived.")).toBeTruthy();
+  });
+
+  it("says nothing about a parcel on a cancelled order that never had one", async () => {
+    // The falsifiable half: with the arrival unset the page must stay silent, or the
+    // condition could be `true` and every cancelled order would claim a delivery.
+    await renderPage({
+      order: order({
+        deliveryStatus: "Cancelled",
+        state: state({ deliveryStatus: "Cancelled", wasDelivered: false }),
+        stateKnown: true,
+        cancelledBy: null,
+      }),
+    });
+
+    expect(screen.getByText("This order was cancelled.")).toBeTruthy();
+    expect(screen.queryByText("Your parcel arrived.")).toBeNull();
   });
 
   it("reads a partial refund in the order's own units, not as a full refund", async () => {

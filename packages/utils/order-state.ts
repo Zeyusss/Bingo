@@ -191,6 +191,16 @@ export type DerivedOrderState = {
    * and the replay check reports the same rows.
    */
   unknownKinds: string[];
+  /**
+   * Whether a delivery happened, as a fact of its own.
+   *
+   * `deliveryStatus` cannot carry it: a cancellation overwrites that column with
+   * "Cancelled" in the same update it writes the status, and the replay check compares
+   * this fold to those columns, so a fold that kept "Delivered" there would drift from
+   * every row ever cancelled. The delivery is therefore its own field, set by the
+   * delivered arm and cleared by nothing: an ending is not an undelivery.
+   */
+  wasDelivered: boolean;
 };
 
 const CANCELLED = "Cancelled";
@@ -223,6 +233,8 @@ export type OrderStateFields = {
   problemOpen: boolean;
   problemResolved: boolean;
   caseOpen: boolean;
+  /** Whether a delivery happened. See DerivedOrderState. */
+  wasDelivered: boolean;
   unknownKinds: string[];
 };
 
@@ -243,6 +255,7 @@ export const EMPTY_ORDER_STATE: OrderStateFields = {
   problemOpen: false,
   problemResolved: false,
   caseOpen: false,
+  wasDelivered: false,
   unknownKinds: [],
 };
 
@@ -344,7 +357,9 @@ export const applyOrderEvent = (
     case "out_for_delivery":
       return next({ deliveryStatus: "Out for Delivery" });
     case "delivered":
-      return next({ deliveryStatus: "Delivered" });
+      // The one arm that records a delivery. Nothing clears it: an order that ends after
+      // its parcel arrived still had one, and that is the fact the status block says.
+      return next({ deliveryStatus: "Delivered", wasDelivered: true });
     case "receipt_confirmed":
       return next({ status: "Paid", moneyState: "paid" });
     case "problem_reported":
@@ -416,6 +431,7 @@ const derivedOf = (fields: OrderStateFields): DerivedOrderState => ({
   problemOpen: fields.problemOpen,
   problemResolved: fields.problemResolved,
   caseOpen: fields.caseOpen,
+  wasDelivered: fields.wasDelivered,
   refundedMinor: fields.refundedMinor,
   unknownKinds: fields.unknownKinds,
 });
@@ -471,6 +487,11 @@ export const readOrderStateProjection = (value: unknown): OrderStateProjection |
   if (!Array.isArray(raw.unknownKinds) || raw.unknownKinds.some((kind) => typeof kind !== "string")) {
     return null;
   }
+  // A snapshot without this field is a snapshot this build cannot read, and null is what
+  // sends the writer back to the order's log. Answering false would print a state folded
+  // from a shape that never recorded the fact - a delivered order shown as never delivered.
+  const wasDelivered = raw.wasDelivered;
+  if (typeof wasDelivered !== "boolean") return null;
   return {
     version,
     status: raw.status,
@@ -481,6 +502,7 @@ export const readOrderStateProjection = (value: unknown): OrderStateProjection |
     problemOpen: raw.problemOpen as boolean,
     problemResolved: raw.problemResolved as boolean,
     caseOpen: raw.caseOpen as boolean,
+    wasDelivered,
     unknownKinds: raw.unknownKinds as string[],
   };
 };
@@ -567,7 +589,6 @@ export const deriveOrderStateFromProjection = (
 export type OrderAxis =
   | "awaiting_payment"
   | "confirmed"
-  | "delivered"
   | "cancelled"
   | "closed_unpaid";
 
@@ -584,7 +605,6 @@ export const orderAxisOf = (fields: {
   if (fields.status === CANCELLED) return "cancelled";
   if (fields.status === "abandoned") return "closed_unpaid";
   if (fields.status === "pending_payment") return "awaiting_payment";
-  if (fields.deliveryStatus === "Delivered") return "delivered";
   return "confirmed";
 };
 
@@ -991,7 +1011,9 @@ export const orderStatusView = (
   // delivered the sentence is already the status line and would repeat. It cannot collide with
   // REFUNDED_BEFORE_DELIVERY_LINE, which fires only when the parcel has not arrived.
   const axis = orderAxisOf(state);
-  if (state.deliveryStatus === "Delivered" && (axis === "cancelled" || state.headline === "refunded")) {
+  // Whether a delivery happened, from the fold's own field rather than from the column:
+  // a cancellation replaces the column, and the parcel is still a fact about the order.
+  if (state.wasDelivered && (axis === "cancelled" || state.headline === "refunded")) {
     push(ARRIVED_BEFORE_ORDER_ENDED_LINE);
   }
 

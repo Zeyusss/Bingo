@@ -69,6 +69,7 @@ describe("the state snapshot", () => {
       status: "pending_payment",
       deliveryStatus: "Delivered",
       paymentTerms: "prepaid",
+      wasDelivered: true,
       version: 4,
     });
     expect(db.order_events.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { orderId: "order-1" } }));
