@@ -252,6 +252,12 @@
       "kind": "manual",
       "documented": "DEPLOY.md",
       "why": "A pre-deploy gate, not a build check: it asks the database whether the unique index on ledger_entries(idempotencyKey) can build, which means reading a live ledger collection. It cannot run in CI, where there is no such database. It reads only and exits 0 when the index will build."
+    },
+    "repair-refunded-minor.js": {
+      "kind": "tool",
+      "why": "A one-off repair of rows written before the settle fix, so it needs a database the build does not have and must not run in CI. It is run by a person, once, and its dry run is the measurement of the population - the count has never been read from a live database, so a CI step could only assert that an empty database is empty.",
+      "covers": "Every non-deleted order with refundStatus \"refunded\" and a settled marker: the committed figure it writes is the marker when the committed figure sits above it, and every write is pinned on the row still being the one that was read (both figures unchanged, still refunded, not deleted). It reads its command line strictly - only --apply and --dry-run, anything else refused with nothing read or written - and --dry-run beats --apply. Exit 0 wrote, 1 a row failed, 2 report only, 3 the command line was refused.",
+      "doesNotCover": "Rows with no settled marker, which are backfill-refund-settled.js's population and are skipped here by name. It does not repair the marker, the base, the owed figure, a stamp or any status, it never raises a figure, and it does not touch a queued row (manual, manual_pending) where the committed figure is what a settle click pays out. It does not prove from the provider that the money moved: it takes the status \"refunded\" as the writers' claim that it did, exactly as backfill-refund-settled.js does."
     }
   }
 }
