@@ -123,3 +123,15 @@ it("says nothing about a case when the case read answered nothing", async () => 
   expect(screen.getByText("Total Paid:")).toBeTruthy();
   expect(screen.queryByText(/case on this order/)).toBeNull();
 });
+
+it("does not call an order paid when its money settled without a status", async () => {
+  // The shape netRevenueOf already deducts: money moved, the settled marker is set, and
+  // nothing wrote the order's status. The card used to print "Total Paid" here while the
+  // seller's revenue had the figure taken off, so the two screens answered one question two
+  // ways. The row says which figure it is printing, because "Refunded" alone would read as
+  // the commitment.
+  await renderHeader(order({ refundSettledMinor: 8000 }));
+  expect(screen.getByText("Order total:")).toBeTruthy();
+  expect(screen.queryByText("Total Paid:")).toBeNull();
+  expect(screen.getByText("80.00 EGP (settled)")).toBeTruthy();
+});

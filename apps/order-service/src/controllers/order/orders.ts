@@ -3895,7 +3895,15 @@ const ORDER_ADMIN_CHARGEBACK_LOSS_VIEW = { chargebackLostAt: true } as const;
 // chargeback: `closeLostChargeback` writes no refunded amount on purpose
 // (reconciliation.ts:641-643), so that figure is not a refund and stays on the queue's
 // own record.
-const ORDER_ADMIN_REFUND_VIEW = { refundedMinor: true } as const;
+const ORDER_ADMIN_REFUND_VIEW = {
+  refundedMinor: true,
+  // What actually went back, not what was committed. The admin header's own verdict used to
+  // read the status alone, which made it disagree with netRevenueOf - the figure every
+  // dashboard and the seller's page subtract - on any row whose money moved without a
+  // status. Reading the same column the revenue rule reads is what lets the card and the
+  // seller's figure answer the same question.
+  refundSettledMinor: true,
+} as const;
 
 // What the buyer's own page needs to say that part of an order came back. The seven
 // refund states are whole-order words: none of them describes an order that still reads

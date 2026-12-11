@@ -9,6 +9,7 @@ import CaseRefundPanel from "./CaseRefundPanel";
 import { orderCouponUsedLabel, orderDiscountLine, orderDiscountParts } from "../../../utils/order-discount-line";
 import { adminRefundStateWord } from "../../../utils/order-refund-state";
 import { DELIVERY_STEPS, deliveryProgressOf } from "@packages/utils/delivery-status";
+import { netRevenueOf } from "@packages/utils/order-status";
 import DeliveryProgressCard from "packages/ui/components/delivery-progress";
 
 
@@ -68,6 +69,10 @@ interface Order {
   // happened; this says how much of the order came back, so a half refund stops
   // reading like a full one beside the same gross total.
   refundedMinor?: number | null;
+  // What actually went back, which is the figure netRevenueOf subtracts. Read for the
+  // card's own verdict: the status alone said "Total Paid" over money the seller's figure
+  // had already deducted.
+  refundSettledMinor?: number | null;
   // When the bank decided a chargeback, not what it decided: the close clears the refund
   // status in the same transaction, so this timestamp is the only field that separates a
   // loss from a dispute still in flight. Admin detail only.
@@ -122,7 +127,20 @@ const Page = () => {
   // "refund issued (case on this order)" is arguing with itself, and "Order total" makes
   // no claim about where the money ended up - the honest label while the case is the only
   // thing that has spoken.
-  const paid = order?.status === 'Paid' && !refundOnRecord && !refundCaseWord;
+  // The card's verdict comes from the same function the seller's figure does, rather than
+  // from a local reading of the status: netRevenueOf (packages/utils/order-status.ts:214)
+  // subtracts when the status says refunded or when the settled marker is set, so an order
+  // whose money moved without a status used to print "Total Paid" here while the seller's
+  // revenue already had it deducted. Two screens, one question, one answer.
+  const moneyCameBack = order
+    ? netRevenueOf({
+        total: order.total,
+        refundedMinor: order.refundedMinor ?? null,
+        refundStatus: order.refundStatus ?? null,
+        refundSettledMinor: order.refundSettledMinor ?? null,
+      }) < Number(order.total ?? 0)
+    : false;
+  const paid = order?.status === 'Paid' && !moneyCameBack && !refundOnRecord && !refundCaseWord;
   const [loading, setLoading] = useState(true);
   const [updating, setUpdating] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -371,7 +389,12 @@ const Page = () => {
                   <span className='font-bold text-yellow-400'>
                     {typeof order.refundedMinor === "number" && order.refundedMinor > 0
                       ? formatEgp(order.refundedMinor / 100)
-                      : "None recorded"}
+                      : typeof order.refundSettledMinor === "number" && order.refundSettledMinor > 0
+                        // The committed figure is absent and money has still moved: the row
+                        // says which of the two figures it is printing, because "Refunded"
+                        // over a settled-only row would otherwise read as the commitment.
+                        ? `${formatEgp(order.refundSettledMinor / 100)} (settled)`
+                        : "None recorded"}
                   </span>
                 </div>
               )}
