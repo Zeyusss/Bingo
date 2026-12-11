@@ -3494,3 +3494,45 @@ describe("a release never lowers a refunded row (row 2035)", () => {
     expect(row.refundedMinor).toBe(80_000);
   });
 });
+
+describe("a lost chargeback's reservation release", () => {
+  it("keeps the committed figure at money that already moved", async () => {
+    // The inline release in the settle path: the bank took the payment back, so the
+    // reservation an earlier decision wrote is released. A marker-only row records more money
+    // moved than committed, and the release is priced from the case's own decision - without a
+    // floor it takes the committed figure to zero while 100.00 has moved.
+    const row = {
+      ...order,
+      status: "Paid",
+      refundStatus: "manual_pending",
+      refundedMinor: 4000,
+      refundOwedMinor: 4000,
+      refundSettledMinor: 10000,
+      refundSettledBaseMinor: 10000,
+      chargebackLostAt: new Date("2026-12-02T00:00:00Z"),
+      chargebackLostMinor: 8000,
+    };
+    prisma.order_cases.findUnique.mockResolvedValue({
+      ...openCase,
+      status: "decided",
+      decidedAt: new Date(),
+      decisionAmountMinor: 4000,
+      refundStatus: "manual_pending",
+      refundKey: "case-refund-case-1",
+    });
+    prisma.orders.findUnique.mockResolvedValue(row);
+    prisma.__tx.orders.findUnique.mockResolvedValue(row);
+    prisma.__tx.orders.updateMany.mockResolvedValue({ count: 1 });
+
+    const result = await settleManualRefund({ caseId: "case-1", adminId: "admin-1" });
+
+    expect(result).toMatchObject({ ok: true, closedWithoutPayout: "chargeback" });
+    const release = prisma.__tx.orders.updateMany.mock.calls
+      .map((c: any[]) => c[0])
+      .find((args: any) => args?.data && "refundedMinor" in args.data && "refundOwedMinor" in args.data);
+    expect(release).toBeDefined();
+    // The marker, not the marker minus the base and not zero.
+    expect(release.data.refundedMinor).toBe(10000);
+    expect(JSON.stringify(release.where)).toContain("refundSettledMinor");
+  });
+});

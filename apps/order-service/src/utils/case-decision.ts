@@ -692,13 +692,19 @@ export const settleManualRefund = async (input: {
       // gate above asks the case's. The set is the code's own list of states a reservation
       // can sit in, so a value added later is refused until someone decides it belongs.
       // A zero count is not a no-op: it throws below, which is the point.
+      // The same floor the shared release applies, for the same reason: `release` can equal the
+      // whole reservation, and a reservation that contains provider money which settled inside
+      // the decision's lifetime may not be taken below what actually moved.
+      const movedMinor = Math.max(0, Math.round(Number(fresh?.refundSettledMinor ?? 0)));
+      const committedAfterRelease = Math.max(reserved - release, movedMinor);
       const released = await tx.orders.updateMany({
         where: {
           id: orderCase.orderId,
           refundedMinor: reserved,
+          ...sameNumberAsRead("refundSettledMinor", fresh?.refundSettledMinor),
           refundStatus: reservationHoldingStatusClause(fresh?.refundStatus),
         },
-        data: { refundedMinor: reserved - release, refundOwedMinor: null, refundSettledBaseMinor: null, refundNote: null },
+        data: { refundedMinor: committedAfterRelease, refundOwedMinor: null, refundSettledBaseMinor: null, refundNote: null },
       });
       if (released.count !== 1) {
         throw new Error(
@@ -1818,9 +1824,12 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
             }
             const freshOrder = await tx.orders.findUnique({
               where: { id: existing.orderId },
-              select: { refundedMinor: true, refundStatus: true },
+              // The settled marker is read here for the same reason the settle arm reads it: the
+              // release below may not take the committed figure below money that actually moved.
+              select: { refundedMinor: true, refundStatus: true, refundSettledMinor: true },
             });
             const reserved = Math.max(0, Math.round(Number(freshOrder?.refundedMinor ?? 0)));
+            const movedMinor = Math.max(0, Math.round(Number(freshOrder?.refundSettledMinor ?? 0)));
             // The amount this case recorded, not the whole pooled figure: a real refund
             // recorded before this case keeps its own status, and what this case kept
             // is exactly its last decision's amount.
@@ -1838,10 +1847,13 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
                 where: {
                   id: existing.orderId,
                   refundedMinor: reserved,
+                  // The marker this was floored against, pinned like every other figure the
+                  // write is priced from: a settle landing in between makes this match nothing.
+                  ...sameNumberAsRead("refundSettledMinor", freshOrder?.refundSettledMinor),
                   refundStatus: reservationHoldingStatusClause(freshOrder?.refundStatus),
                 },
                 data: {
-                  refundedMinor: reserved - releaseMinor,
+                  refundedMinor: Math.max(reserved - releaseMinor, movedMinor),
                   refundOwedMinor: null,
                   refundSettledBaseMinor: null,
                   refundNote: null,

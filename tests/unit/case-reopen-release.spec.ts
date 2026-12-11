@@ -72,13 +72,16 @@ describe("reopening a cash case", () => {
     await reopenCase({ params: { id: "case-1" }, user: { id: "admin-1" }, body: {} } as any, r);
 
     expect(prisma.__tx.orders.updateMany).toHaveBeenCalledWith({
-      // Row 2035: the release is a compare-and-set on the state the reservation sits in.
+      // Row 2035: the release is a compare-and-set on the state the reservation sits in, and
+      // on the settled marker it is floored against. The figure is written absolutely rather
+      // than as a decrement, because the floor is a figure: max(recorded - amount, marker).
       where: {
         id: "order-1",
         refundedMinor: 30_00,
+        OR: [{ refundSettledMinor: null }, { refundSettledMinor: { isSet: false } }],
         refundStatus: { in: ["pending", "manual", "manual_pending", "unverified"] },
       },
-      data: expect.objectContaining({ refundedMinor: { decrement: 30_00 } }),
+      data: { refundedMinor: 0, updatedAt: expect.any(Date) },
     });
     expect(r.status).toHaveBeenCalledWith(200);
     expect(r.json).toHaveBeenCalledWith({ reopened: true, reservationReleased: true });

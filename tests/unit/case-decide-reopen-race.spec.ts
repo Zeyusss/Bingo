@@ -377,3 +377,43 @@ it("leaves the seller's ledger alone for a hand refund, which is a reservation",
   // it to is how a reservation becomes a debit.
   expect(syncSellerLedgerQuietly).not.toHaveBeenCalled();
 });
+
+it("does not release a lost chargeback's reservation below money that already moved", async () => {
+  // The third release site, in the lost-chargeback arm of decideCase. A marker-only row: a
+  // provider settlement raised refundSettledMinor without raising refundedMinor, a later case
+  // decision reserved 40.00 on it, and the bank then took the payment back. The release is
+  // priced from the case's own decision, so without a floor it takes the committed figure to
+  // zero while 100.00 has moved.
+  const row = {
+    ...order,
+    status: "Paid",
+    refundStatus: "manual_pending",
+    refundedMinor: 4000,
+    refundOwedMinor: 4000,
+    refundSettledMinor: 10000,
+    refundSettledBaseMinor: 10000,
+    chargebackLostAt: new Date("2026-12-02T00:00:00Z"),
+    chargebackLostMinor: 8000,
+  };
+  prisma.order_cases.findUnique.mockResolvedValue({
+    ...openCase,
+    decisionAmountMinor: 4000,
+    refundStatus: "manual_pending",
+  });
+  prisma.orders.findUnique.mockResolvedValue(row);
+  prisma.__tx.orders.findUnique.mockResolvedValue(row);
+  prisma.__tx.orders.updateMany.mockResolvedValue({ count: 1 });
+  prisma.__tx.order_cases.updateMany.mockResolvedValue({ count: 1 });
+
+  const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+  expect(result).toMatchObject({ ok: true });
+  const release = prisma.__tx.orders.updateMany.mock.calls
+    .map((c: any[]) => c[0])
+    .find((args: any) => args?.data && "refundedMinor" in args.data && "refundOwedMinor" in args.data);
+  expect(release).toBeDefined();
+  // The marker, not the marker minus the case's decision and not zero.
+  expect(release.data.refundedMinor).toBe(10000);
+  // And the write is priced from the marker it read, so a settle landing in between refuses it.
+  expect(JSON.stringify(release.where)).toContain("refundSettledMinor");
+});

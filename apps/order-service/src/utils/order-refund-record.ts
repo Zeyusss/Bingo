@@ -508,18 +508,27 @@ export const releaseRefundedMinor = async (input: {
   // the Int it read with the integer it rounds to, so through Prisma that half cannot miss.
   | { ok: false; reason: "conflict"; refundStatus: string | null }
 > => {
-  // The settled marker is deliberately not read here and not written below: a released
-  // reservation is money that never moved, so the committed figure comes back off and the
-  // settled one is untouched. Touching it would subtract a refund that no revenue figure
-  // ever counted.
+  // The settled marker is read here, though it is still not written: the premise this comment
+  // used to state - "a released reservation is money that never moved" - is only true while
+  // nothing settled inside the decision's lifetime. Provider money can settle part of the same
+  // obligation before the payout is cancelled: the decision records the whole amount as
+  // committed, the provider's refund raises `refundSettledMinor`, and the reservation then
+  // contains money that moved. Releasing the whole reservation would take the committed figure
+  // below the money that actually went back, which reads as an overstatement of revenue on
+  // every reader that prices a non-refunded row from this column.
   const fresh = await input.tx.orders.findUnique({
     where: { id: input.orderId },
-    // The status as well as the figure: the clause below is built from it, so the write is a
-    // compare-and-set on the state it read (row 2035).
-    select: { refundedMinor: true, refundStatus: true },
+    // The status as well as the figures: the clause below is built from the status, so the
+    // write is a compare-and-set on the state it read (row 2035), and the marker is in the
+    // where so a settle landing between this read and the write cannot be floored against a
+    // stale number.
+    select: { refundedMinor: true, refundStatus: true, refundSettledMinor: true },
   });
   const recorded = Math.max(0, Math.round(Number(fresh?.refundedMinor ?? 0)));
   if (recorded < input.amountMinor) return { ok: false, reason: "nothing_to_release" };
+  // What the release may not go below: money that moved is not releasable.
+  const movedMinor = Math.max(0, Math.round(Number(fresh?.refundSettledMinor ?? 0)));
+  const nextTotal = Math.max(recorded - input.amountMinor, movedMinor);
   // Row 2035: the same status clause the two inline releases in case-decision.ts carry, so
   // the helper cannot be the way around it. Both of its callers release a reservation on a
   // row whose refund status is `manual_pending` - the reopen in cases.ts, which requires the
@@ -530,9 +539,13 @@ export const releaseRefundedMinor = async (input: {
     where: {
       id: input.orderId,
       refundedMinor: recorded,
+      ...sameNumberAsRead("refundSettledMinor", fresh?.refundSettledMinor),
       refundStatus: reservationHoldingStatusClause(fresh?.refundStatus),
     },
-    data: { refundedMinor: { decrement: input.amountMinor }, updatedAt: new Date() },
+    // An absolute write rather than a decrement, because the floor is a figure rather than an
+    // amount: the where above pins both numbers this was priced from, so two writers cannot
+    // race one correction.
+    data: { refundedMinor: nextTotal, updatedAt: new Date() },
   });
   // A conflict can only be the status arm in practice. The figure arm compares an Int with the
   // integer it rounds to, so it misses only for a stored value that is not a whole number -
@@ -540,7 +553,7 @@ export const releaseRefundedMinor = async (input: {
   // corruption, not a state this app produces. That is why the caller's sentence names the
   // status the row carries and not the figure, and why the figure is not added to this return.
   if (written?.count === 0) return { ok: false, reason: "conflict", refundStatus: fresh?.refundStatus ?? null };
-  return { ok: true, refundedTotal: recorded - input.amountMinor };
+  return { ok: true, refundedTotal: nextTotal };
 };
 
 /**

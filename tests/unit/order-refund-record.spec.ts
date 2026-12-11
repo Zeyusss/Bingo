@@ -59,11 +59,17 @@ describe("refundRecord", () => {
 });
 
 describe("releaseRefundedMinor", () => {
-  const txWith = (recorded: number, written = 1) => ({
+  const txWith = (recorded: number, written = 1, settled: number | null = null) => ({
     orders: {
       // Row 2035: the release reads the status as well, because the clause it writes is built
       // from it. A reservation sits in a holding state, so that is the state these cases use.
-      findUnique: jest.fn(async () => ({ refundedMinor: recorded, refundStatus: "manual_pending" })),
+      // It reads the settled marker too: the committed figure may not be released below money
+      // that actually moved, and the marker is the record of that money.
+      findUnique: jest.fn(async () => ({
+        refundedMinor: recorded,
+        refundStatus: "manual_pending",
+        refundSettledMinor: settled,
+      })),
       updateMany: jest.fn(async () => ({ count: written })),
     },
   });
@@ -72,15 +78,37 @@ describe("releaseRefundedMinor", () => {
     const tx = txWith(80_00);
     const result = await releaseRefundedMinor({ tx, orderId: "order-1", amountMinor: 30_00 });
     expect(result).toEqual({ ok: true, refundedTotal: 50_00 });
+    // The write moved from a decrement to an absolute figure when the floor landed: the result
+    // is `max(recorded - amount, marker)`, and the where pins both figures it was priced from,
+    // so a settle landing between the read and the write makes it match nothing.
     expect(tx.orders.updateMany).toHaveBeenCalledWith({
-      // Row 2035: the write is a compare-and-set on the state it read as well as the figure,
+      // Row 2035: the write is a compare-and-set on the state it read as well as the figures,
       // so a row the provider has refunded cannot be lowered.
       where: {
         id: "order-1",
         refundedMinor: 80_00,
+        OR: [{ refundSettledMinor: null }, { refundSettledMinor: { isSet: false } }],
         refundStatus: { in: ["pending", "manual", "manual_pending", "unverified"] },
       },
-      data: expect.objectContaining({ refundedMinor: { decrement: 30_00 } }),
+      data: { refundedMinor: 50_00, updatedAt: expect.any(Date) },
+    });
+  });
+
+  it("does not release below money that already moved", async () => {
+    // A marker-only row: the provider settled 100.00 while the committed figure stood at 80.00.
+    // Releasing the 30.00 reservation would take the committed figure to 50.00, below the money
+    // that actually went back; the floor holds it at the marker.
+    const tx = txWith(80_00, 1, 100_00);
+    const result = await releaseRefundedMinor({ tx, orderId: "order-1", amountMinor: 30_00 });
+    expect(result).toEqual({ ok: true, refundedTotal: 100_00 });
+    expect(tx.orders.updateMany).toHaveBeenCalledWith({
+      where: {
+        id: "order-1",
+        refundedMinor: 80_00,
+        refundSettledMinor: 100_00,
+        refundStatus: { in: ["pending", "manual", "manual_pending", "unverified"] },
+      },
+      data: { refundedMinor: 100_00, updatedAt: expect.any(Date) },
     });
   });
 

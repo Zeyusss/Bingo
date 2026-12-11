@@ -305,14 +305,56 @@ describe("closing a lost chargeback", () => {
     // Nothing settled here, so the recorded figure comes down to zero with the reservation.
     expect(row.refundedMinor).toBe(0);
     expect(row.refundStatus).toBeNull();
-    // The release asked for a holding state, not for the value it read.
+    // The release asked for a holding state, not for the value it read. It writes the floored
+    // figure as an absolute number rather than a decrement, so the where has to pin both
+    // numbers it was priced from - the committed figure and the settled marker.
     const release = db.orders.updateMany.mock.calls
       .map((c: any[]) => c[0])
-      .find((args: any) => args?.data?.refundedMinor && typeof args.data.refundedMinor === "object");
+      .find((args: any) => args?.where?.refundStatus && typeof args.data?.refundedMinor === "number");
     expect(release).toBeDefined();
+    expect(release.data.refundedMinor).toBe(0);
+    // An absent marker is pinned as the two-arm OR every optional column filter uses, so the
+    // release cannot floor against a marker written between the read and the write.
+    expect(release.where.OR).toEqual([
+      { refundSettledMinor: null },
+      { refundSettledMinor: { isSet: false } },
+    ]);
     expect(release.where.refundStatus).toEqual({
       in: ["pending", "manual", "manual_pending", "unverified"],
     });
+  });
+
+  it("keeps the committed figure at money that already moved", async () => {
+    // A marker-only row: a provider settlement raised refundSettledMinor without raising
+    // refundedMinor (orders.ts:2553-2582). A case decision then reserved 40.00 on it, and the
+    // row records the marker that decision was priced from as its base. The release is priced
+    // as owed minus what settled since the base, which here is the whole 40.00 - so without a
+    // floor it takes the committed figure to zero while 100.00 has actually moved.
+    const row: any = lostChargebackOrder({
+      refundedMinor: 4000,
+      refundStatus: "manual_pending",
+      refundOwedMinor: 4000,
+      refundSettledMinor: 10000,
+      refundSettledBaseMinor: 10000,
+    });
+    db.orders.updateMany.mockImplementation(async ({ data }: any) => {
+      for (const [key, value] of Object.entries(data ?? {})) {
+        const step = value as any;
+        if (step && typeof step === "object" && "decrement" in step) {
+          row[key] = Math.max(0, Number(row[key] ?? 0) - Number(step.decrement));
+          continue;
+        }
+        row[key] = value;
+      }
+      return { count: 1 };
+    });
+
+    const { res } = await call(undefined, row);
+
+    expect(statusOf(res)).toBe(200);
+    // The marker, not the marker minus the base and not zero: money that moved is not
+    // releasable, which is the same floor the settle's own write carries.
+    expect(row.refundedMinor).toBe(10000);
   });
 
   it("clears the hand-refund notice stamp when the close abandons a manual_pending refund", async () => {
