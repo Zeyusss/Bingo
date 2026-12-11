@@ -101,3 +101,25 @@ it("says the same thing about an order nothing happened to", async () => {
   expect(screen.getByText("Refunded:")).toBeTruthy();
   expect(screen.getByText("None recorded")).toBeTruthy();
 });
+
+it("names the case when the case is the only evidence the order has", async () => {
+  // The shape order #374892 was opened for: no refund status, no figure, no chargeback -
+  // and a case on the order that reads refunded. The header used to draw no refund row at
+  // all here and call the order "Total Paid", while the panel below it said the refund
+  // could not be priced. The word names where the evidence is and claims nothing more.
+  await renderHeader(order({ refundCaseStatus: "refunded" }));
+  expect(screen.getByText("Order total:")).toBeTruthy();
+  expect(screen.queryByText("Total Paid:")).toBeNull();
+  expect(screen.getByText("Refund:")).toBeTruthy();
+  expect(screen.getByText("Refund issued (case on this order)")).toBeTruthy();
+  // The case says nothing about a figure, and the row does not invent one.
+  expect(screen.getByText("None recorded")).toBeTruthy();
+});
+
+it("says nothing about a case when the case read answered nothing", async () => {
+  // A 404 (no case) and a failed case read both arrive as a null field, so the card falls
+  // back to the order's own row rather than claiming the case is silent.
+  await renderHeader(order());
+  expect(screen.getByText("Total Paid:")).toBeTruthy();
+  expect(screen.queryByText(/case on this order/)).toBeNull();
+});

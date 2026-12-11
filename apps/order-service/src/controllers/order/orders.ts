@@ -4116,23 +4116,31 @@ export const getOrderDetails = async (
     // card, and whether a provider refund failed while the order still reads Paid
     // with no refund line at all. Read here, beside the order, because the buyer's
     // page renders both from this response.
-    const [refundLedgerRow, refundCase] =
+    // The case is read for the admin as well, and for a different reason: a refund
+    // recorded through a case writes the case and not the order's refund status
+    // (case-decision.ts:936), so the admin header can hold a case that reads refunded
+    // over an order row that carries nothing. Without this the header states the
+    // order's silence as if it were the whole truth, while the panel below it says
+    // the refund cannot be priced. The ledger row stays the buyer's: it is how the
+    // buyer's page names cash, and the admin reads the order's own money fields.
+    const [refundLedgerRow, refundCase] = await Promise.all([
       audience === "buyer"
-        ? await Promise.all([
-            prisma.ledger_entries.findFirst({
-              where: { orderId, entryType: "cod_settlement" },
-              select: { id: true },
-            }),
-            prisma.order_cases.findFirst({
-              where: { orderId },
-              orderBy: { openedAt: "desc" },
-              // The decision as well as the refund status: a case decided with no
-              // refund writes nothing on the order, so the buyer's page had no way
-              // to know the question had been answered at all.
-              select: { refundStatus: true, decisionOutcome: true, decidedAt: true, reasonCode: true },
-            }),
-          ])
-        : [null, null];
+        ? prisma.ledger_entries.findFirst({
+            where: { orderId, entryType: "cod_settlement" },
+            select: { id: true },
+          })
+        : Promise.resolve(null),
+      audience === "buyer" || audience === "admin"
+        ? prisma.order_cases.findFirst({
+            where: { orderId },
+            orderBy: { openedAt: "desc" },
+            // The decision as well as the refund status: a case decided with no
+            // refund writes nothing on the order, so the buyer's page had no way
+            // to know the question had been answered at all.
+            select: { refundStatus: true, decisionOutcome: true, decidedAt: true, reasonCode: true },
+          })
+        : Promise.resolve(null),
+    ]);
 
     // The snapshot is a Json blob written at checkout: it is narrowed the same
     // way the address row is, so the fallback cannot carry more than the row.
@@ -4245,6 +4253,13 @@ export const getOrderDetails = async (
             }
           : {}),
         ...(audience === "admin" ? { user: pickAdminDetailBuyer(adminBuyer) } : {}),
+        // The case's own refund state, admin only, because the admin header has to say
+        // where its evidence is: an order refunded through a case carries no refund
+        // status of its own, so without this the header reads as an untouched order.
+        // Null when there is no case and null when the case could not be read - the
+        // card falls back to the order's own row either way and says nothing about a
+        // case, which is the only claim it can support.
+        ...(audience === "admin" ? { refundCaseStatus: refundCase?.refundStatus ?? null } : {}),
         // The shop's name, beside the buyer's, for the same reason: the page has to say
         // whose order this is. Picked through ORDER_ADMIN_SHOP_VIEW, the view the admin
         // order list reads at orderAdminShopSelect, so the list and the detail cannot

@@ -58,6 +58,12 @@ interface Order {
   shop?: { id?: string | null; name?: string | null } | null;
   // A refunded order has had the money taken back, so it is not paid either.
   refundStatus?: string | null;
+  // The refund state of the case on this order, from the admin detail read. The case is
+  // where a refund recorded through it lives: a decision writes no order status
+  // (case-decision.ts:936), so this is the only field that can say a case reads refunded
+  // over an order row that carries nothing. Null when there is no case, and null when the
+  // case could not be read - the card says nothing about a case in either.
+  refundCaseStatus?: string | null;
   // What a refund committed, in minor units (row 1354). The state word says a refund
   // happened; this says how much of the order came back, so a half refund stops
   // reading like a full one beside the same gross total.
@@ -96,15 +102,27 @@ const Page = () => {
     Boolean(order?.refundStatus) ||
     Boolean(order?.chargebackLostAt) ||
     Number(order?.refundedMinor ?? 0) > 0;
-  // Paid is the only status that has had the money, and a refunded order has had
-  // it taken back, so neither a cash order waiting for the cash nor a refunded
-  // one may wear the word. Same rule as the seller and buyer pages.
-  const paid = order?.status === 'Paid' && !refundOnRecord;
   const couponUsed = order ? orderCouponUsedLabel(order.couponCode, order.couponCodeUsed, order.createdAt) : null;
   // Row 1360: the refund state the payload already carries, in the buyer's own words.
   // Nothing moves an order off Paid when it is refunded, so the status line alone left
   // an admin unable to tell a refunded order from a paid one from a charged-back one.
   const refundWord = order ? adminRefundStateWord(order.refundStatus, order.chargebackLostAt) : null;
+  // The case's word, when the order's row has none. It names where the evidence is and
+  // says no more than that: the case reads refunded, which is the case's state, not a
+  // figure and not a claim that money moved. A case decided with nothing settled still
+  // reads this way, and the Refunded row below is what says whether a figure is on record.
+  const refundCaseWord =
+    !refundWord && order?.refundCaseStatus
+      ? `${adminRefundStateWord(order.refundCaseStatus)} (case on this order)`
+      : null;
+  // Paid is the only status that has had the money, and a refunded order has had it taken
+  // back, so neither a cash order waiting for the cash nor a refunded one may wear the
+  // word. Same rule as the seller and buyer pages. The case is part of the label for the
+  // same reason it is part of the row: a card that says "Total Paid" over a row reading
+  // "refund issued (case on this order)" is arguing with itself, and "Order total" makes
+  // no claim about where the money ended up - the honest label while the case is the only
+  // thing that has spoken.
+  const paid = order?.status === 'Paid' && !refundOnRecord && !refundCaseWord;
   const [loading, setLoading] = useState(true);
   const [updating, setUpdating] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -325,7 +343,7 @@ const Page = () => {
                 <span className='font-semibold text-gray-300'>{paid ? 'Total Paid:' : 'Order total:'}</span>
                 <span className='font-bold text-blue-400'>{formatEgp(order.total)}</span>
               </div>
-              {refundOnRecord && (
+              {(refundOnRecord || refundCaseWord) && (
                 // The word, not the money: the amounts are their own row. Yellow is the
                 // colour this card already uses for the status that is not the good case
                 // (a refunded order's "Paid"), and green here would say the shop kept it.
@@ -338,7 +356,7 @@ const Page = () => {
                 <div className="flex items-start gap-2">
                   <span className='font-semibold text-gray-300'>Refund:</span>
                   <span className='font-bold text-yellow-400'>
-                    {refundWord ?? "not recorded on the order"}
+                    {refundWord ?? refundCaseWord ?? "not recorded on the order"}
                   </span>
                 </div>
               )}

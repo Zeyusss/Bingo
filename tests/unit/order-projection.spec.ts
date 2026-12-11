@@ -554,8 +554,13 @@ describe("the order an admin gets", () => {
     // - `shop`: the page named the buyer and never named the shop, so a person arriving from
     //   a queue row could not tell whose order it was. The seller is the shop, so this is
     //   the admin detail's own field and the seller's payload does not gain it.
+    // - `refundCaseStatus`: the refund state of the case on the order. A decision writes no
+    //   order status (case-decision.ts:936), so an order refunded through a case carries
+    //   nothing here and the header read as untouched while the case panel on the same page
+    //   said the refund could not be priced. Admin only: it is the operator's view of a case
+    //   that the buyer's own page describes in its own words.
     expect(Object.keys(order).sort()).toEqual(
-      [...STAFF_KEYS, ...ADMIN_REFUND_KEYS, "couponCodeUsed", "user", "shop"].sort(),
+      [...STAFF_KEYS, ...ADMIN_REFUND_KEYS, "couponCodeUsed", "user", "shop", "refundCaseStatus"].sort(),
     );
     expect(order.items[0]).not.toHaveProperty("personalizationData");
   });
