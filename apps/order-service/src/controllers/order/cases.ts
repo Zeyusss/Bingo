@@ -1578,7 +1578,24 @@ export const reopenCase = async (req: Request, res: Response, next: NextFunction
           amountMinor: Math.round(Number(orderCase.decisionAmountMinor)),
         });
         if (!released.ok && released.reason === "conflict") {
-          throw Object.assign(new Error("the order's refunded total moved while releasing the reservation"), { code: "P2034" });
+          // The release is a compare-and-set on the figure and the status the transaction
+          // read, so a conflict means the row is no longer the one this case recorded: its
+          // refund status is not a state a reservation sits in. That is a refusal an operator
+          // can act on, not a write conflict to throw through to next(): the admin read a case
+          // that says the order is holding their decision's amount, and the order no longer
+          // agrees.
+          //
+          // It leaves as the same refusal the clear below raises when it misses, and it names
+          // the status the release actually read, because that status is the whole of the
+          // condition: the figure half compares the Int it read with the integer it rounds to,
+          // so through this app it cannot miss. One condition, one sentence - the operator
+          // reads which status stopped it either way.
+          throw Object.assign(
+            new Error(
+              `order ${orderCase.orderId} holds refund status ${released.refundStatus ?? "unset"} instead of the manual_pending this case owns`,
+            ),
+            { code: "CASE_ORDER_MOVED", orderRefundStatus: released.refundStatus ?? null },
+          );
         }
         if (!released.ok) {
           // The reservation could not come back off, so the reopen does not happen.
@@ -1587,7 +1604,7 @@ export const reopenCase = async (req: Request, res: Response, next: NextFunction
           // while the order still carried the reservation. The next reopen of that
           // case then computed the amount it holds as zero against a refundedMinor
           // that still counted the hold, and was refused for money that never left -
-          // and reopen is the only caller of releaseRefundedMinor, so no route could
+          // and the only release there was sat behind this refusal, so no route could
           // ever take the hold off. A refusal whose advice nothing can carry out is
           // worse than the refusal itself: this one fails closed, and the admin is
           // told the reservation is what stopped it.
@@ -1753,6 +1770,11 @@ export const reopenCase = async (req: Request, res: Response, next: NextFunction
       );
     }
     if (error?.code === "CASE_ORDER_MOVED") {
+      // One sentence, and two policies behind it. The clear below treats a row with no status
+      // as the benign miss it was written for and does not throw; the release refuses on it,
+      // because a reservation it cannot see the state of is not one to take money off. So a
+      // case whose order carries no status reads "(it reads \"unset\")" here. That asymmetry is
+      // deliberate and the refusal is the safe half of it, not an oversight.
       return sendApiError(
         res,
         409,

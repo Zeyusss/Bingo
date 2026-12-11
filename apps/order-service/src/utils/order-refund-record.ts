@@ -361,7 +361,15 @@ export const releaseRefundedMinor = async (input: {
   tx: any;
   orderId: string;
   amountMinor: number;
-}): Promise<{ ok: true; refundedTotal: number } | { ok: false; reason: "nothing_to_release" | "conflict" }> => {
+}): Promise<
+  | { ok: true; refundedTotal: number }
+  | { ok: false; reason: "nothing_to_release" }
+  // The status the release read, so the caller's refusal can name it: the write below is a
+  // compare-and-set on that status, and a conflict means the row is not in a state a
+  // reservation sits in. That status is the whole of the condition - the figure half compares
+  // the Int it read with the integer it rounds to, so through Prisma that half cannot miss.
+  | { ok: false; reason: "conflict"; refundStatus: string | null }
+> => {
   // The settled marker is deliberately not read here and not written below: a released
   // reservation is money that never moved, so the committed figure comes back off and the
   // settled one is untouched. Touching it would subtract a refund that no revenue figure
@@ -388,7 +396,12 @@ export const releaseRefundedMinor = async (input: {
     },
     data: { refundedMinor: { decrement: input.amountMinor }, updatedAt: new Date() },
   });
-  if (written?.count === 0) return { ok: false, reason: "conflict" };
+  // A conflict can only be the status arm in practice. The figure arm compares an Int with the
+  // integer it rounds to, so it misses only for a stored value that is not a whole number -
+  // and through Prisma that row cannot be written at all: a raw insert of 3000.5 is data
+  // corruption, not a state this app produces. That is why the caller's sentence names the
+  // status the row carries and not the figure, and why the figure is not added to this return.
+  if (written?.count === 0) return { ok: false, reason: "conflict", refundStatus: fresh?.refundStatus ?? null };
   return { ok: true, refundedTotal: recorded - input.amountMinor };
 };
 

@@ -125,6 +125,81 @@ describe("reopening a cash case", () => {
     expect(r.json.mock.calls[0][0]).not.toHaveProperty("reopened");
   });
 
+  it("refuses the reopen on an order whose refund has already gone back", async () => {
+    // Row 2035, seen from this caller. A case can still read manual_pending while the order
+    // has moved on, and the refusal happens before any release is attempted: an order whose
+    // refund already went back is not one a case can be reopened against.
+    prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: 30_00, refundStatus: "refunded" });
+
+    const r = res();
+    const next = jest.fn();
+    await reopenCase({ params: { id: "case-1" }, user: { id: "admin-1" }, body: {} } as any, r, next);
+
+    expect(r.status).toHaveBeenCalledWith(409);
+    expect(r.json.mock.calls[0][0].message).toContain("Money has already gone back on this order");
+    expect(next).not.toHaveBeenCalled();
+    // Nothing was attempted against the order's figure and nothing of the reopen stands.
+    expect(prisma.__tx.orders.updateMany).not.toHaveBeenCalled();
+    expect(prisma.__tx.order_cases.updateMany).not.toHaveBeenCalled();
+    expect(
+      prisma.__tx.case_events.create.mock.calls.filter(([arg]: any) => arg?.data?.kind === "reopened"),
+    ).toHaveLength(0);
+  });
+
+  it("refuses the reopen when the release cannot match the order's status", async () => {
+    // The other half, and it reads differently to the operator. A row stamped "disputed", or
+    // one whose status was cleared, passes the refusal above and reaches the release - the
+    // case is still manual_pending, so this route tries to take its reservation back off. The
+    // clause asks the order's status, the row is not in a holding state, the write matches
+    // nothing, and the helper answers conflict.
+    //
+    // The conflict is the route's own refusal: an operator told "reload and check" can act,
+    // where an error thrown through next() is a broken money flow. It leaves as the same
+    // refusal the clear raises when it misses, and it names the status the release read,
+    // because that status is the whole of the release's condition - the figure half compares
+    // the Int it read with the integer it rounds to, so it cannot miss through this app. The
+    // other refusal above keeps its own wording: there the money already went back.
+    for (const orderStatus of ["disputed", null]) {
+      jest.clearAllMocks();
+      prisma.order_cases.findUnique.mockResolvedValue({ ...decidedCashCase });
+      prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: 30_00, refundStatus: orderStatus });
+      prisma.__tx.orders.updateMany.mockResolvedValue({ count: 0 });
+      prisma.__tx.order_cases.updateMany.mockResolvedValue({ count: 1 });
+
+      const r = res();
+      const next = jest.fn();
+      await reopenCase(
+        { params: { id: "case-1" }, user: { id: "admin-1" }, body: {} } as any,
+        r,
+        next,
+      );
+
+      expect({ orderStatus, status: r.status.mock.calls[0]?.[0] }).toEqual({ orderStatus, status: 409 });
+      expect({
+        orderStatus,
+        message: String(r.json.mock.calls[0]?.[0]?.message ?? ""),
+      }).toEqual({
+        orderStatus,
+        message: `This order's refund is no longer the one this case is holding (it reads "${orderStatus ?? "unset"}"), so the case was not reopened and nothing was changed. Check the order's refund before trying again.`,
+      });
+      expect(next).not.toHaveBeenCalled();
+      // The case row is untouched: no reopen, no cleared reservation on a row that still
+      // counts it.
+      expect(prisma.__tx.order_cases.updateMany).not.toHaveBeenCalled();
+      expect(
+        prisma.__tx.case_events.create.mock.calls.filter(([arg]: any) => arg?.data?.kind === "reopened"),
+      ).toHaveLength(0);
+      // And the write that refused asked for a holding state.
+      const release = prisma.__tx.orders.updateMany.mock.calls
+        .map(([arg]: any[]) => arg)
+        .filter((arg: any) => "refundedMinor" in (arg?.data ?? {}));
+      expect(release).toHaveLength(1);
+      expect(release[0].where.refundStatus).toEqual({
+        in: ["pending", "manual", "manual_pending", "unverified"],
+      });
+    }
+  });
+
   it("still reopens when the order carries no refund at all", async () => {
     // A decision that refunded nothing never put a refund on the order, so the
     // queue clear has nothing to match. That miss is not the dangerous one: the

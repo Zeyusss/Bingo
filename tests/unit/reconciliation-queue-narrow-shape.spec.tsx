@@ -127,6 +127,60 @@ it("lays a row out as a card, with the order and its money on the headline", asy
   expect(placed(cells[6])).toEqual([`${NARROW}:col-span-2`, `${NARROW}:row-start-4`]); // action
 });
 
+it("bounds the shop's track, so a long name wraps instead of taking the card", async () => {
+  // The band's own numbers were read against one shop name and one buyer name, and they held
+  // only for those: at a 1024 viewport a 632px card gave the second track 554px to an
+  // 81-character shop name and left 30 for a column that needs 120, and a 60-character name
+  // spilled from a 568px card. A seller-supplied name is unbounded, so a breakpoint chosen
+  // against a name only moves the failure to a longer one. The bound belongs on the track.
+  //
+  // jsdom measures nothing, so what is pinned here is the mechanism that makes the invariant
+  // hold for any name: the second track cannot grow past 40% of the card and its floor is the
+  // column's own min-content, so the figure - which cannot break - is never squeezed, while
+  // both names wrap inside whatever the track gives them. The measured check is the rendered
+  // set at 1440, 1439, 1024, 960, 920, 900, 899 and 632 - the media-query boundary on both
+  // sides, two widths inside the band, the last two-column width, the first stacked one, and
+  // the narrowest screen the queue is used on. tests/ui/queue-widths.mjs measures the same
+  // eight, and each one costs a read of a route that allows twenty a minute.
+  for (const nameLength of [60, 81, 200]) {
+    respondWith([
+      row({
+        shop: { id: "s1", name: "S".repeat(nameLength) },
+        user: { id: "u1", name: "B".repeat(nameLength) },
+      }),
+    ]);
+    render(<ReconciliationQueuePage />);
+    const { tr, cells } = await drawn();
+
+    expect({ nameLength, tracks: classes(tr).filter((name) => name.includes("grid-cols-[")) }).toEqual({
+      nameLength,
+      tracks: [`${NARROW}:grid-cols-[minmax(0,1fr)_minmax(min-content,40%)]`],
+    });
+    // Both names break inside their track. Without that, the track's floor is the longest
+    // unbroken run, which is how a 200-character name took the card.
+    for (const [what, cell] of [
+      ["shop", cells[2]],
+      ["buyer", cells[1]],
+    ] as const) {
+      expect({ nameLength, what, wraps: classes(cell).includes("[overflow-wrap:anywhere]") }).toEqual({
+        nameLength,
+        what,
+        wraps: true,
+      });
+    }
+    // A wrapped name is a paragraph, and a right-aligned ragged paragraph is the worst form
+    // of one: at a 1024 viewport the 196-character name read as six right-aligned lines while
+    // the left half of the card held one line of buyer and one of method. It is left-aligned
+    // in the band, the way it already was below it.
+    expect({
+      nameLength,
+      aligned: classes(cells[2]).filter((name) => name.endsWith(":text-left") || name.endsWith(":text-right")),
+    }).toEqual({ nameLength, aligned: [`${NARROW}:text-left`, "max-[899px]:text-left"] });
+    cleanup();
+    jest.clearAllMocks();
+  }
+});
+
 it("stacks to one column below 900, where a label and a value cannot share a line", async () => {
   // Row 1260, the second band. The two-column card above 900 is 493px or wider; below it the
   // card shrinks toward 225px at a 632 viewport, and two columns stop fitting. Measured on the
@@ -135,7 +189,9 @@ it("stacks to one column below 900, where a label and a value cannot share a lin
   // boxes - "Buyer" and the shop's name printed on top of each other, "Method" over "Waiting 3 h",
   // and the order id over the amount. The band is measured, not chosen: the two columns are clean
   // at a 480px card and the shop cell still spills at 400, so one column from a 899 viewport down,
-  // where the card is 492px.
+  // where the card is 492px. That measurement was made against one shop name, so it decides
+  // this band only; the two-column band above it is held for any name by the bounded track
+  // pinned in the case before this one.
   respondWith([row()]);
   render(<ReconciliationQueuePage />);
   const { tr, cells } = await drawn();

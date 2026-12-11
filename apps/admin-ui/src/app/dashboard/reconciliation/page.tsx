@@ -549,7 +549,7 @@ const ReconciliationQueuePage = () => {
                   rows.map((row) => (
                     <tr
                       key={row.id}
-                      className="max-[1439px]:mb-3 max-[1439px]:grid max-[1439px]:grid-cols-[minmax(0,1fr)_auto] max-[899px]:grid-cols-1 max-[1439px]:gap-x-4 max-[1439px]:gap-y-1 max-[1439px]:rounded-xl max-[1439px]:border max-[1439px]:border-gray-200 max-[1439px]:bg-white max-[1439px]:p-4"
+                      className="max-[1439px]:mb-3 max-[1439px]:grid max-[1439px]:grid-cols-[minmax(0,1fr)_minmax(min-content,40%)] max-[899px]:grid-cols-1 max-[1439px]:gap-x-4 max-[1439px]:gap-y-1 max-[1439px]:rounded-xl max-[1439px]:border max-[1439px]:border-gray-200 max-[1439px]:bg-white max-[1439px]:p-4"
                     >
                       <td className="px-4 py-3 max-[1439px]:col-start-1 max-[1439px]:row-start-1 max-[1439px]:px-0 max-[1439px]:py-0 max-[899px]:row-auto">
                         {/* The order id is the way to see what happened to the money,
@@ -594,7 +594,7 @@ const ReconciliationQueuePage = () => {
                           clips, and the row is as tall as the action sentence already
                           made it. "No buyer" still says what it always said. */}
                       <td
-                        className="min-w-[8rem] px-4 py-3 max-[1439px]:col-start-1 max-[1439px]:row-start-2 max-[1439px]:min-w-0 max-[1439px]:px-0 max-[1439px]:py-0 max-[1439px]:text-xs max-[1439px]:before:mr-1 max-[1439px]:before:text-gray-500 max-[1439px]:before:content-['Buyer'] max-[899px]:row-auto"
+                        className="min-w-[8rem] px-4 py-3 [overflow-wrap:anywhere] max-[1439px]:col-start-1 max-[1439px]:row-start-2 max-[1439px]:min-w-0 max-[1439px]:px-0 max-[1439px]:py-0 max-[1439px]:text-xs max-[1439px]:before:mr-1 max-[1439px]:before:text-gray-500 max-[1439px]:before:content-['Buyer'] max-[899px]:row-auto"
                         title={row.user?.name ?? "No buyer"}
                       >
                         {row.user?.name ?? "No buyer"}
@@ -602,7 +602,7 @@ const ReconciliationQueuePage = () => {
                       {/* The shop's name wraps for the same reason the buyer's does; the
                           whole name is still on hover for a name that runs to five lines. */}
                       <td
-                        className="min-w-[8rem] px-4 py-3 max-[1439px]:col-start-2 max-[1439px]:row-start-2 max-[1439px]:min-w-0 max-[1439px]:px-0 max-[1439px]:py-0 max-[1439px]:text-right max-[1439px]:text-xs max-[1439px]:before:mr-1 max-[1439px]:before:text-gray-500 max-[1439px]:before:content-['Shop'] max-[899px]:col-start-1 max-[899px]:row-auto max-[899px]:text-left"
+                        className="min-w-[8rem] px-4 py-3 [overflow-wrap:anywhere] max-[1439px]:col-start-2 max-[1439px]:row-start-2 max-[1439px]:min-w-0 max-[1439px]:px-0 max-[1439px]:py-0 max-[1439px]:text-left max-[1439px]:text-xs max-[1439px]:before:mr-1 max-[1439px]:before:text-gray-500 max-[1439px]:before:content-['Shop'] max-[899px]:col-start-1 max-[899px]:row-auto max-[899px]:text-left"
                         title={row.shop?.name ?? ""}
                       >
                         {row.shop?.name ?? "-"}

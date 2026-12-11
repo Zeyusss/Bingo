@@ -290,6 +290,11 @@ jobs:
       - name: Run browser click flows (fails the job when a flow breaks)
         run: node tests/ui/click-flows.mjs
 
+      - name: Measure the reconciliation queue's card at the widths it covers
+        # The unit spec can only pin the classes; this reads the rendered boxes. It runs
+        # before the screenshot pass so a clipped cell fails the job, not a review.
+        run: node tests/ui/queue-widths.mjs
+
       - name: Run browser checks
         if: always()
         run: node tests/ui/ui.mjs

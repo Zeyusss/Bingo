@@ -97,7 +97,9 @@ describe("releaseRefundedMinor", () => {
   it("reports a lost race so the caller can retry rather than assume it released", async () => {
     const tx = txWith(80_00, 0);
     const result = await releaseRefundedMinor({ tx, orderId: "order-1", amountMinor: 30_00 });
-    expect(result).toEqual({ ok: false, reason: "conflict" });
+    // The status the release read travels with the refusal, so the caller's sentence can
+    // name what the row carries instead of the caller guessing at it.
+    expect(result).toEqual({ ok: false, reason: "conflict", refundStatus: "manual_pending" });
   });
 });
 
