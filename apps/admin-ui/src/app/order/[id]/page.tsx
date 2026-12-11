@@ -106,7 +106,11 @@ const Page = () => {
   const refundOnRecord =
     Boolean(order?.refundStatus) ||
     Boolean(order?.chargebackLostAt) ||
-    Number(order?.refundedMinor ?? 0) > 0;
+    Number(order?.refundedMinor ?? 0) > 0 ||
+    // Money that moved is evidence too: the card prices its verdict from this figure
+    // (netRevenueOf), so a row where it is the only thing on record must not price a figure
+    // the card refuses to acknowledge with a row.
+    Number(order?.refundSettledMinor ?? 0) > 0;
   const couponUsed = order ? orderCouponUsedLabel(order.couponCode, order.couponCodeUsed, order.createdAt) : null;
   // Row 1360: the refund state the payload already carries, in the buyer's own words.
   // Nothing moves an order off Paid when it is refunded, so the status line alone left
@@ -383,7 +387,7 @@ const Page = () => {
                 // the figure is the order's, the word is the state, and a reader looking
                 // for one should not have to read the other. Drawn for every order, because
                 // a row that disappears is indistinguishable from an order where nothing
-                // came back; "None recorded" is the answer for both, and it is the true one.
+                // came back; "None recorded on the order" is the answer for both, and it is the true one.
                 <div className="flex items-start gap-2">
                   <span className='font-semibold text-gray-300'>Refunded:</span>
                   <span className='font-bold text-yellow-400'>
@@ -394,7 +398,7 @@ const Page = () => {
                         // says which of the two figures it is printing, because "Refunded"
                         // over a settled-only row would otherwise read as the commitment.
                         ? `${formatEgp(order.refundSettledMinor / 100)} (settled)`
-                        : "None recorded"}
+                        : "None recorded on the order"}
                   </span>
                 </div>
               )}

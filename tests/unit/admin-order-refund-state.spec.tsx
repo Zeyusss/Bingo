@@ -162,10 +162,10 @@ describe("the admin order detail prints what a refund committed", () => {
     // an order where nothing came back - the admin reads the same silence either way. It
     // says which one it is instead: no figure, and no figure invented from the total.
     await mountWith({ refundStatus: "pending" });
-    expect(amountRow()!.amount.textContent).toBe("None recorded");
+    expect(amountRow()!.amount.textContent).toBe("None recorded on the order");
     cleanup();
     await mountWith({ refundStatus: "refunded", refundedMinor: 0 });
-    expect(amountRow()!.amount.textContent).toBe("None recorded");
+    expect(amountRow()!.amount.textContent).toBe("None recorded on the order");
   });
 
   it("prints the loss word and no amount on a lost chargeback", async () => {
@@ -175,7 +175,7 @@ describe("the admin order detail prints what a refund committed", () => {
     // row says so in words rather than disappearing, the same rule the case above reads.
     await mountWith({ refundStatus: null, chargebackLostAt: "2026-12-04T09:00:00Z" });
     expect(refundRow()!.word.textContent).toBe("Chargeback lost");
-    expect(amountRow()!.amount.textContent).toBe("None recorded");
+    expect(amountRow()!.amount.textContent).toBe("None recorded on the order");
   });
 });
 

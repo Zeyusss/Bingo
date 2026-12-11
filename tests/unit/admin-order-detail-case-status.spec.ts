@@ -87,13 +87,47 @@ it("carries the case's refund state to the admin", async () => {
   expect(res.json.mock.calls[0][0].order.refundCaseStatus).toBe("refunded");
 });
 
-it("reads the case for the admin, and asks for the four fields it already asked for", async () => {
+it("asks for the case carrying the refund evidence, not the newest one", async () => {
   await run("admin");
+  // The admin's question is "where is this refund's evidence", so the read filters to a case
+  // with a refund status and takes the most recently decided. The buyer's question is "has
+  // this been answered", which is why that arm keeps the newest case by openedAt.
   expect(db.order_cases.findFirst).toHaveBeenCalledWith({
-    where: { orderId: oid },
-    orderBy: { openedAt: "desc" },
+    where: { orderId: oid, refundStatus: { not: null } },
+    orderBy: { decidedAt: "desc" },
     select: { refundStatus: true, decisionOutcome: true, decidedAt: true, reasonCode: true },
   });
+});
+
+it("answers with the decided case when a newer one is still open", async () => {
+  // Two cases on one order: an older one decided with a refund, a newer one open with no
+  // refund status. The newest-by-openedAt read returned the open one, so the header went
+  // silent on exactly the orders a case is the evidence for. The fake applies the query
+  // rather than recording it, so this pins the selection and not only its shape.
+  const rows = [
+    { refundStatus: "refunded", decisionOutcome: "full_refund", decidedAt: "2026-12-10T09:00:00.000Z", reasonCode: "not_received", openedAt: "2026-12-10T08:00:00.000Z" },
+    { refundStatus: null, decisionOutcome: null, decidedAt: null, reasonCode: null, openedAt: "2026-12-11T09:00:00.000Z" },
+  ];
+  db.order_cases.findFirst.mockImplementation(({ where, orderBy }: any) => {
+    const kept = rows.filter((row) => (where.refundStatus?.not === null ? row.refundStatus !== null : true));
+    const key = Object.keys(orderBy ?? {})[0];
+    const sorted = [...kept].sort((a: any, b: any) => {
+      const av = a[key] ?? "";
+      const bv = b[key] ?? "";
+      return orderBy[key] === "desc" ? String(bv).localeCompare(String(av)) : String(av).localeCompare(String(bv));
+    });
+    return Promise.resolve(sorted[0] ?? null);
+  });
+  const { res } = await run("admin");
+  expect(res.json.mock.calls[0][0].order.refundCaseStatus).toBe("refunded");
+});
+
+it("gives the buyer no case field, and still gives the buyer its own case answers", async () => {
+  const { res } = await run("user");
+  const order = res.json.mock.calls[0][0].order;
+  expect(order).not.toHaveProperty("refundCaseStatus");
+  expect(order).toHaveProperty("refundFailed");
+  expect(order).toHaveProperty("caseDecision");
 });
 
 it("sends nothing of the case's decision, reason or figures with it", async () => {

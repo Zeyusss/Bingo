@@ -4138,7 +4138,7 @@ export const getOrderDetails = async (
             select: { id: true },
           })
         : Promise.resolve(null),
-      audience === "buyer" || audience === "admin"
+      audience === "buyer"
         ? prisma.order_cases.findFirst({
             where: { orderId },
             orderBy: { openedAt: "desc" },
@@ -4147,7 +4147,20 @@ export const getOrderDetails = async (
             // to know the question had been answered at all.
             select: { refundStatus: true, decisionOutcome: true, decidedAt: true, reasonCode: true },
           })
-        : Promise.resolve(null),
+        : audience === "admin"
+          ? prisma.order_cases.findFirst({
+              // Not the newest case: the one carrying the refund evidence. An order with an
+              // older case decided with a refund and a newer case still open answers the
+              // buyer's question with the newer one - "has this been answered" - and the
+              // admin's question with the older one - "where is this refund's evidence".
+              // Taking the newest for the admin returned a case with no refund status and
+              // left the header silent on exactly the orders a case is the evidence for, or
+              // printed another case's state as this order's.
+              where: { orderId, refundStatus: { not: null } },
+              orderBy: { decidedAt: "desc" },
+              select: { refundStatus: true, decisionOutcome: true, decidedAt: true, reasonCode: true },
+            })
+          : Promise.resolve(null),
     ]);
 
     // The snapshot is a Json blob written at checkout: it is narrowed the same

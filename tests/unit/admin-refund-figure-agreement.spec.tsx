@@ -88,7 +88,8 @@ const mountDetail = async (refundedMinor: number | undefined) => {
 };
 
 // The figure the detail prints, or null when it prints none. The row itself is always
-// drawn now - "None recorded" is how the page says the order carries no refunded figure,
+// drawn now - "None recorded on the order" is how the page says the order carries no
+// refunded figure,
 // which is the same answer as printing nothing, said out loud. The pin below is about the
 // figure, not about whether the row exists: WHETHER the row is drawn, and what it says
 // when there is no figure, is pinned in tests/unit/admin-order-header-refund-rows.spec.tsx.
@@ -97,7 +98,7 @@ const mountDetail = async (refundedMinor: number | undefined) => {
 const figurePrinted = () => {
   const label = screen.queryByText("Refunded:");
   const text = label ? (label.parentElement!.children[1] as HTMLElement).textContent : null;
-  return text === "None recorded" ? null : text;
+  return text === "None recorded on the order" ? null : text;
 };
 
 const mountQueue = async (refundedMinor: number | undefined) => {
