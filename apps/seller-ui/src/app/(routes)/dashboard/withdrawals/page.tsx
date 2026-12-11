@@ -501,16 +501,60 @@ export const explainAvailable = (input: {
  * The hold is always stated as its own figure, never as a slice of the shortfall, because a debit
  * landing after a freeze can leave the hold larger than the shortfall itself.
  */
-export const shortfallSentenceOf = (input: { owedMinor: number; heldMinor: number }): string => {
+export const shortfallSentenceOf = (input: {
+  owedMinor: number;
+  heldMinor: number;
+  /**
+   * Reserved refunds: earnings the page has already set aside for refunds that have not finished
+   * processing. They are not part of the shortfall - the money has not left yet - but they are the
+   * second fact a seller needs at the same moment as "you are short", and the branch that used to
+   * carry them cannot render at all while there is a shortfall. So they ride here as their own
+   * clause, in the same shape as the hold's, and the clause is absent when the figure is zero
+   * rather than naming a zero.
+   */
+  reservedMinor?: number;
+}): string => {
   const owed = formatEgp(input.owedMinor / 100);
   const held = formatEgp(input.heldMinor / 100);
+  const reservedMinor = Math.max(0, Math.round(Number(input.reservedMinor ?? 0)));
+  const reserved = formatEgp(reservedMinor / 100);
+  // The refund clause takes its joining word from the branch it lands in. With no hold in front
+  // of it there is nothing for it to be separate from, so it reads "and 200.00 EGP is going
+  // back". Behind a hold it reads "and separately 200.00 EGP", because a hold and a reserved
+  // refund can be the same figure - 200.00 held and 200.00 set aside for refunds is a shape a
+  // seller can be in - and two bare identical amounts joined by "and" read on a skim as one
+  // number said twice or as an error. Not "a further": the sentence opens with the shortfall, so
+  // "a further 200.00" invites the reader to add it to that figure, and in the branch where the
+  // hold is larger than the shortfall the two do not add up to anything. "Separately" says a
+  // second fact rather than more money.
+  const refundsClauseOf = (lead: string): string =>
+    reservedMinor > 0
+      ? `, and ${lead}${reserved} of your earnings is going back to buyers in refunds that have not finished processing`
+      : "";
+  const refundsClause = refundsClauseOf("");
   if (input.heldMinor <= 0) {
-    return `You are ${owed} short: more has come off your balance than your orders have earned. The movements below show where it went. New orders pay that down before anything can be withdrawn.`;
+    // "where it went" is only true when the list below is the whole explanation. A reserved
+    // refund is not a movement - it has not gone anywhere yet - so with that clause in front of
+    // it the same tail points at a list that does not contain the thing the sentence just named.
+    // The tail then says what the list actually is: the rest, the part the sentence did not
+    // account for. Same words as the mixed branch, so the two frames that name a second cause
+    // agree about what sits below them.
+    const tail =
+      reservedMinor > 0 ? "The movements below show the rest." : "The movements below show where it went.";
+    return `You are ${owed} short: more has come off your balance than your orders have earned${refundsClause}. ${tail} New orders pay that down before anything can be withdrawn.`;
   }
   if (input.heldMinor >= input.owedMinor) {
-    return `You are ${owed} short: ${held} of your earnings is on hold while we settle a case on one of your orders, and it comes back if the case goes your way. A hold is not a movement, so it is not in the list below.`;
+    // The closing sentence accounts for every figure the sentence named. The hold is not a
+    // movement, and neither are the reserved refunds - the money has not left yet either - so with
+    // both figures in front of it the tail has to say both, or a seller who looks for the refund
+    // figure in the list below has been told why for one number and not the other.
+    const notAMovement =
+      reservedMinor > 0
+        ? "Neither the hold nor the refund money set aside for buyers is a movement, so neither is in the list below."
+        : "A hold is not a movement, so it is not in the list below.";
+    return `You are ${owed} short: ${held} of your earnings is on hold while we settle a case on one of your orders, and it comes back if the case goes your way${refundsClauseOf("separately ")}. ${notAMovement}`;
   }
-  return `You are ${owed} short: more has come off your balance than your orders have earned, and ${held} of your earnings is on hold while we settle a case on one of your orders. The movements below show the rest, and the held part comes back if the case goes your way.`;
+  return `You are ${owed} short: more has come off your balance than your orders have earned, and ${held} of your earnings is on hold while we settle a case on one of your orders${refundsClauseOf("separately ")}. The movements below show the rest, and the held part comes back if the case goes your way.`;
 };
 
 // What the closed panel says, and why it is not the route's refusal.
@@ -527,7 +571,10 @@ export const shortfallSentenceOf = (input: { owedMinor: number; heldMinor: numbe
 // exactly everything the seller can take out today - false on a new seller's best day. And
 // "the card above names it when there is any" was false in the shortfall state, where the
 // card's reserved-refund branch is the else of `owedMinor > 0` and so never renders, which is
-// the state where a seller most needs to be told what is outside the number.
+// the state where a seller most needs to be told what is outside the number. The shortfall
+// sentence now carries that figure itself (same file, the cut that reads this comment), so the
+// rejected copy would be true today - and the rule it argues for is why it still is not used:
+// the sentence that describes another element is only as true as that element's next change.
 //
 // So the sentence states a rule about the screen rather than a fact about this account: what
 // the figure is, and which kinds of money are not part of it. A rule holds in every money
@@ -916,7 +963,7 @@ const WithdrawalsPage = () => {
           </div>
           {owedMinor > 0 ? (
             <p className="mt-2 text-sm leading-relaxed text-amber-700">
-              {shortfallSentenceOf({ owedMinor, heldMinor })}
+              {shortfallSentenceOf({ owedMinor, heldMinor, reservedMinor: refundReservedMinor })}
             </p>
           ) : null}
           {owedMinor > 0 ? null : refundReservedMinor > 0 ? (

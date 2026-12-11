@@ -156,10 +156,82 @@ it("names no bucket when every bucket is zero", async () => {
   expect(screen.queryByText(/not released yet/)).toBeNull();
 });
 
-it("keeps the clause off the screen while there is a shortfall to explain", async () => {
-  // A case holds 180.00 against a 200.00 shortfall, so 20.00 came off elsewhere: the hold is
-  // stated as its own figure and the card carries the rest, which is why this fixture needs a
-  // debit row for "the rest" to be a thing the seller can see rather than a phrase.
+// A shortfall and reserved refunds are two facts a seller needs at the same moment: the balance
+// is short, and some of the earnings are on their way back to buyers. The reserved-refund branch
+// is the else of `owedMinor > 0`, so before this the amount could not appear at all while there
+// was a shortfall, and the screen said the category existed while naming nothing.
+it("names the reserved refunds inside the shortfall sentence when nothing is held", async () => {
+  serve({ availableMinor: 0, owedMinor: 20000, refundReservedMinor: 10000 });
+
+  renderPage();
+
+  await waitFor(() => expect(screen.getByText(/200\.00 EGP short/)).toBeTruthy());
+  const shortfall = screen.getByText(/200\.00 EGP short/);
+  // The figure, as its own clause, in the words the grey sentence already used for it.
+  expect(shortfall.textContent).toContain(
+    "100.00 EGP of your earnings is going back to buyers in refunds that have not finished processing",
+  );
+  // The tail has to match what the list below actually holds. A reserved refund is not a
+  // movement, so "where it went" would point at a list that does not contain it.
+  expect(shortfall.textContent).toContain("The movements below show the rest");
+  expect(shortfall.textContent).not.toContain("The movements below show where it went");
+  // One paragraph, not two: the grey sentence that would have said the same thing stays off.
+  expect(screen.queryByText(/processing\. It is not part of the figure above\./)).toBeNull();
+});
+
+it("names the hold and the reserved refunds in the same sentence when both are there", async () => {
+  serve({ availableMinor: 0, owedMinor: 20000, heldMinor: 5000, refundReservedMinor: 10000 });
+
+  renderPage();
+
+  await waitFor(() => expect(screen.getByText(/200\.00 EGP short/)).toBeTruthy());
+  const shortfall = screen.getByText(/200\.00 EGP short/);
+  expect(shortfall.textContent).toContain("50.00 EGP of your earnings is on hold while we settle a case");
+  expect(shortfall.textContent).toContain(
+    "100.00 EGP of your earnings is going back to buyers in refunds that have not finished processing",
+  );
+  expect(shortfall.textContent).toContain("The movements below show the rest");
+});
+
+it("names a hold that is larger than the shortfall, and the refunds, without slicing either", async () => {
+  serve({ availableMinor: 0, owedMinor: 20000, heldMinor: 25000, refundReservedMinor: 10000 });
+
+  renderPage();
+
+  await waitFor(() => expect(screen.getByText(/200\.00 EGP short/)).toBeTruthy());
+  const shortfall = screen.getByText(/200\.00 EGP short/);
+  expect(shortfall.textContent).toContain("250.00 EGP of your earnings is on hold");
+  expect(shortfall.textContent).toContain("100.00 EGP of your earnings is going back to buyers");
+  // Both figures are absent from the list below, so the closing sentence has to account for both.
+  // It used to account for the hold alone, and a seller who went looking for the 100.00 had been
+  // told why for one number and not the other.
+  expect(shortfall.textContent).toContain(
+    "Neither the hold nor the refund money set aside for buyers is a movement, so neither is in the list below",
+  );
+  expect(shortfall.textContent).not.toContain("A hold is not a movement");
+});
+
+it("tells two equal exclusions apart when the hold and the refunds are the same figure", async () => {
+  // 200.00 held and 200.00 reserved is a shape a seller can be in, and the sentence then printed
+  // "200.00 EGP of your earnings is on hold ... and 200.00 EGP of your earnings is going back to
+  // buyers", which on a skim is one number said twice. The second amount is now marked as its own
+  // ("a further") so the seller can see there are two without adding anything up.
+  serve({ availableMinor: 0, owedMinor: 40000, heldMinor: 20000, refundReservedMinor: 20000 });
+
+  renderPage();
+
+  await waitFor(() => expect(screen.getByText(/400\.00 EGP short/)).toBeTruthy());
+  const shortfall = screen.getByText(/400\.00 EGP short/);
+  expect(shortfall.textContent).toContain("200.00 EGP of your earnings is on hold while we settle a case");
+  expect(shortfall.textContent).toContain(
+    "and separately 200.00 EGP of your earnings is going back to buyers in refunds that have not finished processing",
+  );
+  expect(shortfall.textContent).toContain("The movements below show the rest");
+});
+
+it("says nothing about refunds when none are reserved, even with a shortfall", async () => {
+  // A card that starts mentioning zero is worse than one that says nothing: with no reserved
+  // refunds the sentence is exactly the one this page printed before.
   serve({ availableMinor: 0, owedMinor: 20000, heldMinor: 18000 }, [
     { type: "sale_reversal", direction: "debit", amountMinor: 2000, at: "2026-12-08T10:00:00.000Z" },
   ]);
@@ -171,6 +243,7 @@ it("keeps the clause off the screen while there is a shortfall to explain", asyn
   expect(shortfall.textContent).toContain("180.00 EGP of your earnings is on hold while we settle a case");
   expect(shortfall.textContent).toContain("The movements below show the rest");
   expect(shortfall.textContent).not.toContain("A hold is not a movement");
+  expect(shortfall.textContent).not.toContain("going back to buyers");
   // One explanation at a time: the amber sentence carries the hold, so neither grey sentence
   // that used to explain it may appear beside it.
   expect(screen.queryByText(/If the case goes your way, it stops being held/)).toBeNull();
