@@ -369,6 +369,11 @@ describe("closing a lost chargeback", () => {
 
     expect(statusOf(res)).toBe(409);
     expect(bodyOf(res).message).toContain("more than one case");
+    // The count asks for a case that is open OR still holding a reserved refund, so a closed
+    // case with a reservation counts and the sentence cannot say "open". This is the only
+    // assertion on this route's refusal: before it, nothing stood on the narrowness.
+    expect(bodyOf(res).message).toMatch(/a closed case with a reservation counts/i);
+    expect(bodyOf(res).message).not.toMatch(/more than one case open/i);
     // Nothing was written, so a person can settle the other case and come back: no loss, no
     // audit row, no seller debit, and the refund still on the order.
     expect(db.orders.updateMany).not.toHaveBeenCalled();

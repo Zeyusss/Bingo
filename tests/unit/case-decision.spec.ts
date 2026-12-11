@@ -2189,7 +2189,10 @@ describe("a case whose dispute the bank decided against the shop", () => {
     const result = await settleManualRefund({ caseId: "case-1", adminId: "admin-1" });
 
     expect(result).toMatchObject({ ok: false, code: 409, reason: "reservation_not_attributable" });
-    expect(String((result as any).message)).toMatch(/more than one case open/i);
+    // The count asks for a case that is open OR still holding a reserved refund, so a
+    // closed case with a reservation counts. The sentence has to say what it counts:
+    // "more than one case open" was narrower than the guard behind it.
+    expect(String((result as any).message)).toMatch(/a closed case with a reservation counts/i);
     // The question this path asks, not only the answer it was handed: a count mock that
     // answers whatever it is asked cannot see its where change, so emptying either arm
     // of it left this suite green while another case's money could be released as this
@@ -2799,6 +2802,43 @@ describe("a chargeback outranks a refunding decision", () => {
     expect(syncSellerLedgerInTransaction).toHaveBeenCalledWith("order-1", prisma.__tx, {
       refundEventId: "chargeback-lost",
     });
+  });
+
+  it("refuses to release the pooled figure while another case holds money, and says what it counts", async () => {
+    // The third copy of the sentence, and the only one nothing asserted: this arm returns
+    // lostBlock.message, so reverting the wording here left every decideCase spec green.
+    prisma.order_cases.findUnique.mockResolvedValue({
+      ...openCase,
+      status: "open",
+      refundStatus: "manual_pending",
+      decisionAmountMinor: 30_00,
+    });
+    prisma.orders.findUnique.mockResolvedValue({
+      ...order,
+      refundedMinor: 30_00,
+      chargebackLostAt: new Date(),
+      chargebackLostMinor: 80_00,
+    });
+    prisma.__tx.orders.findUnique.mockResolvedValue({
+      refundedMinor: 30_00,
+      refundStatus: "manual_pending",
+    });
+    // Another case on the order is still holding money in the same pooled figure.
+    prisma.__tx.order_cases.count.mockResolvedValueOnce(1);
+    const refund = jest.fn();
+    provider(refund);
+
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+    expect(result).toMatchObject({ ok: false, code: 409, reason: "reservation_not_attributable" });
+    // The count asks for a case that is open OR still holding a reserved refund, so a closed
+    // case with a reservation counts and the sentence cannot say "open".
+    expect(String(result.message)).toMatch(/a closed case with a reservation counts/i);
+    expect(String(result.message)).not.toMatch(/more than one case open/i);
+    // The refusal is a refusal: nothing was written and nothing was sent.
+    expect(prisma.__tx.orders.updateMany).not.toHaveBeenCalled();
+    expect(prisma.__tx.order_cases.update).not.toHaveBeenCalled();
+    expect(refund).not.toHaveBeenCalled();
   });
 
   it("asks the guard again immediately before the provider call, and sends nothing when it landed", async () => {

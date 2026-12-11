@@ -645,7 +645,7 @@ export const settleManualRefund = async (input: {
         refusal = {
           reason: "reservation_not_attributable",
           message:
-            "This order has more than one case open, so the amount it records as refunded cannot be attributed to this one. Nothing was written: releasing it here could take another case's reservation with it. Settle or close the other case first, then close this one.",
+            "This order has more than one case still holding its refund, so the amount it records as refunded cannot be attributed to this one. A case counts whether it is still open or it still has a refund reserved on it, so a closed case with a reservation counts too. Nothing was written: releasing it here could take another case's reservation with it. Settle or close the other case first, then close this one.",
         };
         return;
       }
@@ -1705,7 +1705,7 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
               lostRefusal.current = {
                 reason: "reservation_not_attributable",
                 message:
-                  "This order has more than one case open, so the amount it records as refunded cannot be attributed to this one. Nothing was written: releasing it here could take another case's reservation with it. Settle or close the other case first, then close this one.",
+                  "This order has more than one case still holding its refund, so the amount it records as refunded cannot be attributed to this one. A case counts whether it is still open or it still has a refund reserved on it, so a closed case with a reservation counts too. Nothing was written: releasing it here could take another case's reservation with it. Settle or close the other case first, then close this one.",
               };
               return;
             }

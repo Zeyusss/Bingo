@@ -1205,7 +1205,7 @@ export const closeLostChargeback = async (
       return sendApiError(
         res,
         409,
-        "This order has more than one case open, so the refund figure it records cannot be attributed to this one. Nothing was written: cancelling the queued refund here could take another case's reservation with it. Settle or close the other case first, then record the loss.",
+        "This order has more than one case still holding its refund, so the refund figure it records cannot be attributed to this one. A case counts whether it is still open or it still has a refund reserved on it, so a closed case with a reservation counts too. Nothing was written: cancelling the queued refund here could take another case's money with it. Settle or close the other case first, then record the loss.",
       );
     }
     if (movedOn) {
