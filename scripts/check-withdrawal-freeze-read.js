@@ -22,9 +22,16 @@
 // exemption that grows without anyone deciding to grow it is the defect this file exists to
 // find, one level up.
 //
-// Fail closed. It walks the controller directory and compares the files it read against the
+// Fail closed. It walks apps/order-service/src and compares the files it read against the
 // files on disk; a walk that read nothing is a violation rather than a clean run, because
 // every finding it could report lives in a file it opened.
+//
+// The walk covers the whole service, not one directory, because the caps sums this guard exists
+// to watch are no longer only in the controllers. #1334's ceiling commit d22ab854 moved the
+// per-recipient sum into apps/order-service/src/utils/withdrawal-caps.ts, where a controller-only
+// walk could not see it. The four it newly reached - shop-wallet-figures.ts, withdrawal-caps.ts,
+// withdrawal-commit.ts and withdrawal-decide.ts - are the class this file was written for, and
+// three of them are on the path a payout takes.
 //
 // Run: node scripts/check-withdrawal-freeze-read.js [--json]
 const fs = require("node:fs");
@@ -32,7 +39,7 @@ const path = require("node:path");
 const { stripComments } = require("./lib/strip-comments");
 
 const ROOT = path.resolve(__dirname, "..");
-const SCOPE = "apps/order-service/src/controllers/order";
+const SCOPE = "apps/order-service/src";
 const BUILDER = "unfinishedWithdrawalsWhere(";
 const READ = /withdrawal_requests\s*\.\s*(findMany|findFirst|findUnique|count|aggregate)\s*\(/g;
 
@@ -67,6 +74,30 @@ const ALLOW = [
     exempts: 1,
     reason:
       "the wallet caps subtraction. Same class as the freeze, not a different question: it sums COUNTED_TOWARD_CAPS, so a state nobody has classified is not subtracted and the balance offered is too high. Deferred to row 1207 with the other caps reads, because the safe complement moves the available figure the seller sees",
+  },
+  {
+    match: "apps/order-service/src/utils/shop-wallet-figures.ts:28",
+    exempts: 1,
+    reason:
+      "the admin row's figure for what a shop still holds: it sums COUNTED_TOWARD_CAPS, so a request in a state nobody has classified is not subtracted and the admin reads a balance the seller cannot ask for. Same class as the freeze and the same list, deferred to row 1207 with the other caps reads because the safe complement moves a figure a person reads on a screen",
+  },
+  {
+    match: "apps/order-service/src/utils/withdrawal-caps.ts:73",
+    exempts: 1,
+    reason:
+      "the per-recipient sum the request route refuses on, and the read row 1334 moved out of withdrawals.ts: it builds OPEN_CAP_STATUSES and SETTLED_CAP_STATUSES inline, so a state nobody has classified is counted on neither clock and the recipient's ceiling reads low. This is the read that made this row necessary: the guard walked one directory and could not see it. Deferred to row 1207 with the other caps sums, because the complement has to move across all seven call sites at once",
+  },
+  {
+    match: "apps/order-service/src/utils/withdrawal-commit.ts:134",
+    exempts: 1,
+    reason:
+      "the pending total the commit re-reads inside its own transaction, which is where the cap is actually enforced: it sums COUNTED_TOWARD_CAPS, so a request in an unclassified state is not in the total and a second payout can be committed against money already spoken for. Deferred to row 1207 rather than fixed here for the same reason as the others - one change moves the complement everywhere it is summed",
+  },
+  {
+    match: "apps/order-service/src/utils/withdrawal-decide.ts:174",
+    exempts: 1,
+    reason:
+      "the shop's pending rows read through the decision's transaction before it pays: COUNTED_TOWARD_CAPS again, so an unclassified request is invisible to the affordability question and the payout is priced against a total that is missing it. Deferred to row 1207, which owns the complement for every caps sum",
   },
   {
     match: `${W}/wallet.ts`,

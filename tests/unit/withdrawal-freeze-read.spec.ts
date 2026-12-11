@@ -66,6 +66,14 @@ describe("the withdrawal freeze read guard", () => {
     ).toBe(true);
   });
 
+  it("walks the whole order service, because the caps sums it watches live outside the controllers", () => {
+    // Row 1334 moved the per-recipient caps sum into apps/order-service/src/utils, where a
+    // controller-only walk could not see it - so the guard reported clean while the read it
+    // exists to find sat one directory away. Narrowing SCOPE back reds this line and the four
+    // entries below that name files under src/utils.
+    expect(SCOPE).toBe("apps/order-service/src");
+  });
+
   it("treats a read by id as out of scope, because it has no status set to get wrong", () => {
     const calls = findCalls(
       "x.ts",
