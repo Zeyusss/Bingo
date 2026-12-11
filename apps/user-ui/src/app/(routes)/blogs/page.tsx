@@ -17,6 +17,7 @@ import {
   Linkedin,
   Heart,
 } from "lucide-react";
+import { IMAGE_FALLBACK, onImageError } from "@packages/utils/image-fallback";
 
 
 const formatDate = (dateString: string) => {
@@ -76,11 +77,12 @@ export const BlogCard = React.memo(({ blog }: { blog: Blog }) => {
       <div className="relative overflow-hidden flex-shrink-0">
         <Link href={`/blogs/${blog.id}`} className="block">
           <Image
-            src={blog.coverImage || "/assets/blog-placeholder.png"}
+            src={blog.coverImage || IMAGE_FALLBACK}
             alt={blog.title}
             width={500}
             height={300}
             sizes="(max-width: 768px) 100vw, (max-width: 1200px) 50vw, 33vw"
+            onError={onImageError}
             className="w-full h-52 object-cover transition-transform duration-500 group-hover:scale-110"
           />
         </Link>

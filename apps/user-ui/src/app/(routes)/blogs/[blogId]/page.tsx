@@ -21,6 +21,10 @@ import { toast } from "react-hot-toast";
 import { format } from "date-fns";
 import Link from "next/link";
 import { MessageCircle, Facebook, Twitter, Instagram, Linkedin, Copy, Check } from "lucide-react";
+import { onImageErrorTo } from "@packages/utils/image-fallback";
+
+const DEFAULT_AVATAR = "/assets/default-avatar.svg";
+const onAvatarError = onImageErrorTo(DEFAULT_AVATAR);
 import SafeHtml from "packages/ui/components/safe-html";
 import { pluralise } from "packages/utils/pluralise";
 import { ownsComment } from "../../../../utils/comment-controls";
@@ -188,7 +192,6 @@ const BlogDetailPage = () => {
   };
 
  
-  const defaultAvatar = "/assets/default-avatar.svg";
   
  
   const currentUrl = typeof window !== 'undefined' ? window.location.href : '';
@@ -294,17 +297,12 @@ const BlogDetailPage = () => {
                 <div className="flex flex-wrap items-center justify-center gap-6 text-sm text-gray-600">
                   <div className="flex items-center gap-2">
                     <Image
-                      src={blog.author.shop?.avatar?.url || defaultAvatar}
+                      src={blog.author.shop?.avatar?.url || DEFAULT_AVATAR}
                       alt={blog.author.name}
                       width={32}
                       height={32}
                       className="rounded-full ring-2 ring-orange-100"
-                      onError={(e) => {
-                        const target = e.target as HTMLImageElement;
-                        if (target.src !== defaultAvatar) {
-                          target.src = defaultAvatar;
-                        }
-                      }}
+                      onError={onAvatarError}
                     />
                     <div className="flex flex-col text-left">
                       <span className="font-semibold text-gray-900">
@@ -479,17 +477,12 @@ const BlogDetailPage = () => {
                     {comments.map((comment) => (
                       <div key={comment.id} className="flex items-start space-x-4">
                         <Image
-                          src={comment.user.avatar?.url || defaultAvatar}
+                          src={comment.user.avatar?.url || DEFAULT_AVATAR}
                           alt={comment.user.name}
                           width={40}
                           height={40}
                           className="rounded-full"
-                          onError={(e) => {
-                            const target = e.target as HTMLImageElement;
-                            if (target.src !== defaultAvatar) {
-                              target.src = defaultAvatar;
-                            }
-                          }}
+                          onError={onAvatarError}
                         />
                         <div className="flex-1 min-w-0">
                           {editingCommentId === comment.id ? (

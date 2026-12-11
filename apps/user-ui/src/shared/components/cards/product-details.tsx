@@ -12,6 +12,7 @@ import useLocationTracking from "apps/user-ui/src/hooks/useLocationTracking";
 import axiosInstance from "apps/user-ui/src/utils/axiosInstance";
 import { isProtected } from "apps/user-ui/src/utils/protected";
 import { formatEgp } from "@packages/utils/currency";
+import { IMAGE_FALLBACK, onImageError } from "@packages/utils/image-fallback";
 
 
 
@@ -114,15 +115,12 @@ const ProductDetailsCard = ({
         <div className="flex-1 lg:max-w-lg">
           <div className="w-full aspect-square bg-gray-50 rounded-xl border border-gray-200 flex items-center justify-center overflow-hidden">
             <Image
-              src={data?.images?.[activeImage]?.url || "https://via.placeholder.com/400x400?text=No+Image"}
+              src={data?.images?.[activeImage]?.url || IMAGE_FALLBACK}
               alt={data?.title || "Product image"}
               width={400}
               height={400}
               className="w-full h-full object-contain"
-              onError={(e) => {
-                const target = e.target as HTMLImageElement;
-                target.src = "https://via.placeholder.com/400x400?text=No+Image";
-              }}
+              onError={onImageError}
             />
           </div>
           <div className="flex gap-2 mt-4 flex-wrap justify-center">
@@ -134,15 +132,12 @@ const ProductDetailsCard = ({
                 aria-label={`Show image ${index + 1}`}
               >
                 <Image
-                  src={img?.url || "https://via.placeholder.com/60x60?text=No+Image"}
+                  src={img?.url || IMAGE_FALLBACK}
                   alt={`Thumbnail ${index + 1}`}
                   width={60}
                   height={60}
                   className="rounded-md object-cover w-12 h-12"
-                  onError={(e) => {
-                    const target = e.target as HTMLImageElement;
-                    target.src = "https://via.placeholder.com/60x60?text=No+Image";
-                  }}
+                  onError={onImageError}
                 />
               </button>
             ))}

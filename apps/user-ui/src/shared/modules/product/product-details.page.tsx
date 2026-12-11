@@ -29,6 +29,10 @@ import ProductReviews from "./ProductReviews";
 import { trackEvent } from "../../../utils/trackEvent";
 import SafeHtml from "packages/ui/components/safe-html";
 import { CASE_WINDOW_DAYS, REFUND_LIMIT_DAYS } from "@packages/utils/return-window";
+import { IMAGE_FALLBACK, onImageError, onImageErrorTo } from "@packages/utils/image-fallback";
+
+const SHOP_AVATAR_FALLBACK = "/assets/HomeSlider/profile.webp";
+const onShopAvatarError = onImageErrorTo(SHOP_AVATAR_FALLBACK);
 
 const ProductDetails = ({ productDetails }: { productDetails: any }) => {
   const { user} = useUser();
@@ -652,12 +656,10 @@ const ProductDetails = ({ productDetails }: { productDetails: any }) => {
                   <div className="flex items-center space-x-3">
                     <div className="w-12 h-12 rounded-full overflow-hidden bg-gray-200 flex-shrink-0">
                       <img
-                        src={productDetails?.Shop?.avatar?.url || '/assets/HomeSlider/profile.webp'}
+                        src={productDetails?.Shop?.avatar?.url || SHOP_AVATAR_FALLBACK}
                         alt={productDetails?.Shop?.name || 'Shop'}
                         className="w-full h-full object-cover"
-                        onError={(e) => {
-                          e.currentTarget.src = '/assets/HomeSlider/profile.webp';
-                        }}
+                        onError={onShopAvatarError}
                       />
                     </div>
                     <div>
@@ -963,14 +965,12 @@ const ProductDetails = ({ productDetails }: { productDetails: any }) => {
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
               <div className="relative">
                 <Image
-                  src={productDetails?.Shop?.coverBanner || "https://images.pexels.com/photos/1571460/pexels-photo-1571460.jpeg"}
+                  src={productDetails?.Shop?.coverBanner || IMAGE_FALLBACK}
                   alt={productDetails?.Shop?.name || "Shop"}
                   width={800}
                   height={256}
                   className="w-full h-64 object-cover rounded-lg"
-                  onError={(e) => {
-                    e.currentTarget.src = "https://images.pexels.com/photos/1571460/pexels-photo-1571460.jpeg";
-                  }}
+                  onError={onImageError}
                 />
               </div>
               <div>

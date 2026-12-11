@@ -14,6 +14,8 @@ import {
   IMAGE_FALLBACK,
   isOnImageFallback,
   onImageError,
+  onImageErrorTo,
+  resolvesTo,
 } from "../../packages/utils/image-fallback";
 
 const root = join(__dirname, "..", "..");
@@ -47,4 +49,43 @@ it("stops after the swap, even if the fallback itself fails", () => {
   onImageError({ currentTarget: img });
   expect(img.src).toBe(afterFirst);
   expect(img.src).toBe(IMAGE_FALLBACK);
+});
+
+// The general form, for the assets that are not the product placeholder. Same rule, and the
+// same trap: a bare `src === fallback` reds these too, so the case that proves URL resolution
+// is the one whose stored src is absolute and whose pathname is the fallback.
+describe("a fallback that is not the product placeholder", () => {
+  const PROFILE = "/assets/HomeSlider/profile.webp";
+  const onProfileError = onImageErrorTo(PROFILE);
+
+  it("holds when the browser has stored the fallback in its absolute form", () => {
+    const img = { src: "http://localhost:3000/assets/HomeSlider/profile.webp" };
+    expect(img.src === PROFILE).toBe(false);
+    expect(resolvesTo(img.src, PROFILE)).toBe(true);
+    onProfileError({ currentTarget: img });
+    expect(img.src).toBe("http://localhost:3000/assets/HomeSlider/profile.webp");
+  });
+
+  it("holds on any origin, because the comparison is the path", () => {
+    const img = { src: "https://shop.example.test/assets/HomeSlider/profile.webp" };
+    onProfileError({ currentTarget: img });
+    expect(img.src).toBe("https://shop.example.test/assets/HomeSlider/profile.webp");
+  });
+
+  it("swaps a broken avatar for its own fallback, once", () => {
+    const img = { src: "https://cdn.example.test/avatars/gone.webp" };
+    onProfileError({ currentTarget: img });
+    expect(img.src).toBe(PROFILE);
+    const afterFirst = img.src;
+    onProfileError({ currentTarget: img });
+    onProfileError({ currentTarget: img });
+    expect(img.src).toBe(afterFirst);
+  });
+
+  it("does not confuse one fallback for another", () => {
+    expect(resolvesTo("http://localhost:3000/placeholder.png", PROFILE)).toBe(false);
+    const img = { src: "http://localhost:3000/placeholder.png" };
+    onProfileError({ currentTarget: img });
+    expect(img.src).toBe(PROFILE);
+  });
 });

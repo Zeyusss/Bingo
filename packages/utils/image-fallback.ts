@@ -11,6 +11,9 @@
 // 404s starts the same loop, because the fallback is assigned to an element that is
 // not yet on it. So the rule is one rule: never assign the fallback to an element
 // that is already showing it.
+// Root-absolute, so the pathname the browser stores after the assignment is the same string
+// this module compares. None of the three UIs sets basePath or assetPrefix today; if one ever
+// does, this constant and the comparison both need the prefix and nothing would go red.
 export const IMAGE_FALLBACK = "/placeholder.png";
 
 // The path of a resolved image URL, so the guard works on what the browser stored:
@@ -23,10 +26,22 @@ const pathOf = (src: string): string => {
   }
 };
 
-export const isOnImageFallback = (src: string): boolean => pathOf(src) === IMAGE_FALLBACK;
+// Whether the element's resolved src is already the given fallback. The pathname comparison
+// is what makes this hold: a bare `src === fallback` never matches once the browser has
+// stored the absolute form, so it is the difference between a guard and an if statement.
+export const resolvesTo = (src: string, fallback: string): boolean => pathOf(src) === pathOf(fallback);
 
-export const onImageError = (event: { currentTarget: { src: string } }): void => {
-  const img = event.currentTarget;
-  if (isOnImageFallback(img.src)) return;
-  img.src = IMAGE_FALLBACK;
-};
+export const isOnImageFallback = (src: string): boolean => resolvesTo(src, IMAGE_FALLBACK);
+
+// The general form, for the assets that are not the product placeholder: one handler per
+// fallback, built here rather than hand-rolled at each call site, so the path comparison
+// cannot drift back into a string comparison in one file and not another.
+export const onImageErrorTo =
+  (fallback: string) =>
+  (event: { currentTarget: { src: string } }): void => {
+    const img = event.currentTarget;
+    if (resolvesTo(img.src, fallback)) return;
+    img.src = fallback;
+  };
+
+export const onImageError = onImageErrorTo(IMAGE_FALLBACK);
