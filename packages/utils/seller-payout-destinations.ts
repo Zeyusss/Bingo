@@ -107,6 +107,15 @@ export type DestinationTypeInfo = {
   automationReason: string | null;
   /** What a later send path has to know about this rail. Not shown to a seller. */
   note?: string;
+  /**
+   * What this rail's identifier field asks for, when the generic label for its identifier
+   * kind is ambiguous on this rail. A seller-facing sentence, shown under the field.
+   *
+   * It lives on the table rather than in the form because it is a fact about the rail: four
+   * rails take an msisdn, and three of them are mobile wallets whose number is obvious. The
+   * fourth is a bank's, and "Wallet number" on its own cannot say whose.
+   */
+  identifierHint?: string;
 };
 
 /**
@@ -118,7 +127,12 @@ export type DestinationTypeInfo = {
  */
 export const WISE_API_FUNDING_COUNTRIES = ["US", "CA", "AU", "NZ", "SG", "MY"] as const;
 
-const live = (name: string, identifier: IdentifierKind, display: DestinationTypeInfo["display"] = "last_four"): DestinationTypeInfo => ({
+const live = (
+  name: string,
+  identifier: IdentifierKind,
+  display: DestinationTypeInfo["display"] = "last_four",
+  extra: Partial<DestinationTypeInfo> = {},
+): DestinationTypeInfo => ({
   name,
   family: "paymob",
   identifier,
@@ -127,6 +141,7 @@ const live = (name: string, identifier: IdentifierKind, display: DestinationType
   reason: null,
   automation: "automatic",
   automationReason: null,
+  ...extra,
 });
 
 const needsAccount = (
@@ -157,7 +172,10 @@ export const DESTINATION_TYPE_INFO: Record<DestinationType, DestinationTypeInfo>
   vodafone: live("Vodafone Cash", "msisdn"),
   etisalat: live("Etisalat Cash", "msisdn"),
   orange: live("Orange Cash", "msisdn"),
-  bank_wallet: live("Bank wallet", "msisdn"),
+  bank_wallet: live("Bank mobile wallet", "msisdn", "last_four", {
+    identifierHint:
+      "The mobile number you registered with your bank's wallet.",
+  }),
   bank_card: live("Bank card", "bank_account"),
   instant_bank: live("Instant bank transfer", "bank_account"),
   // A national ID is the most sensitive identifier on the list, so it is never shown as its
@@ -302,6 +320,8 @@ export type DestinationCapability = {
   /** Why it cannot be paid, in the words a seller reads. Null when it can. */
   reason: string | null;
   automation: DestinationAutomation;
+  /** What this rail's identifier field asks for, when the generic label is ambiguous. */
+  identifierHint?: string;
 };
 
 export const destinationCapability = (
@@ -331,6 +351,7 @@ export const destinationCapability = (
       payable: false,
       reason: RETIRED_DESTINATION_SENTENCE,
       automation: info.automation,
+      ...(info.identifierHint ? { identifierHint: info.identifierHint } : {}),
     };
   }
   return {
@@ -343,6 +364,7 @@ export const destinationCapability = (
     payable: state === "live",
     reason: state === "live" ? null : info.reason,
     automation: info.automation,
+    ...(info.identifierHint ? { identifierHint: info.identifierHint } : {}),
   };
 };
 

@@ -16,7 +16,7 @@
 // After a successful save the caller invalidates the list rather than rendering the 201 body:
 // a create that asks to be the default can be cleared by a concurrent one, so the body is true
 // when it is sent and stale immediately after.
-import React, { useMemo, useState } from "react";
+import React, { useId, useMemo, useState } from "react";
 import axiosInstance from "../../../../utils/axiosInstance";
 import { reauthWasDeclined } from "../../../../utils/reauth-prompt";
 import {
@@ -71,6 +71,9 @@ export const PayoutDestinationForm = ({ onSaved, onCancel }: PayoutDestinationFo
   const [bankCode, setBankCode] = useState("");
   const [bankTransactionType, setBankTransactionType] = useState<string>(BANK_PAYOUT_TYPES[0]);
   const [isDefault, setIsDefault] = useState(false);
+  // The hint below is a description of the field, not part of its name, so the input points at
+  // it rather than the sentence sitting inside the label.
+  const identifierHintId = useId();
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -154,17 +157,32 @@ export const PayoutDestinationForm = ({ onSaved, onCancel }: PayoutDestinationFo
         />
       </label>
 
-      <label className="block">
-        <span className="text-sm font-medium text-gray-700">
-          {capability ? IDENTIFIER_LABEL[capability.identifier] ?? "Identifier" : "Identifier"}
-        </span>
-        <input
-          className="mt-1 w-full rounded-xl border border-gray-300 bg-white px-3 py-2.5 text-sm text-gray-900 shadow-sm focus:border-gray-900 focus:outline-none"
-          value={identifier}
-          onChange={(event) => setIdentifier(event.target.value)}
-          autoComplete="off"
-        />
-      </label>
+      <div>
+        <label className="block">
+          <span className="text-sm font-medium text-gray-700">
+            {capability ? IDENTIFIER_LABEL[capability.identifier] ?? "Identifier" : "Identifier"}
+          </span>
+          <input
+            className="mt-1 w-full rounded-xl border border-gray-300 bg-white px-3 py-2.5 text-sm text-gray-900 shadow-sm focus:border-gray-900 focus:outline-none"
+            value={identifier}
+            onChange={(event) => setIdentifier(event.target.value)}
+            autoComplete="off"
+            aria-describedby={capability?.identifierHint ? identifierHintId : undefined}
+          />
+        </label>
+        {/* The rail's own sentence about what this field wants, when its identifier kind is
+            shared with rails where the answer is obvious. Four rails take an msisdn; three of
+            them are mobile wallets whose number needs no explaining, and the fourth is a
+            bank's, where "Wallet number" alone cannot say whose. It sits outside the label and
+            is named by aria-describedby, because inside the label it joined the field's
+            accessible name: a screen reader announced the whole sentence as the name of the
+            money field, and the field stopped answering to "Wallet number". */}
+        {capability?.identifierHint ? (
+          <span id={identifierHintId} className="mt-1 block text-xs text-gray-500">
+            {capability.identifierHint}
+          </span>
+        ) : null}
+      </div>
 
       {needsBankCode ? (
         <>
