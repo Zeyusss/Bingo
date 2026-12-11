@@ -72,6 +72,35 @@ export const RESERVATION_HOLDING_REFUND_STATUSES = [
   "unverified",
 ] as const;
 
+/**
+ * The clause that lets a release lower an order's refunded figure only on a state a
+ * reservation can sit in (row 2035).
+ *
+ * The two releases in case-decision.ts and the shared helper in order-refund-record.ts all
+ * subtract from `refundedMinor`, which is a reservation while a refund is queued and is
+ * money that went back once the row reads "refunded" - and `netRevenueOf` prices a
+ * "refunded" row from that field before it looks at the settled marker, so lowering it
+ * there raises revenue on every reader. The list is the code's own list of holding states,
+ * not a second copy of it, so a value added to the vocabulary is refused until someone
+ * decides it belongs.
+ *
+ * The read value comes back in the clause when it trims to a member. That is not a
+ * widening of the four: it is the compare-and-set the sibling exit already uses. The
+ * status clear after a lost-chargeback decision (case-decision.ts:1777) matches the value
+ * the transaction read rather than the literal its gate trims to, so on a stored
+ * "manual_pending " that write matches itself - not a literal that accepted the padding.
+ * A clause of bare literals would refuse a release on that same row, so the exact stored
+ * string is added here when, and only when, its trimmed form is one of the four;
+ * "refunded" can never get in this way.
+ */
+export const reservationHoldingStatusClause = (readStatus: unknown): { in: string[] } => {
+  const raw = String(readStatus ?? "");
+  const holding = RESERVATION_HOLDING_REFUND_STATUSES as readonly string[];
+  const values = [...holding];
+  if (raw !== raw.trim() && holding.includes(raw.trim())) values.push(raw);
+  return { in: values };
+};
+
 /** The guard that makes the release once per order, for any model of the write. */
 export const notYetReleasedWhere = () => unset("releasedMinor");
 

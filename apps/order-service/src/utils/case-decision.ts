@@ -68,6 +68,7 @@ import { recordOrderEventIn } from "./order-events";
 import { couponUseComesBackOnRefund, releaseOrderRedemptions } from "./coupon-claim";
 import {
   HOLDING_CASE_STATUSES,
+  reservationHoldingStatusClause,
   releaseOrderMoneyAfterCommit,
   releaseOrderMoneyIfLastCaseClosed,
 } from "./case-release";
@@ -577,6 +578,11 @@ export const settleManualRefund = async (input: {
       where: { id: orderCase.orderId },
       select: {
         refundedMinor: true,
+        // Row 2035: the release below is guarded on the status this row carries, so it has to
+        // be in this projection too - read here rather than outside the transaction for the
+        // same reason as the stamps below, so a refund landing mid-transaction is seen by the
+        // write. (It was already selected for the guards above; the comment says why the
+        // release depends on it.)
         refundStatus: true,
         // The two columns the payout below is priced from: what has gone back to the
         // buyer, and the figure it stood at when this decision wrote its cap. They are
@@ -677,8 +683,20 @@ export const settleManualRefund = async (input: {
           note: `Not paid by hand: ${bankClosed}. The reservation this decision recorded is released, so the order no longer counts it as refunded.`,
         },
       });
+      // Row 2035: the write that lowers the figure is guarded on the status it is a
+      // reservation in. A row the provider has refunded carries refundedMinor as money that
+      // went back, and netRevenueOf prices a "refunded" row from it before it looks at the
+      // settled marker - so lowering it there is a revenue increase on every reader that
+      // prices through it, and nothing else in this arm asks the order's own status: the
+      // gate above asks the case's. The set is the code's own list of states a reservation
+      // can sit in, so a value added later is refused until someone decides it belongs.
+      // A zero count is not a no-op: it throws below, which is the point.
       const released = await tx.orders.updateMany({
-        where: { id: orderCase.orderId, refundedMinor: reserved },
+        where: {
+          id: orderCase.orderId,
+          refundedMinor: reserved,
+          refundStatus: reservationHoldingStatusClause(fresh?.refundStatus),
+        },
         data: { refundedMinor: reserved - release, refundOwedMinor: null, refundSettledBaseMinor: null, refundNote: null },
       });
       if (released.count !== 1) {
@@ -1722,8 +1740,17 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
               Math.max(0, Math.round(Number(existing.decisionAmountMinor ?? 0))),
             );
             if (releaseMinor > 0) {
+              // Row 2035, the same clause as the settle arm above and for the same reason.
+              // The guards above read the status from a read outside this transaction and
+              // this write reads `freshOrder` inside it, so a refund landing in between can
+              // make the row "refunded" after they passed; the clause is what asks the
+              // question at the write. A zero count throws below rather than passing.
               const releasedReservation = await tx.orders.updateMany({
-                where: { id: existing.orderId, refundedMinor: reserved },
+                where: {
+                  id: existing.orderId,
+                  refundedMinor: reserved,
+                  refundStatus: reservationHoldingStatusClause(freshOrder?.refundStatus),
+                },
                 data: {
                   refundedMinor: reserved - releaseMinor,
                   refundOwedMinor: null,

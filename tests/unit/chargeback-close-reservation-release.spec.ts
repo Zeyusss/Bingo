@@ -151,6 +151,9 @@ const apply = (data: Row, row: Row) => {
  */
 const makeTx = (row: Row, options: { closedMiss?: boolean } = {}) => {
   const orders = {
+    // The close asks the guard as a read before it releases anything, so the double answers
+    // it the way the database would: the row matches the where or it does not.
+    count: jest.fn(async (args: any = {}) => (matches(args?.where ?? {}, row) ? 1 : 0)),
     findUnique: jest.fn(async (args: any = {}) => {
       const select = args?.select;
       if (!select) return { ...row };
@@ -187,7 +190,7 @@ const closeOnce = async (
   order: Row,
   // `txRow` is the row the transaction's own read returns when it differs from the one the
   // outer read returned: the shape where a row moves between the two reads.
-  options: { closedMiss?: boolean; body?: Row; txRow?: Row } = {},
+  options: { closedMiss?: boolean; body?: Row; txRow?: Row; expectThrow?: boolean } = {},
 ) => {
   const row = { ...order, ...(options.txRow ?? {}) };
   const tx = makeTx(row, options);
@@ -209,9 +212,26 @@ const closeOnce = async (
   };
   const res: any = { status: jest.fn().mockReturnThis(), json: jest.fn() };
   const next = jest.fn();
+  const before = { ...row };
   await closeLostChargeback(req, res, next);
-  expect(next).not.toHaveBeenCalled();
-  return { row, tx, body: res.json.mock.calls[0]?.[0], status: res.status.mock.calls[0]?.[0] };
+  // A throw inside the transaction aborts it, so the double puts the row back: the
+  // assertions then read what the database would hold after the attempt, not what the
+  // aborted attempt had already applied in memory. The release runs before the close's
+  // own write, which is why a close that misses after it rolls back rather than commits.
+  const error = (next.mock.calls[0] ?? [])[0] as Error | undefined;
+  if (error) {
+    for (const key of Object.keys(row)) delete row[key];
+    Object.assign(row, before);
+  }
+  if (options.expectThrow) expect(error).toBeInstanceOf(Error);
+  else expect(next).not.toHaveBeenCalled();
+  return {
+    row,
+    tx,
+    error,
+    body: res.json.mock.calls[0]?.[0],
+    status: res.status.mock.calls[0]?.[0],
+  };
 };
 
 describe("the lost chargeback close, on a hand refund still held as a reservation", () => {
@@ -252,26 +272,27 @@ describe("the lost chargeback close, on a hand refund still held as a reservatio
   it("matches nothing when the row moved between the read and the transaction", async () => {
     // The arm is decided on the read outside the transaction, which saw manual_pending.
     // By the time the transaction reads the row, its refund status has been cleared. The
-    // guard has to be bound to the status the arm was taken on, so this matches nothing
-    // and the caller is told to reload; bound to the value the transaction just read, it
-    // would match the cleared row and write the loss over a reservation somebody else
-    // had already dealt with.
+    // close asks its own guard as a read before it releases anything, so this is the 409
+    // that says there is nothing here to clear - not an error, and not a release on a
+    // reservation somebody else has already dealt with.
     const { row, status, tx } = await closeOnce(reservationOrder(), {
       txRow: { refundStatus: null, refundOwedMinor: 8000, refundedMinor: 8000, refundSettledMinor: null },
     });
     expect(status).toBe(409);
-    // Nothing was written on the row the transaction saw: no loss, no nulls, no note.
+    // Nothing was written on the row the transaction saw: no loss, no nulls, no note, and
+    // the figure is the one the row held. The release never ran.
     expect(row.chargebackLostMinor).toBeUndefined();
     expect(row.chargebackLostAt).toBeUndefined();
     expect(row.refundNote).toBeUndefined();
     expect(row.refundedMinor).toBe(8000);
     expect(prisma.notifications.create).not.toHaveBeenCalled();
-    // And the guard it tried carried the status the arm was taken on.
-    const writes = (tx.orders.updateMany as jest.Mock).mock.calls
+    const releaseWrites = (tx.orders.updateMany as jest.Mock).mock.calls
       .map((call) => call[0])
-      .filter((args) => "chargebackLostMinor" in (args?.data ?? {}));
-    expect(writes).toHaveLength(1);
-    expect(writes[0].where.refundStatus).toBe("manual_pending");
+      .filter((args) => "refundedMinor" in (args?.data ?? {}));
+    expect(releaseWrites).toHaveLength(0);
+    // And the guard it asked carried the status the arm was taken on.
+    const guard = (tx.orders.count as jest.Mock).mock.calls[0][0];
+    expect(guard.where.refundStatus).toBe("manual_pending");
   });
 
   it("records the loss even when the seller's notice cannot be written", async () => {
@@ -388,12 +409,26 @@ describe("the lost chargeback close, on a hand refund still held as a reservatio
     expect(body.order.chargebackLostMinor).toBe(20000);
   });
 
-  it("writes nothing when the row moved between the read and the transaction", async () => {
-    const { row, status } = await closeOnce(reservationOrder(), { closedMiss: true });
-    expect(status).toBe(409);
+  it("writes nothing when the close's own write matches nothing after the release ran", async () => {
+    // The release runs before the close's write now, so a close that then matches nothing
+    // must roll back rather than commit a released reservation with no loss recorded over
+    // it. The row is left exactly as it was: status, figure and note.
+    const { row, error, tx } = await closeOnce(reservationOrder(), {
+      closedMiss: true,
+      expectThrow: true,
+    });
+    expect(error?.message).toContain("moved while the chargeback loss was being recorded");
     expect(row.refundStatus).toBe("manual_pending");
     expect(row.refundedMinor).toBe(8000);
+    expect(row.refundNote).toBeUndefined();
     expect(prisma.notifications.create).not.toHaveBeenCalled();
+    // And the guard on that write is the status the arm was taken on, not the value the
+    // transaction read: a row that moved in between matches nothing.
+    const writes = (tx.orders.updateMany as jest.Mock).mock.calls
+      .map((call) => call[0])
+      .filter((args) => "chargebackLostMinor" in (args?.data ?? {}));
+    expect(writes).toHaveLength(1);
+    expect(writes[0].where.refundStatus).toBe("manual_pending");
   });
 
   it("still abandons a queued refund and clears a disputed stamp", async () => {
@@ -444,7 +479,8 @@ describe("the lost chargeback close, on a hand refund still held as a reservatio
   });
 
   it("says nothing to the seller when the close did not happen", async () => {
-    await closeOnce(reservationOrder(), { closedMiss: true });
+    const { error } = await closeOnce(reservationOrder(), { closedMiss: true, expectThrow: true });
+    expect(error).toBeInstanceOf(Error);
     expect(prisma.notifications.create).not.toHaveBeenCalled();
   });
 });

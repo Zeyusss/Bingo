@@ -61,7 +61,9 @@ describe("refundRecord", () => {
 describe("releaseRefundedMinor", () => {
   const txWith = (recorded: number, written = 1) => ({
     orders: {
-      findUnique: jest.fn(async () => ({ refundedMinor: recorded })),
+      // Row 2035: the release reads the status as well, because the clause it writes is built
+      // from it. A reservation sits in a holding state, so that is the state these cases use.
+      findUnique: jest.fn(async () => ({ refundedMinor: recorded, refundStatus: "manual_pending" })),
       updateMany: jest.fn(async () => ({ count: written })),
     },
   });
@@ -71,7 +73,13 @@ describe("releaseRefundedMinor", () => {
     const result = await releaseRefundedMinor({ tx, orderId: "order-1", amountMinor: 30_00 });
     expect(result).toEqual({ ok: true, refundedTotal: 50_00 });
     expect(tx.orders.updateMany).toHaveBeenCalledWith({
-      where: { id: "order-1", refundedMinor: 80_00 },
+      // Row 2035: the write is a compare-and-set on the state it read as well as the figure,
+      // so a row the provider has refunded cannot be lowered.
+      where: {
+        id: "order-1",
+        refundedMinor: 80_00,
+        refundStatus: { in: ["pending", "manual", "manual_pending", "unverified"] },
+      },
       data: expect.objectContaining({ refundedMinor: { decrement: 30_00 } }),
     });
   });

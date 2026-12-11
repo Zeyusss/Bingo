@@ -60,7 +60,7 @@ const decidedCashCase = {
 beforeEach(() => {
   jest.clearAllMocks();
   prisma.order_cases.findUnique.mockResolvedValue({ ...decidedCashCase });
-  prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: 30_00 });
+  prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: 30_00, refundStatus: "manual_pending" });
   prisma.__tx.orders.updateMany.mockResolvedValue({ count: 1 });
   // The case write is guarded: it lands only if the row is still the one read.
   prisma.__tx.order_cases.updateMany.mockResolvedValue({ count: 1 });
@@ -72,7 +72,12 @@ describe("reopening a cash case", () => {
     await reopenCase({ params: { id: "case-1" }, user: { id: "admin-1" }, body: {} } as any, r);
 
     expect(prisma.__tx.orders.updateMany).toHaveBeenCalledWith({
-      where: { id: "order-1", refundedMinor: 30_00 },
+      // Row 2035: the release is a compare-and-set on the state the reservation sits in.
+      where: {
+        id: "order-1",
+        refundedMinor: 30_00,
+        refundStatus: { in: ["pending", "manual", "manual_pending", "unverified"] },
+      },
       data: expect.objectContaining({ refundedMinor: { decrement: 30_00 } }),
     });
     expect(r.status).toHaveBeenCalledWith(200);
@@ -99,9 +104,12 @@ describe("reopening a cash case", () => {
     prisma.__tx.orders.updateMany.mockImplementation(async (arg: any) =>
       arg?.data && "refundStatus" in arg.data ? { count: 0 } : { count: 1 },
     );
-    prisma.__tx.orders.findUnique.mockImplementation(async (arg: any) =>
-      arg?.select?.refundStatus ? { refundStatus: "manual" } : { refundedMinor: 30_00 },
-    );
+    // Both fields on every read: the release reads the figure and the status together now,
+    // and the status is what the clear below misses on.
+    prisma.__tx.orders.findUnique.mockImplementation(async () => ({
+      refundedMinor: 30_00,
+      refundStatus: "manual",
+    }));
 
     const r = res();
     await reopenCase({ params: { id: "case-1" }, user: { id: "admin-1" }, body: {} } as any, r);

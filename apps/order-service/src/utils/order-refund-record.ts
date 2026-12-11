@@ -16,6 +16,7 @@
 import prisma from "@packages/libs/prisma";
 import { unset } from "@packages/libs/mongo/unset";
 import { formatEgp } from "@packages/utils/currency";
+import { reservationHoldingStatusClause } from "./case-release";
 
 /**
  * A filter term that matches the figure a request read, in both shapes that figure takes:
@@ -367,12 +368,24 @@ export const releaseRefundedMinor = async (input: {
   // ever counted.
   const fresh = await input.tx.orders.findUnique({
     where: { id: input.orderId },
-    select: { refundedMinor: true },
+    // The status as well as the figure: the clause below is built from it, so the write is a
+    // compare-and-set on the state it read (row 2035).
+    select: { refundedMinor: true, refundStatus: true },
   });
   const recorded = Math.max(0, Math.round(Number(fresh?.refundedMinor ?? 0)));
   if (recorded < input.amountMinor) return { ok: false, reason: "nothing_to_release" };
+  // Row 2035: the same status clause the two inline releases in case-decision.ts carry, so
+  // the helper cannot be the way around it. Both of its callers release a reservation on a
+  // row whose refund status is `manual_pending` - the reopen in cases.ts, which requires the
+  // case to be `manual_pending` before it releases, and the lost-chargeback close in
+  // reconciliation.ts, whose reservation arm runs only on that state - so no caller needs a
+  // state outside the set.
   const written = await input.tx.orders.updateMany({
-    where: { id: input.orderId, refundedMinor: recorded },
+    where: {
+      id: input.orderId,
+      refundedMinor: recorded,
+      refundStatus: reservationHoldingStatusClause(fresh?.refundStatus),
+    },
     data: { refundedMinor: { decrement: input.amountMinor }, updatedAt: new Date() },
   });
   if (written?.count === 0) return { ok: false, reason: "conflict" };

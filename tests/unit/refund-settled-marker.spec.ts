@@ -159,7 +159,9 @@ describe("the settled marker on an order's refund", () => {
   });
 
   it("leaves the marker alone when a reservation is released, because that money never moved", async () => {
-    const { state, tx } = install(orderRow({ refundedMinor: 15_000 }));
+    // Row 2035: the release is guarded on the state the reservation sits in, so the row has to
+    // carry one - a reservation on a "refunded" row is the state that must not be lowered.
+    const { state, tx } = install(orderRow({ refundedMinor: 15_000, refundStatus: "manual_pending" }));
 
     const released = await releaseRefundedMinor({ tx, orderId: state.row.id, amountMinor: 15_000 });
 

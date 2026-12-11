@@ -2869,10 +2869,18 @@ describe("the lost-chargeback close reads the count of every write it guards", (
   // the clause and not on one particular literal is the point - a double that counted 1
   // for "manual_pending" would supply the match the code is supposed to supply, and the
   // case would stay green on a clause that never matched the row.
-  const matchesStored = (stored: string | null) => async (args: any) =>
-    args?.where && "refundStatus" in args.where
-      ? { count: args.where.refundStatus === stored ? 1 : 0 }
-      : { count: 1 };
+  // Row 2035 added a second clause shape on the same column: the release writes an `in` list
+  // (the holding states, plus the stored string when it trims to one of them). The double
+  // answers both - a scalar clause is a compare-and-set on the stored string, an `in` clause
+  // matches only when the stored string is in it - so a write either shape lands only on the
+  // row it names.
+  const matchesStored = (stored: string | null) => async (args: any) => {
+    const clause = args?.where?.refundStatus;
+    if (clause === undefined) return { count: 1 };
+    if (typeof clause === "string") return { count: clause === stored ? 1 : 0 };
+    const values = Array.isArray(clause?.in) ? clause.in : null;
+    return { count: values && values.includes(stored) ? 1 : 0 };
+  };
 
   // The state both cases start from: a lost chargeback on a decided case whose refund
   // is still queued at the order, which is the arm this close exists for.
@@ -3136,5 +3144,147 @@ describe("a refund that leaves the buyer with nothing gives the coupon use back 
 
     expect(result).toMatchObject({ ok: true });
     expect(tables.findMany).not.toHaveBeenCalled();
+  });
+});
+
+// Row 2035: the two writes that lower an order's refunded figure carry the status they are
+// a reservation in, so a row the provider has refunded cannot be lowered by either.
+//
+// netRevenueOf prices a "refunded" row from refundedMinor before it looks at the settled
+// marker (order-status.ts:214), so a lowering there is a revenue increase on every reader
+// that prices through it - dashboardData, sellers, users, analytics - and nothing else in
+// either arm asks the order's own status. What holds them today is a guard on the case row
+// at :496 and a read outside the transaction at :1353, and neither is at the write.
+describe("a release never lowers a refunded row (row 2035)", () => {
+  const { releaseRefundedMinor } = require("../../apps/order-service/src/utils/order-refund-record");
+  const { netRevenueOf } = require("@packages/utils/order-status");
+
+  // The order as the row is stored, and a write that honours the clause the way the database
+  // will: a status outside the set matches nothing, and so does a stale figure.
+  const storedOrder = (over: Record<string, any> = {}) => ({
+    id: "order-1",
+    total: 800,
+    refundedMinor: 80_00,
+    refundStatus: "manual_pending",
+    chargebackLostAt: new Date("2026-12-07T09:00:00Z"),
+    ...over,
+  });
+
+  const honouringWrite = (row: any) => async (args: any) => {
+    const where = args?.where ?? {};
+    const required = where?.refundStatus?.in;
+    if (Array.isArray(required) && !required.includes(row.refundStatus)) return { count: 0 };
+    if (where?.refundedMinor !== undefined && Number(where.refundedMinor) !== Number(row.refundedMinor)) {
+      return { count: 0 };
+    }
+    Object.assign(row, args?.data ?? {});
+    return { count: 1 };
+  };
+
+  const caseAtManualPending = {
+    ...openCase,
+    status: "decided",
+    decidedAt: new Date(),
+    refundStatus: "manual_pending",
+    decisionAmountMinor: 80_00,
+    refundKey: "case-refund-case-1",
+    reopenedAt: null,
+  };
+
+  const arrange = (row: any) => {
+    prisma.order_cases.findUnique.mockResolvedValue({ ...caseAtManualPending });
+    prisma.orders.findUnique.mockResolvedValue({ ...order, ...row });
+    prisma.__tx.orders.findUnique.mockResolvedValue({ ...row });
+    prisma.__tx.orders.updateMany.mockImplementation(honouringWrite(row));
+    return row;
+  };
+
+  it("writes nothing on a refunded row, and its revenue does not move", async () => {
+    const row = arrange(storedOrder({ refundedMinor: 80_000, refundStatus: "refunded" }));
+    const before = netRevenueOf(row);
+
+    await expect(settleManualRefund({ caseId: "case-1", adminId: "admin-1" })).rejects.toThrow(
+      /no longer in the state the case recorded/,
+    );
+
+    // The clause is what refused it, and the figure the readers price is exactly where it was.
+    const write = prisma.__tx.orders.updateMany.mock.calls[0][0];
+    expect(write.where.refundStatus.in).toEqual(["pending", "manual", "manual_pending", "unverified"]);
+    expect(row.refundedMinor).toBe(80_000);
+    expect(netRevenueOf(row)).toBe(before);
+  });
+
+  // Each state the code says a reservation can sit in (case-release.ts:68), named one by one:
+  // four silent passes would not say which state each case pins.
+  //
+  // What this block is for: the release still working on every state it is allowed on. It is
+  // not the guard against widening and cannot be - adding "refunded" to the list would leave
+  // all four of these rows green, because none of them is a refunded row. The three
+  // refunded-row cases in this describe (the settle arm, the re-decision release, the helper)
+  // are what red if the set grows or the clause goes.
+  it.each(["pending", "manual", "manual_pending", "unverified"])(
+    "still releases on a row at %s, and no reader's figure moves",
+    async (state) => {
+      const row = arrange(storedOrder({ refundStatus: state }));
+      const before = netRevenueOf(row);
+
+      const result = await settleManualRefund({ caseId: "case-1", adminId: "admin-1" });
+
+      expect(result).toEqual({ ok: true, closedWithoutPayout: "chargeback" });
+      // The reservation came off...
+      expect(row.refundedMinor).toBe(0);
+      // ...and the figure every reader prices is unchanged, because a reservation was never
+      // revenue: these four states price from the settled marker or the total, not this field.
+      expect(netRevenueOf(row)).toBe(before);
+    },
+  );
+
+  it("refuses the re-decision release when the row became refunded inside the transaction", async () => {
+    // Site 2's window: the guards that refuse a "refunded" row read the order outside the
+    // transaction (:1353), and this release reads `freshOrder` inside it. A refund landing
+    // between the two is exactly the row this clause exists for, and it is the only way a
+    // "refunded" row reaches this write at all - there is no user path that does it. The row
+    // outside the transaction is still a reservation; only the transaction's own read is the
+    // refunded one, which is the window this case drives.
+    // The case as the close reads it: open, its refund still queued, nothing decided yet.
+    prisma.order_cases.findUnique.mockResolvedValue({
+      ...openCase,
+      status: "open",
+      refundStatus: "manual_pending",
+      decisionAmountMinor: 30_00,
+    });
+    prisma.orders.findUnique.mockResolvedValue({
+      ...order,
+      refundedMinor: 30_00,
+      refundStatus: "manual_pending",
+      chargebackLostAt: new Date(),
+      chargebackLostMinor: 80_00,
+    });
+    // The row the transaction itself reads: the provider refunded it in between.
+    const refundedInside = { refundedMinor: 30_00, refundStatus: "refunded" };
+    prisma.__tx.orders.findUnique.mockResolvedValue(refundedInside);
+    prisma.__tx.orders.updateMany.mockImplementation(honouringWrite(refundedInside));
+
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+    expect(result).toMatchObject({ ok: false, code: 409, reason: "decision_not_recorded" });
+    // Nothing was lowered: the figure the readers price is where it was.
+    expect(refundedInside.refundedMinor).toBe(30_00);
+    expect(prisma.__tx.orders.updateMany.mock.calls.every((c: any[]) => c[0]?.where?.refundStatus?.in)).toBe(true);
+  });
+
+  it("refuses the helper's release on a refunded row too, so the helper is not the way round it", async () => {
+    const row = { id: "order-1", refundedMinor: 80_000, refundStatus: "refunded" };
+    const tx = {
+      orders: {
+        findUnique: async () => ({ refundedMinor: row.refundedMinor, refundStatus: row.refundStatus }),
+        updateMany: honouringWrite(row),
+      },
+    };
+
+    const released = await releaseRefundedMinor({ tx, orderId: row.id, amountMinor: 8_000 });
+
+    expect(released).toEqual({ ok: false, reason: "conflict" });
+    expect(row.refundedMinor).toBe(80_000);
   });
 });

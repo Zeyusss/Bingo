@@ -13,7 +13,9 @@ jest.mock("@packages/libs/prisma", () => {
   // One double for both clients: the close's writes run inside $transaction, and these
   // cases assert on the write the route made, not on which client carried it.
   const db: any = {
-    orders: { findUnique: jest.fn(), updateMany: jest.fn() },
+    // The close asks its guard as a read before it releases anything; these fixtures are the
+    // row the close is for, so it answers one.
+    orders: { findUnique: jest.fn(), updateMany: jest.fn(), count: jest.fn().mockResolvedValue(1) },
     // The close writes the loss onto the order's own log, in the same transaction as the
     // columns. These cases assert on the columns, so the fake answers a fresh append.
     order_events: {
@@ -269,6 +271,48 @@ describe("closing a lost chargeback", () => {
       .find((args: any) => args?.data?.chargebackLostAt instanceof Date);
     expect(loss).toBeDefined();
     expect(loss.data.chargebackLostAt).toBeInstanceOf(Date);
+  });
+
+  it("releases the reservation it cancels, and the row keeps only money that moved", async () => {
+    // The shape the ordering exists for: a case decision reserved 100.00 on the order and
+    // recorded the settled base, so the close has a figure to release. With the release
+    // after the close's own write, this arm read its own transaction's clear of the status,
+    // found no holding state, and refused every one of these rows.
+    const row: any = lostChargebackOrder({
+      refundedMinor: 10000,
+      refundStatus: "manual_pending",
+      refundOwedMinor: 10000,
+      refundSettledBaseMinor: 0,
+      refundSettledMinor: null,
+    });
+    // This double applies a decrement, so the figure asserted below is the one the release
+    // wrote rather than a fixture that never moved.
+    db.orders.updateMany.mockImplementation(async ({ data }: any) => {
+      for (const [key, value] of Object.entries(data ?? {})) {
+        const step = value as any;
+        if (step && typeof step === "object" && "decrement" in step) {
+          row[key] = Math.max(0, Number(row[key] ?? 0) - Number(step.decrement));
+          continue;
+        }
+        row[key] = value;
+      }
+      return { count: 1 };
+    });
+
+    const { res } = await call(undefined, row);
+
+    expect(statusOf(res)).toBe(200);
+    // Nothing settled here, so the recorded figure comes down to zero with the reservation.
+    expect(row.refundedMinor).toBe(0);
+    expect(row.refundStatus).toBeNull();
+    // The release asked for a holding state, not for the value it read.
+    const release = db.orders.updateMany.mock.calls
+      .map((c: any[]) => c[0])
+      .find((args: any) => args?.data?.refundedMinor && typeof args.data.refundedMinor === "object");
+    expect(release).toBeDefined();
+    expect(release.where.refundStatus).toEqual({
+      in: ["pending", "manual", "manual_pending", "unverified"],
+    });
   });
 
   it("clears the hand-refund notice stamp when the close abandons a manual_pending refund", async () => {

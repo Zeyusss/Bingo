@@ -996,49 +996,86 @@ export const closeLostChargeback = async (
           ? refundStillOwedMinor(reservationRefund)
           : 0;
 
+      // The guard the close writes under, built once because the arm below also asks it as a
+      // read before it releases anything: a row that has already left the queue is answered
+      // with the 409 that says so, not with the release's refusal.
+      const closeWhere = {
+        id: order.id,
+        // The status this read, not a literal: the guard above accepted it as a
+        // paid order, and matching its own value keeps the write a compare-and-set
+        // on the row that was read.
+        status: order.status,
+        needsReconciliationAt: { not: null },
+        // Row 1189: the kind the dispute handler writes, or the sentence on a row stamped
+        // before the kind existed. Matching the sentence alone is what made an edited
+        // sentence turn this close into a write that matches nothing.
+        ...disputeStampWhere(),
+        // The refund state the arm was taken on, for the same reason, when that state
+        // is the one being abandoned: a refund that settled in between writes
+        // "refunded" and makes this match nothing. The reservation arm compares
+        // against `order.refundStatus` - the value from the read outside this
+        // transaction, which is what the arm was decided on - and not against
+        // `reservationRefund.refundStatus`. The second was the version here first, and
+        // it guarded nothing: a where clause comparing a column to the value just read
+        // from that column matches by construction. Matching the value the arm was
+        // taken on is what makes a row that moved in between match nothing.
+        ...(abandonedRefund
+          ? {
+              refundStatus: abandonedRefund.status,
+              // The figure this branch writes is the marker the order read holds, so the
+              // marker has to be the one that read saw: a marker that moved in between
+              // makes this match nothing and the close refuses rather than writing a
+              // stale figure over a fresher one.
+              //
+              // Nested in AND rather than spread beside the dispute stamp above. An absent
+              // marker answers with an OR - unset() is an OR of a null match and an isSet:
+              // false match - and two OR keys in one object literal are one key: the later
+              // spread would replace the stamp's four arms, and this write would then match
+              // any row carrying the same id, status, stamp time and refund status,
+              // whatever stamp put it in the queue. That is the guard the comment above the
+              // where exists to keep, and it was dropped on exactly the rows that carry no
+              // marker. unset's own header asks for the AND array for this reason.
+              AND: [sameNumberAsRead("refundSettledMinor", order.refundSettledMinor ?? null)],
+            }
+          : reservationRefund
+            ? { refundStatus: order.refundStatus }
+            : {}),
+      };
+      // The release runs before the write below, and that order is the guard: the write
+      // clears `refundStatus` in the same transaction, and a release that ran after it
+      // would read its own transaction's clear - a null status - and the clause that keeps
+      // the release off a refunded row would then match nothing on a row this transaction
+      // had just emptied, refusing the close on every hand refund it exists to cancel. Run
+      // first, the clause is evaluated against the status the row still holds.
+      //
+      // The cost of running first is that a release which commits without the close is a
+      // released reservation with no loss recorded over it, so a miss below rolls the whole
+      // transaction back rather than returning.
+      if (releaseMinor > 0) {
+        // The same guard the write below carries, asked as a read first. A row that has left
+        // the queue is not an error: it is the 409 that says there is nothing here to clear,
+        // and it is taken before anything is released so that sentence stays true. The
+        // release's own refusal then means only what it should - the figure moved, or the
+        // status is one that must never be lowered - and both of those stay loud.
+        const stillWaiting = await tx.orders.count({ where: closeWhere });
+        if (Number(stillWaiting) !== 1) {
+          movedOn = true;
+          return;
+        }
+        const released = await releaseRefundedMinor({
+          tx,
+          orderId: order.id,
+          amountMinor: releaseMinor,
+        });
+        if (!released.ok && released.reason === "conflict") {
+          throw new Error(
+            `order ${order.id} moved while the hand refund this close cancelled was being released, so nothing was written`,
+          );
+        }
+      }
+
       const closed = await tx.orders.updateMany({
-        where: {
-          id: order.id,
-          // The status this read, not a literal: the guard above accepted it as a
-          // paid order, and matching its own value keeps the write a compare-and-set
-          // on the row that was read.
-          status: order.status,
-          needsReconciliationAt: { not: null },
-          // Row 1189: the kind the dispute handler writes, or the sentence on a row stamped
-          // before the kind existed. Matching the sentence alone is what made an edited
-          // sentence turn this close into a write that matches nothing.
-          ...disputeStampWhere(),
-          // The refund state the arm was taken on, for the same reason, when that state
-          // is the one being abandoned: a refund that settled in between writes
-          // "refunded" and makes this match nothing. The reservation arm compares
-          // against `order.refundStatus` - the value from the read outside this
-          // transaction, which is what the arm was decided on - and not against
-          // `reservationRefund.refundStatus`. The second was the version here first, and
-          // it guarded nothing: a where clause comparing a column to the value just read
-          // from that column matches by construction. Matching the value the arm was
-          // taken on is what makes a row that moved in between match nothing.
-          ...(abandonedRefund
-            ? {
-                refundStatus: abandonedRefund.status,
-                // The figure this branch writes is the marker the order read holds, so the
-                // marker has to be the one that read saw: a marker that moved in between
-                // makes this match nothing and the close refuses rather than writing a
-                // stale figure over a fresher one.
-                //
-                // Nested in AND rather than spread beside the dispute stamp above. An absent
-                // marker answers with an OR - unset() is an OR of a null match and an isSet:
-                // false match - and two OR keys in one object literal are one key: the later
-                // spread would replace the stamp's four arms, and this write would then match
-                // any row carrying the same id, status, stamp time and refund status,
-                // whatever stamp put it in the queue. That is the guard the comment above the
-                // where exists to keep, and it was dropped on exactly the rows that carry no
-                // marker. unset's own header asks for the AND array for this reason.
-                AND: [sameNumberAsRead("refundSettledMinor", order.refundSettledMinor ?? null)],
-              }
-            : reservationRefund
-              ? { refundStatus: order.refundStatus }
-              : {}),
-        },
+        where: closeWhere,
         data: {
           needsReconciliationAt: null,
           reconciliationClearedAt: now,
@@ -1099,6 +1136,15 @@ export const closeLostChargeback = async (
         },
       });
       if (closed.count !== 1) {
+        // A release that already lowered the figure above must not commit without this
+        // write: returning here would leave the reservation off the row with no loss
+        // recorded over it, which is the half-commit the release's own guard exists to
+        // prevent. Nothing released means the row simply moved, and that is the 409.
+        if (releaseMinor > 0) {
+          throw new Error(
+            `order ${order.id} moved while the chargeback loss was being recorded on it, so the hand refund this close cancelled was not released and nothing was written`,
+          );
+        }
         movedOn = true;
         return;
       }
@@ -1111,19 +1157,6 @@ export const closeLostChargeback = async (
       // so a settled partial keeps standing. nothing_to_release is the row that already
       // answered this way; a conflict means the row moved inside this transaction and
       // rolls the close back rather than leaving the loss recorded over a stale figure.
-      if (releaseMinor > 0) {
-        const released = await releaseRefundedMinor({
-          tx,
-          orderId: order.id,
-          amountMinor: releaseMinor,
-        });
-        if (!released.ok && released.reason === "conflict") {
-          throw new Error(
-            `order ${order.id} moved while the hand refund this close cancelled was being released, so nothing was written`,
-          );
-        }
-      }
-
       // The dispute's own status goes with the stamp. This close cleared the stamp and
       // wrote no refundStatus, so an order the dispute handler had marked "disputed"
       // kept it: the case route went on refusing with "record what the bank decided on
