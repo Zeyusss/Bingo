@@ -64,13 +64,25 @@ it("keeps the seller's other refund figures away from the buyer", () => {
   expect(buyer.refundedMinor).toBeUndefined();
 });
 
-it("leaves the seller's and the admin's views as they were", () => {
+it("gives the admin the figure its verdict is priced from, and keeps the seller's private extras off it", () => {
   const seller = orderDetailLineView("seller") as Record<string, unknown>;
   expect(seller.refundedMinor).toBe(true);
+  // The seller keeps the settled figure for its own revenue rule: netRevenueOf is what the
+  // seller's card nets, and it is the figure the admin card was built to agree with.
   expect(seller.refundSettledMinor).toBe(true);
   const admin = orderDetailLineView("admin") as Record<string, unknown>;
   expect(admin.refundedMinor).toBe(true);
-  expect(admin.refundSettledMinor).toBeUndefined();
+  // The admin detail carries the settled figure too. An assertion that it did not was
+  // pinning the tree before the header's verdict started reading it, which is the change
+  // this list of views exists to police, not to forbid.
+  expect(admin.refundSettledMinor).toBe(true);
+  // And the unattributed stamp, which the same verdict reads: netRevenueOf treats an order
+  // whose money moved with no amount recorded as no revenue at all.
+  expect(admin.refundUnattributedAt).toBe(true);
+  // What stays the seller's: the figures nothing on the admin's page adds up.
+  for (const field of ["refundOwedMinor", "refundSettledBaseMinor"]) {
+    expect(admin[field]).toBeUndefined();
+  }
 });
 
 // The cases above prove the payload carries the field. They cannot prove the TYPE carries
@@ -87,6 +99,9 @@ it("types the buyer's figure in, and the other audiences' fields out", () => {
   expect(disputed).toBe(true);
   // @ts-expect-error - the seller's select carries no deliveryDisputedAt, in the type as in the payload
   expect(orderDetailSelect("seller").deliveryDisputedAt).toBeUndefined();
-  // @ts-expect-error - the admin's select carries no refundSettledMinor, in the type as in the payload
-  expect(orderDetailSelect("admin").refundSettledMinor).toBeUndefined();
+  // The admin carries it in the type as in the payload, because its card prices from it.
+  const adminSettled: true = orderDetailSelect("admin").refundSettledMinor;
+  expect(adminSettled).toBe(true);
+  // @ts-expect-error - the admin's select carries no refundOwedMinor, in the type as in the payload
+  expect(orderDetailSelect("admin").refundOwedMinor).toBeUndefined();
 });
