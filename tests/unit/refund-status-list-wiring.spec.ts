@@ -22,6 +22,7 @@ jest.mock("@packages/libs/logs/structured-logger", () => ({
 import { readFileSync } from "fs";
 import { hasRefundOnRecord } from "../../apps/order-service/src/utils/order-expiry-decision";
 import { REFUND_DECIDED_STATES } from "@packages/utils/order-status";
+import { REFUND_STATES } from "@packages/utils/refund-copy";
 import { adminRefundStateWord } from "../../apps/admin-ui/src/utils/order-refund-state";
 import { join } from "path";
 
@@ -106,13 +107,25 @@ describe("every list that enumerates refund statuses", () => {
     for (const list of [...notInLists, ...setLists]) expect(list).toContain('"unverified"');
   });
 
-  it("keeps unverified in the admin screen's label list", () => {
+  it("keeps unverified in the admin screen's label list, which is now the shared one", () => {
     // `refundLabelFor` has a word for it. Without it in this list the admin screen prints
     // the raw token, which is the same failure as a chip that retypes its classes.
+    //
+    // The list used to be written out in order-refund-state.ts and this pin read that
+    // literal. It is the copy module's own runtime list now - one vocabulary for the buyer's
+    // sentence and the admin's word - so the pin follows it: the util must import the shared
+    // list rather than keep a second copy that can drift, and the shared list must carry the
+    // value. Both halves are asserted, because "the import is there" alone would pass while
+    // the imported list lost the state.
     const text = source("apps/admin-ui/src/utils/order-refund-state.ts");
-    const list = text.match(/REFUND_STATES: readonly RefundState\[\] = \[([^\]]*)\]/);
-    expect(list).not.toBeNull();
-    expect(list![1]).toContain('"unverified"');
+    expect(text).toMatch(/import\s*\{[^}]*\bREFUND_STATES\b[^}]*\}\s*from\s*"@packages\/utils\/refund-copy"/);
+    expect(text).not.toMatch(/REFUND_STATES:\s*readonly RefundState\[\]\s*=/);
+    // And that the predicate is derived from the imported list rather than from anything
+    // else: this is what makes the guard and the read share one vocabulary.
+    expect(text).toMatch(/const isRefundState[\s\S]{0,120}?REFUND_STATES[\s\S]{0,40}?\.includes\(/);
+    expect([...REFUND_STATES]).toContain("unverified");
+    // And the behaviour the list exists for, so this is not a pin on import text alone.
+    expect(adminRefundStateWord("unverified")).toBe("Checking your refund");
   });
 });
 
