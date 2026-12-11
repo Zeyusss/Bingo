@@ -127,6 +127,50 @@ it("lays a row out as a card, with the order and its money on the headline", asy
   expect(placed(cells[6])).toEqual([`${NARROW}:col-span-2`, `${NARROW}:row-start-4`]); // action
 });
 
+it("stacks to one column below 900, where a label and a value cannot share a line", async () => {
+  // Row 1260, the second band. The two-column card above 900 is 493px or wider; below it the
+  // card shrinks toward 225px at a 632 viewport, and two columns stop fitting. Measured on the
+  // rendered page at a 225px card: the header's Refresh button sat 102px past the card's right
+  // edge, the pager was 234px wide inside it, and nine cells' contents were wider than their own
+  // boxes - "Buyer" and the shop's name printed on top of each other, "Method" over "Waiting 3 h",
+  // and the order id over the amount. The band is measured, not chosen: the two columns are clean
+  // at a 480px card and the shop cell still spills at 400, so one column from a 899 viewport down,
+  // where the card is 492px.
+  respondWith([row()]);
+  render(<ReconciliationQueuePage />);
+  const { tr, cells } = await drawn();
+  const BAND = "max-[899px]";
+
+  expect(classes(tr)).toContain(`${BAND}:grid-cols-1`);
+  // Every cell takes the next free row, so the DOM order becomes the reading order: id, buyer,
+  // shop, the amount, method, the wait, the action.
+  for (const cell of [cells[0], cells[1], cells[4], cells[6]]) {
+    expect(classes(cell)).toContain(`${BAND}:row-auto`);
+  }
+  // The three cells that sat in the second column move into the first, and they go left: there
+  // is no second column for them to be right against, and a right-aligned line in a 225px card
+  // reads as a mistake. The cells that were already in the first column need no second rule.
+  for (const cell of [cells[2], cells[3], cells[5]]) {
+    expect(classes(cell)).toEqual(
+      expect.arrayContaining([`${BAND}:col-start-1`, `${BAND}:row-auto`, `${BAND}:text-left`]),
+    );
+  }
+  // The action was across both columns; across one column it spans that column and sits in the
+  // footer like every other line.
+  expect(classes(cells[6])).toEqual(expect.arrayContaining([`${BAND}:col-span-1`, `${BAND}:row-auto`]));
+
+  // The header and the pager are on the same page and were the two widest things on it at 632,
+  // so they take the same band rather than being left to push the card sideways.
+  const header = document.querySelector("h1")!.closest("div.flex") as HTMLElement;
+  expect(classes(header)).toEqual(expect.arrayContaining([`${BAND}:flex-col`, `${BAND}:items-start`]));
+  const pager = screen.getByText(/orders? waiting/).parentElement as HTMLElement;
+  expect(classes(pager)).toEqual(expect.arrayContaining([`${BAND}:flex-col`, `${BAND}:items-start`]));
+  // Previous, the page count and Next are 234px wide together - wider than the 225px card at
+  // 632 - so they wrap inside it instead of running past its edge.
+  const pagerControls = pager.querySelector("div") as HTMLElement;
+  expect(classes(pagerControls)).toContain("flex-wrap");
+});
+
 it("releases the pin and its floor, which exist for a scroller that is no longer there", async () => {
   respondWith([row()]);
   render(<ReconciliationQueuePage />);

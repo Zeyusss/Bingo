@@ -432,7 +432,7 @@ const ReconciliationQueuePage = () => {
 
   return (
     <div className="p-6">
-      <div className="flex items-start justify-between gap-4">
+      <div className="flex items-start justify-between gap-4 max-[899px]:flex-col max-[899px]:items-start">
         <div>
           <h1 className="text-2xl font-semibold text-gray-900">Orders needing reconciliation</h1>
           <p className="mt-1 text-sm text-gray-600 max-w-3xl">
@@ -549,9 +549,9 @@ const ReconciliationQueuePage = () => {
                   rows.map((row) => (
                     <tr
                       key={row.id}
-                      className="max-[1439px]:mb-3 max-[1439px]:grid max-[1439px]:grid-cols-[minmax(0,1fr)_auto] max-[1439px]:gap-x-4 max-[1439px]:gap-y-1 max-[1439px]:rounded-xl max-[1439px]:border max-[1439px]:border-gray-200 max-[1439px]:bg-white max-[1439px]:p-4"
+                      className="max-[1439px]:mb-3 max-[1439px]:grid max-[1439px]:grid-cols-[minmax(0,1fr)_auto] max-[899px]:grid-cols-1 max-[1439px]:gap-x-4 max-[1439px]:gap-y-1 max-[1439px]:rounded-xl max-[1439px]:border max-[1439px]:border-gray-200 max-[1439px]:bg-white max-[1439px]:p-4"
                     >
-                      <td className="px-4 py-3 max-[1439px]:col-start-1 max-[1439px]:row-start-1 max-[1439px]:px-0 max-[1439px]:py-0">
+                      <td className="px-4 py-3 max-[1439px]:col-start-1 max-[1439px]:row-start-1 max-[1439px]:px-0 max-[1439px]:py-0 max-[899px]:row-auto">
                         {/* The order id is the way to see what happened to the money,
                             and the 409s name the provider and the amount, so the order
                             has to be one click away. The tail is what a person reads;
@@ -594,7 +594,7 @@ const ReconciliationQueuePage = () => {
                           clips, and the row is as tall as the action sentence already
                           made it. "No buyer" still says what it always said. */}
                       <td
-                        className="min-w-[8rem] px-4 py-3 max-[1439px]:col-start-1 max-[1439px]:row-start-2 max-[1439px]:min-w-0 max-[1439px]:px-0 max-[1439px]:py-0 max-[1439px]:text-xs max-[1439px]:before:mr-1 max-[1439px]:before:text-gray-500 max-[1439px]:before:content-['Buyer']"
+                        className="min-w-[8rem] px-4 py-3 max-[1439px]:col-start-1 max-[1439px]:row-start-2 max-[1439px]:min-w-0 max-[1439px]:px-0 max-[1439px]:py-0 max-[1439px]:text-xs max-[1439px]:before:mr-1 max-[1439px]:before:text-gray-500 max-[1439px]:before:content-['Buyer'] max-[899px]:row-auto"
                         title={row.user?.name ?? "No buyer"}
                       >
                         {row.user?.name ?? "No buyer"}
@@ -602,7 +602,7 @@ const ReconciliationQueuePage = () => {
                       {/* The shop's name wraps for the same reason the buyer's does; the
                           whole name is still on hover for a name that runs to five lines. */}
                       <td
-                        className="min-w-[8rem] px-4 py-3 max-[1439px]:col-start-2 max-[1439px]:row-start-2 max-[1439px]:min-w-0 max-[1439px]:px-0 max-[1439px]:py-0 max-[1439px]:text-right max-[1439px]:text-xs max-[1439px]:before:mr-1 max-[1439px]:before:text-gray-500 max-[1439px]:before:content-['Shop']"
+                        className="min-w-[8rem] px-4 py-3 max-[1439px]:col-start-2 max-[1439px]:row-start-2 max-[1439px]:min-w-0 max-[1439px]:px-0 max-[1439px]:py-0 max-[1439px]:text-right max-[1439px]:text-xs max-[1439px]:before:mr-1 max-[1439px]:before:text-gray-500 max-[1439px]:before:content-['Shop'] max-[899px]:col-start-1 max-[899px]:row-auto max-[899px]:text-left"
                         title={row.shop?.name ?? ""}
                       >
                         {row.shop?.name ?? "-"}
@@ -613,17 +613,17 @@ const ReconciliationQueuePage = () => {
                           on the screen whose whole job is comparing amounts. No fixed
                           width - the cell takes what the figure needs and the columns
                           that wrap give up the difference. */}
-                      <td className="whitespace-nowrap px-4 py-3 max-[1439px]:col-start-2 max-[1439px]:row-start-1 max-[1439px]:px-0 max-[1439px]:py-0 max-[1439px]:text-right max-[1439px]:text-base max-[1439px]:font-semibold max-[1439px]:text-gray-900">
+                      <td className="whitespace-nowrap px-4 py-3 max-[1439px]:col-start-2 max-[1439px]:row-start-1 max-[1439px]:px-0 max-[1439px]:py-0 max-[1439px]:text-right max-[1439px]:text-base max-[1439px]:font-semibold max-[1439px]:text-gray-900 max-[899px]:col-start-1 max-[899px]:row-auto max-[899px]:text-left">
                         {money(row.total)}
                       </td>
-                      <td className="whitespace-nowrap px-4 py-3 max-[1439px]:col-start-1 max-[1439px]:row-start-3 max-[1439px]:whitespace-normal max-[1439px]:px-0 max-[1439px]:py-0 max-[1439px]:text-xs max-[1439px]:before:mr-1 max-[1439px]:before:text-gray-500 max-[1439px]:before:content-['Method']">
+                      <td className="whitespace-nowrap px-4 py-3 max-[1439px]:col-start-1 max-[1439px]:row-start-3 max-[1439px]:whitespace-normal max-[1439px]:px-0 max-[1439px]:py-0 max-[1439px]:text-xs max-[1439px]:before:mr-1 max-[1439px]:before:text-gray-500 max-[1439px]:before:content-['Method'] max-[899px]:row-auto">
                         {methodLabel(row.paymentMethod)}
                       </td>
                       {/* One line per value, digits lined up down the column: "5 d
                           20 h" wrapped and left a lone "h" on three rows when the
                           column kept its old width. */}
                       <td
-                        className={`whitespace-nowrap px-4 py-3 font-medium tabular-nums max-[1439px]:col-start-2 max-[1439px]:row-start-3 max-[1439px]:px-0 max-[1439px]:py-0 max-[1439px]:text-right max-[1439px]:before:mr-1 max-[1439px]:before:text-gray-500 max-[1439px]:before:content-['Waiting'] ${
+                        className={`whitespace-nowrap px-4 py-3 font-medium tabular-nums max-[1439px]:col-start-2 max-[1439px]:row-start-3 max-[1439px]:px-0 max-[1439px]:py-0 max-[1439px]:text-right max-[1439px]:before:mr-1 max-[1439px]:before:text-gray-500 max-[1439px]:before:content-['Waiting'] max-[899px]:col-start-1 max-[899px]:row-auto max-[899px]:text-left ${
                           isOldest(row.needsReconciliationAt) ? "text-gray-900" : "text-gray-600"
                         }`}
                       >
@@ -643,7 +643,7 @@ const ReconciliationQueuePage = () => {
                       {/* Row 1204: the cell every action on this screen lives in, pinned
                           to the card's right edge so it is on screen at 1024, where the
                           six cells before it are wider than the card. */}
-                      <td className="sticky right-0 z-10 min-w-[18rem] max-w-[18rem] border-l border-gray-100 bg-white px-4 py-3 text-left max-[1439px]:static max-[1439px]:col-span-2 max-[1439px]:row-start-4 max-[1439px]:mt-2 max-[1439px]:min-w-0 max-[1439px]:max-w-none max-[1439px]:border-l-0 max-[1439px]:border-t max-[1439px]:border-gray-100 max-[1439px]:bg-transparent max-[1439px]:px-0 max-[1439px]:pb-0 max-[1439px]:pt-3">
+                      <td className="sticky right-0 z-10 min-w-[18rem] max-w-[18rem] border-l border-gray-100 bg-white px-4 py-3 text-left max-[1439px]:static max-[1439px]:col-span-2 max-[1439px]:row-start-4 max-[899px]:col-span-1 max-[899px]:row-auto max-[1439px]:mt-2 max-[1439px]:min-w-0 max-[1439px]:max-w-none max-[1439px]:border-l-0 max-[1439px]:border-t max-[1439px]:border-gray-100 max-[1439px]:bg-transparent max-[1439px]:px-0 max-[1439px]:pb-0 max-[1439px]:pt-3">
                         {/* Rows 482 and 483. The lost-claim sentence is too long for the
                             Order column - but a title attribute puts it out of reach of a
                             touch screen and a keyboard, which is the fault row 1059 named
@@ -810,11 +810,11 @@ const ReconciliationQueuePage = () => {
             </table>
           </div>
 
-          <div className="mt-4 flex items-center justify-between text-sm text-gray-600">
+          <div className="mt-4 flex items-center justify-between text-sm text-gray-600 max-[899px]:flex-col max-[899px]:items-start max-[899px]:gap-2">
             <span>
               {total} order{total === 1 ? "" : "s"} waiting
             </span>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 onClick={() => setPage((p) => Math.max(1, p - 1))}
                 disabled={page <= 1}
