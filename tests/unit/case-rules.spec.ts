@@ -15,6 +15,7 @@ import {
   allocateDecisionLines,
   BUYER_REASON_SENTENCES,
   buyerReasonSentence,
+  promiseDateAtMidday,
 } from "../../apps/order-service/src/utils/case-rules";
 
 const HOUR = 60 * 60 * 1000;
@@ -725,5 +726,18 @@ describe("a refund names the lines it gives back (row 804)", () => {
         orderTotalMinor: 0,
       }),
     ).toEqual({ ok: true, allocations: [{ lineId: "line-a", productId: "product-a", amountMinor: 0 }] });
+  });
+});
+
+describe("a promise is stored at midday on its own calendar day", () => {
+  // Neither promiseDateAtMidday nor middayUtc appeared in a test anywhere in the repo, so
+  // the comment explaining why the order page prints estimatedDeliveryAt in UTC was the
+  // only thing holding that premise up.
+  it("cuts a timestamp to midday on the day it names", () => {
+    expect(promiseDateAtMidday("2026-12-05T23:30:00Z")?.toISOString()).toBe("2026-12-05T12:00:00.000Z");
+  });
+
+  it("stores a date-only promise at noon", () => {
+    expect(promiseDateAtMidday("2026-12-05")?.toISOString()).toBe("2026-12-05T12:00:00.000Z");
   });
 });
