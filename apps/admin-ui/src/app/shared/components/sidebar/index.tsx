@@ -47,7 +47,17 @@ const SidebarWrapper = () => {
     refetchInterval: 30000, 
   });
 
-  const unreadCount = notificationsData?.meta?.unreadCount || 0;
+  // The same rule the buyer's bell follows: a badge is printed only when a read answered with
+  // a number. `|| 0` made a 200 that carried no meta into a zero, and a zero hides the badge -
+  // so a read that answered nothing looked exactly like an empty inbox.
+  const answered = notificationsData?.meta?.unreadCount;
+  const answeredCount =
+    typeof answered === "number" && Number.isFinite(answered) ? answered : null;
+  const lastAnsweredRef = React.useRef<number | null>(null);
+  useEffect(() => {
+    if (answeredCount !== null) lastAnsweredRef.current = answeredCount;
+  }, [answeredCount]);
+  const unreadCount = answeredCount ?? lastAnsweredRef.current;
 
   const handleLogout = async () => {
     try {
@@ -334,7 +344,7 @@ const SidebarWrapper = () => {
               >
                 <BellRing size={20} color={activeSidebar === "/dashboard/notifications" ? "#dc2626" : "#6b7280"} />
                 <span className="font-medium font-Roboto">Notifications</span>
-                {unreadCount > 0 && (
+                {unreadCount !== null && unreadCount > 0 && (
                   <span className="ml-auto bg-red-500 text-white text-xs rounded-full h-5 w-5 flex items-center justify-center font-medium">
                     {unreadCount > 99 ? '99+' : unreadCount}
                   </span>

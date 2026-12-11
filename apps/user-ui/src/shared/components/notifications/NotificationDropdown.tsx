@@ -32,7 +32,26 @@ const NotificationDropdown = () => {
     refetchInterval: 30000, 
   });
 
-  const unreadCount = unreadData?.meta?.unreadCount || 0;
+  // The badge is a claim about the buyer's inbox, so it is printed only when a read actually
+  // answered with a number. A 200 whose body carries no meta is not an answer, and `|| 0` made
+  // it one: a poll that succeeded and said nothing printed zero, which is the same picture as
+  // an empty inbox in the one place a buyer looks.
+  //
+  // The last answered count is held, because a poll that answers nothing must not erase a
+  // number an earlier poll gave. A failed refetch already keeps its data through React Query;
+  // this covers the case that one does not - a response that arrives without a count.
+  //
+  // A real zero is an answer and clears the badge. Only an absent or non-numeric count falls
+  // back, which is why the test is `typeof` rather than truthiness: `0` is a fact about the
+  // inbox, and a truthiness check would resurrect the previous number over it.
+  const answered = unreadData?.meta?.unreadCount;
+  const answeredCount =
+    typeof answered === "number" && Number.isFinite(answered) ? answered : null;
+  const lastAnsweredRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (answeredCount !== null) lastAnsweredRef.current = answeredCount;
+  }, [answeredCount]);
+  const unreadCount = answeredCount ?? lastAnsweredRef.current;
 
   
   const { data: notificationData, isLoading } = useQuery({
@@ -121,7 +140,7 @@ const NotificationDropdown = () => {
         className="relative w-10 h-10 bg-gray-100 rounded-full flex items-center justify-center hover:bg-gray-200 transition-all duration-200 group"
       >
         <Bell className={`w-5 h-5 transition-colors ${isOpen ? 'text-blue-600' : 'text-gray-700 group-hover:text-gray-900'}`} />
-        {!isOpen && unreadCount > 0 && (
+        {!isOpen && unreadCount !== null && unreadCount > 0 && (
           <div className="absolute -top-1 -right-1 bg-red-500 text-white text-[10px] w-5 h-5 rounded-full flex items-center justify-center border-2 border-white font-semibold animate-pulse">
             {unreadCount > 99 ? "99+" : unreadCount}
           </div>
