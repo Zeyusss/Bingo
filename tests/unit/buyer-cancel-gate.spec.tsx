@@ -1,0 +1,133 @@
+/**
+ * @jest-environment jsdom
+ */
+// Row 2101: the buyer's card offered Cancel Order on rows the route always refuses.
+//
+// The card decided from its own list of money-outcome kinds and the route refused from
+// `order.refundStatus != null`, so the two drifted the moment a state was added to either.
+// The shape of the drift is a button that always comes back 409, and two were live: a fully
+// refunded order (driven at 1045c80b, order 5d5b91: Paid, refundStatus "refunded", 3000 of
+// 3000 back - the card showed the button, the route answered "already being refunded or is
+// under a payment dispute") and every refund_pending, manual, unverified and failed row.
+//
+// The card asks the route's own predicate now, so the tests here are written against the
+// declared sets rather than against today's list: every refund state in REFUND_STATES must
+// hide the button, and every money-outcome kind must be accounted for as one the route allows
+// or one the card must not offer. A state or a kind added later fails these on its own
+// instead of waiting for a buyer to press a button and get a 409.
+import { render, screen, cleanup, waitFor } from "@testing-library/react";
+
+const mockOrderId = "64b7f0f0f0f0f0f0f0f0f0f0";
+jest.mock("next/navigation", () => ({
+  useParams: () => ({ orderId: mockOrderId }),
+}));
+jest.mock("next/link", () => ({
+  __esModule: true,
+  default: ({ href, children, ...rest }: any) => (
+    <a href="#" {...rest}>
+      {children}
+    </a>
+  ),
+}));
+jest.mock("react-hot-toast", () => ({
+  __esModule: true,
+  default: { success: jest.fn(), error: jest.fn() },
+  toast: { success: jest.fn(), error: jest.fn() },
+}));
+jest.mock("@packages/utils/currency", () => ({
+  toMinorUnits: (value: number) => Math.round(Number(value) * 100),
+  formatEgp: (value: number) => `${value} EGP`,
+}));
+
+const getMock = jest.fn();
+jest.mock("apps/user-ui/src/utils/axiosInstance", () => ({
+  __esModule: true,
+  default: { get: (...args: any[]) => getMock(...args), post: jest.fn(), put: jest.fn() },
+}));
+
+import OrderPage from "../../apps/user-ui/src/app/(routes)/order/[orderId]/page";
+import { REFUND_STATES } from "../../packages/utils/refund-copy";
+import { MONEY_OUTCOME_KINDS, type MoneyOutcome } from "../../packages/utils/money-outcome";
+import { refundStateRefusesCancel } from "../../packages/utils/cancel-refusal";
+
+const state = (over: Record<string, any> = {}) => ({
+  status: "Paid",
+  deliveryStatus: "Processing",
+  moneyState: "paid",
+  headline: "placed",
+  problemOpen: false,
+  problemResolved: false,
+  caseOpen: false,
+  refundedMinor: 0,
+  unknownKinds: [],
+  ...over,
+});
+
+// A paid, unpacked order: exactly the row the button is for when nothing has gone back.
+const row = (over: Record<string, any> = {}) => ({
+  id: mockOrderId,
+  status: "Paid",
+  paymentMethod: "Credit Card",
+  total: 500,
+  refundStatus: null,
+  refundSweepStopped: null,
+  items: [],
+  createdAt: new Date("2026-12-01T10:00:00Z").toISOString(),
+  state: state(),
+  ...over,
+});
+
+const route = (order: any) =>
+  getMock.mockImplementation(async (url: string) => {
+    if (String(url).includes("/cases/")) {
+      throw Object.assign(new Error("no case"), { response: { status: 404 } });
+    }
+    if (String(url).includes("/help-request/")) {
+      return { data: { helpRequest: null, openCase: null, canOpenCase: false } };
+    }
+    return { data: { order } };
+  });
+
+const button = () => screen.queryByText(/Cancel Order/);
+
+afterEach(() => {
+  cleanup();
+  getMock.mockReset();
+});
+
+it("offers the button on a paid order with no refund state", async () => {
+  route(row());
+  render(<OrderPage />);
+  await waitFor(() => expect(screen.getByText(/Total Paid/)).toBeTruthy());
+  expect(button()).toBeTruthy();
+});
+
+// Every state the refund vocabulary can put on a row. Each one is a status the route refuses
+// on, so each one is a button that would come back 409.
+it.each(REFUND_STATES)("hides the button on a row whose refund status is %s", async (status) => {
+  // The predicate the route uses, asserted here so this case is about the shared rule rather
+  // than about one screen's opinion of it.
+  expect(refundStateRefusesCancel(status)).toBe(true);
+
+  route(row({ refundStatus: status }));
+  render(<OrderPage />);
+  await waitFor(() => expect(screen.getByText(/Total Paid/)).toBeTruthy());
+  expect(button()).toBeNull();
+});
+
+it("accounts for every money-outcome kind, so a kind added later fails here", () => {
+  // The route allows a cancel exactly when it refuses on no refund state. Each kind therefore
+  // lands in one of three places, and a kind in none of them is a kind nobody decided about:
+  const allowedByRoute: MoneyOutcome["kind"][] = ["not_charged", "with_the_shop"];
+  const refusedByRoute: MoneyOutcome["kind"][] = ["owed", "given_back", "disputed_open"];
+  // Hidden on the card even though the route would allow it: a lost chargeback keeps no
+  // refund status, so the route would cancel it and refund nothing. There is nothing left to
+  // cancel, and the screen does not offer a control whose only effect is to close an order.
+  const hiddenOnTheCardOnly: MoneyOutcome["kind"][] = ["taken_back_by_bank"];
+
+  for (const kind of MONEY_OUTCOME_KINDS) {
+    const accounted =
+      allowedByRoute.includes(kind) || refusedByRoute.includes(kind) || hiddenOnTheCardOnly.includes(kind);
+    expect({ kind, accounted }).toEqual({ kind, accounted: true });
+  }
+});

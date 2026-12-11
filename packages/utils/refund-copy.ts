@@ -47,6 +47,34 @@ export type RefundState =
   | "disputed";
 
 /**
+ * The same list as a value, for the readers that have to walk every state rather than
+ * name one.
+ *
+ * The type above is compile-time only, so a test that wants to prove a rule holds for
+ * every refund state has to write the states out again - and a hand-written list in a
+ * spec is a list that misses the state added after it was written. This is the runtime
+ * twin, and the assertion under it makes a state that exists in the type and not in the
+ * array a compile error rather than a hole in whatever walks it.
+ */
+export const REFUND_STATES = [
+  "refunded",
+  "pending",
+  "unverified",
+  "manual",
+  "manual_pending",
+  "manual_settled",
+  "failed",
+  "disputed",
+] as const;
+
+// Every RefundState is in the array. If a state is added to the union and not here, the
+// Exclude below is no longer never and this line stops compiling - which is the only way a
+// list like this stays complete. (An empty array typed by the Exclude would not do it: `[]` is
+// a valid array of anything, so it compiles happily while the state is missing.)
+type RefundStatesAreComplete = Exclude<RefundState, (typeof REFUND_STATES)[number]>;
+export const refundStatesAreComplete: RefundStatesAreComplete extends never ? true : never = true;
+
+/**
  * The sentence for a state, with the refund's route folded in where it changes the
  * words. A card refund lands in a bank account or a wallet and a hand refund is
  * handed over, so the card sentence over cash has the buyer watching a balance for

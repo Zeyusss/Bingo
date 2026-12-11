@@ -6,6 +6,7 @@ import { useParams } from "next/navigation";
 import React, { useEffect, useState } from "react";
 import { toast } from "react-hot-toast";
 import { formatEgp } from "@packages/utils/currency";
+import { refundStateRefusesCancel } from "@packages/utils/cancel-refusal";
 import { caseRefusedLine, refundCaveatOf, refundFailedLine, refundStatusOf, refundViewOf, refundWordInsteadOfPaid } from "apps/user-ui/src/shared/refund-status";
 import {
   MONEY_STATES_THAT_SAY_THE_FAILURE,
@@ -335,10 +336,16 @@ const page = () => {
     // route's own guard, sets the status to pending and issues a refund on money the bank
     // has already taken. The screen must not offer it, and the route's own hole is a
     // separate row.
-    // Two kinds, not one: a lost chargeback has nothing left to cancel, and an open dispute
-    // is refused by the route's own guard (it answers 409 "already being refunded or is under
-    // a payment dispute"), so the button would be an offer that always comes back refused.
-    moneyOutcome.kind !== "taken_back_by_bank" && moneyOutcome.kind !== "disputed_open";
+    // The same predicate the route refuses on, not a list of kinds: every state with a
+    // refund status set is refused there, so naming kinds here means a button that always
+    // comes back 409 for every kind nobody named (row 2101: a fully refunded order offered a
+    // Cancel the route refused).
+    !refundStateRefusesCancel(order?.refundStatus) &&
+    // One screen-only exception, and the only kind this card hides that the route would
+    // allow: a lost chargeback keeps no refund status, so the route would cancel it and
+    // refund nothing. There is nothing left to cancel on that row, and a control whose only
+    // effect is to close an order with nothing to give back does not belong on the card.
+    moneyOutcome.kind !== "taken_back_by_bank";
 
   const handleCancel = async () => {
     if (!confirm("Are you sure you want to cancel this order? This cannot be undone.")) return;

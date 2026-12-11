@@ -26,6 +26,25 @@ export type MoneyOutcome =
   | { kind: "owed" }
   | { kind: "given_back"; inFull: boolean };
 
+/**
+ * Every kind, as a value, for the readers that have to walk all of them rather than test one.
+ *
+ * The union above is compile-time only, so a spec that has to prove a rule holds for every
+ * kind would otherwise write the kinds out again and miss the next one. The assertion under
+ * this array makes a kind added to the union and not here a compile error.
+ */
+export const MONEY_OUTCOME_KINDS = [
+  "not_charged",
+  "with_the_shop",
+  "taken_back_by_bank",
+  "disputed_open",
+  "owed",
+  "given_back",
+] as const;
+
+type MoneyOutcomeKindsAreComplete = Exclude<MoneyOutcome["kind"], (typeof MONEY_OUTCOME_KINDS)[number]>;
+export const moneyOutcomeKindsAreComplete: MoneyOutcomeKindsAreComplete extends never ? true : never = true;
+
 export const moneyOutcomeOf = (input: {
   moneyState?: string | null;
   refundStatus?: string | null;

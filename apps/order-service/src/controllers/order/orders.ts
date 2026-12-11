@@ -4,6 +4,7 @@ import redis from "@packages/libs/redis";
 import { NotFoundError, ValidationError } from "@packages/error-handler";
 import { sendApiError } from "@packages/error-handler/send-api-error";
 import { isCancellableDeliveryStatus } from "@packages/utils/delivery-status";
+import { refundStateRefusesCancel } from "@packages/utils/cancel-refusal";
 import { cancelOrderClaim, cancelSafetyArms } from "../../utils/order-cancel";
 import prisma from "@packages/libs/prisma";
 import { adminRecipient } from "@packages/libs/notify/admins";
@@ -6532,7 +6533,7 @@ export const cancelOrder = async (
     // "pending"; on a chargeback that would overwrite "disputed", the refund
     // would be issued, and the bank would take the money back too - the platform
     // pays twice for one order.
-    if (order.refundStatus != null) {
+    if (refundStateRefusesCancel(order.refundStatus)) {
       return sendApiError(
         res,
         409,
