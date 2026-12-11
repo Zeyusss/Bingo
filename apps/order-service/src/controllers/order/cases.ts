@@ -1680,7 +1680,15 @@ export const reopenCase = async (req: Request, res: Response, next: NextFunction
       if (refusal) {
         throw Object.assign(new Error(refusal.detail), refusal);
       }
-      if (orderCase.refundStatus === "manual_pending" && Number(orderCase.decisionAmountMinor ?? 0) > 0) {
+      // Row 2077. The release is gated on the trimmed status, like the two arms above it in
+      // reopenRefusalOf (:1512 and :1538) and like the clear below, which matches the value
+      // the row carries rather than the literal. A strict compare here skipped the release on
+      // a row stored as "manual_pending " and then let the rest of this transaction run: the
+      // case was cleared, the order's status clear matched, and the order kept refundedMinor
+      // carrying a reservation with nothing left naming it. The helper the release calls
+      // already accepts a padded read (reservationHoldingStatusClause), so the only thing
+      // between that row and its money coming back off was this comparison.
+      if (String(orderCase.refundStatus ?? "").trim() === "manual_pending" && Number(orderCase.decisionAmountMinor ?? 0) > 0) {
         const released = await releaseRefundedMinor({
           tx,
           orderId: orderCase.orderId,

@@ -495,7 +495,14 @@ export const settleManualRefund = async (input: {
   const reference = handPayoutReference(input.reference);
   const orderCase = await prisma.order_cases.findUnique({ where: { id: input.caseId } });
   if (!orderCase) return { ok: false, code: 404, reason: "not_found", message: "That case does not exist." };
-  if (orderCase.refundStatus !== "manual_pending") {
+  // Row 2077. The stored status is judged on its trimmed form, the way every other reader of
+  // this column in the tree already judges it - `moneyMovedByRefundStatus` trims, the decision's
+  // own status clear at :1878 trims, and the reopen's other two arms (cases.ts:1512 and :1538)
+  // trim. This gate compared the raw string, so a row stored as "manual_pending " was refused
+  // here for a status this screen does not know and could never be paid by any route: the
+  // trim below is the same read the rest of the file does, not a widening of the four values.
+  const refundStatusRead = String(orderCase.refundStatus ?? "").trim();
+  if (refundStatusRead !== "manual_pending") {
     // Row 1133, and this one is consistency rather than a fix: the gate refuses everything
     // it does not name, so an unknown value here refuses a payout rather than recording one.
     // It is spelled out because the three sites further down this file read the same column
@@ -504,7 +511,7 @@ export const settleManualRefund = async (input: {
     // `refunded` and `failed`; a fifth is refused for its own reason rather than as "nothing
     // waiting", so the person reading it knows the row needs a look rather than that the
     // case is already settled.
-    const current = String(orderCase.refundStatus ?? "");
+    const current = refundStatusRead;
     if (!["manual_settled", "refunded", "failed"].includes(current)) {
       return {
         ok: false,

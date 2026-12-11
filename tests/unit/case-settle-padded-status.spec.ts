@@ -1,0 +1,192 @@
+// Row 2077. The hand-payout gate compared the stored refund status with a strict
+// `!== "manual_pending"`, while every other reader of that column in the tree judges it on
+// its trimmed form: `moneyMovedByRefundStatus` trims, the decision's own status clear trims
+// (:1878), and the reopen's two neighbouring arms trim (cases.ts:1512 and :1538). So the two
+// readers that decide whether money moves were the two that did not trim, and a case stored
+// as "manual_pending " - a row this tree cannot write, since every writer of
+// order_cases.refundStatus is a literal - was refused here as a status the screen does not
+// know, for the life of the row.
+//
+// This file drives the real settleManualRefund against a transaction double, with the only
+// difference from the clean payout being one trailing space on the case's stored status. On
+// unpatched code the first case fails on the refusal it gets instead of a payout.
+
+jest.mock("@packages/libs/prisma", () => {
+  const tx = {
+    order_cases: { update: jest.fn(), updateMany: jest.fn(), count: jest.fn(async () => 0) },
+    orders: { update: jest.fn(), findUnique: jest.fn(), updateMany: jest.fn() },
+    case_events: { create: jest.fn() },
+    ledger_entries: { create: jest.fn(), findMany: jest.fn(async () => []), findFirst: jest.fn() },
+    ledger_refusals: { create: jest.fn() },
+    wallet_locks: { upsert: jest.fn(async () => ({ serial: 1 })) },
+    shops: { findUnique: jest.fn(async () => null) },
+  };
+  const prisma: any = {
+    order_cases: { findUnique: jest.fn(), findMany: jest.fn(), update: jest.fn() },
+    orders: { findUnique: jest.fn() },
+    order_items: { findMany: jest.fn() },
+    case_events: { create: jest.fn(), findMany: jest.fn() },
+    notifications: { create: jest.fn() },
+    shops: { findUnique: jest.fn() },
+    users: { findUnique: jest.fn() },
+    ledger_entries: { findFirst: jest.fn() },
+    $transaction: jest.fn(async (fn: any) => fn(tx)),
+  };
+  prisma.__tx = tx;
+  return { __esModule: true, default: prisma };
+});
+
+jest.mock("@packages/libs/redis", () => ({
+  __esModule: true,
+  default: { set: jest.fn(), del: jest.fn(), eval: jest.fn() },
+}));
+
+jest.mock("../../apps/order-service/src/utils/payment-provider", () => ({
+  resolveProvider: jest.fn(),
+}));
+
+jest.mock("../../apps/order-service/src/utils/payment-capture", () => ({
+  captureStateAtProvider: jest.fn(async () => "captured"),
+}));
+
+jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
+  syncSellerLedgerQuietly: jest.fn(async () => ({ written: [], skipped: "", refusals: [] })),
+  syncSellerLedgerInTransaction: jest.fn(async () => ({ written: [], skipped: "", refusals: [] })),
+  syncSellerLedgerForOrder: jest.fn(),
+  readShopLedger: jest.fn(),
+  heldMinorForShop: jest.fn(),
+  paidDirectlyToSellerMinor: jest.fn(),
+  unattributedMinorForShop: jest.fn(),
+  discountMinorForShop: jest.fn(),
+  ledgerStartOf: jest.fn(),
+  releaseDelayDaysForShop: jest.fn(),
+  ORDER_LEDGER_SELECT: {},
+}));
+
+jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
+  __esModule: true,
+  completeOrders: jest.fn(),
+}));
+
+const prisma = require("@packages/libs/prisma").default;
+const { settleManualRefund } = require("../../apps/order-service/src/utils/case-decision");
+
+const db = prisma as any;
+const ORDER_ID = "64b7f0f0f0f0f0f0f0f0f0f0";
+
+// The same decided case the ordinary payout settles, with one trailing space on the stored
+// status - the only difference this file is about.
+const decidedCase = {
+  id: "case-1",
+  orderId: ORDER_ID,
+  userId: "buyer-1",
+  status: "decided",
+  decidedAt: new Date("2026-12-09T06:00:00.000Z"),
+  decisionAmountMinor: 200_00,
+  refundStatus: "manual_pending ",
+  refundKey: "case-refund-case-1",
+  reopenedAt: null,
+  autoDecidedAt: null,
+};
+
+// The order the reservation was written against: the status is the canonical literal, because
+// the padding on this row's case came from outside this tree and the order write it accompanied
+// did not carry it.
+const orderWithReservation = {
+  id: ORDER_ID,
+  userId: "buyer-1",
+  shopId: "shop-1",
+  status: "Paid",
+  isDeleted: false,
+  paymentMethod: "Cash on Delivery",
+  paymentIntentId: null,
+  total: 500,
+  platformFeeMinor: 0,
+  platformFeeRecordedAt: null,
+  refundedMinor: 200_00,
+  refundSettledMinor: 0,
+  refundSettledBaseMinor: 0,
+  refundStatus: "manual_pending",
+  refundUnattributedAt: null,
+  fundsHeldBy: null,
+  chargebackLostAt: null,
+  chargebackLostMinor: null,
+  needsReconciliationAt: null,
+  reconciliationReason: null,
+  reconciliationKind: null,
+  deliveryStatus: null,
+  deliveredAt: null,
+  deliveryConfirmedAt: null,
+  cashRemittedAt: null,
+};
+
+const project = (row: Record<string, any>, select?: Record<string, any>) =>
+  select ? Object.fromEntries(Object.keys(select).map((key) => [key, row[key]])) : { ...row };
+
+const readOrderAs = (row: Record<string, any>) => {
+  db.__tx.orders.findUnique.mockImplementation(async (args: any) => project(row, args?.select));
+};
+
+const settle = () => settleManualRefund({ caseId: "case-1", adminId: "admin-1", reference: "vodafone-1" });
+
+const settlementDebits = () =>
+  db.__tx.ledger_entries.create.mock.calls
+    .map(([args]: any[]) => args?.data)
+    .filter((data: any) => data && data.entryType === "cod_settlement");
+
+const caseWrites = () =>
+  db.__tx.order_cases.update.mock.calls.map(([args]: any[]) => args?.data).filter(Boolean);
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  db.$transaction.mockImplementation(async (fn: any) => fn(db.__tx));
+  db.order_cases.findUnique.mockResolvedValue({ ...decidedCase });
+  db.orders.findUnique.mockResolvedValue({ ...orderWithReservation });
+  readOrderAs(orderWithReservation);
+  db.__tx.orders.updateMany.mockResolvedValue({ count: 1 });
+  db.__tx.order_cases.update.mockResolvedValue({});
+  db.__tx.case_events.create.mockResolvedValue({});
+  db.__tx.ledger_entries.create.mockResolvedValue({});
+  db.ledger_entries.findFirst.mockResolvedValue(null);
+});
+
+describe("a hand payout on a case whose stored status carries padding", () => {
+  it("pays it through the ordinary route instead of refusing it as an unknown status", async () => {
+    const result = await settle();
+
+    // On unpatched code this is the unrecognised_case_refund_status refusal, and the row is
+    // never paid by any route.
+    expect(result).toEqual({ ok: true });
+    expect(settlementDebits()).toHaveLength(1);
+    expect(settlementDebits()[0].amountMinor).toBe(200_00);
+  });
+
+  it("writes the canonical status back, so the row is repaired by being settled", async () => {
+    await settle();
+
+    // The settle writes the literal, so a padded row is not left padded after it is paid:
+    // the next reader of this case sees the status every other writer produces.
+    expect(caseWrites()).toEqual(
+      expect.arrayContaining([expect.objectContaining({ refundStatus: "manual_settled" })]),
+    );
+  });
+
+  it("still refuses a status it genuinely does not know, padded or not", async () => {
+    // The trim must not turn the gate into a pass-through: an unclassified value is still
+    // refused for its own reason rather than read as "nothing waiting".
+    db.order_cases.findUnique.mockResolvedValue({ ...decidedCase, refundStatus: " awaiting_bank " });
+
+    const result = await settle();
+
+    expect(result.ok).toBe(false);
+    expect((result as any).reason).toBe("unrecognised_case_refund_status");
+    // The whole sentence, because the gate now prints the status it compared rather than the
+    // stored string: nothing in the tree asserted this sentence before, so a reword here would
+    // otherwise red nothing. On unpatched code the parentheses carry the padding and this is
+    // the assertion that fails.
+    expect((result as any).message).toBe(
+      "This case's refund status (awaiting_bank) is not one this screen knows, so there is no cash refund it can settle. Nothing was written.",
+    );
+    expect(settlementDebits()).toHaveLength(0);
+  });
+});
