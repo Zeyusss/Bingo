@@ -21,12 +21,13 @@
 // Why the reservation is the decision's amount and not the priced remainder: the settle route
 // refuses a payout larger than what the order records as reserved (`reserved < amountMinor`),
 // so what has to be on the order is the decision, exactly as the decision wrote it. The
-// remainder is priced at settle time from the settled marker, so the base this arm writes is
-// the settled marker as of the decision - the figure the hand refund is measured from, so a
-// settlement that lands after it is subtracted at settle time rather than absorbed into the
-// payout. The close this arm answers nulls the base and leaves the marker alone, so the marker
-// is the figure, read on the row this arm prices from and not again inside the write: a base
-// stamped at the write's own instant would measure the very settlement it is meant to subtract.
+// remainder is priced at settle time as the decision less whatever the marker has moved past the
+// base, so the base is the figure the hand refund is measured from and a settlement that lands
+// after it is subtracted rather than absorbed into the payout. The write stamps the base the
+// price used: the recorded decision base when the row carries one, and otherwise the settled
+// marker as of this read - the same two operands, in the same order, that caseHandRefundPrice
+// takes. When neither is recorded the price is unprovable and this arm skips, so the fallback
+// only decides between two figures the price already treats as equivalent.
 import { caseHandRefundPrice } from "@packages/utils/order-status";
 import { withRefundedMinor } from "./order-refund-record";
 import {
@@ -371,18 +372,17 @@ export const repriceCaseRefundForReinstatedLoss = async (
         return null;
       },
       write: async (tx: any) => {
-        // The base is the settled marker as of the decision, and the instant is the whole point:
-        // the hand refund is priced at settle time as the decision less whatever the marker moved
-        // past this figure, so a settlement that lands after the decision is subtracted rather
-        // than absorbed into the payout. Stamping the marker at this write's own instant would
-        // make that difference zero by construction and pay the buyer the settlement twice. The
-        // figure is therefore the one on the row this arm priced from - case-decision.ts:2003
-        // takes the same shape for the same reason - and not a second read inside the write,
-        // which is what settledMarkerMinor exists to do and what refund-cap-base-writes.spec.ts
-        // keeps out of every other writer.
+        // The base the price used, and nothing else: the recorded decision base when the row
+        // carries one, the settled marker at this read when it does not. That is
+        // caseHandRefundPrice's own order of operands, so the row this write leaves prices at
+        // settle time to the same figure the price above computed - a write that stamped the
+        // marker while the price preferred a recorded base would pay the settlement twice, and
+        // one that read the marker again inside this write would make the difference zero by
+        // construction. Read from the row this arm priced from, which is also what
+        // refund-cap-base-writes.spec.ts requires of every writer outside order-refund-record.ts.
         const settledBaseMinor = Math.max(
           0,
-          Math.round(Number(order.refundSettledMinor ?? 0)),
+          Math.round(Number(order.refundSettledBaseMinor ?? order.refundSettledMinor ?? 0)),
         );
         await tx.orders.update({
           where: { id: orderId },

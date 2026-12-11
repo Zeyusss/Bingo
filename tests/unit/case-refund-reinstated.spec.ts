@@ -23,6 +23,7 @@ jest.mock("@packages/libs/prisma", () => ({
   },
 }));
 
+import { caseHandRefundPrice } from "@packages/utils/order-status";
 import { repriceCaseRefundForReinstatedLoss } from "../../apps/order-service/src/utils/case-refund-reinstated";
 
 type OrderRow = {
@@ -141,6 +142,19 @@ const makeDb = (state: State = {}) => {
   return { db, order };
 };
 
+// What the settle route pays on the row an arm leaves, priced with the same function it prices
+// with. A case that asserts only the stored base can agree with its own comment while disagreeing
+// with the money, which is how the wrong figure survived here; this reads the outcome.
+const settlePays = (row: OrderRow, decidedAt: Date, decisionMinor = 10000) =>
+  caseHandRefundPrice({
+    status: row.refundStatus,
+    decisionMinor,
+    settledMinor: row.refundSettledMinor,
+    settledBaseMinor: row.refundSettledBaseMinor,
+    settledAt: row.refundSettledAt,
+    decidedAt,
+  });
+
 const decidedCase = (over: Partial<CaseRow> = {}): CaseRow => ({
   id: "case-1",
   orderId: "o1",
@@ -168,14 +182,14 @@ describe("re-pricing a case's hand refund a reinstated loss released", () => {
 
     expect(result.repriced).toEqual([{ orderId: "o1", caseId: "case-1", amountMinor: 10000 }]);
     expect(result.skipped).toEqual([]);
-    // What the settle route reads: the reservation is on the order again, the obligation is
-    // the decision's amount, and the base is the marker as it stands now - not a base copied
-    // from before the release, which would price money that moved before the decision as
-    // money that moved after it.
+    // What the settle route reads: the reservation is on the order again, the obligation is the
+    // decision's amount, and the base is the settled marker as of the decision - nothing had
+    // settled on this fixture, so both operands are 0 and the payout is the whole decision.
     expect(order.refundStatus).toBe("manual_pending");
     expect(order.refundOwedMinor).toBe(10000);
     expect(order.refundedMinor).toBe(10000);
     expect(order.refundSettledBaseMinor).toBe(0);
+    expect(settlePays(order, decidedCase().decidedAt as Date)).toEqual({ kind: "owed", owedMinor: 10000 });
     expect(order.refundLastAttemptAt).toBeInstanceOf(Date);
     expect(String(order.refundNote ?? "")).toContain("owed again");
   });
@@ -197,18 +211,52 @@ describe("re-pricing a case's hand refund a reinstated loss released", () => {
     expect(result.repriced).toEqual([{ orderId: "o1", caseId: "case-1", amountMinor: 10000 }]);
     expect(order.refundOwedMinor).toBe(10000);
     expect(order.refundedMinor).toBe(14000);
-    // The base is re-read now, not carried from before the release: the marker says 40.00 has
-    // moved, so a settle prices 100.00 less whatever moves after this point.
-    expect(order.refundSettledBaseMinor).toBe(4000);
+    // The base is the recorded one, which is the base the price above used: the row records a
+    // decision base of 0.00 and 40.00 settled since, so the settle route prices 60.00 - the
+    // figure the price at the top of this arm computed. Stamping the marker (40.00) instead
+    // would make the difference zero and pay the whole 100.00. The outcome, not just the field:
+    // 60.00 is what the settle route pays on this row, and the buyer ends at 100.00.
+    expect(order.refundSettledBaseMinor).toBe(0);
+    expect(settlePays(order, decidedCase().decidedAt as Date)).toEqual({ kind: "owed", owedMinor: 6000 });
   });
 
-  it("writes the base from the row it loaded, not from a read inside the write", async () => {
-    // `refund-cap-base-writes.spec.ts` forbids a writer outside order-refund-record.ts from
-    // reading the marker with a query of its own: the base belongs to the row the cap was priced
-    // from, and a read of its own is a second instant. This is the case that holds that shape
-    // here - the row carries 40.00 when this arm loads it and 90.00 by the time the write runs,
-    // and the base written is still 40.00. A second read would write 90.00 and pass every other
-    // case in this file.
+  it("falls back to the marker when no base is recorded, so a pre-decision settlement stays outside the cap", async () => {
+    // The ordering that separates the two candidate writes. The row records no base, the marker
+    // says 40.00 settled, and the settle stamp is before the case was decided - so that 40.00 was
+    // counted outside the cap when the decision was made and the decision's 100.00 is on top of
+    // it: the buyer should end at 140.00. The price takes the marker as its baseline here
+    // (caseHandRefundPrice's own fallback when no base is recorded and the stamps are provable),
+    // so the write has to take it too. Stamping 0 would make the settle route subtract the 40.00
+    // a second time and pay 60.00.
+    const { db, order } = makeDb({
+      caseRow: decidedCase(),
+      order: {
+        refundedMinor: 4000,
+        refundSettledMinor: 4000,
+        refundSettledBaseMinor: null,
+        refundSettledAt: new Date("2026-11-20T09:00:00Z"),
+      },
+    });
+    mockPrisma.db = db;
+
+    const result = await repriceCaseRefundForReinstatedLoss(db, { orderIds: ["o1"], disputeId: "dp_1" });
+
+    expect(result.repriced).toHaveLength(1);
+    expect(order.refundSettledBaseMinor).toBe(4000);
+    expect(order.refundOwedMinor).toBe(10000);
+    // The outcome: the 40.00 that settled before the decision is outside the cap, so the settle
+    // route pays the whole decision and the buyer ends at 140.00.
+    expect(settlePays(order, decidedCase().decidedAt as Date)).toEqual({ kind: "owed", owedMinor: 10000 });
+  });
+
+  it("stamps the base the price used, and reads it from the row it loaded", async () => {
+    // Two properties in one fixture, because both are about the same field. The row records a
+    // decision base of 0.00 with 40.00 settled since, so the price above answers 60.00 owed and
+    // the write must leave a row that prices the same way - the recorded base, not the marker.
+    // And it must come from the row this arm loaded: the marker is 90.00 by the time the write
+    // runs, so a second read inside the write would stamp 90.00 and pass every other case here.
+    // `refund-cap-base-writes.spec.ts` forbids that second read for every writer outside
+    // order-refund-record.ts.
     const { db, order } = makeDb({
       caseRow: decidedCase(),
       order: { refundedMinor: 4000, refundSettledMinor: 4000, refundSettledBaseMinor: 0 },
@@ -219,8 +267,11 @@ describe("re-pricing a case's hand refund a reinstated loss released", () => {
     const result = await repriceCaseRefundForReinstatedLoss(db, { orderIds: ["o1"], disputeId: "dp_1" });
 
     expect(result.repriced).toHaveLength(1);
-    expect(order.refundSettledBaseMinor).toBe(4000);
+    expect(order.refundSettledBaseMinor).toBe(0);
+    // The reservation is still the decision - the settle route's guard reads it - and the base
+    // is what makes the settle price 60.00 rather than 100.00.
     expect(order.refundOwedMinor).toBe(10000);
+    expect(settlePays(order, decidedCase().decidedAt as Date)).toEqual({ kind: "owed", owedMinor: 6000 });
   });
 
   it("is idempotent: a redelivery finds the refund state and reserves nothing twice", async () => {
