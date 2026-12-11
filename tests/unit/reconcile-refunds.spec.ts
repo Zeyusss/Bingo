@@ -241,7 +241,37 @@ describe("settlePendingRefund", () => {
       refundAlreadyIssued: jest.fn().mockResolvedValue("issued"),
       refundStateAtProvider: jest.fn().mockResolvedValue({ state: "succeeded", refundIds: ["re_failed"] }),
     });
+    // The refusal is decided inside the write's transaction, from the row it re-reads there -
+    // so the double has to answer that read with the tombstone.
+    deps.prisma.orders.findUnique.mockResolvedValue({
+      stateVersion: 2,
+      refundSettledIds: [],
+      refundFailedIds: ["re_failed"],
+    });
     await settlePendingRefund(makeOrder({ refundFailedIds: ["re_failed"] }), deps);
+
+    expect(statusWrites(deps)).toHaveLength(0);
+  });
+
+  it("refuses an id that failed between the load and the write", async () => {
+    // The interleaving window, and the reason the refusal lives inside the write's transaction
+    // rather than in the row the sweep loaded. The failure arm writes the marker and the
+    // tombstone and deliberately leaves refundStatus alone, so the status compare-and-set
+    // cannot see it: a failure that lands in this gap would otherwise let this write raise the
+    // very refund the provider just failed, and the marker would carry it for good.
+    //
+    // The double is the point: the loaded row carries nothing, and the row the transaction
+    // re-reads carries the tombstone. Only a refusal decided from the second read catches it.
+    const deps = makeDeps({
+      refundAlreadyIssued: jest.fn().mockResolvedValue("issued"),
+      refundStateAtProvider: jest.fn().mockResolvedValue({ state: "succeeded", refundIds: ["re_raced"] }),
+    });
+    deps.prisma.orders.findUnique.mockResolvedValue({
+      stateVersion: 2,
+      refundSettledIds: [],
+      refundFailedIds: ["re_raced"],
+    });
+    await settlePendingRefund(makeOrder({ refundFailedIds: [] }), deps);
 
     expect(statusWrites(deps)).toHaveLength(0);
   });

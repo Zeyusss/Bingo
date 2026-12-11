@@ -112,7 +112,12 @@ jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
 
 const makeDeps = (overrides: any = {}) => {
   const prisma: any = {
-    orders: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+    orders: {
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      // The write's own transaction re-reads the two id lists before it raises, so the double
+      // has to answer that read. A row with neither list is the ordinary shape.
+      findUnique: jest.fn().mockResolvedValue({ refundSettledIds: [], refundFailedIds: [] }),
+    },
     users: { findFirst: jest.fn().mockResolvedValue({ id: "admin-1" }) },
     notifications: { create: jest.fn().mockResolvedValue({}) },
   };
