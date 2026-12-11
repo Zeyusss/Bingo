@@ -1,24 +1,17 @@
-import { refundLabelFor, type RefundState } from "@packages/utils/refund-copy";
+import { REFUND_STATES, refundLabelFor, type RefundState } from "@packages/utils/refund-copy";
 
 /**
- * The states `refundLabelFor` has a word for, in the same order the copy module lists
- * them. A value outside this list is still a state the order carries, so it is printed
- * as it is rather than dropped: silence about a refund state is the defect this screen
- * had, and a label invented for a value nobody wrote copy for would be a guess about
- * money.
+ * The states `refundLabelFor` has a word for. This file used to keep its own copy of the
+ * list "in the same order the copy module lists them", which is a second list that drifts
+ * the first time a state is added on one side; it now reads the copy module's own runtime
+ * twin, which carries a compile-time assertion that it holds every RefundState.
+ *
+ * A value outside this list is still a state the order carries, so `adminRefundStateWord`
+ * prints it as it is rather than dropping it: silence about a refund state is the defect
+ * this screen had, and a label invented for a value nobody wrote copy for would be a guess
+ * about money. The card's case row is the one place that may not print an unknown value -
+ * see `caseRefundWord` for why.
  */
-const REFUND_STATES: readonly RefundState[] = [
-  "refunded",
-  "pending",
-  // The provider could not be read. `refundLabelFor` has a word for it, and a list that
-  // omits it is what makes the screen print the raw token instead.
-  "unverified",
-  "manual",
-  "manual_pending",
-  "manual_settled",
-  "failed",
-  "disputed",
-];
 
 const isRefundState = (value: string): value is RefundState =>
   (REFUND_STATES as readonly string[]).includes(value);
@@ -58,4 +51,27 @@ export const adminRefundStateWord = (
   const state = (refundStatus ?? "").trim();
   if (!state) return null;
   return isRefundState(state) ? refundLabelFor(state) : state;
+};
+
+/**
+ * The word the admin order header prints for a refund recorded on the order's case, or
+ * null when the case carries no refund state the product knows.
+ *
+ * The case read used to be filtered on "carries a refund status", which excluded nothing:
+ * case-decision.ts:1645 initialises the case's refund status to the literal "none" and
+ * :1975 writes it on every decision, so a case that refused the claim carries "none". That
+ * value is not in REFUND_STATES, so `adminRefundStateWord(refundCaseStatus)` printed the raw
+ * token and the card drew a refund row - "none (case on this order)" - for an order whose
+ * claim was refused.
+ *
+ * This is the guard, not only the filter: a case state outside the vocabulary is a value
+ * nobody has written copy for, and a row that says a refund happened on the strength of a
+ * token this screen does not understand is a guess about money. An unknown string draws no
+ * row and leaves the label alone, which is what makes a read that lets a new token through
+ * harmless rather than a second defect.
+ */
+export const caseRefundWord = (refundStatus: string | null | undefined): string | null => {
+  const state = (refundStatus ?? "").trim();
+  if (!isRefundState(state)) return null;
+  return `${refundLabelFor(state)} (case on this order)`;
 };

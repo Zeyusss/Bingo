@@ -17,6 +17,7 @@ import { NET_MONEY_SELECT, ORDER_STATUSES, countsAsSale, isOrderStatus, refundSt
 import { refundSweepStoppedBy } from "@packages/utils/refund-sweep";
 import { orderMoneyOf } from "@packages/utils/order-money";
 import { orderStateForScreen } from "@packages/utils/order-state";
+import { REFUND_STATES } from "@packages/utils/refund-copy";
 import { orderIdSearchClause, sellerDeliveryWhere, stampedOrderWhere } from "../../utils/order-list-filters";
 import { stripe, logger, completeOrders, CouponCapReachedError, OutOfStockError, handlePaidOrderCannotComplete, tellBuyerAboutTheRefund, tellBuyerThePaymentIsBeingConfirmed } from "./shared";
 import { paidSessionSettled } from "../../utils/paid-session-ack";
@@ -3903,6 +3904,12 @@ const ORDER_ADMIN_REFUND_VIEW = {
   // status. Reading the same column the revenue rule reads is what lets the card and the
   // seller's figure answer the same question.
   refundSettledMinor: true,
+  // Money moved and the row cannot say how much (written at :2947, cleared when a later pass
+  // attributes it). netRevenueOf counts that order as no revenue at all rather than at full
+  // value, so a card that never saw the stamp would print "Total Paid" over an order the
+  // seller's own figure values at zero - the same disagreement the settled marker fixed. The
+  // stamp, not a figure: it says a refund happened without claiming an amount.
+  refundUnattributedAt: true,
 } as const;
 
 // What the buyer's own page needs to say that part of an order came back. The seven
@@ -4156,10 +4163,30 @@ export const getOrderDetails = async (
               // Taking the newest for the admin returned a case with no refund status and
               // left the header silent on exactly the orders a case is the evidence for, or
               // printed another case's state as this order's.
-              where: { orderId, refundStatus: { not: null } },
+              //
+              // The filter asks the positive question - does this case carry a state in the
+              // refund vocabulary - because "carries a refund status" excluded nothing:
+              // case-decision.ts:1645 initialises the case's refund status to "none" and
+              // :1975 writes it on every decision, so a case that refunded nothing still has
+              // a value there, and a null check kept every one of them. REFUND_STATES is the
+              // same list the card's own guard reads, so the read and the row cannot disagree
+              // about what counts as a refund.
+              where: { orderId, refundStatus: { in: [...REFUND_STATES] } },
               orderBy: { decidedAt: "desc" },
               select: { refundStatus: true, decisionOutcome: true, decidedAt: true, reasonCode: true },
             })
+              // The read sits inside the handler's Promise.all, so a rejection here used to
+              // reject the whole detail and answer with no JSON at all - an admin opening one
+              // order got a 500 where the page had rendered before this read existed. A case
+              // read that fails is the same answer as a case that is not there: no field, and
+              // the card falls back to the order's own row. Logged, because a read that keeps
+              // failing is not the same thing as an order with no case.
+              .catch((err: unknown) => {
+                logger.warning(
+                  `admin order detail: case read failed for order ${orderId}: ${(err as Error)?.message ?? String(err)}`,
+                );
+                return null;
+              })
           : Promise.resolve(null),
     ]);
 

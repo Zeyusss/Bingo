@@ -7,7 +7,7 @@ import { formatEgp } from "@/utils/format-currency";
 import { orderTotalMinorOf } from "@/utils/order-total-minor";
 import CaseRefundPanel from "./CaseRefundPanel";
 import { orderCouponUsedLabel, orderDiscountLine, orderDiscountParts } from "../../../utils/order-discount-line";
-import { adminRefundStateWord } from "../../../utils/order-refund-state";
+import { adminRefundStateWord, caseRefundWord } from "../../../utils/order-refund-state";
 import { DELIVERY_STEPS, deliveryProgressOf } from "@packages/utils/delivery-status";
 import { netRevenueOf } from "@packages/utils/order-status";
 import DeliveryProgressCard from "packages/ui/components/delivery-progress";
@@ -73,6 +73,9 @@ interface Order {
   // card's own verdict: the status alone said "Total Paid" over money the seller's figure
   // had already deducted.
   refundSettledMinor?: number | null;
+  // Money moved and the row cannot say how much. netRevenueOf counts that order as no
+  // revenue, so the card's verdict has to read it too or the two disagree about the money.
+  refundUnattributedAt?: string | null;
   // When the bank decided a chargeback, not what it decided: the close clears the refund
   // status in the same transaction, so this timestamp is the only field that separates a
   // loss from a dispute still in flight. Admin detail only.
@@ -110,7 +113,19 @@ const Page = () => {
     // Money that moved is evidence too: the card prices its verdict from this figure
     // (netRevenueOf), so a row where it is the only thing on record must not price a figure
     // the card refuses to acknowledge with a row.
-    Number(order?.refundSettledMinor ?? 0) > 0;
+    Number(order?.refundSettledMinor ?? 0) > 0 ||
+    Boolean(order?.refundUnattributedAt);
+  // Which half of the record is missing, for the Refund row when it is drawn with no state
+  // word to print. The order records money without recording a word for it: a committed or
+  // settled figure, or the stamp that says money moved and the row cannot say how much. Then
+  // the word that is missing is the state word, and the row says so rather than saying the
+  // whole record is absent. With no money on the order either, the row can only be here on a
+  // status with no word in it (a blank one), and there the whole record is what is missing.
+  const moneyOnRecord =
+    Number(order?.refundedMinor ?? 0) > 0 ||
+    Number(order?.refundSettledMinor ?? 0) > 0 ||
+    Boolean(order?.refundUnattributedAt);
+  const refundWordFallback = moneyOnRecord ? "state not recorded" : "not recorded on the order";
   const couponUsed = order ? orderCouponUsedLabel(order.couponCode, order.couponCodeUsed, order.createdAt) : null;
   // Row 1360: the refund state the payload already carries, in the buyer's own words.
   // Nothing moves an order off Paid when it is refunded, so the status line alone left
@@ -120,10 +135,10 @@ const Page = () => {
   // says no more than that: the case reads refunded, which is the case's state, not a
   // figure and not a claim that money moved. A case decided with nothing settled still
   // reads this way, and the Refunded row below is what says whether a figure is on record.
-  const refundCaseWord =
-    !refundWord && order?.refundCaseStatus
-      ? `${adminRefundStateWord(order.refundCaseStatus)} (case on this order)`
-      : null;
+  // caseRefundWord answers null for a case state outside the refund vocabulary, which keeps
+  // a decision that refunded nothing ("none", the literal case-decision.ts writes on every
+  // decision) from drawing a row or taking the "Total Paid" label off the card.
+  const refundCaseWord = !refundWord && order ? caseRefundWord(order.refundCaseStatus) : null;
   // Paid is the only status that has had the money, and a refunded order has had it taken
   // back, so neither a cash order waiting for the cash nor a refunded one may wear the
   // word. Same rule as the seller and buyer pages. The case is part of the label for the
@@ -378,7 +393,7 @@ const Page = () => {
                 <div className="flex items-start gap-2">
                   <span className='font-semibold text-gray-300'>Refund:</span>
                   <span className='font-bold text-yellow-400'>
-                    {refundWord ?? refundCaseWord ?? "not recorded on the order"}
+                    {refundWord ?? refundCaseWord ?? refundWordFallback}
                   </span>
                 </div>
               )}

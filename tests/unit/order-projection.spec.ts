@@ -526,13 +526,15 @@ describe("the order a seller gets", () => {
     for (const key of SELLER_REFUND_KEYS) expect(seller).toHaveProperty(key);
 
     const admin = await runDetail("admin");
-    // The loss timestamp, the committed figure (row 1354) and, since the header's verdict
-    // reads it, the settled figure: the card asks netRevenueOf's question - what did this
-    // order keep - and netRevenueOf subtracts the settled marker. The owed, base and
-    // unattributed figures stay the seller's, because nothing on the admin's page adds them
-    // up and a field sent for no reader is a field that leaks by default.
+    // The loss timestamp, the committed figure (row 1354), and the two fields the card's
+    // verdict is priced from: the settled marker, which netRevenueOf subtracts, and the
+    // unattributed stamp, which netRevenueOf treats as no revenue at all. A card that could
+    // not see the stamp would print "Total Paid" over an order the seller's figure values at
+    // zero. The owed and base figures stay the seller's, because nothing on the admin's page
+    // adds them up and a field sent for no reader is a field that leaks by default.
     expect(admin).toHaveProperty("refundSettledMinor");
-    for (const key of SELLER_REFUND_FIGURE_KEYS.filter((key) => key !== "refundSettledMinor")) {
+    expect(admin).toHaveProperty("refundUnattributedAt");
+    for (const key of SELLER_REFUND_FIGURE_KEYS.filter((key) => key !== "refundSettledMinor" && key !== "refundUnattributedAt")) {
       expect(admin).not.toHaveProperty(key);
     }
     expect(admin.refundedMinor).toBe(0);
@@ -565,7 +567,7 @@ describe("the order an admin gets", () => {
     //   said the refund could not be priced. Admin only: it is the operator's view of a case
     //   that the buyer's own page describes in its own words.
     expect(Object.keys(order).sort()).toEqual(
-      [...STAFF_KEYS, ...ADMIN_REFUND_KEYS, "couponCodeUsed", "user", "shop", "refundCaseStatus", "refundSettledMinor"].sort(),
+      [...STAFF_KEYS, ...ADMIN_REFUND_KEYS, "couponCodeUsed", "user", "shop", "refundCaseStatus", "refundSettledMinor", "refundUnattributedAt"].sort(),
     );
     expect(order.items[0]).not.toHaveProperty("personalizationData");
   });
@@ -805,7 +807,9 @@ describe("the projection itself", () => {
       // reads the refund figures its own page prints. The buyer's page has its own
       // refund copy. The loss timestamp and, since row 1354, the committed figure are
       // the fields both staff details carry, so neither is a difference.
-      [...adminWithoutShop, ...SELLER_REFUND_FIGURE_KEYS.filter((key) => key !== "refundSettledMinor")].sort(),
+      // refundUnattributedAt is the second field both staff details carry now: the admin
+      // card's verdict reads the same two columns netRevenueOf prices from.
+      [...adminWithoutShop, ...SELLER_REFUND_FIGURE_KEYS.filter((key) => key !== "refundSettledMinor" && key !== "refundUnattributedAt")].sort(),
     );
   });
 

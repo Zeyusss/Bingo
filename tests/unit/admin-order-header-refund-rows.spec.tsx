@@ -80,7 +80,9 @@ it("still draws the refund row when the money is on the order and the status is 
   expect(screen.getByText("Order total:")).toBeTruthy();
   expect(screen.queryByText("Total Paid:")).toBeNull();
   expect(screen.getByText("Refund:")).toBeTruthy();
-  expect(screen.getByText("not recorded on the order")).toBeTruthy();
+  // The order records the money and not the state word, so the row says which of the two is
+  // missing rather than calling the whole record absent.
+  expect(screen.getByText("state not recorded")).toBeTruthy();
   expect(screen.getByText("80.00 EGP")).toBeTruthy();
 });
 
@@ -102,6 +104,18 @@ it("says the same thing about an order nothing happened to", async () => {
   expect(screen.getByText("None recorded on the order")).toBeTruthy();
 });
 
+it("does not call an order paid when money moved with no amount recorded", async () => {
+  // The stamp orders.ts writes when money moved and the row cannot say how much. netRevenueOf
+  // counts that order as no revenue at all, so the card's own verdict has to read it or the
+  // two answer one question two ways - the shape the settled marker already fixed.
+  await renderHeader(order({ refundUnattributedAt: "2026-12-10T09:00:00Z" }));
+  expect(screen.getByText("Order total:")).toBeTruthy();
+  expect(screen.queryByText("Total Paid:")).toBeNull();
+  expect(screen.getByText("Refund:")).toBeTruthy();
+  expect(screen.getByText("state not recorded")).toBeTruthy();
+  expect(screen.getByText("None recorded on the order")).toBeTruthy();
+});
+
 it("names the case when the case is the only evidence the order has", async () => {
   // The shape order #374892 was opened for: no refund status, no figure, no chargeback -
   // and a case on the order that reads refunded. The header used to draw no refund row at
@@ -114,6 +128,29 @@ it("names the case when the case is the only evidence the order has", async () =
   expect(screen.getByText("Refund issued (case on this order)")).toBeTruthy();
   // The case says nothing about a figure, and the row does not invent one.
   expect(screen.getByText("None recorded on the order")).toBeTruthy();
+});
+
+it("draws no refund row when the case decided nothing was refunded", async () => {
+  // case-decision.ts:1645 initialises a case's refund status to the literal "none" and
+  // :1975 writes it on every decision, so this is the shape of a case that refused the
+  // claim - and it is reachable, pinned in case-decision.spec.ts. A row for it told an admin
+  // a refund had happened on an order where nothing came back, and took "Total Paid" off a
+  // card whose order had nothing refunded on it.
+  await renderHeader(order({ refundCaseStatus: "none" }));
+  expect(screen.getByText("Total Paid:")).toBeTruthy();
+  expect(screen.queryByText("Refund:")).toBeNull();
+  expect(screen.queryByText(/case on this order/)).toBeNull();
+});
+
+it("draws no refund row for a case state nobody has written copy for", async () => {
+  // The read filters to the refund vocabulary, and this is the second guard: a token added
+  // to the case writer without anyone adding it here must not be able to draw a row or move
+  // the label, because a row reading an unknown word is a claim about money this card cannot
+  // make. The card says nothing rather than printing the raw token.
+  await renderHeader(order({ refundCaseStatus: "escalated_to_bank" }));
+  expect(screen.getByText("Total Paid:")).toBeTruthy();
+  expect(screen.queryByText("Refund:")).toBeNull();
+  expect(screen.queryByText(/case on this order/)).toBeNull();
 });
 
 it("says nothing about a case when the case read answered nothing", async () => {
@@ -136,6 +173,6 @@ it("does not call an order paid when its money settled without a status", async 
   // The settled figure is evidence, so the row is drawn: a card that prices a figure it
   // refuses to acknowledge is the defect one level down.
   expect(screen.getByText("Refund:")).toBeTruthy();
-  expect(screen.getByText("not recorded on the order")).toBeTruthy();
+  expect(screen.getByText("state not recorded")).toBeTruthy();
   expect(screen.getByText("80.00 EGP (settled)")).toBeTruthy();
 });
