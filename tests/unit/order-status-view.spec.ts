@@ -10,6 +10,7 @@
 // design: the money under a cancelled order, the step under a problem, the
 // delivery fact a refund demoted.
 import {
+  ARRIVED_BEFORE_ORDER_ENDED_LINE,
   DELIVERY_STEP_SENTENCE,
   REFUNDED_BEFORE_DELIVERY_LINE,
   STATE_MAY_BE_BEHIND_LINE,
@@ -221,8 +222,10 @@ describe("the sentence under the status line", () => {
     expect(view.sentence).toBe(
       "The refund has been issued to your payment method. It can take 5 to 10 business days to appear in your bank or wallet, depending on your provider."
     );
-    // Delivered, so there is no demoted delivery line to add.
-    expect(view.lines).toEqual([]);
+    // Delivered, so there is no demoted delivery line - but the arrival is a fact the status
+    // block must not drop when the order ends. The parcel came, and this is the only place
+    // that says so once the money owns the headline.
+    expect(view.lines).toEqual([ARRIVED_BEFORE_ORDER_ENDED_LINE]);
   });
 
   it("V11b a refund before delivery keeps the fact that it was never delivered", () => {
@@ -252,6 +255,34 @@ describe("the sentence under the status line", () => {
     expect(view.label).toBe("Cancelled");
     expect(view.sentence).toBe("You cancelled this order.");
     expect(view.lines).toEqual([]);
+  });
+
+  it("V11c a refunded order that was never delivered says so, and does not say it arrived", () => {
+    // The other side of the pair, asserted both ways: the arrival line is for a parcel that
+    // came, and the before-delivery line is for one that did not. Neither order prints both.
+    const view = orderStatusView(
+      fold([
+        ...PAID,
+        ev(3, "refund_committed"),
+        ev(4, "refund_settled", { data: { amountMinor: 500000, full: true } }),
+      ]),
+      { refundMethod: "card" }
+    );
+    expect(view.label).toBe("Refunded");
+    expect(view.lines).toEqual([REFUNDED_BEFORE_DELIVERY_LINE]);
+    expect(view.lines).not.toContain(ARRIVED_BEFORE_ORDER_ENDED_LINE);
+  });
+
+  it("V13c a cancelled order whose parcel arrived says it arrived", () => {
+    // The platform closers leave deliveryStatus where it was, so a delivered order can end as
+    // Cancelled. The parcel still came, and the status block is the only place that can say so.
+    const view = orderStatusView(
+      fold([...PAID, ev(3, "delivered"), ev(4, "order_closed")]),
+      { cancelledBy: null }
+    );
+    expect(view.label).toBe("Cancelled");
+    expect(view.lines).toEqual([ARRIVED_BEFORE_ORDER_ENDED_LINE]);
+    expect(view.lines).not.toContain(REFUNDED_BEFORE_DELIVERY_LINE);
   });
 
   it("V13 cancelled by anyone else stays impersonal", () => {

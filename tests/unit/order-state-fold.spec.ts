@@ -23,6 +23,7 @@
 import {
   ORDER_HEADLINE_LABEL,
   deriveOrderState,
+  orderAxisOf,
   isTerminalHeadline,
   type DerivedOrderState,
   type StoredOrderEvent,
@@ -427,5 +428,61 @@ describe("Part C - what the fold does when it cannot know", () => {
     expect(label(state)).toBe("Shipped");
     expect(state.status).toBe("Paid");
     expect(state.deliveryStatus).toBe("Shipped");
+  });
+});
+
+// The order axis: the lifecycle reading the status block is built from. It is computed from the
+// fields the fold already produced, never stored, so these rows assert it against folded states
+// rather than against a snapshot - a stored copy could agree with a column that had gone stale.
+describe("the order axis, read from the folded fields", () => {
+  it("says awaiting_payment for an order nothing has been charged for", () => {
+    const state = fold([ev(1, "order_placed")]);
+    expect(orderAxisOf(state)).toBe("awaiting_payment");
+  });
+
+  it("says confirmed once the payment settled and the shop is working on it", () => {
+    const state = fold([ev(1, "order_placed"), ev(2, "payment_settled")]);
+    expect(state.headline).toBe("placed");
+    expect(orderAxisOf(state)).toBe("confirmed");
+  });
+
+  it("says delivered when the parcel arrived", () => {
+    const state = fold([ev(1, "order_placed"), ev(2, "payment_settled"), ev(3, "delivered")]);
+    expect(orderAxisOf(state)).toBe("delivered");
+  });
+
+  it("says cancelled for an order a person ended", () => {
+    const state = fold([ev(1, "order_placed"), ev(2, "payment_settled"), ev(3, "cancelled")]);
+    expect(orderAxisOf(state)).toBe("cancelled");
+  });
+
+  it("says nothing about an order it knows nothing about", () => {
+    // Not "confirmed": with neither field set there is no order to describe, and answering
+    // confirmed would be the axis asserting a fact it has not read. The projection refuses a
+    // null column today, so this is a guard on the function rather than a reachable row.
+    expect(orderAxisOf({ status: null, deliveryStatus: null })).toBeNull();
+  });
+
+  it("says closed_unpaid for an order abandoned before payment", () => {
+    // `payment_abandoned` is the kind that leaves an order unpaid and closed; `order_closed`
+    // ends it as Cancelled, which is a different fact and a different axis value.
+    const state = fold([ev(1, "order_placed"), ev(2, "payment_abandoned")]);
+    expect(state.status).toBe("abandoned");
+    expect(state.headline).toBe("closed_unpaid");
+    expect(orderAxisOf(state)).toBe("closed_unpaid");
+  });
+
+  it("keeps the parcel fact on a delivered order that was then cancelled", () => {
+    // The axis is about the order; deliveryStatus is about the parcel. Ending the order does
+    // not un-deliver it, and the status block reads that fact to say "Your parcel arrived." under a
+    // cancelled headline.
+    const state = fold([
+      ev(1, "order_placed"),
+      ev(2, "payment_settled"),
+      ev(3, "delivered"),
+      ev(4, "order_closed"),
+    ]);
+    expect(orderAxisOf(state)).toBe("cancelled");
+    expect(state.deliveryStatus).toBe("Delivered");
   });
 });

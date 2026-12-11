@@ -552,15 +552,54 @@ export const deriveOrderStateFromProjection = (
   projection: OrderStateProjection,
 ): DerivedOrderState => derivedOf(projection);
 
+/**
+ * The order's own lifecycle, as a value rather than as a shape of the headline.
+ *
+ * It is computed here, at derive time, from fields the projection already stores. It is not
+ * stored: a column would have to be written by every writer that moves status or deliveryStatus,
+ * and a snapshot carrying it would go stale on every row the moment the rule changed. Reading it
+ * from the fields is what makes it impossible for it to disagree with them.
+ *
+ * Five values, and the five are every fact the log can produce today. There is no "closed" and
+ * no "returned" because nothing writes a fact that would distinguish either, and a value nothing
+ * can reach is a promise the fold cannot keep.
+ */
+export type OrderAxis =
+  | "awaiting_payment"
+  | "confirmed"
+  | "delivered"
+  | "cancelled"
+  | "closed_unpaid";
+
+export const orderAxisOf = (fields: {
+  status: string | null;
+  deliveryStatus: string | null;
+}): OrderAxis | null => {
+  // Nothing known is not "confirmed". A projection with neither field set is a row this cannot
+  // read, and answering "confirmed" would be the axis asserting a fact about an order it has
+  // not seen - the same class as a headline nothing can produce. The projection refuses a null
+  // column today, which is why this is unreachable rather than wrong, but a value nothing can
+  // produce is not the same thing as a value that is true.
+  if (fields.status == null && fields.deliveryStatus == null) return null;
+  if (fields.status === CANCELLED) return "cancelled";
+  if (fields.status === "abandoned") return "closed_unpaid";
+  if (fields.status === "pending_payment") return "awaiting_payment";
+  if (fields.deliveryStatus === "Delivered") return "delivered";
+  return "confirmed";
+};
+
 const headlineOf = (state: {
   status: string | null;
   deliveryStatus: string | null;
   moneyState: OrderMoneyState;
   problemOpen: boolean;
 }): OrderHeadline => {
-  if (state.status === CANCELLED) return "cancelled";
-  if (state.status === "abandoned") return "closed_unpaid";
-  if (state.status === "pending_payment") return "awaiting_payment";
+  // The lifecycle facts come from the axis, in the same order they have always been checked
+  // here: this is a refactor of where the reading happens, not of what it answers.
+  const axis = orderAxisOf(state);
+  if (axis === "cancelled") return "cancelled";
+  if (axis === "closed_unpaid") return "closed_unpaid";
+  if (axis === "awaiting_payment") return "awaiting_payment";
   // The money is the outcome, so a refunded order says so even if a problem was
   // raised on it: nothing is left for the buyer to do about the parcel.
   if (state.moneyState === "refunded") return "refunded";
@@ -596,6 +635,18 @@ export const ORDER_HEADLINE_LABEL: Record<OrderHeadline, string> = {
 /** Whether nothing more will happen to an order in this state. */
 export const isTerminalHeadline = (headline: OrderHeadline): boolean =>
   headline === "cancelled" || headline === "refunded" || headline === "closed_unpaid";
+
+/**
+ * The arrival, said as a sentence of its own.
+ *
+ * The step sentence for Delivered is "It arrived.", and under a step that pronoun has the step
+ * for its antecedent. Under an ended order it does not: the line lands directly below the
+ * refund sentence - "The refund has been issued to your payment method. It can take 5 to 10
+ * business days to appear..." - so the nearest antecedent for "It" is the refund, and the line
+ * can be read as "the refund arrived", which the sentence above it has just spent a clause
+ * denying. Same on the cash arm. A noun costs one word and cannot bind to the wrong thing.
+ */
+export const ARRIVED_BEFORE_ORDER_ENDED_LINE = "Your parcel arrived.";
 
 /** What one delivery step reads as, in the buyer's words. */
 export const DELIVERY_STEP_SENTENCE: Record<string, string> = {
@@ -928,6 +979,20 @@ export const orderStatusView = (
       continue;
     }
     push(line);
+  }
+
+  // The arrival under an ended order. The parcel coming is a past fact, and an order that was
+  // delivered and then ended - closed by a closer, or refunded through a case - must not drop
+  // it: the buyer's parcel did come, and the status block is the only place that says so. The
+  // line names the parcel rather than saying "It arrived." because directly under the refund
+  // sentence that pronoun binds to the refund.
+  // Delivered only, because the other step sentences are present tense about a parcel still
+  // coming and would be false here; and only under an ended order, because when the headline is
+  // delivered the sentence is already the status line and would repeat. It cannot collide with
+  // REFUNDED_BEFORE_DELIVERY_LINE, which fires only when the parcel has not arrived.
+  const axis = orderAxisOf(state);
+  if (state.deliveryStatus === "Delivered" && (axis === "cancelled" || state.headline === "refunded")) {
+    push(ARRIVED_BEFORE_ORDER_ENDED_LINE);
   }
 
   // The step under a problem: the problem first, then where the parcel is.

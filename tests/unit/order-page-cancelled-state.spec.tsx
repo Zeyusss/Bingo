@@ -113,6 +113,22 @@ describe("a cancelled order on the buyer's page", () => {
     expect(screen.queryByText(/Estimated delivery/)).toBeNull();
   });
 
+  it("a cancelled order whose parcel arrived says so beside the cancellation", async () => {
+    // A platform closer leaves deliveryStatus where it was, so a delivered order can end as
+    // Cancelled. The buyer is owed both facts: the order ended, and the parcel came.
+    await renderPage({
+      order: order({
+        deliveryStatus: "Delivered",
+        state: state({ deliveryStatus: "Delivered" }),
+        stateKnown: true,
+        cancelledBy: null,
+      }),
+    });
+
+    expect(screen.getByText("This order was cancelled.")).toBeTruthy();
+    expect(screen.getByText("Your parcel arrived.")).toBeTruthy();
+  });
+
   it("reads a partial refund in the order's own units, not as a full refund", async () => {
     // The state here is HAND-BUILT: no writer records a refund order event yet, so
     // `partly_refunded` cannot be reached from a real payload. What this case pins is
