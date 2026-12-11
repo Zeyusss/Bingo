@@ -55,6 +55,25 @@ export async function resolveCouponFromDb(
     throw new ValidationError("Coupon code isn't valid!");
   }
 
+  // A retired row is not a code any more, and this is the one place every by-text
+  // reader of the column goes through - the cart (resolve-cart-pricing.ts:376), the
+  // payment step (payment.ts:914) and the checkout (checkout.ts:343).
+  //
+  // A row the seller cannot see and the cap does not count cannot price. That is the
+  // rule, and it is why the guard belongs here and not on the five other by-text reads:
+  // the display read is what the kept text is for, the completion attribution needs a
+  // retired row to resolve, and the payment step's own read runs only after this
+  // function has validated the code, so it is covered transitively. The delete
+  // route keeps the row when orders still name it, which is what makes a retired row
+  // reachable at checkout at all; without this guard that row still priced a new cart,
+  // while the seller's list hid it and the eight-code cap stopped counting it - the
+  // shop reading one code lighter while the code still worked. The same sentence the
+  // expiry arm speaks, because to a buyer the two are the same fact: the code is not
+  // one they can use.
+  if (discount.deactivatedAt != null) {
+    throw new ValidationError("Coupon code isn't valid!");
+  }
+
   if (discount.expiresAt && discount.expiresAt.getTime() <= Date.now()) {
     throw new ValidationError("This coupon has expired.");
   }

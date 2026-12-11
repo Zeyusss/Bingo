@@ -8,6 +8,9 @@ const del = jest.fn();
 const countRedemptions = jest.fn().mockResolvedValue(0);
 const countAllowances = jest.fn().mockResolvedValue(0);
 const countClaims = jest.fn().mockResolvedValue(0);
+// The fourth count the gate reads: orders still carrying the code's text. Zero
+// here for the same reason as the other three - this spec is about who may delete.
+const countOrders = jest.fn().mockResolvedValue(0);
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
@@ -15,6 +18,7 @@ jest.mock("@packages/libs/prisma", () => ({
     coupon_redemptions: { count: countRedemptions },
     coupon_user_usage: { count: countAllowances },
     coupon_claims: { count: countClaims },
+    orders: { count: countOrders },
   },
 }));
 import { deleteDiscountCode } from "../../apps/product-service/src/controllers/product/discounts";

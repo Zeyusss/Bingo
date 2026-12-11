@@ -84,6 +84,7 @@ const makeStore = () => {
     coupon_redemptions: [],
     coupon_claims: [],
     coupon_user_usage: [],
+    orders: [],
     products: [],
     shops: [],
   };
@@ -121,6 +122,10 @@ const makeStore = () => {
         Object.assign(row, data);
         return row;
       },
+    },
+    // The delete route's fourth count: orders still carrying the code's text.
+    orders: {
+      count: async ({ where }: any = {}) => rows("orders", where).length,
     },
     coupon_redemptions: {
       count: async ({ where }: any = {}) => rows("coupon_redemptions", where).length,

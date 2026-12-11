@@ -120,6 +120,21 @@ it("refuses a code whose expiry date has passed", async () => {
   await expect(resolveCouponFromDb("SAVE10", [line()])).rejects.toThrow("expired");
 });
 
+it("refuses a retired code that has no expiry and no cap", async () => {
+  // The delete route keeps a code's row when orders still name it, so a retired row is
+  // reachable at checkout - and every by-text reader comes through this function. A row
+  // carrying deactivatedAt, with nothing else wrong with it, must not price a new cart.
+  findUnique.mockResolvedValue(code({ deactivatedAt: new Date() }));
+
+  await expect(resolveCouponFromDb("SAVE10", [line()])).rejects.toThrow("Coupon code isn't valid!");
+});
+
+it("still prices a live row, so the retired check is not the whole route", async () => {
+  findUnique.mockResolvedValue(code({ deactivatedAt: null }));
+
+  expect((await resolveCouponFromDb("SAVE10", [line()])).discountAmount).toBe(10);
+});
+
 it("accepts a code that expires in the future", async () => {
   findUnique.mockResolvedValue(code({ expiresAt: new Date(Date.now() + 86400000) }));
   const r = await resolveCouponFromDb("SAVE10", [line()]);

@@ -18,6 +18,7 @@ import {
 
 const logger = createLogger("product-service");
 
+
 // create discount code
 export const createDiscountCodes = async (
   req: any,
@@ -45,6 +46,11 @@ export const createDiscountCodes = async (
       },
     });
     if (isDiscountCodeExist) {
+      // A retired code that kept its text is found here, and the sentence already says
+      // what the seller needs: the code is not available. Why it is not available is
+      // the delete route's story to tell - its response and its log line both name the
+      // orders - so this route does not add a second sentence or a read to work out
+      // which kind of collision this was.
       return next(
         new ValidationError(
           "Discount code already available please use a different code!",
@@ -261,6 +267,29 @@ export const deleteDiscountCode = async (
     // at this id, and none of them is removed with it. When there are none, the
     // row goes: nothing refers to it and there is nothing to keep.
     //
+    // The fourth count is orders that still carry the code's text. The other three
+    // are written by a checkout or a completion; an order holds the text from the
+    // moment it is placed, and the claim behind it is released when its session
+    // ends - the lifecycle cron does exactly that when it abandons a
+    // pending_payment order (order-lifecycle.job.ts:229) - while a completion's
+    // redemption row only lands later, if it lands at all. So an abandoned order
+    // can be the only thing that names a code while all three counts above are
+    // zero, and the row was hard-deleted underneath it.
+    //
+    // It buys two things and no more: the row an order still names survives, and
+    // its string stays out of circulation. Keeping the row alone would not be
+    // enough - the soft arm below used to release the text, and the screens
+    // resolve a code BY TEXT (orders.ts:4257), so a released string could be
+    // created again as a new code and every old order would then render that new
+    // code's terms. So when orders still name the code, the text is not released
+    // either, and the unique index refuses the re-creation. The seller is told why
+    // on the create route rather than meeting a duplicate-key error.
+    //
+    // The cost, named where the code is: a seller cannot reuse a string while any
+    // order still names it. That is the correct consequence while the order
+    // screens resolve by text, and reading the coupon by an id stored on the order
+    // is what would lift it.
+    //
     // When there are some, the row stays and is deactivated instead - marked, and
     // its text released so the seller can run the same campaign again as a new
     // row. Deleting it outright left every one of those rows pointing at an id
@@ -279,32 +308,50 @@ export const deleteDiscountCode = async (
     // the line. The row it writes outlives the coupon either way, so the ledger
     // stays intact and the line is a little low at worst; nothing should
     // reconcile from it.
-    const [redemptions, allowances, claimRows] = await Promise.all([
+    const [redemptions, allowances, claimRows, ordersHoldingText] = await Promise.all([
       prisma.coupon_redemptions.count({ where: { couponId: id } }),
       prisma.coupon_user_usage.count({ where: { couponId: id } }),
       prisma.coupon_claims.count({ where: { couponId: id } }),
+      prisma.orders.count({ where: { couponCode: discountCode.discountCode } }),
     ]);
 
-    if (redemptions > 0 || allowances > 0 || claimRows > 0) {
-      // Deactivated, not deleted. The text is released so the seller can create
-      // the same code again as a new row with its own allowance - a new campaign,
-      // which is what deleting one and starting another means. The prefix is not
-      // something the create screen produces, and the id keeps it unique; the
-      // second attempt is there for the one case it could collide, a seller who
-      // typed this exact string as a code of their own.
-      let released = `deleted:${id}`;
+    if (redemptions > 0 || allowances > 0 || claimRows > 0 || ordersHoldingText > 0) {
+      // Deactivated, not deleted. The row stays so the redemption rows, allowances
+      // and claims that point at this id keep meaning something.
+      //
+      // The text is released only when no order names it: releasing it is what lets
+      // the seller run the same code again as a new row with its own allowance, and
+      // that is what deleting one and starting another means. When an order still
+      // names the text, releasing it is exactly the harm - the screens resolve by
+      // text, so the released string would come back as a new code and the old
+      // order would render the new code's terms. The text stays, and the unique
+      // index then refuses the re-creation; the create route says why.
+      let released: string | null = null;
       let deactivated = false;
-      for (const attempt of [released, `${released}:${Date.now()}`]) {
-        released = attempt;
-        try {
-          await prisma.discount_codes.update({
-            where: { id },
-            data: { deactivatedAt: new Date(), discountCode: released },
-          });
-          deactivated = true;
-          break;
-        } catch (error: any) {
-          if (error?.code !== "P2002") throw error;
+      if (ordersHoldingText > 0) {
+        await prisma.discount_codes.update({
+          where: { id },
+          data: { deactivatedAt: new Date() },
+        });
+        deactivated = true;
+      } else {
+        // The prefix is not something the create screen produces, and the id keeps
+        // it unique; the second attempt is there for the one case it could collide,
+        // a seller who typed this exact string as a code of their own.
+        let attemptText = `deleted:${id}`;
+        for (const attempt of [attemptText, `${attemptText}:${Date.now()}`]) {
+          attemptText = attempt;
+          try {
+            await prisma.discount_codes.update({
+              where: { id },
+              data: { deactivatedAt: new Date(), discountCode: attemptText },
+            });
+            released = attemptText;
+            deactivated = true;
+            break;
+          } catch (error: any) {
+            if (error?.code !== "P2002") throw error;
+          }
         }
       }
       if (!deactivated) {
@@ -315,7 +362,7 @@ export const deleteDiscountCode = async (
         );
       }
       logger.info(
-        `Discount code ${discountCode.discountCode} (${id}) deactivated for seller ${sellerId}, text released as ${released}; kept: redemption rows ${redemptions}, buyer allowances ${allowances}, claim rows ${claimRows}, all still pointing at it.`,
+        `Discount code ${discountCode.discountCode} (${id}) deactivated for seller ${sellerId}, text ${released ? `released as ${released}` : `kept because ${ordersHoldingText} order(s) still name it`}; kept: redemption rows ${redemptions}, buyer allowances ${allowances}, claim rows ${claimRows} pointing at it, and ${ordersHoldingText} order(s) still naming its text.`,
       );
       return res.status(200).json({
         message:

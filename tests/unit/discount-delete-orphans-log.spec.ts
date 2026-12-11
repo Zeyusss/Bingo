@@ -20,6 +20,10 @@ const update = jest.fn();
 const countRedemptions = jest.fn();
 const countAllowances = jest.fn();
 const countClaims = jest.fn();
+// The fourth count: orders still carrying the code's text. Its own suite is
+// coupon-delete-order-holds-text.spec.ts; here it is zero so these cases keep
+// exercising the two arms they are about.
+const countOrders = jest.fn();
 
 type Row = Record<string, any>;
 
@@ -44,6 +48,7 @@ jest.mock("@packages/libs/prisma", () => ({
     coupon_redemptions: { count: countRedemptions },
     coupon_user_usage: { count: countAllowances },
     coupon_claims: { count: countClaims },
+    orders: { count: countOrders },
   },
 }));
 jest.mock("@packages/libs/logs/structured-logger", () => {
@@ -71,6 +76,7 @@ beforeEach(() => {
   countRedemptions.mockResolvedValue(0);
   countAllowances.mockResolvedValue(0);
   countClaims.mockResolvedValue(0);
+  countOrders.mockResolvedValue(0);
 });
 
 it("keeps the row and releases its text when rows point at the code", async () => {
