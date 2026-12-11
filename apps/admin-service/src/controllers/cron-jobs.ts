@@ -7,6 +7,7 @@ import {
   getLastJobRun,
   getRecordedJobIds,
   jobRunOverdue,
+  canonicalJobId,
 } from "@packages/libs/job-runs";
 import { pathParam } from "@packages/middleware/params";
 
@@ -242,28 +243,6 @@ const getJobStatus = async (
 // is deliberate - a job whose service stopped registering it must stay visible,
 // marked as not currently registered, or a deleted job and a broken job look the
 // same: absent.
-// The cart jobs register under a short name and record their runs under the name
-// the display table uses, so the separator alone does not join them (row 499).
-const JOB_ID_ALIASES: Record<string, string> = {
-  "cart-daily-reminder": "abandoned_cart_daily_reminder",
-  "cart-followup-reminder": "abandoned_cart_followup_reminder",
-  "cart-weekly-cleanup": "abandoned_cart_weekly_cleanup",
-  "cart-monthly-cleanup": "abandoned_cart_monthly_cleanup",
-};
-
-// One job is known by two ids: the name the service schedules it under, which
-// the registry publishes (`order-mark-abandoned`, hyphenated), and the id it was
-// written with, which is what its runs are recorded under
-// (`order_mark_abandoned`, underscored). Both name the same job, so they get one
-// key here.
-const canonicalJobId = (id: string): string => {
-  const aliased = JOB_ID_ALIASES[id];
-  if (aliased) {
-    return aliased;
-  }
-  return id.replace(/-/g, "_");
-};
-
 const buildCronJobs = async (): Promise<CronJobRow[]> => {
   const [registry, recorded] = await Promise.all([
     getJobRegistry(),

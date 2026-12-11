@@ -21,6 +21,38 @@ const REGISTRY_KEY = "cron:registry";
 // dropping it silently.
 const RECORDED_KEY = "cron:recorded";
 
+// The id a job is scheduled under and the id its runs are recorded under are not the
+// same string, and that is the convention rather than an accident: every scheduled job in
+// the services is scheduled hyphenated (`seller-ledger-repair`) and records underscored
+// (`seller_ledger_repair`). The join between the two lived in the admin dashboard alone, so
+// a monitor, a script or a person asking for the name the schedule publishes got an empty
+// key - and an empty key reads exactly like a job that has never run, which is the
+// reassuring answer to a question nobody could answer. The rule belongs here, beside the
+// keys it names, and every reader resolves through it.
+//
+// The cart jobs register under a third spelling and record under the display table's name,
+// so the separator alone does not join those four (row 499).
+const JOB_ID_ALIASES: Record<string, string> = {
+  "cart-daily-reminder": "abandoned_cart_daily_reminder",
+  "cart-followup-reminder": "abandoned_cart_followup_reminder",
+  "cart-weekly-cleanup": "abandoned_cart_weekly_cleanup",
+  "cart-monthly-cleanup": "abandoned_cart_monthly_cleanup",
+};
+
+/**
+ * The id a run is recorded under, from either name a caller might hold.
+ *
+ * A recorded id passes through unchanged (no hyphen to replace, and none of the aliases
+ * are underscored), so a reader that already knows the record's name is not surprised.
+ */
+export const canonicalJobId = (id: string): string => {
+  const aliased = JOB_ID_ALIASES[id];
+  if (aliased) {
+    return aliased;
+  }
+  return id.replace(/-/g, "_");
+};
+
 export type JobRunRecordHealth = {
   writeFailures: number;
   lastWriteFailure: { at: string; jobId: string; error: string } | null;
@@ -184,6 +216,44 @@ export const getJobRecordFailures = async (limit = 20): Promise<JobRecordFailure
     return {
       rows: [],
       readError: error instanceof Error ? error.message : String(error),
+    };
+  }
+};
+
+/**
+ * What the last run of a scheduled job is, told apart rather than collapsed into a null.
+ *
+ * `getLastJobRun` answers null for a key that is absent and for a read that threw, and
+ * those are two different facts about a job: one is "it has never run", the other is "we
+ * cannot see". A monitor written against the null goes green on a dead job, which is the
+ * failure this type exists to prevent.
+ */
+export type JobRunLookup =
+  | { state: "ran"; jobId: string; run: JobRun }
+  | { state: "never_ran"; jobId: string }
+  // Recorded a run before, and the key is gone now: the record was lost rather than never
+  // written, and saying "never ran" over it would be a lie about a job that has worked.
+  | { state: "record_missing"; jobId: string }
+  | { state: "unreadable"; jobId: string; error: string };
+
+/**
+ * The last run of the job scheduled under `scheduleId`.
+ *
+ * Takes the name the schedule publishes and resolves it, so the name a monitor would guess
+ * is the name the record lands under. Never throws: a Redis problem is its own state.
+ */
+export const getLastRunOfSchedule = async (scheduleId: string): Promise<JobRunLookup> => {
+  const jobId = canonicalJobId(scheduleId);
+  try {
+    const raw = await redis.get(lastKey(jobId));
+    if (raw) return { state: "ran", jobId, run: JSON.parse(raw) as JobRun };
+    const recordedBefore = await redis.sismember(RECORDED_KEY, jobId);
+    return recordedBefore ? { state: "record_missing", jobId } : { state: "never_ran", jobId };
+  } catch (error) {
+    return {
+      state: "unreadable",
+      jobId,
+      error: error instanceof Error ? error.message : String(error),
     };
   }
 };

@@ -34,6 +34,11 @@ jest.mock("@packages/libs/job-runs", () => ({
   // mock carries both rather than leaving a registered job to throw.
   refreshJobStart: jest.fn(),
   runningHeartbeatOf: jest.requireActual("@packages/libs/job-runs").runningHeartbeatOf,
+  // The join between a schedule's name and the name its runs are recorded under is the
+  // real one: these cases are about that join, and a stub would let them pass while the
+  // page put one job in two rows again.
+  canonicalJobId: (id: string) =>
+    jest.requireActual("@packages/libs/job-runs").canonicalJobId(id),
 }));
 jest.mock("@packages/middleware/params", () => ({
   __esModule: true,
