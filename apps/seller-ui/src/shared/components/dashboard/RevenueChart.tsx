@@ -30,6 +30,33 @@ const REVENUE_PERIOD: keyof typeof REVENUE_WINDOW_LABELS = "30d";
 const RevenueChart: React.FC = () => {
   const { data, isLoading, error } = useRevenueData(REVENUE_PERIOD);
 
+  // Every hook this component owns is declared here, above the two early returns below - the
+  // loading skeleton and the error card - and in a fixed order. It had none before the axis cut,
+  // so returning early there was safe; the three hooks added for the axis sat below those returns,
+  // so the first paint ran one hook and the render with data ran four, which React refuses with
+  // error #310. There is no third return for an empty series: the no-data path falls through to
+  // the chart at the bottom with an empty points array, so it runs the same hooks as the data path
+  // and the count that changes is loading against everything after it. A hook below an early
+  // return is the same bug whichever hook it is, so they all live together here.
+  const [chartWidth, setChartWidth] = useState<number | undefined>(undefined);
+  const chartRef = useRef<HTMLDivElement | null>(null);
+  // Whether the chart itself is on screen. The first render is the loading skeleton, so the
+  // element the observer needs does not exist yet, and with an empty dependency list the effect
+  // would run once against nothing and never attach: the card would keep the fallback eight
+  // labels for the whole session, which is the phone defect the axis cut fixed. Depending on this
+  // boolean re-attaches the observer on the render that actually draws the chart.
+  const chartRendered = Boolean(data?.[0]?.data?.length);
+  useEffect(() => {
+    const element = chartRef.current;
+    if (!element || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver((entries) => {
+      const width = entries[0]?.contentRect?.width;
+      if (typeof width === "number") setChartWidth(width);
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [chartRendered]);
+
   if (isLoading) {
     return (
       <Card className="h-full">
@@ -80,18 +107,6 @@ const RevenueChart: React.FC = () => {
   // labels there and eight on a desktop. Unmeasured - a server render, a chart that has not
   // laid out yet - leaves the width undefined and the step falls back to the old eight, so
   // nothing depends on the observer having fired.
-  const [chartWidth, setChartWidth] = useState<number | undefined>(undefined);
-  const chartRef = useRef<HTMLDivElement | null>(null);
-  useEffect(() => {
-    const element = chartRef.current;
-    if (!element || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver((entries) => {
-      const width = entries[0]?.contentRect?.width;
-      if (typeof width === "number") setChartWidth(width);
-    });
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, []);
 
   const points: any[] = data?.[0]?.data ?? [];
   const tickStep = xTickStepFor(points.length, chartWidth);

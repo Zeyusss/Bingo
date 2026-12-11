@@ -21,23 +21,30 @@ jest.mock("@nivo/line", () => {
   };
 });
 
+// Mutable, so a case can move the chart from the loading render to the loaded one. That
+// transition is where the hook count used to change: the axis hooks sat below the early returns,
+// so the loading render ran one hook and the loaded render ran four, and React refuses that with
+// error #310 - the crash that took the seller dashboard and analytics pages down.
+let mockRevenue: { data: any; isLoading: boolean; error: any } = {
+  data: [
+    {
+      id: "revenue",
+      data: Array.from({ length: 30 }, (_, index) => ({
+        x: `${index + 1} Dec`,
+        y: 1000 + index,
+      })),
+    },
+  ],
+  isLoading: false,
+  error: null,
+};
+
 jest.mock("apps/seller-ui/src/hooks/useDashboardData", () => ({
   __esModule: true,
-  useRevenueData: () => ({
-    data: [
-      {
-        id: "revenue",
-        data: Array.from({ length: 30 }, (_, index) => ({
-          x: `${index + 1} Dec`,
-          y: 1000 + index,
-        })),
-      },
-    ],
-    isLoading: false,
-    error: null,
-  }),
+  useRevenueData: () => mockRevenue,
 }));
 
+import { Component, type ReactNode } from "react";
 import { act, cleanup, render } from "@testing-library/react";
 import RevenueChart from "../../apps/seller-ui/src/shared/components/dashboard/RevenueChart";
 
@@ -63,9 +70,24 @@ class FakeResizeObserver {
 
 const originalResizeObserver = (globalThis as any).ResizeObserver;
 
+const loadedRevenue = () => ({
+  data: [
+    {
+      id: "revenue",
+      data: Array.from({ length: 30 }, (_, index) => ({
+        x: `${index + 1} Dec`,
+        y: 1000 + index,
+      })),
+    },
+  ],
+  isLoading: false,
+  error: null,
+});
+
 beforeEach(() => {
   observers.length = 0;
   measuredWidth = 250;
+  mockRevenue = loadedRevenue();
   (globalThis as any).ResizeObserver = FakeResizeObserver;
   (globalThis as any).__lineProps = undefined;
 });
@@ -115,5 +137,54 @@ describe("the revenue chart feeds its own width to the x axis", () => {
     render(<RevenueChart />);
 
     expect(tickLabels()).toHaveLength(8);
+  });
+  // The crash, as the app sees it. With the hooks below the early returns the loading render runs
+  // one hook and the render with data runs four, and React refuses a hook count that changes
+  // (#310). This case mounts in the loading state and re-renders with data inside an error
+  // boundary, then asserts the chart actually drew - not that the component survived, because
+  // surviving is what it did wrong. Which assertion reds depends on the environment: in a browser
+  // the failure throws #310, the boundary catches it and the seller gets "Something went wrong";
+  // in this jsdom setup React 19 reports the same failure by logging rather than throwing, so the
+  // boundary never catches and the chart does appear once React remounts the tree - there it is
+  // the log assertion that fails. Same defect, and the case reds on the broken code either way.
+  it("draws the chart after a loading render without the boundary catching anything", () => {
+    class Boundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+      override state = { failed: false };
+      static getDerivedStateFromError() {
+        return { failed: true };
+      }
+      override render() {
+        return this.state.failed ? <div>boundary caught it</div> : this.props.children;
+      }
+    }
+    const logged = jest.spyOn(console, "error").mockImplementation(() => {});
+
+    mockRevenue = { data: undefined, isLoading: true, error: null };
+    const view = render(
+      <Boundary>
+        <RevenueChart />
+      </Boundary>,
+    );
+
+    expect((globalThis as any).__lineProps).toBeUndefined();
+    expect(document.body.textContent).not.toContain("Revenue Trends");
+
+    mockRevenue = loadedRevenue();
+    view.rerender(
+      <Boundary>
+        <RevenueChart />
+      </Boundary>,
+    );
+
+    expect(document.body.textContent).not.toContain("boundary caught it");
+    expect((globalThis as any).__lineProps).toBeDefined();
+    expect((globalThis as any).__lineProps.axisBottom.tickValues).toHaveLength(3);
+    expect(document.body.textContent).toContain("Revenue Trends");
+    // The transition must be clean. In this jsdom setup React 19 reports the hook-order failure by
+    // logging rather than throwing - the line it writes is an internal one, so the assertion is
+    // "nothing was logged" rather than a match on that wording. In a browser the same failure
+    // throws Minified React error #310 and the boundary above is what catches it; the verifier saw
+    // exactly that on the running stack. Both are the same defect, and either one reds this case.
+    expect(logged.mock.calls.map((call) => String(call[0]))).toEqual([]);
   });
 });
