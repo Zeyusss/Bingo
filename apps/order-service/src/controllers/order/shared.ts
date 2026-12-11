@@ -869,12 +869,53 @@ export const completeOrders = async (
         ),
       ];
       const couponIdByCode = new Map<string, string>();
+      // The claim-resolved ids are keyed by order, not by code. Two pending orders in one
+      // batch can carry the same retired text after a delete and a recreate, and a code-keyed
+      // map would let the last of them decide for both - charging the first order's use to a
+      // coupon it never spent.
+      const couponIdByOrder = new Map<string, string>();
+      const unresolvedCodes: string[] = [];
       for (const code of couponCodes) {
         const row = await prisma.discount_codes.findUnique({
           where: { discountCode: code },
           select: { id: true },
         });
         if (row) couponIdByCode.set(code, row.id);
+        else unresolvedCodes.push(code);
+      }
+      // A seller who retires a code renames its text to `deleted:<id>`, so an order placed
+      // before that carries text no row answers to any more. The claim the checkout wrote is
+      // the link that survives the rename: it is keyed by the order's session and holds the
+      // coupon id, and it is the same row the delete counted - which is why a code an order
+      // holds can only ever be retired, never deleted. Resolving through it keeps the use on
+      // the code it was spent on. Without this the order claims with no coupon id, takes no
+      // use, and the reconcile cannot repair it, because it counts redemption rows and this
+      // order writes none.
+      if (unresolvedCodes.length > 0) {
+        const unresolved = new Set(unresolvedCodes);
+        const sessionIds = [
+          ...new Set(
+            candidateOrders
+              .filter(
+                (order) =>
+                  order.sessionId && order.couponCode && unresolved.has(String(order.couponCode)),
+              )
+              .map((order) => String(order.sessionId)),
+          ),
+        ];
+        if (sessionIds.length > 0) {
+          const claims = await prisma.coupon_claims.findMany({
+            where: { sessionId: { in: sessionIds } },
+            select: { sessionId: true, couponId: true },
+          });
+          const couponIdBySession = new Map(claims.map((claim) => [claim.sessionId, claim.couponId]));
+          for (const order of candidateOrders) {
+            const code = order.couponCode ? String(order.couponCode) : null;
+            if (!code || !unresolved.has(code) || !order.sessionId) continue;
+            const couponId = couponIdBySession.get(String(order.sessionId));
+            if (couponId) couponIdByOrder.set(String(order.id), couponId);
+          }
+        }
       }
 
       for (const order of candidateOrders) {
@@ -902,7 +943,9 @@ export const completeOrders = async (
           continue;
         }
 
-        const couponId = order.couponCode ? couponIdByCode.get(order.couponCode) : undefined;
+        const couponId =
+          (order.couponCode ? couponIdByCode.get(order.couponCode) : undefined) ??
+          couponIdByOrder.get(String(order.id));
         // The identity of this order's use of the code. Two rows for one use are two uses
         // to everything that counts rows, and nothing in the schema refuses the second one
         // yet (row 698), so the key is written on the row and this read is the refusal
@@ -950,15 +993,23 @@ export const completeOrders = async (
           // not a use this check may refuse on.
           const coupon = await tx.discount_codes.findUnique({
             where: { id: couponId },
-            select: { usedCount: true, maxUses: true, perUserLimit: true },
+            select: { usedCount: true, maxUses: true, perUserLimit: true, deactivatedAt: true },
           });
+          // The exemption from the two refusals below belongs to the row, not to how the order
+          // found it. A retired row's cap gates nothing - no further order can resolve its
+          // text - so refusing on it would refund a paid buyer over a ceiling nobody can reach
+          // again. Reading that off the resolution path instead would be a claim about the
+          // order rather than about the code, and would hand the exemption to any live row a
+          // claim happened to name. The increment still runs either way: usedCount is what the
+          // reconcile compares against redemption rows.
+          const rowRetired = coupon?.deactivatedAt != null;
           const capReached =
             couponLimitRefusal({
               usedCount: coupon?.usedCount,
               heldForCode: 0,
               maxUses: coupon?.maxUses,
             }) === "cap";
-          if (capReached) {
+          if (capReached && !rowRetired) {
             throw new CouponCapReachedError(order.couponCode, order.id, "cap");
           }
           let counted = false;
@@ -1074,7 +1125,7 @@ export const completeOrders = async (
               }
             }
           }
-          if (counted && coupon?.perUserLimit != null) {
+          if (counted && coupon?.perUserLimit != null && !rowRetired) {
             // Per-user re-check inside the claim transaction: the check at
             // session creation is advisory. Concurrent checkouts with the
             // same code serialize on the coupon document write above, so the
