@@ -35,6 +35,10 @@ const stateWith = (moneyState: MoneyFactState): DerivedOrderState => ({
   problemResolved: false,
   caseOpen: false,
   refundedMinor: 0,
+  // A delivered order, so this is the truthful value rather than the falsy one: the
+  // literal would typecheck with false and pass at runtime, which is the lie the field
+  // exists to prevent.
+  wasDelivered: true,
   unknownKinds: [],
 });
 

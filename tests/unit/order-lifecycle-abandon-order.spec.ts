@@ -50,6 +50,11 @@ jest.mock("../../apps/order-service/src/utils/stock-reservation", () => ({
 }));
 
 import { abandonOrder, sweepAbandonedOrders, cleanupAbandonedOrders } from "../../apps/order-service/src/jobs/order-lifecycle.job";
+
+// The single event a version-1 row has behind it: the order was placed. The writer's
+// fallback folds this when a row's snapshot is unreadable, so a double that answers an
+// empty log would be modelling a row that cannot exist.
+const PLACED_EVENT = { seq: 1, kind: "order_placed", actorType: "buyer", at: new Date(0), data: null };
 import { unset } from "@packages/libs/mongo/unset";
 import { refundDecidedAtAll } from "../../apps/order-service/src/utils/refund-obligations";
 import { noCaseHoldsTheMoney } from "../../apps/order-service/src/utils/case-rules";
@@ -78,10 +83,11 @@ const makePrisma = () => {
       findUnique: jest.fn().mockResolvedValue({ stateVersion: 1 }),
     },
     order_events: {
-      findMany: jest.fn(async () => []),
       // The log, for the writer's fallback: a row past version 0 whose snapshot
       // this build cannot read folds its events rather than starting from the identity.
-      findMany: jest.fn(async () => []),
+      // One event, because the row is at version 1 - its creation. A log of nothing is a
+      // state no real version-1 row can be in.
+      findMany: jest.fn(async () => [PLACED_EVENT]),
       findUnique: jest.fn().mockResolvedValue(null),
       create: jest.fn(async (args: any) => args?.data ?? {}),
     },

@@ -27,7 +27,7 @@ jest.mock("@packages/libs/redis", () => ({
 
 jest.mock("@packages/libs/prisma", () => {
   const client: any = {
-    order_events: { findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
+    order_events: { findMany: jest.fn(async () => [{ seq: 1, kind: "order_placed", actorType: "buyer", at: new Date(0), data: null }]), findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
     orders: {
       findMany: jest.fn(),
       findFirst: jest.fn(),

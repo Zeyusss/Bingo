@@ -8,7 +8,7 @@
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
-    order_events: { findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
+    order_events: { findMany: jest.fn(async () => [{ seq: 1, kind: "order_placed", actorType: "buyer", at: new Date(0), data: null }]), findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
     orders: { findUnique: jest.fn(), updateMany: jest.fn() },
     users: { findUnique: jest.fn() },
     products: { findMany: jest.fn(), findUnique: jest.fn() },
@@ -79,7 +79,7 @@ const db = prisma as any;
 // The transaction handle is its own object so a case can tell a write that went through the
 // transaction from one that reached prisma directly. The clear's refund arm must use the first.
 const txClient = {
-  order_events: { findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
+  order_events: { findMany: jest.fn(async () => [{ seq: 1, kind: "order_placed", actorType: "buyer", at: new Date(0), data: null }]), findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
   orders: { updateMany: jest.fn() , findUnique: jest.fn(async () => ({ stateVersion: 1 })) },
   reconciliation_work_items: { updateMany: jest.fn() },
   // The audit row is part of this commit (row 1247), so it is written through the

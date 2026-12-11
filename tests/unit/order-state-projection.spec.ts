@@ -14,6 +14,7 @@ import {
   deriveOrderStateFromProjection,
   projectOrderState,
   projectionIsCurrent,
+  readOrderStateProjection,
   type OrderStateProjection,
 } from "../../packages/utils/order-state";
 import { recordOrderEvent } from "../../apps/order-service/src/utils/order-events";
@@ -22,6 +23,7 @@ import { findProjectionDrift } from "../../apps/order-service/src/utils/order-ev
 const placed = { orderId: "order-1", seq: 1, kind: "order_placed", actorType: "buyer", at: new Date("2026-12-01"), data: null };
 const packed = { orderId: "order-1", seq: 2, kind: "packed", actorType: "seller", at: new Date("2026-12-02"), data: null };
 const shipped = { orderId: "order-1", seq: 3, kind: "shipped", actorType: "seller", at: new Date("2026-12-03"), data: null };
+const delivered = { orderId: "order-1", seq: 4, kind: "delivered", actorType: "seller", at: new Date("2026-12-04"), data: null };
 
 describe("the state snapshot", () => {
   it("folds one event into the snapshot the row carries, and stamps the version it lands on", () => {
@@ -73,6 +75,33 @@ describe("the state snapshot", () => {
       version: 4,
     });
     expect(db.order_events.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { orderId: "order-1" } }));
+  });
+
+  it("refuses a snapshot that is valid in every field except the one this build added", async () => {
+    // The shape every row written before the delivery field existed carries: every field the
+    // validator knew about, and nothing about the delivery. The other unreadable case in this
+    // file uses a moneyState the validator rejects outright, so it exercises a different arm -
+    // if this arm answered false instead of null, that row would be accepted and a delivered
+    // order would print as never delivered, which is the lie this cut exists to prevent.
+    const current = projectOrderState(null, delivered, 4) as any;
+    const { wasDelivered, ...withoutTheField } = current;
+    expect(wasDelivered).toBe(true);
+    expect(readOrderStateProjection(withoutTheField)).toBeNull();
+
+    const row: any = { id: "order-1", status: "Paid", stateVersion: 4, stateProjection: withoutTheField };
+    const { db, writes } = writerDb(row, [placed, packed, shipped, delivered]);
+
+    await recordOrderEvent(db, { orderId: "order-1", kind: "cancelled", actorType: "buyer", discriminator: "cancel-1" } as any, {
+      where: { id: "order-1", status: "Paid" },
+      data: { status: "Cancelled", deliveryStatus: "Cancelled" },
+    });
+
+    // Folded from the log, so the delivery the old snapshot never recorded survives the
+    // cancellation that replaced the step.
+    expect(writes[0].data.stateProjection).toEqual(
+      expect.objectContaining({ status: "Cancelled", deliveryStatus: "Cancelled", wasDelivered: true }),
+    );
+    expect(db.order_events.findMany).toHaveBeenCalled();
   });
 
   it("starts from the identity when the row has no events at all", async () => {
