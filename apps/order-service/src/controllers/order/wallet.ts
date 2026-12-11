@@ -9,12 +9,13 @@ import {
   heldMinorForShop,
   reservedRefundHoldMinorForShop,
   paidDirectlyToSellerMinor,
-  readShopLedger,
   feeUnknownForShop,
   unattributedMinorForShop,
   discountMinorForShop,
   syncSellerLedgerForOrder,
 } from "../../utils/seller-ledger-write";
+import { readShopLedgerWithGaps } from "../../utils/seller-ledger-gap";
+import { MALFORMED_ROW_SAMPLE } from "../../utils/seller-ledger-malformed";
 import { logger } from "./shared";
 
 // The seller's wallet: what the platform is holding for them, and why.
@@ -51,7 +52,12 @@ export const getSellerWallet = async (req: any, res: Response, next: any) => {
     // The statement is the last page of the same rows the balance sums, so the
     // number at the top and the list under it cannot come from two reads that
     // disagree.
-    const rows = await readShopLedger(shopId);
+    // The rows, and the ones the read could not convert. `createdAt` is required in the
+    // schema and the generated filter is `DateTimeFilter`, so "rows where it holds a value"
+    // cannot be expressed and the malformed row cannot be kept out of the read by narrowing;
+    // it can only be found after the read has failed on it (seller-ledger-write.ts).
+    const ledgerRead = await readShopLedgerWithGaps(shopId);
+    const rows = ledgerRead.rows;
 
     const [heldMinor, refundReservedMinor, paidDirectly, unattributed, feeUnknown] = await Promise.all([
       heldMinorForShop(shopId),
@@ -172,6 +178,13 @@ export const getSellerWallet = async (req: any, res: Response, next: any) => {
         // a sample, read-only, so the gap is visible rather than silent.
         feeUnknownCount: feeUnknown.count,
         feeUnknownOrderIds: feeUnknown.orderIds,
+        // Rows of this shop's own ledger that could not be read, and are therefore in no
+        // figure above: a row with no readable date cannot be said to be released or held,
+        // so it is left out rather than guessed in. Counted and sampled so the difference
+        // between this screen and a seller's own arithmetic is explainable instead of a
+        // smaller number with no cause on the page.
+        ledgerGapCount: ledgerRead.gap.count,
+        ledgerGapEntryIds: ledgerRead.gap.ids.slice(0, MALFORMED_ROW_SAMPLE),
         // The wallet is a record, not an offer: withdrawals do not open until the
         // debits that this balance is built from are written. Read from the one constant
         // the request route refuses on (`WITHDRAWALS_OPEN`, through
@@ -182,7 +195,10 @@ export const getSellerWallet = async (req: any, res: Response, next: any) => {
         // form live and every submission refused. Nothing changes at runtime today.
         withdrawalsOpen: WITHDRAWALS_OPEN,
         caveat:
-          "These figures are what the platform has recorded for your shop so far. Refunds and chargebacks appear once they are recorded against the order, so treat what is shown as the most you could be owed, not an amount you can withdraw yet. Orders the platform's cut was never recorded on are counted separately and left out of every figure here.",
+          "These figures are what the platform has recorded for your shop so far. Refunds and chargebacks appear once they are recorded against the order, so treat what is shown as the most you could be owed, not an amount you can withdraw yet. Orders the platform's cut was never recorded on are counted separately and left out of every figure here." +
+          (ledgerRead.gap.count > 0
+            ? ` ${ledgerRead.gap.count} row(s) of your ledger could not be read and are left out of every figure here, so the amounts below are incomplete until those rows are repaired.`
+            : ""),
       },
       statement: rows.slice(0, 50).map((row) => ({
         at: row.createdAt,

@@ -43,6 +43,7 @@ import {
   type OrderForLedger,
   type PlannedEntry,
 } from "@packages/utils/seller-ledger";
+import { findLedgerRowsWithoutCreatedAt, isConversionFailure } from "./seller-ledger-malformed";
 
 /**
  * The columns the planner reads. `orderMoneyOf` answers null for a card order
@@ -1136,13 +1137,30 @@ export const paidDirectlyToSellerMinor = async (shopId: string): Promise<number>
  * excludes it from both figures and reports it here as a gap, with the orders
  * named so somebody can go and look.
  */
-/** When this shop's ledger began: the oldest row it has. */
+/**
+ * When this shop's ledger began: the oldest row it has.
+ *
+ * The oldest row can be one the driver cannot convert, and this read is the start of two
+ * other figures (`unattributedMinorForShop`, `feeUnknownForShop`), so a malformed row here
+ * would have kept the wallet answering 500 after the balance itself was fixed. When the
+ * first read fails on a conversion it finds the rows that cannot be read and asks again for
+ * the oldest of the rest: the ledger begins at the oldest row it can date.
+ */
 export const ledgerStartOf = async (shopId: string): Promise<Date | null> => {
-  const first = (await prisma.ledger_entries.findFirst({
-    where: { account: SELLER_LEDGER_ACCOUNT, shopId },
-    orderBy: { createdAt: "asc" },
-    select: { createdAt: true },
-  })) as { createdAt: Date } | null;
+  const oldest = async (exclude: string[] = []) =>
+    (await prisma.ledger_entries.findFirst({
+      where: { account: SELLER_LEDGER_ACCOUNT, shopId, ...(exclude.length ? { id: { notIn: exclude } } : {}) },
+      orderBy: { createdAt: "asc" },
+      select: { createdAt: true },
+    })) as { createdAt: Date } | null;
+  let first: { createdAt: Date } | null;
+  try {
+    first = await oldest();
+  } catch (error) {
+    if (!isConversionFailure(error)) throw error;
+    const unreadable = await findLedgerRowsWithoutCreatedAt(shopId);
+    first = await oldest(unreadable.ids);
+  }
   return first?.createdAt ? new Date(first.createdAt) : null;
 };
 

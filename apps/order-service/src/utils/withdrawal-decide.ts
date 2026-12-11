@@ -23,15 +23,37 @@ import {
 } from "./wallet-lock";
 import {
   heldMinorForShop,
-  readShopLedger,
   reservedRefundHoldMinorForShop,
 } from "./seller-ledger-write";
+import { readShopLedgerWithGaps } from "./seller-ledger-gap";
+import { findLedgerRowsWithoutCreatedAt, isConversionFailure } from "./seller-ledger-malformed";
 import { COUNTED_TOWARD_CAPS, withdrawalWaitSplitOf } from "@packages/utils/seller-withdrawal";
+import { createLogger } from "@packages/libs/logs/structured-logger";
+
+// The service's own logger, the same one the withdrawal handlers use: a refusal nobody can
+// find afterwards is a support ticket with no evidence.
+const logger = createLogger("order-service");
 import {
   decideWithdrawal,
   type WithdrawalAction,
   type WithdrawalDecisionInput,
 } from "@packages/utils/seller-withdrawal-decision";
+
+/**
+ * A ledger the payout read could not convert, so the balance it would pay from is a sum over
+ * rows it did not read. Carried as an error out of the transaction so the refusal lands once,
+ * in the catch below, rather than at the throw site - the transaction must abort either way,
+ * and the sentence belongs to the caller that answers the admin.
+ */
+const withdrawalLedgerIncompleteMessage = (droppedRows: number): string =>
+  `This shop's ledger has ${droppedRows} row(s) with no readable date, so the balance cannot be read in full and the payout was not made. Nothing was paid and the request is unchanged; a person has to repair those rows first.`;
+
+class WithdrawalLedgerIncomplete extends Error {
+  constructor(readonly droppedRows: number) {
+    super(withdrawalLedgerIncompleteMessage(droppedRows));
+    this.name = "WithdrawalLedgerIncomplete";
+  }
+}
 
 export type DecideWithdrawalOutcome =
   | { ok: true; withdrawal: Record<string, any> }
@@ -145,8 +167,8 @@ export const decideWithdrawalById = async (
       // because an approved request is already subtracted from available: the question is
       // whether the wallet covers the payout, not whether it covers it twice.
       const shopId = String(row.shopId);
-      const [ledgerRows, heldMinor, refundReservedMinor, pendingRows] = await Promise.all([
-        readShopLedger(shopId, {}, tx),
+      const [ledgerRead, heldMinor, refundReservedMinor, pendingRows] = await Promise.all([
+        readShopLedgerWithGaps(shopId, {}, tx),
         heldMinorForShop(shopId, tx),
         reservedRefundHoldMinorForShop(shopId, tx),
         tx.withdrawal_requests.findMany({
@@ -154,6 +176,18 @@ export const decideWithdrawalById = async (
           select: { id: true, status: true, amountMinor: true },
         }),
       ]);
+      // A ledger this read could not convert is not a ledger to pay from: the balance is a sum
+      // over rows, and the direction of the error depends on which row was dropped - a credit
+      // dropped understates what the seller may take, a debit dropped overstates it. The payout
+      // stops with a sentence rather than paying on an incomplete sum, and the shop and the
+      // dropped ids go to the log so the refusal can be found and acted on afterwards.
+      if (ledgerRead.gap.count > 0) {
+        logger.error(
+          `withdrawal ${request.id} refused: shop ${shopId}'s ledger has ${ledgerRead.gap.count} row(s) with no readable date (${ledgerRead.gap.ids.join(", ")}), so the balance cannot be read in full`,
+        );
+        throw new WithdrawalLedgerIncomplete(ledgerRead.gap.count);
+      }
+      const ledgerRows = ledgerRead.rows;
       // The same split the seller's screen reads, with this request left out: an approved
       // request is already subtracted from available, and the question here is whether the
       // wallet covers the payout, not whether it covers it twice (row 1220).
@@ -238,6 +272,27 @@ export const decideWithdrawalById = async (
         paid = await payOnce();
         break;
       } catch (error: any) {
+    if (error instanceof WithdrawalLedgerIncomplete) {
+      return { ok: false, reason: "refused", status: 409, message: String(error.message) };
+    }
+    if (isConversionFailure(error)) {
+      // The gap read runs inside the transaction, and a statement that fails leaves that
+      // transaction unable to run the recovery reads that would say which row it was. So the
+      // failure can arrive here with no gap in hand: find the rows outside the transaction
+      // and refuse with the same sentence, rather than letting a P2032 become a 500 on a
+      // payout.
+      const refusedShopId = String(row.shopId);
+      const unreadable = await findLedgerRowsWithoutCreatedAt(refusedShopId, client);
+      logger.error(
+        `withdrawal ${request.id} refused: shop ${refusedShopId}'s ledger has ${unreadable.count} row(s) with no readable date (${unreadable.ids.join(", ")}), so the balance cannot be read in full`,
+      );
+      return {
+        ok: false,
+        reason: "refused",
+        status: 409,
+        message: withdrawalLedgerIncompleteMessage(unreadable.count),
+      };
+    }
         if (!isWriteConflict(error)) throw error;
         if (attempt === WALLET_LOCK_RETRY_ATTEMPTS) {
           return {

@@ -23,8 +23,8 @@ import {
 import {
   heldMinorForShop,
   reservedRefundHoldMinorForShop,
-  readShopLedger,
 } from "../../utils/seller-ledger-write";
+import { readShopLedgerWithGaps } from "../../utils/seller-ledger-gap";
 import { commitWithdrawalRequest } from "../../utils/withdrawal-commit";
 import { capsCommittedFor } from "../../utils/withdrawal-caps";
 import { decideWithdrawalById } from "../../utils/withdrawal-decide";
@@ -266,7 +266,23 @@ export const requestWithdrawal = async (req: any, res: Response, next: any) => {
       ? await prisma.seller_payout_methods.findFirst({ where: { id: methodId, shopId } })
       : null;
 
-    const rows = await readShopLedger(shopId);
+    // The same read the wallet screen does, but this route is deciding how much of the
+    // shop's money a seller may ask for: a row it could not place in time is a row missing
+    // from that answer, and asking for more than the shop holds is a payout the platform
+    // cannot cover. So a gap stops the request here with a sentence rather than going on
+    // with a figure nobody can stand behind.
+    const ledgerRead = await readShopLedgerWithGaps(shopId);
+    if (ledgerRead.gap.count > 0) {
+      logger.error(
+        `withdrawal request from shop ${shopId} refused: the ledger has ${ledgerRead.gap.count} row(s) with no readable date (${ledgerRead.gap.ids.join(", ")}), so the balance cannot be read in full`,
+      );
+      return sendApiError(
+        res,
+        409,
+        `This shop's ledger has ${ledgerRead.gap.count} row(s) with no readable date, so what can be asked for cannot be worked out. Nothing was requested and nothing was changed; a person has to repair those rows first.`,
+      );
+    }
+    const rows = ledgerRead.rows;
     const [heldMinor, refundReservedMinor, pendingRows] = await Promise.all([
       heldMinorForShop(shopId),
       // The same hold the wallet screen subtracts, read the same way: the request route

@@ -57,10 +57,11 @@ import { formatEgp } from "@packages/utils/currency";
 import { REFUND_DECIDED_STATES } from "@packages/utils/order-status";
 import {
   heldMinorForShop,
-  readShopLedger,
   reservedRefundHoldMinorForShop,
   syncSellerLedgerInTransaction,
 } from "../../utils/seller-ledger-write";
+import { readShopLedgerWithGaps } from "../../utils/seller-ledger-gap";
+import { findLedgerRowsWithoutCreatedAt, isConversionFailure } from "../../utils/seller-ledger-malformed";
 
 // One sentence for one fact: the reopen's transaction lost its rows to another writer and nothing
 // was written. Two arms reach it - a transaction abort that the server refused, and the status pin
@@ -1470,8 +1471,8 @@ export const reopenRefusalOf = async (
   // before it pays, so the answer cannot come from outside the transaction.
   const shopId = order?.shopId ? String(order.shopId) : null;
   if (shopId) {
-    const [ledgerRows, heldMinor, refundReservedMinor, pendingRows] = await Promise.all([
-      readShopLedger(shopId, {}, client),
+    const [ledgerRead, heldMinor, refundReservedMinor, pendingRows] = await Promise.all([
+      readShopLedgerWithGaps(shopId, {}, client),
       heldMinorForShop(shopId, client),
       reservedRefundHoldMinorForShop(shopId, client),
       client.withdrawal_requests.findMany({
@@ -1479,6 +1480,22 @@ export const reopenRefusalOf = async (
         select: { id: true, status: true, amountMinor: true },
       }),
     ]);
+    // A ledger the read could not convert is not a ledger to decide on: what a re-hold takes
+    // back is a sum over these rows, and a row dropped from it moves the answer in whichever
+    // direction it was signed. The reopen stops with a sentence a person can act on, and the
+    // shop and the dropped ids go to the log so the refusal can be found afterwards.
+    if (ledgerRead.gap.count > 0) {
+      logger.error(
+        `reopen of case ${orderCase.id} refused: shop ${shopId}'s ledger has ${ledgerRead.gap.count} row(s) with no readable date (${ledgerRead.gap.ids.join(", ")}), so the balance cannot be read in full`,
+      );
+      throw Object.assign(
+        new Error(
+          `This shop's ledger has ${ledgerRead.gap.count} row(s) with no readable date, so what re-holding this order would take cannot be worked out. The case was not reopened and nothing was changed; a person has to repair those rows first.`,
+        ),
+        { code: "SHOP_LEDGER_INCOMPLETE", droppedRows: ledgerRead.gap.count },
+      );
+    }
+    const ledgerRows = ledgerRead.rows;
     // The one definition of what the cap statuses sum to (row 1220), read here through
     // the transaction's own client so the answer cannot come from outside it.
     const pendingRequestMinor = withdrawalWaitSplitOf(pendingRows as any[]).countedTowardCapsMinor;
@@ -1761,6 +1778,35 @@ export const reopenCase = async (req: Request, res: Response, next: NextFunction
       error?.code === "CASE_SELLER_DEBT"
     ) {
       return sendApiError(res, 409, reopenRefusalMessage(error as ReopenRefusal));
+    }
+    if (isConversionFailure(error)) {
+      // The gap read runs inside the reopen's transaction, and a statement that fails leaves
+      // that transaction unable to run the recovery reads that would say which row it was. So
+      // the conversion failure can arrive here with no gap in hand: find the rows outside the
+      // transaction, log them, and answer the same refusal rather than a 500.
+      const refusedCaseId = String((req as any).params?.id ?? "");
+      const caseRow = await prisma.order_cases
+        .findUnique({ where: { id: refusedCaseId }, select: { shopId: true } })
+        .catch(() => null);
+      const refusedShopId = caseRow?.shopId ? String(caseRow.shopId) : "";
+      const unreadable = refusedShopId
+        ? await findLedgerRowsWithoutCreatedAt(refusedShopId, prisma)
+        : { count: 0, ids: [] as string[] };
+      logger.error(
+        `reopen of case ${refusedCaseId} refused: shop ${refusedShopId}'s ledger has ${unreadable.count} row(s) with no readable date (${unreadable.ids.join(", ")}), so the balance cannot be read in full`,
+      );
+      return sendApiError(
+        res,
+        409,
+        `This shop's ledger has ${unreadable.count} row(s) with no readable date, so what re-holding this order would take cannot be worked out. The case was not reopened and nothing was changed; a person has to repair those rows first.`,
+      );
+    }
+    if (error?.code === "SHOP_LEDGER_INCOMPLETE") {
+      // The ledger read at the top of the transaction found rows it could not place in time,
+      // so what a re-hold would take back cannot be worked out. A refusal with the count in
+      // it, not a 500: the admin can act on "some rows need repairing", and nothing in the
+      // transaction has been written when this is thrown.
+      return sendApiError(res, 409, error.message);
     }
     if (error?.code === "CASE_RESERVATION_HELD") {
       return sendApiError(
