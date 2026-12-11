@@ -115,6 +115,22 @@ it.each(REFUND_STATES)("hides the button on a row whose refund status is %s", as
   expect(button()).toBeNull();
 });
 
+it("refuses a stored empty-string status, which a truthiness test would let through", async () => {
+  // The one case that pins the predicate itself rather than a caller, and the only reason it is
+  // written as a literal: an empty string is not in the refund vocabulary, so the walk above
+  // cannot reach it, and a "simplification" to `Boolean(refundStatus)` would answer false where
+  // the route answers true. The route would then cancel an order that carries a stored status
+  // and refund over it - the double pay the null test exists to prevent.
+  expect(refundStateRefusesCancel("")).toBe(true);
+  expect(refundStateRefusesCancel(null)).toBe(false);
+  expect(refundStateRefusesCancel(undefined)).toBe(false);
+
+  route(row({ refundStatus: "" }));
+  render(<OrderPage />);
+  await waitFor(() => expect(screen.getByText(/Total Paid/)).toBeTruthy());
+  expect(button()).toBeNull();
+});
+
 it("accounts for every money-outcome kind, so a kind added later fails here", () => {
   // The route allows a cancel exactly when it refuses on no refund state. Each kind therefore
   // lands in one of three places, and a kind in none of them is a kind nobody decided about:
