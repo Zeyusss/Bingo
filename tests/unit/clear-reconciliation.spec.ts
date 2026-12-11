@@ -437,9 +437,16 @@ describe("clearing a reconciliation stamp", () => {
 
     expect(res.status).toHaveBeenCalledWith(200);
     // The close and the clear are one write, claimed on the status the order was
-    // read in: a row cannot leave the queue without stating its outcome.
+    // read in: a row cannot leave the queue without stating its outcome. The marker is
+    // claimed too, at the value this request read - absent on this fixture - because the
+    // write raises it and a marker that moved in between has to make the claim miss.
     expect(db.orders.updateMany).toHaveBeenCalledWith({
-      where: { id: "order-1", status: "abandoned", needsReconciliationAt: { not: null } },
+      where: {
+        id: "order-1",
+        status: "abandoned",
+        needsReconciliationAt: { not: null },
+        OR: [{ refundSettledMinor: null }, { refundSettledMinor: { isSet: false } }],
+      },
       data: expect.objectContaining({
         status: "Cancelled",
         needsReconciliationAt: null,

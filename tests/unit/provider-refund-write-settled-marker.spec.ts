@@ -1,0 +1,79 @@
+// A provider-confirmed close has to move the settled marker, not only the committed figure.
+//
+// `refundedMinor` is what the record says went back; `refundSettledMinor` is what the
+// provider has confirmed moved, and it is the column revenue subtracts. The reconciliation
+// clear and the order-expiry close both write through providerRefundWrite, and it wrote the
+// committed figure while leaving the marker alone. On a row with no marker the reader's own
+// fallback hides that - a status of `refunded` reads the committed figure as the marker, so
+// the two agree by construction and a green suite sits over it indefinitely. On a row that
+// already carries a LOWER marker it does not hide it: the committed figure ends at the total,
+// the marker stays at the earlier partial, and nothing raises it afterwards.
+//
+// So the cases that can prove the fix start from a row that already carries a marker. The
+// markerless shape that would pass either way is the narrower one - markerless with a status of
+// `refunded`, where the helper assigns the committed figure by construction and the reader's own
+// fallback agrees with it. A markerless row whose status is not `refunded` is not that shape: the
+// helper sets the marker from the amount that moved, and the code before this patch wrote no
+// marker at all, so case 4 below fails without the fix. It is kept for that reason and is not a
+// duplicate of case 1.
+jest.mock("@packages/libs/prisma", () => ({ __esModule: true, default: { orders: {} } }));
+
+import { providerRefundWrite } from "../../apps/order-service/src/utils/reconciliation-refund-write";
+
+describe("a provider-confirmed refund write", () => {
+  it("raises a lower marker to the figure it records, rather than leaving the partial behind", () => {
+    const write = providerRefundWrite({
+      recordedMinor: 5000,
+      refundedMinor: 5000,
+      currentSettledMinor: 2000,
+      statusBefore: "refunded",
+      now: new Date("2026-12-11T00:00:00Z"),
+    });
+
+    // The committed figure was already at the total, so this write records no new money...
+    expect(write.recordsMoney).toBe(false);
+    // ...and the marker still ends where the money ended: the helper increments an
+    // existing marker by what is left between it and the figure this write records,
+    // which is the same arithmetic every other settled write uses.
+    expect(write.data.refundSettledMinor).toEqual({ increment: 3000 });
+    expect(write.data.refundSettledAt).toBeInstanceOf(Date);
+  });
+
+  it("raises the marker in the arm that does record money", () => {
+    const write = providerRefundWrite({
+      recordedMinor: 3000,
+      refundedMinor: 5000,
+      currentSettledMinor: 1000,
+      statusBefore: "pending",
+      now: new Date("2026-12-11T00:00:00Z"),
+    });
+
+    expect(write.recordsMoney).toBe(true);
+    expect(write.data.refundedMinor).toBe(5000);
+    expect(write.data.refundSettledMinor).toEqual({ increment: 4000 });
+  });
+
+  it("never moves the marker backwards on a row whose marker is already at the figure", () => {
+    const write = providerRefundWrite({
+      recordedMinor: 5000,
+      refundedMinor: 5000,
+      currentSettledMinor: 5000,
+      statusBefore: "refunded",
+      now: new Date("2026-12-11T00:00:00Z"),
+    });
+
+    expect(write.data.refundSettledMinor).toEqual({ increment: 0 });
+  });
+
+  it("sets an absent marker on a row whose status does not say the money is back", () => {
+    const write = providerRefundWrite({
+      recordedMinor: 3000,
+      refundedMinor: 5000,
+      currentSettledMinor: null,
+      statusBefore: "pending",
+      now: new Date("2026-12-11T00:00:00Z"),
+    });
+
+    expect(write.data.refundSettledMinor).toBe(5000);
+  });
+});

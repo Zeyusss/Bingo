@@ -192,11 +192,16 @@ it("leaves an amount the order already records alone, and still states the outco
   const write = closeWrite();
   expect(write.data.refundStatus).toBe("refunded");
   expect(write.data).not.toHaveProperty("refundedMinor");
-  // No amount to guard, so the claim is the one it always was.
+  // No amount to guard, so the claim is the one it always was, plus the marker pin: the marker
+  // moves on this write even when no money is added, so the claim has to say which marker it
+  // read. This row carries none, so the claim asks for one that is still absent - a webhook that
+  // set a marker between the read and this write makes the claim match nothing instead of adding
+  // an increment on top of a figure this request never saw.
   expect(write.where).toEqual({
     id: "order-1",
     status: "abandoned",
     needsReconciliationAt: { not: null },
+    OR: [{ refundSettledMinor: null }, { refundSettledMinor: { isSet: false } }],
   });
 });
 

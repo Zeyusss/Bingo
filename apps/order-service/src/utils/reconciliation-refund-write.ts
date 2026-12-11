@@ -27,7 +27,7 @@ export type ProviderRefundWrite = {
   recordsMoney: boolean;
   /** The clause the write must still match, or null when there is no amount to write. */
   where: Record<string, any> | null;
-  data: { refundStatus: string; refundOwedMinor: null; refundSettledBaseMinor?: null; refundedMinor?: number };
+  data: { refundStatus: string; refundOwedMinor: null; refundSettledBaseMinor?: null; refundedMinor?: number } & Record<string, unknown>;
 };
 
 /**
@@ -49,9 +49,50 @@ export const providerRefundWrite = (input: {
   recordedMinor: number;
   /** What the provider's answer proves was paid back, in minor units. */
   refundedMinor: number;
+  /**
+   * The order's settled marker as it reads now, and the status it carried. The
+   * provider has confirmed the money is back, so the marker has to say so in the
+   * same write: without it a row that already carried a lower marker keeps that
+   * lower figure for good, and the column revenue subtracts then understates what
+   * went back. Omitted only by a caller that has no order row to read.
+   */
+  currentSettledMinor?: number | null;
+  statusBefore?: string | null;
+  now?: Date;
 }): ProviderRefundWrite => {
+  // Required lazily rather than imported at the top: order-refund-record builds the Prisma
+  // client at module load, so a top-level import makes every module that reaches this one
+  // unloadable without a DATABASE_URL - including the expiry decision and its spec, which
+  // have no database and never did. Same pattern as case-release.ts and
+  // settle-pending-refund.ts.
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const { settledMarkerFor } = require("./order-refund-record");
   const recorded = Math.max(0, Math.round(Number(input.recordedMinor ?? 0)));
   const refunded = Math.max(0, Math.round(Number(input.refundedMinor ?? 0)));
+  // What the record will say went back once this write lands. The marker has to end
+  // here, not at whatever it held before: the provider has confirmed the money is back.
+  const settledAfter = Math.max(recorded, refunded);
+  // The marker the row carries now. Only a row that has one needs this figure: the helper
+  // below assigns the committed figure to a row with no marker, whatever amount it is given,
+  // so a fallback for the markerless case would change no answer - which is why there is not
+  // one here, and why `settledMinorOf` is the only place that rule is spelled.
+  const markerBefore =
+    input.currentSettledMinor === null || input.currentSettledMinor === undefined
+      ? 0
+      : Math.max(0, Math.round(Number(input.currentSettledMinor)));
+  // The same helper every other settled write uses, so the arithmetic cannot drift from
+  // theirs: it increments an existing marker and sets an absent one. The amount it moves
+  // is what is left between the marker and the figure this write records.
+  const settled =
+    input.currentSettledMinor === undefined && input.statusBefore === undefined
+      ? {}
+      : settledMarkerFor({
+          currentMarker: input.currentSettledMinor ?? null,
+          statusBefore: input.statusBefore ?? null,
+          amountMovedMinor: Math.max(0, settledAfter - markerBefore),
+          committedTotalAfterMinor: settledAfter,
+          now: input.now ?? new Date(),
+        });
 
   if (refunded <= recorded) {
     // Nothing to add: the record already covers it. The status still says what is
@@ -63,7 +104,7 @@ export const providerRefundWrite = (input: {
       // writes do it (case-decision.ts:314, orders.ts:1329, orders.ts:3539): a row
       // that says the money is back must not still say an amount is owed, and the
       // admin refund queue's display helper reads that field without the status.
-      data: { refundStatus: REFUND_STATUS_REFUNDED, refundOwedMinor: null, refundSettledBaseMinor: null },
+      data: { refundStatus: REFUND_STATUS_REFUNDED, refundOwedMinor: null, refundSettledBaseMinor: null, ...settled },
     };
   }
 
@@ -78,6 +119,7 @@ export const providerRefundWrite = (input: {
       // Same reason as the arm above: the money is back, so nothing is owed.
       refundOwedMinor: null, refundSettledBaseMinor: null,
       refundedMinor: refunded,
+      ...settled,
     },
   };
 };

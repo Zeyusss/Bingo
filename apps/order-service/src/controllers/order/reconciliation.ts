@@ -39,7 +39,7 @@ import {
 } from "../../utils/reconciliation-money";
 import { providerRefundWrite } from "../../utils/reconciliation-refund-write";
 import { syncSellerLedgerInTransaction } from "../../utils/seller-ledger-write";
-import { releaseRefundedMinor } from "../../utils/order-refund-record";
+import { releaseRefundedMinor, sameNumberAsRead } from "../../utils/order-refund-record";
 import { tellSellerChargebackClosedOrder } from "../../utils/seller-chargeback-close-notice";
 import { positionedDiscriminator, recordOrderEvent } from "../../utils/order-events";
 
@@ -163,6 +163,11 @@ export const clearReconciliation = async (
         // "refunded in full" means here; an order that already records more keeps
         // its own figure.
         refundedMinor: Math.max(recordedMinor, Math.round(Number(refund.totalMinor ?? 0))),
+        // The provider has confirmed the money is back, so the settled marker ends at
+        // the figure this write records. Without it a row that already carried a lower
+        // marker keeps it, and the column revenue subtracts understates what went back.
+        currentSettledMinor: order.refundSettledMinor ?? null,
+        statusBefore: order.refundStatus ?? null,
       });
       // The order can never be completed: the buyer has the money back in full.
       // Refusing the clear would keep the row here for good, and clearing the
@@ -198,6 +203,14 @@ export const clearReconciliation = async (
             status: order.status,
             needsReconciliationAt: { not: null },
             ...(money.where ? { AND: [money.where] } : {}),
+            // The marker is pinned to the value this request read, and that read happened before
+            // the provider was asked and before this transaction opened. A charge.refunded landing
+            // in that window raises the marker alone: it moves no status, no stamp and no committed
+            // figure, so every other term here still matches, the increment below lands on a marker
+            // that has already moved, and the result overshoots the figure this write records - for
+            // good, because nothing lowers that column. Pinned, that race makes the write match
+            // nothing and the clear refuses instead of writing a number that is too high.
+            ...sameNumberAsRead("refundSettledMinor", order.refundSettledMinor ?? null),
           },
           data: {
             status: "Cancelled",

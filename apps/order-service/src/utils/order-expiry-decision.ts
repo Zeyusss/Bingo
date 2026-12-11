@@ -60,6 +60,15 @@ export type ExpiryOrderFacts = {
   reconciliationKind?: string | null;
   refundStatus?: string | null;
   refundedMinor?: number | null;
+  /**
+   * What the provider has confirmed moved, which is the column revenue subtracts.
+   *
+   * Declared rather than read through a cast: the refund write pins this value into its own
+   * guard, and a type that does not promise the column lets that pin be built from `undefined`
+   * with nothing to notice. Every read of an order row selects it; the cast was the only reason
+   * it looked absent.
+   */
+  refundSettledMinor?: number | null;
   refundOwedMinor?: number | null;
   /**
    * The bank's loss record, written only by the lost-chargeback close (reconciliation.ts).
@@ -698,6 +707,10 @@ const orderWriteFor = (
       const refund = providerRefundWrite({
         recordedMinor: Number(order.refundedMinor ?? 0),
         refundedMinor: totalMinorOf(order.total),
+        // Same reason as the reconciliation clear: the marker has to end at the figure
+        // this write records, or a lower marker it already carried survives for good.
+        currentSettledMinor: order.refundSettledMinor ?? null,
+        statusBefore: order.refundStatus ?? null,
       });
       const where = refund.where ? { AND: [base, refund.where] } : base;
       const data = { ...cleared, ...refund.data };

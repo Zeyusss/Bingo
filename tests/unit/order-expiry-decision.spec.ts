@@ -34,6 +34,13 @@ import {
 } from "../../apps/order-service/src/utils/order-expiry-decision";
 import type { WorkItemDecision } from "@packages/utils/reconciliation-work-decisions";
 
+// The Prisma client is mocked rather than imported for real, the way the sibling suites that reach it
+// do: the client is built at module scope from a DATABASE_URL these cases do not have. Nothing here
+// asserts against it - the order reads and writes are the fake transaction below - so mocking it
+// costs no coverage. The refund write reaches `order-refund-record`, which is why the arm below needs
+// this where it did not before.
+jest.mock("@packages/libs/prisma", () => ({ __esModule: true, default: {} }));
+
 // The cancellation and the reservation release are the route's own code, mocked here so these cases
 // can assert that the decision calls them rather than writing a smaller cancellation beside them.
 jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
