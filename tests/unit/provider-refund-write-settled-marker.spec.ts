@@ -130,9 +130,9 @@ describe("a provider-confirmed refund write", () => {
     // against a row, so dropping the clause turns a refused write into a landed one and reds
     // this case for the reason it was written rather than because a string moved.
     const write = providerRefundWrite({
-      recordedMinor: 0,
-      refundedMinor: 5000,
-      currentSettledMinor: 0,
+      recordedMinor: 20_000,
+      refundedMinor: 25_000,
+      currentSettledMinor: 20_000,
       statusBefore: "pending",
       now: new Date("2026-12-11T00:00:00Z"),
       refundIds: ["re_1"],
@@ -142,9 +142,11 @@ describe("a provider-confirmed refund write", () => {
         orders: [
           {
             id: "o1",
-            refundedMinor: 0,
-            refundSettledMinor: 0,
-            refundSettledIds: [],
+            // A row that already carries money, so a refused write is visible as a figure that
+            // did not move rather than as a row that had nothing to move.
+            refundedMinor: 20_000,
+            refundSettledMinor: 20_000,
+            refundSettledIds: ["re_0"],
             refundFailedIds: failedIds,
             refundStatus: "pending",
             updatedAt: new Date("2026-12-11T00:00:00Z"),
@@ -158,7 +160,8 @@ describe("a provider-confirmed refund write", () => {
       data: write.data,
     });
     expect(refused.count).toBe(0);
-    expect(tombstoned.rows.orders[0].refundSettledMinor).toBe(0);
+    expect(tombstoned.rows.orders[0].refundSettledMinor).toBe(20_000);
+    expect(tombstoned.rows.orders[0].refundedMinor).toBe(20_000);
 
     const clean = rowWith([]);
     const landed = await clean.client.orders.updateMany({
@@ -166,7 +169,7 @@ describe("a provider-confirmed refund write", () => {
       data: write.data,
     });
     expect(landed.count).toBe(1);
-    expect(clean.rows.orders[0].refundSettledMinor).toBe(5000);
+    expect(clean.rows.orders[0].refundSettledMinor).toBe(25_000);
   });
 
   it("moves nothing on a second clear of the same row, so a queued row that already carries the id can still be cleared", () => {

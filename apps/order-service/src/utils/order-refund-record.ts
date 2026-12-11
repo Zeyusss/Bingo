@@ -788,6 +788,28 @@ export const settledMarkerMinor = async (
  * and has not settled writes `refundRecord(false, total)` and no marker, because no
  * money has moved yet and a marker would claim it had.
  */
+/**
+ * The shape this returns, named rather than inferred.
+ *
+ * `settledMarkerFor` answers `Record<string, unknown>` because the four writers that use it send
+ * it to four different models, and a spread of an index-signature type carries no keys: without
+ * this annotation the object below has an index signature instead of fields, and every caller
+ * that reads `refundSettledMinor` off it is a type error. The keys are the marker's own, so the
+ * declaration is the contract rather than a cast at each reader.
+ */
+export type SettledRefundRecord = {
+  refundStatus: string;
+  refundedMinor: number;
+  // Optional because the writer's own type makes the three it clears conditional on its
+  // `refunded` argument, which is always true at this call: they are set, to null.
+  refundOwedMinor?: null;
+  refundSettledBaseMinor: number;
+  refundNote?: null;
+  refundSettledMinor: number | { increment: number };
+  refundSettledAt: Date;
+  refundSettledIds?: { push: string[] };
+};
+
 export const settledRefundRecord = (
   order: {
     total?: number | null;
@@ -801,21 +823,24 @@ export const settledRefundRecord = (
    * parameter rather than something the returned object can enforce on its own.
    */
   refundIds?: string[],
-) => {
+): SettledRefundRecord => {
   const committedMinor = orderTotalMinor(order.total);
   const settledBeforeMinor = Math.max(0, Math.round(Number(order.refundSettledMinor ?? 0)));
+  // The marker's keys are declared by the return type above, so this cast is the one place the
+  // index signature is narrowed rather than a cast at every reader.
+  const settled = settledMarkerFor({
+    currentMarker: order.refundSettledMinor ?? null,
+    statusBefore: order.refundStatus ?? null,
+    // An increment of what is left, never the total: a row that already settled part
+    // of its money adds the rest, and one that settled all of it adds nothing.
+    amountMovedMinor: Math.max(0, committedMinor - settledBeforeMinor),
+    committedTotalAfterMinor: committedMinor,
+    now,
+    refundIds,
+  }) as Pick<SettledRefundRecord, "refundSettledMinor" | "refundSettledAt" | "refundSettledIds">;
   return {
     ...refundRecord(true, order.total),
-    ...settledMarkerFor({
-      currentMarker: order.refundSettledMinor ?? null,
-      statusBefore: order.refundStatus ?? null,
-      // An increment of what is left, never the total: a row that already settled part
-      // of its money adds the rest, and one that settled all of it adds nothing.
-      amountMovedMinor: Math.max(0, committedMinor - settledBeforeMinor),
-      committedTotalAfterMinor: committedMinor,
-      now,
-      refundIds,
-    }),
+    ...settled,
     refundSettledBaseMinor: 0,
   };
 };
