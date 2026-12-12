@@ -19,6 +19,7 @@ import {
   writeRatingsWatermark,
 } from '../utils/ratings-window';
 import { unset } from "@packages/libs/mongo/unset";
+import { buyableProductWhere } from "@packages/libs/mongo/buyable-product";
 import { reconcileCouponUsage } from '../utils/coupon-usage-reconcile';
 import { reconcileReservedStock } from '../utils/stock-reconcile';
 import { releaseCouponClaim, sweepExpiredCouponClaims } from '../utils/coupon-claim';
@@ -28,6 +29,7 @@ import { refundDecidedAtAll } from '../utils/refund-obligations';
 import {
   recoveryEmailBackoffMs,
   recoveryEmailClaimWhere,
+  recoveryEmailDueWhere,
   recoveryEmailPage,
   RECOVERY_EMAIL_MAX_ATTEMPTS,
 } from '../utils/recovery-email-filters';
@@ -716,9 +718,8 @@ const sendRecoveryEmailsJob = scheduleJob('order-recovery-emails', '*/30 * * * *
     const cutoff = new Date(Date.now() - RECOVERY_EMAIL_DELAY_MS);
 
     const abandonedOrders = await prisma.orders.findMany({
-      // Bounded and age-ordered: the order abandoned longest ago leads the page,
-      // and one whose email is stamped leaves the filter. The page, the cap and
-      // the backoff live in utils/recovery-email-filters.ts.
+      // Never-checked orders lead the page, and a recently skipped or sent
+      // order leaves it. The selection and retry windows live in recovery-email-filters.ts.
       ...recoveryEmailPage(cutoff),
       include: {
         items: true,
@@ -801,23 +802,42 @@ const sendRecoveryEmailsJob = scheduleJob('order-recovery-emails', '*/30 * * * *
           continue;
         }
 
-        // Fetch product details for email (title + image)
-        const productIds = order.items.map((i) => i.productId);
+        // Use the same eligibility rule as the product service's cart reminder.
+        const productIds = order.items.map((item) => item.productId);
         const products = await prisma.products.findMany({
-          where: { id: { in: productIds } },
+          where: { id: { in: productIds }, ...buyableProductWhere },
           select: { id: true, title: true, images: true },
         });
-        const productById = new Map(products.map((p) => [p.id, p]));
-
-        const cartItems = order.items.map((item) => {
+        const productById = new Map(products.map((product) => [product.id, product]));
+        const cartItems = order.items.flatMap((item) => {
           const product = productById.get(item.productId);
-          return {
-            name: product?.title || 'Product',
-            image: (product?.images as { url: string }[])?.[0]?.url || null,
+          if (!product) return [];
+          return [{
+            name: product.title,
+            image: product.images[0]?.url || null,
             quantity: item.quantity,
             price: item.price,
-          };
+          }];
         });
+        if (cartItems.length === 0) {
+          // Keep this out of the next page without claiming a send or changing
+          // the order age used by the retention job.
+          const skipped = await prisma.orders.updateMany({
+            where: { ...recoveryEmailDueWhere(cutoff), id: order.id, updatedAt: order.updatedAt },
+            data: { recoveryEmailUnavailableAt: new Date(Date.now()), updatedAt: order.updatedAt },
+          });
+          if (skipped.count === 0) {
+            logger.info(`[order-lifecycle] Did not defer recovery email for order ${order.id}: the order no longer matches the recovery page as read.`);
+          }
+          continue;
+        }
+
+        // Keep the checkout total (including any coupon) if all lines survived.
+        // For a partial reminder, quote only the displayed lines, at their saved prices.
+        const totalAmount =
+          cartItems.length === order.items.length
+            ? order.total
+            : cartItems.reduce((sum, item) => sum + item.price * item.quantity, 0);
 
         const cartUrl = `${process.env.USER_UI_URL || 'http://localhost:3000'}/cart`;
         const unsubscribeUrl = unsubscribeUrlFor(order.userId);
@@ -842,7 +862,7 @@ const sendRecoveryEmailsJob = scheduleJob('order-recovery-emails', '*/30 * * * *
           {
             userName: order.user.name || 'there',
             cartItems,
-            totalAmount: order.total,
+            totalAmount,
             cartUrl,
             unsubscribeUrl,
           }

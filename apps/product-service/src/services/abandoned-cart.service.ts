@@ -2,7 +2,7 @@ import { escapeRegex } from '@packages/libs/validation/escape-regex';
 import prisma from '@packages/libs/prisma';
 import { unsubscribeUrlFor } from '@packages/utils/unsubscribe-token';
 import { sendEmail } from '@packages/mail';
-import { withProductNotDeleted } from "@packages/libs/mongo/unset";
+import { buyableProductWhere } from "@packages/libs/mongo/buyable-product";
 import { CART_EMAIL_LEASE_MS, claimableCartWhere } from '../utils/cart-claim-filters';
 
 
@@ -69,12 +69,7 @@ const buildCartForUser = (user: { id: string; email: string; name: string | null
 // than the list under it.
 const abandonedLineWhere = (thresholdDate: Date) => ({
   updatedAt: { lt: thresholdDate },
-  // Only lines a buyer could still act on: a product that was deleted,
-  // unpublished or sold out is not something to remind anyone about.
-  product: withProductNotDeleted({
-    status: "Active",
-    stock: { gt: 0 },
-  }),
+  product: buyableProductWhere,
 });
 
 // A buyer who already placed an order since the window opened has not

@@ -393,12 +393,14 @@ describe("the claim a cart reminder sweep takes", () => {
 describe("the recovery-email sweep's page", () => {
   const cutoff = new Date('2026-03-05T09:00:00Z');
 
-  it('bounds the page and takes the longest-abandoned order first', () => {
+  it('bounds the page and prioritizes unchecked orders before retries', () => {
     // Unbounded, the read returned every abandoned order ever recorded and the run
     // was one SMTP round trip long for each of them.
     const page = recoveryEmailPage(cutoff);
     expect(page.take).toBe(50);
-    expect(page.orderBy).toEqual({ updatedAt: 'asc' });
+    expect(page.orderBy).toEqual([
+      { recoveryEmailUnavailableAt: 'asc' }, { updatedAt: 'asc' }, { id: 'asc' },
+    ]);
     expect(page.where.status).toBe('abandoned');
     expect(page.where.updatedAt).toEqual({ lt: cutoff });
   });

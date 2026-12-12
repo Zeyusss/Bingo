@@ -155,7 +155,7 @@ const SCHEMA = {
     "sessionId", "paymentIntentId", "deliveryStatus", "address", "paymentMethod", "couponCode",
     "discount", "shippingFee", "notes", "shippingAddressId", "shippingAddressSnapshot",
     "discountAmount", "createdAt", "updatedAt", "recoveryEmailSentAt", "recoveryEmailAttempts",
-    "recoveryEmailLastAttemptAt", "checkoutExpiresAt", "deliveredAt", "deliveryConfirmedAt",
+    "recoveryEmailLastAttemptAt", "recoveryEmailUnavailableAt", "checkoutExpiresAt", "deliveredAt", "deliveryConfirmedAt",
     "deliveryConfirmReminderSentAt", "deliveryConfirmReminderAttemptedAt", "deliveryDisputedAt", "deliveryDisputeNote", "items", "shop",
     "isDeleted", "deletedAt", "refundStatus", "refundUnattributedAt", "refundedMinor",
     "refundSettledMinor", "refundSettledAt", "refundSettledBaseMinor", "platformFeeMinor",
@@ -841,7 +841,11 @@ const recoveryRows = (overrides: any = {}) => {
   // something the database never holds, and the claim then misses a row the real
   // one would have matched.
   delete row.recoveryEmailAttempts;
-  return { orders: [row], abandoned_carts: [] };
+  return {
+    orders: [row],
+    abandoned_carts: [],
+    products: [{ id: "p1", title: "Mug", status: "Active", stock: 1, isDeleted: false, images: [] }],
+  };
 };
 
 describe("row 600: the recovery stamp is read, not assumed", () => {

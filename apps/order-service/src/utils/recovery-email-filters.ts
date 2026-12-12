@@ -22,6 +22,9 @@ import { unset } from "@packages/libs/mongo/unset";
 // product service's own reminder has just gone out, that branch stamps the order
 // as handled without sending anything, and it keeps doing exactly that.
 export const RECOVERY_EMAIL_BATCH = 50;
+// Recheck at the cadence of the product service's daily cart reminder, not
+// on each half-hour recovery sweep. No stamp has to be cleared on restock.
+export const RECOVERY_EMAIL_UNAVAILABLE_RETRY_MS = 24 * 60 * 60 * 1000;
 export const RECOVERY_EMAIL_MAX_ATTEMPTS = 4;
 export const RECOVERY_EMAIL_BACKOFF_MS = [
   0,
@@ -43,7 +46,7 @@ export const recoveryEmailBackoffMs = (attempts: number) =>
  * The orders due a recovery email: abandoned, never emailed, past the delay, and
  * still inside the attempt cap.
  */
-export const recoveryEmailDueWhere = (cutoff: Date) => ({
+export const recoveryEmailDueWhere = (cutoff: Date, now = Date.now()) => ({
   status: "abandoned",
   updatedAt: { lt: cutoff },
   AND: [
@@ -64,13 +67,19 @@ export const recoveryEmailDueWhere = (cutoff: Date) => ({
         { recoveryEmailAttempts: { lt: RECOVERY_EMAIL_MAX_ATTEMPTS } },
       ],
     },
+    {
+      OR: [
+        ...unset("recoveryEmailUnavailableAt").OR,
+        { recoveryEmailUnavailableAt: { lte: new Date(now - RECOVERY_EMAIL_UNAVAILABLE_RETRY_MS) } },
+      ],
+    },
   ],
 });
 
-/** The page itself: longest-abandoned first, bounded. */
+/** Unchecked orders first, then the least recently skipped. */
 export const recoveryEmailPage = (cutoff: Date) => ({
   where: recoveryEmailDueWhere(cutoff),
-  orderBy: { updatedAt: "asc" as const },
+  orderBy: [{ recoveryEmailUnavailableAt: "asc" as const }, { updatedAt: "asc" as const }, { id: "asc" as const }],
   take: RECOVERY_EMAIL_BATCH,
 });
 
