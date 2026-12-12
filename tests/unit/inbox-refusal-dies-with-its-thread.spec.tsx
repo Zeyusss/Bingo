@@ -13,7 +13,7 @@
 // never been driven, so all four are here. Each case raises the refusal first
 // and asserts the line is on the screen, so a case cannot pass by never putting
 // one there, and each is pinned by a mutation named in the PR body.
-import { render, screen, fireEvent, cleanup, act } from "@testing-library/react";
+import { render, screen, fireEvent, cleanup, act, within } from "@testing-library/react";
 
 // Two threads, because the point of every case is moving between them. A switch
 // is a rerender with the route's conversationId changed, which is what a click
@@ -182,3 +182,62 @@ for (const [side, Inbox] of [
     });
   });
 }
+
+// The row's other half, and the reason it was registered: the two inboxes drew
+// one message two ways. The buyer's refusal is a bordered line with a Dismiss;
+// the seller's was a bare line, so the only ways out of it were to attempt the
+// action again or to leave the thread. It is the buyer's shape now, in both
+// boxes, and the parity case is what says so rather than the class string
+// happening to match by hand.
+describe("the seller's refusal offers the way out the buyer's already had", () => {
+  it("dismisses a refused send", async () => {
+    render(<SellerInbox />);
+    await settle();
+    fireEvent.change(screen.getByLabelText("Draft"), { target: { value: "still here?" } });
+    fireEvent.click(screen.getByText("Send text"));
+
+    const alert = screen.getByRole("alert");
+    expect(alert.textContent).toContain("Your message was not sent");
+    fireEvent.click(within(alert).getByText("Dismiss"));
+
+    expect(alerts()).toHaveLength(0);
+  });
+
+  it("dismisses a refused delete", async () => {
+    axiosFor("seller").delete.mockRejectedValue(new Error("Request failed with status code 500"));
+    jest.spyOn(window, "confirm").mockReturnValue(true);
+    messages.push({
+      id: "m1",
+      senderType: "seller",
+      messageBody: "mine",
+      createdAt: new Date().toISOString(),
+    });
+
+    render(<SellerInbox />);
+    await settle();
+    fireEvent.click(screen.getByText("Delete"));
+    expect(await screen.findByText("Could not delete the message. Try again.")).toBeTruthy();
+
+    const alert = screen.getByRole("alert");
+    fireEvent.click(within(alert).getByText("Dismiss"));
+
+    expect(alerts()).toHaveLength(0);
+  });
+
+  it("draws a refusal exactly the way the buyer's inbox draws it", async () => {
+    render(<SellerInbox />);
+    await settle();
+    fireEvent.change(screen.getByLabelText("Draft"), { target: { value: "still here?" } });
+    fireEvent.click(screen.getByText("Send text"));
+    const sellerClass = screen.getByRole("alert").className;
+    cleanup();
+
+    render(<BuyerInbox />);
+    await settle();
+    fireEvent.change(screen.getByLabelText("Draft"), { target: { value: "still here?" } });
+    fireEvent.click(screen.getByText("Send text"));
+    const buyerClass = screen.getByRole("alert").className;
+
+    expect(sellerClass).toBe(buyerClass);
+  });
+});

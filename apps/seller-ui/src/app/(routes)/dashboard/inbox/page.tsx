@@ -1208,8 +1208,36 @@ const ChatPageInner = () => {
                   )}
                 </div>
 
-                {sendError && <div role="alert" className="px-4 py-3 text-sm text-red-700">{sendError}</div>}
-                {deleteError && <div role="alert" className="px-4 py-3 text-sm text-red-700">{deleteError}</div>}
+                {/* One message, one shape, and the shape is the buyer inbox's:
+                    a bordered line with its own way out. The seller's was a bare
+                    line, so the only ways to be rid of a refusal were to attempt
+                    the action again or to leave the thread - and leaving the
+                    thread is what clears it now, which is a way out the reader
+                    did not ask for. */}
+                {sendError && (
+                  <div role="alert" className="mx-4 mb-2 flex items-start justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
+                    <span>{sendError}</span>
+                    <button
+                      type="button"
+                      onClick={() => setSendError(null)}
+                      className="shrink-0 text-red-500 hover:text-red-700"
+                    >
+                      Dismiss
+                    </button>
+                  </div>
+                )}
+                {deleteError && (
+                  <div role="alert" className="mx-4 mb-2 flex items-start justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
+                    <span>{deleteError}</span>
+                    <button
+                      type="button"
+                      onClick={() => setDeleteError(null)}
+                      className="shrink-0 text-red-500 hover:text-red-700"
+                    >
+                      Dismiss
+                    </button>
+                  </div>
+                )}
                 <ChatInput
                   message={message}
                   setMessage={setMessage}
