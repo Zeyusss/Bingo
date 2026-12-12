@@ -60,7 +60,7 @@ it("refuses the close on a commitment that covers the whole order and has settle
   expect(screen.getByText("Refund committed, not paid out")).toBeTruthy();
   expect(
     screen.getByText(
-      "A refund of 200.00 EGP is committed on this order and none of it has settled, so a close is refused: closing it would say the buyer got money back that has not moved. The case on the order page is where a refund is decided and recorded.",
+      "A refund of 200.00 EGP is committed on this order and none of it has settled. Closing from this screen would record money as returned that has not moved, so the control is not offered here. The case on the order page is where a refund is decided and recorded.",
     ),
   ).toBeTruthy();
   // The sentence the cap used to earn, which is false here.

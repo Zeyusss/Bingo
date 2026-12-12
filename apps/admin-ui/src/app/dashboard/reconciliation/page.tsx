@@ -79,9 +79,10 @@ export type ReconciliationQueueRow = {
   // decision writes its amount here before anything is paid, so a positive figure is not
   // money that came back.
   refundedMinor?: number | null;
-  // Money that actually moved. `settledMarkerFor` is its only writer and it only ever rises
-  // (`reconciliation-queue.ts:291`), which is why the classification below reads this one and
-  // not the cap above.
+  // Money that actually moved. Two writers: `settledMarkerFor` sets or increments it when money
+  // moves, and `lowerSettledMarkerForFailedRefund` takes a failed refund's own amount back off it.
+  // It is the column the classification below reads, and `refundedMinor` above is not: that one
+  // counts what a decision committed, before anything is paid.
   refundSettledMinor?: number | null;
   needsReconciliationAt: string;
   reconciliationReason?: string | null;
@@ -239,7 +240,7 @@ const committedRefusal = (row: ReconciliationQueueRow) => {
   // (a provider refund that raised the commitment and never wrote the settled marker) and on
   // that shape the panel correctly says nothing is owed - a sentence promising a payout there
   // would be the same lie one layer down.
-  return `A refund of ${money(committed / 100)} is committed on this order and none of it has settled, so a close is refused: closing it would say the buyer got money back that has not moved. The case on the order page is where a refund is decided and recorded.`;
+  return `A refund of ${money(committed / 100)} is committed on this order and none of it has settled. Closing from this screen would record money as returned that has not moved, so the control is not offered here. The case on the order page is where a refund is decided and recorded.`;
 };
 const onRecordRefusal = (row: ReconciliationQueueRow) =>
   isDisputed(row)
