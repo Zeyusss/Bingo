@@ -937,7 +937,7 @@ const WithdrawalsPage = () => {
   });
 
   return (
-    <div className="mx-auto w-full max-w-5xl px-6 py-8">
+    <div className="mx-auto w-full max-w-5xl px-4 py-8 sm:px-6">
       <div className="flex items-start justify-between gap-6">
         <div>
           <h1 className="text-2xl font-semibold text-gray-900">Withdrawals</h1>
@@ -953,7 +953,7 @@ const WithdrawalsPage = () => {
           The sentence is the endpoint's, not this screen's: it is the same one the request
           route answers with, and it is the only place the balance clause is written. */}
       {retiredDestinations.length > 0 ? (
-        <div className="mt-4 rounded-2xl border border-amber-200 bg-amber-50 p-5">
+        <div className="mt-4 rounded-2xl border border-amber-200 bg-amber-50 p-4 sm:p-5">
           <div className="flex items-center gap-2 text-sm font-medium text-amber-800">
             <Info className="h-4 w-4 flex-none" />
             {retiredDestinations.length === 1
@@ -976,7 +976,7 @@ const WithdrawalsPage = () => {
       {/* One card: the available figure is the top of it and the two waits sit inline beneath a
           rule. Two equal columns rather than flex-wrap, so a longer caption cannot push the second
           wait onto its own row and change the card's height with the copy (row 1220). */}
-      <div className="mt-6 rounded-2xl border border-gray-200 bg-white p-5 shadow-sm">
+      <div className="mt-6 rounded-2xl border border-gray-200 bg-white p-4 sm:p-5 shadow-sm">
         <div>
           <div className="flex items-center gap-2 text-sm text-gray-500">
             <Wallet className="h-4 w-4" />
@@ -1035,7 +1035,7 @@ const WithdrawalsPage = () => {
         </div>
       </div>
 
-      <div className="mt-4 rounded-2xl border border-gray-200 bg-white p-5 shadow-sm">
+      <div className="mt-4 rounded-2xl border border-gray-200 bg-white p-4 sm:p-5 shadow-sm">
         <div className="flex items-center gap-2 text-sm text-gray-500">
           <Receipt className="h-4 w-4" />
           Money movements
@@ -1074,7 +1074,7 @@ const WithdrawalsPage = () => {
         </p>
       </div>
 
-      <div className="mt-6 rounded-2xl border border-gray-200 bg-white p-6 shadow-sm">
+      <div className="mt-6 rounded-2xl border border-gray-200 bg-white p-4 sm:p-6 shadow-sm">
         <div className="flex items-center gap-2">
           <Banknote className="h-5 w-5 text-gray-400" />
           <h2 className="text-base font-semibold text-gray-900">Ask for money</h2>
