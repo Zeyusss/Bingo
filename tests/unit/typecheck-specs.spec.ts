@@ -183,6 +183,23 @@ describe("report", () => {
     expect(lines.join("\n")).toContain("ok");
   });
 
+  it("returns 2 and says NO RESULT first when the compiler did not finish", () => {
+    // The crash is the reason the run failed, so it is the first line. The stale entries a
+    // killed compiler leaves behind are counted and dropped: printed beside the crash they read
+    // as a baseline that moved, and two boxes read that output two different ways on
+    // 2026-12-12 - one reported a heap abort, the other 173 stale baseline entries.
+    const result = audit({ rootDir: ROOT, output: "", status: 134 });
+    let status = -1;
+    const lines = capture(() => {
+      status = report(result);
+    });
+    expect(status).toBe(2);
+    expect(lines[0]).toContain("NO RESULT");
+    expect(lines[0]).toContain("compiler did not finish");
+    expect(lines.filter((line) => line.includes("STALE_BASELINE"))).toEqual([]);
+    expect(lines.join("\n")).toContain("were dropped rather than printed");
+  });
+
   it("returns 1 when there is a finding", () => {
     const result = audit({
       rootDir: ROOT,

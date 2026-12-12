@@ -70,7 +70,7 @@
     "typecheck-specs.js": {
       "kind": "guard",
       "step": "The specs type-check against a recorded baseline",
-      "covers": "Every .ts and .tsx file under tests/unit, compiled with the pinned tests/tsconfig.specs.json against tests/typecheck/spec-errors.baseline.json: an error the baseline does not record fails the step, and so does a recorded entry that no longer happens.",
+      "covers": "Every .ts and .tsx file under tests/unit, compiled with the pinned tests/tsconfig.specs.json against tests/typecheck/spec-errors.baseline.json: an error the baseline does not record fails the step, and so does a recorded entry that no longer happens. A compiler that does not finish is reported apart from both: the first line says NO RESULT, the entries a killed compiler leaves behind are counted and dropped rather than printed, and the exit status is 2 - distinct from 1, which is a baseline that genuinely moved - so a crash and a moved baseline are not read as the same thing.",
       "doesNotCover": "Types under apps/*/src and packages, which this config reads without each app's own tsconfig - those errors are counted and printed as a number, with the list behind --list-outside, and the type-check job is what compares them. It also does not cover whether a spec asserts the right thing, and the baseline records today's errors without calling them acceptable."
     },
     "check-guard-manifest.js": {

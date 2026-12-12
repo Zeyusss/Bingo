@@ -50,6 +50,18 @@
 // list and the rest reads as errors that went away. Both together mean no result.
 // A real STALE_BASELINE comes with a compiler that finished.
 //
+// So the two are reported apart rather than side by side. When the compiler does not
+// finish, the first line says NO RESULT, the stale entries are counted and dropped
+// instead of printed, and the exit status is 2 - not 1, which is a baseline that
+// genuinely moved. Two boxes read the same output and concluded different things on
+// 2026-12-12: one reported a heap abort, the other read 173 STALE_BASELINE lines as a
+// baseline that had moved, because the crash was buried above them. A gate whose
+// failure message names a reason other than the one it failed for is the defect this
+// whole file exists to catch, and it had it.
+//
+// Exit: 0 clean, 1 a finding (a new error, or a baseline entry that no longer
+// happens), 2 no result - the compiler did not finish, so nothing was compared.
+//
 // It comes in two shapes and both land in the same finding: an exit code of 134 from
 // the abort above, or a signal kill, which arrives as `tsc exited null`. Neither is a
 // flake to retry; the retry tells you the same thing until the memory the run needs is
@@ -176,6 +188,28 @@ function audit({ rootDir = ROOT, output, status } = {}) {
 }
 
 function report(result, { listOutside = false } = {}) {
+  // A compiler that did not finish leaves no result, and the findings it leaves behind are
+  // artefacts of the crash. They are counted and dropped rather than printed: printing them
+  // beside the crash is how 173 STALE_BASELINE lines came to be read as a baseline that had
+  // moved. The first line is the reason, because that is what a person reads.
+  const crashed = result.findings.find((finding) => finding.kind === "COMPILER_DID_NOT_FINISH");
+  if (crashed) {
+    const dropped = result.findings.filter((finding) => finding.kind !== "COMPILER_DID_NOT_FINISH");
+    console.log(
+      "spec type-check: NO RESULT - the compiler did not finish, so nothing in this run is a statement about the baseline.",
+    );
+    console.log(`  ${crashed.detail}`);
+    console.log(`  ${result.total} error(s) were parsed before it died; that number means nothing either.`);
+    if (dropped.length > 0) {
+      console.log(
+        `  ${dropped.length} finding(s) were dropped rather than printed: a killed compiler prints part of a list, and the rest reads as errors that went away.`,
+      );
+    }
+    console.log(
+      "  Fix the memory this run needs and run it again. Do not quote a pass, and do not quote a baseline change, from this run.",
+    );
+    return 2;
+  }
   console.log(`spec type-check: ${result.total} error(s) under ${SCOPE_LABEL}, ${result.baseline} recorded in the baseline`);
   if (result.outside > 0) {
     console.log(
