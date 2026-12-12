@@ -57,6 +57,18 @@ A second source was structural: merges made through the GitHub merge API are com
 `GitHub <noreply@github.com>`, and no flag changes that. Merges are therefore made locally
 and pushed, which is why the check reads both fields rather than only the author.
 
+## A subject that landed without its PR number
+
+| sha | subject | pull request | patch-id |
+| --- | --- | --- | --- |
+| `125e2f4a` | `fix(order): a reservation counts the refund it commits, not the whole amount` | #1557 | `09d67d8b` |
+
+That subject was amended three times to settle the cut's patch-id, and the PR number was never put
+back once the pull request existed - so the check below was run against a subject that carried no
+number and passed a commit it would otherwise refuse. It is not rewritten: it is history. The row is
+here so `git log` alone is not the only route from the commit to the review that signed it, and so
+the next landing reads it as a hole in the check's range rather than as a rule that does not exist.
+
 ## The merge protocol
 
 The commit that lands is the branch head, unchanged. No merge commit is cut, so a change never
