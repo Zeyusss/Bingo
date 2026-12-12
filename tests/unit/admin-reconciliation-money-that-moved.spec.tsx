@@ -67,6 +67,20 @@ it("refuses the close on a commitment that covers the whole order and has settle
   expect(screen.queryByText(/already gone back in full/)).toBeNull();
 });
 
+it("names the condition the route reads on the disputed arm, not the dispute itself", async () => {
+  // The route does not consult the dispute: it switches on the provider reading first, and a
+  // provider that reports the money back in full closes the order whatever the row says. So a
+  // sentence saying "refused until the dispute is settled" was false in that state, and one
+  // saying "shows no refund" was false on a partial refund or a refund with no total to price.
+  // What is true in every state is the one condition: the provider has not confirmed it all back.
+  await renderRows([row({ status: "disputed", refundStatus: "disputed" })]);
+  expect(
+    screen.getByText(
+      "The buyer's bank has this payment under a dispute, so a close is refused while the payment provider has not confirmed the money came back in full. Recording an amount here would not change that.",
+    ),
+  ).toBeTruthy();
+});
+
 it("says the same on a part commitment, instead of saying the money came back in part", async () => {
   await renderRows([row({ total: 500, refundedMinor: 20000, refundSettledMinor: 0 })]);
   expect(screen.queryByText("Refunded in part")).toBeNull();
