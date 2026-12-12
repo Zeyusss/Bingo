@@ -44,7 +44,18 @@ export type ReconciliationRecord = {
   eventId: string;
   intentId: string | null;
   sessionId: string | null;
+  /**
+   * The arm that queued the payment. A stable label: a reader groups by it and a spec
+   * asserts on it, so it never carries the particular refusal - that is `reason`.
+   */
   kind: string;
+  /**
+   * Why that arm refused, in its own vocabulary (`conflict`, `amount_above_total`,
+   * `case_gone`). Present only where the refusal has one; a queue entry that exists
+   * for another reason (a throw, a lost claim) has none, and the notice then says the
+   * kind alone.
+   */
+  reason?: string;
   amountMinor: number | null;
   orderIds: string[];
   createdAt: string;
@@ -65,6 +76,7 @@ export const recordReconciliation = async (
     intentId?: string | null;
     sessionId?: string | null;
     kind: string;
+    reason?: string;
     amountMinor?: number | null;
     orderIds?: string[];
     now?: Date;
@@ -85,6 +97,7 @@ export const recordReconciliation = async (
     intentId: input.intentId ?? existing?.intentId ?? null,
     sessionId: input.sessionId ?? existing?.sessionId ?? null,
     kind: input.kind,
+    ...(input.reason ?? existing?.reason ? { reason: input.reason ?? existing?.reason } : {}),
     amountMinor: input.amountMinor ?? existing?.amountMinor ?? null,
     orderIds: input.orderIds ?? existing?.orderIds ?? [],
     createdAt: existing?.createdAt ?? (input.now ?? new Date()).toISOString(),
@@ -446,7 +459,7 @@ export const escalateReconciliation = async (
     const title = "Money is still held on a payment that needs reconciliation";
     const message =
       `Payment ${record.intentId ?? "unknown"} ${situation} after ${hours}h. ` +
-      `Why it is queued: ${record.kind}. ` +
+      `Why it is queued: ${record.kind}${record.reason ? ` (${record.reason})` : ""}. ` +
       `Checkout session ${record.sessionId ?? "unknown"}, order(s) ${record.orderIds.join(", ") || "none"}. ` +
       `Check the payment in Stripe and refund it, or record why it stands. This notice repeats daily until the payment is settled.` +
       markerAheadSentence;
