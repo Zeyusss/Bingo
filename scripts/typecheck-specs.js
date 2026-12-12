@@ -69,6 +69,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
+const os = require("node:os");
 
 const ROOT = path.join(__dirname, "..");
 const CONFIG = "tests/tsconfig.specs.json";
@@ -187,6 +188,32 @@ function audit({ rootDir = ROOT, output, status } = {}) {
   };
 }
 
+// The two numbers a person needs before they know what to do about an abort: the cap this run
+// asked for, and the memory the box actually has. Neither alone answers the question - a 2048 MB
+// cap on a 1993 MB box says raise the box or split the program, while a 2048 MB cap on an 8 GB box
+// says raise the flag - so the line names both, and a run with no flag says that instead of
+// printing a zero.
+function memoryLine({
+  execArgv = process.execArgv,
+  totalBytes = os.totalmem(),
+  nodeOptions = process.env.NODE_OPTIONS,
+} = {}) {
+  // process.execArgv does not carry NODE_OPTIONS, so a cap set in the environment reads as no cap
+  // at all - and the person deciding whether to raise the cap needs to know whether the invocation
+  // or the environment is holding it. Node only accepts the `=` spelling, so that is the only one
+  // looked for.
+  const flag = /^--max-old-space-size=(\S+)$/;
+  const mb = `${Math.round(totalBytes / 1024 / 1024)} MB total`;
+  const onArgv = execArgv.map((arg) => flag.exec(arg)).find(Boolean);
+  if (onArgv) return `${onArgv[1]} MB heap cap on a box with ${mb}`;
+  const onEnv = String(nodeOptions ?? "")
+    .split(/\s+/)
+    .map((arg) => flag.exec(arg))
+    .find(Boolean);
+  if (onEnv) return `${onEnv[1]} MB heap cap from NODE_OPTIONS on a box with ${mb}`;
+  return `no --max-old-space-size flag on a box with ${mb}`;
+}
+
 function report(result, { listOutside = false } = {}) {
   // A compiler that did not finish leaves no result, and the findings it leaves behind are
   // artefacts of the crash. They are counted and dropped rather than printed: printing them
@@ -199,6 +226,7 @@ function report(result, { listOutside = false } = {}) {
       "spec type-check: NO RESULT - the compiler did not finish, so nothing in this run is a statement about the baseline.",
     );
     console.log(`  ${crashed.detail}`);
+    console.log(`  Memory: ${memoryLine()}.`);
     console.log(`  ${result.total} error(s) were parsed before it died; that number means nothing either.`);
     if (dropped.length > 0) {
       console.log(
@@ -234,4 +262,4 @@ function report(result, { listOutside = false } = {}) {
 
 if (require.main === module) process.exit(report(audit(), { listOutside: process.argv.includes("--list-outside") }));
 
-module.exports = { parseErrors, compare, audit, report, keyOf, normalise };
+module.exports = { parseErrors, compare, audit, report, keyOf, normalise, memoryLine };

@@ -7,7 +7,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 
-const { audit, compare, normalise, parseErrors, report } = require("../../scripts/typecheck-specs.js");
+const { audit, compare, memoryLine, normalise, parseErrors, report } = require("../../scripts/typecheck-specs.js");
 
 const ROOT = path.join(__dirname, "../..");
 const BASELINE = path.join(ROOT, "tests/typecheck/spec-errors.baseline.json");
@@ -198,6 +198,38 @@ describe("report", () => {
     expect(lines[0]).toContain("compiler did not finish");
     expect(lines.filter((line) => line.includes("STALE_BASELINE"))).toEqual([]);
     expect(lines.join("\n")).toContain("were dropped rather than printed");
+    // The reader's next decision depends on both numbers, so both are printed: the cap this run
+    // asked for and the memory the box has. Either alone leaves them guessing.
+    expect(lines.join("\n")).toContain("MB total");
+  });
+
+  it("names the heap cap it was given and the memory the box has", () => {
+    expect(
+      memoryLine({ execArgv: ["--max-old-space-size=2048"], totalBytes: 1993 * 1024 * 1024, nodeOptions: "" }),
+    ).toBe("2048 MB heap cap on a box with 1993 MB total");
+    expect(
+      memoryLine({ execArgv: ["--max-old-space-size=4096"], totalBytes: 8192 * 1024 * 1024, nodeOptions: "" }),
+    ).toBe("4096 MB heap cap on a box with 8192 MB total");
+    // A run with no flag is a different diagnosis, not a zero cap.
+    expect(memoryLine({ execArgv: [], totalBytes: 2048 * 1024 * 1024, nodeOptions: "" })).toBe(
+      "no --max-old-space-size flag on a box with 2048 MB total",
+    );
+    // process.execArgv does not carry NODE_OPTIONS, so a cap set there used to read as no cap and
+    // point the reader at the box instead of the environment.
+    expect(
+      memoryLine({
+        execArgv: [],
+        totalBytes: 1993 * 1024 * 1024,
+        nodeOptions: "--max-old-space-size=2048",
+      }),
+    ).toBe("2048 MB heap cap from NODE_OPTIONS on a box with 1993 MB total");
+    expect(
+      memoryLine({
+        execArgv: ["--max-old-space-size=4096"],
+        totalBytes: 1993 * 1024 * 1024,
+        nodeOptions: "--max-old-space-size=2048",
+      }),
+    ).toBe("4096 MB heap cap on a box with 1993 MB total");
   });
 
   it("returns 1 when there is a finding", () => {
