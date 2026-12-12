@@ -32,7 +32,10 @@ jest.mock("@packages/libs/prisma", () => {
   };
   const prisma: any = {
     order_cases: { findUnique: jest.fn(), findMany: jest.fn(), update: jest.fn() },
-    orders: { findUnique: jest.fn() },
+    // The decision touches the order row after its transaction, so a cancel and a decision
+    // conflict; the assertions here are about the release inside the transaction, which is
+    // the `__tx` client.
+    orders: { findUnique: jest.fn(), updateMany: jest.fn().mockResolvedValue({ count: 1 }) }, // decision-touch
     order_items: { findMany: jest.fn() },
     case_events: { create: jest.fn(), findMany: jest.fn() },
     notifications: { create: jest.fn() },

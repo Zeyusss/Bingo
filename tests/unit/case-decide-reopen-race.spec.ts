@@ -56,7 +56,10 @@ jest.mock("@packages/libs/prisma", () => {
       update: jest.fn(),
       updateMany: jest.fn(),
     },
-    orders: { findUnique: jest.fn() },
+    // The decision touches the order row after its transaction, so a cancel and a decision
+    // conflict; the assertions here are about the release inside the transaction, which is
+    // the `__tx` client.
+    orders: { findUnique: jest.fn(), updateMany: jest.fn().mockResolvedValue({ count: 1 }) }, // decision-touch
     // Row 804: a refunding decision names the order lines it gives back, and the
     // allocations earlier decisions made are read from their case events.
     order_items: {

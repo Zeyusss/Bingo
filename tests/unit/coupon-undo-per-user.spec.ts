@@ -9,6 +9,10 @@ jest.mock("@packages/libs/redis", () => ({ __esModule: true, default: { get: jes
 const rows: { couponId: string; userId: string; orderId: string; createdAt: Date }[] = [];
 
 const tx = {
+  // The cancel claim asks the order's decided cases and the ledger whether one still stands
+  // against the money moving (order-cancel-decision.ts); nothing is decided in these cases.
+  order_cases: { findMany: jest.fn(async () => []) },
+  ledger_entries: { findFirst: jest.fn(async () => null) },
   order_events: { findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
   orders: { findUnique: jest.fn().mockResolvedValue(null), updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
   products: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
@@ -59,6 +63,8 @@ jest.mock("@packages/libs/prisma", () => ({
     order_events: { findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
     orders: { findUnique: jest.fn(), update: jest.fn().mockResolvedValue({}) },
     order_items: { findMany: jest.fn() },
+    order_cases: { findMany: jest.fn(async () => []) },
+    ledger_entries: { findFirst: jest.fn(async () => null) },
     shops: {
       findUnique: jest.fn().mockResolvedValue({ sellerId: "seller-1", name: "shop" }),
       findMany: jest.fn().mockResolvedValue([]),

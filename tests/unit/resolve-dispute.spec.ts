@@ -15,6 +15,11 @@ jest.mock("@packages/libs/prisma", () => {
     discount_codes: { updateMany: jest.fn() },
     notifications: { create: jest.fn() },
     users: { findFirst: jest.fn() },
+    // The cancel-refund resolution asks whether a decided case still stands against the money
+    // moving, on the transaction client it writes with (order-cancel-decision.ts). Nothing
+    // decided here, which is what every case in this file is about.
+    order_cases: { findMany: jest.fn().mockResolvedValue([]) },
+    ledger_entries: { findFirst: jest.fn().mockResolvedValue(null) },
   };
   // The cancel path claims the order and restocks in one transaction; the mock
   // runs the callback against the same client so the calls stay inspectable.
@@ -267,25 +272,38 @@ describe("resolveDeliveryDispute", () => {
 
   it("claims the cancellation only on an order whose money was not dealt with yet", async () => {
     await run("cancel-refund");
-    expect(db.orders.updateMany).toHaveBeenCalledWith({
-      where: {
-        id: "o1",
-        deliveryDisputedAt: { not: null },
-        // The refund state, and the case hold beside it (row 1470): the route reads the
-        // hold before it claims, and a case opening in between is exactly what this arm
-        // is for. The two marks are the shape setFundsFrozen writes.
-        AND: [
-          { OR: [{ refundStatus: null }, { refundStatus: { isSet: false } }] },
-          {
-            AND: [
-              { OR: [{ fundsFrozenAt: null }, { fundsFrozenAt: { isSet: false } }] },
-              { OR: [{ openCaseId: null }, { openCaseId: { isSet: false } }] },
-            ],
-          },
-        ],
-      },
-      data: expect.anything(),
+    // By meaning rather than by the whole document: the arms this claim carries are what the
+    // buyer's cancel carries on the same write one door over, and a literal expectation here
+    // would have to be rewritten every time one of them grows a clause.
+    const claim = db.orders.updateMany.mock.calls.map((c: any[]) => c[0]).find((args: any) => args?.where?.deliveryDisputedAt);
+    expect(claim).toBeTruthy();
+    const arms = JSON.stringify(claim.where.AND);
+    // The refund state, and the case hold beside it (row 1470): the route reads the hold before
+    // it claims, and a case opening in between is exactly what this arm is for.
+    expect(arms).toContain('"refundStatus":null');
+    expect(arms).toContain("openCaseId");
+    expect(arms).toContain("fundsFrozenAt");
+    // The recorded-loss shape: a Paid row whose bank loss is recorded still carries a null
+    // refundStatus, so the absence of a refund above is not proof that nothing moved, and this
+    // door paid a second time on money the bank had already returned.
+    expect(arms).toContain("chargebackLostAt");
+    expect(arms).toContain("chargebackLostMinor");
+    expect(claim.data).toEqual(expect.anything());
+  });
+
+  it("refuses to refund an order whose bank loss is already recorded", async () => {
+    // The defect one door over from the buyer's cancel: the bank returned the money, the row is
+    // still Paid with a null refundStatus, and this door refunded the total again.
+    const { res } = await run("cancel-refund", {
+      ...disputed,
+      status: "Paid",
+      total: 250,
+      chargebackLostAt: new Date("2026-12-01T00:00:00Z"),
+      chargebackLostMinor: 25000,
+      refundStatus: null,
     });
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
   });
 
   it("refuses an unknown resolution", async () => {

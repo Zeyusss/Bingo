@@ -11,7 +11,9 @@
 // These cases are on the helper rather than on a door, because the trap was the helper's
 // shape: any caller written tomorrow reads `extraGuard` as "one more condition", and the
 // case below is what fails if that ever stops being true.
-jest.mock("@packages/libs/prisma", () => ({ __esModule: true, default: {} }));
+jest.mock("@packages/libs/prisma", () => ({ __esModule: true, default: {
+    order_cases: { findMany: jest.fn().mockResolvedValue([]) },
+    ledger_entries: { findFirst: jest.fn().mockResolvedValue(null) },} }));
 jest.mock("@packages/libs/logs/structured-logger", () => ({
   createLogger: () => ({ info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() }),
 }));
@@ -40,7 +42,9 @@ const claimWith = async (options: Record<string, any>) => {
       },
       findUnique: jest.fn(async () => ({ stateVersion: 1 })),
     },
-  };
+
+  order_cases: { findMany: jest.fn().mockResolvedValue([]) },
+  ledger_entries: { findFirst: jest.fn().mockResolvedValue(null) },};
   const result = await cancelOrderClaim(tx, order as any, [], {
     unitsAlreadyReturned: true,
     ...options,

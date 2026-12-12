@@ -40,7 +40,7 @@ const tx = {
   order_events: { findMany: jest.fn(async () => []), findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
   orders: { updateMany: jest.fn() , findUnique: jest.fn(async () => ({ stateVersion: 1 })) },
   help_requests: { updateMany: jest.fn() },
-  order_cases: { create: jest.fn(), update: jest.fn(), updateMany: jest.fn() },
+  order_cases: { findMany: jest.fn().mockResolvedValue([]), create: jest.fn(), update: jest.fn(), updateMany: jest.fn() },
   case_events: { create: jest.fn() },
   users: { findFirst: jest.fn() },
   products: { update: jest.fn(), updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
@@ -51,7 +51,8 @@ const tx = {
   },
   discount_codes: { updateMany: jest.fn().mockResolvedValue({ count: 1 }), findUnique: jest.fn() },
   coupon_user_usage: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
-};
+
+  ledger_entries: { findFirst: jest.fn().mockResolvedValue(null) },};
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
@@ -65,13 +66,14 @@ jest.mock("@packages/libs/prisma", () => ({
     order_items: { findMany: jest.fn(async () => []) },
     products: { findMany: jest.fn(async () => []) },
     help_requests: { findFirst: jest.fn(), updateMany: jest.fn() },
-    order_cases: { findFirst: jest.fn(), create: jest.fn(), update: jest.fn(), updateMany: jest.fn() },
+    order_cases: { findMany: jest.fn().mockResolvedValue([]), findFirst: jest.fn(), create: jest.fn(), update: jest.fn(), updateMany: jest.fn() },
     case_events: { create: jest.fn() },
     shops: { findUnique: jest.fn().mockResolvedValue({ sellerId: "seller-1", name: "shop" }) },
     users: { findFirst: jest.fn().mockResolvedValue({ id: "admin-1" }) },
     notifications: { create: jest.fn().mockResolvedValue({}) },
     audit_logs: { create: jest.fn().mockResolvedValue({}) },
-  },
+
+    ledger_entries: { findFirst: jest.fn().mockResolvedValue(null) },},
 }));
 const processRefund = jest.fn();
 const refundAlreadyIssued = jest.fn();
@@ -239,6 +241,11 @@ describe("the cancellation claim against an order a case opened on", () => {
     expect(claimed).toBe(false);
     expect(live.row.status).toBe("Paid");
     expect(live.row.refundStatus).toBeNull();
+    // And it asked the order's decided cases before it wrote, by the order it is claiming: the
+    // question this cut added, asked in the claim and not only in the route above it.
+    expect(tx.order_cases.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ orderId: read.id }) }),
+    );
   });
 
   it("loses the claim on the arms the expiry door passes", async () => {
@@ -546,7 +553,7 @@ describe("what a refused claim on an order says", () => {
 describe("the freeze on an order whose refund is already queued", () => {
   const freezeTx = (row: Record<string, any>) => {
     const tx: any = {
-      order_cases: { updateMany: jest.fn(async () => ({ count: 1 })), update: jest.fn() },
+      order_cases: { findMany: jest.fn().mockResolvedValue([]), updateMany: jest.fn(async () => ({ count: 1 })), update: jest.fn() },
       order_events: { findMany: jest.fn(async () => []), findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
       orders: {
         findUnique: jest.fn(async () => ({ ...row })),
@@ -556,7 +563,8 @@ describe("the freeze on an order whose refund is already queued", () => {
           return { count: 1 };
         }),
       },
-    };
+
+    ledger_entries: { findFirst: jest.fn().mockResolvedValue(null) },};
     return tx;
   };
 

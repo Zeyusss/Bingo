@@ -11,7 +11,10 @@ jest.mock("@packages/libs/prisma", () => {
   };
   const prisma: any = {
     order_cases: { findUnique: jest.fn(), findMany: jest.fn(), update: jest.fn() },
-    orders: { findUnique: jest.fn() },
+    // The decision touches the order row inside its transaction, so a cancel and a decision
+    // conflict; that write is on the `__tx` client, like the release the assertions below
+    // follow. `updateMany` is here for the paths that touch the row outside a transaction.
+    orders: { findUnique: jest.fn(), updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
     order_items: { findMany: jest.fn() },
     case_events: { create: jest.fn(), findMany: jest.fn() },
     notifications: { create: jest.fn() },
@@ -104,4 +107,20 @@ describe("a decision that closes a case", () => {
     // commit, so it opens its own transaction rather than borrowing this one.
     expect(after.tx).toBeUndefined();
   });
+});
+
+it("touches the order row after the decision, so a cancel cannot commit from the same snapshot", async () => {
+  // The conflict this cut depends on: the decision's guarded release can legitimately match
+  // nothing, so the row it collides with a cancellation on is the one this write always makes.
+  await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "no_refund" });
+  // The touch is the write whose data is only updatedAt, by the order's id. Matching on the
+  // where alone was not proof: the guarded release in this same transaction also carries a
+  // where of { id: "order-1" } once its mark matches, so the assertion passed for the release
+  // and stayed green with the touch deleted - a case named for a property that survived the
+  // property being removed.
+  const touched = (prisma as any).__tx.orders.updateMany.mock.calls
+    .map((call: any[]) => call[0])
+    .filter((args: any) => JSON.stringify(args?.where) === JSON.stringify({ id: "order-1" }))
+    .filter((args: any) => JSON.stringify(Object.keys(args?.data ?? {})) === JSON.stringify(["updatedAt"]));
+  expect(touched).toHaveLength(1);
 });

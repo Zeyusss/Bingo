@@ -1940,6 +1940,12 @@ describe("the decision clears the order's mark only while it is still this case'
   const orderStore = (row: Record<string, any>) => {
     prisma.__tx.orders.updateMany.mockImplementation(async (arg: any) => {
       if (arg?.where?.id !== row.id) return { count: 0 };
+      // The decision's own touch of the row carries the id alone: it is the write a cancel
+      // collides with, so it matches any row that is there and writes what it was given.
+      if (!arg?.where?.OR) {
+        Object.assign(row, arg.data);
+        return { count: 1 };
+      }
       const arms: any[] = arg?.where?.OR ?? [];
       const marked = arms.some((arm: any) => {
         if ("openCaseId" in arm) return arm.openCaseId === row.openCaseId;
@@ -3266,8 +3272,12 @@ describe("a hand refund tells both sides at the decision", () => {
       "We still owe you this refund",
     ]);
     // The obligation is untouched: the claim writes the stamp, never the status.
-    const claim = prisma.orders.updateMany.mock.calls.map((call: any[]) => call[0]).at(-1)!;
-    expect(claim.where).toEqual(manualRefundNoticeClaimWhere("order-1"));
+    // Found by the write it is, not by its position: the decision also touches the order row
+    // for the conflict a cancel needs, and an index would point at whichever write ran last.
+    const claim = prisma.orders.updateMany.mock.calls
+      .map((call: any[]) => call[0])
+      .find((args: any) => JSON.stringify(args?.where) === JSON.stringify(manualRefundNoticeClaimWhere("order-1")));
+    expect(claim).toBeTruthy();
     expect(claim.data).toHaveProperty("refundNotifiedAt");
     expect(claim.data).not.toHaveProperty("refundStatus");
   });
@@ -3297,7 +3307,14 @@ describe("a hand refund tells both sides at the decision", () => {
     provider(async () => ({ provider: "stripe", refunded: true, pending: false, message: "refunded" }));
     const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
     expect(result).toMatchObject({ ok: true, refundStatus: "refunded" });
-    expect(prisma.orders.updateMany).not.toHaveBeenCalled();
+    // No notice claim was written. The decision still touches the order row for the conflict a
+    // cancel needs, so the assertion is about that write's shape, not about the model's silence -
+    // and it reads both clients, because the touch runs inside the transaction and the claim
+    // outside it, and a stamp on either one is a notice nobody should have had.
+    const orderWrites = [...prisma.orders.updateMany.mock.calls, ...prisma.__tx.orders.updateMany.mock.calls];
+    expect(orderWrites.map((call: any[]) => call[0]?.data ?? {}).some((data: any) => "refundNotifiedAt" in data)).toBe(
+      false,
+    );
     expect(prisma.notifications.create.mock.calls.map((call: any[]) => call[0].data.title)).not.toContain(
       "Cancelled order refund needs manual settling",
     );

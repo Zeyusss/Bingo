@@ -8,7 +8,8 @@ import { NotFoundError, ValidationError } from "@packages/error-handler";
 import { sendApiError } from "@packages/error-handler/send-api-error";
 import { isCancellableDeliveryStatus } from "@packages/utils/delivery-status";
 import { refundStateRefusesCancel } from "@packages/utils/cancel-refusal";
-import { cancelOrderClaim, cancelSafetyArms } from "../../utils/order-cancel";
+import { standingDecisionRefusal } from "../../utils/order-cancel-decision";
+import { cancelOrderClaim, cancelRefundPriceArms, cancelSafetyArms } from "../../utils/order-cancel";
 import prisma from "@packages/libs/prisma";
 import { adminRecipient } from "@packages/libs/notify/admins";
 import {
@@ -5011,6 +5012,20 @@ export const resolveDeliveryDispute = async (
     if (resolution === "cancel-refund") {
       const held = caseHoldsTheMoney(order);
       if (held) return sendApiError(res, 409, held);
+      // The same question the buyer's cancel asks: does a decided case still stand against
+      // this money moving? The open-case guard above cannot answer it, because the decision
+      // is what clears that mark. Read here so the admin is told before the claim runs; the
+      // claim asks it again on its own client.
+      const standing = await standingDecisionRefusal(prisma, order.id);
+      if (standing) return sendApiError(res, 409, standing.message);
+      // No payout on money the bank already returned. A Paid row whose loss is recorded still
+      // carries a null refundStatus, so the absence of a refund is not proof that nothing moved:
+      // this door priced a full refund from that row and then called the provider, paying a second
+      // time for money the buyer already had back. The buyer's cancel refuses the same row for the
+      // same reason, and the sentence is the one that route writes, so the two cannot drift.
+      if (chargebackLossRecorded(order)) {
+        return sendApiError(res, 409, CHARGEBACK_LOSS_NO_REFUND_NOTE);
+      }
     }
 
     const now = new Date();
@@ -5023,6 +5038,12 @@ export const resolveDeliveryDispute = async (
         : [];
     const claimAndRestock = () =>
       prisma.$transaction(async (tx) => {
+        // Asked again inside the transaction that moves the money, because a decision can land
+        // between the read above and this write: the courtesy read answers the admin, and this
+        // is the one that refuses.
+        if (resolution === "cancel-refund" && (await standingDecisionRefusal(tx, order.id))) {
+          return false;
+        }
         const result = await recordOrderEvent(
           tx,
           {
@@ -5048,7 +5069,17 @@ export const resolveDeliveryDispute = async (
               // cancelled and refunded here under its own key, and the case refunded
               // under its own. Only the arm that refunds carries it - "delivered" moves
               // no money, so a case holding the order is not a reason to refuse it.
-              ...(resolution === "cancel-refund" ? [noCaseHoldsTheMoney()] : []),
+              ...(resolution === "cancel-refund"
+                ? [
+                    // The same two arms the buyer's cancel carries on the write that prices a
+                    // refund, because this is that write one door over: the recorded-loss shape,
+                    // so a row the bank already paid cannot be refunded again, and the two figures
+                    // the cap below is priced from, pinned to what was read (cancelRefundPriceArms).
+                    chargebackLossAbsentWhere(),
+                    ...cancelRefundPriceArms(order),
+                    noCaseHoldsTheMoney(),
+                  ]
+                : []),
             ],
           },
           data:
@@ -6931,6 +6962,16 @@ export const cancelOrder = async (
     // while the case refunds under its own, and neither dedupes the other.
     const held = caseHoldsTheMoney(order);
     if (held) return sendApiError(res, 409, held);
+
+    // A decided case that still stands against the money moving blocks the cancel, and it is
+    // the decision that blocks it rather than the open-case mark above: the decision is what
+    // clears that mark, so on a decided order the guard above is always silent. Cancelling
+    // here would refund under this route's key what an operator decided to keep, pay the
+    // buyer back and still owe the replacement, or pay a second time for money the bank
+    // already returned. Read here to answer the buyer; the claim asks again in its own
+    // transaction, which is where it is enforced.
+    const standing = await standingDecisionRefusal(prisma, order.id);
+    if (standing) return sendApiError(res, 409, standing.message);
 
     // Can only cancel if not yet packed. The line lives in packages/utils/delivery-status.ts, because
     // the expiry decision cancels orders too (row 1139) and a second copy of this rule is how one

@@ -18,6 +18,10 @@ const ROOT = path.join(__dirname, "..", "..");
 const liveTx = (row: any) => {
   const events: any[] = [];
   const tx = {
+    // The cancel claim asks the order's decided cases and the ledger whether one still stands
+    // against the money moving (order-cancel-decision.ts); nothing is decided in these cases.
+    order_cases: { findMany: async () => [] },
+    ledger_entries: { findFirst: async () => null },
     order_events: {
       // The log, for the writer's fallback: a row past version 0 whose snapshot
       // this build cannot read folds its events rather than starting from the identity.

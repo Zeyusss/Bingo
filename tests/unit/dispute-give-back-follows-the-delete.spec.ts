@@ -18,6 +18,10 @@ jest.mock("@packages/libs/prisma", () => {
     coupon_redemptions: { findMany: jest.fn(), deleteMany: jest.fn() },
     coupon_user_usage: { updateMany: jest.fn() },
     discount_codes: { updateMany: jest.fn() },
+    // The cancel claim asks the order's decided cases and the ledger whether one still stands
+    // against the money moving (order-cancel-decision.ts); nothing is decided in these cases.
+    order_cases: { findMany: jest.fn(async () => []), findFirst: jest.fn(async () => null) },
+    ledger_entries: { findFirst: jest.fn(async () => null) },
     notifications: { create: jest.fn() },
     users: { findFirst: jest.fn() },
   };

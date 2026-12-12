@@ -2065,6 +2065,27 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
           { code: "CASE_MOVED" },
         );
       }
+      // The decision's own write to the order row, so a decision and a cancellation cannot
+      // both commit from one snapshot. The guarded release below matches the order only while
+      // its money mark is this case's or unset, and a miss there is deliberately tolerated -
+      // so without this a decision could commit having written nothing to the row a cancel
+      // writes, and the two would never conflict. This one always matches, so the row is where
+      // they collide: the loser aborts with P2034 and the cancel route retries once and then
+      // answers 409. It touches the row and nothing else on it - no other case's field is
+      // cleared to buy the conflict. In this transaction rather than after the commit, like
+      // every other write here: a failure rolls the decision back instead of reporting a
+      // failure for one already recorded, and a conflict retries this transaction whole.
+      const touched = await tx.orders.updateMany({ where: { id: existing.orderId }, data: { updatedAt: now } });
+      if (touched?.count !== 1) {
+        // The order this decision is about did not take the write. The case row above is the
+        // only write this depends on, and it would otherwise commit with the order untouched -
+        // a decision recorded against an order that is not there, or that another writer moved
+        // out from under it. Throwing rolls the whole decision back.
+        throw Object.assign(
+          new Error(`order ${existing.orderId} took no write while case ${input.caseId} was being decided`),
+          { code: "ORDER_MISSING" },
+        );
+      }
       await tx.case_events.create({
         data: {
           caseId: input.caseId,
@@ -2526,6 +2547,8 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
   if (!check.refunds && input.outcome === "no_refund") {
     await completeTheOrderTheCaseKept({ orderId: existing.orderId, caseId: input.caseId, now });
   }
+
+
 
   // The decision is committed above this line. Four effects follow the commit - the order
   // completion above, this marker, and the two notices below - and none of them may fail the

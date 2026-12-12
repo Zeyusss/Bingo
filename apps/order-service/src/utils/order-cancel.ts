@@ -15,6 +15,7 @@
 // matches the stamp. `extraData` is spread into the same write last, which is how the decision puts
 // the already-recorded refund on the order instead of the route's pending one.
 import { unset } from "@packages/libs/mongo/unset";
+import { standingDecisionRefusal } from "./order-cancel-decision";
 import { createLogger } from "@packages/libs/logs/structured-logger";
 import type { OrderEventActor } from "@packages/utils/order-state";
 import { positionedDiscriminator, recordOrderEvent } from "./order-events";
@@ -46,6 +47,9 @@ export type CancelableOrder = {
   // compile time. Required makes that a type error instead.
   refundSettledMinor: number | null;
   paymentMethod?: string | null;
+  // Pinned by the claim's `unset("refundStatus")` arm, so a fixture may carry it and the
+  // object handed to this function has to be allowed to name it.
+  refundStatus?: string | null;
   // The loss the close records. Read by the claim because the shape it writes depends on it:
   // a lost payment owes nothing, so the claim must not queue a refund on it.
   chargebackLostAt?: Date | string | null;
@@ -209,6 +213,10 @@ export const cancelOrderClaim = async (
   items: { productId: string; quantity: number }[],
   options: CancelClaimOptions,
 ): Promise<CancelClaimResult | false> => {
+  // Asked here, on this transaction's client, and not only in the route that read the row: a
+  // decision landing between that read and this write is a decision this cancel would undo.
+  // It is the claim that refuses, which is why a route that forgets to ask is still safe.
+  if (await standingDecisionRefusal(tx, String(order.id))) return false;
   // The two optional fields the cancellation reads, resolved once so the writes below do not carry
   // `string | null | undefined` into a where clause.
   const couponCode = order.couponCode ? String(order.couponCode) : null;

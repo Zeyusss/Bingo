@@ -38,6 +38,10 @@ jest.mock("@packages/libs/prisma", () => {
     shops: { findMany: jest.fn(), findUnique: jest.fn() },
     products: { findMany: jest.fn(), updateMany: jest.fn() },
     order_items: { findMany: jest.fn() },
+    // The cancel claim asks the order's decided cases and the ledger whether one still
+    // stands against the money moving (order-cancel-decision.ts).
+    order_cases: { findMany: jest.fn().mockResolvedValue([]) },
+    ledger_entries: { findFirst: jest.fn().mockResolvedValue(null) },
     abandoned_carts: { findUnique: jest.fn(), upsert: jest.fn() },
     notifications: { create: jest.fn(), findFirst: jest.fn() },
     coupon_redemptions: { findMany: jest.fn(), deleteMany: jest.fn() },
