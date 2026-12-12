@@ -243,6 +243,11 @@ const STAFF_KEYS = BUYER_KEYS.filter(
 // Row 1222: the refund figures the seller's order page prints, and the only place
 // the seller's detail shape differs from the admin's. One named list, read by both
 // pins below, so the next patch extends the list rather than re-spelling it.
+// The one field that is not a figure: what the cancellation recorded about the money. The
+// seller's sentence for a provider cancellation branches on it, because the provider closes
+// refunded orders and unpaid ones and the actor alone cannot tell them apart.
+const SELLER_CANCELLATION_KEYS = ["cancelledRefunded"];
+
 const SELLER_REFUND_KEYS = [
   // Row 1272: the moment the bank decided a chargeback, and the only field on this list
   // that is not a figure. Without it the seller's card cannot tell an open dispute from a
@@ -521,6 +526,44 @@ describe("who cancelled", () => {
     expect(order.cancelledBy).toBe("admin");
   });
 
+  // The provider's cancellations are four writes with three stories, and the actor cannot tell
+  // them apart. Each payload the four writes really produce gets a case, and the money the event
+  // records is what the seller's sentence branches on.
+  it("carries what the provider's cancellation recorded about the money", async () => {
+    const payloads = [
+      // replaced-session and seller-unavailable: the payment went through and was refunded
+      { label: "replaced session", data: { refunded: true, from: "pending_payment" }, refunded: true },
+      { label: "replaced session reclaim", data: { refunded: true, from: "abandoned" }, refunded: true },
+      { label: "seller unavailable", data: { refunded: true, from: "Paid" }, refunded: true },
+      // the same write when the refund did not land
+      { label: "seller unavailable, refund failed", data: { refunded: false, from: "Paid" }, refunded: false },
+      // Stripe cancelled an intent that never completed: no `refunded` on the event at all
+      { label: "intent cancelled", data: { reason: "abandoned" }, refunded: null },
+    ];
+    for (const payload of payloads) {
+      db.order_events.findMany.mockResolvedValue([eventRow("order_closed", "provider", payload.data)]);
+      const order = await runDetail("seller");
+      expect({ label: payload.label, by: order.cancelledBy, refunded: order.cancelledRefunded }).toEqual({
+        label: payload.label,
+        by: "provider",
+        refunded: payload.refunded,
+      });
+    }
+  });
+
+  it("carries no refund figure for a cancellation that recorded none", async () => {
+    // The buyer's own cancellation writes `from`, the delivery status and the operator's reason,
+    // and nothing about money: null, not false, so nothing claims a refund failed.
+    db.order_events.findMany.mockResolvedValue([
+      eventRow("cancelled", "buyer", { from: "Paid", deliveryStatus: "Ordered", operatorReason: null }),
+    ]);
+    const order = await runDetail("seller");
+    expect({ by: order.cancelledBy, refunded: order.cancelledRefunded }).toEqual({
+      by: "buyer",
+      refunded: null,
+    });
+  });
+
   it("still names the buyer for the plain cancellation", async () => {
     db.order_events.findMany.mockResolvedValue([eventRow("cancelled", "buyer")]);
     const order = await runDetail("seller");
@@ -540,7 +583,9 @@ describe("the order a seller gets", () => {
   it("is the buyer's shape without the buyer's own references, plus the refund figures its page prints", async () => {
     const order = await runDetail("seller");
 
-    expect(Object.keys(order).sort()).toEqual([...STAFF_KEYS, ...SELLER_REFUND_KEYS].sort());
+    expect(Object.keys(order).sort()).toEqual(
+      [...STAFF_KEYS, ...SELLER_REFUND_KEYS, ...SELLER_CANCELLATION_KEYS].sort(),
+    );
     // The row's own values, not the row: the page must read what the writer
     // recorded, not a projection that happened to include a default.
     expect(order.refundedMinor).toBe(0);

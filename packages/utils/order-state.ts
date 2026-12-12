@@ -116,28 +116,32 @@ export const isCancellationEvent = (event: {
 /**
  * Who cancelled, said to the seller (row 1431).
  *
- * The seller's order page tells them a cancelled order cannot move from that screen, and
- * used to stop there: a fact they could not act on and could not trace, because nothing on
- * the page said whether they had cancelled it, the buyer had, or the platform had. The
- * caller reads the actor off the `cancelled` event (`orders.ts:4387`, the same field the
- * buyer's page passes into `orderStatusView`) and this module turns it into a sentence, so
- * the two screens cannot describe one cancellation in two ways.
+ * The seller's order page tells them a cancelled order cannot move from that screen, and used to
+ * stop there: a fact they could not act on and could not trace, because nothing on the page said
+ * whether they had cancelled it, the buyer had, or the platform had. The caller reads the actor
+ * off the cancellation event (`orders.ts`, the same field the buyer's page passes into
+ * `orderStatusView`) and this module turns it into a sentence, so the two screens cannot describe
+ * one cancellation in two ways.
  *
- * The four actors that can write a cancellation today each get a sentence: `cancelOrderClaim`
- * writes `buyer` by default and `admin` when the caller cancels as an operator, the expiry
- * decision passes `system` ("the expiry decision cancels as the platform", order-cancel.ts:230),
- * and Stripe's own cancellation writes `provider` on an `order_closed` that sets the status to
- * Cancelled (orders.ts, the `intent-canceled` arm). `seller` is the one actor in the type that
- * nothing writes: the only cancel route requires the order's owner unless it acts as an admin,
- * and the seller's status control cannot reach Cancelled. It falls to the generic sentence, as
- * does an actor this file has never seen, rather than a sentence about an action the product
- * cannot perform.
+ * `seller` is the one actor in the type that nothing writes - the only cancel route requires the
+ * order's owner unless it acts as an admin, and the seller's status control cannot reach Cancelled
+ * - so it falls to the generic sentence, as does an actor this file has never seen.
  *
- * Null is a real answer: an order cancelled before the log recorded an actor, or a row whose
- * events did not replay. It returns null so the page says nothing rather than naming nobody.
+ * `provider` needs more than the actor, because the provider's cancellations are not one story.
+ * Four `order_closed` writes carry `actorType: "provider"`: the replaced-session claim and its
+ * reclaim, the seller-unavailable claim, and Stripe's own `intent-canceled`. On the first three
+ * the payment went through and the provider refunded it - or tried to, and the refund failed - and
+ * only on `intent-canceled` did the payment never complete. Saying "the payment didn't go through"
+ * to the seller of a refunded order would assert something false, which is worse than the generic
+ * sentence it replaced, so the sentence branches on the money the event records in `refunded`:
+ * true is money back, false is a refund that did not go through, and absent is a payment that
+ * never completed. Three sentences, one per payload, and no sentence claiming more than the event
+ * carries.
  */
 export function sellerCancelledByLine(
-  cancelledBy: OrderEventActor | null | undefined
+  cancelledBy: OrderEventActor | null | undefined,
+  /** The cancellation event's own `refunded`, when it recorded one. */
+  cancelledRefunded?: boolean | null
 ): string | null {
   switch (cancelledBy) {
     case "buyer":
@@ -146,9 +150,14 @@ export function sellerCancelledByLine(
     case "system":
       return "The platform cancelled this order.";
     case "provider":
-      // The payment never completed: Stripe cancelled the intent and the order closed with it.
-      // A seller reading this needs to know the shop did not cancel it and there is nothing for
-      // them to do - which the platform sentence does not say, and the generic one says least.
+      // The money decides, because the four provider writes do not tell one story: three close an
+      // order the provider refunded, and one closes a payment that never completed.
+      if (cancelledRefunded === true) {
+        return "The payment provider cancelled this order, and the buyer was refunded.";
+      }
+      if (cancelledRefunded === false) {
+        return "The payment provider cancelled this order, and the refund has not gone through.";
+      }
       return "The payment didn't go through, so this order was cancelled.";
     case null:
     case undefined:

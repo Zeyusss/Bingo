@@ -76,16 +76,43 @@ it("says the platform cancelled it when the expiry decision did", async () => {
   );
 });
 
-it("says the payment did not go through when the provider cancelled it", async () => {
-  // The shape Stripe's own cancellation leaves: an `order_closed` written with actorType
-  // "provider" that sets the status to Cancelled, so the page draws its cancelled block with no
-  // `cancelled` event in the log. The seller needs to know the shop did not cancel it and there
-  // is nothing for them to do, which the generic sentence does not say.
-  await renderOrder(order({ status: "Cancelled", deliveryStatus: "Ordered", cancelledBy: "provider" }));
+// A provider cancellation is four writes with three stories, and the money is what tells them
+// apart. Each payload gets its own case, because a case per sentence is what let the first version
+// through: it pinned "the payment didn't go through" for one payload and the sentence was false on
+// the three that refunded the payment.
+it("says the payment never completed when Stripe cancelled an unpaid intent", async () => {
+  // `data: { reason }` - no `refunded` at all: the intent was cancelled before it completed.
+  await renderOrder(
+    order({ status: "Cancelled", deliveryStatus: "Ordered", cancelledBy: "provider", cancelledRefunded: null }),
+  );
   expect(screen.getByTestId("status-cancelled-by").textContent).toBe(
     "The payment didn't go through, so this order was cancelled.",
   );
   expect(screen.queryByText("This order was cancelled.")).toBeNull();
+});
+
+it("says the buyer was refunded when the provider cancelled a paid order", async () => {
+  // The replaced-session and seller-unavailable writes both carry `refunded: true`: the payment
+  // went through and the provider returned it. Claiming the payment never completed here is the
+  // false sentence this branch exists to stop.
+  await renderOrder(
+    order({ status: "Cancelled", deliveryStatus: "Ordered", cancelledBy: "provider", cancelledRefunded: true }),
+  );
+  expect(screen.getByTestId("status-cancelled-by").textContent).toBe(
+    "The payment provider cancelled this order, and the buyer was refunded.",
+  );
+  expect(screen.queryByText("The payment didn't go through, so this order was cancelled.")).toBeNull();
+});
+
+it("says the refund has not gone through when the provider's refund failed", async () => {
+  // `refunded: false` on the same writes: the money was taken and the refund did not land, which
+  // is neither "the payment didn't go through" nor "the buyer was refunded".
+  await renderOrder(
+    order({ status: "Cancelled", deliveryStatus: "Ordered", cancelledBy: "provider", cancelledRefunded: false }),
+  );
+  expect(screen.getByTestId("status-cancelled-by").textContent).toBe(
+    "The payment provider cancelled this order, and the refund has not gone through.",
+  );
 });
 
 it("says nothing about who when the log holds no cancellation at all", async () => {

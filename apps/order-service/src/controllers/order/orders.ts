@@ -4391,8 +4391,18 @@ export const getOrderDetails = async (
     // screen while writing only a `dispute_resolved`. `isCancellationEvent` is that
     // rule, beside the fold, so this read and the state the page draws cannot
     // disagree about whether the order was cancelled at all.
-    const cancelledBy =
-      [...orderEventRows].reverse().find((event) => isCancellationEvent(event))?.actorType ?? null;
+    const cancellationEvent =
+      [...orderEventRows].reverse().find((event) => isCancellationEvent(event)) ?? null;
+    const cancelledBy = cancellationEvent?.actorType ?? null;
+    // What the cancellation recorded about the money, when it recorded anything: `refunded` is
+    // true on the three provider writes that refunded the payment and false on a refund that did
+    // not go through, and absent on the one that closed a payment that never completed. The
+    // seller's sentence branches on it rather than on the actor, because the actor alone cannot
+    // tell a refunded order from an unpaid one.
+    const cancelledRefunded =
+      typeof (cancellationEvent?.data as any)?.refunded === "boolean"
+        ? ((cancellationEvent?.data as any).refunded as boolean)
+        : null;
 
     // Built from the audience's fields rather than spread from the row: the
     // query above is wider than the response on purpose, and a spread would put
@@ -4409,6 +4419,9 @@ export const getOrderDetails = async (
         state,
         stateKnown: Boolean(state),
         cancelledBy,
+        // The seller's page is the only one whose sentence branches on the money, so the field
+        // stays out of the other two audiences' payloads rather than widening them.
+        ...(audience === "seller" ? { cancelledRefunded } : {}),
         shippingAddress: finalShippingAddress,
         couponCode: coupon
           ? pickFields(coupon, audience === "admin" ? ORDER_ADMIN_COUPON_VIEW : ORDER_COUPON_VIEW)
