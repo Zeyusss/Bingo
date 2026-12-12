@@ -577,6 +577,59 @@ const CASH_PICKUP = /^\+\d{8,15}$/;
 const IBAN = /^[A-Z]{2}\d{2}[A-Z0-9]{10,30}$/i;
 const SWIFT_BIC = /^[A-Z]{6}[A-Z0-9]{2}([A-Z0-9]{3})?$/i;
 
+/**
+ * The formatting a person adds when reading a number off a card or a phone screen.
+ *
+ * Spaces (including the non-breaking ones a copy-paste brings), dots, dashes, brackets and the
+ * hyphens a keyboard produces. None of them is part of an identifier, and all of them are typed.
+ */
+const FORMATTING = /[\s\u00a0\u2007\u202f.\-()\u2010-\u2015]/g;
+
+/**
+ * One wallet, one key.
+ *
+ * The hash a payout destination keeps is what the recipient's caps sum over, and the caps are
+ * the number's: a wallet that has taken 60,000 today cannot take another payout today from
+ * anyone. That holds only if one wallet produces one hash, so the value that is hashed is this
+ * function's output and never the string the seller typed. "01012345678" and "010 1234 5678"
+ * are one wallet; hashed as typed they are two ceilings and two refusals for it.
+ *
+ * It lives here, beside the regexes that already decide what an identifier of each kind is,
+ * because a second normaliser somewhere else is how two keys happen: `destinationRefusal`
+ * validates this function's output and the route hashes it, so the set of values this platform
+ * accepts is the set of values it keys.
+ *
+ * What is removed is formatting, not information. Case is folded only where the rail treats it
+ * as insignificant - an IBAN is upper case by ISO 13616, an email address is matched without
+ * case - and a Stripe account id is left exactly as given because its case is part of it. The
+ * leading "+" of a cash-pickup number is part of the number, not formatting.
+ */
+export const canonicalIdentifierOf = (type: unknown, identifier: unknown): string => {
+  const value = clean(typeof identifier === "string" ? identifier : String(identifier ?? ""));
+  const found = destinationCapability(type);
+  if (!found) return value;
+  switch (found.identifier) {
+    case "msisdn":
+    case "national_id":
+    case "cash_pickup":
+      return value.replace(FORMATTING, "");
+    case "bank_account":
+    case "swift":
+      // An IBAN is upper case by its own standard, and the account number beside it is digits.
+      return value.replace(FORMATTING, "").toUpperCase();
+    case "manual_bank":
+      // Read by a person at a bank. The separators go, the case stays: it is their reference.
+      return value.replace(FORMATTING, "");
+    case "paypal":
+    case "payoneer":
+    case "wise":
+      return value.toLowerCase();
+    default:
+      // stripe_account: `acct_` ids are case-sensitive, so nothing is folded.
+      return value;
+  }
+};
+
 export type DestinationInput = {
   type?: string | null;
   holderName?: string | null;
@@ -600,7 +653,9 @@ export const destinationRefusal = (input: DestinationInput): string | null => {
   if (clean(input.holderName).length < 3) return "Enter the full name on the account.";
   if (clean(input.label).length === 0) return "Give this destination a name you will recognise.";
 
-  const identifier = clean(input.identifier);
+  // Validated after canonicalisation, not before: the value this platform accepts has to be the
+  // value it keys, or a number that passed here can still be a second key in the caps.
+  const identifier = canonicalIdentifierOf(input.type, input.identifier);
   switch (found.identifier) {
     case "msisdn":
       return MSISDN.test(identifier) ? null : "Enter the wallet number as 11 digits starting with 0.";

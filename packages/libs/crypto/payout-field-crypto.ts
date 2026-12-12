@@ -66,7 +66,15 @@ export const decryptIdentifier = (sealed: string): string => {
   return Buffer.concat([decipher.update(body), decipher.final()]).toString("utf8");
 };
 
-/** The grouping value for one identifier: deterministic, and useless without the key. */
+/**
+ * The grouping value for one identifier: deterministic, and useless without the key.
+ *
+ * It has no opinion about formatting, and that is deliberate rather than an omission: the
+ * caller passes the canonical form (`canonicalIdentifierOf` in packages/utils/
+ * seller-payout-destinations.ts), because this module cannot know that "010 1234 5678" and
+ * "01012345678" are one wallet and the payout rails can. Trimming is all that happens here,
+ * so a caller that hands over a typed value gets a key for that string and not for the wallet.
+ */
 export const identifierHashOf = (plaintext: string): string =>
   createHmac("sha256", hashKeyOf()).update(String(plaintext ?? "").trim()).digest("hex");
 

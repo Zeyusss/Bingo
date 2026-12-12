@@ -8,6 +8,7 @@ import {
 } from "@packages/libs/crypto/payout-field-crypto";
 import {
   DESTINATION_COOLING_MINUTES,
+  canonicalIdentifierOf,
   destinationAuditEntry,
   destinationCapabilities,
   destinationCapability,
@@ -124,7 +125,11 @@ export const createPayoutDestination = async (req: any, res: Response, next: any
       return sendApiError(res, 400, capability.reason ?? "This payout method is not available.");
     }
 
-    const identifier = String(body.identifier).trim();
+    // The canonical form, not the typed one. What is encrypted here is what the database keeps
+    // and what the caps are keyed on, so "010 1234 5678" and "01012345678" have to arrive at
+    // one row value and one hash: a hash over the typed string would give one wallet two
+    // ceilings, and the ceiling is the thing the rail's 60,000 is enforced by.
+    const identifier = canonicalIdentifierOf(body.type, body.identifier);
     let sealed: string;
     let hash: string;
     let last4: string;

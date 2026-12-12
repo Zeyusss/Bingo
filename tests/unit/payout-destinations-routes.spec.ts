@@ -34,7 +34,7 @@ jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
 import fs from "fs";
 import path from "path";
 import prisma from "@packages/libs/prisma";
-import { decryptIdentifier } from "@packages/libs/crypto/payout-field-crypto";
+import { decryptIdentifier, identifierHashOf } from "@packages/libs/crypto/payout-field-crypto";
 import {
   archivePayoutDestination,
   createPayoutDestination,
@@ -42,6 +42,7 @@ import {
 } from "../../apps/order-service/src/controllers/order/payout-destinations";
 import { adminWithdrawalQueue } from "../../apps/order-service/src/controllers/order/withdrawals";
 import { DESTINATION_COOLING_MINUTES } from "@packages/utils/seller-payout-destinations";
+import { WALLET_CAP_MINOR } from "@packages/utils/seller-withdrawal";
 
 const methods = prisma.seller_payout_methods as any;
 const guards = (prisma as any).payout_default_guards;
@@ -76,6 +77,7 @@ const matchesWhere = (where: any, row: any): boolean => {
     if (key === "status") return matchStatus(value, row.status);
     // The windows are real: a cap sum that keyed a paid payout on the day it was asked for
     // instead of the day it settled would pass a matcher that ignored these bounds.
+    if (key === "methodIdentifierHash") return row.methodIdentifierHash === value;
     if (key === "requestedAt" || key === "settledAt") {
       const bound = value as { gte?: Date };
       const at = (row as any)[key];
@@ -451,8 +453,8 @@ describe("reading destinations", () => {
     // seller reading a ceiling needs the room the request route will refuse on, not this shop's
     // share of it.
     seedWithdrawals([
-      { amountMinor: 5_000, status: "pending", requestedAt: new Date() },
-      { amountMinor: 3_000, status: "approved", requestedAt: new Date() },
+      { amountMinor: 5_000, status: "pending", methodIdentifierHash: "hash", requestedAt: new Date() },
+      { amountMinor: 3_000, status: "approved", methodIdentifierHash: "hash", requestedAt: new Date() },
     ]);
     const res = response();
     await listPayoutDestinations(req(), res, jest.fn());
@@ -507,9 +509,9 @@ describe("reading destinations", () => {
     seedWithdrawals([
       // Asked for three days ago, settled an hour ago: today's room is gone, because the rail
       // counted the money the day it moved.
-      { amountMinor: 4_000_000, status: "paid", requestedAt: dayAgo(3), settledAt: new Date() },
+      { amountMinor: 4_000_000, status: "paid", methodIdentifierHash: "hash", requestedAt: dayAgo(3), settledAt: new Date() },
       // Settled two days ago, so it took that day's room and still counts against the month.
-      { amountMinor: 1_000_000, status: "paid", requestedAt: dayAgo(2), settledAt: dayAgo(2) },
+      { amountMinor: 1_000_000, status: "paid", methodIdentifierHash: "hash", requestedAt: dayAgo(2), settledAt: dayAgo(2) },
     ]);
     const res = response();
     await listPayoutDestinations(req(), res, jest.fn());
@@ -526,13 +528,71 @@ describe("reading destinations", () => {
     // A bank transfer is not capped by the wallet rails' limits, so a figure here would be a
     // limit that does not exist.
     methods.findMany.mockResolvedValue([rowFor({ id: "pm_bank", type: "bank_card" })]);
-    seedWithdrawals([{ amountMinor: 5_000, status: "pending", requestedAt: new Date() }]);
+    seedWithdrawals([{ amountMinor: 5_000, status: "pending", methodIdentifierHash: "hash", requestedAt: new Date() }]);
     const res = response();
     await listPayoutDestinations(req(), res, jest.fn());
 
     expect(res.statusCode).toBe(200);
     expect(res.body.destinations[0].remainingTodayMinor).toBeNull();
     expect(res.body.destinations[0].remainingThisMonthMinor).toBeNull();
+  });
+});
+
+describe("one wallet, one key", () => {
+  const save = async (identifier: string) => {
+    methods.create.mockImplementation(({ data }: any) => ({ id: "pm_1", ...data }));
+    const res = response();
+    await createPayoutDestination(
+      req({ type: "vodafone", holderName: "Zeyad Mohamed", label: "My Vodafone", identifier }),
+      res,
+      jest.fn(),
+    );
+    expect(res.statusCode).toBe(201);
+    return methods.create.mock.calls.at(-1)[0].data;
+  };
+
+  it("stores one value and one hash for one wallet, however it was typed", async () => {
+    // The hash used to be the HMAC of the trimmed string, so a number typed with the spaces a
+    // person reads off a card was a second key for the same wallet. The caps are keyed by that
+    // hash, so the rail's daily ceiling became two ceilings for one number.
+    const plain = await save("01012345678");
+    const spaced = await save("010 1234 5678");
+
+    expect(spaced.identifierHash).toBe(plain.identifierHash);
+    expect(spaced.identifierHash).toBe(identifierHashOf("01012345678"));
+    // The stored value is canonical too, so the row, the mask and the hash describe one number
+    // and an operator reading the row cannot send to a differently typed one.
+    expect(decryptIdentifier(spaced.identifierCiphertext)).toBe("01012345678");
+    expect(spaced.identifierLast4).toBe("5678");
+    // A different wallet is still a different key.
+    expect((await save("01012345679")).identifierHash).not.toBe(plain.identifierHash);
+  });
+
+  it("makes the second format meet the ceiling the first one spent", async () => {
+    const first = await save("01012345678");
+    const second = await save("010 1234 5678");
+    expect(second.identifierHash).toBe(first.identifierHash);
+
+    // A payout that settled today against the first destination, on the key the first one
+    // stored. The mock matches this row on that hash, so a second key would not see it and the
+    // remainder would come back whole - which is what the case is for.
+    const dayAgo = (days: number) => new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+    seedWithdrawals([
+      {
+        amountMinor: WALLET_CAP_MINOR.perDay,
+        status: "paid",
+        methodIdentifierHash: first.identifierHash,
+        requestedAt: dayAgo(1),
+        settledAt: new Date(),
+      },
+    ]);
+    methods.findMany.mockResolvedValue([rowFor({ identifierHash: second.identifierHash })]);
+
+    const res = response();
+    await listPayoutDestinations(req(), res, jest.fn());
+
+    expect(res.statusCode).toBe(200);
+    expect(res.body.destinations[0].remainingTodayMinor).toBe(0);
   });
 });
 

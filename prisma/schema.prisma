@@ -1509,9 +1509,15 @@ model seller_payout_methods {
   // payout-field-crypto.ts). The database never holds the plaintext, and no read path
   // returns it: the row keeps the last four for display and a keyed hash for grouping.
   identifierCiphertext String
-  // HMAC of the identifier, so a recipient's daily and monthly caps sum over every payout
-  // to the same wallet without the plaintext being comparable. Deterministic by design,
-  // and useless without the key.
+  // HMAC of the canonical identifier (canonicalIdentifierOf in
+  // packages/utils/seller-payout-destinations.ts), so a recipient's daily and monthly caps sum
+  // over every payout to the same wallet without the plaintext being comparable. Deterministic
+  // by design, and useless without the key.
+  //
+  // For the kinds that carry a cap it is the cap's key: one wallet number, one hash, whatever
+  // spacing the seller typed. For the kinds that carry none it groups the identifiers the rail
+  // treats as one - an IBAN's case, an email's case - and no ceiling depends on it, so two rows
+  // for one account on a rail with no cap is a convenience this column does not settle.
   identifierHash       String
   // The last four characters, for the display mask. Null for a national ID, which is
   // masked whole because its last four are a date of birth.
@@ -1550,7 +1556,9 @@ model seller_payout_methods {
   archivedAt     DateTime?
 
   @@index([shopId, archivedAt])
-  // The recipient's caps and the duplicate check: one wallet, one row per shop.
+  // The recipient's caps: every payout to one wallet, summed across shops. Nothing else reads
+  // this column - there is no duplicate-destination check in the tree, and one built later would
+  // have to read the canonical form or it would miss a row saved before that form existed.
   @@index([identifierHash, archivedAt])
 }
 

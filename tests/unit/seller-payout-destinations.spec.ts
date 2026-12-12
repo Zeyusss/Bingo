@@ -24,6 +24,7 @@ import {
   coolingRefusal,
   coolingSentence,
   destinationAuditEntry,
+  canonicalIdentifierOf,
   destinationCapability,
   destinationCapabilities,
   destinationEditRefusal,
@@ -670,5 +671,44 @@ describe("a retired destination", () => {
   it("offers no settlement window, and says why rather than leaving the cell empty", () => {
     expect(settlementWindowForType("stripe_connect")).toBeNull();
     expect(SETTLEMENT_WINDOW_REASON_BY_TYPE.stripe_connect).toBe(RETIRED_DESTINATION_SENTENCE);
+  });
+});
+
+describe("one wallet, one key", () => {
+  // The identifier a destination is keyed on is the rail's, not the seller's spelling. The
+  // hash the caps sum over is taken from this function's output, so these are the values the
+  // platform keys: a form that survives here is a form that can carry its own ceiling.
+  it("drops the formatting a person types and keeps the number", () => {
+    expect(canonicalIdentifierOf("vodafone", "010 1234 5678")).toBe("01012345678");
+    expect(canonicalIdentifierOf("vodafone", "010-1234-5678")).toBe("01012345678");
+    expect(canonicalIdentifierOf("vodafone", " 010 1234 5678 ")).toBe("01012345678");
+    expect(canonicalIdentifierOf("vodafone", "010.1234.5678")).toBe("01012345678");
+    expect(canonicalIdentifierOf("bank_wallet", "(010) 1234 5678")).toBe("01012345678");
+    // A non-breaking space is what a copy-paste from a phone brings.
+    expect(canonicalIdentifierOf("vodafone", "010\u00a01234\u00a05678")).toBe("01012345678");
+    expect(canonicalIdentifierOf("post", "298 100 112 345 67")).toBe("29810011234567");
+  });
+
+  it("folds case only where the rail treats it as insignificant", () => {
+    // An IBAN is upper case by ISO 13616, and the same account in lower case is one account.
+    expect(canonicalIdentifierOf("bank_card", "eg38 0019 0005 0000 0000 2631 8000 2")).toBe(
+      "EG380019000500000000263180002",
+    );
+    expect(canonicalIdentifierOf("paypal", "Seller@Example.Test")).toBe("seller@example.test");
+    // A Stripe account id is case-sensitive: nothing is folded.
+    expect(canonicalIdentifierOf("stripe_connect", "acct_AbCdEfGh")).toBe("acct_AbCdEfGh");
+    // A cash-pickup number keeps its "+", which is part of the number and not formatting.
+    expect(canonicalIdentifierOf("western_union", "+20 101 234 5678")).toBe("+201012345678");
+  });
+
+  it("accepts the formatted wallet number, so one wallet cannot be two rows of two keys", () => {
+    // The refusal used to reject the spaced form, which left the caps' one-key invariant resting
+    // on a regex in the route rather than on the key itself. Validation reads the canonical form
+    // now, so what this platform accepts is what it keys.
+    expect(destinationRefusal({ ...wallet, identifier: "010 1234 5678" })).toBeNull();
+    expect(destinationRefusal({ ...wallet, identifier: "010-1234-5678" })).toBeNull();
+    // Anything that is not a wallet number after the formatting is gone is still refused.
+    expect(destinationRefusal({ ...wallet, identifier: "010 1234 567" })).toMatch(/11 digits/);
+    expect(destinationRefusal({ ...wallet, identifier: "02012345678" })).toBeNull();
   });
 });
