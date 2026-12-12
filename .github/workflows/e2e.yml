@@ -343,11 +343,25 @@ jobs:
             node scripts/name-failing-cases.js --log /tmp/ci-logs/flows.log --flavour flows
           fi
 
+      # Diagnostics, never a verdict: this step exists to explain a failure and must not add a
+      # second one. It read `for f in /tmp/e2e/*.log` and `cat /tmp/e2e/chatting-service.log`
+      # with no guard, so when an earlier step failed and "Start services" was skipped, /tmp/e2e
+      # did not exist, the glob did not expand and cat found no file - and the job's visible
+      # failure was the teardown. Run 48925834644 (2bb02da6, 2026-12-12) reported "Service logs"
+      # while the step that actually failed was the integration specs, three steps above it.
       - name: Service logs
         if: always()
         run: |
-          for f in /tmp/e2e/*.log; do echo "=== $f"; tail -n 40 "$f"; done
-          echo "=== full chatting-service log"; cat /tmp/e2e/chatting-service.log
+          shopt -s nullglob
+          logs=(/tmp/e2e/*.log)
+          if [ ${#logs[@]} -eq 0 ]; then
+            echo "::notice::no service logs: /tmp/e2e holds no .log file, so the services were never started in this run. The step that failed before them is the one to read."
+            exit 0
+          fi
+          for f in "${logs[@]}"; do echo "=== $f"; tail -n 40 "$f"; done
+          if [ -f /tmp/e2e/chatting-service.log ]; then
+            echo "=== full chatting-service log"; cat /tmp/e2e/chatting-service.log
+          fi
 
       - uses: actions/upload-artifact@v4
         if: always()
